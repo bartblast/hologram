@@ -9,7 +9,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
-  alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.JsCode
 
   @doc """
   Returns the instruction keys this family encodes.
@@ -176,6 +176,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
   defp string(atom) do
     atom
     |> Atom.to_string()
-    |> Encoder.encode_as_string()
+    |> JsCode.encode_as_string()
   end
 end

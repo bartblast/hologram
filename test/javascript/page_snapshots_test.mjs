@@ -146,6 +146,28 @@ describe("PageSnapshots", () => {
     });
   });
 
+  describe("holding()", () => {
+    it("finds every snapshot in memory that holds the list itself", () => {
+      const list = [];
+      const snapshot1 = {...snapshotOf("holding-1"), pendingActions: list};
+      const snapshot2 = {...snapshotOf("holding-2"), pendingActions: list};
+      const otherSnapshot = {...snapshotOf("holding-3"), pendingActions: []};
+
+      PageSnapshots.put("holding-1", url, snapshot1, true);
+      PageSnapshots.put("holding-1", "/other", snapshot2, true);
+      PageSnapshots.put("holding-2", url, otherSnapshot, true);
+
+      assert.deepStrictEqual(PageSnapshots.holding(list), [
+        snapshot1,
+        snapshot2,
+      ]);
+    });
+
+    it("finds none when no snapshot holds the list", () => {
+      assert.deepStrictEqual(PageSnapshots.holding([]), []);
+    });
+  });
+
   describe("key()", () => {
     it("is the same for the same entry and URL", () => {
       assert.equal(
@@ -555,6 +577,22 @@ describe("PageSnapshots", () => {
       assert.lengthOf(opfs.commits, 2);
       assert.deepStrictEqual(opfs.commits, opfs.writables);
       assert.equal(fileOf(opfs, keyOf("put-7")), "second-save");
+    });
+  });
+
+  describe("putAgain()", () => {
+    it("stores the snapshot as it is now under its own key", async () => {
+      const opfs = installOpfs();
+      const snapshot = snapshotOf("first-save");
+
+      await PageSnapshots.put("again-1", url, snapshot);
+      await PageSnapshots.put("again-2", url, snapshotOf("other-save"));
+
+      snapshot.instanceId = "changed";
+      await PageSnapshots.putAgain(snapshot);
+
+      assert.equal(fileOf(opfs, keyOf("again-1")), "changed");
+      assert.equal(fileOf(opfs, keyOf("again-2")), "other-save");
     });
   });
 });

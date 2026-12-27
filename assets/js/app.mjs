@@ -11,6 +11,10 @@ export default class App {
   // Populated from globalThis during Hologram boot.
   static instanceId = null;
 
+  // The server's proof that it created the instance id for this tab, which the requests that carry the
+  // id send beside it. Never part of a URL or of the server struct the app's code reads.
+  static instanceToken = null;
+
   static subscriptionReceiptRegistry = SubscriptionReceiptRegistry;
 
   // The nonce is per document, so it is read from the document's own shell script, and is null
@@ -22,12 +26,13 @@ export default class App {
   // Idempotent: returns early when `App.instanceId` is already set, so a second
   // call never replaces the id the tab already uses. The boot calls it before
   // any snapshot is restored, and a restore then puts the snapshot's id in
-  // place itself (see `Hologram.restorePageState`).
+  // place itself (see `PageMount.restorePageState`).
   static maybeLoadInstanceId() {
     if (App.instanceId !== null) {
       return;
     }
 
     App.instanceId = globalThis.Hologram.instanceId;
+    App.instanceToken = globalThis.Hologram.instanceToken;
   }
 }

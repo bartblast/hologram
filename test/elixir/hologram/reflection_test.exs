@@ -272,6 +272,7 @@ defmodule Hologram.ReflectionTest do
                ecto_schema?: false,
                js_imports?: false,
                broadcast_caller?: false,
+               operation_asker?: false,
                source_path: source_path,
                layout_module: nil,
                route: nil,
@@ -298,6 +299,23 @@ defmodule Hologram.ReflectionTest do
       module = Hologram.Test.Fixtures.Controller.Module6
 
       assert %{broadcast_caller?: true} = beam_info(:code.which(module))
+    end
+
+    test "module asking about an entity operation" do
+      module = Hologram.Test.Fixtures.Page.Module11
+
+      assert %{operation_asker?: true} = beam_info(:code.which(module))
+    end
+
+    test "module asking about an entity operation with can?/4" do
+      bytecode =
+        compile_with_debug_info("""
+        defmodule Hologram.Test.Fixtures.Reflection.OperationAsker do
+          def ask(user, entity), do: Hologram.Auth.can?(user, :read, entity, [])
+        end
+        """)
+
+      assert %{operation_asker?: true} = beam_info(bytecode)
     end
 
     test "module recording query shapes" do
@@ -1904,6 +1922,10 @@ defmodule Hologram.ReflectionTest do
     assert module_name(Aaa.Bbb) == "Aaa.Bbb"
   end
 
+  test "operation_ask_mfas/0" do
+    assert operation_ask_mfas() == [{Hologram.Auth, :can?, 3}, {Hologram.Auth, :can?, 4}]
+  end
+
   describe "otp_app/0" do
     test "single-app project" do
       assert otp_app() == :hologram
@@ -2276,59 +2298,6 @@ defmodule Hologram.ReflectionTest do
     put_env_with_cleanup(:hologram, key, :during)
 
     assert Application.fetch_env!(:hologram, key) == :during
-  end
-
-  describe "relative_source_path/1" do
-    test "project module" do
-      assert relative_source_path(Hologram.Reflection) == "lib/hologram/reflection.ex"
-    end
-
-    test "dep module" do
-      assert relative_source_path(BeamFile) == "lib/beam_file.ex"
-    end
-
-    test "Elixir standard library module" do
-      assert relative_source_path(Enum) == "lib/enum.ex"
-    end
-
-    test "module with an unrecognized source root" do
-      code = "defmodule Hologram.Test.Fixtures.Reflection.ForeignSourceModule do end"
-
-      [{module, _bytecode}] =
-        Code.compile_string(code, "/foreign/build/machine/lib/foreign_source.ex")
-
-      on_exit(fn ->
-        :code.purge(module)
-        :code.delete(module)
-      end)
-
-      assert relative_source_path(module) == "foreign_source.ex"
-    end
-  end
-
-  describe "relative_source_path/2" do
-    test "dep module" do
-      assert relative_source_path("/proj/deps/my_dep/lib/my_dep/a.ex", "/proj") ==
-               "lib/my_dep/a.ex"
-    end
-
-    test "project module" do
-      assert relative_source_path("/proj/lib/my_app/a.ex", "/proj") == "lib/my_app/a.ex"
-    end
-
-    test "Elixir standard library module" do
-      path = "/home/runner/work/elixir/elixir/lib/elixir/lib/enum.ex"
-
-      assert relative_source_path(path, "/proj") == "lib/enum.ex"
-    end
-
-    test "unrecognized source root" do
-      assert relative_source_path("/foreign/build/machine/lib/a.ex", "/proj") == "a.ex"
-    end
-
-    test "a sibling directory whose name starts with the root's name is not the root" do
-      assert relative_source_path("/proj_other/lib/a.ex", "/proj") == "a.ex"
-    end
   end
 
   describe "root_dir/0" do

@@ -344,7 +344,7 @@ export function assertRegexParseError(source, message, position, opts = {}) {
 // An anonymous function whose body waits without setting a timer, for tests
 // that check code which can't wait raises and so never waits for the fun.
 export function waitingFunFixture(paramNames, body) {
-  return Type.anonymousFunction(
+  return clauseFunFixture(
     paramNames.length,
     [
       {
@@ -366,7 +366,7 @@ export function waitingFunFixture(paramNames, body) {
 // port that doesn't wait for each callback before the next one gets the order
 // wrong. Each call logs its start and end to calls.
 export function asyncFunFixture(paramNames, body, calls = []) {
-  return Type.anonymousFunction(
+  return clauseFunFixture(
     paramNames.length,
     [
       {
@@ -466,11 +466,6 @@ export function buildMatchErrorMsg(right) {
   );
 }
 
-// Keep this message in sync with build_try_clause_error_msg in Hologram.Commons.TestUtils.
-export function buildTryClauseErrorMsg(arg) {
-  return "no try clause matching:\n\n    " + Interpreter.inspect(arg) + "\n";
-}
-
 // Keep this message in sync with build_undefined_function_error_msg in Hologram.Commons.TestUtils.
 export function buildUndefinedFunctionErrorMsg(
   module,
@@ -485,11 +480,6 @@ export function buildUndefinedFunctionErrorMsg(
   }
 
   return `function ${moduleName}.${functionName}/${arity} is undefined (module ${moduleName} is not available). Make sure the module name is correct and has been specified in full (or that an alias has been defined)`;
-}
-
-// Keep this message in sync with build_with_clause_error_msg in Hologram.Commons.TestUtils.
-export function buildWithClauseErrorMsg(arg) {
-  return "no with clause matching:\n\n    " + Interpreter.inspect(arg) + "\n";
 }
 
 export function callsInOrder(elems) {
@@ -507,6 +497,41 @@ export async function catchAsync(callable) {
   }
 
   return null;
+}
+
+// Each fun clauseFunFixture() makes gets an index of its own, so no two of them are equal.
+let clauseFunCount = 0;
+
+// Builds an anonymous function that runs the first of the given clauses whose params and guards
+// match the args. The clauses get a copy of the given context for each call. The name is what the
+// compiler gives the fun, like "-my_fun/0-fun-0-".
+export function clauseFunFixture(arity, clauses, context, name = null) {
+  const lambda = (...args) => {
+    const match = matchClause(clauses, args, () =>
+      Interpreter.buildContext({...context, vars: {...context.vars}}),
+    );
+
+    if (match !== null) {
+      return match.clause.body(match.context);
+    }
+
+    Interpreter.raiseFunctionClauseError(
+      Interpreter.moduleExName(context.module),
+      name,
+      arity,
+      args,
+    );
+  };
+
+  return Type.compiledFunction(
+    context.module,
+    name,
+    arity,
+    clauseFunCount++,
+    0,
+    [],
+    lambda,
+  );
 }
 
 // Undoes IdentityTracker.init(), so that a test that started the tracker leaves no period behind
@@ -567,7 +592,7 @@ export function componentRegistryEntryFixture(data = {}) {
 }
 
 export function contextFixture(data = {}) {
-  let {module, stacktrace, vars} = data;
+  let {module, vars} = data;
 
   if (typeof module === "undefined") {
     module = "MyModule";
@@ -579,7 +604,6 @@ export function contextFixture(data = {}) {
 
   return Interpreter.buildContext({
     module: module,
-    stacktrace: stacktrace,
     vars: vars,
   });
 }
@@ -654,6 +678,40 @@ export function countDecodeCalls(fun) {
   } finally {
     decodeSpy.restore();
   }
+}
+
+// Defines a function of an Elixir module that runs the first of the given clauses whose params and
+// guards match the args. The visibility is "public" or "private".
+export function defineFunctionFixture(
+  moduleExName,
+  functionName,
+  arity,
+  visibility,
+  clauses,
+) {
+  const fun = (...args) => {
+    const match = matchClause(clauses, args, () =>
+      Interpreter.buildContext({module: moduleExName}),
+    );
+
+    if (match !== null) {
+      return match.clause.body(match.context);
+    }
+
+    Interpreter.raiseFunctionClauseError(
+      moduleExName,
+      functionName,
+      arity,
+      args,
+    );
+  };
+
+  Interpreter.defineManuallyPortedFunction(
+    moduleExName,
+    `${functionName}/${arity}`,
+    visibility,
+    fun,
+  );
 }
 
 export function encodedSubscriptionReceiptKey(channel, cid) {
@@ -782,6 +840,28 @@ export function installOpfs({holdCommits = false} = {}) {
   });
 
   return opfs;
+}
+
+// Returns the first of the given clauses whose params and guards match the args, with the context
+// they bound the variables in, or null when none matches. Each clause gets a context of its own.
+function matchClause(clauses, args, buildContext) {
+  for (const clause of clauses) {
+    const context = buildContext();
+    const pattern = Type.list(clause.params(context));
+
+    if (Interpreter.isMatched(pattern, Type.list(args), context)) {
+      Interpreter.updateVarsToMatchedValues(context);
+
+      if (
+        clause.guards.length === 0 ||
+        clause.guards.some((guard) => Type.isTrue(guard(context)))
+      ) {
+        return {clause, context};
+      }
+    }
+  }
+
+  return null;
 }
 
 // The given query with the given relationship included, its sub-term narrowed by the given function
@@ -924,7 +1004,7 @@ export function snapshotKeyOf(historyId) {
 }
 
 export function syncFunFixture(paramNames, body) {
-  return Type.anonymousFunction(
+  return clauseFunFixture(
     paramNames.length,
     [
       {

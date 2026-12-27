@@ -7,4 +7,7 @@ defmodule HologramFeatureTests.Entities.Voucher do
 
   allow :create
   allow :read
+
+  # The line above already lets everyone read every row. This one puts a compared value in the rules.
+  allow :read, when: code == "rule-value-kept-on-server"
 end

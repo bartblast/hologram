@@ -80,8 +80,9 @@ export default class ERTS {
   // Entries are released once no ref for them is in memory (see RefTable).
   static matchSpecRegistry = MatchSpecRegistry;
 
-  // Entries are released once no ref for them is in memory (see RefTable), so an object survives page
-  // navigation as long as a term that is kept, like the state of a page, holds its ref.
+  // An object's entry is released once neither the object nor a ref for it is in memory, a symbol's
+  // once no ref for it is (see RefTable). So an object survives page navigation as long as a term that
+  // is kept, like the state of a page, holds its ref.
   static nativeObjectRegistry = NativeObjectRegistry;
 
   // The dictionary of the current process. Ported Erlang functions reach it through this facade for
@@ -128,12 +129,6 @@ export default class ERTS {
   // Entries are released once no ref for them is in memory (see RefTable).
   static regexPatternRegistry = RegexPatternRegistry;
 
-  // Sequence for anonymous function `uniq` field.
-  // Used to derive fun_info/1 fields: index, new_index, uniq, new_uniq.
-  // In Erlang, index/new_index are per-module indices, and uniq/new_uniq are
-  // calculated from compiled code; here we use a global sequence for all.
-  static funSequence = new Sequence();
-
   static graphemeSegmenter = new Intl.Segmenter(undefined, {
     granularity: "grapheme",
   });
@@ -157,10 +152,10 @@ export default class ERTS {
   // :erlang._local_term_hash/1.
   static localTermHashSeed = Utils.randomUint32();
 
-  // Where each module's code lives, keyed by module name - the application that
-  // owns it and its source file, which stacktrace frames render. Filled per
-  // bundle, so the runtime and each page contribute their own modules, and left
-  // empty when client stacktraces are disabled.
+  // The application that owns each module, keyed by module name, which
+  // stacktrace frames render. Filled per bundle, so the runtime and each page
+  // contribute their own modules, and left empty when client stacktraces are
+  // disabled.
   static moduleMetadata = {};
 
   static nodeTable = NodeTable;
@@ -284,7 +279,14 @@ export default class ERTS {
     Object.assign($.moduleMetadata, entries);
   }
 
+  // Returns the ref the object already has, if any, so that native values for the same object are equal.
   static registerNativeObject(object) {
+    const existingRef = $.nativeObjectRegistry.getRef(object);
+
+    if (existingRef !== null) {
+      return existingRef;
+    }
+
     const ref = $.uniqueReference();
     $.nativeObjectRegistry.put(ref, object);
 

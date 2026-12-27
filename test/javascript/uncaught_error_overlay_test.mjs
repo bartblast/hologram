@@ -138,7 +138,7 @@ describe("UncaughtErrorOverlay", () => {
     });
 
     it("names the application a frame the app owns came from", () => {
-      ERTS.moduleMetadata = {MyModule: {app: "my_app", file: null}};
+      ERTS.moduleMetadata = {MyModule: {app: "my_app"}};
       ERTS.appVersions = {my_app: "1.2.3"};
 
       const frames = [
@@ -156,7 +156,7 @@ describe("UncaughtErrorOverlay", () => {
     });
 
     it("reads a frame from outside the app in one tone throughout", () => {
-      ERTS.moduleMetadata = {"Hologram.Runtime": {app: "hologram", file: null}};
+      ERTS.moduleMetadata = {"Hologram.Runtime": {app: "hologram"}};
       ERTS.appVersions = {hologram: "0.9.3"};
 
       const frames = [

@@ -58,6 +58,8 @@ defmodule HologramFeatureTests.ControlFlow.WithPage do
       <button $click="matching_clause_among_multiple_else"> Matching clause among multiple else </button>
       <button $click="guarded_else_clause"> Guarded else clause </button>
       <button $click="failed_guard_to_else"> Failed guard to else </button>
+      <button $click="raising_guard_to_else"> Raising guard to else </button>
+      <button $click="raising_else_guard"> Raising else guard </button>
       <button $click="no_matching_else_clause"> No matching else clause </button>
     </p>
     <p>
@@ -262,6 +264,33 @@ defmodule HologramFeatureTests.ControlFlow.WithPage do
     else
       :other -> nil
     end
+  end
+
+  def action(:raising_else_guard, _params, component) do
+    a = wrap_term([])
+
+    result =
+      with :error <- a do
+        :body
+      else
+        x when hd(x) === 1 -> :first
+        _x -> :second
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:raising_guard_to_else, _params, component) do
+    a = wrap_term([])
+
+    result =
+      with x when hd(x) === 1 <- a do
+        :body
+      else
+        [] -> :recovered
+      end
+
+    put_state(component, :result, result)
   end
 
   def action(:reset, _params, component) do

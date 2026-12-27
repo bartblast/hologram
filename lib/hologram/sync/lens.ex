@@ -817,6 +817,22 @@ defmodule Hologram.Sync.Lens do
   def old_global_role(lens, role), do: Map.get(lens.global_roles, role, role)
 
   @doc """
+  Returns what the given inverse of a to-many of the given entity type reverses, in the tab's names:
+  the entity type its rows are of, and the name of the relationship there. An inverse `resolve/2`
+  takes for a set the tab never had gives the new-since marker (see `new_since/0`), and so does one
+  of an entity type new since.
+  """
+  @spec old_inverse(t, module, atom) :: {module, atom} | :"$new"
+  def old_inverse(lens, entity_type, name) do
+    %{forward: forward, target: target} =
+      inverse = Entity.inverse_relationship(entity_type, name)
+
+    if old_type(lens, entity_type) == @new or new_inverse?(lens, entity_type, name, inverse),
+      do: @new,
+      else: {old_type(lens, target), old_relationship(lens, target, forward)}
+  end
+
+  @doc """
   Returns whether the tab calls an attribute, a relationship or a to-one's reference field of the
   given entity type, renamed since or given to it, by the given name. A derived field or an inverse
   of that name is then another thing than the tab's: code declares those, so the history doesn't say

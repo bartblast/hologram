@@ -4745,6 +4745,20 @@ defmodule Hologram.Query.StageTest do
     end
   end
 
+  describe "pinned_value/1" do
+    test "returns a value that is no tuple" do
+      for value <- [nil, "my_value", 7, :my_value, ~D[2026-01-02], [1, 2], %{a: 1}] do
+        assert pinned_value(value) == value
+      end
+    end
+
+    test "raises on a tuple" do
+      assert_error Hologram.MisuseError,
+                   "a pinned value can't be a tuple, got: {:attribute, :title} - to compare with another attribute, write its name without the pin",
+                   fn -> pinned_value({:attribute, :title}) end
+    end
+  end
+
   describe "put_attribute/2" do
     test "accepts a map of values" do
       entity = Module2.new(c: "x")

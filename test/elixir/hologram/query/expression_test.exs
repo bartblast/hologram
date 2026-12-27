@@ -3,6 +3,8 @@ defmodule Hologram.Query.ExpressionTest do
 
   import Hologram.Query.Expression
 
+  alias Hologram.Query.Stage
+
   # The code is parsed at line 12 of a stage call made at line 7, so a refusal located at a node
   # names line 12 and one located at a node carrying no line (a literal) names the call's line.
   defp env do
@@ -14,6 +16,11 @@ defmodule Hologram.Query.ExpressionTest do
     ast
     |> predicates(__CALLER__)
     |> Macro.escape()
+  end
+
+  # The code a pinned expression in a value's place lowers to.
+  defp checked(expr) do
+    quote do: Stage.pinned_value(unquote(expr))
   end
 
   # The env of a stage call made where variables of the given names are bound.
@@ -1217,11 +1224,6 @@ defmodule Hologram.Query.ExpressionTest do
                [{[:channel, :archived], {:==, false}}]
     end
 
-    test "lowers a comparison with a pinned attribute operand naming its left side" do
-      assert lower_predicates("owner_id == ^{:attribute, :owner_id}") ==
-               [owner_id: {:==, {:attribute, :owner_id}}]
-    end
-
     test "lowers a comparison with an attribute" do
       assert lower_predicates("end_date < start_date") ==
                [end_date: {:<, {:attribute, :start_date}}]
@@ -1371,7 +1373,7 @@ defmodule Hologram.Query.ExpressionTest do
                {:>, [line: 12], [{:created_at, [line: 12], nil}, {:^, [line: 12], [variable]}]},
                env
              ) ==
-               [created_at: {:>, variable}]
+               [created_at: {:>, checked(variable)}]
     end
 
     # Elixir expands a name a macro marked if_undefined: :apply to a call of that name where no
@@ -1383,7 +1385,7 @@ defmodule Hologram.Query.ExpressionTest do
                {:>, [line: 12], [{:created_at, [line: 12], nil}, {:^, [line: 12], [name]}]},
                env()
              ) ==
-               [created_at: {:>, name}]
+               [created_at: {:>, checked(name)}]
     end
 
     test "lowers a pinned path over a bound row's name a variable also holds" do
@@ -1396,7 +1398,7 @@ defmodule Hologram.Query.ExpressionTest do
     test "lowers a pinned variable an evaluation binds" do
       code = "#{inspect(__MODULE__)}.lower_in_caller(created_at > ^since)"
 
-      assert {[created_at: {:>, {:since, _meta, nil}}], _binding} =
+      assert {[created_at: {:>, {_function, _call_meta, [{:since, _meta, nil}]}}], _binding} =
                Code.eval_string("require #{inspect(__MODULE__)}; #{code}", since: nil)
     end
 
@@ -1504,9 +1506,23 @@ defmodule Hologram.Query.ExpressionTest do
                [{[:author, :username], {:starts_with, "jo"}}]
     end
 
-    test "lowers a search with a pinned term naming its attribute" do
-      assert lower_predicates("starts_with(title, ^{:attribute, :title})") ==
-               [title: {:starts_with, {:attribute, :title}}]
+    for {place, code} <- [
+          {"a comparison", "owner_id == ^value"},
+          {"a comparison inside a disjunction", "done == true or owner_id == ^value"},
+          {"a comparison inside a quantifier's condition",
+           "any(t <- tasks, t.owner_id == ^value)"},
+          {"a comparison on a path", "project.owner_id != ^value"},
+          {"a keyword value", "[owner_id: ^value]"},
+          {"a membership list", "owner_id in [1, ^value]"},
+          {"a search", "starts_with(title, ^value)"},
+          {"an exact search", "contains(title, ^value, mode: :exact)"},
+          {"an ordering comparison", "position <= ^value"}
+        ] do
+      test "refuses a tuple pinned in #{place}" do
+        assert_error Hologram.MisuseError,
+                     "a pinned value can't be a tuple, got: {:attribute, :title} - to compare with another attribute, write its name without the pin",
+                     fn -> lower_predicates(unquote(code), value: {:attribute, :title}) end
+      end
     end
 
     test "lowers a search with mode: :exact" do

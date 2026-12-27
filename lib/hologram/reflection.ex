@@ -25,6 +25,7 @@ defmodule Hologram.Reflection do
     :ecto_schema?,
     :js_imports?,
     :broadcast_caller?,
+    :operation_asker?,
     :source_path,
     :layout_module,
     :route,
@@ -76,6 +77,9 @@ defmodule Hologram.Reflection do
 
   @module_info_plt_dump_file_name "module_info.plt"
 
+  # The calls an app spells an entity operation at. Each takes the operation as its second argument.
+  @operation_ask_mfas [{Hologram.Auth, :can?, 3}, {Hologram.Auth, :can?, 4}]
+
   @page_digest_plt_dump_file_name "page_digest.plt"
 
   @page_types_plt_dump_file_name "page_types.plt"
@@ -123,6 +127,8 @@ defmodule Hologram.Reflection do
   when the function is missing or returns something that is not a literal. An error page has no route.
   `broadcast_caller?` says whether the module calls one of the broadcast functions (see
   `broadcast_mfas/0`), read from the BEAM's import table, which lists every remote function it calls.
+  `operation_asker?` says the same of the functions that ask about an entity operation (see
+  `operation_ask_mfas/0`).
   `query_shapes` holds the shapes of the queries the module writes on an entity type, which the query
   stages record into a persisted attribute (see `Hologram.Query.Shape`).
   `otp_callbacks` holds the exported functions that the module's OTP behaviours, like `GenServer`, call
@@ -156,6 +162,7 @@ defmodule Hologram.Reflection do
         ecto_schema?: false,
         js_imports?: false,
         broadcast_caller?: false,
+        operation_asker?: false,
         source_path: "/path/to/lib/my_page.ex",
         layout_module: MyLayout,
         route: "/my-page",
@@ -196,6 +203,7 @@ defmodule Hologram.Reflection do
             ecto_schema?: boolean,
             js_imports?: boolean,
             broadcast_caller?: boolean,
+            operation_asker?: boolean,
             source_path: String.t() | nil,
             layout_module: module | nil,
             route: term,
@@ -259,6 +267,7 @@ defmodule Hologram.Reflection do
         ecto_schema?: {:__schema__, 1} in exports and {:__changeset__, 0} in exports,
         js_imports?: {:__js_imports__, 0} in exports,
         broadcast_caller?: Enum.any?(@broadcast_mfas, &(&1 in imports)),
+        operation_asker?: Enum.any?(@operation_ask_mfas, &(&1 in imports)),
         source_path: compile_info_source(compile_info),
         layout_module: literal_return(definitions, :__layout_module__, []),
         route: literal_return(definitions, :__route__, []),
@@ -1114,6 +1123,15 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Returns the functions that ask whether the user can do an entity operation, each taking the
+  operation as its second argument.
+  """
+  @spec operation_ask_mfas() :: list(mfa)
+  def operation_ask_mfas do
+    @operation_ask_mfas
+  end
+
+  @doc """
   Returns the project OTP application name.
 
   Resolved from the active Mix project when it defines an `:app`. Otherwise
@@ -1347,48 +1365,6 @@ defmodule Hologram.Reflection do
   @spec queries_plt_dump_file_name() :: String.t()
   def queries_plt_dump_file_name do
     @queries_plt_dump_file_name
-  end
-
-  @doc """
-  Returns the given module's source file path in the form stacktraces render:
-  relative to the root of the code that compiled it. Project modules are
-  relative to the project root, dep modules to their dep's root, and Elixir
-  standard library modules to Elixir's own source root. When no source root
-  is recognized, the file name alone is returned, so absolute build-machine
-  paths are never exposed.
-  """
-  @spec relative_source_path(module) :: String.t()
-  def relative_source_path(module) do
-    relative_source_path(source_path(module), root_dir())
-  end
-
-  @doc """
-  The path form of relative_source_path/1, for callers that have the source path and the project
-  root already and need the relative path of many modules.
-  """
-  @spec relative_source_path(String.t(), String.t()) :: String.t()
-  def relative_source_path(source_path, root_dir) do
-    root_prefix = root_dir <> "/"
-    deps_prefix = root_prefix <> "deps/"
-
-    cond do
-      String.starts_with?(source_path, deps_prefix) ->
-        source_path
-        |> String.replace_prefix(deps_prefix, "")
-        |> String.split("/", parts: 2)
-        |> List.last()
-
-      String.starts_with?(source_path, root_prefix) ->
-        String.replace_prefix(source_path, root_prefix, "")
-
-      String.contains?(source_path, "/lib/elixir/") ->
-        source_path
-        |> String.split("/lib/elixir/", parts: 2)
-        |> List.last()
-
-      true ->
-        Path.basename(source_path)
-    end
   end
 
   @doc """

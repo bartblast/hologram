@@ -48,23 +48,31 @@ describe("App", () => {
     afterEach(() => {
       globalThis.Hologram = originalHologram;
       App.instanceId = null;
+      App.instanceToken = null;
     });
 
-    it("reads instanceId from globalThis.Hologram into App.instanceId", () => {
-      globalThis.Hologram = {instanceId: "abc-123"};
+    it("reads instanceId and instanceToken from globalThis.Hologram", () => {
+      globalThis.Hologram = {instanceId: "abc-123", instanceToken: "token-123"};
 
       App.maybeLoadInstanceId();
 
       assert.equal(App.instanceId, "abc-123");
+      assert.equal(App.instanceToken, "token-123");
     });
 
     it("is a no-op when App.instanceId is already set", () => {
       App.instanceId = "stashed-instance";
-      globalThis.Hologram = {instanceId: "html-embedded-instance"};
+      App.instanceToken = "stashed-token";
+
+      globalThis.Hologram = {
+        instanceId: "html-embedded-instance",
+        instanceToken: "html-embedded-token",
+      };
 
       App.maybeLoadInstanceId();
 
       assert.equal(App.instanceId, "stashed-instance");
+      assert.equal(App.instanceToken, "stashed-token");
     });
   });
 });

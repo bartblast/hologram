@@ -206,7 +206,6 @@ const continueTokens = (terms, tail, state) => {
         Type.integer(unicode().scriptMask(state.scriptSet)),
         Type.list(special.map((name) => Type.atom(name))),
       ],
-      null,
       {function: "tokenize", arityOrArgs: 1},
     );
   }

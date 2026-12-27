@@ -3,6 +3,7 @@ defmodule Hologram.Router do
 
   use Plug.Router
 
+  alias Hologram.Assets.PathRegistry
   alias Hologram.Controller
   alias Hologram.DB.Instance.Request
   alias Hologram.DB.Instance.Store
@@ -13,6 +14,14 @@ defmodule Hologram.Router do
   alias Hologram.Runtime.Connection
   alias Hologram.Runtime.PlugConnUtils
   alias Hologram.Runtime.Session
+
+  # No cache-control options, so a copy gets the headers a Plug.Static the app sets up sends by
+  # default.
+  @root_copy_opts Plug.Static.init(
+                    at: "/",
+                    from: {PathRegistry, :app_static_dir, []},
+                    gzip: true
+                  )
 
   # The bundles, from the dir the compiler writes them to (see `Hologram.Reflection.bundles_dir/0`),
   # which is Hologram's own static dir in the build dir of the env at hand. Only the bundles' names
@@ -50,13 +59,7 @@ defmodule Hologram.Router do
   end
 
   post "/hologram/command" do
-    maybe_await_model()
-
-    if DevNotice.paused?() do
-      DevNotice.refuse(conn)
-    else
-      Controller.handle_command_request(conn)
-    end
+    Controller.handle_command_request(conn)
   end
 
   # The dev database notice's routes, there in dev only. They read no data model: the run waits for
@@ -143,17 +146,27 @@ defmodule Hologram.Router do
 
   # A request for a path that is no page goes on to the app's own routes, which can read the data
   # model too. A page waits behind the notice while the dev database isn't in step.
+  #
+  # The digested copy of a file at the root of the app's static dir, such as favicon-<md5>.ico, is
+  # served here: asset_path/1 links it, but the app's Plug.Static lists the root files by their plain
+  # names and passes a request for the copy on. A copy gone from the disk is handled as any other path.
   match _ do
-    maybe_await_model()
+    conn = maybe_serve_root_copy(conn)
 
-    if page_module = PageModuleResolver.resolve(conn.request_path) do
-      if DevNotice.paused?() do
-        DevNotice.send_document(conn)
-      else
-        Controller.handle_initial_page_request(conn, page_module)
-      end
-    else
+    if conn.halted do
       conn
+    else
+      maybe_await_model()
+
+      if page_module = PageModuleResolver.resolve(conn.request_path) do
+        if DevNotice.paused?() do
+          DevNotice.send_document(conn)
+        else
+          Controller.handle_initial_page_request(conn, page_module)
+        end
+      else
+        conn
+      end
     end
   end
 
@@ -168,12 +181,17 @@ defmodule Hologram.Router do
 
   # In dev, a save holds the data model until its live reload pass has compiled it (see
   # Hologram.LiveReload.await_model/0). The requests that can read the model wait for that here,
-  # before they open any transaction, rather than being refused by their first read of it. A write
-  # request waits in the controller, once its body is read, since a save can come during the upload.
+  # before they open any transaction, rather than being refused by their first read of it. A command
+  # or a write request waits in the controller, once its body is read, since a save can come during the
+  # upload.
   defp maybe_await_model do
     if Hologram.env() == :dev, do: LiveReload.await_model()
 
     :ok
+  end
+
+  defp maybe_serve_root_copy(conn) do
+    if root_copy_request?(conn), do: Plug.Static.call(conn, @root_copy_opts), else: conn
   end
 
   defp not_found(conn) do
@@ -188,4 +206,14 @@ defmodule Hologram.Router do
     |> send_resp(503, "The test this request was made for has ended")
     |> halt()
   end
+
+  # The path is decoded to match a file name. The router has decoded it once to match the route, so
+  # a malformed percent-encoding was already refused.
+  defp root_copy_request?(%{method: method, path_info: [segment]}) when method in ~w(GET HEAD) do
+    segment
+    |> URI.decode()
+    |> PathRegistry.root_copy?()
+  end
+
+  defp root_copy_request?(_conn), do: false
 end

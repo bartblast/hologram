@@ -12,6 +12,7 @@ defmodule Hologram.Test.StdlibPage do
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.Reflection
+  alias Hologram.Test.Helpers
   alias Hologram.Test.StdlibSuite
 
   @root Path.expand("../../..", __DIR__)
@@ -99,7 +100,6 @@ defmodule Hologram.Test.StdlibPage do
 
     call_graph =
       CallGraph.start(
-        beam_elixir_modules: :all,
         erlang_info_plt: erlang_info_plt,
         erlang_js_dir: Path.join(@js_dir, "erlang"),
         module_info_plt: module_info_plt,
@@ -138,8 +138,7 @@ defmodule Hologram.Test.StdlibPage do
     )
     |> CallGraph.add_non_discoverable_edges()
 
-    no_diff = %{added_modules: [], edited_modules: [], removed_modules: []}
-    Compiler.build_reach!(call_graph, ir_plt, no_diff)
+    Compiler.build_reach!(call_graph, ir_plt)
 
     # Listed before the manually ported MFAs are removed, as in the compile task.
     async_mfas = CallGraph.list_async_mfas(call_graph)
@@ -160,7 +159,7 @@ defmodule Hologram.Test.StdlibPage do
     Compiler.build_missing_ir!(ir_plt, ir_modules)
 
     functions_js =
-      Compiler.build_page_js(mfas, ir_plt, PLT.start(supervisor: sup), mfa_sets,
+      Compiler.build_page_js(mfas, ir_plt, mfa_sets,
         erlang_info_plt: erlang_info_plt,
         js_dir: @js_dir,
         module_info_plt: module_info_plt
@@ -189,7 +188,8 @@ defmodule Hologram.Test.StdlibPage do
       PLT.put(plt, module, beam_info)
     end
 
-    plt
+    # The page reaches what the runtime's entries lead to, and no page of the project.
+    Helpers.keep_walk_entries(plt, [])
   end
 
   defp regex_script_js(:regex_compiler), do: Compiler.build_regex_compiler_js(@js_dir)

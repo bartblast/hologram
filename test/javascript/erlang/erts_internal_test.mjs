@@ -4,6 +4,7 @@ import {
   assert,
   assertBoxedError,
   assertBoxedTrue,
+  clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
@@ -3660,12 +3661,12 @@ describe("Erlang_Erts_Internal", () => {
     });
 
     it("fun", () => {
-      assertTermType(Type.anonymousFunction(0, [], contextFixture()), "fun");
+      assertTermType(clauseFunFixture(0, [], contextFixture()), "fun");
     });
 
     it("external fun", () => {
       assertTermType(
-        Type.functionCapture(":lists", "map", 2, [], contextFixture()),
+        Type.functionCapture(":lists", "map", 2, contextFixture()),
         "export",
       );
     });

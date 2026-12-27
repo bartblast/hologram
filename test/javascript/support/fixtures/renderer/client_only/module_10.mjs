@@ -1,6 +1,7 @@
 "use strict";
 
-import Interpreter from "../../../../../../assets/js/interpreter.mjs";
+import {defineFunctionFixture} from "../../../helpers.mjs";
+
 import Type from "../../../../../../assets/js/type.mjs";
 
 /*
@@ -24,7 +25,7 @@ end
 
 */
 export function defineClientOnlyModule10Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module10",
     "__params__",
     0,
@@ -46,7 +47,7 @@ export function defineClientOnlyModule10Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module10",
     "__state__",
     0,

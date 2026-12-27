@@ -516,6 +516,102 @@ defmodule Hologram.MigratorTest do
       assert check_drift!(Mapper.derive_from_model!(post_model)) == :ok
     end
 
+    test "renames an entity whose longer names are held by its other members" do
+      add = fn op, name, type, opts ->
+        %{op: op, entity_type: MyApp.Task, name: name, type: type, opts: opts, line: 4}
+      end
+
+      create =
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Tag, line: 2},
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
+          add.(:add_attribute, :due, :enum, values: [:soon, :late]),
+          add.(:add_attribute, :item_due, :enum, optional: true, values: [:early, :never]),
+          add.(:add_attribute, :code, :integer, optional: true, unique: true),
+          add.(:add_attribute, :item_code, :integer, optional: true, unique: true),
+          add.(:add_relationship, :author, MyApp.Tag, optional: true),
+          add.(:add_relationship, :item_author, MyApp.Tag, optional: true),
+          add.(:add_relationship, :flags, [MyApp.Tag], []),
+          add.(:add_relationship, :item_flags, [MyApp.Tag], [])
+        ])
+
+      model = apply_pending([create], Model.empty(), @context)
+
+      insert_task_rows(["'late'"], "due")
+
+      {:ok, _result} =
+        Connection.query(~s(UPDATE "hologram_data"."my_app_task" SET "item_due" = 'never'))
+
+      rename =
+        migration("20260813142237000", [
+          %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.TaskItem, line: 3}
+        ])
+
+      post_model = apply_pending([rename], model, @context)
+
+      assert {:ok, %{rows: [["late", "never"]]}} =
+               Connection.query(
+                 ~s(SELECT "due", "item_due" FROM "hologram_data"."my_app_task_item")
+               )
+
+      assert check_drift!(Mapper.derive_from_model!(post_model)) == :ok
+    end
+
+    test "renames an entity whose shorter names are held by its other members" do
+      add_attribute = %{op: :add_attribute, entity_type: MyApp.TaskItem, type: :enum, line: 4}
+
+      create =
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.TaskItem, line: 3},
+          Map.merge(add_attribute, %{name: :item_status, opts: [values: [:early, :never]]}),
+          Map.merge(add_attribute, %{name: :status, opts: [values: [:soon, :late]]})
+        ])
+
+      model = apply_pending([create], Model.empty(), @context)
+
+      rename =
+        migration("20260813142237000", [
+          %{op: :rename_entity_type, from: MyApp.TaskItem, to: MyApp.Task, line: 3}
+        ])
+
+      post_model = apply_pending([rename], model, @context)
+
+      assert check_drift!(Mapper.derive_from_model!(post_model)) == :ok
+    end
+
+    test "renames an attribute in a key whose new index name another key's index holds" do
+      add_attribute = %{
+        op: :add_attribute,
+        entity_type: MyApp.Task,
+        type: :integer,
+        opts: [],
+        line: 4
+      }
+
+      add_unique = %{op: :add_unique, entity_type: MyApp.Task, opts: [], line: 5}
+
+      create =
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 3},
+          Map.put(add_attribute, :name, :a),
+          Map.put(add_attribute, :name, :q),
+          Map.put(add_attribute, :name, :z),
+          Map.put(add_unique, :fields, [:a, :q]),
+          Map.put(add_unique, :fields, [:a, :z, :q])
+        ])
+
+      model = apply_pending([create], Model.empty(), @context)
+
+      rename =
+        migration("20260813142237000", [
+          %{op: :rename_attribute, entity_type: MyApp.Task, from: :a, to: :a_z, line: 3}
+        ])
+
+      post_model = apply_pending([rename], model, @context)
+
+      assert check_drift!(Mapper.derive_from_model!(post_model)) == :ok
+    end
+
     test "leaves the earlier files applied when a later one refuses" do
       create =
         migration("20260813091522000", [

@@ -5,7 +5,7 @@ defmodule Hologram.Compiler.BodyAtomsTest do
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.SharedNames
-  alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.JsCode
   alias Hologram.Test.BytecodeRunner
 
   @ports_dir Path.expand("../../../../assets/js/erlang", __DIR__)
@@ -241,7 +241,7 @@ defmodule Hologram.Compiler.BodyAtomsTest do
     end
   end
 
-  describe "list/1 with code encoded from Elixir" do
+  describe "list/1 with code compiled from Elixir" do
     test "names in functions" do
       module = random_module()
 
@@ -264,25 +264,29 @@ defmodule Hologram.Compiler.BodyAtomsTest do
         :code.delete(module)
       end)
 
-      names = list(BytecodeRunner.ir_js([{module, binary}]))
+      names =
+        binary
+        |> BeamFile.read()
+        |> list_compiled([])
 
-      for name <- ["archived", "Elixir.Aaa.Bbb", "Elixir.Aaa.Ccc", "h", "l", "sql"] do
-        assert name in names
-      end
+      for name <- ["h", "sql"], do: assert(name in names)
+
+      # The module's constants make these as the JS loads.
+      for name <- ["archived", "Elixir.Aaa.Bbb", "l"], do: refute(name in names)
 
       for name <- ["f", "g", "k", Atom.to_string(module)], do: refute(name in names)
     end
 
     test "the key of a waiting version" do
-      js = Encoder.encode_waiting_remote_call("Elixir_Aaa", {Aaa, :f, 1}, "x", MapSet.new())
+      js = JsCode.encode_waiting_remote_call("Elixir_Aaa", {Aaa, :f, 1}, "x", MapSet.new())
 
       assert js =~ "@async"
       assert list(js) == ["f"]
     end
 
     test "a waiting version looked up when the code runs" do
-      class_js = Encoder.encode_module_ref(:aaa, :m)
-      js = Encoder.encode_waiting_remote_call(class_js, {:aaa, :f, 1}, "x", MapSet.new())
+      class_js = JsCode.encode_module_ref(:aaa, :m)
+      js = JsCode.encode_waiting_remote_call(class_js, {:aaa, :f, 1}, "x", MapSet.new())
 
       assert js =~ "Interpreter.waitingFunction("
       assert list(js) == ["aaa", "f"]
@@ -311,10 +315,10 @@ defmodule Hologram.Compiler.BodyAtomsTest do
             "żółć",
             "日本"
           ] do
-        assert list("Type.atom(#{Encoder.encode_as_string(text)})") == [text]
-        assert list("$Type_atom(#{Encoder.encode_as_string(text)})") == [text]
+        assert list("Type.atom(#{JsCode.encode_as_string(text)})") == [text]
+        assert list("$Type_atom(#{JsCode.encode_as_string(text)})") == [text]
 
-        key_js = Encoder.encode_as_string(text <> "/1")
+        key_js = JsCode.encode_as_string(text <> "/1")
         assert list("Erlang[#{key_js}](x0)") == [text]
       end
     end
@@ -373,9 +377,9 @@ defmodule Hologram.Compiler.BodyAtomsTest do
           return "in_port";
         });
 
-      Interpreter.defineElixirFunction("Bbb", "k", 0, "public", [
-        Type.bitstring("not_in_port"),
-      ]);
+      Interpreter.defineManuallyPortedFunction("Bbb", "k/0", "public", () => {
+          return "not_in_port";
+        });
       """
 
       assert list(js) == ["in_port"]
@@ -393,7 +397,7 @@ defmodule Hologram.Compiler.BodyAtomsTest do
     end
 
     test "a port of the runtime" do
-      js = Encoder.encode_erlang_function(:erts_internal, :port_info, 1, @ports_dir)
+      js = JsCode.encode_erlang_function(:erts_internal, :port_info, 1, @ports_dir)
 
       assert list(js) == ["badarg", "undefined"]
     end

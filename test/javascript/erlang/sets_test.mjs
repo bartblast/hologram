@@ -6,6 +6,7 @@ import {
   assertBoxedErrorAsync,
   assertCallbackCantWaitError,
   asyncFunFixture,
+  clauseFunFixture,
   waitingFunFixture,
   buildErlangErrorMsg,
   buildFunctionClauseErrorMsg,
@@ -55,7 +56,7 @@ describe("Erlang_Sets", () => {
   describe("filter/2", () => {
     const filter_2 = Erlang_Sets["filter/2"];
 
-    const fun = Type.anonymousFunction(
+    const fun = clauseFunFixture(
       1,
       [
         {
@@ -76,7 +77,7 @@ describe("Erlang_Sets", () => {
     });
 
     it("returns an empty set if the predicate filters out all elements", () => {
-      const filterAllFun = Type.anonymousFunction(
+      const filterAllFun = clauseFunFixture(
         1,
         [
           {
@@ -96,7 +97,7 @@ describe("Erlang_Sets", () => {
     });
 
     it("returns the same set if the predicate matches all elements", () => {
-      const matchAllFun = Type.anonymousFunction(
+      const matchAllFun = clauseFunFixture(
         1,
         [
           {
@@ -135,7 +136,7 @@ describe("Erlang_Sets", () => {
     });
 
     it("raises FunctionClauseError if the first argument is an anonymous function with wrong arity", () => {
-      const wrongArityFun = Type.anonymousFunction(
+      const wrongArityFun = clauseFunFixture(
         2,
         [
           {
@@ -178,7 +179,7 @@ describe("Erlang_Sets", () => {
     });
 
     it("raises ErlangError if the predicate does not return a boolean", () => {
-      const badFun = Type.anonymousFunction(
+      const badFun = clauseFunFixture(
         1,
         [
           {

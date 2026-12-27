@@ -3,6 +3,7 @@ defmodule Hologram.ControllerWriteTest do
   # instance cross-check reads the registry.
   use Hologram.Test.FixtureDatabaseCase, async: false
 
+  import ExUnit.CaptureLog
   import Hologram.Controller
 
   alias Hologram.Auth
@@ -13,6 +14,7 @@ defmodule Hologram.ControllerWriteTest do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
+  alias Hologram.Realtime.InstanceToken
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
   alias Hologram.Runtime.CSRFProtection
@@ -24,6 +26,7 @@ defmodule Hologram.ControllerWriteTest do
   alias Hologram.Test.Fixtures.Entity.Module20
   alias Hologram.Test.Fixtures.WriteBatch.Module1, as: WriteBatchModule1
   alias Hologram.Test.Fixtures.WriteBatch.Module2, as: WriteBatchModule2
+  alias Hologram.WriteBatch.Body, as: WriteBatchBody
 
   defmodule LiveReloadStub do
     use GenServer
@@ -89,6 +92,16 @@ defmodule Hologram.ControllerWriteTest do
     }
   end
 
+  defp compressed_cookie_value do
+    encoded =
+      "a"
+      |> String.duplicate(1_000)
+      |> :erlang.term_to_binary(compressed: 9)
+      |> Base.encode64(padding: false)
+
+    "%H" <> encoded
+  end
+
   defp create_counter(count) do
     %{count: count}
     |> Module20.new()
@@ -115,6 +128,7 @@ defmodule Hologram.ControllerWriteTest do
       "batch_id" => Entity.generate_id(),
       "data_model_digest" => Keyword.get(opts, :data_model_digest, Model.digest()),
       "instance_id" => @instance_id,
+      "instance_token" => InstanceToken.issue(@instance_id),
       "replica_id" => replica_id,
       "seq" => 1,
       "writes" => writes
@@ -220,6 +234,30 @@ defmodule Hologram.ControllerWriteTest do
       assert EntityOperations.get(WriteBatchModule2, id) != nil
     end
 
+    test "leaves out a cookie holding a compressed term" do
+      id = Entity.generate_id()
+
+      body =
+        [public_write(id)]
+        |> envelope()
+        |> Map.put("actor_key", Auth.actor_key(nil))
+        |> Jason.encode!()
+
+      {conn, log} =
+        with_log(fn ->
+          :post
+          |> Plug.Test.conn("/hologram/write", body)
+          |> Plug.Test.init_test_session(@anonymous_session)
+          |> Plug.Conn.put_req_header("cookie", "my_cookie_name=#{compressed_cookie_value()}")
+          |> put_csrf_header(@masked_csrf_token)
+          |> handle_write_request()
+        end)
+
+      assert conn.status == 200
+      assert EntityOperations.get(WriteBatchModule2, id) != nil
+      assert log =~ ~s(cookie "my_cookie_name" was left out)
+    end
+
     test "names the identity on a batch it applies" do
       conn = post_batch(envelope([public_write(Entity.generate_id())]))
 
@@ -255,6 +293,25 @@ defmodule Hologram.ControllerWriteTest do
       assert [tag] = Plug.Conn.get_resp_header(conn, "hologram-identity-tag")
       assert tag == Session.identity_tag(conn)
       refute String.starts_with?(tag, "none.")
+    end
+
+    # A 403 here would make the client replace its pair, which isn't what's wrong.
+    test "answers a conflict without the token of the instance and applies nothing" do
+      for token <- [nil, "", @instance_id, InstanceToken.issue("other-instance-id")] do
+        replica_id = UUID.uuid4()
+
+        raw =
+          [public_write(Entity.generate_id())]
+          |> envelope(replica_id: replica_id)
+          |> Map.put("instance_token", token)
+
+        {conn, log} = with_log(fn -> post_batch(raw) end)
+
+        assert conn.halted == true
+        assert conn.status == 409
+        assert log =~ "write request instance token check failed"
+        assert oplog_actor_ids(replica_id) == []
+      end
     end
 
     test "applies the batch under the session's user" do
@@ -518,12 +575,42 @@ defmodule Hologram.ControllerWriteTest do
       assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-limit") == [
                Integer.to_string(Hologram.max_write_batch_size())
              ]
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-memory-limit") == []
     end
 
-    test "names no batch limit on a body that is no JSON object" do
+    test "answers a body that takes too much memory to decode as too large, naming the memory limit" do
+      body = ~s({"writes":[) <> String.duplicate("{},", 2_600_000) <> "{}]}"
+      assert byte_size(body) < Hologram.max_write_batch_size()
+
+      conn = post_body(body)
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 413
+      assert conn.resp_body == "Content Too Large"
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-limit") == []
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-memory-limit") == [
+               "128000000"
+             ]
+    end
+
+    test "names the memory limit that a raised batch limit gives" do
+      put_app_env(:sync, max_write_batch_size: 8_100_000)
+
+      conn = post_body(~s({"writes":[) <> String.duplicate("{},", 2_600_000) <> "{}]}")
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-memory-limit") == [
+               "129600000"
+             ]
+    end
+
+    test "names no limit on a body that is no JSON object" do
       conn = post_body("[1]")
 
       assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-limit") == []
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-memory-limit") == []
     end
 
     test "answers a body that stopped arriving as a timeout" do
@@ -602,6 +689,25 @@ defmodule Hologram.ControllerWriteTest do
       assert conn.state == :sent
       assert conn.status == 403
       assert conn.resp_body == "Forbidden"
+    end
+
+    test "decodes no body without a valid CSRF token" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(WriteBatchBody)
+
+      body =
+        [public_write(Entity.generate_id())]
+        |> envelope()
+        |> Jason.encode!()
+
+      mfa = {WriteBatchBody, :decode, 1}
+
+      assert count_calls(mfa, fn -> post_body(body) end) == 1
+
+      assert count_calls(mfa, fn ->
+               conn = post_body(body, @anonymous_session, csrf_token: nil)
+               assert conn.status == 403
+             end) == 0
     end
 
     test "refuses a batch with no CSRF token" do

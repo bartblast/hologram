@@ -24,16 +24,13 @@ IR PLT          1.48      675.67 ms    ±10.27%      645.65 ms      844.92 ms
 
 ```
 Name                           ips        average  deviation         median         99th %
-build_app_versions/1         14.40       69.47 ms     ±1.86%       69.16 ms       79.84 ms
+build_app_versions/1        127.37        7.85 ms    ±71.20%        6.32 ms       32.54 ms
 ```
 
 
-### ✅ compiler » build_call_graph_1
+### compiler » build_bundle_call_graph!_2
 
-```
-Name                         ips        average  deviation         median         99th %
-build_call_graph/1          1.40      712.53 ms     ±4.91%      719.47 ms      746.02 ms
-```
+No result yet, run `benchmarks/elixir/compiler/build_bundle_call_graph!_2/run.exs`.
 
 
 ### ✅ compiler » build_ir_plt_0
@@ -86,12 +83,9 @@ build_module_metadata/1        372.80        2.68 ms    ±10.54%        2.55 ms 
 ```
 
 
-### ✅ compiler » build_page_js_5
+### compiler » build_page_js_4
 
-```
-Name                      ips        average  deviation         median         99th %
-build_page_js/5        233.59        4.28 ms    ±12.15%        4.30 ms        5.32 ms
-```
+No result yet, run `benchmarks/elixir/compiler/build_page_js_4/run.exs`.
 
 
 ### ✅ compiler » build_sync_constants_3
@@ -172,37 +166,14 @@ list_runtime_mfas/1        308.21        3.24 ms    ±11.32%        3.13 ms     
 ```
 
 
-### ✅ compiler » call_graph » patch_3
+### compiler » call_graph » patch_2
 
-```
-Name                                         ips        average  deviation         median         99th %
-no module changes                       17733.43      0.0564 ms    ±21.76%      0.0513 ms      0.0919 ms
-1 module added                          10980.55      0.0911 ms    ±12.24%      0.0884 ms       0.119 ms
-1 module removed                           91.52       10.93 ms    ±96.67%        4.12 ms       27.26 ms
-1 module edited                            82.97       12.05 ms    ±76.76%        6.90 ms       29.56 ms
-1 added, 1 removed, 1 edited               78.18       12.79 ms    ±65.49%        9.01 ms       33.07 ms
-3 added, 3 removed, 3 edited               44.10       22.67 ms    ±43.10%       17.50 ms       41.41 ms
-10 added, 10 removed, 10 edited            18.58       53.83 ms    ±17.12%       50.19 ms       71.67 ms
-1% added, 1% removed, 1% edited             9.25      108.09 ms     ±9.95%      101.86 ms      126.58 ms
-100% modules added                          5.31      188.48 ms     ±5.70%      187.78 ms      218.36 ms
-100% modules removed                        0.52     1917.03 ms     ±1.44%     1912.47 ms     1957.76 ms
-33% added, 33% removed, 34% edited          0.51     1954.29 ms     ±0.73%     1958.86 ms     1970.03 ms
-100% modules edited                        0.147     6779.83 ms     ±0.65%     6779.83 ms     6811.00 ms
+No result yet, run `benchmarks/elixir/compiler/call_graph/patch_2/run.exs`.
 
-Comparison: 
-no module changes                       17733.43
-1 module added                          10980.55 - 1.61x slower +0.0347 ms
-1 module removed                           91.52 - 193.76x slower +10.87 ms
-1 module edited                            82.97 - 213.73x slower +12.00 ms
-1 added, 1 removed, 1 edited               78.18 - 226.82x slower +12.73 ms
-3 added, 3 removed, 3 edited               44.10 - 402.10x slower +22.62 ms
-10 added, 10 removed, 10 edited            18.58 - 954.58x slower +53.77 ms
-1% added, 1% removed, 1% edited             9.25 - 1916.86x slower +108.04 ms
-100% modules added                          5.31 - 3342.33x slower +188.42 ms
-100% modules removed                        0.52 - 33995.56x slower +1916.98 ms
-33% added, 33% removed, 34% edited          0.51 - 34656.31x slower +1954.24 ms
-100% modules edited                        0.147 - 120229.58x slower +6779.77 ms
-```
+
+### compiler » call_graph » patch_erlang_modules_3
+
+No result yet, run `benchmarks/elixir/compiler/call_graph/patch_erlang_modules_3/run.exs`.
 
 
 ### ✅ compiler » call_graph » remove_manually_ported_mfas_1
@@ -250,20 +221,14 @@ server_callback_analysis_by_templatable/3        8.67 K      115.31 μs   ±132.
 ```
 
 
-### ✅ compiler » create_page_entry_files_6
+### compiler » create_page_entry_files_5
 
-```
-Name                                ips        average  deviation         median         99th %
-create_page_entry_files/6          5.01      199.73 ms     ±5.64%      199.33 ms      219.27 ms
-```
+No result yet, run `benchmarks/elixir/compiler/create_page_entry_files_5/run.exs`.
 
 
-### ✅ compiler » create_runtime_entry_file_6
+### compiler » create_runtime_entry_file_5
 
-```
-Name                                  ips        average  deviation         median         99th %
-create_runtime_entry_file/6          7.44      134.38 ms    ±13.61%      127.08 ms      220.30 ms
-```
+No result yet, run `benchmarks/elixir/compiler/create_runtime_entry_file_5/run.exs`.
 
 
 ### ✅ compiler » diff_module_info_plts_2
@@ -299,37 +264,6 @@ no module changes                         681.88 - 2.25x slower +0.81 ms
 ```
 
 
-### ✅ compiler » encode_reachable_functions_5
-
-```
-Name                                   ips        average  deviation         median         99th %
-encode_reachable_functions/5         50.59       19.77 ms     ±6.44%       19.53 ms       24.89 ms
-```
-
-
-### ✅ compiler » encoder » encode_term!_1
-
-```
-Name                                     ips        average  deviation         median         99th %
-10 KB of text                       12272.69      0.0815 ms    ±11.11%      0.0769 ms       0.109 ms
-200 KB binary that is not text       2656.65        0.38 ms     ±8.84%        0.36 ms        0.47 ms
-80 KB of text                        1524.40        0.66 ms     ±2.12%        0.65 ms        0.71 ms
-256 KB of non-ASCII text              680.95        1.47 ms     ±0.85%        1.47 ms        1.51 ms
-160 KB of text                        610.33        1.64 ms    ±28.48%        1.62 ms        1.77 ms
-320 KB of text                        323.23        3.09 ms     ±1.00%        3.09 ms        3.18 ms
-640 KB of text                        144.64        6.91 ms     ±2.55%        6.93 ms        7.39 ms
-
-Comparison: 
-10 KB of text                       12272.69
-200 KB binary that is not text       2656.65 - 4.62x slower +0.29 ms
-80 KB of text                        1524.40 - 8.05x slower +0.57 ms
-256 KB of non-ASCII text              680.95 - 18.02x slower +1.39 ms
-160 KB of text                        610.33 - 20.11x slower +1.56 ms
-320 KB of text                        323.23 - 37.97x slower +3.01 ms
-640 KB of text                        144.64 - 84.85x slower +6.83 ms
-```
-
-
 ### ✅ compiler » list_reach_by_page_2
 
 ```
@@ -354,13 +288,13 @@ do load        0.22 K - 326.65x slower +4.53 ms
 ### ✅ compiler » validate_operations!_4
 
 ```
-Name                      ips        average  deviation         median         99th %
-one edited page        161.27        6.20 ms     ±1.66%        6.15 ms        6.45 ms
-every caller           154.19        6.49 ms     ±6.27%        6.40 ms        7.11 ms
+Name                          ips        average  deviation         median         99th %
+one edited page            5.77 K       0.173 ms   ±129.02%       0.156 ms        0.39 ms
+every asking module        0.24 K        4.24 ms    ±41.11%        3.87 ms       10.73 ms
 
 Comparison: 
-one edited page        161.27
-every caller           154.19 - 1.05x slower +0.29 ms
+one edited page            5.77 K
+every asking module        0.24 K - 24.45x slower +4.06 ms
 ```
 
 
