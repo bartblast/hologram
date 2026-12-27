@@ -370,6 +370,26 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Leaves the given modules as the only pages and broadcast callers in the given module info PLT, so
+  that a walk of a call graph over it starts from their entries and the runtime's, not from every
+  page of the test build. The other pages count as plain modules everywhere the graph asks, so a link
+  to one doesn't bring its route and params functions. Changes the PLT in place and returns it, so
+  clone a shared one first.
+  """
+  @spec keep_walk_entries(PLT.t(), [module]) :: PLT.t()
+  def keep_walk_entries(module_info_plt, modules) do
+    pages = PLT.keys(module_info_plt, %{page?: true})
+    broadcast_callers = PLT.keys(module_info_plt, %{broadcast_caller?: true})
+
+    for module <- Enum.uniq(pages ++ broadcast_callers) -- modules do
+      info = PLT.get!(module_info_plt, module)
+      PLT.put(module_info_plt, module, %{info | broadcast_caller?: false, page?: false})
+    end
+
+    module_info_plt
+  end
+
+  @doc """
   Returns a new entity of the Module53 or Module54 key fixture, with every field that sets one of
   its keys apart filled with a value of its own unless the given values name it. Nil counts as a
   value in a key, so two rows leaving those fields out would repeat every key they don't otherwise
