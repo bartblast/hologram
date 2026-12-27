@@ -29,8 +29,10 @@ defmodule Hologram.Test.OtpModules do
   missing edge to a function the code looks for with `function_exported/3` either.
 
   Elixir modules are left out, except the ones in the `:elixir_modules` option, which are followed
-  and cut like the Erlang ones. One that is reached by its name brings the callbacks OTP calls on it
-  (see `Hologram.Compiler.CallGraph.otp_vertex/1`). A call of a function of one that was left out
+  and cut like the Erlang ones. One that is reached by its name brings the callbacks of the OTP
+  behaviours it declares (see `Hologram.Compiler.CallGraph.otp_vertex/1`), and one that a server is
+  started with brings the callbacks it doesn't declare too (see
+  `Hologram.Compiler.CallGraph.server_vertex/1`). A call of a function of one that was left out
   raises like a call of a function that was cut out. An edge to it doesn't show whether the code past
   it is reached.
 
