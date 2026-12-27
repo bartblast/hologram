@@ -950,9 +950,9 @@ defmodule Hologram.Migration.Generator do
   # below: the blocks asking for a fill come after the others. A block a suggested backfill reads an
   # attribute of comes below the one asking, with the fill blocks. A create backfill is refused when
   # it leaves out a member its target requires where it stands, and the target's own block can have
-  # to stay below it. So the lines relaxing a required member or taking a to-one away go to a block
-  # of their own above the fills, and below the creations, since a to-one turning into a to-many can
-  # target a created type.
+  # to stay below it. So lines relaxing a required member or taking a to-one away go to a block
+  # of their own above the fills, and below the creations, since a to-one changing its target or
+  # turning into a to-many can target a created type.
   # What the global roles extend changes above all of it when a question asks about those roles.
   defp group_sections(plan) do
     {entity_ops, flat_ops} = Enum.split_with(plan.ops, &block_op?/1)
@@ -1052,12 +1052,13 @@ defmodule Hologram.Migration.Generator do
 
   defp empty_block?({:block, _entity_type, ops, questions}), do: ops == [] and questions == []
 
-  # The lines of a block that go above the fills, and the rest of it. The relaxations always go. In a
-  # block asking a fill the others stay, since its own backfill can read what a retarget, a delete or
-  # a to-one turning into a to-many takes away. In one that's only read nothing they take away is
-  # read, as a path goes through the asking type's own to-ones, so its deletes and to-manies go too,
-  # with the key deletes they need. A retarget stays there as well: it leaves the to-one required, so
-  # no create gains from it going up. What a withheld key names waits for the answer deleting the key.
+  # The lines of a block that go above the fills, and the rest of it. What relaxes?/1 accepts always
+  # goes. In a block asking a fill the others stay, since its own backfill can read what a retarget, a
+  # delete or a to-one turning into a to-many takes away. In one that's only read no path reads what
+  # these take away, as it goes through the asking type's own to-ones, so its relationship deletes,
+  # its to-manies and the retargets making a to-one optional go too, with the key deletes they need.
+  # A retarget leaving the to-one required stays there as well, as no create gains from it going up.
+  # What a withheld key names waits for the answer deleting the key.
   defp split_early({:block, entity_type, ops, questions}) do
     {relaxations, kept_ops} = Enum.split_with(ops, &relaxes?/1)
     movable_ops = if asks_fill?(questions), do: [], else: movable_ops(kept_ops, questions)
@@ -1077,13 +1078,15 @@ defmodule Hologram.Migration.Generator do
           do: field
 
     Enum.filter(ops, fn op ->
-      (op.op == :delete_relationship or widens?(op)) and op.name not in withheld_fields
+      (op.op == :delete_relationship or widens?(op) or retargets_to_optional?(op)) and
+        op.name not in withheld_fields
     end)
   end
 
-  # A change making a member optional, whatever else it changes of a to-one but its type. A create
-  # above it would have to give the member. A retarget isn't one, an optional one included: the
-  # block's own backfill can read through the old target.
+  # A change making an attribute optional and nothing else, or a to-one, whatever else it changes but
+  # its type. A create above it would have to give the member. An attribute changing something else in
+  # the same line stays in its block. A retarget isn't one, an optional one included: the block's own
+  # backfill can read through the old target.
   defp relaxes?(%{op: :update_attribute, changes: [optional: true]}), do: true
 
   defp relaxes?(%{op: :update_relationship, changes: changes}) do
@@ -1091,6 +1094,12 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp relaxes?(_op), do: false
+
+  defp retargets_to_optional?(%{op: :update_relationship, changes: changes}) do
+    Keyword.get(changes, :optional) == true and Keyword.has_key?(changes, :type)
+  end
+
+  defp retargets_to_optional?(_op), do: false
 
   # An answer about roles can delete one that a surviving role stops extending, and the replay
   # refuses the delete of a role still extended, so the ops changing what a role extends go above

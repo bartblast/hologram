@@ -1411,7 +1411,16 @@ defmodule Hologram.Migration.GeneratorTest do
            Map.put(ring, MyApp.Zone, %{
              attributes: zone_fields,
              relationships: [{:boss, [MyApp.Order], []}]
-           }), [], ring_edits}
+           }), [], ring_edits},
+          {"an extract into a target whose to-one turns optional with a new target, in a ring with a merge from it",
+           "extract_ring_retarget", [create_ring],
+           Map.merge(ring, %{
+             MyApp.Depot => %{},
+             MyApp.Zone => %{
+               attributes: zone_fields,
+               relationships: [{:boss, MyApp.Depot, [optional: true]}]
+             }
+           }), ["    update_relationship :boss, optional: true, type: MyApp.Depot\n"], ring_edits}
         ] do
       @tag :database
       test "writes a draft whose answer stands: #{label}" do
