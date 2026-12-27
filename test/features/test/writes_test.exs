@@ -308,6 +308,12 @@ defmodule HologramFeatureTests.WritesTest do
     |> Enum.find(&(&1.email == "session@example.com"))
   end
 
+  # The user's row as stored. DB.read reads a sequence number as nil until it's final, so two reads
+  # of an unchanged row can differ.
+  defp stored_user(id) do
+    EntityOperations.get(User, id)
+  end
+
   feature "applies a batch posted from the page and shows its row through the stream, not a reload",
           %{session: session} do
     session = log_in(session)
@@ -346,7 +352,7 @@ defmodule HologramFeatureTests.WritesTest do
 
   feature "refuses a batch that deletes the session's user", %{session: session} do
     session = log_in(session)
-    user = session_user()
+    user = stored_user(session_user().id)
 
     post_batch(session, 1, [delete_user_write(user.id)])
 
@@ -356,7 +362,7 @@ defmodule HologramFeatureTests.WritesTest do
     assert response["rejection_write_index"] == 0
     assert response["rejection_reason"] =~ Validator.user_delete_message(User)
 
-    assert session_user() == user
+    assert stored_user(user.id) == user
   end
 
   feature "applies a batch that arrives twice once", %{session: session} do
@@ -901,24 +907,24 @@ defmodule HologramFeatureTests.WritesTest do
 
   feature "refuses deleting the session's user in a command", %{session: session} do
     session = log_in(session)
-    user = session_user()
+    user = stored_user(session_user().id)
 
     session
     |> click(button("Delete own user"))
     |> assert_text(css("#result"), Validator.user_delete_message(User))
 
-    assert session_user() == user
+    assert stored_user(user.id) == user
   end
 
   feature "refuses deleting a trusted user in a command", %{session: session} do
     session = log_in(session)
-    user = session_user()
+    user = stored_user(session_user().id)
 
     session
     |> click(button("Delete trusted user"))
     |> assert_text(css("#result"), Validator.user_delete_message(User))
 
-    assert session_user() == user
+    assert stored_user(user.id) == user
   end
 
   feature "refuses putting a relationship as an attribute in the browser", %{session: session} do
