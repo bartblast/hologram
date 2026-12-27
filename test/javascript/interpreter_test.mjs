@@ -9033,6 +9033,89 @@ describe("Interpreter", () => {
       });
     });
 
+    describe("structs option", () => {
+      // The keys are sorted, as their order on the server depends on the VM
+      const inspectWithStructs = (term, structs, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList([
+            [Type.atom("structs"), Type.boolean(structs)],
+            [
+              Type.atom("custom_options"),
+              Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+            ],
+            ...Object.entries(opts).map(([name, value]) => [
+              Type.atom(name),
+              value,
+            ]),
+          ]),
+        );
+
+      it("false, prints a range as a map", () => {
+        assert.equal(
+          inspectWithStructs(Type.range(1, 2, 1), false),
+          "%{__struct__: Range, first: 1, last: 2, step: 1}",
+        );
+      });
+
+      it("false, prints nested ranges as maps", () => {
+        const range = Type.range(1, 2, 1);
+
+        const term = Type.list([
+          range,
+          Type.tuple([Type.range(3, 4, 5)]),
+          Type.map([[Type.atom("a"), range]]),
+          Type.mapPut(range, Type.atom("last"), Type.range(3, 4, 1)),
+        ]);
+
+        assert.equal(
+          inspectWithStructs(term, false),
+          "[%{__struct__: Range, first: 1, last: 2, step: 1}, {%{__struct__: Range, first: 3, last: 4, step: 5}}, %{a: %{__struct__: Range, first: 1, last: 2, step: 1}}, %{__struct__: Range, first: 1, last: %{__struct__: Range, first: 3, last: 4, step: 1}, step: 1}]",
+        );
+      });
+
+      it("false, with limit", () => {
+        const term = Type.list([Type.range(1, 2, 1), Type.integer(3)]);
+
+        for (const [limit, expected] of [
+          [1, "[%{...}, ...]"],
+          [3, "[%{__struct__: Range, first: 1, ...}, ...]"],
+          [5, "[%{__struct__: Range, first: 1, last: 2, step: 1}, ...]"],
+        ]) {
+          assert.equal(
+            inspectWithStructs(term, false, {limit: Type.integer(limit)}),
+            expected,
+          );
+        }
+      });
+
+      it("false, with base", () => {
+        assert.equal(
+          inspectWithStructs(Type.range(10, 255, 5), false, {
+            base: Type.atom("hex"),
+          }),
+          "%{__struct__: Range, first: 0xA, last: 0xFF, step: 0x5}",
+        );
+      });
+
+      it("false, with pretty and width", () => {
+        assert.equal(
+          inspectWithStructs(Type.range(1, 2, 1), false, {
+            pretty: Type.boolean(true),
+            width: Type.integer(20),
+          }),
+          "%{\n  __struct__: Range,\n  first: 1,\n  last: 2,\n  step: 1\n}",
+        );
+      });
+
+      it("true, prints a range as a range", () => {
+        assert.equal(
+          inspectWithStructs(Type.list([Type.range(1, 2, 1)]), true),
+          "[1..2]",
+        );
+      });
+    });
+
     describe("refused options", () => {
       const list = Type.list([Type.integer(1)]);
 
@@ -9391,6 +9474,38 @@ describe("Interpreter", () => {
             buildCaseClauseErrorMsg(option),
           );
         }
+      });
+
+      it("raises BadBooleanError if structs isn't a boolean and a struct is printed", () => {
+        const range = Type.range(1, 2, 1);
+
+        for (const structs of [Type.nil(), Type.integer(1), Type.atom("abc")]) {
+          for (const term of [
+            range,
+            Type.list([range]),
+            Type.struct("Abc", []),
+            Type.map([[Type.atom("__struct__"), Type.nil()]]),
+          ]) {
+            assertBoxedError(
+              () => inspectWith(term, {structs}),
+              "BadBooleanError",
+              `expected a boolean on left-side of "and", got:\n\n    ${Interpreter.inspect(structs)}\n`,
+            );
+          }
+        }
+      });
+
+      it("doesn't read structs when no map has an atom in __struct__", () => {
+        const term = Type.tuple([
+          Type.map(),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.map([[Type.atom("__struct__"), Type.integer(2)]]),
+        ]);
+
+        assert.equal(
+          inspectWith(term, {structs: Type.nil()}),
+          "{%{}, %{a: 1}, %{__struct__: 2}}",
+        );
       });
     });
 

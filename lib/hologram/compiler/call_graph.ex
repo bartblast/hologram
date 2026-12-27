@@ -1073,6 +1073,7 @@ defmodule Hologram.Compiler.CallGraph do
     ],
     inspector_class: [
       {IO, :warn, 1},
+      {:erlang, :error, 1},
       {:erlang, :float_to_binary, 2},
       {:lists, :keyfind, 3},
       {:lists, :sort, 1}

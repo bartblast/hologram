@@ -492,6 +492,24 @@ export default class Inspector {
     );
   }
 
+  // Whether a map is a struct, one whose __struct__ is an atom, that the structs option doesn't turn
+  // into a plain map. Any other map doesn't read the option.
+  // Based on Inspect.Algebra.to_doc_with_opts/2
+  // Deps: [:erlang.error/1]
+  static #isFormattedStruct(term, {structs}) {
+    const module = Type.mapGet(term, Type.atom("__struct__"));
+
+    if (module === undefined || !Type.isAtom(module)) return false;
+
+    if (!Type.isBoolean(structs)) {
+      Erlang["error/1"](
+        Type.tuple([Type.atom("badbool"), Type.atom("and"), structs]),
+      );
+    }
+
+    return Type.isTrue(structs);
+  }
+
   // Whether a list item is one of the characters List.ascii_printable?/2 accepts. Unlike
   // String.printable?/2, it doesn't accept the delete character, 127.
   static #isPrintableAsciiItem(item) {
@@ -687,7 +705,10 @@ export default class Inspector {
 
   // TODO: inspect structs
   static #mapDoc(term, limit, options) {
-    if (Inspector.#isPrintedAsRange(term)) {
+    if (
+      Inspector.#isFormattedStruct(term, options) &&
+      Inspector.#isPrintedAsRange(term)
+    ) {
       return Inspector.#rangeDoc(term, limit);
     }
 
@@ -773,7 +794,7 @@ export default class Inspector {
   // below the next integer, which shows as many items and stays distinct from an integer limit. The
   // base isn't checked: Elixir raises for it only when it prints an integer or a byte. The printable
   // limit isn't checked either: it is a JS number, or null when it isn't an integer or :infinity,
-  // next to its term.
+  // next to its term. The structs option is checked only when a struct is printed.
   // Based on Inspect.Opts.new/1, Kernel.inspect/2 and IO.inspect/3
   static #parseOptions(opts, followsWidthAlways) {
     const values = {
@@ -785,6 +806,7 @@ export default class Inspector {
       limit: Type.integer(Config.inspectLimit()),
       pretty: Type.boolean(false),
       printable_limit: Type.integer(DEFAULT_PRINTABLE_LIMIT),
+      structs: Type.boolean(true),
       width: Type.integer(80),
     };
 
@@ -841,6 +863,7 @@ export default class Inspector {
       limit,
       printableLimit,
       printableLimitTerm: values.printable_limit,
+      structs: values.structs,
       width:
         followsWidthAlways || Type.isTrue(values.pretty)
           ? values.width

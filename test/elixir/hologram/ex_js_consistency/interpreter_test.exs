@@ -25,6 +25,9 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
 
   @char_lists_warning "the :char_lists inspect option is deprecated, use :charlists instead"
 
+  # The order of a map's atom keys on the server depends on the VM.
+  @sorted_maps [custom_options: [sort_maps: true]]
+
   # Gives the text of the term and the text of each char_lists warning. Other tests can write to the
   # same device in the meantime.
   defp inspect_with_char_lists(term, char_lists, opts \\ []) do
@@ -1351,6 +1354,45 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       end
     end
 
+    test "structs option, false, prints a range as a map" do
+      assert Kernel.inspect(1..2, [structs: false] ++ @sorted_maps) ==
+               "%{__struct__: Range, first: 1, last: 2, step: 1}"
+    end
+
+    test "structs option, false, prints nested ranges as maps" do
+      term = [1..2, {3..4//5}, %{a: 1..2}, Map.put(1..2, :last, 3..4)]
+
+      assert Kernel.inspect(term, [structs: false] ++ @sorted_maps) ==
+               "[%{__struct__: Range, first: 1, last: 2, step: 1}, {%{__struct__: Range, first: 3, last: 4, step: 5}}, %{a: %{__struct__: Range, first: 1, last: 2, step: 1}}, %{__struct__: Range, first: 1, last: %{__struct__: Range, first: 3, last: 4, step: 1}, step: 1}]"
+    end
+
+    test "structs option, false, with limit" do
+      opts = [structs: false] ++ @sorted_maps
+      term = [1..2, 3]
+
+      assert Kernel.inspect(term, [limit: 1] ++ opts) == "[%{...}, ...]"
+
+      assert Kernel.inspect(term, [limit: 3] ++ opts) ==
+               "[%{__struct__: Range, first: 1, ...}, ...]"
+
+      assert Kernel.inspect(term, [limit: 5] ++ opts) ==
+               "[%{__struct__: Range, first: 1, last: 2, step: 1}, ...]"
+    end
+
+    test "structs option, false, with base" do
+      assert Kernel.inspect(10..255//5, [structs: false, base: :hex] ++ @sorted_maps) ==
+               "%{__struct__: Range, first: 0xA, last: 0xFF, step: 0x5}"
+    end
+
+    test "structs option, false, with pretty and width" do
+      assert Kernel.inspect(1..2, [structs: false, pretty: true, width: 20] ++ @sorted_maps) ==
+               "%{\n  __struct__: Range,\n  first: 1,\n  last: 2,\n  step: 1\n}"
+    end
+
+    test "structs option, true, prints a range as a range" do
+      assert Kernel.inspect([1..2], [structs: true] ++ @sorted_maps) == "[1..2]"
+    end
+
     # The client's message has no arguments
     test "refused options, raises FunctionClauseError if an option isn't a pair" do
       expected_msg = ~r"^no function clause matching in anonymous fn/2 in Kernel\.struct/2"
@@ -1555,6 +1597,24 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
           Kernel.inspect(%{}, opts)
         end
       end
+    end
+
+    test "refused options, raises BadBooleanError if structs isn't a boolean and a struct is printed" do
+      for structs <- [nil, 1, :abc],
+          term <- [1..2, [1..2], %{__struct__: Abc}, %{__struct__: nil}] do
+        expected_msg =
+          "expected a boolean on left-side of \"and\", got:\n\n    #{Kernel.inspect(structs)}\n"
+
+        assert_error BadBooleanError, expected_msg, fn ->
+          Kernel.inspect(term, structs: wrap_term(structs))
+        end
+      end
+    end
+
+    test "refused options, doesn't read structs when no map has an atom in __struct__" do
+      term = {%{}, %{a: 1}, %{__struct__: 2}}
+
+      assert Kernel.inspect(term, structs: wrap_term(nil)) == "{%{}, %{a: 1}, %{__struct__: 2}}"
     end
   end
 end
