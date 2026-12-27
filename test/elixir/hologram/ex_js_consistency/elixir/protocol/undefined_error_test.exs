@@ -83,6 +83,13 @@ defmodule Hologram.ExJsConsistency.Elixir.Protocol.UndefinedErrorTest do
       assert message(Module1, {1, 2}) == expected_message("Tuple", "{1, 2}")
     end
 
+    test "value wider than 80 columns" do
+      text = String.duplicate("a", 40)
+
+      assert message(Module1, {text, text}) ==
+               expected_message("Tuple", ~s'{"#{text}",\n     "#{text}"}')
+    end
+
     test "with description" do
       assert message(Module1, 123, "my description") ==
                expected_message("Integer, my description", "123")

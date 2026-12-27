@@ -126,11 +126,10 @@ defmodule Hologram.Compiler.CompiledErlang do
   # compiled maps each compiled function to what it calls or refers to, pause_targets maps each one to
   # the functions it calls, or to :pauses (see Hologram.Compiler.Bytecode.PauseTargets), skipped holds
   # every other function the module defines, records? says whether the module defines native records,
-  # otp_callbacks lists the exported functions its OTP behaviours call, also when an Erlang module
-  # doesn't declare that it's a gen_statem (see otp_callbacks/1), and named_types lists the struct
-  # types its BEAM file names, which its digest is worked out from (see digest/4). A manually ported
-  # function of an Elixir module is in both compiled and skipped, and not in pause_targets (see
-  # info/3).
+  # otp_callbacks lists the exported functions OTP calls when the module runs as a server, which the
+  # module doesn't have to declare (see otp_callbacks/1), and named_types lists the struct types
+  # its BEAM file names, which its digest is worked out from (see digest/4). A manually ported function
+  # of an Elixir module is in both compiled and skipped, and not in pause_targets (see info/3).
   @type info :: %{
           beam_md5: binary | nil,
           beam_path: charlist | nil,
@@ -302,7 +301,7 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   @doc """
   Returns which functions of the given module are compiled, with what each of them calls, and
-  which are not, along with the functions that the module's OTP behaviours call (see
+  which are not, along with the functions that OTP calls when the module runs as a server (see
   `Hologram.Compiler.OtpBehaviours`), whether the module defines native records, the struct types it
   names (see `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_named_types/1`), the module's BEAM
   path and digest (see `digest/4`), and the MD5 and the stamp of its BEAM file, which
@@ -626,30 +625,16 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   defp original_fun_identity(instruction, _table), do: instruction
 
-  # The functions of the module that its OTP behaviours call. Erlang takes both spellings of the
-  # attribute.
+  # The functions of the module that OTP calls when the module runs as a server.
   #
-  # The attribute is optional, and modules that a running gen_statem switches to often leave it out,
-  # so an Erlang module that exports callback_mode/0, which every gen_statem module has to, counts as
-  # one without it. The callbacks of a gen_server module or a gen_event handler with no attribute are
-  # still missed, since no export gives such a module away. An Elixir module has to declare the
-  # behaviour, since its edges come from Hologram.Reflection.beam_info/1, which goes by the declared
-  # ones.
-  defp otp_callbacks(%BeamFile{attributes: attributes, exports: exports, module: module}) do
-    declared_behaviours =
-      for {name, modules} <- attributes,
-          name in [:behavior, :behaviour],
-          behaviour <- modules,
-          do: behaviour
-
-    undeclared_statem? =
-      not Reflection.alias?(module) and {:callback_mode, 0} in exports and
-        :gen_statem not in declared_behaviours
-
-    behaviours =
-      if undeclared_statem?, do: [:gen_statem | declared_behaviours], else: declared_behaviours
-
-    OtpBehaviours.callbacks(behaviours, MapSet.to_list(exports))
+  # The behaviour attribute is optional. These are only reached from code that starts a server with the
+  # module or switches a running one to it (see Hologram.Compiler.CallGraph.server_vertex/1 for an
+  # Elixir module and Hologram.Compiler.CallGraph.otp_vertex/1 for an Erlang one), which already shows
+  # that it's a server, so every export that can be a callback counts.
+  defp otp_callbacks(%BeamFile{attributes: attributes, exports: exports}) do
+    attributes
+    |> Keyword.get(:behaviour, [])
+    |> OtpBehaviours.server_callbacks(MapSet.to_list(exports))
   end
 
   # The content of the BEAM file find_beam/2 found, with the stamp to keep for it. The clock must be

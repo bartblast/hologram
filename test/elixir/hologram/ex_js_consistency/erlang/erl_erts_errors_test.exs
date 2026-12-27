@@ -1079,6 +1079,108 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "atomics compare_exchange: args out of range, signed array" do
+      ref = :erts_internal.atomics_new(3, 1)
+      args = [ref, 4, -0x8000000000000001, 0x8000000000000000]
+      stacktrace = [{:atomics, :compare_exchange, args, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "out of range",
+               3 => "out of range",
+               4 => "out of range"
+             }
+    end
+
+    test "atomics compare_exchange: args out of range, unsigned array" do
+      ref = :erts_internal.atomics_new(3, 0)
+      args = [ref, 0, -1, 0x10000000000000000]
+      stacktrace = [{:atomics, :compare_exchange, args, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "out of range",
+               3 => "out of range",
+               4 => "out of range"
+             }
+    end
+
+    test "atomics compare_exchange: highest index and values" do
+      ref = :erts_internal.atomics_new(3, 1)
+      args = [ref, 3, -0x8000000000000000, 0x7FFFFFFFFFFFFFFF]
+      stacktrace = [{:atomics, :compare_exchange, args, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "atomics compare_exchange: wrong reference" do
+      args = [make_ref(), 0, 0x10000000000000000, :a]
+      stacktrace = [{:atomics, :compare_exchange, args, @error_info}]
+
+      # Without an array there is no range to check the values against.
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "invalid atomics reference",
+               2 => "out of range",
+               4 => "not an integer"
+             }
+    end
+
+    test "atomics get: index out of range" do
+      stacktrace = [{:atomics, :get, [:erts_internal.atomics_new(3, 1), 4], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
+    test "atomics info: wrong reference" do
+      stacktrace = [{:atomics, :info, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "invalid atomics reference"
+             }
+    end
+
+    test "atomics new: bad size" do
+      for {size, text} <- [{0, "out of range"}, {1.0, "not an integer"}] do
+        stacktrace = [{:atomics, :new, [size, []], @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => text}
+      end
+    end
+
+    test "atomics new: bad options" do
+      for {options, text} <- [
+            {[:a], "invalid option in list"},
+            {:a, "not a list"},
+            {[{:signed, true} | :a], "not a proper list"}
+          ] do
+        stacktrace = [{:atomics, :new, [0, options], @badopt_error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+                 1 => "out of range",
+                 2 => text
+               }
+      end
+    end
+
+    test "atomics new: size over the limit" do
+      stacktrace = [{:atomics, :new, [0x10000000000000000, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:system_limit, stacktrace) == %{
+               1 => "atomics array size reached a system limit"
+             }
+    end
+
+    test "atomics functions with a value: not integers" do
+      ref = :erts_internal.atomics_new(3, 1)
+
+      for function <- [:add, :add_get, :exchange, :put, :sub, :sub_get] do
+        stacktrace = [{:atomics, function, [ref, 1.0, :a], @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+                 2 => "not an integer",
+                 3 => "not an integer"
+               }
+      end
+    end
+
     test "erlang abs: not a number" do
       stacktrace = [{:erlang, :abs, [:a], @error_info}]
 

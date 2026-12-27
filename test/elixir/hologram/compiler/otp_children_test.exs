@@ -1,7 +1,7 @@
 defmodule Hologram.Compiler.OtpChildrenTest do
   use Hologram.Test.BasicCase, async: true
 
-  import Hologram.Compiler.CallGraph, only: [otp_vertex: 1, otp_vertex?: 1]
+  import Hologram.Compiler.CallGraph, only: [otp_vertex: 1, otp_vertex?: 1, server_vertex: 1]
   import Hologram.Compiler.OtpChildren
 
   alias Hologram.Compiler.CallGraph
@@ -175,14 +175,19 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     test "argument of a function that takes a child or a supervisor's module" do
       for code <- [
             "DynamicSupervisor.start_child(x, MyModule)",
+            "Supervisor.child_spec(MyModule, x)",
+            "Supervisor.start_child(x, MyModule)"
+          ] do
+        assert {code, children(code)} == {code, [otp_vertex(MyModule)]}
+      end
+
+      for code <- [
             "DynamicSupervisor.start_link(MyModule, x)",
             "DynamicSupervisor.start_link(MyModule, x, y)",
-            "Supervisor.child_spec(MyModule, x)",
-            "Supervisor.start_child(x, MyModule)",
             "Supervisor.start_link(MyModule, x)",
             "Supervisor.start_link(MyModule, x, y)"
           ] do
-        assert {code, children(code)} == {code, [otp_vertex(MyModule)]}
+        assert {code, children(code)} == {code, [otp_vertex(MyModule), server_vertex(MyModule)]}
       end
     end
 
@@ -327,7 +332,6 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
     test "module named for another reason" do
       assert children("%Task{owner: x, pid: x, ref: x, mfa: x}") == []
-      assert children("GenServer.start_link(MyServer, x)") == []
       assert children("%{MyServer => 1, server: MyServer}") == []
       assert children("{:ok, MyServer}") == []
       assert children("{MyServer, x, y}") == []
@@ -629,7 +633,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     end
   end
 
-  describe "list/1, servers written in Erlang" do
+  describe "list/1, modules that servers are started with" do
     test "each start function" do
       for {{module, function, arity} = mfa, {index, kind}} <- OtpBehaviours.start_functions() do
         argument = if kind == :new_handler, do: "{:my_server, y}", else: ":my_server"
@@ -659,8 +663,25 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     end
 
     test "Elixir module" do
-      assert children(":gen_server.start_link(MyServer, x, [])") == []
-      assert children(":gen_statem.start_link({:local, :my_name}, MyServer, x, [])") == []
+      assert children(":gen_server.start_link(MyServer, x, [])") == [server_vertex(MyServer)]
+
+      assert children(":gen_statem.start_link({:local, :my_name}, MyServer, x, [])") ==
+               [server_vertex(MyServer)]
+
+      assert children(":gen_event.add_handler(x, MyHandler, y)") == [server_vertex(MyHandler)]
+      assert children("GenServer.start_link(MyServer, x)") == [server_vertex(MyServer)]
+    end
+
+    # The handler with its id could be a child with its arg too.
+    test "Elixir gen_event handler with an id" do
+      assert children(":gen_event.add_handler(x, {MyHandler, 1}, y)") ==
+               [otp_vertex(MyHandler), server_vertex(MyHandler)]
+    end
+
+    test "Elixir module that is only named" do
+      assert children("GenServer.call(MyServer, x)") == []
+      assert children("MyModule.start_link(MyServer, x, [])") == []
+      assert children("[MyServer]") == [otp_vertex(MyServer)]
     end
 
     test "module from a variable" do
@@ -730,7 +751,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
                Enum.sort([otp_vertex(:my_server) | starts])
 
       assert children("start = {:gen_server, :start_link, [MyServer, :ok]}") ==
-               Enum.sort([otp_vertex(MyServer) | starts])
+               Enum.sort([otp_vertex(MyServer), server_vertex(MyServer) | starts])
     end
 
     test "child in the argument of a start function" do
@@ -821,7 +842,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     test "Elixir module" do
       for {tuple, {index, _kind}} <- OtpBehaviours.switch_tuples() do
         code = switch_tuple(tuple, index, "MyServer", "x")
-        assert {code, children(code)} == {code, []}
+        assert {code, children(code)} == {code, [server_vertex(MyServer)]}
       end
     end
 

@@ -185,9 +185,27 @@ export default class Dispatch {
   // Example: $click="aaa{123}bbb"
   // Spec DOM: [text: "aaa", expression: {123}, text: "bbb"],
   // which is equivalent to [{:text, "aaa"}, {:expression, {123}}, {:text, "bbb"}]
+  // Deps: [:erlang._binary_atom_text/2]
   #constructFromMultiChunkSyntaxSpec() {
     const nameBitstring = Renderer.valueDomToBitstring(this.#specDom);
     const nameText = Bitstring.toText(nameBitstring);
+
+    // A value in the name can hold bytes that aren't valid UTF-8, which no atom can have. Raises what
+    // binary_to_atom/2 raises, which for a name that is too long as well is system_limit. The empty
+    // caller keeps the running function's frame in the stacktrace, see JsInterop.atomFromName().
+    if (nameText === false) {
+      const encoding = Type.atom("utf8");
+
+      Interpreter.raiseBifError(
+        Erlang["_binary_atom_text/2"](nameBitstring, encoding).error,
+        "erlang",
+        "binary_to_atom",
+        [nameBitstring, encoding],
+        undefined,
+        null,
+        {},
+      );
+    }
 
     this.name = JsInterop.atomFromName(nameText);
     this.params = Type.map([[Type.atom("event"), this.#eventParam]]);

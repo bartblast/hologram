@@ -1004,6 +1004,25 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
       assert result.open == MapSet.new([{:__changeset__, 0}])
     end
 
+    test "a call in the callbacks of a server counts only when something starts the server" do
+      with_literal = {Module1, :with_literal, 0}
+      runtime_mfas = [@build, with_literal]
+
+      for vertex <- [CallGraph.otp_vertex(Module5), CallGraph.server_vertex(Module5)] do
+        graph = Digraph.add_edge(module_1_graph(), vertex, @build)
+        result = runtime_dynamic_calls(graph, runtime_mfas, PLT.start(), true)
+
+        assert result.open == MapSet.new()
+        assert result.exposed == %{{@build, 0} => MapSet.new([{:__changeset__, 0}])}
+
+        started_graph = Digraph.add_edge(graph, with_literal, vertex)
+        started_result = runtime_dynamic_calls(started_graph, runtime_mfas, PLT.start(), true)
+
+        assert started_result.open == MapSet.new([{:__changeset__, 0}])
+        assert started_result.exposed == %{}
+      end
+    end
+
     test "a child spec of a runtime function counts only with pausable execution on" do
       start_link = {Module5, :start_link, 1}
       runtime_mfas = [start_link, {Module4, :child_with_literal, 0}]

@@ -171,6 +171,26 @@ defmodule HologramFeatureTests.IOTest do
         ["%c|> %cEnum.sum()%c #=>%c 12\n", @faint_css, "", @faint_css, ""]
       ])
     end
+
+    feature "breaks a term wider than 80 columns", %{session: session} do
+      dbg_line = line_of("dbg(Enum.to_list(1..30))")
+      expected_term = inspect(Enum.to_list(1..30), pretty: true, width: 80)
+
+      assert expected_term =~ "\n"
+
+      session
+      |> visit(IOPage)
+      |> record_console("log")
+      |> click(button("Debug wide term"))
+      |> await_printed([
+        [
+          "%c[#{@page_path}:#{dbg_line}: HologramFeatureTests.IOPage.action/3]",
+          "color: #1191b0; font-style: italic"
+        ],
+        # dbg prints an empty line after the term.
+        ["Enum.to_list(1..30)%c #=>%c #{expected_term}\n", @faint_css, ""]
+      ])
+    end
   end
 
   describe "IO.gets/1" do
@@ -199,6 +219,18 @@ defmodule HologramFeatureTests.IOTest do
       |> record_console("log")
       |> click(button("Inspect with label"))
       |> await_printed([[~s(my label: {:a, 1.5, "b"})]])
+    end
+
+    feature "breaks a term wider than 80 columns", %{session: session} do
+      expected_term = inspect(Enum.to_list(1..30), pretty: true, width: 80)
+
+      assert expected_term =~ "\n"
+
+      session
+      |> visit(IOPage)
+      |> record_console("log")
+      |> click(button("Inspect wide term"))
+      |> await_printed([[expected_term]])
     end
 
     feature "raises for a device that doesn't exist", %{session: session} do
