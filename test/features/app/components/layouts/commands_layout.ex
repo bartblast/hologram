@@ -1,11 +1,11 @@
 defmodule HologramFeatureTests.Components.CommandsLayout do
   use Hologram.Component
 
-  alias Hologram.UI.Runtime
-  alias HologramFeatureTests.Components.CommonLayoutStyles
-
   import Hologram.Commons.KernelUtils, only: [inspect: 1]
   import Kernel, except: [inspect: 1]
+
+  alias Hologram.UI.Runtime
+  alias HologramFeatureTests.Components.CommonLayoutStyles
 
   state :result, :any
 

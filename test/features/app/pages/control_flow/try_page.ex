@@ -85,6 +85,7 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
   end
 
   def action(:after_runs_on_failure, _params, _component) do
+    # credo:disable-for-next-line Credo.Check.Readability.PreferImplicitTry
     try do
       raise ArgumentError, "boom"
     after
@@ -93,6 +94,7 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
   end
 
   def action(:after_runs_on_success, _params, _component) do
+    # credo:disable-for-next-line Credo.Check.Readability.PreferImplicitTry
     try do
       :ok
     after
@@ -172,6 +174,7 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
   end
 
   def action(:catch_unmatched_kind, _params, _component) do
+    # credo:disable-for-next-line Credo.Check.Readability.PreferImplicitTry
     try do
       raise RuntimeError, "my message"
     catch
@@ -294,6 +297,7 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
   end
 
   def action(:rescue_reraise, _params, _component) do
+    # credo:disable-for-next-line Credo.Check.Readability.PreferImplicitTry
     try do
       raise ArgumentError, "my message"
     rescue
@@ -302,6 +306,7 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
   end
 
   def action(:rescue_unmatched_module, _params, _component) do
+    # credo:disable-for-next-line Credo.Check.Readability.PreferImplicitTry
     try do
       raise RuntimeError, "my message"
     rescue
