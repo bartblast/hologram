@@ -960,8 +960,9 @@ defmodule Hologram.Migration.Generator do
     {extends_updates, kept_flat_ops} = split_extends_updates(flat_ops, flat_questions)
     {renames, other_flat_ops} = Enum.split_with(kept_flat_ops, &(&1.op == :rename_entity_type))
 
-    read_types =
-      for question <- plan.questions, {:path, target} <- move_ends(question), do: target
+    move_ends = all_move_ends(plan.questions)
+    create_types = for {:create, target} <- move_ends, do: target
+    read_types = for {:path, target} <- move_ends, do: target
 
     ops_by_entity = Enum.group_by(entity_ops, &entity_of/1)
     questions_by_entity = Enum.group_by(block_questions, &entity_of/1)
@@ -980,7 +981,7 @@ defmodule Hologram.Migration.Generator do
         asks_fill?(questions) or entity_type in read_types
       end)
 
-    splits = Enum.map(late_blocks, &split_early/1)
+    splits = Enum.map(late_blocks, &split_early(&1, create_types))
     early_blocks = for {block, _late} <- splits, not empty_block?(block), do: block
     fill_blocks = for {_early, block} <- splits, not empty_block?(block), do: block
 
@@ -1054,14 +1055,20 @@ defmodule Hologram.Migration.Generator do
 
   # The lines of a block that go above the fills, and the rest of it. What relaxes?/1 accepts always
   # goes. In a block asking a fill the others stay, since its own backfill can read what a retarget, a
-  # delete or a to-one turning into a to-many takes away. In one that's only read no path reads what
-  # these take away, as it goes through the asking type's own to-ones, so its relationship deletes,
-  # its to-manies and the retargets making a to-one optional go too, with the key deletes they need.
-  # A retarget leaving the to-one required stays there as well, as no create gains from it going up.
+  # delete or a to-one turning into a to-many takes away. In one that's only read no suggested path
+  # reads what these take away, as it goes through the asking type's own to-ones, so its relationship
+  # deletes and its to-manies go too, with the key deletes they need. A retarget making a to-one
+  # optional goes only when a suggested create adds rows of the type: nothing else gains from it, and
+  # a path the developer writes can read through the old target. One leaving the to-one required
+  # stays, as no create gains from it going up.
   # What a withheld key names waits for the answer deleting the key.
-  defp split_early({:block, entity_type, ops, questions}) do
+  defp split_early({:block, entity_type, ops, questions}, create_types) do
     {relaxations, kept_ops} = Enum.split_with(ops, &relaxes?/1)
-    movable_ops = if asks_fill?(questions), do: [], else: movable_ops(kept_ops, questions)
+    created_into? = entity_type in create_types
+
+    movable_ops =
+      if asks_fill?(questions), do: [], else: movable_ops(kept_ops, questions, created_into?)
+
     {moved_ops, late_ops} = split_with_keys(kept_ops, movable_ops)
 
     {
@@ -1070,7 +1077,7 @@ defmodule Hologram.Migration.Generator do
     }
   end
 
-  defp movable_ops(ops, questions) do
+  defp movable_ops(ops, questions, created_into?) do
     withheld_fields =
       for question <- questions,
           %{op: :delete_unique, fields: fields} <- question.withheld_ops,
@@ -1078,7 +1085,8 @@ defmodule Hologram.Migration.Generator do
           do: field
 
     Enum.filter(ops, fn op ->
-      (op.op == :delete_relationship or widens?(op) or retargets_to_optional?(op)) and
+      (op.op == :delete_relationship or widens?(op) or
+         (created_into? and retargets_to_optional?(op))) and
         op.name not in withheld_fields
     end)
   end

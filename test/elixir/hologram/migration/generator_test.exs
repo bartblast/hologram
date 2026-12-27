@@ -1257,6 +1257,36 @@ defmodule Hologram.Migration.GeneratorTest do
            [
              "create_entity_type MyApp.Zone do\n  end\n\n  update_entity_type MyApp.Address do\n    update_relationship"
            ], [merged_street]},
+          {"a merge reading through a to-one that turns optional with a new target",
+           "merge_retarget_read",
+           [
+             """
+             create_entity_type MyApp.Depot
+
+             create_entity_type MyApp.Order do
+               add_attribute :name, :string
+             end
+
+             create_entity_type MyApp.Address do
+               add_attribute :street, :string
+               add_relationship :boss, MyApp.Order
+             end
+             """,
+             link_trip
+           ],
+           %{
+             MyApp.Address => %{
+               attributes: [{:street, :string, []}],
+               relationships: [{:boss, MyApp.Depot, [optional: true]}]
+             },
+             MyApp.Depot => %{},
+             MyApp.Order => %{attributes: [{:name, :string, []}]},
+             MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
+           }, [],
+           [
+             {"resolve! :fill, attributes: [:street]",
+              "add_attribute :street, :string, optional: true, backfill: address.boss.name"}
+           ]},
           {"a merge from a target whose to-one is pointed at the type losing its link to it",
            "merge_retarget_late",
            [
