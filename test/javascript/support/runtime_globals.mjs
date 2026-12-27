@@ -358,6 +358,18 @@ function defineElixirExceptionModule() {
         ]);
       }
 
+      if (
+        Type.isTuple(reason) &&
+        Type.tupleSize(reason) === 3 &&
+        Type.atomText(Type.tupleGet(reason, 0)) === "badbool"
+      ) {
+        return Type.struct("BadBooleanError", [
+          [Type.atom("__exception__"), Type.boolean(true)],
+          [Type.atom("operator"), Type.tupleGet(reason, 1)],
+          [Type.atom("term"), Type.tupleGet(reason, 2)],
+        ]);
+      }
+
       if (isTaggedTuple("badfun")) {
         return Type.struct("BadFunctionError", [
           [Type.atom("__exception__"), Type.boolean(true)],
@@ -765,6 +777,19 @@ export function defineRuntimeGlobals() {
           Type.listToArray(Type.mapGet(struct, Type.atom("args"))),
         ),
       ),
+  });
+
+  defineGlobalModule("Elixir_BadBooleanError", {
+    // Mirrors BadBooleanError.message/1.
+    "message/1": (struct) => {
+      const operator = Type.atomToString(
+        Type.mapGet(struct, Type.atom("operator")),
+      );
+
+      return defineElixirTermErrorModule(
+        `expected a boolean on left-side of "${operator}", got:`,
+      )["message/1"](struct);
+    },
   });
 
   defineGlobalModule("Elixir_BadFunctionError", {

@@ -7,8 +7,6 @@ defmodule Hologram.Conformance.Elixir.ListTest do
       # doesn't bundle on its own yet (#1288).
       called: [Date],
       failing: [
-        {"the client doesn't support the :charlists option of inspect yet (#2976)",
-         [:"doctest module List (10)"]},
         {"evaluates code, which the client can't do yet (#2330)", [:"test optional comma"]}
       ]
     )

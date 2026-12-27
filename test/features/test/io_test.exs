@@ -221,6 +221,27 @@ defmodule HologramFeatureTests.IOTest do
       |> await_printed([[~s(my label: {:a, 1.5, "b"})]])
     end
 
+    feature "warns about the deprecated char_lists option", %{session: session} do
+      line = line_of(~s'IO.inspect(~c"abc", wrap_term(char_lists: :as_lists))')
+
+      expected_warning =
+        String.trim_trailing("""
+        the :char_lists inspect option is deprecated, use :charlists instead
+          (elixir #{System.version()}) IO.inspect/2
+          (hologram_feature_tests 0.1.0) #{@page_path}:#{line}: HologramFeatureTests.IOPage.action/3
+        """)
+
+      session
+      |> visit(IOPage)
+      |> record_console("log")
+      |> record_console("warn")
+      |> click(button("Inspect with deprecated option"))
+      |> await_printed([
+        [expected_warning],
+        ["[97, 98, 99]"]
+      ])
+    end
+
     feature "breaks a term wider than 80 columns", %{session: session} do
       expected_term = inspect(Enum.to_list(1..30), pretty: true, width: 80)
 

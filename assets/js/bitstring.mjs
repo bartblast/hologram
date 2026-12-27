@@ -928,26 +928,6 @@ export default class Bitstring {
     return false;
   }
 
-  static isPrintableText(bitstring) {
-    if (bitstring.leftoverBitCount !== 0) {
-      return false;
-    }
-
-    $.maybeSetTextFromBytes(bitstring);
-
-    if (bitstring.text === false) {
-      return false;
-    }
-
-    for (const char of bitstring.text) {
-      if (!$.isPrintableCodePoint(char.codePointAt(0))) {
-        return false;
-      }
-    }
-
-    return true;
-  }
-
   static isText(bitstring) {
     if (!Type.isBinary(bitstring)) {
       return false;
@@ -969,6 +949,29 @@ export default class Bitstring {
     }
 
     return $.validateCodePoint(value);
+  }
+
+  // The runs toUtf8Runs() gives, of a leading part of the binary that holds at least its first
+  // characterCount characters, or the whole binary when it has fewer. An invalid byte counts as a
+  // character. The rest of a large binary isn't read. The part can end in the middle of a character,
+  // always one past the characters asked for.
+  static leadingUtf8Runs(binary, characterCount) {
+    const text = $.cachedText(binary);
+
+    if (text !== null) {
+      // A character takes at most 2 UTF-16 code units
+      const leadingText = text.slice(0, 2 * characterCount);
+
+      return leadingText === "" ? [] : [leadingText];
+    }
+
+    // A character takes at most 4 bytes
+    const bitCount = Math.min(
+      $.calculateBitCount(binary),
+      8 * 4 * characterCount,
+    );
+
+    return $.toUtf8Runs($.takeChunk(binary, 0, bitCount));
   }
 
   // How many bits of the last byte are used, 0 when the bitstring is a binary.

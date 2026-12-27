@@ -16,6 +16,39 @@ defmodule HologramFeatureTests.InspectTest do
     |> await_result(inspect({10..1//-1, 10..1//-2}))
   end
 
+  feature "the base option", %{session: session} do
+    expected_text = inspect({255, -10, 1..20, <<1, 171>>}, base: :hex)
+
+    assert expected_text =~ "0xFF"
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Base"))
+    |> await_result(expected_text)
+  end
+
+  feature "the binaries option", %{session: session} do
+    expected_text = inspect({"abc", ["żó"]}, binaries: :as_binaries)
+
+    assert expected_text =~ "<<97, 98, 99>>"
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Binaries"))
+    |> await_result(expected_text)
+  end
+
+  feature "the charlists option", %{session: session} do
+    expected_text = inspect({~c"abc", [~c"def"]}, charlists: :as_lists)
+
+    assert expected_text =~ "[97, 98, 99]"
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Charlists"))
+    |> await_result(expected_text)
+  end
+
   feature "the limit option", %{session: session} do
     expected_text = inspect([[1, 2, 3], {4, 5}, %{a: 6}, 7], limit: 5)
 
@@ -36,6 +69,30 @@ defmodule HologramFeatureTests.InspectTest do
     session
     |> visit(InspectPage)
     |> click(button("Pretty"))
+    |> await_result(expected_text)
+  end
+
+  feature "the printable_limit option", %{session: session} do
+    expected_text = inspect({"abcdef", ~c"abcdef"}, printable_limit: 3)
+
+    assert expected_text =~ ~s("abc" <> ...)
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Cut text"))
+    |> await_result(expected_text)
+  end
+
+  feature "the structs option", %{session: session} do
+    # The order of a map's atom keys on the server depends on the VM.
+    opts = [structs: false, custom_options: [sort_maps: true]]
+    expected_text = inspect({1..10//2}, opts)
+
+    assert expected_text =~ "__struct__: Range"
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Structs"))
     |> await_result(expected_text)
   end
 

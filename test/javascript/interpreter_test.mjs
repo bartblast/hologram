@@ -34,6 +34,7 @@ import {defineModule1Fixture as defineMatchOperatorModule1Fixture} from "./suppo
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../assets/js/erts.mjs";
+import Elixir_IO from "../../assets/js/elixir/io.mjs";
 import Erlang from "../../assets/js/erlang/erlang.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
@@ -8078,6 +8079,680 @@ describe("Interpreter", () => {
       });
     });
 
+    describe("base option", () => {
+      const inspectInBase = (term, base, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries({base: Type.atom(base), ...opts}).map(
+              ([name, value]) => [Type.atom(name), value],
+            ),
+          ),
+        );
+
+      const integers = (...values) =>
+        values.map((value) => Type.integer(value));
+
+      it("prints integers in the base", () => {
+        for (const [base, positive, zero, negative] of [
+          ["binary", "0b11111111", "0b0", "-0b11111111"],
+          ["decimal", "255", "0", "-255"],
+          ["hex", "0xFF", "0x0", "-0xFF"],
+          ["octal", "0o377", "0o0", "-0o377"],
+        ]) {
+          assert.equal(inspectInBase(Type.integer(255), base), positive);
+          assert.equal(inspectInBase(Type.integer(0), base), zero);
+          assert.equal(inspectInBase(Type.integer(-255), base), negative);
+        }
+      });
+
+      it("prints an integer past 2^53", () => {
+        assert.equal(
+          inspectInBase(Type.integer(0x123456789abcdef01n), "hex"),
+          "0x123456789ABCDEF01",
+        );
+
+        assert.equal(
+          inspectInBase(Type.integer(-0x123456789abcdef01n), "hex"),
+          "-0x123456789ABCDEF01",
+        );
+      });
+
+      it("prints the bounds and the step of a range", () => {
+        assert.equal(inspectInBase(Type.range(1, 255, 1), "hex"), "0x1..0xFF");
+
+        assert.equal(
+          inspectInBase(Type.range(255, -1, -16), "hex"),
+          "0xFF..-0x1//-0x10",
+        );
+      });
+
+      it("prints nested integers", () => {
+        const term = Type.list([
+          Type.integer(10),
+          Type.map([[Type.atom("a"), Type.integer(11)]]),
+          Type.tuple([Type.integer(12), Bitstring.fromBytes([200])]),
+        ]);
+
+        assert.equal(
+          inspectInBase(term, "hex"),
+          "[0xA, %{a: 0xB}, {0xC, <<0xC8>>}]",
+        );
+      });
+
+      it("prints the bytes of a binary", () => {
+        const term = Bitstring.fromBytes([200, 1]);
+
+        assert.equal(inspectInBase(term, "binary"), "<<0b11001000, 0b1>>");
+        assert.equal(inspectInBase(term, "decimal"), "<<200, 1>>");
+        assert.equal(inspectInBase(term, "hex"), "<<0xC8, 0x1>>");
+        assert.equal(inspectInBase(term, "octal"), "<<0o310, 0o1>>");
+      });
+
+      it("prints the leftover bits of a bitstring, and their size in decimal", () => {
+        // <<200, 85::size(7)>>
+        const term = Type.bitstring([
+          1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1,
+        ]);
+
+        assert.equal(inspectInBase(term, "hex"), "<<0xC8, 0x55::size(7)>>");
+
+        assert.equal(
+          inspectInBase(Type.bitstring([1, 1]), "binary"),
+          "<<0b11::size(2)>>",
+        );
+      });
+
+      it("prints a string as bytes, unless :decimal", () => {
+        assert.equal(
+          inspectInBase(Type.bitstring("aé"), "hex"),
+          "<<0x61, 0xC3, 0xA9>>",
+        );
+
+        assert.equal(inspectInBase(Type.bitstring(""), "hex"), "<<>>");
+        assert.equal(inspectInBase(Type.bitstring("aé"), "decimal"), '"aé"');
+        assert.equal(inspectInBase(Type.bitstring(""), "decimal"), '""');
+      });
+
+      it("doesn't change floats and charlists", () => {
+        assert.equal(inspectInBase(Type.float(10.0), "hex"), "10.0");
+        assert.equal(inspectInBase(Type.charlist("abc"), "hex"), '~c"abc"');
+      });
+
+      it("with limit", () => {
+        const binary = Type.bitstring("abc");
+        const limit = Type.integer(2);
+
+        assert.equal(
+          inspectInBase(Type.list(integers(14, 15, 16)), "hex", {limit}),
+          "[0xE, 0xF, ...]",
+        );
+
+        assert.equal(
+          inspectInBase(binary, "hex", {limit}),
+          "<<0x61, 0x62, ...>>",
+        );
+
+        // The bytes of a string count against the limit, but an empty one takes nothing of it
+        assert.equal(
+          inspectInBase(Type.list([binary, ...integers(1, 2)]), "hex", {
+            limit: Type.integer(5),
+          }),
+          "[<<0x61, 0x62, 0x63>>, 0x1, ...]",
+        );
+
+        assert.equal(
+          inspectInBase(
+            Type.list([Type.bitstring(""), ...integers(1, 2)]),
+            "hex",
+            {limit},
+          ),
+          "[<<>>, 0x1, ...]",
+        );
+      });
+
+      it("with pretty and width", () => {
+        const term = Type.list([
+          Type.bitstring("abc"),
+          Bitstring.fromBytes([200]),
+        ]);
+
+        assert.equal(
+          inspectInBase(term, "hex", {
+            pretty: Type.boolean(true),
+            width: Type.integer(16),
+          }),
+          "[\n  <<0x61, 0x62,\n    0x63>>,\n  <<0xC8>>\n]",
+        );
+      });
+    });
+
+    describe("binaries option", () => {
+      const inspectWithBinaries = (term, binaries, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries({binaries: Type.atom(binaries), ...opts}).map(
+              ([name, value]) => [Type.atom(name), value],
+            ),
+          ),
+        );
+
+      it(":as_binaries, prints a string as bytes", () => {
+        assert.equal(
+          inspectWithBinaries(Type.bitstring("aé"), "as_binaries"),
+          "<<97, 195, 169>>",
+        );
+
+        assert.equal(
+          inspectWithBinaries(Type.bitstring("aé"), "as_binaries", {
+            base: Type.atom("hex"),
+          }),
+          "<<0x61, 0xC3, 0xA9>>",
+        );
+      });
+
+      it(":as_binaries, with limit", () => {
+        const limit = Type.integer(2);
+
+        assert.equal(
+          inspectWithBinaries(Type.bitstring("abc"), "as_binaries", {limit}),
+          "<<97, 98, ...>>",
+        );
+
+        // The bytes of a string count against the limit
+        assert.equal(
+          inspectWithBinaries(
+            Type.list([Type.bitstring("a"), Type.integer(1), Type.integer(2)]),
+            "as_binaries",
+            {limit: Type.integer(3)},
+          ),
+          "[<<97>>, 1, ...]",
+        );
+      });
+
+      it(":as_strings, characters shown as themselves", () => {
+        assert.equal(
+          inspectWithBinaries(Type.bitstring("a#b 全\u{1F600}"), "as_strings"),
+          '"a#b 全\u{1F600}"',
+        );
+      });
+
+      it(":as_strings, characters with a short escape sequence", () => {
+        assert.equal(
+          inspectWithBinaries(
+            Type.bitstring('\x00\x07\b\t\n\v\f\r\x1B\x7F"\\#{'),
+            "as_strings",
+          ),
+          '"\\0\\a\\b\\t\\n\\v\\f\\r\\e\\d\\"\\\\\\#{"',
+        );
+      });
+
+      it(":as_strings, non-printable characters", () => {
+        assert.equal(
+          inspectWithBinaries(
+            Type.bitstring("\x01\x06\x0E\x1A\x1C\x1F\x80\x9F\uFFFE\uFFFF"),
+            "as_strings",
+          ),
+          '"\\x01\\x06\\x0E\\x1A\\x1C\\x1F\\x80\\x9F\\x{FFFE}\\x{FFFF}"',
+        );
+      });
+
+      it(":as_strings, invisible characters", () => {
+        assert.equal(
+          inspectWithBinaries(
+            Type.bitstring("\u00A0\u034F\u200B\uFEFF\uFFFC"),
+            "as_strings",
+          ),
+          '"\\u00A0\\u034F\\u200B\\uFEFF\\uFFFC"',
+        );
+      });
+
+      it(":as_strings, invalid UTF-8", () => {
+        // An invalid byte, "a", a truncated "全", "\n", "é", a surrogate
+        const term = Bitstring.fromBytes([
+          255, 97, 0xe5, 0x85, 10, 0xc3, 0xa9, 0xed, 0xa0, 0x80,
+        ]);
+
+        assert.equal(
+          inspectWithBinaries(term, "as_strings"),
+          '"\\xFFa\\xE5\\x85\\né\\xED\\xA0\\x80"',
+        );
+      });
+
+      it(":as_strings, doesn't read the base and the limit", () => {
+        assert.equal(
+          inspectWithBinaries(Bitstring.fromBytes([97, 255]), "as_strings", {
+            base: Type.atom("hex"),
+            limit: Type.integer(0),
+          }),
+          '"a\\xFF"',
+        );
+      });
+
+      it(":infer, prints only a printable binary as a string", () => {
+        assert.equal(
+          inspectWithBinaries(Type.bitstring("abc"), "infer"),
+          '"abc"',
+        );
+
+        assert.equal(
+          inspectWithBinaries(Type.bitstring("a\x01"), "infer"),
+          "<<97, 1>>",
+        );
+
+        assert.equal(
+          inspectWithBinaries(Bitstring.fromBytes([97, 255]), "infer"),
+          "<<97, 255>>",
+        );
+      });
+
+      it("an unknown value, prints a string as bytes", () => {
+        assert.equal(
+          inspectWithBinaries(Type.bitstring("abc"), "abc"),
+          "<<97, 98, 99>>",
+        );
+
+        assert.equal(
+          Interpreter.inspect(
+            Type.bitstring("abc"),
+            Type.keywordList([[Type.atom("binaries"), Type.integer(1)]]),
+          ),
+          "<<97, 98, 99>>",
+        );
+      });
+
+      it("prints a bitstring with leftover bits as bytes", () => {
+        // <<97, 3::size(2)>>
+        const term = Type.bitstring([0, 1, 1, 0, 0, 0, 0, 1, 1, 1]);
+
+        for (const binaries of ["as_binaries", "as_strings", "infer"]) {
+          assert.equal(
+            inspectWithBinaries(term, binaries),
+            "<<97, 3::size(2)>>",
+          );
+        }
+      });
+
+      it("empty binary", () => {
+        const term = Type.bitstring("");
+
+        assert.equal(inspectWithBinaries(term, "as_binaries"), "<<>>");
+        assert.equal(inspectWithBinaries(term, "as_strings"), '""');
+        assert.equal(inspectWithBinaries(term, "infer"), '""');
+        assert.equal(inspectWithBinaries(term, "abc"), "<<>>");
+      });
+
+      it("prints nested binaries", () => {
+        const term = Type.list([
+          Type.bitstring("a"),
+          Type.map([[Type.atom("b"), Bitstring.fromBytes([255])]]),
+          Type.tuple([Type.bitstring("c")]),
+        ]);
+
+        assert.equal(
+          inspectWithBinaries(term, "as_binaries"),
+          "[<<97>>, %{b: <<255>>}, {<<99>>}]",
+        );
+
+        assert.equal(
+          inspectWithBinaries(term, "as_strings"),
+          '["a", %{b: "\\xFF"}, {"c"}]',
+        );
+      });
+    });
+
+    describe("char_lists option", () => {
+      const asCharListsWarning =
+        "the :char_lists inspect option and its :as_char_lists value are deprecated, use the :charlists option and its :as_charlists value instead";
+
+      const otherValueWarning =
+        "the :char_lists inspect option is deprecated, use :charlists instead";
+
+      let consoleWarnStub;
+
+      const inspectWithCharLists = (term, charLists, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries({char_lists: charLists, ...opts}).map(
+              ([name, value]) => [Type.atom(name), value],
+            ),
+          ),
+        );
+
+      const assertWarnings = (expected) =>
+        assert.deepStrictEqual(
+          consoleWarnStub.args,
+          expected.map((text) => [text]),
+        );
+
+      beforeEach(() => {
+        Interpreter.defineManuallyPortedFunction(
+          "IO",
+          "warn/1",
+          "public",
+          Elixir_IO["warn/1"],
+        );
+
+        consoleWarnStub = sinon.stub(console, "warn");
+      });
+
+      afterEach(() => {
+        console.warn.restore();
+        delete globalThis.Elixir_IO;
+      });
+
+      it(":as_char_lists, acts as :as_charlists of the charlists option", () => {
+        assert.equal(
+          inspectWithCharLists(
+            Type.list([Type.integer(1), Type.integer(233)]),
+            Type.atom("as_char_lists"),
+          ),
+          '~c"\\x01é"',
+        );
+
+        assertWarnings([asCharListsWarning]);
+      });
+
+      it(":as_lists", () => {
+        assert.equal(
+          inspectWithCharLists(Type.charlist("abc"), Type.atom("as_lists")),
+          "[97, 98, 99]",
+        );
+
+        assertWarnings([otherValueWarning]);
+      });
+
+      it(":as_charlists", () => {
+        assert.equal(
+          inspectWithCharLists(
+            Type.list([Type.integer(1), Type.integer(233)]),
+            Type.atom("as_charlists"),
+          ),
+          '~c"\\x01é"',
+        );
+
+        assertWarnings([otherValueWarning]);
+      });
+
+      it("an unknown value, prints a charlist as a list", () => {
+        for (const charLists of [Type.atom("abc"), Type.integer(1)]) {
+          assert.equal(
+            inspectWithCharLists(Type.charlist("abc"), charLists),
+            "[97, 98, 99]",
+          );
+        }
+
+        assertWarnings([otherValueWarning, otherValueWarning]);
+      });
+
+      it(":infer, doesn't warn", () => {
+        assert.equal(
+          inspectWithCharLists(Type.charlist("abc"), Type.atom("infer")),
+          '~c"abc"',
+        );
+
+        assertWarnings([]);
+      });
+
+      it("is ignored without a warning when the charlists option is given", () => {
+        assert.equal(
+          inspectWithCharLists(
+            Type.charlist("abc"),
+            Type.atom("as_char_lists"),
+            {charlists: Type.atom("as_lists")},
+          ),
+          "[97, 98, 99]",
+        );
+
+        assertWarnings([]);
+      });
+
+      it("counts when the charlists option is :infer", () => {
+        assert.equal(
+          inspectWithCharLists(Type.charlist("abc"), Type.atom("as_lists"), {
+            charlists: Type.atom("infer"),
+          }),
+          "[97, 98, 99]",
+        );
+
+        assertWarnings([otherValueWarning]);
+      });
+
+      it("doesn't warn when no nonempty list is printed", () => {
+        const term = Type.tuple([Type.list(), Type.integer(1)]);
+
+        assert.equal(
+          inspectWithCharLists(term, Type.atom("as_char_lists")),
+          "{[], 1}",
+        );
+
+        assertWarnings([]);
+      });
+
+      it("warns for each nonempty list of a nested term", () => {
+        const term = Type.list([
+          Type.charlist("a"),
+          Type.map([[Type.atom("a"), Type.list([Type.integer(1)])]]),
+          Type.tuple([Type.charlist("b"), Type.list()]),
+        ]);
+
+        assert.equal(
+          inspectWithCharLists(term, Type.atom("as_lists")),
+          "[[97], %{a: [1]}, {[98], []}]",
+        );
+
+        assertWarnings(Array(4).fill(otherValueWarning));
+      });
+
+      it("warns with a stacktrace that starts at the caller", () => {
+        ERTS.callStack.reset();
+        globalThis.Hologram.config.stacktraces = true;
+
+        try {
+          for (const [functionName, line] of [
+            ["outer", 3],
+            ["inner", 7],
+          ]) {
+            ERTS.callStack.push({
+              module: "MyModule",
+              moduleIsAtom: false,
+              function: functionName,
+              arityOrArgs: 1,
+              file: "lib/my_module.ex",
+              line,
+              errorInfo: null,
+              hidden: false,
+              site: 0,
+            });
+          }
+
+          inspectWithCharLists(Type.charlist("abc"), Type.atom("as_lists"));
+        } finally {
+          globalThis.Hologram.config.stacktraces = false;
+          ERTS.callStack.reset();
+        }
+
+        assertWarnings([
+          [
+            otherValueWarning,
+            "lib/my_module.ex:7: MyModule.inner/1",
+            "lib/my_module.ex:3: MyModule.outer/1",
+          ].join("\n  "),
+        ]);
+      });
+    });
+
+    describe("charlists option", () => {
+      const inspectWithCharlists = (term, charlists, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries({charlists, ...opts}).map(([name, value]) => [
+              Type.atom(name),
+              value,
+            ]),
+          ),
+        );
+
+      const asCharlists = Type.atom("as_charlists");
+      const asLists = Type.atom("as_lists");
+      const integerList = (values) => Type.list(values.map(Type.integer));
+
+      it(":as_lists, prints a charlist as a list", () => {
+        const term = Type.charlist("abc");
+
+        assert.equal(inspectWithCharlists(term, asLists), "[97, 98, 99]");
+
+        assert.equal(
+          inspectWithCharlists(term, asLists, {base: Type.atom("hex")}),
+          "[0x61, 0x62, 0x63]",
+        );
+
+        assert.equal(
+          inspectWithCharlists(term, asLists, {limit: Type.integer(2)}),
+          "[97, 98, ...]",
+        );
+      });
+
+      it(":as_charlists, characters shown as themselves", () => {
+        assert.equal(
+          inspectWithCharlists(Type.charlist("a#b é全\u{1F600}"), asCharlists),
+          '~c"a#b é全\u{1F600}"',
+        );
+      });
+
+      it(":as_charlists, characters shown as escape sequences", () => {
+        assert.equal(
+          inspectWithCharlists(
+            integerList([0, 7, 8, 9, 10, 11, 12, 13, 27, 127, 34, 92, 35, 123]),
+            asCharlists,
+          ),
+          '~c"\\0\\a\\b\\t\\n\\v\\f\\r\\e\\d\\"\\\\\\#{"',
+        );
+
+        assert.equal(
+          inspectWithCharlists(
+            integerList([
+              1, 0x1f, 0x80, 0x9f, 0xfffe, 0xffff, 0xa0, 0x200b, 0xfeff,
+            ]),
+            asCharlists,
+          ),
+          '~c"\\x01\\x1F\\x80\\x9F\\x{FFFE}\\x{FFFF}\\u00A0\\u200B\\uFEFF"',
+        );
+      });
+
+      it(":as_charlists, the first and last code points around the surrogates", () => {
+        assert.equal(
+          inspectWithCharlists(
+            integerList([0xd7ff, 0xe000, 0x10ffff]),
+            asCharlists,
+          ),
+          '~c"\uD7FF\uE000\u{10FFFF}"',
+        );
+
+        for (const value of [0xd800, 0xdfff, 0x110000, -1]) {
+          assert.equal(
+            inspectWithCharlists(integerList([97, value]), asCharlists),
+            `[97, ${value}]`,
+          );
+        }
+      });
+
+      it(":as_charlists, a list with an item that isn't a code point keeps the list form", () => {
+        const a = Type.integer(97);
+
+        assert.equal(
+          inspectWithCharlists(Type.list([a, Type.float(98.0)]), asCharlists),
+          "[97, 98.0]",
+        );
+
+        assert.equal(
+          inspectWithCharlists(
+            Type.list([a, Type.integer(2n ** 64n)]),
+            asCharlists,
+          ),
+          "[97, 18446744073709551616]",
+        );
+
+        assert.equal(
+          inspectWithCharlists(
+            Type.improperList([a, Type.integer(98)]),
+            asCharlists,
+          ),
+          "[97 | 98]",
+        );
+
+        assert.equal(
+          inspectWithCharlists(
+            Type.keywordList([[Type.atom("a"), Type.integer(1)]]),
+            asCharlists,
+          ),
+          "[a: 1]",
+        );
+      });
+
+      it(":as_charlists, doesn't read the base and the limit", () => {
+        assert.equal(
+          inspectWithCharlists(integerList([1, 97]), asCharlists, {
+            base: Type.atom("hex"),
+            limit: Type.integer(0),
+          }),
+          '~c"\\x01a"',
+        );
+      });
+
+      it("prints nested lists", () => {
+        const term = Type.list([
+          integerList([97]),
+          Type.map([[Type.atom("a"), integerList([1])]]),
+          Type.tuple([integerList([98]), Type.list()]),
+        ]);
+
+        assert.equal(
+          inspectWithCharlists(term, asLists),
+          "[[97], %{a: [1]}, {[98], []}]",
+        );
+
+        assert.equal(
+          inspectWithCharlists(term, asCharlists),
+          '[~c"a", %{a: ~c"\\x01"}, {~c"b", []}]',
+        );
+      });
+
+      it(":infer, prints only a list of printable ASCII characters as a charlist", () => {
+        const infer = Type.atom("infer");
+
+        assert.equal(
+          inspectWithCharlists(integerList([32, 126]), infer),
+          '~c" ~"',
+        );
+
+        for (const value of [6, 14, 26, 28, 31, 127, 233]) {
+          assert.equal(
+            inspectWithCharlists(integerList([97, value]), infer),
+            `[97, ${value}]`,
+          );
+        }
+      });
+
+      it("an unknown value, prints a charlist as a list", () => {
+        for (const charlists of [Type.atom("abc"), Type.integer(1)]) {
+          assert.equal(
+            inspectWithCharlists(Type.charlist("abc"), charlists),
+            "[97, 98, 99]",
+          );
+        }
+      });
+
+      it("empty list", () => {
+        for (const charlists of [asLists, asCharlists, Type.atom("abc")]) {
+          assert.equal(inspectWithCharlists(Type.list(), charlists), "[]");
+        }
+      });
+    });
+
     describe("custom_options option", () => {
       const inspectSorted = (sortMaps) =>
         Interpreter.inspect(
@@ -8097,6 +8772,391 @@ describe("Interpreter", () => {
         assert.equal(
           inspectSorted(Type.integer(1)),
           "%{__exception__: 1, __struct__: 2}",
+        );
+      });
+    });
+
+    describe("printable_limit option", () => {
+      const inspectWithLimit = (term, limit, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries({
+              printable_limit:
+                typeof limit === "number" ? Type.integer(limit) : limit,
+              ...opts,
+            }).map(([name, value]) => [Type.atom(name), value]),
+          ),
+        );
+
+      it("cuts a string longer than the limit", () => {
+        // "abc", from text and from bytes
+        for (const buildTerm of [
+          () => Type.bitstring("abc"),
+          () => Bitstring.fromBytes([97, 98, 99]),
+        ]) {
+          assert.equal(inspectWithLimit(buildTerm(), 2), '"ab" <> ...');
+          assert.equal(inspectWithLimit(buildTerm(), 3), '"abc"');
+          assert.equal(inspectWithLimit(buildTerm(), 4), '"abc"');
+        }
+      });
+
+      it("zero", () => {
+        assert.equal(inspectWithLimit(Type.bitstring("abc"), 0), '"" <> ...');
+        assert.equal(inspectWithLimit(Type.bitstring(""), 0), '""');
+
+        // No character is checked for being printable
+        assert.equal(
+          inspectWithLimit(Bitstring.fromBytes([255]), 0),
+          '"" <> ...',
+        );
+      });
+
+      it(":infinity", () => {
+        const text = "a".repeat(5000);
+        const infinity = Type.atom("infinity");
+
+        assert.equal(
+          inspectWithLimit(Type.bitstring(text), infinity),
+          `"${text}"`,
+        );
+
+        assert.equal(
+          inspectWithLimit(Bitstring.fromBytes([97, 255]), infinity, {
+            binaries: Type.atom("as_strings"),
+          }),
+          '"a\\xFF"',
+        );
+      });
+
+      it("defaults to 4096", () => {
+        const text = "a".repeat(4096);
+
+        assert.equal(Interpreter.inspect(Type.bitstring(text)), `"${text}"`);
+
+        assert.equal(
+          Interpreter.inspect(Type.bitstring(text + "a")),
+          `"${text}" <> ...`,
+        );
+      });
+
+      it("counts code points", () => {
+        const text = "é全😀b";
+
+        for (const buildTerm of [
+          () => Type.bitstring(text),
+          () => Bitstring.fromBytes(new TextEncoder().encode(text)),
+        ]) {
+          assert.equal(inspectWithLimit(buildTerm(), 2), '"é全" <> ...');
+          assert.equal(inspectWithLimit(buildTerm(), 3), '"é全😀" <> ...');
+          assert.equal(inspectWithLimit(buildTerm(), 4), '"é全😀b"');
+        }
+      });
+
+      it("counts an escaped character as one", () => {
+        assert.equal(
+          inspectWithLimit(Type.bitstring('\n"\u200Bab'), 3),
+          '"\\n\\"\\u200B" <> ...',
+        );
+      });
+
+      it("counts an interpolation opener as one", () => {
+        assert.equal(
+          inspectWithLimit(Type.bitstring("#{#{a"), 1),
+          '"\\#{" <> ...',
+        );
+
+        assert.equal(
+          inspectWithLimit(Type.bitstring("#{#{a"), 2),
+          '"\\#{\\#{" <> ...',
+        );
+
+        assert.equal(
+          inspectWithLimit(Type.bitstring("#{#{a"), 3),
+          '"\\#{\\#{a"',
+        );
+        assert.equal(inspectWithLimit(Type.bitstring("#a"), 1), '"#" <> ...');
+      });
+
+      it("shows an invalid byte that an interpolation opener brings within the limit", () => {
+        // "#{" and an invalid byte
+        assert.equal(
+          inspectWithLimit(Bitstring.fromBytes([35, 123, 255]), 2),
+          '"\\#{\\xFF"',
+        );
+      });
+
+      it("checks only the characters within the limit for being printable", () => {
+        for (const term of [
+          Bitstring.fromBytes([97, 98, 255]),
+          Type.bitstring("ab\x01"),
+        ]) {
+          assert.equal(inspectWithLimit(term, 2), '"ab" <> ...');
+        }
+
+        assert.equal(
+          inspectWithLimit(Bitstring.fromBytes([97, 98, 255]), 3),
+          "<<97, 98, 255>>",
+        );
+
+        assert.equal(
+          inspectWithLimit(Type.bitstring("ab\x01"), 3),
+          "<<97, 98, 1>>",
+        );
+      });
+
+      it("counts each invalid byte with :as_strings", () => {
+        const term = Bitstring.fromBytes([97, 255, 254, 98]);
+        const opts = {binaries: Type.atom("as_strings")};
+
+        assert.equal(inspectWithLimit(term, 2, opts), '"a\\xFF" <> ...');
+        assert.equal(inspectWithLimit(term, 3, opts), '"a\\xFF\\xFE" <> ...');
+        assert.equal(inspectWithLimit(term, 4, opts), '"a\\xFF\\xFEb"');
+      });
+
+      it("isn't shared by nested strings", () => {
+        const term = Type.list([
+          Type.bitstring("abc"),
+          Type.map([[Type.atom("a"), Type.bitstring("def")]]),
+          Type.tuple([Type.bitstring("gh")]),
+        ]);
+
+        assert.equal(
+          inspectWithLimit(term, 2),
+          '["ab" <> ..., %{a: "de" <> ...}, {"gh"}]',
+        );
+      });
+    });
+
+    describe("printable_limit option, lists", () => {
+      const inspectWithLimit = (term, limit, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries({
+              printable_limit:
+                typeof limit === "number" ? Type.integer(limit) : limit,
+              ...opts,
+            }).map(([name, value]) => [Type.atom(name), value]),
+          ),
+        );
+
+      const asCharlists = {charlists: Type.atom("as_charlists")};
+
+      it("cuts a charlist longer than the limit", () => {
+        const term = Type.charlist("abc");
+
+        for (const opts of [{}, asCharlists]) {
+          assert.equal(inspectWithLimit(term, 2, opts), '~c"ab" ++ ...');
+          assert.equal(inspectWithLimit(term, 3, opts), '~c"abc"');
+          assert.equal(inspectWithLimit(term, 4, opts), '~c"abc"');
+        }
+      });
+
+      it("zero", () => {
+        const keywordList = Type.keywordList([
+          [Type.atom("a"), Type.integer(1)],
+        ]);
+
+        for (const opts of [{}, asCharlists]) {
+          assert.equal(
+            inspectWithLimit(Type.charlist("abc"), 0, opts),
+            '~c"" ++ ...',
+          );
+
+          // No item is checked for being a character
+          assert.equal(inspectWithLimit(keywordList, 0, opts), '~c"" ++ ...');
+
+          assert.equal(inspectWithLimit(Type.list(), 0, opts), "[]");
+        }
+      });
+
+      it(":infinity", () => {
+        const text = "a".repeat(5000);
+
+        for (const opts of [{}, asCharlists]) {
+          assert.equal(
+            inspectWithLimit(Type.charlist(text), Type.atom("infinity"), opts),
+            `~c"${text}"`,
+          );
+        }
+      });
+
+      it("defaults to 4096", () => {
+        const text = "a".repeat(4096);
+
+        assert.equal(Interpreter.inspect(Type.charlist(text)), `~c"${text}"`);
+
+        assert.equal(
+          Interpreter.inspect(Type.charlist(text + "a")),
+          `~c"${text}" ++ ...`,
+        );
+      });
+
+      it("counts an interpolation opener as two", () => {
+        const term = Type.charlist("#{a");
+
+        assert.equal(inspectWithLimit(term, 1), '~c"#" ++ ...');
+        assert.equal(inspectWithLimit(term, 2), '~c"\\#{" ++ ...');
+        assert.equal(inspectWithLimit(term, 3), '~c"\\#{a"');
+      });
+
+      it("checks only the items within the limit", () => {
+        const term = Type.list([
+          Type.integer(97),
+          Type.integer(98),
+          Type.atom("c"),
+        ]);
+
+        for (const opts of [{}, asCharlists]) {
+          assert.equal(inspectWithLimit(term, 2, opts), '~c"ab" ++ ...');
+          assert.equal(inspectWithLimit(term, 3, opts), "[97, 98, :c]");
+        }
+      });
+
+      it("improper list", () => {
+        const term = Type.improperList([Type.integer(97), Type.integer(98)]);
+
+        for (const opts of [{}, asCharlists]) {
+          assert.equal(inspectWithLimit(term, 1, opts), '~c"a" ++ ...');
+          assert.equal(inspectWithLimit(term, 2, opts), "[97 | 98]");
+        }
+      });
+
+      it("isn't shared by nested lists", () => {
+        const term = Type.list([
+          Type.charlist("abc"),
+          Type.map([[Type.atom("a"), Type.charlist("def")]]),
+          Type.tuple([Type.charlist("gh")]),
+        ]);
+
+        assert.equal(
+          inspectWithLimit(term, 2),
+          '[~c"ab" ++ ..., %{a: ~c"de" ++ ...}, {~c"gh"}]',
+        );
+      });
+
+      it("negative, with :as_charlists, leaves out items from the end", () => {
+        const term = Type.charlist("abc");
+
+        assert.equal(inspectWithLimit(term, -1, asCharlists), '~c"ab" ++ ...');
+
+        assert.equal(inspectWithLimit(term, -3, asCharlists), '~c"" ++ ...');
+        assert.equal(inspectWithLimit(term, -5, asCharlists), '~c"" ++ ...');
+
+        // The whole list is checked
+        assert.equal(
+          inspectWithLimit(
+            Type.list([Type.integer(97), Type.atom("b")]),
+            -1,
+            asCharlists,
+          ),
+          "[97, :b]",
+        );
+
+        assert.equal(
+          inspectWithLimit(
+            Type.improperList([Type.integer(97), Type.integer(98)]),
+            -1,
+            asCharlists,
+          ),
+          "[97 | 98]",
+        );
+      });
+
+      it("float, with :as_charlists, doesn't cut the charlist", () => {
+        for (const limit of [0.0, 1.0, -1.5]) {
+          assert.equal(
+            inspectWithLimit(
+              Type.charlist("abc"),
+              Type.float(limit),
+              asCharlists,
+            ),
+            '~c"abc"',
+          );
+        }
+      });
+    });
+
+    describe("structs option", () => {
+      // The keys are sorted, as their order on the server depends on the VM
+      const inspectWithStructs = (term, structs, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList([
+            [Type.atom("structs"), Type.boolean(structs)],
+            [
+              Type.atom("custom_options"),
+              Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+            ],
+            ...Object.entries(opts).map(([name, value]) => [
+              Type.atom(name),
+              value,
+            ]),
+          ]),
+        );
+
+      it("false, prints a range as a map", () => {
+        assert.equal(
+          inspectWithStructs(Type.range(1, 2, 1), false),
+          "%{__struct__: Range, first: 1, last: 2, step: 1}",
+        );
+      });
+
+      it("false, prints nested ranges as maps", () => {
+        const range = Type.range(1, 2, 1);
+
+        const term = Type.list([
+          range,
+          Type.tuple([Type.range(3, 4, 5)]),
+          Type.map([[Type.atom("a"), range]]),
+          Type.mapPut(range, Type.atom("last"), Type.range(3, 4, 1)),
+        ]);
+
+        assert.equal(
+          inspectWithStructs(term, false),
+          "[%{__struct__: Range, first: 1, last: 2, step: 1}, {%{__struct__: Range, first: 3, last: 4, step: 5}}, %{a: %{__struct__: Range, first: 1, last: 2, step: 1}}, %{__struct__: Range, first: 1, last: %{__struct__: Range, first: 3, last: 4, step: 1}, step: 1}]",
+        );
+      });
+
+      it("false, with limit", () => {
+        const term = Type.list([Type.range(1, 2, 1), Type.integer(3)]);
+
+        for (const [limit, expected] of [
+          [1, "[%{...}, ...]"],
+          [3, "[%{__struct__: Range, first: 1, ...}, ...]"],
+          [5, "[%{__struct__: Range, first: 1, last: 2, step: 1}, ...]"],
+        ]) {
+          assert.equal(
+            inspectWithStructs(term, false, {limit: Type.integer(limit)}),
+            expected,
+          );
+        }
+      });
+
+      it("false, with base", () => {
+        assert.equal(
+          inspectWithStructs(Type.range(10, 255, 5), false, {
+            base: Type.atom("hex"),
+          }),
+          "%{__struct__: Range, first: 0xA, last: 0xFF, step: 0x5}",
+        );
+      });
+
+      it("false, with pretty and width", () => {
+        assert.equal(
+          inspectWithStructs(Type.range(1, 2, 1), false, {
+            pretty: Type.boolean(true),
+            width: Type.integer(20),
+          }),
+          "%{\n  __struct__: Range,\n  first: 1,\n  last: 2,\n  step: 1\n}",
+        );
+      });
+
+      it("true, prints a range as a range", () => {
+        assert.equal(
+          inspectWithStructs(Type.list([Type.range(1, 2, 1)]), true),
+          "[1..2]",
         );
       });
     });
@@ -8187,6 +9247,62 @@ describe("Interpreter", () => {
         assert.equal(inspectWith(Type.bitstring("abc"), opts), '"abc"');
       });
 
+      it("raises CaseClauseError if the base is unknown and an integer or a byte is printed", () => {
+        for (const base of [Type.atom("abc"), Type.integer(16)]) {
+          for (const term of [
+            Type.integer(1),
+            list,
+            Type.range(1, 2, 1),
+            Bitstring.fromBytes([255]),
+            Type.bitstring([1, 1]),
+            Type.bitstring("abc"),
+          ]) {
+            assertBoxedError(
+              () => inspectWith(term, {base}),
+              "CaseClauseError",
+              buildCaseClauseErrorMsg(base),
+            );
+          }
+        }
+      });
+
+      it("doesn't read the base when no integer or byte is printed", () => {
+        const base = Type.atom("abc");
+        const limit = Type.integer(0);
+
+        assert.equal(inspectWith(Type.atom("abc"), {base}), ":abc");
+        assert.equal(inspectWith(Type.bitstring(""), {base}), "<<>>");
+        assert.equal(inspectWith(list, {base, limit}), "[...]");
+
+        assert.equal(
+          inspectWith(Type.bitstring("abc"), {base, limit}),
+          "<<...>>",
+        );
+
+        assert.equal(
+          inspectWith(Type.bitstring([1, 1]), {base, limit}),
+          "<<...>>",
+        );
+
+        // An empty binary doesn't read the limit either
+        assert.equal(
+          inspectWith(Type.bitstring(""), {base, limit: Type.atom("abc")}),
+          "<<>>",
+        );
+      });
+
+      it("raises for the base before the limit, bitstring", () => {
+        assertBoxedError(
+          () =>
+            inspectWith(Bitstring.fromBytes([255, 254]), {
+              base: Type.atom("abc"),
+              limit: Type.atom("abc"),
+            }),
+          "CaseClauseError",
+          buildCaseClauseErrorMsg(Type.atom("abc")),
+        );
+      });
+
       it("raises CaseClauseError if pretty isn't a boolean", () => {
         // The limit is checked later
         assertBoxedError(
@@ -8248,6 +9364,125 @@ describe("Interpreter", () => {
         );
       });
 
+      it("raises FunctionClauseError if the printable limit isn't :infinity or a non-negative integer and a binary is checked for being printable", () => {
+        for (const limit of [
+          Type.integer(-1),
+          Type.atom("abc"),
+          Type.float(1.0),
+        ]) {
+          for (const term of [Type.bitstring("abc"), Type.bitstring("")]) {
+            for (const base of ["decimal", "hex"]) {
+              assertBoxedError(
+                () =>
+                  inspectWith(term, {
+                    base: Type.atom(base),
+                    printable_limit: limit,
+                  }),
+                "FunctionClauseError",
+                buildFunctionClauseErrorMsg("String.printable?/2", [
+                  term,
+                  limit,
+                ]),
+              );
+            }
+          }
+        }
+      });
+
+      it("raises FunctionClauseError if the printable limit isn't :infinity or a non-negative integer and a binary is printed with :as_strings", () => {
+        for (const limit of [
+          Type.integer(-1),
+          Type.atom("abc"),
+          Type.float(1.0),
+        ]) {
+          for (const term of [Type.bitstring("abc"), Type.bitstring("")]) {
+            assertBoxedError(
+              () =>
+                inspectWith(term, {
+                  binaries: Type.atom("as_strings"),
+                  printable_limit: limit,
+                }),
+              "FunctionClauseError",
+              "no function clause matching in Code.Identifier.escape/4",
+            );
+          }
+        }
+      });
+
+      it("doesn't read the printable limit when no binary is printed as a string", () => {
+        const opts = {printable_limit: Type.atom("abc")};
+
+        assert.equal(inspectWith(Type.integer(1), opts), "1");
+        assert.equal(
+          inspectWith(Type.bitstring([1, 1]), opts),
+          "<<3::size(2)>>",
+        );
+
+        assert.equal(
+          inspectWith(Type.bitstring("abc"), {
+            binaries: Type.atom("as_binaries"),
+            ...opts,
+          }),
+          "<<97, 98, 99>>",
+        );
+      });
+
+      it("raises FunctionClauseError if the printable limit isn't :infinity or a non-negative integer and a list is checked for being printable", () => {
+        for (const limit of [
+          Type.integer(-1),
+          Type.atom("abc"),
+          Type.float(1.0),
+        ]) {
+          for (const term of [Type.charlist("abc"), Type.list([Type.nil()])]) {
+            assertBoxedError(
+              () => inspectWith(term, {printable_limit: limit}),
+              "FunctionClauseError",
+              buildFunctionClauseErrorMsg("List.ascii_printable?/2", [
+                term,
+                limit,
+              ]),
+            );
+          }
+        }
+      });
+
+      it("raises ArithmeticError if the printable limit isn't :infinity or a number and a list with :as_charlists starts with a code point", () => {
+        const opts = {
+          charlists: Type.atom("as_charlists"),
+          printable_limit: Type.atom("abc"),
+        };
+
+        for (const term of [
+          Type.charlist("abc"),
+          Type.list([Type.integer(97), Type.atom("b")]),
+        ]) {
+          assertBoxedError(
+            () => inspectWith(term, opts),
+            "ArithmeticError",
+            "bad argument in arithmetic expression: :abc - 1",
+          );
+        }
+
+        assert.equal(
+          inspectWith(Type.list([Type.atom("b"), Type.integer(97)]), opts),
+          "[:b, 97]",
+        );
+      });
+
+      it("doesn't read the printable limit when no list is checked for being a charlist", () => {
+        const opts = {printable_limit: Type.atom("abc")};
+
+        assert.equal(inspectWith(Type.list(), opts), "[]");
+
+        assert.equal(
+          inspectWith(Type.charlist("abc"), {
+            charlists: Type.atom("as_lists"),
+            ...opts,
+          }),
+          "[97, 98, 99]",
+        );
+      });
+
       it("raises FunctionClauseError if custom_options isn't a list and a map is printed", () => {
         const opts = {custom_options: Type.atom("abc")};
 
@@ -8284,6 +9519,38 @@ describe("Interpreter", () => {
             buildCaseClauseErrorMsg(option),
           );
         }
+      });
+
+      it("raises BadBooleanError if structs isn't a boolean and a struct is printed", () => {
+        const range = Type.range(1, 2, 1);
+
+        for (const structs of [Type.nil(), Type.integer(1), Type.atom("abc")]) {
+          for (const term of [
+            range,
+            Type.list([range]),
+            Type.struct("Abc", []),
+            Type.map([[Type.atom("__struct__"), Type.nil()]]),
+          ]) {
+            assertBoxedError(
+              () => inspectWith(term, {structs}),
+              "BadBooleanError",
+              `expected a boolean on left-side of "and", got:\n\n    ${Interpreter.inspect(structs)}\n`,
+            );
+          }
+        }
+      });
+
+      it("doesn't read structs when no map has an atom in __struct__", () => {
+        const term = Type.tuple([
+          Type.map(),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+          Type.map([[Type.atom("__struct__"), Type.integer(2)]]),
+        ]);
+
+        assert.equal(
+          inspectWith(term, {structs: Type.nil()}),
+          "{%{}, %{a: 1}, %{__struct__: 2}}",
+        );
       });
     });
 

@@ -5,6 +5,8 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
   Always update both together.
   """
   use Hologram.Test.BasicCase, async: true
+  import ExUnit.CaptureIO
+
   alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module1
   alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module2
 
@@ -13,6 +15,38 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
   @env %Macro.Env{
     aliases: [{:"Elixir.Module1", Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module1}]
   }
+
+  # These versions print a charlist in another way: they raise when the list has other items than code
+  # points, also past the printable limit, or when :as_charlists gets a negative or float printable
+  # limit, and they count an interpolation opener as one character.
+  @skip_with_older_charlists System.version() in ~w(1.19.0 1.19.1 1.19.2 1.19.3 1.19.4 1.19.5 1.20.0 1.20.1 1.20.2 1.20.3)
+
+  @as_char_lists_warning "the :char_lists inspect option and its :as_char_lists value are deprecated, use the :charlists option and its :as_charlists value instead"
+
+  @char_lists_warning "the :char_lists inspect option is deprecated, use :charlists instead"
+
+  # The order of a map's atom keys on the server depends on the VM.
+  @sorted_maps [custom_options: [sort_maps: true]]
+
+  # Gives the text of the term and the text of each char_lists warning. Other tests can write to the
+  # same device in the meantime.
+  defp inspect_with_char_lists(term, char_lists, opts \\ []) do
+    {text, output} =
+      with_io(:stderr, fn -> Kernel.inspect(term, [char_lists: wrap_term(char_lists)] ++ opts) end)
+
+    warnings =
+      ~r/the :char_lists inspect option .*/
+      |> Regex.scan(output)
+      |> List.flatten()
+
+    {text, warnings}
+  end
+
+  # The call is put in a list, so that it isn't a tail call.
+  @char_lists_line __ENV__.line + 2
+  defp inspect_with_char_lists_from_caller do
+    [Kernel.inspect(~c"abc", char_lists: wrap_term(:as_lists))]
+  end
 
   @spec my_local_fun(integer, integer) :: integer
   def my_local_fun(x, y) do
@@ -861,11 +895,502 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       assert Kernel.inspect([1, 2, 3], limit: 2, pretty: true, width: 6) == "[1, 2,\n ...]"
     end
 
+    test "base option, prints integers in the base" do
+      for {base, positive, zero, negative} <- [
+            {:binary, "0b11111111", "0b0", "-0b11111111"},
+            {:decimal, "255", "0", "-255"},
+            {:hex, "0xFF", "0x0", "-0xFF"},
+            {:octal, "0o377", "0o0", "-0o377"}
+          ] do
+        assert Kernel.inspect(255, base: base) == positive
+        assert Kernel.inspect(0, base: base) == zero
+        assert Kernel.inspect(-255, base: base) == negative
+      end
+    end
+
+    test "base option, prints an integer past 2^53" do
+      assert Kernel.inspect(0x123456789ABCDEF01, base: :hex) == "0x123456789ABCDEF01"
+      assert Kernel.inspect(-0x123456789ABCDEF01, base: :hex) == "-0x123456789ABCDEF01"
+    end
+
+    test "base option, prints the bounds and the step of a range" do
+      assert Kernel.inspect(1..255, base: :hex) == "0x1..0xFF"
+      assert Kernel.inspect(255..-1//-16, base: :hex) == "0xFF..-0x1//-0x10"
+    end
+
+    test "base option, prints nested integers" do
+      assert Kernel.inspect([10, %{a: 11}, {12, <<200>>}], base: :hex) ==
+               "[0xA, %{a: 0xB}, {0xC, <<0xC8>>}]"
+    end
+
+    test "base option, prints the bytes of a binary" do
+      assert Kernel.inspect(<<200, 1>>, base: :binary) == "<<0b11001000, 0b1>>"
+      assert Kernel.inspect(<<200, 1>>, base: :decimal) == "<<200, 1>>"
+      assert Kernel.inspect(<<200, 1>>, base: :hex) == "<<0xC8, 0x1>>"
+      assert Kernel.inspect(<<200, 1>>, base: :octal) == "<<0o310, 0o1>>"
+    end
+
+    test "base option, prints the leftover bits of a bitstring, and their size in decimal" do
+      assert Kernel.inspect(<<200, 85::size(7)>>, base: :hex) == "<<0xC8, 0x55::size(7)>>"
+      assert Kernel.inspect(<<3::size(2)>>, base: :binary) == "<<0b11::size(2)>>"
+    end
+
+    test "base option, prints a string as bytes, unless :decimal" do
+      assert Kernel.inspect("aé", base: :hex) == "<<0x61, 0xC3, 0xA9>>"
+      assert Kernel.inspect("", base: :hex) == "<<>>"
+      assert Kernel.inspect("aé", base: :decimal) == ~s'"aé"'
+      assert Kernel.inspect("", base: :decimal) == ~s'""'
+    end
+
+    test "base option, doesn't change floats and charlists" do
+      assert Kernel.inspect(10.0, base: :hex) == "10.0"
+      assert Kernel.inspect(~c"abc", base: :hex) == ~s'~c"abc"'
+    end
+
+    test "base option, with limit" do
+      assert Kernel.inspect([14, 15, 16], base: :hex, limit: 2) == "[0xE, 0xF, ...]"
+      assert Kernel.inspect("abc", base: :hex, limit: 2) == "<<0x61, 0x62, ...>>"
+
+      # The bytes of a string count against the limit, but an empty one takes nothing of it
+      assert Kernel.inspect(["abc", 1, 2], base: :hex, limit: 5) ==
+               "[<<0x61, 0x62, 0x63>>, 0x1, ...]"
+
+      assert Kernel.inspect(["", 1, 2], base: :hex, limit: 2) == "[<<>>, 0x1, ...]"
+    end
+
+    test "base option, with pretty and width" do
+      assert Kernel.inspect(["abc", <<200>>], base: :hex, pretty: true, width: 16) ==
+               "[\n  <<0x61, 0x62,\n    0x63>>,\n  <<0xC8>>\n]"
+    end
+
+    test "binaries option, :as_binaries, prints a string as bytes" do
+      assert Kernel.inspect("aé", binaries: :as_binaries) == "<<97, 195, 169>>"
+      assert Kernel.inspect("aé", binaries: :as_binaries, base: :hex) == "<<0x61, 0xC3, 0xA9>>"
+    end
+
+    test "binaries option, :as_binaries, with limit" do
+      assert Kernel.inspect("abc", binaries: :as_binaries, limit: 2) == "<<97, 98, ...>>"
+
+      # The bytes of a string count against the limit
+      assert Kernel.inspect(["a", 1, 2], binaries: :as_binaries, limit: 3) == "[<<97>>, 1, ...]"
+    end
+
+    test "binaries option, :as_strings, characters shown as themselves" do
+      assert Kernel.inspect("a#b 全\u{1F600}", binaries: :as_strings) == ~s'"a#b 全\u{1F600}"'
+    end
+
+    test "binaries option, :as_strings, characters with a short escape sequence" do
+      assert Kernel.inspect("\0\a\b\t\n\v\f\r\e\d\"\\\#{", binaries: :as_strings) ==
+               ~S'"\0\a\b\t\n\v\f\r\e\d\"\\\#{"'
+    end
+
+    test "binaries option, :as_strings, non-printable characters" do
+      term = "\x01\x06\x0E\x1A\x1C\x1F\u0080\u009F\uFFFE\uFFFF"
+
+      assert Kernel.inspect(term, binaries: :as_strings) ==
+               ~S'"\x01\x06\x0E\x1A\x1C\x1F\x80\x9F\x{FFFE}\x{FFFF}"'
+    end
+
+    test "binaries option, :as_strings, invisible characters" do
+      assert Kernel.inspect("\u00A0\u034F\u200B\uFEFF\uFFFC", binaries: :as_strings) ==
+               ~S'"\u00A0\u034F\u200B\uFEFF\uFFFC"'
+    end
+
+    test "binaries option, :as_strings, invalid UTF-8" do
+      # An invalid byte, "a", a truncated "全", "\n", "é", a surrogate
+      term = <<255, 97, 0xE5, 0x85, 10, 0xC3, 0xA9, 0xED, 0xA0, 0x80>>
+
+      assert Kernel.inspect(term, binaries: :as_strings) == ~S'"\xFFa\xE5\x85\né\xED\xA0\x80"'
+    end
+
+    test "binaries option, :as_strings, doesn't read the base and the limit" do
+      assert Kernel.inspect(<<97, 255>>, binaries: :as_strings, base: :hex, limit: 0) ==
+               ~S'"a\xFF"'
+    end
+
+    test "binaries option, :infer, prints only a printable binary as a string" do
+      assert Kernel.inspect("abc", binaries: :infer) == ~s'"abc"'
+      assert Kernel.inspect("a\x01", binaries: :infer) == "<<97, 1>>"
+      assert Kernel.inspect(<<97, 255>>, binaries: :infer) == "<<97, 255>>"
+    end
+
+    test "binaries option, an unknown value, prints a string as bytes" do
+      assert Kernel.inspect("abc", binaries: wrap_term(:abc)) == "<<97, 98, 99>>"
+      assert Kernel.inspect("abc", binaries: wrap_term(1)) == "<<97, 98, 99>>"
+    end
+
+    test "binaries option, prints a bitstring with leftover bits as bytes" do
+      for binaries <- [:as_binaries, :as_strings, :infer] do
+        assert Kernel.inspect(<<97, 3::size(2)>>, binaries: binaries) == "<<97, 3::size(2)>>"
+      end
+    end
+
+    test "binaries option, empty binary" do
+      assert Kernel.inspect("", binaries: :as_binaries) == "<<>>"
+      assert Kernel.inspect("", binaries: :as_strings) == ~s'""'
+      assert Kernel.inspect("", binaries: :infer) == ~s'""'
+      assert Kernel.inspect("", binaries: wrap_term(:abc)) == "<<>>"
+    end
+
+    test "binaries option, prints nested binaries" do
+      term = ["a", %{b: <<255>>}, {"c"}]
+
+      assert Kernel.inspect(term, binaries: :as_binaries) == "[<<97>>, %{b: <<255>>}, {<<99>>}]"
+      assert Kernel.inspect(term, binaries: :as_strings) == ~S'["a", %{b: "\xFF"}, {"c"}]'
+    end
+
+    test "char_lists option, :as_char_lists, acts as :as_charlists of the charlists option" do
+      assert inspect_with_char_lists([1, 233], :as_char_lists) ==
+               {~S'~c"\x01é"', [@as_char_lists_warning]}
+    end
+
+    test "char_lists option, :as_lists" do
+      assert inspect_with_char_lists(~c"abc", :as_lists) ==
+               {"[97, 98, 99]", [@char_lists_warning]}
+    end
+
+    test "char_lists option, :as_charlists" do
+      assert inspect_with_char_lists([1, 233], :as_charlists) ==
+               {~S'~c"\x01é"', [@char_lists_warning]}
+    end
+
+    test "char_lists option, an unknown value, prints a charlist as a list" do
+      for char_lists <- [:abc, 1] do
+        assert inspect_with_char_lists(~c"abc", char_lists) ==
+                 {"[97, 98, 99]", [@char_lists_warning]}
+      end
+    end
+
+    test "char_lists option, :infer, doesn't warn" do
+      assert inspect_with_char_lists(~c"abc", :infer) == {~s'~c"abc"', []}
+    end
+
+    test "char_lists option, is ignored without a warning when the charlists option is given" do
+      assert inspect_with_char_lists(~c"abc", :as_char_lists, charlists: :as_lists) ==
+               {"[97, 98, 99]", []}
+    end
+
+    test "char_lists option, counts when the charlists option is :infer" do
+      assert inspect_with_char_lists(~c"abc", :as_lists, charlists: :infer) ==
+               {"[97, 98, 99]", [@char_lists_warning]}
+    end
+
+    test "char_lists option, doesn't warn when no nonempty list is printed" do
+      assert inspect_with_char_lists({[], 1}, :as_char_lists) == {"{[], 1}", []}
+    end
+
+    test "char_lists option, warns for each nonempty list of a nested term" do
+      term = [[97], %{a: [1]}, {[98], []}]
+
+      assert inspect_with_char_lists(term, :as_lists) ==
+               {"[[97], %{a: [1]}, {[98], []}]", List.duplicate(@char_lists_warning, 4)}
+    end
+
+    # On the server the frames inside Inspect come before the one of the caller
+    test "char_lists option, warns with a stacktrace that starts at the caller" do
+      output = capture_io(:stderr, &inspect_with_char_lists_from_caller/0)
+
+      assert output =~
+               "#{Path.relative_to_cwd(__ENV__.file)}:#{@char_lists_line}: #{inspect(__MODULE__)}.inspect_with_char_lists_from_caller/0"
+    end
+
+    test "charlists option, :as_lists, prints a charlist as a list" do
+      assert Kernel.inspect(~c"abc", charlists: :as_lists) == "[97, 98, 99]"
+      assert Kernel.inspect(~c"abc", charlists: :as_lists, base: :hex) == "[0x61, 0x62, 0x63]"
+      assert Kernel.inspect(~c"abc", charlists: :as_lists, limit: 2) == "[97, 98, ...]"
+    end
+
+    test "charlists option, :as_charlists, characters shown as themselves" do
+      assert Kernel.inspect(~c"a#b é全\u{1F600}", charlists: :as_charlists) ==
+               ~s'~c"a#b é全\u{1F600}"'
+    end
+
+    test "charlists option, :as_charlists, characters shown as escape sequences" do
+      term_1 = [0, 7, 8, 9, 10, 11, 12, 13, 27, 127, 34, 92, 35, 123]
+
+      assert Kernel.inspect(term_1, charlists: :as_charlists) ==
+               ~S'~c"\0\a\b\t\n\v\f\r\e\d\"\\\#{"'
+
+      term_2 = [1, 0x1F, 0x80, 0x9F, 0xFFFE, 0xFFFF, 0xA0, 0x200B, 0xFEFF]
+
+      assert Kernel.inspect(term_2, charlists: :as_charlists) ==
+               ~S'~c"\x01\x1F\x80\x9F\x{FFFE}\x{FFFF}\u00A0\u200B\uFEFF"'
+    end
+
+    @tag skip: @skip_with_older_charlists
+    test "charlists option, :as_charlists, the first and last code points around the surrogates" do
+      assert Kernel.inspect([0xD7FF, 0xE000, 0x10FFFF], charlists: :as_charlists) ==
+               ~s'~c"\uD7FF\uE000\u{10FFFF}"'
+
+      for value <- [0xD800, 0xDFFF, 0x110000, -1] do
+        assert Kernel.inspect([97, value], charlists: :as_charlists) == "[97, #{value}]"
+      end
+    end
+
+    @tag skip: @skip_with_older_charlists
+    test "charlists option, :as_charlists, a list with an item that isn't a code point keeps the list form" do
+      assert Kernel.inspect([97, 98.0], charlists: :as_charlists) == "[97, 98.0]"
+
+      assert Kernel.inspect([97, 18_446_744_073_709_551_616], charlists: :as_charlists) ==
+               "[97, 18446744073709551616]"
+
+      assert Kernel.inspect([97 | 98], charlists: :as_charlists) == "[97 | 98]"
+      assert Kernel.inspect([a: 1], charlists: :as_charlists) == "[a: 1]"
+    end
+
+    test "charlists option, :as_charlists, doesn't read the base and the limit" do
+      assert Kernel.inspect([1, 97], charlists: :as_charlists, base: :hex, limit: 0) ==
+               ~S'~c"\x01a"'
+    end
+
+    @tag skip: @skip_with_older_charlists
+    test "charlists option, prints nested lists" do
+      term = [[97], %{a: [1]}, {[98], []}]
+
+      assert Kernel.inspect(term, charlists: :as_lists) == "[[97], %{a: [1]}, {[98], []}]"
+
+      assert Kernel.inspect(term, charlists: :as_charlists) ==
+               ~S'[~c"a", %{a: ~c"\x01"}, {~c"b", []}]'
+    end
+
+    test "charlists option, :infer, prints only a list of printable ASCII characters as a charlist" do
+      assert Kernel.inspect([32, 126], charlists: :infer) == ~s'~c" ~"'
+
+      for value <- [6, 14, 26, 28, 31, 127, 233] do
+        assert Kernel.inspect([97, value], charlists: :infer) == "[97, #{value}]"
+      end
+    end
+
+    test "charlists option, an unknown value, prints a charlist as a list" do
+      assert Kernel.inspect(~c"abc", charlists: wrap_term(:abc)) == "[97, 98, 99]"
+      assert Kernel.inspect(~c"abc", charlists: wrap_term(1)) == "[97, 98, 99]"
+    end
+
+    test "charlists option, empty list" do
+      for charlists <- [:as_lists, :as_charlists, :abc] do
+        assert Kernel.inspect([], charlists: wrap_term(charlists)) == "[]"
+      end
+    end
+
     test "custom_options option, any truthy sort_maps sorts" do
       term = %{__struct__: 2, __exception__: 1}
 
       assert Kernel.inspect(term, custom_options: [sort_maps: 1]) ==
                "%{__exception__: 1, __struct__: 2}"
+    end
+
+    test "printable_limit option, cuts a string longer than the limit" do
+      assert Kernel.inspect("abc", printable_limit: 2) == ~s'"ab" <> ...'
+      assert Kernel.inspect("abc", printable_limit: 3) == ~s'"abc"'
+      assert Kernel.inspect("abc", printable_limit: 4) == ~s'"abc"'
+    end
+
+    test "printable_limit option, zero" do
+      assert Kernel.inspect("abc", printable_limit: 0) == ~s'"" <> ...'
+      assert Kernel.inspect("", printable_limit: 0) == ~s'""'
+
+      # No character is checked for being printable
+      assert Kernel.inspect(<<255>>, printable_limit: 0) == ~s'"" <> ...'
+    end
+
+    test "printable_limit option, :infinity" do
+      text = String.duplicate("a", 5000)
+
+      assert Kernel.inspect(text, printable_limit: :infinity) == ~s'"#{text}"'
+
+      assert Kernel.inspect(<<97, 255>>, printable_limit: :infinity, binaries: :as_strings) ==
+               ~S'"a\xFF"'
+    end
+
+    test "printable_limit option, defaults to 4096" do
+      text = String.duplicate("a", 4096)
+
+      assert Kernel.inspect(text) == ~s'"#{text}"'
+      assert Kernel.inspect(text <> "a") == ~s'"#{text}" <> ...'
+    end
+
+    test "printable_limit option, counts code points" do
+      assert Kernel.inspect("é全😀b", printable_limit: 2) == ~s'"é全" <> ...'
+      assert Kernel.inspect("é全😀b", printable_limit: 3) == ~s'"é全😀" <> ...'
+      assert Kernel.inspect("é全😀b", printable_limit: 4) == ~s'"é全😀b"'
+    end
+
+    test "printable_limit option, counts an escaped character as one" do
+      assert Kernel.inspect("\n\"\u200Bab", printable_limit: 3) == ~S'"\n\"\u200B" <> ...'
+    end
+
+    test "printable_limit option, counts an interpolation opener as one" do
+      assert Kernel.inspect("\#{\#{a", printable_limit: 1) == ~S'"\#{" <> ...'
+      assert Kernel.inspect("\#{\#{a", printable_limit: 2) == ~S'"\#{\#{" <> ...'
+      assert Kernel.inspect("\#{\#{a", printable_limit: 3) == ~S'"\#{\#{a"'
+      assert Kernel.inspect("#a", printable_limit: 1) == ~S'"#" <> ...'
+    end
+
+    test "printable_limit option, shows an invalid byte that an interpolation opener brings within the limit" do
+      assert Kernel.inspect("\#{" <> <<255>>, printable_limit: 2) == ~S'"\#{\xFF"'
+    end
+
+    test "printable_limit option, checks only the characters within the limit for being printable" do
+      assert Kernel.inspect(<<97, 98, 255>>, printable_limit: 2) == ~s'"ab" <> ...'
+      assert Kernel.inspect("ab\x01", printable_limit: 2) == ~s'"ab" <> ...'
+      assert Kernel.inspect(<<97, 98, 255>>, printable_limit: 3) == "<<97, 98, 255>>"
+      assert Kernel.inspect("ab\x01", printable_limit: 3) == "<<97, 98, 1>>"
+    end
+
+    test "printable_limit option, counts each invalid byte with :as_strings" do
+      term = <<97, 255, 254, 98>>
+
+      assert Kernel.inspect(term, printable_limit: 2, binaries: :as_strings) ==
+               ~S'"a\xFF" <> ...'
+
+      assert Kernel.inspect(term, printable_limit: 3, binaries: :as_strings) ==
+               ~S'"a\xFF\xFE" <> ...'
+
+      assert Kernel.inspect(term, printable_limit: 4, binaries: :as_strings) == ~S'"a\xFF\xFEb"'
+    end
+
+    test "printable_limit option, isn't shared by nested strings" do
+      assert Kernel.inspect(["abc", %{a: "def"}, {"gh"}], printable_limit: 2) ==
+               ~s'["ab" <> ..., %{a: "de" <> ...}, {"gh"}]'
+    end
+
+    test "printable_limit option, lists, cuts a charlist longer than the limit" do
+      for charlists <- [:infer, :as_charlists] do
+        opts = [charlists: charlists]
+
+        assert Kernel.inspect(~c"abc", [printable_limit: 2] ++ opts) == ~s'~c"ab" ++ ...'
+        assert Kernel.inspect(~c"abc", [printable_limit: 3] ++ opts) == ~s'~c"abc"'
+        assert Kernel.inspect(~c"abc", [printable_limit: 4] ++ opts) == ~s'~c"abc"'
+      end
+    end
+
+    @tag skip: @skip_with_older_charlists
+    test "printable_limit option, lists, zero" do
+      for charlists <- [:infer, :as_charlists] do
+        opts = [printable_limit: 0, charlists: charlists]
+
+        assert Kernel.inspect(~c"abc", opts) == ~s'~c"" ++ ...'
+
+        # No item is checked for being a character
+        assert Kernel.inspect([a: 1], opts) == ~s'~c"" ++ ...'
+
+        assert Kernel.inspect([], opts) == "[]"
+      end
+    end
+
+    test "printable_limit option, lists, :infinity" do
+      text = String.duplicate("a", 5000)
+
+      for charlists <- [:infer, :as_charlists] do
+        assert text
+               |> String.to_charlist()
+               |> Kernel.inspect(printable_limit: :infinity, charlists: charlists) ==
+                 ~s'~c"#{text}"'
+      end
+    end
+
+    test "printable_limit option, lists, defaults to 4096" do
+      text = String.duplicate("a", 4096)
+      charlist = String.to_charlist(text)
+
+      assert Kernel.inspect(charlist) == ~s'~c"#{text}"'
+      assert Kernel.inspect([?a | charlist]) == ~s'~c"#{text}" ++ ...'
+    end
+
+    @tag skip: @skip_with_older_charlists
+    test "printable_limit option, lists, counts an interpolation opener as two" do
+      term = [35, 123, 97]
+
+      assert Kernel.inspect(term, printable_limit: 1) == ~S'~c"#" ++ ...'
+      assert Kernel.inspect(term, printable_limit: 2) == ~S'~c"\#{" ++ ...'
+      assert Kernel.inspect(term, printable_limit: 3) == ~S'~c"\#{a"'
+    end
+
+    @tag skip: @skip_with_older_charlists
+    test "printable_limit option, lists, checks only the items within the limit" do
+      for charlists <- [:infer, :as_charlists] do
+        opts = [charlists: charlists]
+
+        assert Kernel.inspect([97, 98, :c], [printable_limit: 2] ++ opts) == ~s'~c"ab" ++ ...'
+        assert Kernel.inspect([97, 98, :c], [printable_limit: 3] ++ opts) == "[97, 98, :c]"
+      end
+    end
+
+    @tag skip: @skip_with_older_charlists
+    test "printable_limit option, lists, improper list" do
+      for charlists <- [:infer, :as_charlists] do
+        opts = [charlists: charlists]
+
+        assert Kernel.inspect([97 | 98], [printable_limit: 1] ++ opts) == ~s'~c"a" ++ ...'
+        assert Kernel.inspect([97 | 98], [printable_limit: 2] ++ opts) == "[97 | 98]"
+      end
+    end
+
+    test "printable_limit option, lists, isn't shared by nested lists" do
+      assert Kernel.inspect([~c"abc", %{a: ~c"def"}, {~c"gh"}], printable_limit: 2) ==
+               ~s'[~c"ab" ++ ..., %{a: ~c"de" ++ ...}, {~c"gh"}]'
+    end
+
+    @tag skip: @skip_with_older_charlists
+    test "printable_limit option, lists, negative, with :as_charlists, leaves out items from the end" do
+      opts = [charlists: :as_charlists]
+
+      assert Kernel.inspect(~c"abc", [printable_limit: -1] ++ opts) == ~s'~c"ab" ++ ...'
+      assert Kernel.inspect(~c"abc", [printable_limit: -3] ++ opts) == ~s'~c"" ++ ...'
+      assert Kernel.inspect(~c"abc", [printable_limit: -5] ++ opts) == ~s'~c"" ++ ...'
+
+      # The whole list is checked
+      assert Kernel.inspect([97, :b], [printable_limit: -1] ++ opts) == "[97, :b]"
+      assert Kernel.inspect([97 | 98], [printable_limit: -1] ++ opts) == "[97 | 98]"
+    end
+
+    @tag skip: @skip_with_older_charlists
+    test "printable_limit option, lists, float, with :as_charlists, doesn't cut the charlist" do
+      for limit <- [0.0, 1.0, -1.5] do
+        assert Kernel.inspect(~c"abc",
+                 printable_limit: wrap_term(limit),
+                 charlists: :as_charlists
+               ) == ~s'~c"abc"'
+      end
+    end
+
+    test "structs option, false, prints a range as a map" do
+      assert Kernel.inspect(1..2, [structs: false] ++ @sorted_maps) ==
+               "%{__struct__: Range, first: 1, last: 2, step: 1}"
+    end
+
+    test "structs option, false, prints nested ranges as maps" do
+      term = [1..2, {3..4//5}, %{a: 1..2}, Map.put(1..2, :last, 3..4)]
+
+      assert Kernel.inspect(term, [structs: false] ++ @sorted_maps) ==
+               "[%{__struct__: Range, first: 1, last: 2, step: 1}, {%{__struct__: Range, first: 3, last: 4, step: 5}}, %{a: %{__struct__: Range, first: 1, last: 2, step: 1}}, %{__struct__: Range, first: 1, last: %{__struct__: Range, first: 3, last: 4, step: 1}, step: 1}]"
+    end
+
+    test "structs option, false, with limit" do
+      opts = [structs: false] ++ @sorted_maps
+      term = [1..2, 3]
+
+      assert Kernel.inspect(term, [limit: 1] ++ opts) == "[%{...}, ...]"
+
+      assert Kernel.inspect(term, [limit: 3] ++ opts) ==
+               "[%{__struct__: Range, first: 1, ...}, ...]"
+
+      assert Kernel.inspect(term, [limit: 5] ++ opts) ==
+               "[%{__struct__: Range, first: 1, last: 2, step: 1}, ...]"
+    end
+
+    test "structs option, false, with base" do
+      assert Kernel.inspect(10..255//5, [structs: false, base: :hex] ++ @sorted_maps) ==
+               "%{__struct__: Range, first: 0xA, last: 0xFF, step: 0x5}"
+    end
+
+    test "structs option, false, with pretty and width" do
+      assert Kernel.inspect(1..2, [structs: false, pretty: true, width: 20] ++ @sorted_maps) ==
+               "%{\n  __struct__: Range,\n  first: 1,\n  last: 2,\n  step: 1\n}"
+    end
+
+    test "structs option, true, prints a range as a range" do
+      assert Kernel.inspect([1..2], [structs: true] ++ @sorted_maps) == "[1..2]"
     end
 
     # The client's message has no arguments
@@ -916,6 +1441,33 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       assert Kernel.inspect("abc", limit: wrap_term(:abc)) == ~s'"abc"'
     end
 
+    test "refused options, raises CaseClauseError if the base is unknown and an integer or a byte is printed" do
+      for base <- [:abc, 16], term <- [1, [1], 1..2, <<255>>, <<3::size(2)>>, "abc"] do
+        assert_error CaseClauseError, build_case_clause_error_msg(base), fn ->
+          Kernel.inspect(term, base: wrap_term(base))
+        end
+      end
+    end
+
+    test "refused options, doesn't read the base when no integer or byte is printed" do
+      base = wrap_term(:abc)
+
+      assert Kernel.inspect(:abc, base: base) == ":abc"
+      assert Kernel.inspect("", base: base) == "<<>>"
+      assert Kernel.inspect([1], base: base, limit: 0) == "[...]"
+      assert Kernel.inspect("abc", base: base, limit: 0) == "<<...>>"
+      assert Kernel.inspect(<<3::size(2)>>, base: base, limit: 0) == "<<...>>"
+
+      # An empty binary doesn't read the limit either
+      assert Kernel.inspect("", base: base, limit: wrap_term(:abc)) == "<<>>"
+    end
+
+    test "refused options, raises for the base before the limit, bitstring" do
+      assert_error CaseClauseError, build_case_clause_error_msg(:abc), fn ->
+        Kernel.inspect(<<255, 254>>, base: wrap_term(:abc), limit: wrap_term(:abc))
+      end
+    end
+
     test "refused options, raises CaseClauseError if pretty isn't a boolean" do
       # The limit is checked later
       assert_error CaseClauseError, build_case_clause_error_msg(nil), fn ->
@@ -947,6 +1499,77 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       end
     end
 
+    test "refused options, raises FunctionClauseError if the printable limit isn't :infinity or a non-negative integer and a binary is checked for being printable" do
+      for limit <- [-1, :abc, 1.0], term <- ["abc", ""], base <- [:decimal, :hex] do
+        expected_msg =
+          "String.printable?/2"
+          |> build_function_clause_error_msg([term, limit])
+          |> Regex.escape()
+          |> then(&Regex.compile!("^" <> &1))
+
+        assert_error FunctionClauseError, expected_msg, fn ->
+          Kernel.inspect(term, base: base, printable_limit: wrap_term(limit))
+        end
+      end
+    end
+
+    # The client's message has no arguments
+    test "refused options, raises FunctionClauseError if the printable limit isn't :infinity or a non-negative integer and a binary is printed with :as_strings" do
+      expected_msg = ~r"^no function clause matching in Code\.Identifier\.escape/4"
+
+      for limit <- [-1, :abc, 1.0], term <- ["abc", ""] do
+        assert_error FunctionClauseError, expected_msg, fn ->
+          Kernel.inspect(term, binaries: :as_strings, printable_limit: wrap_term(limit))
+        end
+      end
+    end
+
+    test "refused options, doesn't read the printable limit when no binary is printed as a string" do
+      limit = wrap_term(:abc)
+
+      assert Kernel.inspect(1, printable_limit: limit) == "1"
+      assert Kernel.inspect(<<3::size(2)>>, printable_limit: limit) == "<<3::size(2)>>"
+
+      assert Kernel.inspect("abc", binaries: :as_binaries, printable_limit: limit) ==
+               "<<97, 98, 99>>"
+    end
+
+    test "refused options, raises FunctionClauseError if the printable limit isn't :infinity or a non-negative integer and a list is checked for being printable" do
+      for limit <- [-1, :abc, 1.0], term <- [~c"abc", [nil]] do
+        expected_msg =
+          "List.ascii_printable?/2"
+          |> build_function_clause_error_msg([term, limit])
+          |> Regex.escape()
+          |> then(&Regex.compile!("^" <> &1))
+
+        assert_error FunctionClauseError, expected_msg, fn ->
+          Kernel.inspect(term, printable_limit: wrap_term(limit))
+        end
+      end
+    end
+
+    @tag skip: @skip_with_older_charlists
+    test "refused options, raises ArithmeticError if the printable limit isn't :infinity or a number and a list with :as_charlists starts with a code point" do
+      opts = [charlists: :as_charlists, printable_limit: wrap_term(:abc)]
+
+      for term <- [~c"abc", [97, :b]] do
+        assert_error ArithmeticError, "bad argument in arithmetic expression: :abc - 1", fn ->
+          Kernel.inspect(term, opts)
+        end
+      end
+
+      assert Kernel.inspect([:b, 97], opts) == "[:b, 97]"
+    end
+
+    test "refused options, doesn't read the printable limit when no list is checked for being a charlist" do
+      limit = wrap_term(:abc)
+
+      assert Kernel.inspect([], printable_limit: limit) == "[]"
+
+      assert Kernel.inspect(~c"abc", charlists: :as_lists, printable_limit: limit) ==
+               "[97, 98, 99]"
+    end
+
     test "refused options, raises FunctionClauseError if custom_options isn't a list and a map is printed" do
       opts = [custom_options: wrap_term(:abc)]
 
@@ -974,6 +1597,24 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
           Kernel.inspect(%{}, opts)
         end
       end
+    end
+
+    test "refused options, raises BadBooleanError if structs isn't a boolean and a struct is printed" do
+      for structs <- [nil, 1, :abc],
+          term <- [1..2, [1..2], %{__struct__: Abc}, %{__struct__: nil}] do
+        expected_msg =
+          "expected a boolean on left-side of \"and\", got:\n\n    #{Kernel.inspect(structs)}\n"
+
+        assert_error BadBooleanError, expected_msg, fn ->
+          Kernel.inspect(term, structs: wrap_term(structs))
+        end
+      end
+    end
+
+    test "refused options, doesn't read structs when no map has an atom in __struct__" do
+      term = {%{}, %{a: 1}, %{__struct__: 2}}
+
+      assert Kernel.inspect(term, structs: wrap_term(nil)) == "{%{}, %{a: 1}, %{__struct__: 2}}"
     end
   end
 end

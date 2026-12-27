@@ -16,14 +16,31 @@ defmodule HologramFeatureTests.InspectPage do
   def template do
     ~HOLO"""
     <p>
+      <button $click="base"> Base </button>
+      <button $click="binaries"> Binaries </button>
+      <button $click="charlists"> Charlists </button>
       <button $click="descending_range"> Descending range </button>
       <button $click="keyword_list"> Keyword list </button>
       <button $click="limit"> Limit </button>
       <button $click="pretty"> Pretty </button>
+      <button $click="printable_limit"> Cut text </button>
+      <button $click="structs"> Structs </button>
     </p>
     <p>Result:</p>
     <pre id="result">{@result}</pre>
     """
+  end
+
+  def action(:base, _params, component) do
+    put_state(component, :result, inspect({255, -10, 1..20, <<1, 171>>}, base: :hex))
+  end
+
+  def action(:binaries, _params, component) do
+    put_state(component, :result, inspect({"abc", ["żó"]}, binaries: :as_binaries))
+  end
+
+  def action(:charlists, _params, component) do
+    put_state(component, :result, inspect({~c"abc", [~c"def"]}, charlists: :as_lists))
   end
 
   def action(:descending_range, _params, component) do
@@ -42,5 +59,15 @@ defmodule HologramFeatureTests.InspectPage do
     term = [name: "abc", tags: [:first, :second, :third], size: {1.5, 20}]
 
     put_state(component, :result, inspect(term, pretty: true, width: 30))
+  end
+
+  def action(:printable_limit, _params, component) do
+    put_state(component, :result, inspect({"abcdef", ~c"abcdef"}, printable_limit: 3))
+  end
+
+  def action(:structs, _params, component) do
+    opts = [structs: false, custom_options: [sort_maps: true]]
+
+    put_state(component, :result, inspect({1..10//2}, opts))
   end
 end
