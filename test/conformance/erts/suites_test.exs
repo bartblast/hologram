@@ -66,7 +66,6 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "atomics_SUITE",
        "counters_SUITE",
        "crypto_SUITE",
-       "decode_packet_SUITE",
        "match_spec_SUITE",
        "persistent_term_SUITE",
        "unique_SUITE"
