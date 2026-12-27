@@ -32,10 +32,7 @@ const Erlang_Re = {
   // Start compile/2
   "compile/2": (pattern, options) => {
     const buildErrorTuple = (message, position) =>
-      Type.tuple([
-        Type.atom("error"),
-        Type.tuple([Type.charlist(message), Type.integer(position)]),
-      ]);
+      Type.tuple([Type.atom("error"), ERTS.regex.errorPair(message, position)]);
 
     const parsedOptions = ERTS.regex.parseCompileOptions(options);
 
@@ -83,11 +80,6 @@ const Erlang_Re = {
             null,
           );
         }
-      }
-
-      // The option clash beats UTF-8 validation of a binary pattern
-      if (engineOpts.never_utf) {
-        return buildErrorTuple("using UTF is disabled by the application", 0);
       }
 
       if (patternText === null) {
@@ -335,6 +327,15 @@ const Erlang_Re = {
       return value >= 0n && value <= MAX_INT32;
     };
 
+    const buildCompileErrorTuple = (message, position) =>
+      Type.tuple([
+        Type.atom("error"),
+        Type.tuple([
+          Type.atom("compile"),
+          ERTS.regex.errorPair(message, position),
+        ]),
+      ]);
+
     // Validates the capture option and returns the capture kind, targets
     // and type.
     const parseCaptureSpec = () => {
@@ -407,6 +408,22 @@ const Erlang_Re = {
       return {captureKind, captureTargets, captureType};
     };
 
+    // Tells whether the last newline or bsr option given differs from what the
+    // pattern was compiled with, where a verb beats the compile option.
+    const newlineOrBsrChanged = (compiled) => {
+      const {bsr_anycrlf: bsrAnycrlf, newline} = acc.engineOpts;
+
+      const compiledBsrAnycrlf =
+        compiled.startOptionSettings.bsr_anycrlf ??
+        compiled.opts.bsr_anycrlf ??
+        false;
+
+      return (
+        (newline !== undefined && newline !== compiled.newlineType) ||
+        (bsrAnycrlf !== undefined && bsrAnycrlf !== compiledBsrAnycrlf)
+      );
+    };
+
     // Parses the :re.run options list. Later occurrences win for the capture,
     // offset and limit options. optionsValid turns false on the first invalid
     // option.
@@ -434,7 +451,6 @@ const Erlang_Re = {
         matchLimitRecursion: undefined,
       };
 
-      let dualOptionUsed = false;
       let offsetOption = null;
       let optionsValid = Type.isProperList(options);
       let reportErrors = false;
@@ -524,10 +540,6 @@ const Erlang_Re = {
               compileOnlyOptionUsed = true;
               break;
 
-            case "dual":
-              dualOptionUsed = true;
-              break;
-
             case "invalid":
               optionsValid = false;
               break;
@@ -541,7 +553,6 @@ const Erlang_Re = {
         acc,
         captureOption,
         compileOnlyOptionUsed,
-        dualOptionUsed,
         isGlobal,
         limitOptions,
         offsetOption,
@@ -551,29 +562,39 @@ const Erlang_Re = {
       };
     };
 
-    // Used where validation has already passed for the subject and pattern
-    // and no badopt cause applies, so the formatter derives no bullets and
-    // the message stays the plain "argument error".
+    // Every raise goes through here. The formatter recomputes the per-argument
+    // bullets from the frame args, like the server's must_be_iodata and
+    // must_be_regexp probes do. A raise without error_info gets no bullets, so
+    // its message is the plain "argument error".
     const raiseArgumentError = () => {
-      Interpreter.raiseBifError("badarg", "re", "run", [
-        subject,
-        pattern,
-        options,
-      ]);
-    };
-
-    // Char data conversion failures mirror the server's split: a binary
-    // term fails inside the BIF, which raises with stdlib error_info,
-    // while any other term fails inside OTP's urun wrapper, whose frame
-    // carries no error_info.
-    const raiseCharDataError = (term) => {
       Interpreter.raiseBifError(
         "badarg",
         "re",
         "run",
         [subject, pattern, options],
-        Type.isBitstring(term) ? "erl_stdlib_errors" : null,
+        raisesFromWrapper() ? null : "erl_stdlib_errors",
+        optionsValid ? null : "badopt",
       );
+    };
+
+    // Tells whether the server raises from one of OTP's wrappers in re.erl,
+    // which drop the error_info, and not from the BIF. The BIF checks the
+    // options first. It hands the call over to urun before a raw pattern
+    // compiles, and a global run to grun after that.
+    const raisesFromWrapper = () => {
+      if (!optionsValid) return false;
+
+      // The BIF itself rejects compile options given with a compiled pattern.
+      // It rejects a changed newline or bsr option only at the match, which a
+      // global run does from the wrapper.
+      if (
+        registryEntry !== null &&
+        (compileOnlyOptionUsed || acc.unicodeOption)
+      ) {
+        return false;
+      }
+
+      return usesUnicodeWrapper() || (isGlobal && entry !== null);
     };
 
     // Resolves the offset option to a JS string start position. The offset
@@ -823,6 +844,33 @@ const Erlang_Re = {
         ? ERTS.regex.textFromBinary(subject, true)
         : ERTS.regex.charDataToText(subject);
 
+    // Tells whether the server runs the call through OTP's urun wrapper, which
+    // converts the char data that isn't a bitstring, and returns the captures as
+    // lists in a run that isn't global. A UTF verb in the pattern doesn't count
+    // as unicode mode here.
+    const usesUnicodeWrapper = () => {
+      const capturesLists =
+        captureOption !== null &&
+        Type.tupleSize(captureOption) === 3 &&
+        Interpreter.isStrictlyEqual(
+          Type.tupleGet(captureOption, 2),
+          Type.atom("list"),
+        );
+
+      const subjectNeedsWrapper =
+        !Type.isBitstring(subject) || (capturesLists && !isGlobal);
+
+      if (registryEntry !== null) {
+        return registryEntry.unicodeOption && subjectNeedsWrapper;
+      }
+
+      return (
+        acc.unicodeOption &&
+        (Type.isList(pattern) ||
+          (Type.isBitstring(pattern) && subjectNeedsWrapper))
+      );
+    };
+
     // The offset map of the subject's unicode mode text, made on first use
     let offsetMapOfSubject = null;
 
@@ -851,7 +899,6 @@ const Erlang_Re = {
       acc,
       captureOption,
       compileOnlyOptionUsed,
-      dualOptionUsed,
       isGlobal,
       limitOptions,
       offsetOption,
@@ -894,6 +941,15 @@ const Erlang_Re = {
         );
 
         if (result.error) {
+          // The compile error beats the subject, capture spec and offset
+          // errors, but not an invalid option
+          if (reportErrors && optionsValid) {
+            return buildCompileErrorTuple(
+              result.error.message,
+              result.error.position,
+            );
+          }
+
           if (
             result.error.message === "using UTF is disabled by the application"
           ) {
@@ -927,26 +983,18 @@ const Erlang_Re = {
 
     // --- Combined validation errors ---
 
-    // The formatter recomputes the per-argument bullets from the frame
-    // args, like the server's must_be_iodata and must_be_regexp probes do.
-    if (subjectInvalid || patternInvalid || !optionsValid) {
-      Interpreter.raiseBifError(
-        "badarg",
-        "re",
-        "run",
-        [subject, pattern, options],
-        "erl_stdlib_errors",
-        optionsValid ? null : "badopt",
-      );
-    }
+    if (subjectInvalid || patternInvalid || !optionsValid) raiseArgumentError();
 
     if (patternRaisesArgumentError) raiseArgumentError();
 
-    // Compile options, including the dual newline and bsr options, don't
-    // apply to an already compiled pattern
+    // Compile options don't apply to an already compiled pattern. The newline
+    // and bsr options are allowed when they don't change what the pattern was
+    // compiled with.
     if (
       registryEntry !== null &&
-      (compileOnlyOptionUsed || dualOptionUsed || acc.unicodeOption)
+      (compileOnlyOptionUsed ||
+        acc.unicodeOption ||
+        newlineOrBsrChanged(registryEntry.compiled))
     ) {
       raiseArgumentError();
     }
@@ -958,32 +1006,37 @@ const Erlang_Re = {
     if (entry === null) {
       acc.engineOpts.unicode = true;
 
-      // The subject char data converts before the pattern compiles
-      subjectText = subjectCharDataToText();
+      // The wrapper converts the subject before the pattern compiles. Without
+      // the wrapper the pattern compiles first.
+      if (usesUnicodeWrapper()) {
+        subjectText = subjectCharDataToText();
 
-      if (subjectText === null) raiseCharDataError(subject);
+        if (subjectText === null) raiseArgumentError();
+      }
 
-      const patternText = ERTS.regex.charDataToText(pattern);
+      let result;
 
-      if (patternText === null) raiseCharDataError(pattern);
+      if (Type.isBinary(pattern)) {
+        // Invalid UTF-8 in a binary pattern is a compile error, not a
+        // conversion failure
+        result = ERTS.regexCompiler.compileBinary(pattern, acc.engineOpts);
+      } else {
+        const patternText = ERTS.regex.charDataToText(pattern);
 
-      // The option clash raises instead of returning a compile error tuple
-      if (acc.engineOpts.never_utf) raiseArgumentError();
+        if (patternText === null) raiseArgumentError();
 
-      const result = ERTS.regexCompiler.compileText(
-        patternText,
-        acc.engineOpts,
-      );
+        result = ERTS.regexCompiler.compileText(patternText, acc.engineOpts);
+      }
 
-      // The formatter recomputes the parse-error bullet by compiling the
-      // pattern with default options, like the server's must_be_regexp
-      // probe does.
       if (result.error) {
-        Interpreter.raiseBifError("badarg", "re", "run", [
-          subject,
-          pattern,
-          options,
-        ]);
+        if (reportErrors) {
+          return buildCompileErrorTuple(
+            result.error.message,
+            result.error.position,
+          );
+        }
+
+        raiseArgumentError();
       }
 
       entry = ERTS.regex.buildEntry(acc, result);
@@ -992,7 +1045,8 @@ const Erlang_Re = {
     // --- Capture spec (validation phase) ---
 
     // The spec content is validated before matching, so an invalid spec
-    // raises even when the subject wouldn't match
+    // raises even when the subject wouldn't match. The server doesn't always
+    // raise for an invalid capture type in a global run or in the urun wrapper.
     const {captureKind, captureTargets, captureType} = parseCaptureSpec();
 
     // PCRE2 stores the name table sorted by the byte order of the names
@@ -1009,7 +1063,7 @@ const Erlang_Re = {
       if (entry.unicode) {
         subjectText = subjectCharDataToText();
 
-        if (subjectText === null) raiseCharDataError(subject);
+        if (subjectText === null) raiseArgumentError();
       } else {
         subjectText = ERTS.regex.textFromBinary(subjectBinary, false);
       }

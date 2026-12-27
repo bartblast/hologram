@@ -80,6 +80,20 @@ describe("RegexCompiler", () => {
       });
     });
 
+    it("disabled UTF error beats invalid UTF-8 in unicode mode", () => {
+      const result = RegexCompiler.compileBinary(
+        Bitstring.fromBytes([...utfVerbBytes, 0xff]),
+        {never_utf: true, unicode: true},
+      );
+
+      assert.deepEqual(result, {
+        error: {
+          message: "using UTF is disabled by the application",
+          position: 6,
+        },
+      });
+    });
+
     it("returns a UTF-8 error with byte position in unicode mode", () => {
       const result = RegexCompiler.compileBinary(
         Bitstring.fromBytes([0x61, 0xff]),

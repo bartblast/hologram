@@ -238,6 +238,11 @@ export default class RegexEngine {
     return compiled.error ? null : $.buildEntry(parsedOptions, compiled);
   }
 
+  // Builds the boxed {message, position} tuple of a compile error.
+  static errorPair(message, position) {
+    return Type.tuple([Type.charlist(message), Type.integer(position)]);
+  }
+
   // Matches a compiled entry against a subject string, scanning forward from
   // the start position, or only at the start position when anchored.
   // Returns {start, end, captures} with PCRE2 group numbering, or null.

@@ -2,7 +2,7 @@
 
 -compile(export_all).
 
-all() -> [gets_other_state, gets_reductions, gets_switch, sets_state].
+all() -> [gets_other_state, gets_reductions, gets_regex_yield_coverage, gets_switch, sets_state].
 
 gets_other_state(_Config) ->
     {'EXIT', {badarg, _}} = catch erts_debug:get_internal_state({internal_hash, a}),
@@ -10,6 +10,10 @@ gets_other_state(_Config) ->
 
 gets_reductions(_Config) ->
     4000 = erts_debug:get_internal_state(reds_left),
+    ok.
+
+gets_regex_yield_coverage(_Config) ->
+    undefined = erts_debug:get_internal_state(re_yield_coverage),
     ok.
 
 gets_switch(_Config) ->
