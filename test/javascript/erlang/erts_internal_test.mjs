@@ -11,7 +11,9 @@ import {
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
+import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
@@ -33,6 +35,106 @@ describe("Erlang_Erts_Internal", () => {
   const nonPort = Type.integer(1);
   const remotePort = Type.port("a@host", [5, 7]);
   const unknownName = Type.atom("nosuch_hologram");
+
+  describe("atomics_new/2", () => {
+    const atomicsNew = Erlang_Erts_Internal["atomics_new/2"];
+    const info = Erlang_Atomics["info/1"];
+
+    const maxOf = (ref) => Erlang_Maps["get/2"](Type.atom("max"), info(ref));
+
+    const signedMax = Type.integer(2n ** 63n - 1n);
+    const unsignedMax = Type.integer(2n ** 64n - 1n);
+
+    it("returns a new reference on each call", () => {
+      const ref1 = atomicsNew(Type.integer(1), Type.integer(1));
+      const ref2 = atomicsNew(Type.integer(1), Type.integer(1));
+
+      assert.isTrue(Type.isReference(ref1));
+      assert.isTrue(Type.isReference(ref2));
+      assert.notDeepEqual(ref1, ref2);
+    });
+
+    it("makes a signed array if the lowest bit of the options is set", () => {
+      for (const opts of [1, 7]) {
+        const ref = atomicsNew(Type.integer(1), Type.integer(opts));
+        assert.deepStrictEqual(maxOf(ref), signedMax);
+      }
+    });
+
+    it("makes an unsigned array if the lowest bit of the options isn't set", () => {
+      for (const opts of [0, 2, 2n ** 64n - 2n]) {
+        const ref = atomicsNew(Type.integer(1), Type.integer(opts));
+        assert.deepStrictEqual(maxOf(ref), unsignedMax);
+      }
+    });
+
+    it("raises ArgumentError if an argument is not valid", () => {
+      for (const [size, opts] of [
+        [Type.integer(0), Type.integer(1)],
+        [Type.integer(-1), Type.integer(1)],
+        [Type.integer(-(2n ** 70n)), Type.integer(1)],
+        [Type.float(1.0), Type.integer(1)],
+        [Type.atom("abc"), Type.integer(2n ** 64n)],
+        [Type.integer(1), Type.integer(-1)],
+        [Type.integer(1), Type.atom("abc")],
+        [Type.integer(2n ** 61n), Type.atom("abc")],
+      ]) {
+        assertBoxedError(
+          () => atomicsNew(size, opts),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
+    it("raises SystemLimitError if an argument is too big", () => {
+      for (const [size, opts] of [
+        [Type.integer(2n ** 61n), Type.integer(1)],
+        [Type.integer(2n ** 64n), Type.integer(1)],
+        [Type.integer(2n ** 64n), Type.atom("abc")],
+        [Type.integer(1), Type.integer(2n ** 64n)],
+      ]) {
+        assertBoxedError(
+          () => atomicsNew(size, opts),
+          "SystemLimitError",
+          "a system limit has been reached",
+        );
+      }
+    });
+
+    // Client-only, with no Elixir consistency twin: the BEAM aborts when it can't allocate the array.
+    it("raises SystemLimitError if the browser can't allocate the array", () => {
+      assertBoxedError(
+        () => atomicsNew(Type.integer(2n ** 61n - 1n), Type.integer(1)),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.integer(0), Type.integer(1)];
+      let caught;
+
+      try {
+        atomicsNew(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "erts_internal",
+          function: "atomics_new",
+          arityOrArgs: Type.list(args),
+          file: null,
+          line: null,
+          errorInfo: Type.map([
+            [Type.atom("module"), Type.atom("erl_erts_errors")],
+          ]),
+        },
+      ]);
+    });
+  });
 
   describe("binary_to_integer/2", () => {
     const binaryToInteger = Erlang_Erts_Internal["binary_to_integer/2"];

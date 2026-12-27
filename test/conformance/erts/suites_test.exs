@@ -75,16 +75,7 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "pseudoknot_SUITE",
        "ref_SUITE"
      ]},
-    {"#2818, atomics, counters, checksums and packets",
-     [
-       "atomics_SUITE",
-       "counters_SUITE",
-       "crypto_SUITE",
-       "decode_packet_SUITE",
-       "match_spec_SUITE",
-       "persistent_term_SUITE",
-       "unique_SUITE"
-     ]},
+    {"#2818, counters", ["counters_SUITE"]},
     {"#2819, time and timers", ["after_SUITE", "time_SUITE", "timer_bif_SUITE"]},
     {"#2820, processes and messages",
      [
@@ -103,7 +94,15 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "statistics_SUITE",
        "system_info_SUITE"
      ]},
-    {"#2842, property tests", ["hash_property_test_SUITE"]}
+    {"#2842, property tests", ["hash_property_test_SUITE"]},
+    {"#2985, packets", ["decode_packet_SUITE"]},
+    {"#2986, checksums, persistent terms, match specs and unique integers",
+     [
+       "crypto_SUITE",
+       "match_spec_SUITE",
+       "persistent_term_SUITE",
+       "unique_SUITE"
+     ]}
   ]
 
   # The suites of @to_add that OTP has since release 29.

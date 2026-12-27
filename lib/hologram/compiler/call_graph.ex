@@ -414,6 +414,19 @@ defmodule Hologram.Compiler.CallGraph do
 
   # TODO: Determine automatically based on deps annotations next to function implementations
   @erlang_mfa_edges [
+    {{:atomics, :_get_atomic, 2}, {:atomics, :_get_array, 2}},
+    {{:atomics, :add, 3}, {:atomics, :_get_atomic, 2}},
+    {{:atomics, :add, 3}, {:atomics, :_get_increment, 1}},
+    {{:atomics, :add_get, 3}, {:atomics, :_get_atomic, 2}},
+    {{:atomics, :add_get, 3}, {:atomics, :_get_increment, 1}},
+    {{:atomics, :compare_exchange, 4}, {:atomics, :_get_atomic, 2}},
+    {{:atomics, :compare_exchange, 4}, {:atomics, :_get_value, 2}},
+    {{:atomics, :exchange, 3}, {:atomics, :_get_atomic, 2}},
+    {{:atomics, :exchange, 3}, {:atomics, :_get_value, 2}},
+    {{:atomics, :get, 2}, {:atomics, :_get_atomic, 2}},
+    {{:atomics, :info, 1}, {:atomics, :_get_array, 2}},
+    {{:atomics, :put, 3}, {:atomics, :_get_atomic, 2}},
+    {{:atomics, :put, 3}, {:atomics, :_get_value, 2}},
     {{:binary, :compile_pattern, 1}, {:erlang, :make_ref, 0}},
     {{:binary, :decode_unsigned, 1}, {:binary, :decode_unsigned, 2}},
     {{:binary, :encode_unsigned, 1}, {:binary, :encode_unsigned, 2}},
