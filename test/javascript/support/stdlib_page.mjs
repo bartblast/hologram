@@ -4,7 +4,8 @@
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
 //
 // The page runs the code that ships, except for a few functions (see defineApplicationControl(),
-// defineInternalState(), defineRuntimeStatistics() and defineTimetrapScaleFactor()).
+// defineInternalState(), defineProtocolImpls(), defineRuntimeStatistics(), defineTimetrapScaleFactor()
+// and the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -134,6 +135,36 @@ function defineInternalState() {
     2,
     (_item, _value) => Type.boolean(true),
   );
+}
+
+// Replaces __protocol__/1 of the protocols with one that answers as if they weren't consolidated, since
+// Elixir runs its own tests without consolidation. Protocol.UndefinedError lists the implementations of
+// a consolidated protocol in its message, which Elixir's tests don't expect. The dispatch stays
+// consolidated, as in an app.
+function defineProtocolImpls() {
+  const consolidated = Type.atom("consolidated?");
+  const impls = Type.atom("impls");
+
+  for (const [name, proxy] of Object.entries(globalThis)) {
+    // The proxy gives a function that raises for one the module doesn't have, so it's asked with in.
+    if (!name.startsWith("Elixir_") || !("__protocol__/1" in proxy)) {
+      continue;
+    }
+
+    const compiled = proxy["__protocol__/1"];
+
+    proxy["__protocol__/1"] = (item) => {
+      if (Interpreter.isStrictlyEqual(item, consolidated)) {
+        return Type.boolean(false);
+      }
+
+      if (Interpreter.isStrictlyEqual(item, impls)) {
+        return Type.atom("not_consolidated");
+      }
+
+      return compiled(item);
+    };
+  }
 }
 
 // Replaces erlang:statistics/1, which the client doesn't have yet, with one that answers only for
@@ -480,6 +511,7 @@ export function start({appVersions, config, pcre2Version}) {
   // These come last, so that they replace the compiled functions.
   defineApplicationControl();
   defineInternalState();
+  defineProtocolImpls();
   defineRuntimeStatistics();
   defineTimetrapScaleFactor();
 }

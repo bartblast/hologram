@@ -9,9 +9,7 @@ defmodule Hologram.Conformance.Elixir.ListTest do
       failing: [
         {"the client doesn't support the :charlists option of inspect yet (#2976)",
          [:"doctest module List (10)"]},
-        {"evaluates code, which the client can't do yet (#2330)", [:"test optional comma"]},
-        {"their message shows a long list cut at the default :limit of inspect, which the client " <>
-           "doesn't support yet (#1055)", [:"test to_charlist/1", :"test to_string/1"]}
+        {"evaluates code, which the client can't do yet (#2330)", [:"test optional comma"]}
       ]
     )
   end
