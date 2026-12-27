@@ -4140,7 +4140,8 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(
                js,
                ~s/"email":{"format":{"opts":Type.list([Type.atom("dotall"), / <>
-                 ~s/Type.tuple([Type.atom("newline"), Type.atom("anycrlf")])]),"parsed":"@","source":"@"},/ <>
+                 ~s/Type.tuple([Type.atom("newline"), Type.atom("anycrlf")])]),/ <>
+                 ~s/"parsed":[0,[[25,"skipsStartInsideCrlf"],"@"]],"source":"@"},/ <>
                  ~s/"min_length":1,"optional":true},/
              )
     end
@@ -8048,10 +8049,16 @@ defmodule Hologram.CompilerTest do
 
       assert compiler_sources == [
                "regex_ast_encoder.mjs",
+               "regex_auto_possessifier.mjs",
                "regex_compiler.mjs",
+               "regex_crlf_starts.mjs",
                "regex_deps.mjs",
+               "regex_lookbehind_captures.mjs",
+               "regex_minimum_length.mjs",
+               "regex_needed_character.mjs",
                "regex_parse_error.mjs",
-               "regex_parser.mjs"
+               "regex_parser.mjs",
+               "regex_torn_starts.mjs"
              ]
 
       assert Enum.filter(compiler_sources, &(&1 in engine_sources)) == ["regex_deps.mjs"]
@@ -15785,7 +15792,7 @@ defmodule Hologram.CompilerTest do
                "email" => %{
                  "format" => %{
                    "opts" => serialized([:dotall, {:newline, :anycrlf}]),
-                   "parsed" => "@",
+                   "parsed" => [0, [[25, "skipsStartInsideCrlf"], "@"]],
                    "source" => "@"
                  },
                  "min_length" => 1,
