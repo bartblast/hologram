@@ -634,7 +634,7 @@ export default class Renderer {
     // Cases ordered by expected frequency (most common first)
     switch (nodeType) {
       case "text": {
-        const text = Bitstring.toText(Type.tupleGet(dom, 1));
+        const text = Bitstring.toJoinableText(Type.tupleGet(dom, 1));
 
         $.#validateTextNesting(text, parentModule, ancestors);
 
@@ -716,8 +716,9 @@ export default class Renderer {
           $.#raisePhoenixSafeTuple();
         }
 
-        // HTML escaping is done by Snabbdom.
-        const text = $.toText(value);
+        // HTML escaping is done by Snabbdom. The text is joined with the text next to it, and
+        // #finalizeChildren or #renderPublicComment decodes the bytes in it that aren't valid UTF-8.
+        const text = Bitstring.toJoinableText($.toBitstring(value));
 
         // Inside a script or a style element the value is written as the text of a string literal of
         // the language that element holds, and how depends on the text before it too. So there it
@@ -791,7 +792,7 @@ export default class Renderer {
       // raises.
       case "trusted_html":
         return Vdom.trustedHtmlVnode(
-          Bitstring.toText(Type.tupleGet(dom, 1)),
+          Bitstring.toDisplayText(Type.tupleGet(dom, 1)),
           null,
         );
 
@@ -858,7 +859,7 @@ export default class Renderer {
     const pageComponentStruct = ComponentRegistry.getComponentStruct(cid);
 
     // The document's own children, the one children list with no element to own it.
-    const pageVdom = Vdom.finalizeChildren(
+    const pageVdom = $.#finalizeChildren(
       Renderer.#renderPageInsideLayout(
         pageModuleProxy,
         pageParams,
@@ -892,7 +893,7 @@ export default class Renderer {
   // up as a silently rebuilt DOM rather than a failing test.
   // See: docs/navigation_payload_wire_format.md
   static renderTree(tree) {
-    const children = Vdom.finalizeChildren(
+    const children = $.#finalizeChildren(
       Renderer.renderDom(
         tree,
         Type.map(),
@@ -1051,12 +1052,21 @@ export default class Renderer {
     }
   }
 
+  // Like toText(), but returns the binary, with the bytes of one that isn't valid UTF-8 as they are.
+  // Deps: [String.Chars.to_string/1]
   static toBitstring(term) {
-    return Type.isBitstring(term) ? term : Type.bitstring($.toText(term));
+    if (Type.isBinary(term)) {
+      return term;
+    }
+
+    return Type.isAtom(term) || Type.isNumber(term)
+      ? Type.bitstring($.toText(term))
+      : Elixir_String_Chars["to_string/1"](term);
   }
 
   // Similar to Kernel.to_string/1
   // (it is supposed to be a fast alternative to Kernel.to_string/1 for the client-side renderer only)
+  // Always returns a string: a binary that isn't valid UTF-8 gives the text the browser would show.
   // Deps: [:erlang.float_to_binary/2, String.Chars.to_string/1]
   static toText(term) {
     // Cases ordered by expected frequency (most common first)
@@ -1069,7 +1079,7 @@ export default class Renderer {
 
       case "bitstring":
         if (Type.isBinary(term)) {
-          return Bitstring.toText(term);
+          return Bitstring.toDisplayText(term);
         }
         break;
 
@@ -1082,7 +1092,7 @@ export default class Renderer {
         );
     }
 
-    return Bitstring.toText(Elixir_String_Chars["to_string/1"](term));
+    return Bitstring.toDisplayText(Elixir_String_Chars["to_string/1"](term));
   }
 
   // Based on validate_declared_state/3
@@ -1130,9 +1140,12 @@ export default class Renderer {
 
         $.#refuseMarkupValue(value);
 
-        const expressionText = $.toText(value);
+        const chunk = $.toBitstring(value);
 
-        bitstringChunks.push(Type.bitstring(expressionText));
+        // Keeps the text on the value, so later renders join texts instead of decoding the bytes again.
+        Bitstring.maybeSetTextFromBytes(chunk);
+
+        bitstringChunks.push(chunk);
       }
     }
 
@@ -2267,16 +2280,22 @@ export default class Renderer {
       return childrenDom;
     }
 
-    const text = Bitstring.toText(Type.tupleGet(firstChild, 1));
-    const keptText = text.replace(/^(\r\n|\n|\r)/, "");
+    // Cut from the bytes, since a character the text ends in the middle of can go on in the next node.
+    const binary = Type.tupleGet(firstChild, 1);
+    const lineBreak = /^(\r\n|\n|\r)?/.exec(Bitstring.toDisplayText(binary))[0];
+    const keptByteCount = Bitstring.byteCount(binary) - lineBreak.length;
 
     return Type.list(
-      keptText === ""
+      keptByteCount === 0
         ? rest
         : [
             Type.tuple([
               Type.tupleGet(firstChild, 0),
-              Type.bitstring(keptText),
+              Bitstring.takeChunk(
+                binary,
+                8 * lineBreak.length,
+                8 * keptByteCount,
+              ),
             ]),
             ...rest,
           ],
@@ -2702,10 +2721,12 @@ export default class Renderer {
   // or keyword list entry value is simply a raw prop value, and doesn't compose a nested name.
   static #expandSpreadProps(value) {
     return $.#spreadEntries(value).map(([key, entryValue]) => {
-      const name = $.#validateSpreadKey($.toText(key));
+      const name = $.toBitstring(key);
+
+      $.#validateSpreadKey(Bitstring.toDisplayText(name));
 
       return Type.tuple([
-        Type.bitstring(name),
+        name,
         Type.list([
           Type.tuple([Type.atom("expression"), Type.tuple([entryValue])]),
         ]),
@@ -2911,6 +2932,18 @@ export default class Renderer {
         Interpreter.isStrictlyEqual(name, Type.tupleGet(propDom, 0)),
       ),
     );
+  }
+
+  // Turns the complete children list of an element, or of the document, into the form the diff works
+  // on: the text decoded (see Bitstring.toJoinableText) and repeated keys numbered.
+  static #finalizeChildren(children) {
+    for (let i = 0; i < children.length; i++) {
+      if (typeof children[i] === "string") {
+        children[i] = Bitstring.decodeJoinedText(children[i]);
+      }
+    }
+
+    return Vdom.finalizeChildren(children);
   }
 
   // The first "$"-prefixed attribute of the given name a tag carries, or null. Spread entries can't
@@ -3843,7 +3876,9 @@ export default class Renderer {
   }
 
   // WARNING: must match merge_neighbouring_text_nodes/1 on the server: adjacent text nodes join
-  // into one, other nodes pass through.
+  // into one, other nodes pass through. The server joins their bytes, so a character split between
+  // two nodes becomes whole. Here the texts come from Bitstring.toJoinableText(), which keeps such
+  // bytes until the joined text is decoded.
   static #mergeNeighbouringTextNodes(nodes) {
     return nodes.reduce((acc, node) => {
       // Drop nil render results (e.g. <window>/<document> tags render to nil), otherwise
@@ -4208,7 +4243,7 @@ export default class Renderer {
   // Based on print_attribute/1
   //
   // A valueless attribute and an empty one both arrive as true and print bare, as the server prints
-  // both. A value that isn't valid UTF-8 arrives as false and prints bare too.
+  // both.
   static #printNoscriptAttribute(name, value) {
     return typeof value === "string" && value !== ""
       ? `${name}="${$.#escapeCommentText(value)}"`
@@ -4247,9 +4282,7 @@ export default class Renderer {
   //
   // Prints a node of a noscript's rendered content as the HTML the server prints it to, which is
   // the text the browser holds inside the noscript after parsing the server's page with scripting
-  // on. The noscript's direct children are strings and vnodes, the deeper text is text vnodes, and
-  // an entry that is neither, like the false a value that isn't valid UTF-8 renders to, prints
-  // nothing.
+  // on. The noscript's direct children are strings and vnodes, and the deeper text is text vnodes.
   //
   // The text can still differ from what the page holds, which only makes the boot patch rewrite
   // the inert text:
@@ -4260,8 +4293,6 @@ export default class Renderer {
   // - of two attributes with one name only the last is here
   // - a doctype renders to nothing, and a <hologram-fill> prints as an element, not as its fill
   // - the server escapes the code of a script or a style inside svg or math
-  // - a value that isn't valid UTF-8 prints as nothing, a bare attribute or no src, where the
-  //   server prints its bytes
   // - the parser turns a carriage return in text into a line feed
   // - a textarea inside svg or math whose content starts with a line break gets the extra line feed
   //   an HTML one gets, since a vnode carries no namespace
@@ -4272,15 +4303,9 @@ export default class Renderer {
       return $.#escapeCommentText(node);
     }
 
-    if (node === null || typeof node !== "object") {
-      return "";
-    }
-
     if (node.sel === undefined) {
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      const text = node.text;
-
-      return typeof text === "string" ? $.#escapeCommentText(text) : "";
+      return $.#escapeCommentText(node.text);
     }
 
     // The comment's text was escaped where #renderPublicComment built it.
@@ -4305,12 +4330,8 @@ export default class Renderer {
       childrenHtml = data.hologramScript.code ?? "";
     } else if (sel === "style") {
       childrenHtml = (node.children ?? [])
-        .map((child) => {
-          // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          const text = child.text;
-
-          return typeof text === "string" ? text : "";
-        })
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        .map((child) => child.text)
         .join("");
     } else {
       childrenHtml = $.#printNoscriptNodes(node.children ?? []);
@@ -4594,8 +4615,7 @@ export default class Renderer {
       );
 
       if (valueText !== null) {
-        // A checked attribute whose value is falsy is left out, as the server leaves it out. A value
-        // that isn't valid UTF-8 has no text, but the attribute is there all the same.
+        // A checked attribute whose value is falsy is left out, as the server leaves it out.
         if (
           isNestingChecked &&
           !(isControlledCheckedAttr && valueText === false)
@@ -4928,7 +4948,7 @@ export default class Renderer {
 
     // Mirrors the server's is_binary/1 guard - a non-binary bitstring is not a tag name.
     if (Type.isBinary(value)) {
-      const tagName = Bitstring.toText(value);
+      const tagName = Bitstring.toDisplayText(value);
 
       // The slot, window and document branches take only a tag with no children, the one shape they
       // have, and anything else renders as an element like any other dynamic tag.
@@ -5035,7 +5055,7 @@ export default class Renderer {
     ancestors,
     origin = "template",
   ) {
-    const currentTagName = Bitstring.toText(Type.tupleGet(dom, 1));
+    const currentTagName = Bitstring.toDisplayText(Type.tupleGet(dom, 1));
     const attrsDom = Type.tupleGet(dom, 2);
 
     if (origin === "template" && currentTagName === "slot") {
@@ -5183,7 +5203,7 @@ export default class Renderer {
 
     // The element's children are complete here, whatever nesting of blocks, loops and components
     // produced them, so this is where a repeated key is settled against the rest of the list.
-    childrenVdom = Vdom.finalizeChildren(childrenVdom);
+    childrenVdom = $.#finalizeChildren(childrenVdom);
 
     // With scripting on, the browser's parser reads a noscript's content as raw text, so the live
     // noscript holds one text node with the markup the server printed, and nothing in it loads. The
@@ -5631,11 +5651,8 @@ export default class Renderer {
       );
     }
 
-    // A template can only put text and expressions in a comment, so the children are strings, or
-    // false for a value that isn't valid UTF-8, which has no text.
-    const commentText = childrenVdom
-      .filter((child) => typeof child === "string")
-      .join("");
+    // A template can only put text and expressions in a comment, so the children are strings.
+    const commentText = Bitstring.decodeJoinedText(childrenVdom.join(""));
 
     return vnode("!", $.#escapeRangeMarker($.#escapeCommentText(commentText)));
   }
@@ -6028,7 +6045,7 @@ export default class Renderer {
         ? null
         : Interpreter.moduleExName(parentModule);
 
-    return Vdom.trustedHtmlVnode(Bitstring.toText(html), module);
+    return Vdom.trustedHtmlVnode(Bitstring.toDisplayText(html), module);
   }
 
   // Based on undeclared_state_hint/2
@@ -6522,11 +6539,7 @@ export default class Renderer {
       return;
     }
 
-    const code = childrenVdom
-      .filter((child) => typeof child === "string")
-      .join("");
-
-    const error = Nesting.checkCode(code, ancestors);
+    const error = Nesting.checkCode(childrenVdom.join(""), ancestors);
 
     if (error !== null) {
       Interpreter.raiseMisuseError(
@@ -6620,7 +6633,7 @@ export default class Renderer {
       return;
     }
 
-    const html = Bitstring.toText(
+    const html = Bitstring.toDisplayText(
       Erlang_Maps["get/2"](Type.atom("html"), trustedHtml),
     );
 
@@ -6774,7 +6787,7 @@ export default class Renderer {
   // WARNING: must match value_dom_to_text/1 on the server: parts evaluate raw and
   // concatenate, with no escaping.
   static #valueDomToText(valueDom) {
-    return Bitstring.toText(Renderer.valueDomToBitstring(valueDom));
+    return Bitstring.toDisplayText(Renderer.valueDomToBitstring(valueDom));
   }
 
   // Returns the within modifier's CSS distance (e.g. "200px", "50%") from a modifiers map, or

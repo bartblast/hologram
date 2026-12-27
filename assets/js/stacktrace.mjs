@@ -162,15 +162,9 @@ function interpolate(term) {
     ? term
     : Elixir_String_Chars["to_string/1"](term);
 
-  const text = Bitstring.toText(binary);
-
   // The server keeps invalid UTF-8 as the bytes it is, which a terminal shows as
   // U+FFFD. The parts are JS text, so they hold that already.
-  return text === false
-    ? new TextDecoder("utf-8", {ignoreBOM: true}).decode(
-        Bitstring.toBytes(binary),
-      )
-    : text;
+  return Bitstring.toDisplayText(binary);
 }
 
 function isMissingPosition(term) {

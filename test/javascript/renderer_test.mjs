@@ -466,7 +466,7 @@ describe("Renderer", () => {
         parentTagName,
       );
 
-      assert.deepStrictEqual(result, vnode("!", "ab"));
+      assert.deepStrictEqual(result, vnode("!", "a\uFFFDb"));
     });
 
     it("numbers a repeated key in one children list", () => {
@@ -15926,6 +15926,408 @@ describe("Renderer", () => {
     });
   });
 
+  describe("binaries that aren't valid UTF-8", () => {
+    const bytes = (...values) => Bitstring.fromBytes(values);
+
+    const textNode = (value) =>
+      Type.tuple([
+        Type.atom("text"),
+        typeof value === "string" ? Type.bitstring(value) : value,
+      ]);
+
+    const expressionNode = (value) =>
+      Type.tuple([Type.atom("expression"), Type.tuple([value])]);
+
+    const attribute = (name, valueDom) =>
+      Type.tuple([Type.bitstring(name), Type.list(valueDom)]);
+
+    const elementWith = (tagName, attrsDom, childrenDom) =>
+      Type.tuple([
+        Type.atom("element"),
+        Type.bitstring(tagName),
+        Type.list(attrsDom),
+        Type.list(childrenDom),
+      ]);
+
+    const dynamicTag = (value, childrenDom) =>
+      Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([value]),
+        Type.list(),
+        Type.list(childrenDom),
+      ]);
+
+    const spread = (key, value) =>
+      Type.tuple([Type.atom("spread"), Type.tuple([Type.map([[key, value]])])]);
+
+    const trustedHtml = (html) =>
+      Type.struct("Hologram.Template.TrustedHTML", [[Type.atom("html"), html]]);
+
+    const component = (moduleName, propsDom) =>
+      Type.tuple([
+        Type.atom("component"),
+        Type.alias(`Hologram.Test.Fixtures.Template.Renderer.${moduleName}`),
+        Type.list(propsDom),
+        Type.list(),
+      ]);
+
+    const render = (node) =>
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+
+    // The text of an element holding a single text node.
+    const elementText = (tagName, childrenDom, attrsDom = []) => {
+      const {children} = render(elementWith(tagName, attrsDom, childrenDom));
+      assert.equal(children.length, 1);
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      return children[0].text;
+    };
+
+    const scriptCode = (childrenDom, attrsDom = []) =>
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      render(elementWith("script", attrsDom, childrenDom)).data.hologramScript
+        .code;
+
+    const attrsOf = (tagName, attrsDom) =>
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      render(elementWith(tagName, attrsDom, [])).data.attrs;
+
+    const jsonTypeAttribute = attribute("type", [textNode("application/json")]);
+
+    it("element content", () => {
+      // <div>{<<0xFF>>}</div>
+      assert.equal(elementText("div", [expressionNode(bytes(0xff))]), "\uFFFD");
+    });
+
+    it("element content, between texts", () => {
+      // <div>a{<<0xFF>>}b</div>
+      assert.equal(
+        elementText("div", [
+          textNode("a"),
+          expressionNode(bytes(0xff)),
+          textNode("b"),
+        ]),
+        "a\uFFFDb",
+      );
+    });
+
+    it("text node", () => {
+      assert.equal(
+        elementText("div", [textNode(bytes(99, 97, 102, 0xc3))]),
+        "caf\uFFFD",
+      );
+    });
+
+    it("text node of an evaluated tree", () => {
+      const tree = Type.list([
+        Type.tuple([
+          Type.atom("tree_element"),
+          Type.bitstring("div"),
+          Type.list(),
+          Type.list([textNode(bytes(97, 0xc3)), textNode(bytes(0xa9, 0xff))]),
+        ]),
+      ]);
+
+      const div = Renderer.renderTree(tree).children[0].children[0];
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.equal(div.children[0].text, "aé\uFFFD");
+    });
+
+    it("attribute", () => {
+      // <div title={<<0xFF>>}></div>
+      const attrsDom = [attribute("title", [expressionNode(bytes(0xff))])];
+
+      assert.deepStrictEqual(attrsOf("div", attrsDom), {title: "\uFFFD"});
+    });
+
+    it("attribute with text around the value", () => {
+      // <div title="a{<<0xFF>>}b"></div>
+      const attrsDom = [
+        attribute("title", [
+          textNode("a"),
+          expressionNode(bytes(0xff)),
+          textNode("b"),
+        ]),
+      ];
+
+      assert.deepStrictEqual(attrsOf("div", attrsDom), {title: "a\uFFFDb"});
+    });
+
+    it("attribute, character split over two values", () => {
+      // <div title="{<<0xC3>>}{<<0xA9>>}"></div>
+      const attrsDom = [
+        attribute("title", [
+          expressionNode(bytes(0xc3)),
+          expressionNode(bytes(0xa9)),
+        ]),
+      ];
+
+      assert.deepStrictEqual(attrsOf("div", attrsDom), {title: "é"});
+    });
+
+    it("spread attribute name", () => {
+      // <div {...%{<<97, 0xFF>> => "x"}}></div>
+      const attrsDom = [spread(bytes(97, 0xff), Type.bitstring("x"))];
+
+      assert.deepStrictEqual(attrsOf("div", attrsDom), {"a\uFFFD": "x"});
+    });
+
+    it("input value", () => {
+      // <input type="text" value={<<97, 0xFF>>} />
+      const result = render(
+        elementWith(
+          "input",
+          [
+            attribute("type", [textNode("text")]),
+            attribute("value", [expressionNode(bytes(97, 0xff))]),
+          ],
+          [],
+        ),
+      );
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.equal(result.data.hologramFormInputValue, "a\uFFFD");
+    });
+
+    it("dynamic tag name", () => {
+      // <{<<97, 0xFF>>}></{<<97, 0xFF>>}>
+      assert.equal(render(dynamicTag(bytes(97, 0xff), [])).sel, "a\uFFFD");
+    });
+
+    it("line break dropped before an invalid text node's bytes", () => {
+      // <{"textarea"}>\n<<0xC3>>{<<0xA9>>}</{"textarea"}>
+      for (const lineBreak of [[10], [13, 10], [13]]) {
+        const {children} = render(
+          dynamicTag(Type.bitstring("textarea"), [
+            textNode(bytes(...lineBreak, 0xc3)),
+            expressionNode(bytes(0xa9)),
+          ]),
+        );
+
+        assert.equal(children.length, 1);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(children[0].text, "é");
+      }
+    });
+
+    it("script", () => {
+      // <script>"a{<<0xFF>>}b"</script>
+      const code = scriptCode([
+        textNode('"a'),
+        expressionNode(bytes(0xff)),
+        textNode('b"'),
+      ]);
+
+      assert.equal(code, '"a\uFFFDb"');
+    });
+
+    it("JSON script", () => {
+      // <script type="application/json">"a{<<0xFF>>}b"</script>
+      const code = scriptCode(
+        [textNode('"a'), expressionNode(bytes(0xff)), textNode('b"')],
+        [jsonTypeAttribute],
+      );
+
+      assert.equal(code, '"a\uFFFDb"');
+    });
+
+    it("style", () => {
+      // <style>a::before { content: "{<<0xFF>>}"; }</style>
+      const text = elementText("style", [
+        textNode('a::before { content: "'),
+        expressionNode(bytes(0xff)),
+        textNode('"; }'),
+      ]);
+
+      assert.equal(text, 'a::before { content: "\uFFFD"; }');
+    });
+
+    it("noscript", () => {
+      // <noscript>{<<0xFF>>}<a title={<<0xFF>>}>{<<0xFF>>}</a><style>{<<0xFF>>}</style></noscript>
+      const text = elementText("noscript", [
+        expressionNode(bytes(0xff)),
+        elementWith(
+          "a",
+          [attribute("title", [expressionNode(bytes(0xff))])],
+          [expressionNode(bytes(0xff))],
+        ),
+        elementWith("style", [], [textNode(bytes(0xff))]),
+      ]);
+
+      assert.equal(
+        text,
+        '\uFFFD<a title="\uFFFD">\uFFFD</a><style>\uFFFD</style>',
+      );
+    });
+
+    it("trusted HTML", () => {
+      // {trust_html(<<97, 0xFF>>)}
+      assert.deepStrictEqual(
+        render(expressionNode(trustedHtml(bytes(97, 0xff)))),
+        Vdom.trustedHtmlVnode("a\uFFFD", null),
+      );
+    });
+
+    it("trusted HTML whose nesting is checked", () => {
+      // <p>{trust_html(<<"<div>", 0xFF>>)}</p>
+      const html = bytes(60, 100, 105, 118, 62, 0xff);
+      const node = element("p", [expressionNode(trustedHtml(html))]);
+
+      assertBoxedError(
+        () =>
+          Renderer.renderDom(
+            node,
+            context,
+            slots,
+            defaultTarget,
+            parentTagName,
+            null,
+            null,
+            null,
+            [],
+          ),
+        "Hologram.MisuseError",
+        "<div> in trusted HTML rendered by a template can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
+      );
+    });
+
+    it("trusted HTML node of an evaluated tree", () => {
+      const node = Type.tuple([Type.atom("trusted_html"), bytes(97, 0xff)]);
+
+      assert.deepStrictEqual(
+        render(node),
+        Vdom.trustedHtmlVnode("a\uFFFD", null),
+      );
+    });
+
+    it("component prop made of several parts gets the bytes", () => {
+      // <Module64 my_prop="a{<<0xFF>>}b" />
+      const stub = sinon
+        .stub(globalThis.Elixir_Kernel, "inspect/1")
+        .callsFake((_term) => Type.bitstring("dummy"));
+
+      try {
+        render(
+          component("Module64", [
+            attribute("my_prop", [
+              textNode("a"),
+              expressionNode(bytes(0xff)),
+              textNode("b"),
+            ]),
+          ]),
+        );
+
+        assertBoxedStrictEqual(stub.firstCall.args[0], bytes(97, 0xff, 98));
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it("undeclared spread prop name", () => {
+      // <Module16 {...%{<<0xFF>> => "x"}} />
+      assert.deepStrictEqual(
+        render(
+          component("Module16", [spread(bytes(0xff), Type.bitstring("x"))]),
+        ),
+        ["component vars = %{__hologram_vars__: true}"],
+      );
+    });
+
+    describe("character split over two values", () => {
+      const firstHalf = expressionNode(bytes(0xc3));
+      const secondHalf = expressionNode(bytes(0xa9));
+
+      it("neighbouring expressions", () => {
+        // <div>{<<0xC3>>}{<<0xA9>>}</div>
+        assert.equal(elementText("div", [firstHalf, secondHalf]), "é");
+      });
+
+      it("two iterations of a loop", () => {
+        // <div>{%for x <- [<<0xC3>>, <<0xA9>>]}{x}{/for}</div>
+        const loop = Type.list([
+          Type.list([firstHalf]),
+          Type.list([secondHalf]),
+        ]);
+
+        assert.equal(elementText("div", [loop]), "é");
+      });
+
+      it("comment", () => {
+        // <!--{<<0xC3>>}{<<0xA9>>}-->
+        const node = Type.tuple([
+          Type.atom("public_comment"),
+          Type.list([firstHalf, secondHalf]),
+        ]);
+
+        assert.deepStrictEqual(render(node), vnode("!", "é"));
+      });
+
+      it("script", () => {
+        // <script>"{<<0xC3>>}{<<0xA9>>}"</script>
+        const code = scriptCode([
+          textNode('"'),
+          firstHalf,
+          secondHalf,
+          textNode('"'),
+        ]);
+
+        assert.equal(code, '"é"');
+      });
+
+      it("JSON script", () => {
+        // <script type="application/json">"{<<0xC3>>}{<<0xA9>>}"</script>
+        const code = scriptCode(
+          [textNode('"'), firstHalf, secondHalf, textNode('"')],
+          [jsonTypeAttribute],
+        );
+
+        assert.equal(code, '"é"');
+      });
+
+      it("style", () => {
+        // <style>a::before { content: "{<<0xC3>>}{<<0xA9>>}"; }</style>
+        const text = elementText("style", [
+          textNode('a::before { content: "'),
+          firstHalf,
+          secondHalf,
+          textNode('"; }'),
+        ]);
+
+        assert.equal(text, 'a::before { content: "é"; }');
+      });
+
+      it("noscript", () => {
+        // <noscript>{<<0xC3>>}{<<0xA9>>}<b>{<<0xC3>>}{<<0xA9>>}</b></noscript>
+        const text = elementText("noscript", [
+          firstHalf,
+          secondHalf,
+          element("b", [firstHalf, secondHalf]),
+        ]);
+
+        assert.equal(text, "é<b>é</b>");
+      });
+
+      it("halves that don't fit together", () => {
+        // <div>{<<0xE2, 0x82>>}{<<0xC3>>}</div>
+        assert.equal(
+          elementText("div", [expressionNode(bytes(0xe2, 0x82)), firstHalf]),
+          "\uFFFD\uFFFD",
+        );
+      });
+
+      it("valid emoji next to an invalid byte", () => {
+        // <div>{"😀"}{<<0xFF>>}{"😀"}</div>
+        const emoji = expressionNode(Type.bitstring("😀"));
+
+        assert.equal(
+          elementText("div", [emoji, expressionNode(bytes(0xff)), emoji]),
+          "😀\uFFFD😀",
+        );
+      });
+    });
+  });
+
   // IMPORTANT!
   // Keep client-side Renderer "HTML nesting" and server-side Renderer "HTML nesting" unit tests
   // consistent.
@@ -19860,6 +20262,32 @@ describe("Renderer", () => {
       const term = Type.integer(123);
       assert.deepStrictEqual(toBitstring(term), Type.bitstring("123"));
     });
+
+    it("is a binary that isn't valid UTF-8", () => {
+      const term = Bitstring.fromBytes([97, 0xff]);
+      assert.equal(toBitstring(term), term);
+    });
+
+    it("is a non-binary bitstring", () => {
+      assert.deepStrictEqual(
+        toBitstring(Type.bitstring([1, 0, 1])),
+        Type.bitstring("Dummy String.Chars protocol result"),
+      );
+    });
+
+    it("is a term whose String.Chars result isn't valid UTF-8", () => {
+      const binary = Bitstring.fromBytes([97, 0xff]);
+
+      const stub = sinon
+        .stub(globalThis.Elixir_String_Chars, "to_string/1")
+        .callsFake((_term) => binary);
+
+      try {
+        assert.equal(toBitstring(Type.map()), binary);
+      } finally {
+        stub.restore();
+      }
+    });
   });
 
   describe("toText()", () => {
@@ -19911,6 +20339,12 @@ describe("Renderer", () => {
         const result = toText(term);
 
         assert.equal(result, "abc");
+      });
+
+      it("binary that isn't valid UTF-8", () => {
+        const term = Bitstring.fromBytes([97, 0xff, 98]);
+
+        assert.equal(toText(term), "a\uFFFDb");
       });
 
       it("non-binary", () => {
@@ -20007,6 +20441,18 @@ describe("Renderer", () => {
       const result = toText(term);
 
       assert.equal(result, dummyStringCharsProtocolResult);
+    });
+
+    it("term whose String.Chars result isn't valid UTF-8", () => {
+      const stub = sinon
+        .stub(globalThis.Elixir_String_Chars, "to_string/1")
+        .callsFake((_term) => Bitstring.fromBytes([97, 0xff]));
+
+      try {
+        assert.equal(toText(Type.map()), "a\uFFFD");
+      } finally {
+        stub.restore();
+      }
     });
 
     it("reference", () => {
@@ -20225,6 +20671,29 @@ describe("Renderer", () => {
       const result = Renderer.valueDomToBitstring(dom);
 
       assert.deepStrictEqual(result, Type.bitstring("123aaa987"));
+    });
+
+    it("binary that isn't valid UTF-8 between texts", () => {
+      const dom = Type.keywordList([
+        [Type.atom("text"), Type.bitstring("a")],
+        [Type.atom("expression"), Type.tuple([Bitstring.fromBytes([0xff])])],
+        [Type.atom("text"), Type.bitstring("b")],
+      ]);
+
+      const result = Renderer.valueDomToBitstring(dom);
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([97, 0xff, 98]));
+    });
+
+    it("character split over two expressions", () => {
+      const dom = Type.keywordList([
+        [Type.atom("expression"), Type.tuple([Bitstring.fromBytes([0xc3])])],
+        [Type.atom("expression"), Type.tuple([Bitstring.fromBytes([0xa9])])],
+      ]);
+
+      const result = Renderer.valueDomToBitstring(dom);
+
+      assert.equal(Bitstring.toText(result), "é");
     });
 
     describe("is not escaped (client-side escaping is delegated to Snabbdom)", () => {
