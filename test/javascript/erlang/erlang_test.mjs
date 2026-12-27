@@ -40533,6 +40533,18 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.charlist("29"));
     });
 
+    it("returns one scheduler", () => {
+      const result = system_info(Type.atom("schedulers"));
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("returns one online scheduler", () => {
+      const result = system_info(Type.atom("schedulers_online"));
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
     it("returns the word size", () => {
       const result = system_info(Type.atom("wordsize"));
 

@@ -23,4 +23,11 @@ defmodule HologramFeatureTests.OsTest do
     |> click(button("Get pid"))
     |> assert_text(css("#result"), ~s("0"))
   end
+
+  feature "System.schedulers/0 and System.schedulers_online/0 return 1", %{session: session} do
+    session
+    |> visit(OsPage)
+    |> click(button("Get schedulers"))
+    |> assert_text(css("#result"), "{1, 1}")
+  end
 end

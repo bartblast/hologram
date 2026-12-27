@@ -28,6 +28,8 @@ const Erlang_Erl_Erts_Errors = {
       bad_atomics_ref: "invalid atomics reference",
       bad_base: "not an integer in the range 2 through 36",
       bad_boolean: "not a boolean ('true' or 'false')",
+      // Not a mistake: OTP's text for a wrong :counters reference says "atomics" too.
+      bad_counters_ref: "invalid atomics reference",
       bad_destination: "invalid destination",
       bad_isdst: "not 'true', 'false', or 'undefined'",
       bad_localtime: "not a valid local time",
@@ -82,21 +84,8 @@ const Erlang_Erl_Erts_Errors = {
     const isAtomNamed = (term, name) =>
       Type.isAtom(term) && Type.atomToString(term) === name;
 
-    const mustBeInt = (term, min = -Infinity, max = Infinity) => {
-      if (!Type.isInteger(term)) {
-        return "not_integer";
-      }
-
-      return term >= min && term <= max ? "" : "range";
-    };
-
-    const mustBeList = (term, error = "") => {
-      if (!Type.isList(term)) {
-        return "not_list";
-      }
-
-      return Type.isProperList(term) ? error : "not_proper_list";
-    };
+    const mustBeInt = Erlang_Erl_Erts_Errors["_must_be_int/3"];
+    const mustBeList = Erlang_Erl_Erts_Errors["_must_be_list/2"];
 
     // Mirrors OTP's do_atomics_operation/1 and its compare_exchange clause, which check any number of
     // values the same way.
@@ -106,8 +95,8 @@ const Erlang_Erl_Erts_Errors = {
       if (array === null) {
         return [
           "bad_atomics_ref",
-          mustBeInt(index, 1),
-          ...values.map((value) => mustBeInt(value)),
+          mustBeInt(index, 1, Infinity),
+          ...values.map((value) => mustBeInt(value, -Infinity, Infinity)),
         ];
       }
 
@@ -148,7 +137,7 @@ const Erlang_Erl_Erts_Errors = {
         if (isAtomNamed(reason, "system_limit")) {
           return [
             "atomics array size reached a system limit",
-            mustBeList(options),
+            mustBeList(options, ""),
           ];
         }
 
@@ -157,8 +146,8 @@ const Erlang_Erl_Erts_Errors = {
         }
 
         return isAtomNamed(cause, "badopt")
-          ? [mustBeInt(size, 1), mustBeList(options, "bad_option")]
-          : [mustBeInt(size, 1)];
+          ? [mustBeInt(size, 1, Infinity), mustBeList(options, "bad_option")]
+          : [mustBeInt(size, 1, Infinity)];
       }
 
       default:
@@ -166,7 +155,102 @@ const Erlang_Erl_Erts_Errors = {
     }
   },
   // End _format_atomics_error/4
-  // Deps: [:atomics._get_array/2]
+  // Deps: [:atomics._get_array/2, :erl_erts_errors._must_be_int/3, :erl_erts_errors._must_be_list/2]
+
+  // Mirrors OTP's private format_counters_error/4. OTP raises for the calls it has no clause for, which
+  // Elixir turns into the plain "argument error" text - the client gets the same text from the empty
+  // fragment list.
+  // Start _format_counters_error/4
+  "_format_counters_error/4": (fun, argsOrArity, reason, cause) => {
+    const isAtomNamed = (term, name) =>
+      Type.isAtom(term) && Type.atomToString(term) === name;
+
+    const mustBeInt = Erlang_Erl_Erts_Errors["_must_be_int/3"];
+    const mustBeList = Erlang_Erl_Erts_Errors["_must_be_list/2"];
+
+    // Returns the array of a {atomics, Ref} or {write_concurrency, Ref} tuple, or null when the term is
+    // neither or the reference isn't one of an array of that kind.
+    const getArray = (term) => {
+      if (!Type.isTupleOfSize(term, 2)) {
+        return null;
+      }
+
+      const [tag, ref] = Type.tupleToArray(term);
+
+      if (isAtomNamed(tag, "atomics")) {
+        return Erlang_Atomics["_get_array/2"](ref, "atomics");
+      }
+
+      return isAtomNamed(tag, "write_concurrency")
+        ? Erlang_Atomics["_get_array/2"](ref, "counters")
+        : null;
+    };
+
+    // Mirrors OTP's do_counters_operation/1. With a good array and index, OTP blames the value without
+    // checking its range.
+    const checkOperation = (ref, index, value) => {
+      const array = getArray(ref);
+
+      if (array === null) {
+        return [
+          "bad_counters_ref",
+          mustBeInt(index, 1, Infinity),
+          mustBeInt(value, -Infinity, Infinity),
+        ];
+      }
+
+      const indexError = mustBeInt(index, 1, array.length);
+
+      if (indexError !== "") {
+        return ["", indexError];
+      }
+
+      return ["", "", Type.isInteger(value) ? "range" : "not_integer"];
+    };
+
+    if (!Type.isAtom(fun) || !Type.isProperList(argsOrArity)) {
+      return [];
+    }
+
+    const args = Type.listToArray(argsOrArity);
+
+    switch (`${Type.atomToString(fun)}/${args.length}`) {
+      case "add/3":
+      case "put/3":
+      case "sub/3":
+        return checkOperation(...args);
+
+      case "get/2":
+        return checkOperation(...args, Type.integer(0));
+
+      case "info/1":
+        return ["bad_counters_ref"];
+
+      case "new/2": {
+        const [size, options] = args;
+
+        if (isAtomNamed(reason, "system_limit")) {
+          return [
+            "counters array size reached a system limit",
+            mustBeList(options, ""),
+          ];
+        }
+
+        if (!isAtomNamed(reason, "badarg")) {
+          return [];
+        }
+
+        return isAtomNamed(cause, "badopt")
+          ? [mustBeInt(size, 1, Infinity), mustBeList(options, "bad_option")]
+          : [mustBeInt(size, 1, Infinity)];
+      }
+
+      default:
+        return [];
+    }
+  },
+  // End _format_counters_error/4
+  // Deps: [:atomics._get_array/2, :erl_erts_errors._must_be_int/3, :erl_erts_errors._must_be_list/2]
 
   // Mirrors OTP's private format_erlang_error/3. Clauses for functions whose
   // client ports don't raise with an erl_erts_errors error_info frame are
@@ -1560,6 +1644,30 @@ const Erlang_Erl_Erts_Errors = {
   // End _format_error_map/3
   // Deps: [:erl_erts_errors._expand_error/1]
 
+  // Mirrors OTP's private must_be_int/3. A side without a bound takes an infinity.
+  // Start _must_be_int/3
+  "_must_be_int/3": (term, min, max) => {
+    if (!Type.isInteger(term)) {
+      return "not_integer";
+    }
+
+    return term >= min && term <= max ? "" : "range";
+  },
+  // End _must_be_int/3
+  // Deps: []
+
+  // Mirrors OTP's private must_be_list/2.
+  // Start _must_be_list/2
+  "_must_be_list/2": (term, error) => {
+    if (!Type.isList(term)) {
+      return "not_list";
+    }
+
+    return Type.isProperList(term) ? error : "not_proper_list";
+  },
+  // End _must_be_list/2
+  // Deps: []
+
   // Mirrors OTP's format_bs_fail/2 with its do_format_bs_fail helpers. The
   // frame's error_info pretty printer is applied to the offending value;
   // when absent, the client substitutes Elixir-style inspection for OTP's
@@ -1719,6 +1827,13 @@ const Erlang_Erl_Erts_Errors = {
         reason,
         cause,
       );
+    } else if (moduleName === "counters") {
+      fragments = Erlang_Erl_Erts_Errors["_format_counters_error/4"](
+        frame.function,
+        frame.arityOrArgs,
+        reason,
+        cause,
+      );
     } else if (
       // Mirrors OTP's format_pt_error/2, which ignores the reason. OTP has only
       // the get/1 clause and raises on any other call, which Elixir turns into
@@ -1740,7 +1855,7 @@ const Erlang_Erl_Erts_Errors = {
     );
   },
   // End format_error/2
-  // Deps: [:erl_erts_errors._format_atomics_error/4, :erl_erts_errors._format_erlang_error/3, :erl_erts_errors._format_error_map/3]
+  // Deps: [:erl_erts_errors._format_atomics_error/4, :erl_erts_errors._format_counters_error/4, :erl_erts_errors._format_erlang_error/3, :erl_erts_errors._format_error_map/3]
 };
 
 export default Erlang_Erl_Erts_Errors;

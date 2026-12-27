@@ -1085,6 +1085,91 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # The sizes are given, since the BEAM aborts when it can't allocate an array, and the run would draw
+  # them from any positive integers.
+  test ":counters", %{tmp_dir: tmp_dir} do
+    assert_runs_like_beam_in_both_modes(:counters, tmp_dir,
+      args: counters_args(),
+      calls: 0,
+      other_modules: [:atomics]
+    )
+  end
+
+  # Runs the calls that take an array, which the :counters test can't make. info_size/1 leaves out the
+  # memory, as that of a write_concurrency array depends on the number of schedulers. wrong_ref/3 gives
+  # the reference of an array the tag of the other kind.
+  test ":counters with arrays", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(counters_with_arrays).
+    -export([run/2, info_size/1, error/3, wrong_ref/3]).
+
+    run(Opts, Calls) ->
+        Ref = counters:new(3, Opts),
+        {[apply(counters, Function, [Ref | Args]) || {Function, Args} <- Calls],
+         [counters:get(Ref, Index) || Index <- [1, 2, 3]]}.
+
+    info_size(Opts) -> maps:get(size, counters:info(counters:new(3, Opts))).
+
+    error(Opts, Function, Args) -> apply(counters, Function, [counters:new(3, Opts) | Args]).
+
+    wrong_ref(Opts, Function, Args) ->
+        Array =
+            case counters:new(3, Opts) of
+                {atomics, Ref} -> {write_concurrency, Ref};
+                {write_concurrency, Ref} -> {atomics, Ref}
+            end,
+        apply(counters, Function, [Array | Args]).
+    """
+
+    calls =
+      for opts <- [[:atomics], [:write_concurrency]],
+          call <- [
+            run: [opts, [put: [1, 5], add: [1, 2], get: [1], add: [2, -10], sub: [3, 4]]],
+            # wraps around at both ends
+            run: [
+              opts,
+              [put: [1, 2 ** 63 - 1], add: [1, 1], get: [1], sub: [1, 1], add: [2, 2 ** 64 - 1]]
+            ],
+            info_size: [opts],
+            error: [opts, :add, [0, 1]],
+            error: [opts, :add, [1, 2 ** 64]],
+            error: [opts, :add, [1, :abc]],
+            error: [opts, :get, [4]],
+            error: [opts, :get, [:abc]],
+            error: [opts, :put, [4, 1]],
+            error: [opts, :put, [1, 2 ** 63]],
+            error: [opts, :put, [1, :abc]],
+            error: [opts, :sub, [4, 1]],
+            error: [opts, :sub, [1, 2 ** 64]],
+            error: [opts, :sub, [1, :abc]],
+            wrong_ref: [opts, :add, [1, 1]],
+            wrong_ref: [opts, :get, [1]],
+            wrong_ref: [opts, :info, []],
+            wrong_ref: [opts, :put, [1, 1]],
+            wrong_ref: [opts, :sub, [1, 1]]
+          ] do
+        call
+      end
+
+    {:atomics, atomics_binary, _atomics_path} = :code.get_object_code(:atomics)
+    {:counters, counters_binary, _counters_path} = :code.get_object_code(:counters)
+
+    ported = [
+      {:atomics, :add, 3},
+      {:atomics, :add_get, 3},
+      {:atomics, :compare_exchange, 4},
+      {:atomics, :exchange, 3},
+      {:atomics, :get, 2},
+      {:atomics, :info, 1},
+      {:atomics, :put, 3}
+    ]
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: [atomics_binary, counters_binary],
+      ported: ported
+    )
+  end
+
   test ":unicode_util", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:unicode_util, tmp_dir,
       groups?: true,
@@ -1513,6 +1598,23 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_module_runs_like_beam(Keyword, tmp_dir,
       other_modules: [:lists, :maps, Enum, Enumerable, Enumerable.List]
     )
+  end
+
+  # The BEAM's number of schedulers depends on the machine, while the client has one.
+  test "System.schedulers/0 and System.schedulers_online/0", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(scheduler_counts).
+    -export([valid/1]).
+
+    valid(Function) ->
+      Count = apply('Elixir.System', Function, []),
+      is_integer(Count) andalso Count >= 1.
+    """
+
+    calls = [valid: [:schedulers], valid: [:schedulers_online]]
+    {System, system_binary, _path} = :code.get_object_code(System)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, other_modules: [system_binary])
   end
 
   test "Tuple", %{tmp_dir: tmp_dir} do
@@ -2342,6 +2444,35 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       ],
       {:sub, 3} => [[:not_ref, 1, 1], [:not_ref, 1, :abc]],
       {:sub_get, 3} => [[:not_ref, 1, 1], [:not_ref, 1, :abc]]
+    }
+  end
+
+  # An array is a tuple with a reference, which no arg can be, so all but new/2 only raise.
+  defp counters_args do
+    %{
+      {:add, 3} => [[:not_ref, 1, 1], [:not_ref, 1, :abc]],
+      {:get, 2} => [[:not_ref, 1], [:not_ref, :abc]],
+      {:info, 1} => [[:not_ref]],
+      {:new, 2} => [
+        [1, []],
+        [10, [:atomics]],
+        [1, [:write_concurrency]],
+        [17, [:write_concurrency]],
+        [0, []],
+        [-1, [:atomics]],
+        [0, [:write_concurrency]],
+        [:abc, []],
+        [:abc, [:write_concurrency]],
+        [2 ** 61, []],
+        [2 ** 64, [:atomics]],
+        [2 ** 59, [:write_concurrency]],
+        [2 ** 64, [:write_concurrency]],
+        [1, [:abc]],
+        [1, [:atomics, :write_concurrency]],
+        [1, :abc]
+      ],
+      {:put, 3} => [[:not_ref, 1, 1], [:not_ref, 1, :abc]],
+      {:sub, 3} => [[:not_ref, 1, 1], [:not_ref, 1, :abc]]
     }
   end
 
