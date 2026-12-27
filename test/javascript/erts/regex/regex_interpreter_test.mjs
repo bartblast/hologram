@@ -1892,6 +1892,33 @@ describe("RegexInterpreter", () => {
           });
         });
 
+        it("doesn't count the end of the text as looked at by a word boundary", () => {
+          for (const [source, subject] of [
+            ["a\\b(?1)c|(|(?=(?1)))a", "a"],
+            ["-\\B(?1)c|(|(?=(?1)))-", "-"],
+          ]) {
+            assert.deepEqual(
+              match(source, subject),
+              {start: 0, end: 1},
+              source,
+            );
+          }
+        });
+
+        it("counts an empty match that notempty rejects as looked at", () => {
+          const opts = {notempty: true};
+
+          assert.deepEqual(match("(\\K|(?1)b)a(?1)", "ab", opts), {
+            start: 1,
+            end: 2,
+          });
+
+          assert.deepEqual(match("(a?|(?=(?1)))\\K(?1)", "a", opts), {
+            start: 0,
+            end: 1,
+          });
+        });
+
         it("compares a literal with a character byte by byte in unicode mode", () => {
           assert.deepEqual(
             match("(\\w|(c|a*?)|\\b|(?1).a*?)(b|(?1)c)", "aécbb", {
@@ -1908,6 +1935,32 @@ describe("RegexInterpreter", () => {
         }
 
         assert.isNull(match("(b)(?1)(*COMMIT)c|b", "bbb"));
+      });
+
+      it("ignores a named (*SKIP) when its mark is in a part that has ended", () => {
+        for (const source of [
+          "(a)(?1)(*SKIP:x)(?>(*:x))c|aa",
+          "(a)(?1)(*SKIP:x)(?=(*:x))c|aa",
+          "(a)(?1)(?>(*:x))(*SKIP:x)c|aa",
+          "(a)(?1)(?=(*:x))(*SKIP:x)c|aa",
+          "(a)(?1)(?:(*:x)(?>(*:y))c|(*SKIP:x)c)|aa",
+          "(a)(?1)(?:(*:x)(*THEN)c|(*SKIP:x)c)|aa",
+          "(a)(?1)(?!(*:x)(*PRUNE)c)(*SKIP:x)c|aa",
+        ]) {
+          assert.deepEqual(match(source, "aa"), {start: 0, end: 2}, source);
+        }
+
+        assert.deepEqual(match("a(*SKIP:x)(?>(*:x))c|ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+      });
+
+      it("skips to a mark set in a call that has ended", () => {
+        assert.deepEqual(match("((*:x)a)(?1)(*SKIP:x)c|aa|a", "aa"), {
+          start: 1,
+          end: 2,
+        });
       });
 
       it("restores the captures and the reported start of a branch that (*THEN) ends", () => {

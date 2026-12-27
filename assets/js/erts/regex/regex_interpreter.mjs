@@ -312,7 +312,7 @@ export default class RegexInterpreter {
       try {
         matched = $.#inFrame(state, start, () =>
           $.#matchGroupContent(ast, state, start, (position) => {
-            if (isRejected(position)) return false;
+            if (isRejected(position)) return $.#failAt(state, position);
 
             matchEnd = position;
             return true;
@@ -978,8 +978,8 @@ export default class RegexInterpreter {
         const atCodePoint = $.#subjectCodePointAt(state, position);
         const atIsWord = atCodePoint !== null && isWordCodePoint(atCodePoint);
 
-        // PCRE2 looks at the character after the position
-        $.#failAtCharacter(node, state, position);
+        // PCRE2 looks at the character after the position, if there is one
+        if (atCodePoint !== null) $.#failAtCharacter(node, state, position);
 
         holds = (beforeIsWord !== atIsWord) === (node.kind === "wordBoundary");
         break;
@@ -1844,11 +1844,13 @@ export default class RegexInterpreter {
       case "mark": {
         state.marks.push({name: node.name, position: position});
 
-        if (matchRest()) return true;
-
-        state.marks.pop();
-
-        return false;
+        // Like the frame PCRE2 has for the mark, it's gone once an atomic group or
+        // lookaround around it has ended, or a verb signal has passed it
+        try {
+          return matchRest();
+        } finally {
+          state.marks.pop();
+        }
       }
 
       case "prune":

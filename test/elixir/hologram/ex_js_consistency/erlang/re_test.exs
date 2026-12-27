@@ -1813,6 +1813,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("b", pattern, [:no_start_optimize]) == {:match, [{0, 1}, {0, 1}]}
     end
 
+    test "matches a group that calls itself after a word boundary at the end of the text" do
+      assert :re.run("a", "a\\b(?1)c|(|(?=(?1)))a") == {:match, [{0, 1}, {0, 0}]}
+    end
+
+    test "matches a group that calls itself after an empty match that notempty rejects" do
+      assert :re.run("ab", "(\\K|(?1)b)a(?1)", [:notempty]) == {:match, [{1, 1}, {0, 0}]}
+      assert :re.run("a", "(a?|(?=(?1)))\\K(?1)", [:notempty]) == {:match, [{0, 1}, {0, 0}]}
+    end
+
+    test "ignores a named (*SKIP) when its mark is in an atomic group or a lookahead" do
+      assert :re.run("aa", "(a)(?1)(*SKIP:x)(?>(*:x))c|aa") == {:match, [{0, 2}]}
+      assert :re.run("aa", "(a)(?1)(*SKIP:x)(?=(*:x))c|aa") == {:match, [{0, 2}]}
+      assert :re.run("ab", "a(*SKIP:x)(?>(*:x))c|ab") == {:match, [{0, 2}]}
+    end
+
     test "doesn't match a text too short for a call to a group around it that the match isn't in" do
       pattern = "(?2)(x|(bbbb|c(?1)))"
 

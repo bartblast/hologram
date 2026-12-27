@@ -4173,6 +4173,52 @@ describe("Erlang_Re", () => {
       ]);
     });
 
+    it("matches a group that calls itself after a word boundary at the end of the text", () => {
+      const result = run(
+        Type.bitstring("a"),
+        Type.bitstring("a\\b(?1)c|(|(?=(?1)))a"),
+        [],
+      );
+
+      assertMatchResult(result, [
+        [0, 1],
+        [0, 0],
+      ]);
+    });
+
+    it("matches a group that calls itself after an empty match that notempty rejects", () => {
+      const runNotempty = (subject, pattern) =>
+        run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("notempty"),
+        ]);
+
+      assertMatchResult(runNotempty("ab", "(\\K|(?1)b)a(?1)"), [
+        [1, 1],
+        [0, 0],
+      ]);
+
+      assertMatchResult(runNotempty("a", "(a?|(?=(?1)))\\K(?1)"), [
+        [0, 1],
+        [0, 0],
+      ]);
+    });
+
+    it("ignores a named (*SKIP) when its mark is in an atomic group or a lookahead", () => {
+      for (const [subject, pattern] of [
+        ["aa", "(a)(?1)(*SKIP:x)(?>(*:x))c|aa"],
+        ["aa", "(a)(?1)(*SKIP:x)(?=(*:x))c|aa"],
+        ["ab", "a(*SKIP:x)(?>(*:x))c|ab"],
+      ]) {
+        const result = run(
+          Type.bitstring(subject),
+          Type.bitstring(pattern),
+          [],
+        );
+
+        assertMatchResult(result, [[0, 2]]);
+      }
+    });
+
     it("doesn't match a text too short for a call to a group around it that the match isn't in", () => {
       const runText = (subject, pattern, ...opts) =>
         run(
