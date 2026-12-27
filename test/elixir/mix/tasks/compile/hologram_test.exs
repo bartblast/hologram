@@ -8944,14 +8944,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_runtime_bundle(opts)
     end
 
-    # The failed run forgets what the pages were listed with. The kept MFA list of a page it leaves
-    # not pending is emptied, so that only a relisting of the kept pages gives it back.
-    test "a run that fails while bundling the runtime leaves the next one relisting the kept pages",
+    # The failed run forgets which JS imports the runtime registers, and the pages and the chunks leave
+    # those out.
+    test "a run that fails while bundling the runtime leaves the next one rebuilding every bundle",
          %{opts: opts} do
-      run_rebuilding(opts, [@reflection_closed_page])
-
-      {:ok, mfas} = PLT.get(cache_state().page_mfas_plt, @reflection_closed_page)
-      assert mfas != []
+      run(opts)
 
       fake_edit(find_editable_runtime_module())
 
@@ -8961,13 +8958,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert_raise RuntimeError, ~r/executable not found/, fn -> run(failing_opts) end
 
       assert cache_state().runtime == nil
-      refute MapSet.member?(cache_state().pending_pages, @reflection_closed_page)
+      assert MapSet.size(cache_state().pending_pages) < @num_pages
 
-      PLT.put(cache_state().page_mfas_plt, @reflection_closed_page, [])
+      assert count_built_bundles(fn -> run(opts) end) ==
+               @num_pages + 1 + num_chunk_bundles()
 
-      run(opts)
-
-      assert PLT.get(cache_state().page_mfas_plt, @reflection_closed_page) == {:ok, mfas}
+      test_chunk_bundles(opts)
+      test_page_bundles(opts)
+      test_runtime_bundle(opts)
     end
 
     test "a run whose build dir has no call graph dump rebuilds the graph", %{opts: opts} do

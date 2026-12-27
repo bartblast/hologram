@@ -2926,7 +2926,10 @@ defmodule Mix.Tasks.Compile.Hologram do
     kept_runtime.body_atoms != runtime_body_atoms
   end
 
-  defp runtime_js_bindings_changed?(nil, _js_binding_modules), do: false
+  # Without a state, as after a compile that failed while bundling the runtime, the imports the kept
+  # pages and chunks leave out are unknown, so they count as changed. The first compile in a build dir
+  # has no kept bundles, so it builds them all either way.
+  defp runtime_js_bindings_changed?(nil, _js_binding_modules), do: true
 
   defp runtime_js_bindings_changed?(kept_runtime, js_binding_modules) do
     kept_runtime.js_binding_modules != js_binding_modules
