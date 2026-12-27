@@ -1425,22 +1425,47 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
 
     @tag :tmp_dir
-    test "no OTP callbacks of an Elixir module that exports callback_mode/0 with no OTP behaviour",
-         %{tmp_dir: tmp_dir} do
-      module = CompiledErlangTestCallbackMode
+    test "OTP callbacks of an Elixir module that declares no OTP behaviour", %{tmp_dir: tmp_dir} do
+      for {module, callbacks, code} <- [
+            {CompiledErlangTestUndeclaredServer, [handle_call: 3, init: 1],
+             """
+             -export([handle_call/3, helper/1, init/1]).
+             handle_call(_, _, X) -> {reply, X, X}.
+             helper(X) -> X.
+             init(X) -> {ok, X}.
+             """},
+            {CompiledErlangTestUndeclaredStatem, [callback_mode: 0, ready: 3],
+             """
+             -export([callback_mode/0, ready/3]).
+             callback_mode() -> state_functions.
+             ready(_, _, _) -> keep_state_and_data.
+             """}
+          ] do
+        write_beam("-module('#{module}').\n#{code}", module, tmp_dir)
+
+        assert {module, info(module, @erlang_js_dir).otp_callbacks} == {module, callbacks}
+      end
+    end
+
+    @tag :tmp_dir
+    test "no server handlers of a page among its OTP callbacks", %{tmp_dir: tmp_dir} do
+      module = CompiledErlangTestPageStatem
 
       write_beam(
         """
         -module('#{module}').
-        -export([callback_mode/0, ready/3]).
+        -behaviour('Elixir.Hologram.Page').
+        -export([callback_mode/0, command/3, init/3, ready/3]).
         callback_mode() -> state_functions.
+        command(_, _, X) -> X.
+        init(_, X, _) -> X.
         ready(_, _, _) -> keep_state_and_data.
         """,
         module,
         tmp_dir
       )
 
-      assert info(module, @erlang_js_dir).otp_callbacks == []
+      assert info(module, @erlang_js_dir).otp_callbacks == [callback_mode: 0, ready: 3]
     end
 
     test "no OTP callbacks of a module that exports none" do

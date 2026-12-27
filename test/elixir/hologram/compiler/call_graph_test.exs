@@ -87,6 +87,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module80
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module81
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module82
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module83
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
@@ -2533,14 +2534,14 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
-    test "adds the edge of a function that starts a server to the OTP vertex of its module",
+    test "adds the edge of a function that starts a server to the vertex of its module",
          %{empty_call_graph: call_graph} do
       info = erlang_info(%{{:run, 0} => [{:otp, :my_server}, {:otp, MyServer}]})
 
       build_beam_module(call_graph, :my_module, info, nil)
 
       assert sorted_edges(call_graph) == [
-               {{:my_module, :run, 0}, otp_vertex(MyServer)},
+               {{:my_module, :run, 0}, server_vertex(MyServer)},
                {{:my_module, :run, 0}, otp_vertex(:my_server)}
              ]
     end
@@ -3042,6 +3043,34 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert otp_edges(plain_call_graph, Module61) == []
       refute has_vertex?(plain_call_graph, otp_vertex)
+    end
+
+    test "adds the edges of the server vertex of an Elixir module that declares no OTP behaviour, only with pausable execution on",
+         %{module_info_plt: module_info_plt} do
+      server_vertex = server_vertex(Module83)
+      info = CompiledErlang.info(Module83, @erlang_js_dir)
+      module_def = IR.for_module(Module83)
+
+      pausable_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: true}
+      build_beam_module(pausable_call_graph, Module83, info, module_def)
+
+      edges = sorted_edges(pausable_call_graph)
+
+      assert Enum.filter(edges, fn {source, _target} -> source == server_vertex end) == [
+               {server_vertex, {Module83, :handle_info, 2}},
+               {server_vertex, {Module83, :init, 1}}
+             ]
+
+      # Nothing else leads to the server vertex.
+      assert otp_edges(pausable_call_graph, Module83) == [
+               {{Module83, :start_link, 1}, server_vertex}
+             ]
+
+      plain_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: false}
+      build_beam_module(plain_call_graph, Module83, info, module_def)
+
+      assert has_vertex?(plain_call_graph, {Module83, :start_link, 1})
+      refute has_vertex?(plain_call_graph, server_vertex)
     end
 
     test "adds the edge of the OTP vertex of a module with child_spec/1 and no OTP behaviour, with pausable execution on",
@@ -5611,6 +5640,21 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert result == MapSet.new()
     end
+
+    test "doesn't list server vertices, what leads to a callback call only through one, or what only one leads to" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+      server_vertex = server_vertex(OtherModule)
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :start, 0})
+        |> add_edge({MyModule, :start, 0}, server_vertex)
+        |> add_edge(server_vertex, {OtherModule, :init, 1})
+        |> add_edge({OtherModule, :init, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
   end
 
   describe "list_async_mfas/1" do
@@ -5799,6 +5843,19 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_async_mfas()
 
       assert result == MapSet.new([{Module61, :handle_call, 3}, {Task, :await, 1}])
+    end
+
+    test "does not mark MFAs as async when they only start a server whose OTP callback awaits" do
+      server_vertex = server_vertex(OtherModule)
+
+      result =
+        start()
+        |> add_edge({MyModule, :start, 0}, server_vertex)
+        |> add_edge(server_vertex, {OtherModule, :init, 1})
+        |> add_edge({OtherModule, :init, 1}, {Task, :await, 1})
+        |> list_async_mfas()
+
+      assert result == MapSet.new([{OtherModule, :init, 1}, {Task, :await, 1}])
     end
 
     test "does not mark a supervisor as async when a callback of its child awaits" do
@@ -7683,6 +7740,23 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert start_functions -- module_61_mfas == []
     end
 
+    test "includes the OTP callbacks of a module that declares no OTP behaviour when the client code starts a server with it",
+         %{ir_plt: ir_plt} do
+      result = otp_page_mfas([server_vertex(Module83)], ir_plt)
+
+      assert Enum.filter(result, &(elem(&1, 0) == Module83)) == [
+               {Module83, :handle_info, 2},
+               {Module83, :init, 1}
+             ]
+    end
+
+    test "includes no OTP callbacks of a module that declares no OTP behaviour when the client code only names it or lists it as a child",
+         %{ir_plt: ir_plt} do
+      result = otp_page_mfas([Module83, otp_vertex(Module83), {Module83, :my_fun, 0}], ir_plt)
+
+      assert Enum.filter(result, &(elem(&1, 0) == Module83)) == [{Module83, :my_fun, 0}]
+    end
+
     test "includes what an Agent runs", %{ir_plt: ir_plt} do
       result = otp_page_mfas([{Agent, :start_link, 1}, {Agent, :get, 2}], ir_plt)
 
@@ -9482,6 +9556,30 @@ defmodule Hologram.Compiler.CallGraphTest do
                narrow_diff_fixture([], [NarrowDiff.Child], [])
     end
 
+    test "keeps an edited module the graph does not hold whose server vertex was reached",
+         %{module_info_plt: module_info_plt} do
+      PLT.put(module_info_plt, NarrowDiff.Other, %{})
+      PLT.put(module_info_plt, NarrowDiff.Server, %{})
+
+      call_graph =
+        start(
+          module_info_plt: module_info_plt,
+          reach: %{
+            pending_impl_candidates: [],
+            reached_vertices:
+              MapSet.new([NarrowDiff.Other, NarrowDiff.Server, server_vertex(NarrowDiff.Server)]),
+            server_vertices: MapSet.new(),
+            templatables: MapSet.new(),
+            types: MapSet.new()
+          }
+        )
+
+      diff = narrow_diff_fixture([], [NarrowDiff.Other, NarrowDiff.Server], [])
+
+      assert narrow_diff(%{call_graph | pausable_execution?: true}, diff) ==
+               narrow_diff_fixture([], [NarrowDiff.Server], [])
+    end
+
     test "keeps an edited module the graph does not hold that only server code named and that is now a component",
          %{module_info_plt: module_info_plt} do
       PLT.put(module_info_plt, NarrowDiff.Component, %{component?: true})
@@ -9613,6 +9711,10 @@ defmodule Hologram.Compiler.CallGraphTest do
   describe "otp_vertex?/1" do
     test "OTP vertex" do
       assert otp_vertex?(otp_vertex(MyModule))
+    end
+
+    test "server vertex" do
+      assert otp_vertex?(server_vertex(MyModule))
     end
 
     test "function" do
@@ -11610,6 +11712,10 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  test "server_vertex/1" do
+    assert server_vertex(MyModule) == {MyModule, :"$otp", 1}
+  end
+
   describe "start/1" do
     test "default graph opt" do
       assert %CallGraph{pid: pid} = call_graph = start()
@@ -11655,6 +11761,16 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert %CallGraph{module_info_plt: ^module_info_plt} =
                start(module_info_plt: module_info_plt)
+    end
+  end
+
+  describe "started_vertex/1" do
+    test "Elixir module" do
+      assert started_vertex(MyModule) == server_vertex(MyModule)
+    end
+
+    test "Erlang module" do
+      assert started_vertex(:my_module) == otp_vertex(:my_module)
     end
   end
 

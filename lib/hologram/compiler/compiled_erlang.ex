@@ -119,8 +119,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   # compiled maps each compiled function to what it calls or refers to, pause_targets maps each one to
   # the functions it calls, or to :pauses (see Hologram.Compiler.Bytecode.PauseTargets), skipped holds
   # every other function the module defines, records? says whether the module defines native records,
-  # otp_callbacks lists the exported functions OTP calls when the module runs as a server, which an
-  # Erlang module doesn't have to declare (see otp_callbacks/1), and named_types lists the struct types
+  # otp_callbacks lists the exported functions OTP calls when the module runs as a server, which the
+  # module doesn't have to declare (see otp_callbacks/1), and named_types lists the struct types
   # its BEAM file names, which its digest is worked out from (see digest/4). A manually ported function
   # of an Elixir module is in both compiled and skipped, and not in pause_targets (see info/3).
   @type info :: %{
@@ -620,21 +620,14 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   # The functions of the module that OTP calls when the module runs as a server.
   #
-  # The behaviour attribute is optional, and Erlang modules can leave it out. The OTP vertex of an
-  # Erlang module is only reached from code that starts a server with the module or switches a running
-  # one to it (see Hologram.Compiler.CallGraph.otp_vertex/1), which already shows that it's a server,
-  # so every export that can be a callback counts. An Elixir module has to declare the behaviour,
-  # since its edges come from Hologram.Reflection.beam_info/1, which goes by the declared ones.
-  defp otp_callbacks(%BeamFile{attributes: attributes, exports: exports, module: module}) do
-    export_list = MapSet.to_list(exports)
-
-    if Reflection.alias?(module) do
-      attributes
-      |> Keyword.get(:behaviour, [])
-      |> OtpBehaviours.callbacks(export_list)
-    else
-      OtpBehaviours.server_callbacks(export_list)
-    end
+  # The behaviour attribute is optional. These are only reached from code that starts a server with the
+  # module or switches a running one to it (see Hologram.Compiler.CallGraph.server_vertex/1 for an
+  # Elixir module and Hologram.Compiler.CallGraph.otp_vertex/1 for an Erlang one), which already shows
+  # that it's a server, so every export that can be a callback counts.
+  defp otp_callbacks(%BeamFile{attributes: attributes, exports: exports}) do
+    attributes
+    |> Keyword.get(:behaviour, [])
+    |> OtpBehaviours.server_callbacks(MapSet.to_list(exports))
   end
 
   # The content of the BEAM file find_beam/2 found, with the stamp to keep for it. The clock must be

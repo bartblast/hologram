@@ -137,7 +137,7 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
     assert restarts() == [:permanent, :temporary, :transient]
   end
 
-  describe "server_callbacks/1" do
+  describe "server_callbacks/2" do
     test "callbacks of :gen_event" do
       exports = [
         add: 1,
@@ -150,7 +150,7 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
         terminate: 2
       ]
 
-      assert server_callbacks(exports) == exports -- [add: 1]
+      assert server_callbacks([], exports) == exports -- [add: 1]
     end
 
     test "callbacks of :gen_server" do
@@ -167,15 +167,15 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
         terminate: 2
       ]
 
-      assert server_callbacks(exports) == exports -- [code_change: 3, start_link: 0]
+      assert server_callbacks([], exports) == exports -- [code_change: 3, start_link: 0]
     end
 
     test "callbacks of :supervisor" do
-      assert server_callbacks(init: 1, start_link: 1) == [init: 1]
+      assert server_callbacks([], init: 1, start_link: 1) == [init: 1]
     end
 
     test "callbacks of :supervisor_bridge" do
-      assert server_callbacks(init: 1, start_link: 1, terminate: 2) == [init: 1, terminate: 2]
+      assert server_callbacks([], init: 1, start_link: 1, terminate: 2) == [init: 1, terminate: 2]
     end
 
     test "callbacks of :gen_statem, when callback_mode/0 is exported" do
@@ -189,22 +189,45 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
         terminate: 3
       ]
 
-      assert server_callbacks(exports) == exports -- [start_link: 1]
+      assert server_callbacks([], exports) == exports -- [start_link: 1]
     end
 
     test "no callbacks of :gen_statem, when callback_mode/0 isn't exported" do
-      assert server_callbacks(callback_mode: 1, handle_event: 4, init: 1, open: 3, terminate: 3) ==
+      assert server_callbacks([],
+               callback_mode: 1,
+               handle_event: 4,
+               init: 1,
+               open: 3,
+               terminate: 3
+             ) ==
                [init: 1]
     end
 
+    test "same callbacks whatever OTP behaviour is declared" do
+      exports = [handle_event: 2, init: 1, open: 3, terminate: 2]
+      expected = [handle_event: 2, init: 1, terminate: 2]
+
+      assert server_callbacks([GenServer], exports) == expected
+      assert server_callbacks([:gen_statem], exports) == expected
+    end
+
+    test "no server handlers of a page or a component" do
+      exports = [callback_mode: 0, command: 3, init: 1, init: 3, open: 3]
+      expected = [callback_mode: 0, init: 1, open: 3]
+
+      assert server_callbacks([Hologram.Page], exports) == expected
+      assert server_callbacks([Hologram.Component], exports) == expected
+      assert server_callbacks([], exports) == exports
+    end
+
     test "sorts the callbacks" do
-      assert server_callbacks(terminate: 2, init: 1, handle_call: 3) ==
+      assert server_callbacks([], terminate: 2, init: 1, handle_call: 3) ==
                [handle_call: 3, init: 1, terminate: 2]
     end
 
     test "no callbacks" do
-      assert server_callbacks([]) == []
-      assert server_callbacks(init: 2, map: 2, start_link: 1) == []
+      assert server_callbacks([], []) == []
+      assert server_callbacks([], init: 2, map: 2, start_link: 1) == []
     end
   end
 

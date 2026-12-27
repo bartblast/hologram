@@ -899,6 +899,59 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
              ]
     end
 
+    # Its name and __info__/1 make the server an Elixir module for the call graph.
+    test "gen_server of an Elixir module with no behaviour attribute", %{tmp_dir: tmp_dir} do
+      server = Hologram.OtpBundlesTest.UndeclaredServer
+      starter = :otp_bundles_test_elixir_undeclared_server_starter
+
+      server_source = """
+      -module('#{server}').
+      -export(['__info__'/1, handle_call/3, handle_info/2, init/1, terminate/2]).
+      '__info__'(module) -> '#{server}'.
+      init(Parent) -> {ok, {Parent, []}}.
+      handle_call(get, _, {Parent, Xs}) -> {reply, Xs, {Parent, Xs}}.
+      handle_info(X, {Parent, Xs}) -> {noreply, {Parent, [{info, X} | Xs]}}.
+      terminate(Reason, {Parent, Xs}) -> Parent ! {terminated, Reason, length(Xs)}.
+      """
+
+      starter_source = """
+      -module(#{starter}).
+      -export([start_link/1]).
+      start_link(Parent) -> gen_server:start_link('#{server}', Parent, []).
+      """
+
+      write_beams([{server, server_source}, {starter, starter_source}], tmp_dir)
+
+      source = """
+      -module(otp_bundles_test_elixir_undeclared_server_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = #{starter}:start_link(self()),
+        Pid ! a,
+        Reply = gen_server:call(Pid, get),
+        ok = gen_server:stop(Pid),
+        {Reply, receive {terminated, _, _} = Msg -> Msg after 20000 -> none end}.
+      """
+
+      mfas = [{starter, :start_link, 1}, {:gen_server, :call, 2}, {:gen_server, :stop, 1}]
+      opts = [elixir_modules: [server]]
+
+      callbacks = [
+        {server, :handle_call, 3},
+        {server, :handle_info, 2},
+        {server, :init, 1},
+        {server, :terminate, 2}
+      ]
+
+      assert callbacks -- reached_mfas(mfas, opts) == []
+
+      js_results = run_js_on_reached(source, mfas, tmp_dir, opts)
+      binary = compile_erlang(source)
+
+      assert js_results == [ok: {[info: :a], {:terminated, :normal, 1}}]
+      assert js_results == run_beam(binary, f: [])
+    end
+
     test "supervisor with no behaviour attribute", %{tmp_dir: tmp_dir} do
       supervisor = :otp_bundles_test_erlang_undeclared_supervisor
       child = :otp_bundles_test_erlang_undeclared_child
