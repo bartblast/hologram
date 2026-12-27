@@ -1010,6 +1010,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:match, [{0, 3}, {0, 2}]}
     end
 
+    test "matches a subroutine call with the options where the group is written" do
+      assert :re.run("aaa-Aaa", "(\\w+)-(?U:(?1))", []) == {:match, [{0, 7}, {0, 3}]}
+    end
+
+    test "matches a subroutine call in a case-sensitive group to a caseless one" do
+      assert :re.run("AA", "(a)(?-i:(?1))", [:caseless]) == {:match, [{0, 2}, {0, 1}]}
+    end
+
+    test "matches recursion with the options of the whole pattern" do
+      assert :re.run("aA", "a(?i:(?R)?)", []) == {:match, [{0, 1}]}
+    end
+
+    test "doesn't give back to a repeat before an atomic group that PCRE2 forgets it entered" do
+      assert :re.run("aa", "a*(?>b?|c)a", []) == :nomatch
+    end
+
+    test "doesn't give back to a repeat before a possessive group that PCRE2 forgets it entered" do
+      assert :re.run("aa", "a*(?:b?|c)?+a", []) == :nomatch
+    end
+
     test "matches with a long fixed-length lookbehind" do
       subject = String.duplicate("x", 300) <> "y"
 
@@ -1041,6 +1061,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:match, ["éb", "éb"]}
     end
 
+    test "returns the bytes of a part of a character with the binary type in unicode mode" do
+      assert :re.run("aéb", "(a\\C)(\\Cb)", [:unicode, {:capture, :all, :binary}]) ==
+               {:match, ["aéb", <<97, 195>>, <<169, 98>>]}
+    end
+
     test "returns raw bytes with the binary type in byte mode" do
       assert :re.run(<<97, 233>>, <<233>>, [{:capture, :all, :binary}]) == {:match, [<<233>>]}
     end
@@ -1062,6 +1087,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     test "returns code points with the list type in unicode mode" do
       assert :re.run("a😀", "(😀)", [:unicode, {:capture, :all, :list}]) ==
                {:match, [[128_512], [128_512]]}
+    end
+
+    test "returns a tuple for a part of a character with the list type in unicode mode" do
+      assert :re.run("aéb", "(a\\C)(\\Cb)", [:unicode, {:capture, :all, :list}]) ==
+               {:match, [[97, 233, 98], {:incomplete, ~c"a", <<195>>}, {:error, [], <<169, 98>>}]}
+    end
+
+    test "returns an empty list for an empty capture inside a character with the list type in unicode mode" do
+      assert :re.run("éa", "\\C()\\Ca", [:unicode, {:capture, :all, :list}]) ==
+               {:match, [[233, 97], []]}
     end
 
     test "returns bytes with the list type in byte mode" do
@@ -1292,6 +1327,77 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                :nomatch
     end
 
+    test "multiline ^ does not match after a newline at the subject end" do
+      assert :re.run("a\nb\n", "^", [:global, :multiline]) == {:match, [[{0, 0}], [{2, 0}]]}
+    end
+
+    test "multiline ^ does not match after a newline at the subject end when interpreted" do
+      assert :re.run("a\nb\n", "(*LIMIT_MATCH=1000)^", [:global, :multiline]) ==
+               {:match, [[{0, 0}], [{2, 0}]]}
+    end
+
+    test "multiline ^ matches between CR and LF under the anycrlf convention" do
+      assert :re.run("a\r\nb", "\\r^\\nb", [:multiline, {:newline, :anycrlf}]) ==
+               {:match, [{1, 3}]}
+    end
+
+    test "multiline ^ matches between CR and LF under the anycrlf convention when interpreted" do
+      assert :re.run("a\r\nb", "(*LIMIT_MATCH=1000)\\r^\\nb", [:multiline, {:newline, :anycrlf}]) ==
+               {:match, [{1, 3}]}
+    end
+
+    test "does not start a match between CR and LF under the crlf convention" do
+      assert :re.run("a\r\nb", "[^a]b", [{:newline, :crlf}]) == :nomatch
+    end
+
+    test "does not start a match between CR and LF under the crlf convention when interpreted" do
+      assert :re.run("a\r\nb", "(*LIMIT_MATCH=1000)[^a]b", [{:newline, :crlf}]) == :nomatch
+    end
+
+    test "starts a match between CR and LF at the offset" do
+      assert :re.run("a\r\nb", "[^a]b", [{:newline, :crlf}, {:offset, 2}]) == {:match, [{2, 2}]}
+    end
+
+    test "starts a match between CR and LF at the offset when interpreted" do
+      assert :re.run("a\r\nb", "(*LIMIT_MATCH=1000)[^a]b", [{:newline, :crlf}, {:offset, 2}]) ==
+               {:match, [{2, 2}]}
+    end
+
+    test "starts a match between CR and LF for an explicit newline" do
+      assert :re.run("a\r\nb", "\\nb", [{:newline, :crlf}]) == {:match, [{2, 2}]}
+    end
+
+    test "starts a match between CR and LF for an explicit newline when interpreted" do
+      assert :re.run("a\r\nb", "(*LIMIT_MATCH=1000)\\nb", [{:newline, :crlf}]) ==
+               {:match, [{2, 2}]}
+    end
+
+    test ". stops before CRLF under the crlf convention" do
+      assert :re.run("ab\r\nc", "a.*", [{:newline, :crlf}]) == {:match, [{0, 2}]}
+    end
+
+    test ". stops before CRLF under the crlf convention when interpreted" do
+      assert :re.run("ab\r\nc", "(*LIMIT_MATCH=1000)a.*", [{:newline, :crlf}]) ==
+               {:match, [{0, 2}]}
+    end
+
+    test "\\N stops before CRLF under the crlf convention" do
+      assert :re.run("ab\r\nc", "a\\N+", [{:newline, :crlf}]) == {:match, [{0, 2}]}
+    end
+
+    test "\\N stops before CRLF under the crlf convention when interpreted" do
+      assert :re.run("ab\r\nc", "(*LIMIT_MATCH=1000)a\\N+", [{:newline, :crlf}]) ==
+               {:match, [{0, 2}]}
+    end
+
+    test "\\R never gives back the LF of a CRLF" do
+      assert :re.run("\r\n", "\\R\\n") == :nomatch
+    end
+
+    test "\\R never gives back the LF of a CRLF when interpreted" do
+      assert :re.run("\r\n", "(*LIMIT_MATCH=1000)\\R\\n") == :nomatch
+    end
+
     test "notempty backtracks to a non-empty match" do
       assert :re.run("a", "|a", [:notempty]) == {:match, [{0, 1}]}
     end
@@ -1310,6 +1416,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
     test "notempty_atstart allows an empty match past the offset" do
       assert :re.run("ba", "b*", [:notempty_atstart, {:offset, 1}]) == {:match, [{2, 0}]}
+    end
+
+    test "notempty rejects an empty match reported after \\K" do
+      assert :re.run("aa", "a\\K", [:notempty]) == :nomatch
+    end
+
+    # PCRE2 makes the last repeat possessive. Without that it fails with an internal error here.
+    test "notempty rejects an empty match before a repeat that PCRE2 makes possessive" do
+      assert :re.run("aa", "(a\\K|b)(?=(?1))a?", [:notempty]) == :nomatch
+    end
+
+    test "notempty_atstart allows an empty match reported past the offset after \\K" do
+      assert :re.run("aa", "a\\K", [:notempty_atstart]) == {:match, [{1, 0}]}
     end
 
     test "firstline rejects a match past the first newline" do
@@ -1433,9 +1552,58 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("😀", "x*", [:global, :unicode]) == {:match, [[{0, 0}], [{4, 0}]]}
     end
 
+    test "global doesn't match inside a character in unicode mode" do
+      assert :re.run("b😀", "(?<!b)", [:global, :unicode]) == {:match, [[{0, 0}], [{5, 0}]]}
+    end
+
     test "global reports byte offsets of captures before the match start in unicode mode" do
       assert :re.run("aé😀b", "(?<=(é😀))b|é", [:global, :unicode]) ==
                {:match, [[{1, 2}], [{7, 1}, {1, 6}]]}
+    end
+
+    test "global reports byte offsets inside characters in unicode mode" do
+      assert :re.run("a😀b", "(\\C)(\\C)", [:global, :unicode]) ==
+               {:match,
+                [
+                  [{0, 2}, {0, 1}, {1, 1}],
+                  [{2, 2}, {2, 1}, {3, 1}],
+                  [{4, 2}, {4, 1}, {5, 1}]
+                ]}
+    end
+
+    test "global returns the bytes of parts of characters with the binary type in unicode mode" do
+      assert :re.run("a😀b", "(\\C)(\\C)", [:global, :unicode, {:capture, :all, :binary}]) ==
+               {:match,
+                [
+                  [<<97, 240>>, <<97>>, <<240>>],
+                  [<<159, 152>>, <<159>>, <<152>>],
+                  [<<128, 98>>, <<128>>, <<98>>]
+                ]}
+    end
+
+    test "global returns the span of a capture with a negative length" do
+      assert :re.run("éx", "^\\C(.*)\\1{0,3}éx", [:global, :unicode, :caseless]) ==
+               {:match, [[{0, 3}, {1, -1}]]}
+    end
+
+    test "raises MatchError on a capture with a negative length with the binary and list types" do
+      for type <- [:binary, :list] do
+        opts = [:global, :unicode, :caseless, {:capture, [1], type}]
+
+        assert_error MatchError,
+                     "no match of right hand side value:\n\n    \"éx\"\n",
+                     fn -> :re.run("éx", "^\\C(.*)\\1{0,3}éx", opts) end
+      end
+    end
+
+    test "global returns tuples for parts of characters with the list type in unicode mode" do
+      assert :re.run("a😀b", "(\\C)(\\C)", [:global, :unicode, {:capture, :all, :list}]) ==
+               {:match,
+                [
+                  [{:incomplete, ~c"a", <<240>>}, ~c"a", {:incomplete, [], <<240>>}],
+                  [{:error, [], <<159, 152>>}, {:error, [], <<159>>}, {:error, [], <<152>>}],
+                  [{:error, [], <<128, 98>>}, {:error, [], <<128>>}, ~c"b"]
+                ]}
     end
 
     test "global converts byte offsets in one pass over a unicode subject" do
@@ -1474,6 +1642,41 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
     test "global applies scan flags to every attempt" do
       assert :re.run("ab", "a*", [:global, :notempty]) == {:match, [[{0, 1}]]}
+    end
+
+    test "global finds every empty match reported after \\K" do
+      assert :re.run("aaaa", "a\\K", [:global]) ==
+               {:match, [[{1, 0}], [{2, 0}], [{3, 0}], [{4, 0}]]}
+    end
+
+    test "global advances over a CRLF pair after an empty match reported after \\K" do
+      assert :re.run("aa\r\n", "a?\\K", [:global, {:newline, :crlf}]) ==
+               {:match, [[{1, 0}], [{2, 0}], [{4, 0}]]}
+    end
+
+    test "global moves on by the length of a retry reported later after \\K" do
+      assert :re.run("ab", "|a\\Kb", [:global]) ==
+               {:match, [[{0, 0}], [{1, 1}], [{1, 0}], [{2, 0}]]}
+    end
+
+    test "global compares a match found again by the captures the capture option selects" do
+      pattern = "(?<x>a)\\K|(?=b)"
+
+      assert :re.run("ab", pattern, [:global]) == {:match, [[{1, 0}, {0, 1}], [{1, 0}]]}
+
+      assert :re.run("ab", pattern, [:global, {:capture, :first}]) == {:match, [[{1, 0}]]}
+
+      assert :re.run("ab", pattern, [:global, {:capture, :all_but_first}]) ==
+               {:match, [[{0, 1}], []]}
+
+      assert :re.run("ab", pattern, [:global, {:capture, [0]}]) == {:match, [[{1, 0}]]}
+
+      assert :re.run("ab", pattern, [:global, {:capture, [1]}]) == {:match, [[{0, 1}], [{-1, 0}]]}
+
+      assert :re.run("ab", pattern, [:global, {:capture, [5]}]) == {:match, [[{-1, 0}]]}
+
+      assert :re.run("ab", pattern, [:global, {:capture, :all_names}]) ==
+               {:match, [[{0, 1}], [{-1, 0}]]}
     end
 
     test "global returns nomatch without a match" do
@@ -1521,6 +1724,177 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("aaaaaaaaaax", compiled, [{:match_limit, 1}]) == :nomatch
     end
 
+    test "the match limit counts from zero at each start position" do
+      assert :re.run("aaaaab", "(*NO_START_OPT)b", [{:match_limit, 2}]) == {:match, [{5, 1}]}
+      assert :re.run("aaaaab", "(*NO_START_OPT)b", [{:match_limit, 1}]) == :nomatch
+    end
+
+    test "the lowest match limits that a pattern matches with" do
+      subject = String.duplicate("a", 50) <> "b"
+
+      for {pattern, limit} <- [
+            {"a{10}b(*THEN)", 3},
+            {"a+?b(*THEN)", 53},
+            {"[a-c]*b(*THEN)", 5},
+            {"(a)*b(*THEN)", 105},
+            {"(?:ab|a)*b(*THEN)", 159},
+            {"x|y|a+b(*THEN)", 6},
+            {"(a)\\1*b(*THEN)", 5}
+          ] do
+        {:ok, compiled} = :re.compile("(*NO_AUTO_POSSESS)" <> pattern, [:no_start_optimize])
+
+        assert {:match, _captured} =
+                 :re.run(subject, compiled, [:report_errors, {:match_limit, limit}])
+
+        assert :re.run(subject, compiled, [:report_errors, {:match_limit, limit - 1}]) ==
+                 {:error, :match_limit}
+
+        assert :re.run(subject, compiled, [{:match_limit, limit - 1}]) == :nomatch
+      end
+    end
+
+    test "long repeats of a single character stay within the limits" do
+      letters = String.duplicate("a", 20_000)
+
+      for {subject, pattern, opts, expected} <- [
+            {letters <> "b", "a*b(*THEN)", [], [{0, 20_001}]},
+            {letters <> "b", "a{600}b(*THEN)", [], [{19_400, 601}]},
+            {letters <> "b", ".*b\\K$", [], [{20_001, 0}]},
+            {letters <> "b", ".*b", [:unicode, :ucp], [{0, 20_001}]},
+            {letters <> "b", ".*?b", [:unicode, :ucp], [{0, 20_001}]},
+            {letters <> "@" <> letters, "\\w+@\\w+", [:unicode, :ucp], [{0, 40_001}]},
+            {letters, ".*\\X", [], [{0, 20_000}]},
+            {String.duplicate("😀", 5_000) <> "b", "😀*b", [:unicode, :ucp], [{0, 20_001}]},
+            {letters <> "b", "(a)\\1*b", [:ucp], [{0, 20_001}, {0, 1}]},
+            {letters <> " " <> letters, "^(\\w+) (?1)$", [], [{0, 40_001}, {0, 20_000}]}
+          ] do
+        assert :re.run(subject, pattern, opts) == {:match, expected}
+        assert :re.run(subject, pattern, [:report_errors | opts]) == {:match, expected}
+      end
+    end
+
+    test "a pattern isn't searched for in a text without a character that it needs" do
+      run_with_limit = fn subject, pattern, opts ->
+        :re.run(subject, pattern, opts ++ [:report_errors, {:match_limit, 1}])
+      end
+
+      assert run_with_limit.("aaaa", "\\w+@", []) == :nomatch
+      assert run_with_limit.("aaaB", "a+b", []) == :nomatch
+      assert run_with_limit.("aaab", "a+c", [:caseless]) == :nomatch
+      assert run_with_limit.("aaab", "a+(?i)c", [:unicode]) == :nomatch
+      assert run_with_limit.("aa@", "\\w+@", []) == {:error, :match_limit}
+      assert run_with_limit.("aaaB", "a+b", [:caseless]) == {:error, :match_limit}
+      assert run_with_limit.("aaaa", "\\w+@", [:no_start_optimize]) == {:error, :match_limit}
+      assert run_with_limit.("aaaa", "(*NO_START_OPT)\\w+@", []) == {:error, :match_limit}
+
+      # An anchored run doesn't look for it in a long text
+      text = String.duplicate("a", 4_999)
+
+      assert run_with_limit.(text, "\\w+@", [:anchored]) == :nomatch
+      assert run_with_limit.(text <> "a", "\\w+@", [:anchored]) == {:error, :match_limit}
+      assert run_with_limit.(text <> "a", "\\w+@", []) == :nomatch
+    end
+
+    test "a needed character can be any case variant" do
+      opts = [:unicode, :caseless]
+
+      assert :re.run("aaK", "a+k", opts) == {:match, [{0, 3}]}
+      assert :re.run("aa\u212A", "a+k", opts) == {:match, [{0, 5}]}
+      assert :re.run("aak", "a+\u212A", opts) == {:match, [{0, 3}]}
+      assert :re.run("aaſ", "a+S", opts) == {:match, [{0, 4}]}
+      assert :re.run("aaẞ", "a+ß", opts) == {:match, [{0, 5}]}
+      assert :re.run("aa\u1FD3", "a+\u0390", opts) == {:match, [{0, 5}]}
+      assert :re.run("aa\u03B0", "a+\u1FE3", opts) == {:match, [{0, 4}]}
+      assert :re.run("aa\uFB06", "a+\uFB05", opts) == {:match, [{0, 5}]}
+    end
+
+    test "a repeat after \\C gives back only what matched" do
+      assert :re.run("🅅", "\\C\\C\\R?[^a].", [:unicode]) == :nomatch
+
+      assert :re.run("éx", "^\\C(.*)\\1{0,3}éx", [:unicode, :caseless]) ==
+               {:match, [{0, 3}, {1, -1}]}
+    end
+
+    test "doesn't start inside a character that can't start a match" do
+      opts = [:unicode, :global]
+      unoptimized_opts = [:no_start_optimize | opts]
+
+      assert :re.run("€€", "\\S\\C", opts) == {:match, [[{0, 4}]]}
+      assert :re.run("€€", "\\S\\C", unoptimized_opts) == {:match, [[{0, 4}], [{4, 2}]]}
+      assert :re.run("€", "(?=\\S)\\C", opts) == {:match, [[{0, 1}]]}
+
+      assert :re.run("€", "(?=\\S)\\C", unoptimized_opts) ==
+               {:match, [[{0, 1}], [{1, 1}], [{2, 1}]]}
+
+      assert :re.run("€", "\\C", opts) == {:match, [[{0, 1}], [{1, 1}], [{2, 1}]]}
+    end
+
+    test "doesn't match when fewer bytes are left than a match has characters" do
+      assert :re.run("b", "(aaa|b\\1?)\\C*", [:unicode]) == :nomatch
+
+      assert :re.run("b", "(aaa|b\\1?)\\C*", [:unicode, :no_start_optimize]) ==
+               {:match, [{0, 1}, {0, 1}]}
+    end
+
+    test "doesn't match a text too short for a backreference inside its own group" do
+      pattern = "(aa|b\\1?)"
+
+      assert :re.run("b", pattern) == :nomatch
+      assert :re.run("b", pattern, [:unicode]) == :nomatch
+      assert :re.run("b", "(?<x>aa|b\\k<x>?)") == :nomatch
+      assert :re.run("b", "(aa|b\\g{-1}?)") == :nomatch
+      assert :re.run("bdb", "(aa|b\\2?)(ccc|d\\1)") == :nomatch
+      assert :re.run("bb", pattern) == {:match, [{0, 1}, {0, 1}]}
+      assert :re.run("b", pattern, [:no_start_optimize]) == {:match, [{0, 1}, {0, 1}]}
+    end
+
+    test "matches a group that calls itself after a word boundary at the end of the text" do
+      assert :re.run("a", "a\\b(?1)c|(|(?=(?1)))a") == {:match, [{0, 1}, {0, 0}]}
+    end
+
+    test "matches a group that calls itself after an empty match that notempty rejects" do
+      assert :re.run("ab", "(\\K|(?1)b)a(?1)", [:notempty]) == {:match, [{1, 1}, {0, 0}]}
+      assert :re.run("a", "(a?|(?=(?1)))\\K(?1)", [:notempty]) == {:match, [{0, 1}, {0, 0}]}
+    end
+
+    test "ignores a named (*SKIP) when its mark is in an atomic group or a lookahead" do
+      assert :re.run("aa", "(a)(?1)(*SKIP:x)(?>(*:x))c|aa") == {:match, [{0, 2}]}
+      assert :re.run("aa", "(a)(?1)(*SKIP:x)(?=(*:x))c|aa") == {:match, [{0, 2}]}
+      assert :re.run("ab", "a(*SKIP:x)(?>(*:x))c|ab") == {:match, [{0, 2}]}
+    end
+
+    test "doesn't match a text too short for a call to a group around it that the match isn't in" do
+      pattern = "(?2)(x|(bbbb|c(?1)))"
+
+      assert :re.run("cxx", pattern) == :nomatch
+      assert :re.run("cxx", pattern, [:unicode]) == :nomatch
+      assert :re.run("xcx", "(x|(bbbb|c(?1)))(?2)") == :nomatch
+      assert :re.run("cxx", pattern, [:no_start_optimize]) == {:match, [{0, 3}, {2, 1}]}
+    end
+
+    test "counts the bytes left for a backreference inside its own group" do
+      assert :re.run(<<0xE9>>, "(aa|\\xE9\\1?)") == :nomatch
+      assert :re.run("é", "(aa|é\\1?)", [:unicode]) == {:match, [{0, 2}, {0, 2}]}
+      assert :re.run("é", "(aaa|é\\1?)", [:unicode]) == :nomatch
+    end
+
+    test "doesn't match the rest of a text too short for a backreference inside its own group" do
+      pattern = "(aa|b\\1?)"
+
+      assert :re.run("bab", pattern, [:global]) == {:match, [[{0, 1}, {0, 1}]]}
+      assert :re.run("xb", pattern, [{:offset, 1}]) == :nomatch
+      assert :re.run("xbx", pattern, [{:offset, 1}]) == {:match, [{1, 1}, {1, 1}]}
+      assert :re.run("b", pattern, [:anchored]) == :nomatch
+      assert :re.run("b", pattern, [:notempty]) == :nomatch
+    end
+
+    test "a repeated \\X gives back joined characters together" do
+      assert :re.run("🇫🇷🇩🇪", "\\X*\\X", [:unicode]) == {:match, [{0, 8}]}
+      assert :re.run("🇫🇷🇩🇪", "^\\X*🇩", [:unicode]) == :nomatch
+      assert :re.run("a\u200D👦", "^\\X*👦", [:unicode]) == :nomatch
+      assert :re.run("क्त", "^\\X*त", [:unicode]) == {:match, [{0, 9}]}
+    end
+
     test "uses the last match limit option" do
       assert :re.run("a", "a", [{:match_limit, 0}, {:match_limit, 100}]) == {:match, [{0, 1}]}
     end
@@ -1564,6 +1938,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
     test "returns nomatch on runaway recursion with report_errors" do
       assert :re.run("a", "a?(?R)", [:report_errors]) == :nomatch
+    end
+
+    test "returns nomatch instead of a limit on a group that calls itself at the same position" do
+      assert :re.run("aaaa", "(.|(?1)a*)[xy]", [:report_errors, {:match_limit, 500}]) == :nomatch
+    end
+
+    test "matches a group that calls itself at the same position but looks further ahead each time" do
+      assert :re.run("acc", "^(a|(?1)c)$", [:report_errors]) == {:match, [{0, 3}, {0, 3}]}
     end
 
     test "matches with report_errors" do

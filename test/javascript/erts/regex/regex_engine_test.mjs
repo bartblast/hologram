@@ -214,6 +214,31 @@ describe("RegexEngine", () => {
     it("last newline verb wins", () => {
       assert.equal(compileAst("(*CRLF)(*LF)ab").newlineType, "lf");
     });
+
+    it("tells whether a match can start between CR and LF", () => {
+      const skips = (source, opts) =>
+        compileAst(source, opts).startOptionSettings.skipsStartInsideCrlf;
+
+      assert.isUndefined(skips("[^a]b"));
+      assert.isTrue(skips("[^a]b", {newline: "crlf"}));
+      assert.isUndefined(skips("(*LF)[^a]b", {newline: "crlf"}));
+      assert.isTrue(skips("^\\n", {newline: "crlf", multiline: true}));
+
+      assert.isUndefined(
+        skips("^\\n", {
+          newline: "crlf",
+          multiline: true,
+          no_start_optimize: true,
+        }),
+      );
+    });
+
+    it("tells which starts are skipped after a match that ends inside a character", () => {
+      assert.deepEqual(
+        compileAst("a\\C{2}", {unicode: true}).startOptionSettings,
+        {minLength: 3, skipsTornStart: true},
+      );
+    });
   });
 
   describe("entryFromParsed()", () => {
@@ -242,7 +267,10 @@ describe("RegexEngine", () => {
         Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
       ]);
 
-      const parsed = parsedOf("(?<x>a)+b");
+      const parsed = parsedOf("(?<x>a)+b", {
+        caseless: true,
+        newline: "crlf",
+      });
 
       assert.deepStrictEqual(
         RegexEngine.entryFromParsed(options, parsed),
@@ -422,6 +450,32 @@ describe("RegexEngine", () => {
       assert.isNull(match("x\\K", "abc"));
     });
 
+    it("doesn't run the native engine without a character that every match needs", () => {
+      const compiled = RegexCompiler.compile("\\w+@");
+
+      assert.equal(compiled.strategy, "native");
+      assert.equal(RegexEngine.match(compiled, "aa@").end, 3);
+
+      compiled.regexp.exec = () => assert.fail("the native engine ran");
+
+      assert.isNull(RegexEngine.match(compiled, "aaaa"));
+      assert.isNull(RegexEngine.match(compiled, "aa@a", {startPosition: 3}));
+    });
+
+    it("doesn't look for a needed character in a long text of an anchored run", () => {
+      const compiled = RegexCompiler.compile("\\d+C");
+      const {neededCharacter} = compiled.startOptionSettings;
+
+      neededCharacter.exec = () => assert.fail("the text was searched");
+
+      const subject = "1".repeat(4_999) + "C";
+
+      assert.equal(
+        RegexEngine.match(compiled, subject, {anchored: true}).end,
+        5_000,
+      );
+    });
+
     it("returns captures with PCRE numbering on the native engine", () => {
       assert.deepEqual(match("(a)(?>b)(c)", "abc"), {
         start: 0,
@@ -443,6 +497,84 @@ describe("RegexEngine", () => {
         start: 2,
         end: 2,
         captures: [null, {start: 0, end: 1}],
+      });
+    });
+
+    it("matches a backreference to a group in the same lookbehind", () => {
+      const expected = {
+        start: 2,
+        end: 3,
+        captures: [null, {start: 0, end: 1}],
+      };
+
+      assert.deepEqual(match("(?<=^(a|b)\\1)c", "aac"), expected);
+      assert.deepEqual(match("(?<=(?<n>a)\\k<n>)c", "aac"), expected);
+    });
+
+    it("fails a backreference to a group in the same lookbehind when the text differs", () => {
+      assert.isNull(match("(?<=^(a|b)\\1)c", "ac"));
+      assert.isNull(match("(?<=^(a|b)\\1)c", "abc"));
+    });
+
+    it("captures the longest text a lookbehind can match", () => {
+      const expected = {
+        start: 2,
+        end: 3,
+        captures: [null, {start: 0, end: 2}],
+      };
+
+      assert.deepEqual(match("(?<=(a|ba))c", "bac"), expected);
+      assert.deepEqual(match("(?<=(x|ba|a))c", "bac"), expected);
+      assert.deepEqual(match("(?<=(b??a))c", "bac"), expected);
+    });
+
+    it("matches a backreference to the longest text a lookbehind can match", () => {
+      assert.deepEqual(match("(?<=(a|ba))c\\1", "bacba"), {
+        start: 2,
+        end: 5,
+        captures: [null, {start: 0, end: 2}],
+      });
+    });
+
+    it("captures the groups of a lookbehind from left to right", () => {
+      assert.deepEqual(match("(?<=(\\d{1,2})(\\d{1,2}))x", "123x"), {
+        start: 3,
+        end: 4,
+        captures: [null, {start: 0, end: 2}, {start: 2, end: 3}],
+      });
+    });
+
+    it("captures the last round of a repeated group in a lookbehind", () => {
+      assert.deepEqual(match("(?<=(\\d){2})x", "12x"), {
+        start: 2,
+        end: 3,
+        captures: [null, {start: 1, end: 2}],
+      });
+    });
+
+    it("matches an atomic group before a captured group in a lookbehind", () => {
+      assert.deepEqual(match("(?<=(?>a)(b))c", "abc"), {
+        start: 2,
+        end: 3,
+        captures: [null, {start: 1, end: 2}],
+      });
+    });
+
+    it("captures a greedy repeat in a lookbehind", () => {
+      assert.deepEqual(match("(?<=(\\d{1,3}))px", "120px"), {
+        start: 3,
+        end: 5,
+        captures: [null, {start: 0, end: 3}],
+      });
+    });
+
+    it("matches a backreference to a group in the same negated lookbehind", () => {
+      assert.isNull(match("(?<!(a)\\1)c", "aac"));
+
+      assert.deepEqual(match("(?<!(a)\\1)c", "bac"), {
+        start: 2,
+        end: 3,
+        captures: [null, null],
       });
     });
 
@@ -615,6 +747,32 @@ describe("RegexEngine", () => {
       );
     });
 
+    it("notemptyAtStart allows an empty match reported past the start position after \\K", () => {
+      assert.deepEqual(match("a\\K", "aa", {}, {notemptyAtStart: true}), {
+        start: 1,
+        end: 1,
+        captures: [null],
+      });
+    });
+
+    it("notemptyAtStart allows an empty accepted match reported past the start position", () => {
+      assert.deepEqual(
+        match("a\\K(*ACCEPT)", "aa", {}, {notemptyAtStart: true}),
+        {start: 1, end: 1, captures: [null]},
+      );
+    });
+
+    it("fails on a match that \\K starts before the start position", () => {
+      assert.deepEqual(
+        match("(?<=(?1)b)|(a\\K)", "ab", {}, {startPosition: 2}),
+        {internalError: true},
+      );
+    });
+
+    it("fails on a match that \\K starts after its end", () => {
+      assert.deepEqual(match("(?=(?1))a|(ab\\K)", "ab"), {internalError: true});
+    });
+
     it("firstline rejects a match past the first newline", () => {
       assert.isNull(match("b", "a\nb", {}, {firstline: true}));
     });
@@ -754,7 +912,212 @@ describe("RegexEngine", () => {
         {start: 1, end: 2, captures: [null]},
       );
     });
+
+    it("doesn't match inside a surrogate pair on the native engine", () => {
+      const compiled = RegexCompiler.compile("(?<!b)(?!b)", {unicode: true});
+
+      assert.equal(compiled.strategy, "native");
+
+      const expected = {start: 3, end: 3, captures: [null]};
+
+      assert.deepEqual(RegexEngine.match(compiled, "b😀"), expected);
+
+      assert.deepEqual(
+        RegexEngine.match(compiled, "b😀", {startPosition: 1}),
+        expected,
+      );
+
+      assert.isNull(
+        RegexEngine.match(compiled, "b😀", {anchored: true, startPosition: 1}),
+      );
+    });
+
+    it("returns null when the only match is inside a surrogate pair", () => {
+      assert.isNull(match("(?<!^|b)(?!$|b)", "b😀", {unicode: true}));
+    });
+
+    it("firstline rejects a start past the first newline after one inside a surrogate pair", () => {
+      const compiled = RegexCompiler.compile("(?<![b😀])(?![b😀])", {
+        unicode: true,
+      });
+
+      assert.equal(compiled.strategy, "native");
+      assert.equal(RegexEngine.match(compiled, "b😀\nc").start, 4);
+
+      assert.isNull(RegexEngine.match(compiled, "b😀\nc", {firstline: true}));
+    });
   });
+
+  // A match limit forces the interpreter
+  for (const [route, runOpts] of [
+    ["native", {}],
+    ["interpreted", {matchLimit: 1000}],
+  ]) {
+    describe(`newlines at line and match starts on the ${route} route`, () => {
+      const starts = (source, subject, opts, extraRunOpts = {}) =>
+        RegexEngine.matchGlobal(RegexCompiler.compile(source, opts), subject, {
+          ...runOpts,
+          ...extraRunOpts,
+        }).map((result) => result.start);
+
+      it("doesn't match multiline ^ after a newline at the subject end", () => {
+        const opts = {multiline: true};
+
+        assert.deepEqual(starts("^", "a\nb\n", opts), [0, 2]);
+        assert.deepEqual(starts("^", "\n", opts), [0]);
+        assert.deepEqual(starts("^", "", opts), [0]);
+      });
+
+      for (const newline of ["any", "anycrlf", "crlf"]) {
+        it(`doesn't start a match between CR and LF under ${newline}`, () => {
+          assert.deepEqual(starts("[^a]b", "a\r\nb", {newline}), []);
+          assert.deepEqual(
+            starts("\\s", "a\r\n\r\nb", {newline}),
+            [1, 2, 3, 4],
+          );
+          assert.deepEqual(starts("\\sb", "a\r\nb b", {newline}), [4]);
+        });
+      }
+
+      it("starts a match between CR and LF when the newline is a single character", () => {
+        assert.deepEqual(starts("[^a]b", "a\r\nb", {}), [2]);
+      });
+
+      it("starts a match between CR and LF at the start position", () => {
+        assert.deepEqual(
+          starts("[^a]b", "a\r\nb", {newline: "crlf"}, {startPosition: 2}),
+          [2],
+        );
+      });
+
+      it("starts a match between CR and LF for an explicit newline", () => {
+        assert.deepEqual(starts("\\nb", "a\r\nb", {newline: "crlf"}), [2]);
+      });
+
+      it("starts a match between CR and LF when it can start with LF but not with CR", () => {
+        const subject = "a\r\nb";
+
+        for (const newline of ["any", "anycrlf", "crlf"]) {
+          assert.deepEqual(starts("[\\t-\\f]b", subject, {newline}), [2]);
+        }
+
+        const opts = {newline: "crlf"};
+
+        assert.deepEqual(starts("[^\\x0b-\\x20]b", subject, opts), [2]);
+        assert.deepEqual(starts("[\\t-\\f]b|\\p{L}x", subject, opts), []);
+
+        assert.deepEqual(
+          starts("[\\t-\\f]b", subject, {...opts, no_start_optimize: true}),
+          [],
+        );
+      });
+
+      it("doesn't start a match between CR and LF for an explicit newline after ^ or .*", () => {
+        const opts = {multiline: true, newline: "any"};
+
+        assert.deepEqual(starts("^\\n", "a\r\nb", opts), []);
+        assert.deepEqual(starts(".*\\nb", "a\r\nb", opts), []);
+      });
+
+      it("firstline rejects a start past the first newline after a skipped one", () => {
+        assert.deepEqual(
+          starts("[^a]b", "a\r\nb b", {newline: "crlf"}, {firstline: true}),
+          [],
+        );
+      });
+    });
+  }
+
+  // A match limit forces the interpreter
+  for (const [route, runOpts] of [
+    ["native", {}],
+    ["interpreted", {matchLimit: 1000}],
+  ]) {
+    describe(`. and \\N under the crlf newline on the ${route} route`, () => {
+      const spans = (source, subject, opts = {newline: "crlf"}) =>
+        RegexEngine.matchGlobal(
+          RegexCompiler.compile(source, opts),
+          subject,
+          runOpts,
+        ).map((result) => [result.start, result.end]);
+
+      it("don't match a CR before an LF", () => {
+        assert.deepEqual(spans("a.*", "ab\r\nc"), [[0, 2]]);
+        assert.deepEqual(spans("a\\N+", "ab\r\nc"), [[0, 2]]);
+        assert.deepEqual(spans("(*CRLF)a.*", "ab\r\nc", {}), [[0, 2]]);
+      });
+
+      it("match a lone CR or LF", () => {
+        assert.deepEqual(spans(".+", "a\rb\n"), [[0, 4]]);
+        assert.deepEqual(spans("\\N+", "a\n\r"), [[0, 3]]);
+      });
+
+      it("only \\N stops before CRLF with dotall", () => {
+        const opts = {dotall: true, newline: "crlf"};
+
+        assert.deepEqual(spans("a.*", "ab\r\nc", opts), [[0, 5]]);
+        assert.deepEqual(spans("a\\N*", "ab\r\nc", opts), [[0, 2]]);
+      });
+
+      it("don't match a CR before an LF in a lookbehind", () => {
+        assert.deepEqual(spans("(?<=.)\\n", "a\r\n\n"), [[3, 4]]);
+      });
+
+      it("leave the CRLF to a following \\R", () => {
+        for (const source of [".*\\R", "\\N{0,2}\\R"]) {
+          assert.deepEqual(spans(source, "a\r\n"), [[0, 3]]);
+          assert.deepEqual(spans(source, "\r\n"), [[0, 2]]);
+        }
+      });
+    });
+  }
+
+  // A match limit forces the interpreter
+  for (const [route, runOpts] of [
+    ["native", {}],
+    ["interpreted", {matchLimit: 1000}],
+  ]) {
+    describe(`\\R at a CRLF on the ${route} route`, () => {
+      const spans = (source, subject, opts = {}) =>
+        RegexEngine.matchGlobal(
+          RegexCompiler.compile(source, opts),
+          subject,
+          runOpts,
+        ).map((result) => [result.start, result.end]);
+
+      for (const opts of [{}, {bsr_anycrlf: true}, {unicode: true}]) {
+        const suffix = `with ${JSON.stringify(opts)}`;
+
+        it(`never gives back the LF ${suffix}`, () => {
+          assert.deepEqual(spans("\\R\\n", "\r\n", opts), []);
+          assert.deepEqual(spans("\\R+\\n", "\r\n\r\n", opts), []);
+          assert.deepEqual(spans("\\R+?\\n", "\r\n\r\n", opts), []);
+          assert.deepEqual(spans("\\R{2}", "\r\n", opts), []);
+          assert.deepEqual(spans("(\\R)\\n", "\r\n", opts), []);
+        });
+
+        it(`gives back a whole pair ${suffix}`, () => {
+          assert.deepEqual(spans("\\R+\\r", "\r\n\r\n", opts), [[0, 3]]);
+        });
+
+        it(`matches a pair, a lone CR and a lone LF ${suffix}`, () => {
+          assert.deepEqual(spans("\\R", "\r\r\n\n", opts), [
+            [0, 1],
+            [1, 3],
+            [3, 4],
+          ]);
+
+          assert.deepEqual(spans("\\R\\n", "\r\n\n", opts), [[0, 3]]);
+        });
+
+        it(`doesn't split the pair in a lookbehind ${suffix}`, () => {
+          assert.deepEqual(spans("(?<=\\R)", "\r\na", opts), [[2, 2]]);
+          assert.deepEqual(spans("(?<=\\R\\n)a", "\r\na", opts), []);
+          assert.deepEqual(spans("(?<=\\r\\R)a", "\r\na", opts), [[2, 3]]);
+        });
+      }
+    });
+  }
 
   describe("matchGlobal()", () => {
     const matchGlobal = (source, subject, opts = {}, runOpts = {}) =>
@@ -851,6 +1214,14 @@ describe("RegexEngine", () => {
       ]);
     });
 
+    it("doesn't match inside surrogate pairs in unicode mode", () => {
+      assert.deepEqual(matchGlobal("(?<!b)", "b😀😀b", {unicode: true}), [
+        {start: 0, end: 0, captures: [null]},
+        {start: 3, end: 3, captures: [null]},
+        {start: 5, end: 5, captures: [null]},
+      ]);
+    });
+
     it("anchored continues while matches are adjacent", () => {
       assert.deepEqual(matchGlobal("a", "aab", {}, {anchored: true}), [
         {start: 0, end: 1, captures: [null]},
@@ -886,6 +1257,162 @@ describe("RegexEngine", () => {
       assert.deepEqual(matchGlobal("a*", "ab", {}, {notempty: true}), [
         {start: 0, end: 1, captures: [null]},
       ]);
+    });
+
+    it("continues at a match end inside a character", () => {
+      assert.deepEqual(matchGlobal("\\C", "éa", {unicode: true}), [
+        {start: 0, end: 0.25, captures: [null]},
+        {start: 0.25, end: 1, captures: [null]},
+        {start: 1, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("goes on from the next character when a match can't start inside one", () => {
+      assert.deepEqual(matchGlobal("\\S\\C", "€€", {unicode: true}), [
+        {start: 0, end: 1.25, captures: [null]},
+      ]);
+    });
+
+    it("stops when PCRE2 thinks that a match has more characters than are left", () => {
+      assert.deepEqual(matchGlobal("(aa|b\\1?)", "bab"), [
+        {start: 0, end: 1, captures: [null, {start: 0, end: 1}]},
+      ]);
+    });
+
+    it("advances over one byte from an empty match inside a character", () => {
+      assert.deepEqual(matchGlobal("^\\C|", "😀", {unicode: true}), [
+        {start: 0, end: 0.25, captures: [null]},
+        {start: 0.25, end: 0.25, captures: [null]},
+        {start: 0.5, end: 0.5, captures: [null]},
+        {start: 0.75, end: 0.75, captures: [null]},
+        {start: 2, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("fails on a match that ends before its start", () => {
+      assert.deepEqual(matchGlobal("\\C[^x]*\\C", "😀", {unicode: true}), {
+        internalError: true,
+      });
+    });
+
+    it("fails on a match that \\K starts before the previous match end", () => {
+      assert.deepEqual(matchGlobal(".?\\K\\C", "é", {unicode: true}), {
+        internalError: true,
+      });
+    });
+
+    it("finds every empty match reported after \\K", () => {
+      assert.deepEqual(matchGlobal("a\\K", "aaaa"), [
+        {start: 1, end: 1, captures: [null]},
+        {start: 2, end: 2, captures: [null]},
+        {start: 3, end: 3, captures: [null]},
+        {start: 4, end: 4, captures: [null]},
+      ]);
+    });
+
+    it("stops at an empty match reported at the subject's end after \\K", () => {
+      assert.deepEqual(matchGlobal("(a)?\\K", "aa"), [
+        {start: 1, end: 1, captures: [null, {start: 0, end: 1}]},
+        {start: 2, end: 2, captures: [null, {start: 1, end: 2}]},
+      ]);
+    });
+
+    it("advances over a CRLF pair after an empty match reported after \\K", () => {
+      assert.deepEqual(matchGlobal("a?\\K", "aa\r\n", {newline: "crlf"}), [
+        {start: 1, end: 1, captures: [null]},
+        {start: 2, end: 2, captures: [null]},
+        {start: 4, end: 4, captures: [null]},
+      ]);
+    });
+
+    it("counts an empty match found again from its own start once", () => {
+      assert.deepEqual(matchGlobal("a\\K|(?!a)", "ab"), [
+        {start: 1, end: 1, captures: [null]},
+        {start: 2, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("counts an empty match found again with other captures twice", () => {
+      assert.deepEqual(matchGlobal("(a)\\K|(?!a)", "ab"), [
+        {start: 1, end: 1, captures: [null, {start: 0, end: 1}]},
+        {start: 1, end: 1, captures: [null, null]},
+        {start: 2, end: 2, captures: [null, null]},
+      ]);
+    });
+
+    it("counts an empty match found again with the same selected captures once", () => {
+      const runOpts = {selectCaptures: () => []};
+
+      assert.deepEqual(matchGlobal("(a)\\K|(?!a)", "ab", {}, runOpts), [
+        {start: 1, end: 1, captures: [null, {start: 0, end: 1}]},
+        {start: 2, end: 2, captures: [null, null]},
+      ]);
+    });
+
+    it("moves on by the length of a retry reported later after \\K", () => {
+      assert.deepEqual(matchGlobal("|a\\Kb", "ab"), [
+        {start: 0, end: 0, captures: [null]},
+        {start: 1, end: 2, captures: [null]},
+        {start: 1, end: 1, captures: [null]},
+        {start: 2, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("moves on by the length in bytes of a retry reported later after \\K", () => {
+      assert.deepEqual(matchGlobal("|é\\Ka", "éa", {unicode: true}), [
+        {start: 0, end: 0, captures: [null]},
+        {start: 1, end: 2, captures: [null]},
+        {start: 0.25, end: 0.25, captures: [null]},
+        {start: 1, end: 1, captures: [null]},
+        {start: 2, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("notemptyAtStart searches on from the start of an empty match", () => {
+      assert.deepEqual(matchGlobal("", "aa", {}, {notemptyAtStart: true}), [
+        {start: 1, end: 1, captures: [null]},
+        {start: 2, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("judges the first line by the byte after a match end inside a character", () => {
+      // The second byte of Å is 0x85, a newline with the any convention
+      assert.deepEqual(
+        matchGlobal(
+          "^\\C|b",
+          "Åb",
+          {newline: "any", unicode: true},
+          {firstline: true},
+        ),
+        [{start: 0, end: 0.25, captures: [null]}],
+      );
+    });
+
+    it("keeps the first newline past match ends inside characters", () => {
+      assert.deepEqual(
+        matchGlobal("\\C", "é\nb", {unicode: true}, {firstline: true}),
+        [
+          {start: 0, end: 0.25, captures: [null]},
+          {start: 0.25, end: 1, captures: [null]},
+          {start: 1, end: 2, captures: [null]},
+          {start: 2, end: 3, captures: [null]},
+        ],
+      );
+    });
+
+    it("looks for the next newline after the character that a match ends inside of", () => {
+      assert.deepEqual(
+        matchGlobal(
+          "^\\C|a",
+          "\u2028a",
+          {newline: "any", unicode: true},
+          {firstline: true},
+        ),
+        [
+          {start: 0, end: 0.25, captures: [null]},
+          {start: 1, end: 2, captures: [null]},
+        ],
+      );
     });
 
     it("recomputes the firstline bound per attempt", () => {
@@ -930,7 +1457,7 @@ describe("RegexEngine", () => {
       assert.deepEqual(acc.engineOpts, {});
     });
 
-    it("classifies no_start_optimize as compile without engine opts", () => {
+    it("classifies no_start_optimize as compile", () => {
       const acc = buildAcc();
 
       const kind = RegexEngine.parseCompileOption(
@@ -939,7 +1466,7 @@ describe("RegexEngine", () => {
       );
 
       assert.equal(kind, "compile");
-      assert.deepEqual(acc.engineOpts, {});
+      assert.deepEqual(acc.engineOpts, {no_start_optimize: true});
     });
 
     it("classifies unicode as compile and sets the unicode option flag", () => {

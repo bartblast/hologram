@@ -74,11 +74,11 @@ function matchResult(compiled, subject) {
 
     if (match === null) return null;
 
+    const offsetMap = RegexEngine.textOffsetMap(subject);
+
     // Positions are JS string indices, which are byte offsets already outside of unicode mode
     const byteOffset = (index) =>
-      compiled.opts.unicode === true
-        ? Buffer.byteLength(subject.slice(0, index))
-        : index;
+      compiled.opts.unicode === true ? offsetMap.toByteOffset(index) : index;
 
     // The first capture is a placeholder, so that group numbers are indices
     return [match, ...match.captures.slice(1)].map((span) => {

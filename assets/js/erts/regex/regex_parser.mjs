@@ -2,8 +2,14 @@
 
 "use strict";
 
+import {autoPossessify} from "./regex_auto_possessifier.mjs";
+import {putCrlfStarts} from "./regex_crlf_starts.mjs";
 import {ERTS} from "./regex_deps.mjs";
+import {putLookbehindCaptures} from "./regex_lookbehind_captures.mjs";
+import {putMinimumLength} from "./regex_minimum_length.mjs";
+import {putNeededCharacter} from "./regex_needed_character.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
+import {putTornStarts} from "./regex_torn_starts.mjs";
 
 // Alpha assertion names accepted in the (*name:...) form, each mapped to
 // the AST node it produces (minus the content).
@@ -54,6 +60,14 @@ const ALPHA_ASSERTIONS = {
   script_run: {type: "scriptRun", atomic: false},
   sr: {type: "scriptRun", atomic: false},
 };
+
+// What a pattern has to contain, without ucp and the NUL newline, for the repeats that
+// PCRE2 makes possessive on its own to change a match: a \C, \R, \S, a Unicode
+// property, a subroutine call or a character above U+00FF, as itself or as an escape
+// like \x{100} or \400. An atomic group counts too, but the parser notes that one
+// itself (see #hasAtomicGroup). Most patterns have none and skip the check.
+const AUTO_POSSESSIFIED_SOURCE =
+  /\\[CNPRSgopx0-7]|\(\?(?:[&R\d]|[+-]\d|P>)|[\u0100-\uffff]/;
 
 // Simple single-character escapes valid in all contexts.
 const CHAR_ESCAPE_CODE_POINTS = {
@@ -143,8 +157,22 @@ const GENERAL_CATEGORIES = new Set([
 // a class with a shared message. \N has its own one.
 const INVALID_CLASS_ESCAPES = new Set([..."ABCGKRXZz"]);
 
+// Max number of a capture group, matching PCRE2 behavior.
+const MAX_GROUP_NUMBER = 65535;
+
+// Max number of branches measured in the lookbehinds of a pattern, matching PCRE2
+// behavior.
+const MAX_LOOKBEHIND_BRANCHES = 2001;
+
+// Max length of a lookbehind branch, matching PCRE2 behavior.
+const MAX_LOOKBEHIND_LENGTH = 65535;
+
 // The maximum repetition count allowed in a {} quantifier by PCRE2.
 const MAX_QUANTIFIER_BOUND = 65535;
+
+// Max length of a branch in a lookbehind with a variable-length branch, matching
+// PCRE2 behavior.
+const MAX_VARIABLE_LOOKBEHIND_LENGTH = 255;
 
 // The maximum major or minor number allowed in a VERSION condition by PCRE2.
 const MAX_VERSION_NUMBER = 1000;
@@ -262,43 +290,74 @@ export function* scanStartOptions(source) {
 }
 
 export default class RegexParser {
-  #allGroupNames = null;
-  #deferredReferenceErrors = [];
+  #activeGroups = new Set();
   #dupnames;
   #extended;
   #extendedMore = false;
-  #groupContents = new Map();
   #groupCount = 0;
   #groupNames = new Set();
+  #groups = new Map();
+  // Also true with a possessive repeat of a group, which PCRE2 makes atomic
+  #hasAtomicGroup = false;
   #hasBranchReset = false;
+  #hasSingleByte = false;
   #kViolationPosition = null;
-  #lookbehinds = [];
-  #namedGroupContents = new Map();
+  #lookaroundDepth = 0;
+  #lookbehindBranchCount = 0;
+  #lookbehindPositions = new Map();
+  #namedGroupNumbers = new Map();
   #neverUtf;
   #newlineType;
   #noAutoCapture;
   #position = 0;
+  #references = new Map();
+  #smallBackreferencePositions = new Map();
   #source;
-  #totalGroups = null;
   #ucp;
   #unicode;
 
-  // Parsing is done in two passes, because PCRE2 allows forward references:
-  // whether \12 is a backreference or an octal escape depends on the total
-  // number of capture groups in the whole pattern. The first (lenient) pass
-  // only collects the group count and names, the second pass builds the AST.
   static parse(source, opts = {}) {
-    const prescanner = new RegexParser(source, opts);
-    prescanner.#parsePattern();
-
     const parser = new RegexParser(source, opts);
-    parser.#allGroupNames = prescanner.#groupNames;
-    parser.#totalGroups = prescanner.#groupCount;
+    const parsedAst = parser.#parsePattern();
+    parser.#reportDeferredErrors(parsedAst);
 
-    const ast = parser.#parsePattern();
-    parser.#reportDeferredErrors();
+    const settings = {
+      newlineType: parser.#newlineType,
+      ucp: parser.#ucp,
+      unicode: parser.#unicode,
+    };
 
-    return ast;
+    const hasTornStarts = parser.#hasSingleByte && parser.#unicode;
+
+    const hasReference = [...parser.#references.keys()].some(({type}) =>
+      ["backreference", "subroutine"].includes(type),
+    );
+
+    // These three have to come first: PCRE2 compiles a repeat that's possessive in the
+    // pattern in another way than one that it makes possessive itself
+    const crlfAst = putCrlfStarts(parsedAst, opts, settings);
+
+    const measuredAst =
+      hasTornStarts || hasReference
+        ? putMinimumLength(crlfAst, opts, {
+            hasTornStarts,
+            unicode: parser.#unicode,
+          })
+        : crlfAst;
+
+    const ast = hasTornStarts
+      ? putTornStarts(measuredAst, opts, settings)
+      : measuredAst;
+
+    parser.#autoPossessify(ast, opts);
+
+    // Comes after autoPossessify(), since a possessive repeat counts here
+    const markedAst =
+      parser.#lookbehindPositions.size > 0
+        ? putLookbehindCaptures(ast, opts)
+        : ast;
+
+    return putNeededCharacter(markedAst, opts);
   }
 
   constructor(source, opts = {}) {
@@ -340,8 +399,51 @@ export default class RegexParser {
     }
   }
 
+  // Makes the repeats possessive that PCRE2 makes possessive on its own, where that
+  // can change the match, unless a start option verb turns that off.
+  #autoPossessify(ast, opts) {
+    if (
+      !this.#ucp &&
+      this.#newlineType !== "nul" &&
+      !this.#hasAtomicGroup &&
+      !AUTO_POSSESSIFIED_SOURCE.test(this.#source)
+    ) {
+      return;
+    }
+
+    const isOff =
+      ast.type === "concatenation" &&
+      ast.items.some(
+        (item) =>
+          item.type === "startOption" && item.name === "NO_AUTO_POSSESS",
+      );
+
+    if (!isOff) {
+      autoPossessify(ast, {
+        caseless: opts.caseless === true,
+        dotall: opts.dotall === true,
+        multiline: opts.multiline === true,
+        newlineType: this.#newlineType,
+        ucp: this.#ucp,
+        ungreedy: opts.ungreedy === true,
+        unicode: this.#unicode,
+      });
+    }
+  }
+
   #atEnd() {
     return this.#position >= this.#source.length;
+  }
+
+  // Builds the node of a numbered \g backreference, with the position past it.
+  // PCRE2 rejects 0 right away, not after the whole pattern has been parsed.
+  #buildGBackreference(number) {
+    if (number === 0) this.#raiseMissingGroup(this.#position);
+
+    return this.#recordReference(
+      {type: "backreference", number: number, name: null},
+      this.#position,
+    );
   }
 
   // Builds the node of the [:name:] or [:^name:] element that starts at the given
@@ -378,29 +480,93 @@ export default class RegexParser {
     };
   }
 
-  // Returns the {min, max} number of characters a node can match,
-  // with a null max when the length is unbounded.
-  #calculateBranchLengthRange(node, activeGroups) {
-    switch (node.type) {
-      case "alternation": {
-        let min = null;
-        let max = 0;
+  // Returns the length range that covers all the given branches.
+  *#calculateBranchesLengthRange(branches, position) {
+    const range = {min: Infinity, max: 0};
 
-        for (const branch of node.branches) {
-          const range = this.#calculateBranchLengthRange(branch, activeGroups);
+    for (const branch of branches) {
+      const {min, max} = yield this.#calculateBranchLengthRange(
+        branch,
+        position,
+      );
 
-          if (min === null || range.min < min) min = range.min;
+      range.min = Math.min(range.min, min);
+      range.max = Math.max(range.max, max);
+    }
 
-          if (max !== null) {
-            max = range.max === null ? null : Math.max(max, range.max);
-          }
-        }
+    return range;
+  }
 
-        return {min: min, max: max};
+  // Returns the {min, max} number of characters a branch of a lookbehind, or of
+  // a group in one, can match. Like PCRE2, it raises at the first problem, at
+  // the given position of the innermost lookbehind.
+  *#calculateBranchLengthRange(branch, position) {
+    if (++this.#lookbehindBranchCount > MAX_LOOKBEHIND_BRANCHES) {
+      throw new RegexParseError("lookbehind is too complicated", position);
+    }
+
+    const range = {min: 0, max: 0};
+
+    for (const node of this.#listItems(branch)) {
+      // Nothing after these verbs can be reached
+      if (
+        node.type === "verb" &&
+        (node.verb === "accept" || node.verb === "fail")
+      ) {
+        break;
       }
 
+      const isQuantifier = node.type === "quantifier";
+      const item = isQuantifier ? node.item : node;
+      const itemRange = yield this.#calculateItemLengthRange(item, position);
+
+      // The item counts once before its quantifier is looked at, also when it's
+      // repeated zero times
+      this.#extendLengthRange(range, itemRange, 1, 1, position);
+
+      // PCRE2 ignores a quantifier after a lookahead
+      if (
+        !isQuantifier ||
+        (item.type === "lookaround" && item.direction === "ahead")
+      ) {
+        continue;
+      }
+
+      if (node.max === null) this.#raiseUnlimitedLookbehind(position);
+
+      this.#extendLengthRange(
+        range,
+        itemRange,
+        node.min - 1,
+        node.max - 1,
+        position,
+      );
+    }
+
+    return range;
+  }
+
+  // Returns the length range of a capturing group in a lookbehind. Like in
+  // PCRE2, each group is measured only once, unless the pattern uses (?|, which
+  // can give several groups the same number.
+  *#calculateCapturingGroupLengthRange(group, content, position) {
+    if (group.lengthRange !== null) return group.lengthRange;
+
+    const range = yield this.#calculateBranchesLengthRange(
+      this.#listBranches(content),
+      position,
+    );
+
+    if (!this.#hasBranchReset) group.lengthRange = range;
+
+    return range;
+  }
+
+  // Returns the length range of a single item in a lookbehind, without its
+  // quantifier.
+  *#calculateItemLengthRange(node, position) {
+    switch (node.type) {
       case "anchor":
-      case "lookaround":
       case "matchStartReset":
       case "optionSetting":
       case "verb":
@@ -408,180 +574,151 @@ export default class RegexParser {
 
       case "atomicGroup":
       case "branchResetGroup":
-      case "group":
       case "nonCapturingGroup":
       case "optionGroup":
       case "scriptRun":
-        return this.#calculateBranchLengthRange(node.content, activeGroups);
+        return yield this.#calculateBranchesLengthRange(
+          this.#listBranches(node.content),
+          position,
+        );
 
       case "backreference":
-      case "subroutine":
-        return this.#calculateReferencedGroupRange(node, activeGroups);
+      case "subroutine": {
+        const group = this.#resolveMeasuredGroup(node, position);
+        this.#activeGroups.add(group);
 
-      case "concatenation": {
-        let min = 0;
-        let max = 0;
+        const range = yield this.#calculateCapturingGroupLengthRange(
+          group,
+          group.content,
+          position,
+        );
 
-        for (const item of node.items) {
-          const range = this.#calculateBranchLengthRange(item, activeGroups);
+        this.#activeGroups.delete(group);
 
-          min += range.min;
-
-          if (max !== null) {
-            max = range.max === null ? null : max + range.max;
-          }
-        }
-
-        return {min: min, max: max};
+        return range;
       }
 
-      case "conditional": {
+      case "conditional":
         // A DEFINE group is never executed
         if (node.condition.kind === "define") return {min: 0, max: 0};
 
-        const yes = this.#calculateBranchLengthRange(node.yes, activeGroups);
-
-        if (node.no === null) return yes;
-
-        const no = this.#calculateBranchLengthRange(node.no, activeGroups);
-
-        return {
-          min: Math.min(yes.min, no.min),
-          max:
-            yes.max === null || no.max === null
-              ? null
-              : Math.max(yes.max, no.max),
-        };
-      }
+        return yield this.#calculateBranchesLengthRange(
+          this.#listConditionalBranches(node),
+          position,
+        );
 
       case "graphemeCluster":
-        return {min: 1, max: null};
+        return this.#raiseUnlimitedLookbehind(position);
+
+      case "group":
+        return yield this.#calculateCapturingGroupLengthRange(
+          this.#groups.get(node.number),
+          node.content,
+          position,
+        );
+
+      // A lookaround has no length, but the lookbehinds in it are checked when
+      // the scan gets to it
+      case "lookaround":
+        yield this.#checkLookbehinds(node);
+        return {min: 0, max: 0};
 
       case "newlineSequence":
         return {min: 1, max: 2};
 
-      case "quantifier": {
-        const item = this.#calculateBranchLengthRange(node.item, activeGroups);
-        const min = item.min * node.min;
+      case "singleByte":
+        if (this.#unicode) {
+          throw new RegexParseError(
+            "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+            position,
+          );
+        }
 
-        if (item.max === 0 || node.max === 0) return {min: min, max: 0};
-        if (item.max === null || node.max === null)
-          return {min: min, max: null};
-
-        return {min: min, max: item.max * node.max};
-      }
+        return {min: 1, max: 1};
 
       default:
         return {min: 1, max: 1};
     }
   }
 
-  // Resolves the length range of the group a backreference or subroutine
-  // call refers to. PCRE2 treats backreferences as unbounded when the
-  // pattern uses (?| or the referenced name is duplicated, resolves calls
-  // through a duplicated number or name to its first group, and treats
-  // whole-pattern and cyclic calls as unbounded.
-  #calculateReferencedGroupRange(node, activeGroups) {
-    const unbounded = {min: 0, max: null};
-
-    if (node.type === "backreference") {
-      if (this.#hasBranchReset) return unbounded;
-    } else if (node.number === 0) {
-      return unbounded;
-    }
-
-    let content;
-
-    if (node.number !== null) {
-      content = this.#groupContents.get(node.number);
-    } else {
-      const contents = this.#namedGroupContents.get(node.name);
-
-      if (node.type === "backreference" && contents?.length > 1) {
-        return unbounded;
-      }
-
-      content = contents?.[0];
-    }
-
-    if (content === undefined) {
-      const reference = this.#deferredReferenceErrors.find(
-        (error) => error.number === node.number && error.name === node.name,
-      );
-
-      throw new RegexParseError(
-        "reference to non-existent subpattern",
-        reference.position,
-      );
-    }
-
-    if (activeGroups.has(content)) return unbounded;
-
-    activeGroups.add(content);
-
-    const range = this.#calculateBranchLengthRange(content, activeGroups);
-
-    activeGroups.delete(content);
-
-    return range;
-  }
-
-  // Validates a code point produced by a \x{}, \o{} or \N{U+} escape,
-  // raising at the current position (just past the digits).
-  #checkCodePointValue(value) {
-    const maxCodePoint = this.#unicode ? 0x10ffff : 0xff;
-
-    if (value > maxCodePoint) {
-      throw new RegexParseError(
-        "character code point value in \\x{} or \\o{} is too large",
-        this.#position,
-      );
-    }
-
-    if (this.#unicode && value >= 0xd800 && value <= 0xdfff) {
-      throw new RegexParseError(
-        "disallowed Unicode code point (>= 0xd800 && <= 0xdfff)",
-        this.#position,
-      );
-    }
-  }
-
-  // Enforces PCRE2 lookbehind length limits, raising at the position of the
-  // lookbehind's opening parenthesis. A lookbehind with a variable-length
+  // Enforces PCRE2 lookbehind length limits. A lookbehind with a variable-length
   // branch caps every branch at 255 chars, an all-fixed one at 65535.
-  #checkLookbehindLength(content, position) {
-    const branches =
-      content.type === "alternation" ? content.branches : [content];
+  //
+  // Sets the lengths field, which tells the interpreter how many characters each
+  // branch goes back: a number, or [min, max] when it varies. Like in PCRE2, the
+  // branches of a variable-length lookbehind all have the min of the shortest.
+  *#checkLookbehind(node) {
+    const position = this.#lookbehindPositions.get(node);
+    const maxLengths = [];
+    let isVariable = false;
+    let minLength = Infinity;
 
-    const ranges = branches.map((branch) =>
-      this.#calculateBranchLengthRange(branch, new Set()),
-    );
+    for (const branch of this.#listBranches(node.content)) {
+      const {min, max} = yield this.#calculateBranchLengthRange(
+        branch,
+        position,
+      );
 
-    if (ranges.some((range) => range.max === null)) {
+      if (min !== max) isVariable = true;
+      minLength = Math.min(minLength, min);
+      maxLengths.push(max);
+    }
+
+    if (
+      isVariable &&
+      maxLengths.some((length) => length > MAX_VARIABLE_LOOKBEHIND_LENGTH)
+    ) {
       throw new RegexParseError(
-        "length of lookbehind assertion is not limited",
+        "branch too long in variable-length lookbehind assertion",
         position,
       );
     }
 
-    if (ranges.some((range) => range.min !== range.max)) {
-      if (ranges.some((range) => range.max > 255)) {
-        throw new RegexParseError(
-          "branch too long in variable-length lookbehind assertion",
-          position,
-        );
-      }
-    } else if (ranges.some((range) => range.max > 65535)) {
-      throw new RegexParseError("lookbehind assertion is too long", position);
-    }
+    node.lengths = maxLengths.map((length) =>
+      isVariable && length > minLength ? [minLength, length] : length,
+    );
+
+    // PCRE2 bug, copied on purpose to match the server: PCRE2 keeps the measured
+    // length in the memory that holds the lookbehind's position, over its high 32
+    // bits. A call to a group measures the lookbehinds in the group again, and an
+    // error raised then has the damaged position. With a fixed length, a lookbehind
+    // at 3 gets 3 + 65535 * 2 ** 32, far past the pattern's end. Only the
+    // "lookbehind is too complicated" error can come then.
+    this.#lookbehindPositions.set(
+      node,
+      (position % 2 ** 32) +
+        (isVariable ? minLength : MAX_LOOKBEHIND_LENGTH) * 2 ** 32,
+    );
   }
 
-  #containsMatchStartReset(node) {
+  // Checks the lookbehinds in the given node in source order, an outer one
+  // before the ones inside it, matching PCRE2 behavior.
+  *#checkLookbehinds(node) {
     switch (node.type) {
       case "alternation":
-        return node.branches.some((branch) =>
-          this.#containsMatchStartReset(branch),
-        );
+        for (const branch of node.branches) {
+          yield this.#checkLookbehinds(branch);
+        }
+        break;
+
+      case "concatenation":
+        for (const item of node.items) yield this.#checkLookbehinds(item);
+        break;
+
+      case "conditional":
+        if (node.condition.kind === "assertion") {
+          yield this.#checkLookbehinds(node.condition.assertion);
+        }
+
+        yield this.#checkLookbehinds(node.yes);
+        if (node.no !== null) yield this.#checkLookbehinds(node.no);
+        break;
+
+      case "lookaround":
+        yield node.direction === "behind"
+          ? this.#checkLookbehind(node)
+          : this.#checkLookbehinds(node.content);
+        break;
 
       case "atomicGroup":
       case "branchResetGroup":
@@ -589,25 +726,23 @@ export default class RegexParser {
       case "nonCapturingGroup":
       case "optionGroup":
       case "scriptRun":
-        return this.#containsMatchStartReset(node.content);
-
-      case "concatenation":
-        return node.items.some((item) => this.#containsMatchStartReset(item));
-
-      case "conditional":
-        return (
-          this.#containsMatchStartReset(node.yes) ||
-          (node.no !== null && this.#containsMatchStartReset(node.no))
-        );
-
-      case "matchStartReset":
-        return true;
+        yield this.#checkLookbehinds(node.content);
+        break;
 
       case "quantifier":
-        return this.#containsMatchStartReset(node.item);
+        yield this.#checkLookbehinds(node.item);
+        break;
+    }
+  }
 
-      default:
-        return false;
+  // Adds the length range of an item repeated the given number of times to the
+  // length range of its branch. The numbers are -1 to take the item back.
+  #extendLengthRange(range, itemRange, minCount, maxCount, position) {
+    range.min += itemRange.min * minCount;
+    range.max += itemRange.max * maxCount;
+
+    if (range.max > MAX_LOOKBEHIND_LENGTH) {
+      throw new RegexParseError("lookbehind assertion is too long", position);
     }
   }
 
@@ -706,9 +841,40 @@ export default class RegexParser {
     return this.#isAlphanumeric(char) || char === "_";
   }
 
+  #listBranches(content) {
+    return content.type === "alternation" ? content.branches : [content];
+  }
+
+  // Returns the branches of a conditional group. Like in PCRE2, an assertion
+  // condition is the first item of the first branch.
+  //
+  // PCRE2 bug, copied on purpose to match the server: a missing second branch
+  // should count as an empty one, but PCRE2 leaves it out. So the lookbehind in
+  // (z)?(?<=(?(1)ab))c always goes back 2 characters, and doesn't match on "qc",
+  // where there's only one. (z)?(?<=(?(1)ab|))c matches.
+  #listConditionalBranches({condition, yes, no}) {
+    const firstBranch =
+      condition.kind === "assertion"
+        ? {
+            type: "concatenation",
+            items: [condition.assertion, ...this.#listItems(yes)],
+          }
+        : yes;
+
+    return no === null ? [firstBranch] : [firstBranch, no];
+  }
+
+  #listItems(branch) {
+    return branch.type === "concatenation" ? branch.items : [branch];
+  }
+
   // Parses the content of a (*name:...) alpha assertion, with the position
   // at the colon.
-  #parseAlphaAssertion(word, wordStart) {
+  #parseAlphaAssertion(word) {
+    // Where PCRE2 reports a lookbehind, which is the start of the word only when
+    // the word has three letters
+    const lookbehindStart = this.#position - 3;
+
     this.#position++;
 
     const assertion = ALPHA_ASSERTIONS[word];
@@ -718,9 +884,11 @@ export default class RegexParser {
         assertion.direction,
         assertion.negated,
         assertion.atomic,
-        wordStart,
+        lookbehindStart,
       );
     }
+
+    this.#hasAtomicGroup ||= assertion.type === "atomicGroup";
 
     return {...assertion, content: this.#parseDelimitedContent()};
   }
@@ -765,30 +933,62 @@ export default class RegexParser {
     return {type: "literal", codePoint: this.#takeCodePoint()};
   }
 
-  // Parses the digit run of a braced escape and returns its value, with
-  // the position left at the closing brace. A missing closing brace is
-  // reported after the offending character, or at the pattern end when the
-  // digits run to it.
-  #parseBracedDigits(isDigit, radix, unterminatedMessage) {
-    const digitsStart = this.#position;
-
-    while (isDigit(this.#peek())) this.#position++;
-
-    if (this.#peek() !== "}") {
-      throw new RegexParseError(
-        unterminatedMessage,
-        Math.min(this.#position + 1, this.#source.length),
-      );
-    }
-
-    if (this.#position === digitsStart) {
+  // Parses the digits of a braced escape and the closing brace, with the
+  // position at the first digit, and returns the code point. Like PCRE2, it
+  // checks the value before the closing brace, and reads no digits followed by
+  // a space or tab as 0, which only \N{U+ } can have.
+  #parseBracedDigits(isDigit, radix, invalidDigitMessage) {
+    if (this.#atEnd() || this.#peek() === "}") {
       throw new RegexParseError(
         "digits missing after \\x or in \\x{} or \\o{} or \\N{U+}",
         this.#position,
       );
     }
 
-    return parseInt(this.#source.slice(digitsStart, this.#position), radix);
+    const maxCodePoint = this.#unicode ? 0x10ffff : 0xff;
+    let value = 0;
+
+    while (value <= maxCodePoint && isDigit(this.#peek())) {
+      value = value * radix + parseInt(this.#peek(), radix);
+      this.#position++;
+    }
+
+    this.#skipSpacesAndTabs();
+
+    if (value > maxCodePoint) {
+      while (isDigit(this.#peek())) this.#position++;
+
+      throw new RegexParseError(
+        "character code point value in \\x{} or \\o{} is too large",
+        this.#position,
+      );
+    }
+
+    if (this.#unicode && value >= 0xd800 && value <= 0xdfff) {
+      throw new RegexParseError(
+        "disallowed Unicode code point (>= 0xd800 && <= 0xdfff)",
+        this.#position,
+      );
+    }
+
+    if (this.#peek() !== "}") {
+      // The error is reported after the offending char
+      if (!this.#atEnd()) this.#takeCodePoint();
+
+      throw new RegexParseError(invalidDigitMessage, this.#position);
+    }
+
+    this.#position++;
+
+    return value;
+  }
+
+  #parseBracedHexDigits() {
+    return this.#parseBracedDigits(
+      (char) => this.#isHexDigit(char),
+      16,
+      "non-hex character in \\x{} (closing brace missing?)",
+    );
   }
 
   // Parses a (?|...) branch reset group, with the position at the |.
@@ -835,22 +1035,26 @@ export default class RegexParser {
   #parseCapturingGroup(name) {
     // Groups are numbered by opening parenthesis order
     const number = ++this.#groupCount;
+    const start = this.#position;
+
+    if (name !== null) {
+      const numbers = this.#namedGroupNumbers.get(name);
+
+      if (numbers === undefined) this.#namedGroupNumbers.set(name, [number]);
+      else numbers.push(number);
+    }
+
     const content = this.#parseDelimitedContent();
 
     // Lookbehind length checks resolve references through a duplicated
     // number to the first group that received it
-    if (!this.#groupContents.has(number)) {
-      this.#groupContents.set(number, content);
-    }
-
-    if (name !== null) {
-      const contents = this.#namedGroupContents.get(name);
-
-      if (contents === undefined) {
-        this.#namedGroupContents.set(name, [content]);
-      } else {
-        contents.push(content);
-      }
+    if (!this.#groups.has(number)) {
+      this.#groups.set(number, {
+        content: content,
+        start: start,
+        end: this.#position - 1,
+        lengthRange: null,
+      });
     }
 
     return {type: "group", number: number, name: name, content: content};
@@ -1017,7 +1221,13 @@ export default class RegexParser {
 
     if (char === "N") {
       this.#position++;
-      this.#raiseIfNamedChar();
+
+      const codePoint = this.#tryParseNamedCodePoint();
+
+      if (codePoint !== null) return codePoint;
+
+      if (this.#peek() === "{") this.#raiseNamedCharError();
+
       throw new RegexParseError(
         "\\N is not supported in a class",
         this.#position,
@@ -1119,11 +1329,16 @@ export default class RegexParser {
         );
       }
 
+      const mode = this.#parseQuantifierMode();
+
+      this.#hasAtomicGroup ||=
+        mode === "possessive" && lastItem.content !== undefined;
+
       items[items.length - 1] = {
         type: "quantifier",
         min: bounds.min,
         max: bounds.max,
-        mode: this.#parseQuantifierMode(),
+        mode: mode,
         // PCRE2 wraps a quantified (*ACCEPT) in a non-capturing group
         item:
           lastItem.type === "verb"
@@ -1175,18 +1390,13 @@ export default class RegexParser {
       this.#requireConditionClose();
 
       if (isRelative && number <= 0) {
-        throw new RegexParseError(
-          "reference to non-existent subpattern",
-          signPosition,
-        );
+        this.#raiseMissingGroup(signPosition);
       }
 
-      this.#validateNumericReference(
-        number,
+      return this.#recordReference(
+        {kind: "group", number: number, name: null},
         isRelative ? signPosition : conditionOpenPosition,
       );
-
-      return {kind: "group", number: number, name: null};
     }
 
     // Delimited name condition
@@ -1198,9 +1408,11 @@ export default class RegexParser {
       const {name, nameStart} = this.#parseSubpatternName(terminator);
 
       this.#requireConditionClose();
-      this.#validateNamedReference(name, nameStart);
 
-      return {kind: "group", number: null, name: name};
+      return this.#recordReference(
+        {kind: "group", number: null, name: name},
+        nameStart,
+      );
     }
 
     // Bare word: DEFINE, an R recursion form, or a plain group name
@@ -1223,18 +1435,23 @@ export default class RegexParser {
     if (word === "R" && this.#peek() === "&") {
       this.#position++;
 
-      const name = this.#parseValidatedName(")");
+      const {name, nameStart} = this.#parseSubpatternName(")");
 
-      return {kind: "recursion", number: null, name: name};
+      return this.#recordReference(
+        {kind: "recursion", number: null, name: name},
+        nameStart,
+      );
     }
 
     if (/^R\d+$/.test(word) && this.#peek() === ")") {
       const number = Number(word.slice(1));
 
       this.#position++;
-      this.#validateNumericReference(number, wordStart);
 
-      return {kind: "recursion", number: number, name: null};
+      return this.#recordReference(
+        {kind: "recursion", number: number, name: null},
+        wordStart,
+      );
     }
 
     if (word === "VERSION" && (this.#peek() === ">" || this.#peek() === "=")) {
@@ -1256,9 +1473,11 @@ export default class RegexParser {
     }
 
     this.#position++;
-    this.#validateNamedReference(word, wordStart);
 
-    return {kind: "group", number: null, name: word};
+    return this.#recordReference(
+      {kind: "group", number: null, name: word},
+      wordStart,
+    );
   }
 
   // Parses a conditional group (?(condition)yes|no), with the position
@@ -1272,8 +1491,7 @@ export default class RegexParser {
     const condition = this.#parseCondition(conditionOpenPosition);
     const content = this.#parseDelimitedContent();
 
-    const branches =
-      content.type === "alternation" ? content.branches : [content];
+    const branches = this.#listBranches(content);
 
     if (condition.kind === "define") {
       if (branches.length > 1) {
@@ -1328,8 +1546,9 @@ export default class RegexParser {
   }
 
   // Parses a \ddd escape starting with a non-zero digit, with the position at
-  // the first digit. Such an escape is a backreference when the group exists,
-  // an octal character escape as a fallback, matching PCRE2 behavior.
+  // the first digit. Like in PCRE2, it's a backreference when it has a single
+  // digit, starts with 8 or 9, or that many groups are already open. Otherwise
+  // it's an octal character escape, and the digits past it are literals.
   #parseDigitEscape() {
     const digitsStart = this.#position;
 
@@ -1338,39 +1557,19 @@ export default class RegexParser {
     const digits = this.#source.slice(digitsStart, this.#position);
     const number = Number(digits);
 
-    // Lenient prescan pass: the total group count isn't known yet
-    if (this.#totalGroups === null) {
-      return {type: "backreference", number: number, name: null};
-    }
-
-    if (number <= this.#totalGroups) {
-      return {type: "backreference", number: number, name: null};
-    }
-
-    // A single-digit escape is always a backreference
-    if (digits.length === 1) {
-      this.#deferredReferenceErrors.push({
-        number: number,
-        name: null,
-        position: this.#position,
-      });
-
-      return {type: "backreference", number: number, name: null};
-    }
-
-    // Octal fallback: re-read as an octal escape plus literal digits
-    if (digits[0] <= "7") {
+    if (digits.length > 1 && digits[0] <= "7" && number > this.#groupCount) {
       this.#position = digitsStart;
       return {type: "literal", codePoint: this.#parseOctalEscape()};
     }
 
-    this.#deferredReferenceErrors.push({
-      number: number,
-      name: null,
-      position: this.#position,
-    });
+    if (number > MAX_GROUP_NUMBER) {
+      throw new RegexParseError("subpattern number is too big", this.#position);
+    }
 
-    return {type: "backreference", number: number, name: null};
+    return this.#recordReference(
+      {type: "backreference", number: number, name: null},
+      this.#position,
+    );
   }
 
   #parseEscape() {
@@ -1406,6 +1605,7 @@ export default class RegexParser {
     }
 
     if (char === "C") {
+      this.#hasSingleByte = true;
       this.#position++;
       return {type: "singleByte"};
     }
@@ -1417,6 +1617,10 @@ export default class RegexParser {
     if (char === "k") return this.#parseKReference();
 
     if (char === "K") {
+      if (this.#lookaroundDepth > 0) {
+        this.#kViolationPosition ??= this.#position;
+      }
+
       this.#position++;
       return {type: "matchStartReset"};
     }
@@ -1430,139 +1634,65 @@ export default class RegexParser {
     this.#raiseEscapeError();
   }
 
-  // Parses a \g reference (\gn, \g{n}, \g{-n}, \g{+n} or \g{name}),
-  // with the position at the g.
+  // Parses a \g reference, with the position at the g: a backreference (\gn,
+  // \g{n} or \g{name}) or a subroutine call (\g<n>, \g'n', \g<name> or
+  // \g'name'). A number can have a + or - sign, which makes it relative.
   #parseGReference() {
     this.#position++;
 
-    const afterG = this.#position;
+    const delimiter = this.#peek();
 
-    if (this.#isDigit(this.#peek())) {
-      const digitsStart = this.#position;
+    if (delimiter === "{") return this.#parseGReferenceInBraces();
 
-      while (this.#isDigit(this.#peek())) this.#position++;
-
-      const number = Number(this.#source.slice(digitsStart, this.#position));
-      this.#validateNumericReference(number, this.#position);
-
-      return {type: "backreference", number: number, name: null};
-    }
-
-    if (this.#peek() === "{") {
-      this.#position++;
-
-      const sign = this.#peek();
-
-      if (sign === "-" || sign === "+") {
-        this.#position++;
-
-        const digitsStart = this.#position;
-
-        while (this.#isDigit(this.#peek())) this.#position++;
-
-        if (this.#position === digitsStart) {
-          throw new RegexParseError("subpattern name expected", this.#position);
-        }
-
-        const offset = Number(this.#source.slice(digitsStart, this.#position));
-
-        // Relative references resolve against the groups opened so far
-        const number =
-          sign === "-"
-            ? this.#groupCount + 1 - offset
-            : this.#groupCount + offset;
-
-        if (this.#peek() !== "}") {
-          throw new RegexParseError(
-            "syntax error in subpattern name (missing terminator?)",
-            this.#position,
-          );
-        }
-
-        this.#position++;
-
-        if (number <= 0) {
-          throw new RegexParseError(
-            "reference to non-existent subpattern",
-            afterG,
-          );
-        }
-
-        this.#validateNumericReference(number, this.#position);
-
-        return {type: "backreference", number: number, name: null};
-      }
-
-      if (this.#isDigit(sign)) {
-        const digitsStart = this.#position;
-
-        while (this.#isDigit(this.#peek())) this.#position++;
-
-        const number = Number(this.#source.slice(digitsStart, this.#position));
-
-        if (this.#peek() !== "}") {
-          throw new RegexParseError(
-            "syntax error in subpattern name (missing terminator?)",
-            this.#position,
-          );
-        }
-
-        this.#position++;
-        this.#validateNumericReference(number, this.#position);
-
-        return {type: "backreference", number: number, name: null};
-      }
-
-      const name = this.#parseValidatedName("}");
-
-      return {type: "backreference", number: null, name: name};
-    }
-
-    if (this.#peek() === "<" || this.#peek() === "'") {
-      const terminator = this.#peek() === "<" ? ">" : "'";
+    if (delimiter === "<" || delimiter === "'") {
+      const terminator = delimiter === "<" ? ">" : "'";
+      const delimiterPosition = this.#position;
 
       this.#position++;
 
-      const next = this.#peek();
+      const number = this.#tryParseGroupNumber(delimiterPosition);
 
-      if (
-        this.#isDigit(next) ||
-        ((next === "+" || next === "-") &&
-          this.#isDigit(this.#source[this.#position + 1]))
-      ) {
-        const isRelative = !this.#isDigit(next);
-        const number = this.#parseSubroutineNumber();
-
-        if (this.#peek() !== terminator) {
-          throw new RegexParseError(
-            "syntax error in subpattern number (missing terminator?)",
-            this.#position,
-          );
-        }
-
-        this.#position++;
-
-        if (isRelative && number <= 0) {
-          throw new RegexParseError(
-            "reference to non-existent subpattern",
-            this.#position,
-          );
-        }
-
-        if (number > 0) this.#validateNumericReference(number, this.#position);
-
-        return {type: "subroutine", number: number, name: null};
+      if (number === null) {
+        return this.#parseNamedReference("subroutine", terminator);
       }
 
-      const name = this.#parseValidatedName(terminator);
+      this.#requireNumberTerminator(terminator);
 
-      return {type: "subroutine", number: null, name: name};
+      return this.#recordReference(
+        {type: "subroutine", number: number, name: null},
+        this.#position,
+      );
     }
 
-    throw new RegexParseError(
-      "\\g is not followed by a braced, angle-bracketed, or quoted name/number or by a plain number",
-      afterG,
-    );
+    const number = this.#tryParseGroupNumber();
+
+    if (number === null) {
+      throw new RegexParseError(
+        "\\g is not followed by a braced, angle-bracketed, or quoted name/number or by a plain number",
+        this.#position,
+      );
+    }
+
+    return this.#buildGBackreference(number);
+  }
+
+  // Parses the \g{n} and \g{name} forms, with the position at the {.
+  #parseGReferenceInBraces() {
+    const bracePosition = this.#position;
+
+    this.#position++;
+    this.#skipSpacesAndTabs();
+
+    const number = this.#tryParseGroupNumber(bracePosition);
+
+    if (number === null) {
+      return this.#parseNamedReference("backreference", "}");
+    }
+
+    this.#skipSpacesAndTabs();
+    this.#requireNumberTerminator("}");
+
+    return this.#buildGBackreference(number);
   }
 
   #parseGroup() {
@@ -1599,6 +1729,7 @@ export default class RegexParser {
 
     if (char === ">") {
       this.#position++;
+      this.#hasAtomicGroup = true;
 
       const content = this.#parseDelimitedContent();
 
@@ -1653,17 +1784,13 @@ export default class RegexParser {
       if (nextChar === "=") {
         this.#position += 2;
 
-        const name = this.#parseValidatedName(")");
-
-        return {type: "backreference", number: null, name: name};
+        return this.#parseNamedReference("backreference", ")");
       }
 
       if (nextChar === ">") {
         this.#position += 2;
 
-        const name = this.#parseValidatedName(")");
-
-        return {type: "subroutine", number: null, name: name};
+        return this.#parseNamedCall();
       }
 
       this.#position += 2;
@@ -1685,44 +1812,46 @@ export default class RegexParser {
 
       this.#position++;
 
-      return {type: "subroutine", number: 0, name: null};
+      return this.#recordReference(
+        {type: "subroutine", number: 0, name: null},
+        this.#position,
+      );
     }
 
-    if (
-      this.#isDigit(char) ||
-      ((char === "+" || char === "-") &&
-        this.#isDigit(this.#source[this.#position + 1]))
-    ) {
-      const isRelative = !this.#isDigit(char);
-      const number = this.#parseSubroutineNumber();
+    const number = this.#tryParseGroupNumber();
 
-      if (this.#peek() !== ")") {
+    if (number !== null) {
+      const numberEnd = this.#position;
+
+      this.#requireGroupClose();
+
+      return this.#recordReference(
+        {type: "subroutine", number: number, name: null},
+        numberEnd,
+      );
+    }
+
+    // Unlike (?-, which can be an option setting, (?+ is always a call
+    if (char === "+") {
+      this.#position++;
+
+      if (this.#atEnd()) {
         throw new RegexParseError(
           "missing closing parenthesis",
           this.#position,
         );
       }
 
-      if (isRelative && number <= 0) {
-        throw new RegexParseError(
-          "reference to non-existent subpattern",
-          this.#position,
-        );
-      }
+      // The error is reported after the offending char
+      this.#takeCodePoint();
 
-      if (number > 0) this.#validateNumericReference(number, this.#position);
-
-      this.#position++;
-
-      return {type: "subroutine", number: number, name: null};
+      throw new RegexParseError("digit expected after (?+", this.#position);
     }
 
     if (char === "&") {
       this.#position++;
 
-      const name = this.#parseValidatedName(")");
-
-      return {type: "subroutine", number: null, name: name};
+      return this.#parseNamedCall();
     }
 
     if (char === "(") return this.#parseConditional();
@@ -1743,17 +1872,9 @@ export default class RegexParser {
   #parseHexEscape() {
     if (this.#peek() === "{") {
       this.#position++;
+      this.#skipSpacesAndTabs();
 
-      const value = this.#parseBracedDigits(
-        (char) => this.#isHexDigit(char),
-        16,
-        "non-hex character in \\x{} (closing brace missing?)",
-      );
-
-      this.#checkCodePointValue(value);
-      this.#position++;
-
-      return value;
+      return this.#parseBracedHexDigits();
     }
 
     const digitsStart = this.#position;
@@ -1814,35 +1935,39 @@ export default class RegexParser {
 
     this.#position++;
 
-    const name = this.#parseValidatedName(terminator);
-
-    return {type: "backreference", number: null, name: name};
+    return this.#parseNamedReference("backreference", terminator);
   }
 
   // Parses lookaround content up to the closing parenthesis and builds the
-  // node, recording deferred \K and lookbehind length checks, which PCRE2
-  // runs only after the whole pattern has been parsed.
+  // node, recording where a lookbehind starts for the length checks, which run
+  // only after the whole pattern has been parsed.
   #parseLookaround(direction, negated, atomic, start) {
+    this.#lookaroundDepth++;
     const content = this.#parseDelimitedContent();
+    this.#lookaroundDepth--;
 
-    if (
-      this.#kViolationPosition === null &&
-      this.#containsMatchStartReset(content)
-    ) {
-      this.#kViolationPosition = this.#position;
-    }
-
-    if (direction === "behind") {
-      this.#lookbehinds.push({content: content, position: start});
-    }
-
-    return {
+    const node = {
       type: "lookaround",
       direction: direction,
       negated: negated,
       atomic: atomic,
       content: content,
+      lengths: null,
     };
+
+    if (direction === "behind") this.#lookbehindPositions.set(node, start);
+
+    return node;
+  }
+
+  // Parses the name and the closing parenthesis of a (?&name) or (?P>name)
+  // call, with the position at the name start.
+  #parseNamedCall() {
+    const node = this.#parseNamedReference("subroutine", null);
+
+    this.#requireGroupClose();
+
+    return node;
   }
 
   // Parses a named capturing group, with the position at the name start.
@@ -1861,35 +1986,39 @@ export default class RegexParser {
     return this.#parseCapturingGroup(name);
   }
 
-  // Parses \N (not-newline) or the \N{U+hhhh} code point form,
-  // with the position at the N.
+  // Parses a subpattern name followed by the given terminator, if any, into
+  // a reference node of the given type, with the position where the name, or
+  // the spaces and tabs before a name in braces, start.
+  #parseNamedReference(type, terminator) {
+    const {name, nameStart} = this.#parseSubpatternName(terminator);
+
+    return this.#recordReference(
+      {type: type, number: null, name: name},
+      nameStart,
+    );
+  }
+
+  // Parses \N (not-newline), which a quantifier can follow, or the \N{U+hhhh}
+  // code point form, with the position at the N.
   #parseNotNewlineEscape() {
     this.#position++;
 
-    if (this.#peek() !== "{") return {type: "notNewline"};
+    const codePoint = this.#tryParseNamedCodePoint();
 
-    this.#raiseIfNamedChar();
+    if (codePoint !== null) return {type: "literal", codePoint: codePoint};
 
-    this.#position += 3;
+    if (this.#peek() === "{") {
+      const escapeEnd = this.#position;
 
-    const value = this.#parseBracedDigits(
-      (char) => this.#isHexDigit(char),
-      16,
-      "non-hex character in \\x{} (closing brace missing?)",
-    );
+      // Only checked here, the quantifier is parsed after the atom
+      if (this.#tryParseBraceBounds(escapeEnd) === null) {
+        this.#raiseNamedCharError();
+      }
 
-    if (this.#unicode) this.#checkCodePointValue(value);
-
-    this.#position++;
-
-    if (!this.#unicode) {
-      throw new RegexParseError(
-        "\\N{U+dddd} is supported only in Unicode (UTF) mode",
-        this.#position,
-      );
+      this.#position = escapeEnd;
     }
 
-    return {type: "literal", codePoint: value};
+    return {type: "notNewline"};
   }
 
   // Parses a \o{ddd...} octal escape, with the position just past the o.
@@ -1902,17 +2031,13 @@ export default class RegexParser {
     }
 
     this.#position++;
+    this.#skipSpacesAndTabs();
 
-    const value = this.#parseBracedDigits(
+    return this.#parseBracedDigits(
       (char) => this.#isOctalDigit(char),
       8,
       "non-octal character in \\o{} (closing brace missing?)",
     );
-
-    this.#checkCodePointValue(value);
-    this.#position++;
-
-    return value;
   }
 
   // Parses an octal escape of up to 3 octal digits, with the position
@@ -2014,9 +2139,10 @@ export default class RegexParser {
 
     if (startOptions.length === 0) return node;
 
-    const items = node.type === "concatenation" ? node.items : [node];
-
-    return {type: "concatenation", items: [...startOptions, ...items]};
+    return {
+      type: "concatenation",
+      items: [...startOptions, ...this.#listItems(node)],
+    };
   }
 
   // Parses the ? or + that makes a quantifier lazy or possessive, with the
@@ -2068,9 +2194,14 @@ export default class RegexParser {
     return options;
   }
 
-  // Parses a subpattern name followed by the given terminator,
-  // with the position at the name start.
+  // Parses a subpattern name followed by the given terminator, or by anything
+  // when it's null. Like in PCRE2, spaces and tabs can stand around a name in
+  // braces, and the position is at the first of them, or at the name start.
   #parseSubpatternName(terminator) {
+    const isBraced = terminator === "}";
+
+    if (isBraced) this.#skipSpacesAndTabs();
+
     const nameStart = this.#position;
     const firstCodePoint = this.#source.codePointAt(this.#position);
 
@@ -2109,21 +2240,25 @@ export default class RegexParser {
       );
     }
 
-    if (this.#peek() !== terminator) {
-      throw new RegexParseError(
-        "syntax error in subpattern name (missing terminator?)",
-        this.#position,
-      );
-    }
+    if (isBraced) this.#skipSpacesAndTabs();
 
-    this.#position++;
+    if (terminator !== null) {
+      if (this.#peek() !== terminator) {
+        throw new RegexParseError(
+          "syntax error in subpattern name (missing terminator?)",
+          this.#position,
+        );
+      }
+
+      this.#position++;
+    }
 
     return {name: name, nameStart: nameStart};
   }
 
-  // Scans an optional +/- sign and digits, resolving relative numbers
-  // against the groups opened so far, with the position at the sign or
-  // first digit.
+  // Scans the optional +/- sign and digits of a condition's group number,
+  // resolving relative numbers against the groups opened so far, with the
+  // position at the sign or first digit.
   #parseSubroutineNumber() {
     const char = this.#peek();
     const sign = char === "+" || char === "-" ? char : null;
@@ -2209,15 +2344,6 @@ export default class RegexParser {
     return {type: "unicodeProperty", name: name, negated: negated};
   }
 
-  // Parses a subpattern name followed by the given terminator and validates
-  // that it references an existing group.
-  #parseValidatedName(terminator) {
-    const {name, nameStart} = this.#parseSubpatternName(terminator);
-    this.#validateNamedReference(name, nameStart);
-
-    return name;
-  }
-
   // Parses a (*VERB) or (*VERB:name) backtracking control verb,
   // with the position at the *.
   #parseVerb() {
@@ -2243,7 +2369,7 @@ export default class RegexParser {
 
     if (kind === undefined) {
       if (Object.hasOwn(ALPHA_ASSERTIONS, word) && this.#peek() === ":") {
-        return this.#parseAlphaAssertion(word, wordStart);
+        return this.#parseAlphaAssertion(word);
       }
 
       if (/[a-z]/.test(word)) {
@@ -2365,20 +2491,6 @@ export default class RegexParser {
     );
   }
 
-  // Raises on the \N{name} form, with the position past the N. The \N{U+hhhh}
-  // form is left to the caller.
-  #raiseIfNamedChar() {
-    if (
-      this.#peek() === "{" &&
-      !this.#source.startsWith("{U+", this.#position)
-    ) {
-      throw new RegexParseError(
-        "PCRE2 does not support \\F, \\L, \\l, \\N{name}, \\U, or \\u",
-        this.#position + 1,
-      );
-    }
-  }
-
   // Detects the common mistake of using [:name:] as a whole class,
   // e.g. [:alpha:] instead of [[:alpha:]], and the unsupported [.name.] and
   // [=name=], matching PCRE2 behavior.
@@ -2395,20 +2507,75 @@ export default class RegexParser {
     );
   }
 
+  #raiseMissingGroup(position) {
+    throw new RegexParseError("reference to non-existent subpattern", position);
+  }
+
+  // Raises on the \N{name} form, with the position at the {.
+  #raiseNamedCharError() {
+    throw new RegexParseError(
+      "PCRE2 does not support \\F, \\L, \\l, \\N{name}, \\U, or \\u",
+      this.#position + 1,
+    );
+  }
+
+  #raiseUnlimitedLookbehind(position) {
+    throw new RegexParseError(
+      "length of lookbehind assertion is not limited",
+      position,
+    );
+  }
+
+  // Records where the given reference node ends, and the position to report when
+  // it turns out that its group doesn't exist, and returns the node. Forward
+  // references are allowed, so that's known only after the whole pattern has
+  // been parsed.
+  // Like PCRE2, a numbered backreference below 10 is reported at the first
+  // backreference to that number. Calls and conditions keep their own position.
+  #recordReference(node, position) {
+    if (
+      node.type === "backreference" &&
+      node.name === null &&
+      node.number < 10
+    ) {
+      const positions = this.#smallBackreferencePositions;
+
+      if (!positions.has(node.number)) positions.set(node.number, position);
+
+      position = positions.get(node.number);
+    }
+
+    this.#references.set(node, {errorPosition: position, end: this.#position});
+
+    return node;
+  }
+
   // Raises the checks PCRE2 runs only after the whole pattern has been
   // parsed: lookbehind length checks first, then the \K-in-lookaround and
   // missing-reference errors in source order. PCRE2 reports the \K error
   // at the end of the pattern.
-  #reportDeferredErrors() {
-    for (const lookbehind of this.#lookbehinds) {
-      this.#checkLookbehindLength(lookbehind.content, lookbehind.position);
+  #reportDeferredErrors(ast) {
+    if (this.#lookbehindPositions.size > 0) {
+      this.#runSteps(this.#checkLookbehinds(ast));
     }
 
-    const reference = this.#deferredReferenceErrors[0];
+    let missingPosition = null;
+
+    for (const [reference, {errorPosition}] of this.#references) {
+      const exists =
+        reference.name === null
+          ? reference.number <= this.#groupCount
+          : this.#groupNames.has(reference.name);
+
+      if (!exists) {
+        missingPosition = errorPosition;
+        break;
+      }
+    }
 
     if (
       this.#kViolationPosition !== null &&
-      (reference === undefined || this.#kViolationPosition < reference.position)
+      (missingPosition === null || this.#kViolationPosition < missingPosition)
     ) {
       throw new RegexParseError(
         "\\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)",
@@ -2416,11 +2583,8 @@ export default class RegexParser {
       );
     }
 
-    if (reference !== undefined) {
-      throw new RegexParseError(
-        "reference to non-existent subpattern",
-        reference.position,
-      );
+    if (missingPosition !== null) {
+      this.#raiseMissingGroup(missingPosition);
     }
   }
 
@@ -2442,6 +2606,76 @@ export default class RegexParser {
     }
 
     this.#position++;
+  }
+
+  // Consumes the terminator of a delimited group number, raising when absent.
+  #requireNumberTerminator(terminator) {
+    if (this.#peek() !== terminator) {
+      throw new RegexParseError(
+        "syntax error in subpattern number (missing terminator?)",
+        this.#position,
+      );
+    }
+
+    this.#position++;
+  }
+
+  // Returns the group that a backreference or a subroutine call in a lookbehind
+  // refers to. PCRE2 treats these as unlimited: a backreference when the pattern
+  // uses (?| or the name is duplicated, a reference to a group it stands in, and
+  // a cyclic one. A duplicated number or name stands for the first group that
+  // has it.
+  #resolveMeasuredGroup(node, position) {
+    const {errorPosition, end} = this.#references.get(node);
+    const isBackreference = node.type === "backreference";
+    let number = node.number;
+
+    if (number === null) {
+      const numbers = this.#namedGroupNumbers.get(node.name);
+
+      // A missing name wins over the unlimited length
+      if (numbers === undefined) this.#raiseMissingGroup(errorPosition);
+
+      if (isBackreference && numbers.length > 1) {
+        this.#raiseUnlimitedLookbehind(position);
+      }
+
+      number = numbers[0];
+    }
+
+    if (number === 0 || (isBackreference && this.#hasBranchReset)) {
+      this.#raiseUnlimitedLookbehind(position);
+    }
+
+    const group = this.#groups.get(number);
+
+    if (group === undefined) this.#raiseMissingGroup(errorPosition);
+
+    if (
+      (end > group.start && end <= group.end) ||
+      this.#activeGroups.has(group)
+    ) {
+      this.#raiseUnlimitedLookbehind(position);
+    }
+
+    return group;
+  }
+
+  // Runs a generator method that yields its calls of other generator methods and
+  // gets their results back. The calls wait in a list and not on the JS stack,
+  // which long chains of regex groups that call each other would overflow.
+  #runSteps(generator) {
+    const calls = [generator];
+    let result;
+
+    while (calls.length > 0) {
+      const {done, value} = calls.at(-1).next(result);
+
+      if (done) calls.pop();
+      else calls.push(value);
+
+      result = done ? value : undefined;
+    }
   }
 
   #scanOptionLetters() {
@@ -2539,6 +2773,10 @@ export default class RegexParser {
     }
   }
 
+  #skipSpacesAndTabs() {
+    while (this.#peek() === " " || this.#peek() === "\t") this.#position++;
+  }
+
   // Reads the code point at the position and advances past it.
   #takeCodePoint() {
     const codePoint = this.#source.codePointAt(this.#position);
@@ -2551,40 +2789,38 @@ export default class RegexParser {
   // numbers are allowed, matching PCRE2 behavior.
   // Returns null (without consuming) when the braces don't form a valid spec,
   // in which case { is a literal, matching PCRE2 behavior.
-  #tryParseBraceBounds() {
+  // Errors are reported at the given position, or by default where the scan
+  // found them.
+  #tryParseBraceBounds(errorPosition = null) {
     const source = this.#source;
-    let scanPosition = this.#position + 1;
+    const start = this.#position;
 
-    const skipSpacesAndTabs = () => {
-      while (source[scanPosition] === " " || source[scanPosition] === "\t") {
-        scanPosition++;
-      }
-    };
+    this.#position++;
+    this.#skipSpacesAndTabs();
 
-    skipSpacesAndTabs();
+    const minStart = this.#position;
+    while (this.#isDigit(this.#peek())) this.#position++;
+    const minDigitCount = this.#position - minStart;
 
-    const minStart = scanPosition;
-    while (this.#isDigit(source[scanPosition])) scanPosition++;
-    const minDigitCount = scanPosition - minStart;
-
-    skipSpacesAndTabs();
+    this.#skipSpacesAndTabs();
 
     let hasComma = false;
-    if (source[scanPosition] === ",") {
+    if (this.#peek() === ",") {
       hasComma = true;
-      scanPosition++;
-      skipSpacesAndTabs();
+      this.#position++;
+      this.#skipSpacesAndTabs();
     }
 
-    const maxStart = scanPosition;
-    while (this.#isDigit(source[scanPosition])) scanPosition++;
-    const maxDigitCount = scanPosition - maxStart;
+    const maxStart = this.#position;
+    while (hasComma && this.#isDigit(this.#peek())) this.#position++;
+    const maxDigitCount = this.#position - maxStart;
 
-    skipSpacesAndTabs();
+    this.#skipSpacesAndTabs();
 
-    if (source[scanPosition] !== "}") return null;
-
-    if (minDigitCount === 0 && !(hasComma && maxDigitCount > 0)) return null;
+    if (this.#peek() !== "}" || (minDigitCount === 0 && maxDigitCount === 0)) {
+      this.#position = start;
+      return null;
+    }
 
     const min =
       minDigitCount > 0
@@ -2594,7 +2830,7 @@ export default class RegexParser {
     if (min > MAX_QUANTIFIER_BOUND) {
       throw new RegexParseError(
         "number too big in {} quantifier",
-        minStart + minDigitCount,
+        errorPosition ?? minStart + minDigitCount,
       );
     }
 
@@ -2605,24 +2841,24 @@ export default class RegexParser {
     } else if (maxDigitCount === 0) {
       max = null;
     } else {
-      max = Number(source.slice(maxStart, scanPosition));
+      max = Number(source.slice(maxStart, this.#position));
 
       if (max > MAX_QUANTIFIER_BOUND) {
         throw new RegexParseError(
           "number too big in {} quantifier",
-          scanPosition,
+          errorPosition ?? this.#position,
         );
       }
 
       if (min > max) {
         throw new RegexParseError(
           "numbers out of order in {} quantifier",
-          scanPosition,
+          errorPosition ?? this.#position,
         );
       }
     }
 
-    this.#position = scanPosition + 1;
+    this.#position++;
 
     return {min: min, max: max};
   }
@@ -2683,6 +2919,80 @@ export default class RegexParser {
     return null;
   }
 
+  // Parses a group number with an optional + or - sign, which makes it relative
+  // to the groups opened so far, with the position at the sign or first digit.
+  // Returns null (without consuming) when there's no number. Errors are
+  // reported at the given position, or by default after the digits.
+  #tryParseGroupNumber(errorPosition = null) {
+    const start = this.#position;
+    const char = this.#peek();
+    const sign = char === "+" || char === "-" ? char : null;
+
+    if (sign !== null) this.#position++;
+
+    const digitsStart = this.#position;
+
+    while (this.#isDigit(this.#peek())) this.#position++;
+
+    if (this.#position === digitsStart) {
+      this.#position = start;
+      return null;
+    }
+
+    const value = Number(this.#source.slice(digitsStart, this.#position));
+    const base = sign === "+" ? this.#groupCount : 0;
+
+    errorPosition ??= this.#position;
+
+    if (base + value > MAX_GROUP_NUMBER) {
+      throw new RegexParseError("subpattern number is too big", errorPosition);
+    }
+
+    if (sign !== null && value === 0) {
+      throw new RegexParseError(
+        "a relative value of zero is not allowed",
+        errorPosition,
+      );
+    }
+
+    if (sign !== "-") return base + value;
+
+    if (value > this.#groupCount) this.#raiseMissingGroup(errorPosition);
+
+    return this.#groupCount + 1 - value;
+  }
+
+  // Parses the \N{U+hhh...} form of \N and returns its code point, with the
+  // position just past the N. Returns null (without consuming) for the other
+  // forms.
+  #tryParseNamedCodePoint() {
+    if (this.#peek() !== "{") return null;
+
+    const start = this.#position;
+
+    this.#position++;
+    this.#skipSpacesAndTabs();
+
+    if (!this.#source.startsWith("U+", this.#position)) {
+      this.#position = start;
+      return null;
+    }
+
+    this.#position += 2;
+
+    if (this.#unicode) return this.#parseBracedHexDigits();
+
+    // PCRE2 reports the error past the whole escape, whatever the digits are
+    while (this.#isHexDigit(this.#peek())) this.#position++;
+    this.#skipSpacesAndTabs();
+    if (this.#peek() === "}") this.#position++;
+
+    throw new RegexParseError(
+      "\\N{U+dddd} is supported only in Unicode (UTF) mode",
+      this.#position,
+    );
+  }
+
   // Parses the *, +, ? or {} of a quantifier, without its mode.
   // Returns null (without consuming) when there is none.
   #tryParseQuantifierBounds() {
@@ -2707,32 +3017,6 @@ export default class RegexParser {
     }
   }
 
-  // Validates a named reference, recording a deferred error pinned to the
-  // name start position when the name doesn't exist.
-  // Skipped in the lenient prescan pass, when names aren't yet collected.
-  #validateNamedReference(name, nameStart) {
-    if (this.#allGroupNames !== null && !this.#allGroupNames.has(name)) {
-      this.#deferredReferenceErrors.push({
-        number: null,
-        name: name,
-        position: nameStart,
-      });
-    }
-  }
-
-  // Validates a numeric reference, recording a deferred error pinned to the
-  // given position when the group doesn't exist.
-  // Skipped in the lenient prescan pass, when the group count isn't known yet.
-  #validateNumericReference(number, errorPosition) {
-    if (this.#totalGroups !== null && number > this.#totalGroups) {
-      this.#deferredReferenceErrors.push({
-        number: number,
-        name: null,
-        position: errorPosition,
-      });
-    }
-  }
-
   // Parses [[:<:]] (word start) or [[:>:]] (word end) and returns the items it
   // stands for, or null when there's none at the position. Like in PCRE2, they
   // are a \b and a lookaround for one word char, and a quantifier after them
@@ -2747,17 +3031,20 @@ export default class RegexParser {
 
     this.#position += 7;
 
-    return [
-      {type: "anchor", kind: "wordBoundary"},
-      {
-        type: "lookaround",
-        direction: isStart ? "ahead" : "behind",
-        negated: false,
-        atomic: true,
-        content: this.#ucp
-          ? {type: "unicodeProperty", name: "Xwd", negated: false}
-          : this.#buildShorthand("w"),
-      },
-    ];
+    const lookaround = {
+      type: "lookaround",
+      direction: isStart ? "ahead" : "behind",
+      negated: false,
+      atomic: true,
+      content: this.#ucp
+        ? {type: "unicodeProperty", name: "Xwd", negated: false}
+        : this.#buildShorthand("w"),
+      lengths: null,
+    };
+
+    // PCRE2 reports a problem with this lookbehind at the start of the pattern
+    if (!isStart) this.#lookbehindPositions.set(lookaround, 0);
+
+    return [{type: "anchor", kind: "wordBoundary"}, lookaround];
   }
 }

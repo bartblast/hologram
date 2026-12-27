@@ -2,18 +2,28 @@
 
 import RegexAnalyzer from "./regex_analyzer.mjs";
 import RegexAstFormat from "./regex_ast_format.mjs";
+import {caseVariants} from "./regex_case_folding.mjs";
+import {POSIX_SETS, SHORTHAND_SETS} from "./regex_char_sets.mjs";
 import {Bitstring, ERTS, provideDeps, Type} from "./regex_deps.mjs";
 import RegexInterpreter from "./regex_interpreter.mjs";
 
 import {
+  isInsideCrlf,
   newlineLengthAt,
   NEWLINE_PAIR_CONVENTIONS,
+  NEWLINE_SINGLES,
   NEWLINE_VERBS,
 } from "./regex_newlines.mjs";
 
 import RegexOffsetMap from "./regex_offset_map.mjs";
-import {startOptionSettings} from "./regex_options.mjs";
+import {
+  applyOptionSetting,
+  neededCharacterPosition,
+  startOptionSettings,
+} from "./regex_options.mjs";
+import {byteAt, isTorn, nextBytePosition} from "./regex_torn_positions.mjs";
 import RegexTranslator from "./regex_translator.mjs";
+import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
 
 // Compile option atoms passed to the engine under the same name.
 const ENGINE_OPT_ATOMS = new Set([
@@ -25,6 +35,7 @@ const ENGINE_OPT_ATOMS = new Set([
   "multiline",
   "never_utf",
   "no_auto_capture",
+  "no_start_optimize",
   "ucp",
   "ungreedy",
 ]);
@@ -49,6 +60,15 @@ export default class RegexEngine {
   // The compiler's parser reads the newline rules here, for the same reason.
   static newlineLengthAt = newlineLengthAt;
   static newlineVerbs = NEWLINE_VERBS;
+
+  // The compiler's auto-possessifier reads the character sets, the property names,
+  // the option letters and the version conditions here, for the same reason.
+  static applyOptionSetting = applyOptionSetting;
+  static caseVariants = caseVariants;
+  static POSIX_SETS = POSIX_SETS;
+  static SHORTHAND_SETS = SHORTHAND_SETS;
+  static unicodePropertyAtoms = unicodePropertyAtoms;
+  static versionHolds = RegexInterpreter.versionHolds;
 
   // Byte mode texts of binaries that aren't ASCII, by binary. An ASCII
   // binary holds the same text itself. Each text lives as long as its binary.
@@ -141,11 +161,11 @@ export default class RegexEngine {
       groupMapping: null,
       newlineType: settings.newline ?? opts.newline ?? "lf",
       opts: opts,
+      patternData: null,
       regexp: null,
       regexpSticky: null,
       startOptionSettings: settings,
       strategy: strategy,
-      subroutines: null,
     };
 
     if (strategy === "native") {
@@ -231,7 +251,8 @@ export default class RegexEngine {
   // matchLimitRecursion bound the matching work - a limit verb in the
   // pattern wins when lower. An exceeded limit returns null, or {limitError}
   // with the limit's name when reportErrors is true. The native route has no
-  // limits to exceed.
+  // limits to exceed. A match that PCRE2 fails on returns {internalError: true},
+  // see RegexInterpreter.match().
   //
   // runOpts.firstNewlinePosition, when given with firstline, is the first
   // newline position at or after the start position (Infinity when there is
@@ -260,17 +281,40 @@ export default class RegexEngine {
       runOpts.notemptyAtStart === true;
 
     if (compiled.strategy === "native" && !needsInterpreter) {
+      const settings = compiled.startOptionSettings;
+
+      if (
+        neededCharacterPosition(settings, subject, startPosition, anchored) ===
+        null
+      ) {
+        return null;
+      }
+
       const regexp = anchored ? $.#stickyRegexp(compiled) : compiled.regexp;
 
       regexp.lastIndex = startPosition;
 
-      const jsMatch = regexp.exec(subject);
-
-      if (jsMatch === null) return null;
+      let jsMatch = regexp.exec(subject);
 
       // Without \K on the native route the reported match start is also the
-      // attempt start
-      if (jsMatch.indices[0][0] > maxStartPosition) return null;
+      // attempt start. A match found at a start that PCRE2 skips doesn't count,
+      // so the search goes on after it.
+      //
+      // PCRE2 never starts inside a surrogate pair, but JS engines do when the
+      // match can be empty there: /(?<!b)/gu on "b😀" also matches at 2, between
+      // the two halves of the emoji.
+      while (
+        jsMatch !== null &&
+        jsMatch.index > startPosition &&
+        (subject.codePointAt(jsMatch.index - 1) > 0xffff ||
+          (settings.skipsStartInsideCrlf &&
+            isInsideCrlf(subject, jsMatch.index)))
+      ) {
+        regexp.lastIndex = jsMatch.index + 1;
+        jsMatch = regexp.exec(subject);
+      }
+
+      if (jsMatch === null || jsMatch.index > maxStartPosition) return null;
 
       const captures = [null];
 
@@ -301,11 +345,11 @@ export default class RegexEngine {
       notempty: runOpts.notempty === true,
       notemptyAtStart: runOpts.notemptyAtStart === true,
       noteol: runOpts.noteol === true,
+      patternData: $.#patternData(compiled),
       reportErrors: runOpts.reportErrors === true,
       startOptionSettings: compiled.startOptionSettings,
       startPosition: startPosition,
       subjectCache: runOpts.subjectCache,
-      subroutines: $.#subroutines(compiled),
     });
   }
 
@@ -315,8 +359,12 @@ export default class RegexEngine {
   // rejected - a successful retry counts as an additional match, a failed
   // one advances the scan by one character (a CRLF pair when the newline
   // convention treats it as one newline, a surrogate pair in unicode mode).
+  // An empty match past the attempt's position is searched for again from its
+  // own start first, and counts once when the same match comes back. Erlang compares
+  // only the captures that the capture option selects, which runOpts.selectCaptures
+  // returns for a match result. Without it all of them are compared.
   // Returns an array of match results, empty when there is no match, or
-  // {limitError} when an attempt reports an exceeded limit.
+  // {limitError} or {internalError} when an attempt returns one.
   // Scan flags in runOpts apply to every attempt.
   static matchGlobal(compiled, subject, runOpts = {}) {
     const results = [];
@@ -345,31 +393,62 @@ export default class RegexEngine {
           firstNewlinePosition = $.#firstNewlinePosition(
             compiled.newlineType,
             subject,
-            startPosition,
+            Math.ceil(startPosition),
           );
         }
 
-        opts.firstNewlinePosition = firstNewlinePosition;
+        // Inside a character it's the byte's value that counts
+        opts.firstNewlinePosition =
+          isTorn(startPosition) &&
+          NEWLINE_SINGLES[compiled.newlineType].includes(
+            byteAt(subject, startPosition),
+          )
+            ? startPosition
+            : firstNewlinePosition;
       }
 
       return opts;
     };
 
+    // Without \K, \G and notemptyAtStart a search from the start of an empty
+    // match finds the same match again. A native pattern has no \K or \G.
+    const findsSameMatchAgain =
+      compiled.strategy === "native" && runOpts.notemptyAtStart !== true;
+
+    const selectCaptures =
+      runOpts.selectCaptures ?? ((result) => result.captures);
+
+    // The empty match that is searched for again from its own start
+    let revisited = null;
+
     while (position <= subject.length) {
       const result = $.match(compiled, subject, attemptOpts(position));
 
       if (result === null) break;
-      if (result.limitError !== undefined) return result;
+      if ($.#isError(result)) return result;
 
-      results.push(result);
+      if (
+        revisited === null ||
+        !$.#isSameResult(result, revisited, selectCaptures)
+      ) {
+        results.push(result);
+      }
+
+      revisited = null;
 
       if (result.end > result.start) {
         position = result.end;
         continue;
       }
 
-      // With \K the reported start can be past the kept newline, so the
-      // retry checks the kept newline against its own start too.
+      if (result.start !== position && !findsSameMatchAgain) {
+        if (result.start === subject.length) break;
+
+        position = result.start;
+        revisited = result;
+        continue;
+      }
+
       // A limit exceeded in the retry is reported like any other, while
       // Erlang/OTP 29.2 crashes on it with a case clause error.
       const retry = $.match(
@@ -378,15 +457,16 @@ export default class RegexEngine {
         attemptOpts(result.start, {anchored: true, notemptyAtStart: true}),
       );
 
-      if (retry?.limitError !== undefined) return retry;
-
       if (retry !== null) {
+        if ($.#isError(retry)) return retry;
         results.push(retry);
-        position = retry.end;
-      } else {
-        position =
-          result.start + $.#scanAdvance(compiled, subject, result.start);
       }
+
+      // With \K the retry can match empty past the start position
+      position =
+        retry === null || retry.end === retry.start
+          ? result.start + $.#scanAdvance(compiled, subject, result.start)
+          : $.#positionAfterRetry(compiled, subject, result.start, retry);
     }
 
     return results;
@@ -419,9 +499,6 @@ export default class RegexEngine {
 
         case "firstline":
           acc.firstline = true;
-          return "compile";
-
-        case "no_start_optimize":
           return "compile";
 
         case "unicode":
@@ -597,6 +674,21 @@ export default class RegexEngine {
     return Infinity;
   }
 
+  static #isError(result) {
+    return result.limitError !== undefined || result.internalError === true;
+  }
+
+  // Returns true when the two match results and their selected captures have the
+  // same spans.
+  static #isSameResult(result1, result2, selectCaptures) {
+    return (
+      result1.start === result2.start &&
+      result1.end === result2.end &&
+      JSON.stringify(selectCaptures(result1)) ===
+        JSON.stringify(selectCaptures(result2))
+    );
+  }
+
   // One char per byte. An ASCII binary's text is the same in both modes, so
   // it's the one the binary holds.
   static #latin1TextFromBinary(binary) {
@@ -624,9 +716,48 @@ export default class RegexEngine {
     return text;
   }
 
+  // What the interpreter needs to know about the whole pattern, built on first
+  // use, as patterns on the native route rarely reach the interpreter.
+  static #patternData(compiled) {
+    compiled.patternData ??= RegexInterpreter.buildPatternData(
+      compiled.ast,
+      compiled.opts,
+    );
+
+    return compiled.patternData;
+  }
+
+  // Returns the position where the global scan goes on after a non-empty retry
+  // at the start of an empty match.
+  //
+  // Erlang adds the retry's length in bytes to the start of the empty match,
+  // though with \K the retry can start later: |a\Kb on "ab" matches at 0, then
+  // "b" at 1, and goes on from 1 instead of 2. Copied on purpose to match the
+  // server.
+  static #positionAfterRetry(compiled, subject, position, retry) {
+    if (retry.start === position) return retry.end;
+
+    const nextPosition = (current) =>
+      compiled.opts.unicode === true
+        ? nextBytePosition(subject, current)
+        : current + 1;
+
+    for (
+      let current = retry.start;
+      current < retry.end;
+      current = nextPosition(current)
+    ) {
+      position = nextPosition(position);
+    }
+
+    return position;
+  }
+
   // Returns how many UTF-16 units the global scan advances over the
-  // character at the position.
+  // character at the position, or over the byte inside a character.
   static #scanAdvance(compiled, subject, position) {
+    if (isTorn(position)) return nextBytePosition(subject, position) - position;
+
     const newlineLength = newlineLengthAt(
       compiled.newlineType,
       subject,
@@ -657,18 +788,6 @@ export default class RegexEngine {
     }
 
     return compiled.regexpSticky;
-  }
-
-  // The interpreter's subroutine table, built on first use, as patterns on
-  // the native route rarely reach the interpreter.
-  static #subroutines(compiled) {
-    if (compiled.subroutines === null) {
-      compiled.subroutines = RegexInterpreter.buildSubroutineTable(
-        compiled.ast,
-      );
-    }
-
-    return compiled.subroutines;
   }
 
   static #textFromListCharData(list) {

@@ -12,15 +12,26 @@ defmodule Hologram.Regex.Parser do
   methods so the two read side by side.
   """
 
+  alias Hologram.Regex.AutoPossessifier
+  alias Hologram.Regex.CrlfStarts
+  alias Hologram.Regex.LookbehindCaptures
+  alias Hologram.Regex.LookbehindLengths
+  alias Hologram.Regex.MinimumLength
+  alias Hologram.Regex.NeededCharacter
+  alias Hologram.Regex.TornStarts
+
   defmodule State do
     @moduledoc false
 
     defstruct extended: false,
               extended_more: false,
               group_count: 0,
+              has_atomic_group: false,
+              has_reference: false,
+              has_single_byte: false,
+              lookbehind_count: 0,
               newline: :lf,
               no_auto_capture: false,
-              total_groups: nil,
               ucp: false,
               unicode: false
 
@@ -28,9 +39,12 @@ defmodule Hologram.Regex.Parser do
             extended: boolean,
             extended_more: boolean,
             group_count: non_neg_integer,
+            has_atomic_group: boolean,
+            has_reference: boolean,
+            has_single_byte: boolean,
+            lookbehind_count: non_neg_integer,
             newline: :any | :anycrlf | :cr | :crlf | :lf | :nul,
             no_auto_capture: boolean,
-            total_groups: non_neg_integer | nil,
             ucp: boolean,
             unicode: boolean
           }
@@ -90,6 +104,13 @@ defmodule Hologram.Regex.Parser do
     0x2028,
     0x2029
   ]
+
+  # What a pattern has to contain, without ucp and the NUL newline, for the repeats that PCRE2 makes
+  # possessive on its own to change a match: a \C, \R, \S, a Unicode property, a subroutine call or a
+  # character above U+00FF, as itself (its first UTF-8 byte is C4 or higher) or as an escape like
+  # \x{100} or \400. An atomic group counts too, also one that PCRE2 makes of a possessive repeat of a
+  # group, but the parser notes those itself in the state. Most patterns have none and skip the check.
+  @auto_possessified_source_pattern "\\\\[CNPRSgopx0-7]|\\(\\?(?:[&R\\d]|[+-]\\d|P>)|[\\xC4-\\xFF]"
 
   # Newline conventions with a two-char CR LF sequence.
   @newline_pair_conventions [:any, :anycrlf, :crlf]
@@ -154,9 +175,12 @@ defmodule Hologram.Regex.Parser do
   @doc """
   Parses the given pattern with the given `:re.compile/2` options.
 
-  Reads the `:unicode`, `:ucp`, `:never_utf`, `:extended`, `:no_auto_capture` and
-  `{:newline, type}` options and ignores the others. Returns `:error` when the pattern uses a
-  construct the parser doesn't handle.
+  Reads the `:unicode`, `:ucp`, `:never_utf`, `:extended`, `:no_auto_capture`, `:caseless`,
+  `:no_start_optimize` and `{:newline, type}` options, in a pattern where PCRE2 can change a match by
+  making a repeat possessive also `:dotall`, `:multiline` and `:ungreedy`, in a pattern with a
+  lookbehind also `:multiline` and `:ungreedy`, and when the newline can be CR LF, or in a Unicode
+  pattern with a `\\C`, also `:dotall`, `:dupnames`, `:multiline` and `:ungreedy`. Ignores the others.
+  Returns `:error` when the pattern uses a construct the parser doesn't handle.
   """
   @spec parse(binary, list) :: {:ok, tuple} | :error
   def parse(source, opts) do
@@ -172,16 +196,54 @@ defmodule Hologram.Regex.Parser do
         unicode: unicode?
       }
 
-      # Parsing is done in two passes, like the client's parser: whether \12 is a backreference
-      # or an octal escape depends on the number of groups in the whole pattern, so the prescan
-      # only counts them.
-      {_prescan_ast, prescan_state} = parse_pattern(chars, state)
-      {ast, _state} = parse_pattern(chars, %{state | total_groups: prescan_state.group_count})
+      {parsed_ast, end_state} = parse_pattern(chars, state)
 
-      {:ok, ast}
+      ast =
+        if end_state.lookbehind_count > 0,
+          do: LookbehindLengths.put(parsed_ast),
+          else: parsed_ast
+
+      settings = Map.take(end_state, [:newline, :ucp, :unicode])
+
+      torn_starts? = end_state.has_single_byte and unicode?
+
+      # These three have to come first: PCRE2 compiles a repeat that's possessive in the pattern in
+      # another way than one that it makes possessive itself
+      crlf_ast = CrlfStarts.put(ast, opts, settings)
+
+      measured_ast = put_minimum_length(crlf_ast, opts, torn_starts?, end_state)
+
+      torn_ast =
+        if torn_starts?,
+          do: TornStarts.put(measured_ast, opts, settings),
+          else: measured_ast
+
+      possessified_ast =
+        if "NO_AUTO_POSSESS" not in start_option_names and auto_possessified?(source, end_state),
+          do: AutoPossessifier.run(torn_ast, opts, settings),
+          else: torn_ast
+
+      # Comes after AutoPossessifier, since a possessive repeat counts here
+      marked_ast =
+        if end_state.lookbehind_count > 0,
+          do: LookbehindCaptures.put(possessified_ast, opts),
+          else: possessified_ast
+
+      {:ok, NeededCharacter.put(marked_ast, opts)}
     end
   catch
     :unsupported -> :error
+  end
+
+  defp auto_possessified?(source, state) do
+    state.ucp or state.newline == :nul or state.has_atomic_group or
+      :re.run(source, @auto_possessified_source_pattern, [{:capture, :none}]) == :match
+  end
+
+  defp put_minimum_length(ast, opts, torn_starts?, state) do
+    if torn_starts? or state.has_reference,
+      do: MinimumLength.put(ast, opts, %{torn_starts?: torn_starts?, unicode: state.unicode}),
+      else: ast
   end
 
   defp start_option_names(source) do
@@ -230,10 +292,18 @@ defmodule Hologram.Regex.Parser do
 
   # Parses the content of a (*name:...) alpha assertion, with the chars past the colon.
   defp parse_alpha_assertion(word, chars, state) do
-    {content, rest, state} = parse_delimited_content(chars, state)
-    node = @alpha_assertions[word]
+    case @alpha_assertions[word] do
+      {:lookaround, direction, negated?, atomic?} ->
+        parse_lookaround(chars, state, direction, negated?, atomic?)
 
-    {Tuple.insert_at(node, tuple_size(node), content), rest, state}
+      node ->
+        atomic? = state.has_atomic_group or node == {:atomic_group}
+
+        {content, rest, state} =
+          parse_delimited_content(chars, %{state | has_atomic_group: atomic?})
+
+        {Tuple.insert_at(node, tuple_size(node), content), rest, state}
+    end
   end
 
   defp parse_alternation(chars, state) do
@@ -266,12 +336,17 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_atom([code_point | rest], state), do: {{:literal, code_point}, rest, state}
 
-  # Parses a braced digit run with the chars past the {, up to the closing }.
+  # Parses the digits of a braced escape and the closing }, with the chars at the first digit. No
+  # digits followed by a space or tab are read as 0, matching PCRE2 behavior, which only \N{U+ } can
+  # have.
+  defp parse_braced_digits([?} | _rest], _digit?, _radix), do: unsupported()
+
   defp parse_braced_digits(chars, digit?, radix) do
-    case Enum.split_while(chars, digit?) do
-      {[], _rest} -> unsupported()
-      {digits, [?} | rest]} -> {List.to_integer(digits, radix), rest}
-      {_digits, _rest} -> unsupported()
+    {digits, rest} = Enum.split_while(chars, digit?)
+
+    case skip_spaces_and_tabs(rest) do
+      [?} | rest] -> {List.to_integer([?0 | digits], radix), rest}
+      _invalid -> unsupported()
     end
   end
 
@@ -351,7 +426,8 @@ defmodule Hologram.Regex.Parser do
   # Parses the condition of a conditional group, with the chars past the condition's (.
   defp parse_condition([?? | rest], state) do
     case parse_in_option_scope(state, &parse_group_extension(rest, &1)) do
-      {{:lookaround, _direction, _negated?, _atomic?, _content} = assertion, rest, state} ->
+      {{:lookaround, _direction, _negated?, _atomic?, _content, _lengths} = assertion, rest,
+       state} ->
         {{:assertion_condition, assertion}, rest, state}
 
       _other ->
@@ -367,7 +443,7 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp parse_condition(chars, state) do
-    case try_parse_subroutine_number(chars, state) do
+    case try_parse_group_number(chars, state) do
       nil ->
         {word, rest} = Enum.split_while(chars, &word_char?/1)
         parse_word_condition(word, rest, state)
@@ -401,6 +477,11 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_class_char_escape([char | _rest] = chars) when char in ?0..?7 do
     parse_octal_escape(chars)
+  end
+
+  # Ports the \N branch of the client's #parseClassSingleCodePoint. A plain \N is invalid in a class.
+  defp parse_class_char_escape([?N | rest]) do
+    try_parse_named_code_point(rest) || unsupported()
   end
 
   defp parse_class_char_escape(chars), do: parse_char_escape(chars)
@@ -529,7 +610,8 @@ defmodule Hologram.Regex.Parser do
 
       # [[:<:]] (word start) and [[:>:]] (word end)
       [?[, ?[, ?:, char, ?:, ?], ?] | rest] when char in [?<, ?>] ->
-        parse_concatenation(rest, state, add_word_edge_items(char, state, items))
+        {items, state} = add_word_edge_items(char, state, items)
+        parse_concatenation(rest, state, items)
 
       chars ->
         parse_concatenation_item(chars, state, items)
@@ -557,6 +639,9 @@ defmodule Hologram.Regex.Parser do
         unsupported()
 
       {{min, max, mode, rest}, [last_item | items]} ->
+        atomic? = state.has_atomic_group or (mode == "possessive" and group?(last_item))
+        state = %{state | has_atomic_group: atomic?}
+
         parse_concatenation(rest, state, [{:quantifier, min, max, mode, last_item} | items])
     end
   end
@@ -573,21 +658,17 @@ defmodule Hologram.Regex.Parser do
     {content, require_group_close(rest), state}
   end
 
-  # Parses a \ddd escape starting with a non-zero digit. Such an escape is a backreference when
-  # the group exists, an octal char escape as a fallback, matching PCRE2 behavior.
+  # Parses a \ddd escape starting with a non-zero digit. Like in PCRE2, it's a backreference when
+  # it has a single digit, starts with 8 or 9, or that many groups are already open. Otherwise it's
+  # an octal char escape, and the digits past it are literals.
   defp parse_digit_escape(chars, state) do
     {digits, rest} = Enum.split_while(chars, &digit?/1)
     number = List.to_integer(digits)
 
-    cond do
-      # Lenient prescan pass: the total group count isn't known yet
-      state.total_groups == nil -> {{:backreference, number, nil}, rest, state}
-      number <= state.total_groups -> {{:backreference, number, nil}, rest, state}
-      # A single-digit escape is always a backreference
-      length(digits) == 1 -> {{:backreference, number, nil}, rest, state}
-      # Octal fallback: re-read as an octal escape plus literal digits
-      hd(digits) <= ?7 -> parse_octal_literal(chars, state)
-      true -> {{:backreference, number, nil}, rest, state}
+    if length(digits) > 1 and hd(digits) <= ?7 and number > state.group_count do
+      parse_octal_literal(chars, state)
+    else
+      {{:backreference, number, nil}, rest, %{state | has_reference: true}}
     end
   end
 
@@ -606,7 +687,9 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_escape([?X | rest], state), do: {{:grapheme_cluster}, rest, state}
 
-  defp parse_escape([?C | rest], state), do: {{:single_byte}, rest, state}
+  defp parse_escape([?C | rest], state) do
+    {{:single_byte}, rest, %{state | has_single_byte: true}}
+  end
 
   defp parse_escape([char | _rest] = chars, state) when char in ?1..?9 do
     parse_digit_escape(chars, state)
@@ -646,53 +729,49 @@ defmodule Hologram.Regex.Parser do
     end)
   end
 
-  # Parses a \g reference (\gn, \g{n}, \g{-n}, \g{+n}, \g{name}, or a \g<...> or \g'...'
-  # subroutine call), with the chars past the g.
-  defp parse_g_reference([char | _rest] = chars, state) when char in ?0..?9 do
-    {digits, rest} = Enum.split_while(chars, &digit?/1)
-    {{:backreference, List.to_integer(digits), nil}, rest, state}
-  end
-
-  defp parse_g_reference([?{, sign | rest], state) when sign in [?-, ?+] do
-    case Enum.split_while(rest, &digit?/1) do
-      {[_digit | _digits] = digits, [?} | rest]} ->
-        number = relative_group_number(sign, List.to_integer(digits), state)
-        {{:backreference, number, nil}, rest, state}
-
-      _invalid ->
-        unsupported()
-    end
-  end
-
-  defp parse_g_reference([?{ | [char | _rest] = chars], state) when char in ?0..?9 do
-    case Enum.split_while(chars, &digit?/1) do
-      {digits, [?} | rest]} -> {{:backreference, List.to_integer(digits), nil}, rest, state}
-      _invalid -> unsupported()
-    end
-  end
-
+  # Parses a \g reference (\gn, \g{n} or \g{name}, or a \g<...> or \g'...' subroutine call), with
+  # the chars past the g. A number can have a + or - sign, which makes it relative.
   defp parse_g_reference([?{ | rest], state) do
-    {name, rest} = parse_subpattern_name(rest, state, ?})
-    {{:backreference, nil, name}, rest, state}
+    number_result =
+      rest
+      |> skip_spaces_and_tabs()
+      |> try_parse_group_number(state)
+
+    case number_result do
+      nil ->
+        {name, rest} = parse_subpattern_name(rest, state, ?})
+        {{:backreference, nil, name}, rest, %{state | has_reference: true}}
+
+      {number, rest} ->
+        case skip_spaces_and_tabs(rest) do
+          [?} | rest] -> {{:backreference, number, nil}, rest, %{state | has_reference: true}}
+          _invalid -> unsupported()
+        end
+    end
   end
 
   defp parse_g_reference([delimiter | rest], state) when delimiter in [?<, ?'] do
     terminator = if delimiter == ?<, do: ?>, else: ?'
 
-    case try_parse_subroutine_number(rest, state) do
+    case try_parse_group_number(rest, state) do
       nil ->
         {name, rest} = parse_subpattern_name(rest, state, terminator)
-        {{:subroutine, nil, name}, rest, state}
+        {{:subroutine, nil, name}, rest, %{state | has_reference: true}}
 
       {number, [^terminator | rest]} ->
-        {{:subroutine, number, nil}, rest, state}
+        {{:subroutine, number, nil}, rest, %{state | has_reference: true}}
 
       {_number, _rest} ->
         unsupported()
     end
   end
 
-  defp parse_g_reference(_chars, _state), do: unsupported()
+  defp parse_g_reference(chars, state) do
+    case try_parse_group_number(chars, state) do
+      nil -> unsupported()
+      {number, rest} -> {{:backreference, number, nil}, rest, %{state | has_reference: true}}
+    end
+  end
 
   # Parses a group form starting with (?, with the chars past the ?.
   defp parse_group_extension([?: | rest], state) do
@@ -701,7 +780,7 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp parse_group_extension([?> | rest], state) do
-    {content, rest, state} = parse_delimited_content(rest, state)
+    {content, rest, state} = parse_delimited_content(rest, %{state | has_atomic_group: true})
     {{:atomic_group, content}, rest, state}
   end
 
@@ -727,15 +806,16 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_group_extension([?P, ?= | rest], state) do
     {name, rest} = parse_subpattern_name(rest, state, ?))
-    {{:backreference, nil, name}, rest, state}
+    {{:backreference, nil, name}, rest, %{state | has_reference: true}}
   end
 
   defp parse_group_extension([?P, ?> | rest], state) do
     {name, rest} = parse_subpattern_name(rest, state, ?))
-    {{:subroutine, nil, name}, rest, state}
+    {{:subroutine, nil, name}, rest, %{state | has_reference: true}}
   end
 
-  defp parse_group_extension([?R, ?) | rest], state), do: {{:subroutine, 0, nil}, rest, state}
+  defp parse_group_extension([?R, ?) | rest], state),
+    do: {{:subroutine, 0, nil}, rest, %{state | has_reference: true}}
 
   # A numbered subroutine call comes before the option settings, since (?-1) is one and (?-i) isn't
   defp parse_group_extension([char | _rest] = chars, state) when char in ?0..?9 do
@@ -749,7 +829,7 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_group_extension([?& | rest], state) do
     {name, rest} = parse_subpattern_name(rest, state, ?))
-    {{:subroutine, nil, name}, rest, state}
+    {{:subroutine, nil, name}, rest, %{state | has_reference: true}}
   end
 
   defp parse_group_extension([?( | rest], state), do: parse_conditional(rest, state)
@@ -763,7 +843,11 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_group_extension(_chars, _state), do: unsupported()
 
-  defp parse_hex_escape([?{ | rest]), do: parse_braced_digits(rest, &hex_digit?/1, 16)
+  defp parse_hex_escape([?{ | rest]) do
+    rest
+    |> skip_spaces_and_tabs()
+    |> parse_braced_digits(&hex_digit?/1, 16)
+  end
 
   defp parse_hex_escape(chars) do
     case take_digits(chars, &hex_digit?/1, 2) do
@@ -796,14 +880,15 @@ defmodule Hologram.Regex.Parser do
   defp parse_k_reference([delimiter | rest], state)
        when is_map_key(@k_reference_terminators, delimiter) do
     {name, rest} = parse_subpattern_name(rest, state, @k_reference_terminators[delimiter])
-    {{:backreference, nil, name}, rest, state}
+    {{:backreference, nil, name}, rest, %{state | has_reference: true}}
   end
 
   defp parse_k_reference(_chars, _state), do: unsupported()
 
   defp parse_lookaround(chars, state, direction, negated?, atomic?) do
-    {content, rest, state} = parse_delimited_content(chars, state)
-    {{:lookaround, direction, negated?, atomic?, content}, rest, state}
+    {content, rest, content_state} = parse_delimited_content(chars, state)
+    {node, new_state} = build_lookaround(direction, negated?, atomic?, content, content_state)
+    {node, rest, new_state}
   end
 
   # Parses a named capturing group, with the chars at the name start.
@@ -813,21 +898,24 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp parse_numbered_subroutine(chars, state) do
-    {number, rest} = try_parse_subroutine_number(chars, state)
-    {{:subroutine, number, nil}, require_group_close(rest), state}
+    {number, rest} = try_parse_group_number(chars, state)
+    {{:subroutine, number, nil}, require_group_close(rest), %{state | has_reference: true}}
   end
 
-  defp parse_not_newline_escape([?{, ?U, ?+ | rest], state) do
-    {code_point, rest} = parse_braced_digits(rest, &hex_digit?/1, 16)
-    {{:literal, code_point}, rest, state}
+  # Parses \N (not-newline), which a quantifier can follow, or the \N{U+hhhh} code point form, with
+  # the chars past the N.
+  defp parse_not_newline_escape(chars, state) do
+    case try_parse_named_code_point(chars) do
+      {code_point, rest} -> {{:literal, code_point}, rest, state}
+      nil -> {{:not_newline}, require_no_char_name(chars), state}
+    end
   end
 
-  # \N{name} isn't supported by PCRE2
-  defp parse_not_newline_escape([?{ | _rest], _state), do: unsupported()
-
-  defp parse_not_newline_escape(chars, state), do: {{:not_newline}, chars, state}
-
-  defp parse_octal_brace_escape([?{ | rest]), do: parse_braced_digits(rest, &octal_digit?/1, 8)
+  defp parse_octal_brace_escape([?{ | rest]) do
+    rest
+    |> skip_spaces_and_tabs()
+    |> parse_braced_digits(&octal_digit?/1, 8)
+  end
 
   defp parse_octal_brace_escape(_chars), do: unsupported()
 
@@ -878,14 +966,25 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
-  # Parses a subpattern name followed by the given terminator, with the chars at the name start.
+  # Parses a subpattern name followed by the given terminator. Like in PCRE2, spaces and tabs can
+  # stand around a name in braces, and the chars are at the first of them, or at the name start.
   # PCRE2 has already checked the name, so in UTF mode any non-ASCII code point counts as a name
   # char.
-  defp parse_subpattern_name(chars, state, terminator) do
-    name_char? = fn char -> word_char?(char) or (state.unicode and char > 127) end
+  defp parse_subpattern_name(chars, state, ?}) do
+    {name, rest} =
+      chars
+      |> skip_spaces_and_tabs()
+      |> take_subpattern_name(state)
 
-    case Enum.split_while(chars, name_char?) do
-      {[_char | _chars] = name, [^terminator | rest]} -> {List.to_string(name), rest}
+    case skip_spaces_and_tabs(rest) do
+      [?} | rest] -> {name, rest}
+      _invalid -> unsupported()
+    end
+  end
+
+  defp parse_subpattern_name(chars, state, terminator) do
+    case take_subpattern_name(chars, state) do
+      {name, [^terminator | rest]} -> {name, rest}
       _invalid -> unsupported()
     end
   end
@@ -1062,17 +1161,27 @@ defmodule Hologram.Regex.Parser do
   # Adds the items [[:<:]] or [[:>:]] stands for to the items, which are in reverse order. Like in
   # PCRE2, they are a \b and a lookaround for one word char, and a quantifier after them applies to
   # the lookaround only. The word char is a property with ucp, because the options that limit \w to
-  # ASCII don't limit it.
+  # ASCII don't limit it. Returns the state too, which counts the lookbehinds.
   defp add_word_edge_items(char, state, items) do
     direction = if char == ?<, do: "ahead", else: "behind"
     word_char = if state.ucp, do: {:unicode_property, "Xwd", false}, else: build_shorthand(?w)
 
-    [{:lookaround, direction, false, true, word_char}, {:anchor, "wordBoundary"} | items]
+    {lookaround, state} = build_lookaround(direction, false, true, word_char, state)
+
+    {[lookaround, {:anchor, "wordBoundary"} | items], state}
   end
 
   defp require_group_close([?) | rest]), do: rest
 
   defp require_group_close(_chars), do: unsupported()
+
+  # Returns the chars past the N of a plain \N. A { there has to start a quantifier, since PCRE2
+  # doesn't support \N{name}.
+  defp require_no_char_name([?{ | rest] = chars) do
+    if try_parse_brace_bounds(rest), do: chars, else: unsupported()
+  end
+
+  defp require_no_char_name(chars), do: chars
 
   # Scans the option letters, an a alone or with one of D, P, S, T and W after it included.
   defp scan_option_letters([?a, char | rest], letters) when char in ~c"DPSTW" do
@@ -1202,9 +1311,10 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
-  defp brace_bounds([], false, _max_digits, _rest), do: nil
+  defp brace_bounds([], _comma?, [], _rest), do: nil
 
-  defp brace_bounds([], true, [], _rest), do: nil
+  # Two numbers without a comma
+  defp brace_bounds(_min_digits, false, [_digit | _digits], _rest), do: nil
 
   defp brace_bounds(min_digits, comma?, max_digits, rest) do
     min = if min_digits == [], do: 0, else: List.to_integer(min_digits)
@@ -1218,6 +1328,32 @@ defmodule Hologram.Regex.Parser do
 
     {min, max, rest}
   end
+
+  # Scans a group number, absolute or relative to the groups opened so far, with the chars at its
+  # sign or first digit. Returns nil when the chars don't start one. A port of the client's
+  # #tryParseGroupNumber.
+  defp try_parse_group_number([sign, digit | rest], state)
+       when sign in [?+, ?-] and digit in ?0..?9 do
+    {digits, rest} = Enum.split_while([digit | rest], &digit?/1)
+    {relative_group_number(sign, List.to_integer(digits), state), rest}
+  end
+
+  defp try_parse_group_number([digit | _rest] = chars, _state) when digit in ?0..?9 do
+    {digits, rest} = Enum.split_while(chars, &digit?/1)
+    {List.to_integer(digits), rest}
+  end
+
+  defp try_parse_group_number(_chars, _state), do: nil
+
+  # Parses the \N{U+hhh...} form of \N, with the chars past the N. Returns nil for the other forms.
+  defp try_parse_named_code_point([?{ | rest]) do
+    case skip_spaces_and_tabs(rest) do
+      [?U, ?+ | rest] -> parse_braced_digits(rest, &hex_digit?/1, 16)
+      _no_code_point -> nil
+    end
+  end
+
+  defp try_parse_named_code_point(_chars), do: nil
 
   # Scans a [:name:] or [:^name:] POSIX class element. Returns nil when the syntax doesn't form
   # one, in which case [ is a literal class member, matching PCRE2 behavior. The client's parser
@@ -1235,22 +1371,6 @@ defmodule Hologram.Regex.Parser do
       _no_posix_class -> nil
     end
   end
-
-  # Scans a group number, absolute or relative to the groups opened so far, with the chars at its
-  # sign or first digit. Returns nil when the chars don't start one. A port of the client's
-  # #parseSubroutineNumber together with the digit check its callers run first.
-  defp try_parse_subroutine_number([sign, digit | rest], state)
-       when sign in [?+, ?-] and digit in ?0..?9 do
-    {digits, rest} = Enum.split_while([digit | rest], &digit?/1)
-    {relative_group_number(sign, List.to_integer(digits), state), rest}
-  end
-
-  defp try_parse_subroutine_number([digit | _rest] = chars, _state) when digit in ?0..?9 do
-    {digits, rest} = Enum.split_while(chars, &digit?/1)
-    {List.to_integer(digits), rest}
-  end
-
-  defp try_parse_subroutine_number(_chars, _state), do: nil
 
   defp try_parse_quantifier(chars, state) do
     case quantifier_bounds(chars) do
@@ -1303,6 +1423,19 @@ defmodule Hologram.Regex.Parser do
     {{:version_condition, gte?, major, minor}, require_group_close(rest), state}
   end
 
+  # Builds a lookaround. A lookbehind gets a unique id in the place of its lengths, which
+  # LookbehindLengths replaces after the parse, since a reference in it can point forward.
+  defp build_lookaround("behind", negated?, atomic?, content, state) do
+    id = state.lookbehind_count
+    node = {:lookaround, "behind", negated?, atomic?, content, id}
+
+    {node, %{state | lookbehind_count: id + 1}}
+  end
+
+  defp build_lookaround("ahead", negated?, atomic?, content, state) do
+    {{:lookaround, "ahead", negated?, atomic?, content, nil}, state}
+  end
+
   defp build_shorthand(letter) do
     {:shorthand, String.downcase(<<letter>>), letter in ?A..?Z}
   end
@@ -1319,6 +1452,18 @@ defmodule Hologram.Regex.Parser do
   defp alphanumeric?(char), do: char in ?a..?z or char in ?A..?Z or digit?(char)
 
   defp digit?(char), do: char in ?0..?9
+
+  defp group?(item) do
+    elem(item, 0) in [
+      :atomic_group,
+      :branch_reset_group,
+      :group,
+      :lookaround,
+      :non_capturing_group,
+      :option_group,
+      :script_run
+    ]
+  end
 
   defp hex_digit?(char), do: digit?(char) or char in ?a..?f or char in ?A..?F
 
@@ -1342,6 +1487,15 @@ defmodule Hologram.Regex.Parser do
       |> length()
 
     Enum.split(chars, count)
+  end
+
+  defp take_subpattern_name(chars, state) do
+    name_char? = fn char -> word_char?(char) or (state.unicode and char > 127) end
+
+    case Enum.split_while(chars, name_char?) do
+      {[], _rest} -> unsupported()
+      {name, rest} -> {List.to_string(name), rest}
+    end
   end
 
   @spec unsupported() :: no_return

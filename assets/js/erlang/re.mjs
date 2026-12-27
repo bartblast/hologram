@@ -612,6 +612,79 @@ const Erlang_Re = {
       return startPosition;
     };
 
+    // Returns the captures of a match result that the capture spec selects, each
+    // {start, end} in JS string indices, or null when the group is unset or doesn't exist
+    const selectCaptures = (matchResult) => {
+      const groupMap = entry.compiled.groupMap;
+
+      const captureForNumber = (number) => {
+        if (number === 0) {
+          return {start: matchResult.start, end: matchResult.end};
+        }
+
+        if (number > groupMap.count) return null;
+
+        return matchResult.captures[number];
+      };
+
+      // With dupnames a name maps to multiple group numbers, of which the
+      // first set one wins
+      const captureForName = (name) => {
+        const numbers = groupMap.names.get(name);
+
+        if (numbers === undefined) return null;
+
+        for (const number of numbers) {
+          const capture = captureForNumber(number);
+          if (capture !== null) return capture;
+        }
+
+        return null;
+      };
+
+      const captureForTarget = (target) =>
+        "number" in target
+          ? captureForNumber(target.number)
+          : captureForName(target.name);
+
+      switch (captureKind) {
+        case "all":
+        case "all_but_first": {
+          const captures = [];
+
+          for (
+            let number = captureKind === "all" ? 0 : 1;
+            number <= groupMap.count;
+            number++
+          ) {
+            captures.push(captureForNumber(number));
+          }
+
+          // Trailing unset groups are not reported
+          while (
+            captures.length > 0 &&
+            captures[captures.length - 1] === null
+          ) {
+            captures.pop();
+          }
+
+          return captures;
+        }
+
+        case "all_names":
+          return sortedNames.map(captureForName);
+
+        case "explicit":
+          return captureTargets.map(captureForTarget);
+
+        case "first":
+          return [captureForNumber(0)];
+
+        case "none":
+          return [];
+      }
+    };
+
     // Shapes match results into the :re.run return term, applying the
     // capture spec.
     const shapeMatchResults = (matchResults) => {
@@ -627,21 +700,38 @@ const Erlang_Re = {
         return Type.atom("match");
       }
 
-      // PCRE2 stores the name table sorted by the byte order of the names
-      const sortedNames =
-        captureKind === "all_names"
-          ? [...groupMap.names.keys()].sort(ERTS.regex.compareByUtf8Bytes)
-          : null;
-
       // In byte mode JS string indices are byte offsets already
       const toByteOffset = entry.unicode
         ? (index) => subjectOffsetMap().toByteOffset(index)
         : (index) => index;
 
+      // In unicode mode \C can make a capture start or stop inside a
+      // character, which gives the position a fraction
+      const isTorn = (index) => index % 1 !== 0;
+
+      const binaryBetween = (start, end) =>
+        Bitstring.fromBytes(
+          subjectUtf8Bytes().slice(toByteOffset(start), toByteOffset(end)),
+        );
+
       const buildValue = (capture) => {
+        // After \C a group can end before its own start, like in PCRE2. The server
+        // gives such a span, but fails to take the text of a negative length out of the subject.
+        if (
+          captureType !== "index" &&
+          capture !== null &&
+          capture.end < capture.start
+        ) {
+          Interpreter.raiseMatchError(Type.bitstring(subjectText));
+        }
+
         switch (captureType) {
           case "binary": {
             if (capture === null) return Type.bitstring("");
+
+            if (isTorn(capture.start) || isTorn(capture.end)) {
+              return binaryBetween(capture.start, capture.end);
+            }
 
             if (entry.unicode) {
               return Type.bitstring(
@@ -682,90 +772,42 @@ const Erlang_Re = {
           }
 
           case "list": {
-            if (capture === null) return Type.list();
+            if (capture === null || capture.end === capture.start) {
+              return Type.list();
+            }
 
-            const slice = subjectText.slice(capture.start, capture.end);
+            // The server gives the list through
+            // :unicode.characters_to_list/1, which returns a tuple for a part
+            // of a character
+            if (isTorn(capture.start)) {
+              return Type.tuple([
+                Type.atom("error"),
+                Type.list(),
+                binaryBetween(capture.start, capture.end),
+              ]);
+            }
 
-            return Type.list(
+            const end = Math.floor(capture.end);
+            const slice = subjectText.slice(capture.start, end);
+
+            const chars = Type.list(
               [...slice].map((char) => Type.integer(char.codePointAt(0))),
             );
+
+            return isTorn(capture.end)
+              ? Type.tuple([
+                  Type.atom("incomplete"),
+                  chars,
+                  binaryBetween(end, capture.end),
+                ])
+              : chars;
           }
         }
       };
 
       // Returns the boxed capture list of a single match result
-      const shapeMatch = (matchResult) => {
-        // Returns {start, end} in JS string indices, or null when the group
-        // is unset or doesn't exist
-        const captureForNumber = (number) => {
-          if (number === 0) {
-            return {start: matchResult.start, end: matchResult.end};
-          }
-
-          if (number > groupMap.count) return null;
-
-          return matchResult.captures[number];
-        };
-
-        // With dupnames a name maps to multiple group numbers, of which the
-        // first set one wins
-        const captureForName = (name) => {
-          const numbers = groupMap.names.get(name);
-
-          if (numbers === undefined) return null;
-
-          for (const number of numbers) {
-            const capture = captureForNumber(number);
-            if (capture !== null) return capture;
-          }
-
-          return null;
-        };
-
-        const captureForTarget = (target) =>
-          "number" in target
-            ? captureForNumber(target.number)
-            : captureForName(target.name);
-
-        let captures;
-
-        switch (captureKind) {
-          case "all":
-          case "all_but_first":
-            captures = [];
-
-            for (
-              let number = captureKind === "all" ? 0 : 1;
-              number <= groupMap.count;
-              number++
-            ) {
-              captures.push(captureForNumber(number));
-            }
-
-            // Trailing unset groups are not reported
-            while (
-              captures.length > 0 &&
-              captures[captures.length - 1] === null
-            ) {
-              captures.pop();
-            }
-            break;
-
-          case "all_names":
-            captures = sortedNames.map(captureForName);
-            break;
-
-          case "explicit":
-            captures = captureTargets.map(captureForTarget);
-            break;
-
-          case "first":
-            captures = [captureForNumber(0)];
-            break;
-        }
-
-        return Type.list(captures.map(buildValue));
-      };
+      const shapeMatch = (matchResult) =>
+        Type.list(selectCaptures(matchResult).map(buildValue));
 
       const captured = isGlobal
         ? Type.list(matchResults.map(shapeMatch))
@@ -790,6 +832,17 @@ const Erlang_Re = {
       }
 
       return offsetMapOfSubject;
+    };
+
+    // The UTF-8 bytes of the subject in unicode mode, made on first use
+    let utf8BytesOfSubject = null;
+
+    const subjectUtf8Bytes = () => {
+      utf8BytesOfSubject ??= Bitstring.toBytes(
+        Type.isBinary(subject) ? subject : Type.bitstring(subjectText),
+      );
+
+      return utf8BytesOfSubject;
     };
 
     // --- Options ---
@@ -942,6 +995,14 @@ const Erlang_Re = {
     // raises even when the subject wouldn't match
     const {captureKind, captureTargets, captureType} = parseCaptureSpec();
 
+    // PCRE2 stores the name table sorted by the byte order of the names
+    const sortedNames =
+      captureKind === "all_names"
+        ? [...entry.compiled.groupMap.names.keys()].sort(
+            ERTS.regex.compareByUtf8Bytes,
+          )
+        : null;
+
     // --- Subject resolution ---
 
     if (subjectText === null) {
@@ -972,6 +1033,7 @@ const Erlang_Re = {
       notempty: runFlags.notempty,
       notemptyAtStart: runFlags.notemptyAtStart,
       reportErrors: reportErrors,
+      selectCaptures: selectCaptures,
       startPosition: startPosition,
     };
 
@@ -983,6 +1045,18 @@ const Erlang_Re = {
 
     if (outcome.limitError !== undefined) {
       return Type.tuple([Type.atom("error"), Type.atom(outcome.limitError)]);
+    }
+
+    // The server's process exits with internal_error here, which no code can
+    // catch
+    if (outcome.internalError === true) {
+      Interpreter.raiseBifError(
+        "internal_error",
+        "re",
+        "run",
+        [subject, pattern, options],
+        null,
+      );
     }
 
     const matchResults = isGlobal ? outcome : [outcome];

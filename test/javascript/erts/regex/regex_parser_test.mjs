@@ -6,6 +6,7 @@ import {
   defineRuntimeGlobals,
 } from "../../support/helpers.mjs";
 
+import {walkAst} from "../../../../assets/js/erts/regex/regex_analyzer.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
 defineRuntimeGlobals();
@@ -22,6 +23,12 @@ const grp = (number, content, name = null) => ({
 });
 
 const lit = (char) => ({type: "literal", codePoint: char.codePointAt(0)});
+
+const needed = (char) => ({
+  type: "startOption",
+  name: "neededCharacter",
+  value: char.codePointAt(0),
+});
 
 const quant = (min, max, mode, item) => ({
   type: "quantifier",
@@ -44,6 +51,7 @@ describe("RegexParser", () => {
         assert.deepEqual(
           RegexParser.parse("(*atomic:a+)b"),
           concat(
+            needed("b"),
             {type: "atomicGroup", content: quant(1, null, "greedy", lit("a"))},
             lit("b"),
           ),
@@ -57,6 +65,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: lit("a"),
+          lengths: null,
         });
       });
 
@@ -67,6 +76,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: lit("a"),
+          lengths: null,
         });
       });
 
@@ -77,6 +87,7 @@ describe("RegexParser", () => {
           negated: true,
           atomic: true,
           content: lit("a"),
+          lengths: null,
         });
       });
 
@@ -87,6 +98,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: lit("a"),
+          lengths: [1],
         });
       });
 
@@ -97,6 +109,7 @@ describe("RegexParser", () => {
           negated: true,
           atomic: true,
           content: lit("a"),
+          lengths: [1],
         });
       });
 
@@ -107,6 +120,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: false,
           content: lit("a"),
+          lengths: null,
         });
       });
 
@@ -117,6 +131,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: false,
           content: lit("a"),
+          lengths: [1],
         });
       });
 
@@ -127,6 +142,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: false,
           content: lit("a"),
+          lengths: null,
         });
       });
 
@@ -137,6 +153,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: false,
           content: lit("a"),
+          lengths: [1],
         });
       });
 
@@ -302,6 +319,146 @@ describe("RegexParser", () => {
       });
     });
 
+    describe("auto-possessification", () => {
+      const singleByte = {type: "singleByte"};
+
+      const startOption = (name) => ({
+        type: "startOption",
+        name: name,
+        value: null,
+      });
+
+      it("makes a repeat after \\C possessive when it can't match the next item", () => {
+        assert.deepEqual(
+          RegexParser.parse("\\Ca*b", {unicode: true}),
+          concat(singleByte, quant(0, null, "possessive", lit("a")), lit("b")),
+        );
+      });
+
+      it("makes a repeat before an item that PCRE2 wrongly takes for disjoint possessive", () => {
+        const expected = concat(
+          quant(0, null, "possessive", {type: "newlineSequence"}),
+          {type: "shorthand", letter: "s", negated: false},
+        );
+
+        assert.deepEqual(
+          RegexParser.parse("\\R*\\s", {unicode: true}),
+          expected,
+        );
+        assert.deepEqual(RegexParser.parse("\\R*\\s"), expected);
+      });
+
+      it("keeps a repeat greedy without \\C", () => {
+        assert.deepEqual(
+          RegexParser.parse("a*b", {unicode: true}),
+          concat(needed("b"), quant(0, null, "greedy", lit("a")), lit("b")),
+        );
+      });
+
+      it("keeps a repeat greedy outside Unicode mode", () => {
+        assert.deepEqual(
+          RegexParser.parse("\\Ca*b"),
+          concat(singleByte, quant(0, null, "greedy", lit("a")), lit("b")),
+        );
+      });
+
+      it("keeps a repeat greedy with (*NO_AUTO_POSSESS)", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*UTF)(*NO_AUTO_POSSESS)\\Ca*b"),
+          concat(
+            startOption("UTF"),
+            startOption("NO_AUTO_POSSESS"),
+            singleByte,
+            quant(0, null, "greedy", lit("a")),
+            lit("b"),
+          ),
+        );
+      });
+
+      it("reads the options and the start option verbs", () => {
+        const mode = (source, opts) =>
+          RegexParser.parse(source, opts).items.find(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            ({type}) => type === "quantifier",
+          ).mode;
+
+        assert.equal(mode("(*UTF)\\Ca*A"), "possessive");
+        assert.equal(mode("(*UTF)\\Ca*A", {caseless: true}), "greedy");
+        assert.equal(mode("(*UTF)\\C\\R*.", {dotall: true}), "greedy");
+        assert.equal(mode("(*UTF)\\C\\h*$", {multiline: true}), "greedy");
+        assert.equal(mode("(*UTF)\\Ca*", {ungreedy: true}), "greedy");
+        assert.equal(mode("(*UTF)\\C\\W*é"), "greedy");
+        assert.equal(mode("(*UTF)\\C\\W*é", {ucp: true}), "possessive");
+        assert.equal(mode("(*UTF)(*UCP)\\C\\W*é"), "possessive");
+        assert.equal(mode("\\x00*$"), "greedy");
+        assert.equal(mode("\\x00*$", {newline: "nul"}), "possessive");
+        assert.equal(mode("(*NUL)\\x00*$"), "possessive");
+        assert.equal(mode("(*UTF)(*UCP)\\x{301}*\\w"), "possessive");
+        assert.equal(mode("(*NO_AUTO_POSSESS)\\R*\\s"), "greedy");
+      });
+
+      it("runs the check for an atomic group and a possessive repeat of a group", () => {
+        const mode = (source, opts) =>
+          RegexParser.parse(source, opts).items.find(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            ({type}) => type === "quantifier",
+          ).mode;
+
+        assert.equal(mode("a*(?>b?|c)a"), "possessive");
+        assert.equal(mode("a*(*atomic:b?|c)a"), "possessive");
+        assert.equal(mode("a*(?:b?|c)?+a"), "possessive");
+        assert.equal(mode("a*(?i:b?|c)?+a"), "possessive");
+        assert.equal(mode("a*(b)?+a"), "possessive");
+        assert.equal(mode("a*(?:b)? + a", {extended: true}), "possessive");
+        assert.equal(mode("a*(?>c|b?)a"), "greedy");
+      });
+
+      it("reads the check's items and calls in the source", () => {
+        for (const source of [
+          ".*\\R",
+          "\\S*\\v",
+          "\\P{L}*\\P{N}",
+          "\\p{Beng}*\\p{Deva}",
+          "a*b(?R)?",
+          "a*b(?0)?",
+          "a*b()(?1)?",
+          "a*b()(?-1)?",
+          "a*b(?+1)?()",
+          "a*b(?<x>)(?&x)?",
+          "a*b(?<x>)(?P>x)?",
+          "a*b()\\g<1>?",
+        ]) {
+          const {items} = RegexParser.parse(source);
+
+          assert.equal(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            items.find(({type}) => type === "quantifier").mode,
+            "possessive",
+            source,
+          );
+        }
+      });
+
+      it("reads the check's characters past U+00FF in the source", () => {
+        for (const source of [
+          "[ab]*[^\\x{100}\\x{200}]?+c",
+          "[ab]*[^\\o{400}\\o{401}]?+c",
+          "[ab]*[^\\400\\401]?+c",
+          "[ab]*[^\\N{U+100}\\N{U+200}]?+c",
+          "[ab]*[^ĀȀ]?+c",
+        ]) {
+          const {items} = RegexParser.parse(source, {unicode: true});
+
+          assert.equal(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            items.find(({type}) => type === "quantifier").mode,
+            "possessive",
+            source,
+          );
+        }
+      });
+    });
+
     describe("backreferences", () => {
       it("parses single-digit backreference", () => {
         assert.deepEqual(
@@ -341,6 +498,34 @@ describe("RegexParser", () => {
           type: "literal",
           codePoint: 10,
         });
+      });
+
+      it("parses multi-digit escape as octal when the group opens after it", () => {
+        const groups = [..."abcdefghij"].map((char, index) =>
+          grp(index + 1, lit(char)),
+        );
+
+        assert.deepEqual(
+          RegexParser.parse("\\10(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)"),
+          concat({type: "literal", codePoint: 8}, ...groups),
+        );
+      });
+
+      it("counts the groups of the current branch only in a branch reset", () => {
+        const groups = [..."abcdefghij"].map((char, index) =>
+          grp(index + 1, lit(char)),
+        );
+
+        assert.deepEqual(
+          RegexParser.parse("(?|(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)|\\10)"),
+          {
+            type: "branchResetGroup",
+            content: {
+              type: "alternation",
+              branches: [concat(...groups), {type: "literal", codePoint: 8}],
+            },
+          },
+        );
       });
 
       it("stops octal fallback at non-octal digit", () => {
@@ -421,6 +606,77 @@ describe("RegexParser", () => {
         );
       });
 
+      it("resolves \\g with a negative relative number without delimiters", () => {
+        assert.deepEqual(
+          RegexParser.parse("(a)(b)\\g-1"),
+          concat(grp(1, lit("a")), grp(2, lit("b")), {
+            type: "backreference",
+            number: 2,
+            name: null,
+          }),
+        );
+      });
+
+      it("resolves \\g with a positive relative number without delimiters", () => {
+        assert.deepEqual(
+          RegexParser.parse("\\g+1(a)"),
+          concat(
+            {type: "backreference", number: 1, name: null},
+            grp(1, lit("a")),
+          ),
+        );
+      });
+
+      it("resolves a relative \\g number against the running count in a branch reset", () => {
+        assert.deepEqual(RegexParser.parse("(?|(a)(b)|(c)\\g-1)"), {
+          type: "branchResetGroup",
+          content: {
+            type: "alternation",
+            branches: [
+              concat(grp(1, lit("a")), grp(2, lit("b"))),
+              concat(grp(1, lit("c")), {
+                type: "backreference",
+                number: 1,
+                name: null,
+              }),
+            ],
+          },
+        });
+      });
+
+      it("parses \\g with spaces and tabs around a braced number", () => {
+        assert.deepEqual(
+          RegexParser.parse("(a)\\g{ \t1\t }"),
+          concat(grp(1, lit("a")), {
+            type: "backreference",
+            number: 1,
+            name: null,
+          }),
+        );
+      });
+
+      it("parses \\g with spaces around a braced name", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?<x>a)\\g{ x }"),
+          concat(grp(1, lit("a"), "x"), {
+            type: "backreference",
+            number: null,
+            name: "x",
+          }),
+        );
+      });
+
+      it("parses \\k with spaces around a braced name", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?<x>a)\\k{ x }"),
+          concat(grp(1, lit("a"), "x"), {
+            type: "backreference",
+            number: null,
+            name: "x",
+          }),
+        );
+      });
+
       it("parses \\k with angle-bracketed name", () => {
         assert.deepEqual(
           RegexParser.parse("(?<x>a)\\k<x>"),
@@ -487,6 +743,18 @@ describe("RegexParser", () => {
         );
       });
 
+      it("reports a multi-digit reference at its own position", () => {
+        assertRegexParseError(
+          "\\81(?<=\\81)",
+          "reference to non-existent subpattern",
+          10,
+        );
+      });
+
+      it("raises on a number above 65535 starting with 8 or 9", () => {
+        assertRegexParseError("\\80000", "subpattern number is too big", 6);
+      });
+
       it("raises on octal fallback above \\377 in 8-bit mode", () => {
         assertRegexParseError(
           "\\777",
@@ -520,6 +788,102 @@ describe("RegexParser", () => {
           "\\g{-1}",
           "reference to non-existent subpattern",
           2,
+        );
+      });
+
+      it("raises on \\g{0} before other missing groups", () => {
+        assertRegexParseError(
+          "(a)\\g{0}\\5",
+          "reference to non-existent subpattern",
+          8,
+        );
+      });
+
+      it("raises on \\g with a number without delimiters before the first group", () => {
+        assertRegexParseError(
+          "(a)\\g-2",
+          "reference to non-existent subpattern",
+          7,
+        );
+      });
+
+      it("raises on a relative zero in braced \\g", () => {
+        assertRegexParseError(
+          "(a)\\g{-0}",
+          "a relative value of zero is not allowed",
+          5,
+        );
+      });
+
+      it("raises on a relative zero in \\g without delimiters", () => {
+        assertRegexParseError(
+          "(a)\\g+0",
+          "a relative value of zero is not allowed",
+          7,
+        );
+      });
+
+      it("raises on a too big number in braced \\g", () => {
+        assertRegexParseError(
+          "(a)\\g{99999}",
+          "subpattern number is too big",
+          5,
+        );
+      });
+
+      it("raises on a too big number in \\g without delimiters", () => {
+        assertRegexParseError(
+          "(a)\\g99999",
+          "subpattern number is too big",
+          10,
+        );
+      });
+
+      it("raises on a relative \\g number too big with the groups so far", () => {
+        assertRegexParseError(
+          "(a)\\g{+65535}",
+          "subpattern number is too big",
+          5,
+        );
+      });
+
+      it("raises on braced \\g number without closing brace", () => {
+        assertRegexParseError(
+          "(a)\\g{1",
+          "syntax error in subpattern number (missing terminator?)",
+          7,
+        );
+      });
+
+      it("raises on a sign without a number in braced \\g", () => {
+        assertRegexParseError("(a)\\g{-}", "subpattern name expected", 6);
+      });
+
+      it("raises on braced \\k with only spaces", () => {
+        assertRegexParseError("\\k{ }", "subpattern name expected", 4);
+      });
+
+      it("raises on a digit after a space in braced \\k", () => {
+        assertRegexParseError(
+          "\\k{ 1}",
+          "subpattern name must start with a non-digit",
+          5,
+        );
+      });
+
+      it("raises on invalid character after a space in braced \\k", () => {
+        assertRegexParseError(
+          "(?<n>a)\\k{n x}",
+          "syntax error in subpattern name (missing terminator?)",
+          12,
+        );
+      });
+
+      it("reports a missing name in braces past the spaces", () => {
+        assertRegexParseError(
+          "\\k{ x}",
+          "reference to non-existent subpattern",
+          4,
         );
       });
 
@@ -1313,6 +1677,21 @@ describe("RegexParser", () => {
         );
       });
 
+      it("parses \\N{U+hhhh} as range endpoints", () => {
+        assert.deepEqual(
+          RegexParser.parse("[\\N{ U+41 }-\\N{U+43}]", {unicode: true}),
+          RegexParser.parse("[A-C]"),
+        );
+      });
+
+      it("raises on \\N{U+hhhh} in class in 8-bit mode", () => {
+        assertRegexParseError(
+          "[\\N{U+41}]",
+          "\\N{U+dddd} is supported only in Unicode (UTF) mode",
+          9,
+        );
+      });
+
       it("raises on \\N in class", () => {
         assertRegexParseError("[\\N]", "\\N is not supported in a class", 3);
       });
@@ -1488,6 +1867,7 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: {type: "shorthand", letter: "w", negated: false},
+              lengths: null,
             },
           ),
         );
@@ -1504,6 +1884,7 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: {type: "shorthand", letter: "w", negated: false},
+              lengths: [1],
             },
           ),
         );
@@ -1521,6 +1902,7 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: {type: "shorthand", letter: "w", negated: false},
+              lengths: null,
             }),
             lit("b"),
           ),
@@ -1538,6 +1920,7 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: {type: "unicodeProperty", name: "Xwd", negated: false},
+              lengths: null,
             },
           ),
         );
@@ -1555,6 +1938,7 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: {type: "unicodeProperty", name: "Xwd", negated: false},
+              lengths: [1],
             },
           ),
         );
@@ -1736,6 +2120,7 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: lit("a"),
+              lengths: null,
             },
           },
           yes: concat(lit("a"), lit("b")),
@@ -1926,6 +2311,34 @@ describe("RegexParser", () => {
         );
       });
 
+      it("parses \\N{U+hhhh} with spaces", () => {
+        assert.deepEqual(
+          RegexParser.parse("\\N{ U+41 }", {unicode: true}),
+          lit("A"),
+        );
+      });
+
+      it("parses \\N{U+} with a space and no digits as NUL", () => {
+        assert.deepEqual(RegexParser.parse("\\N{U+ }", {unicode: true}), {
+          type: "literal",
+          codePoint: 0,
+        });
+      });
+
+      it("parses \\N with a brace quantifier", () => {
+        assert.deepEqual(
+          RegexParser.parse("\\N{2}"),
+          quant(2, 2, "greedy", {type: "notNewline"}),
+        );
+      });
+
+      it("parses \\N with a lazy brace quantifier with spaces", () => {
+        assert.deepEqual(
+          RegexParser.parse("\\N{ 2 , 3 }?"),
+          quant(2, 3, "lazy", {type: "notNewline"}),
+        );
+      });
+
       it("parses simple character escapes", () => {
         assert.deepEqual(
           RegexParser.parse("\\a\\e\\f\\n\\r\\t"),
@@ -1976,6 +2389,10 @@ describe("RegexParser", () => {
         });
       });
 
+      it("parses \\x{} with spaces and tabs around the digits", () => {
+        assert.deepEqual(RegexParser.parse("\\x{ \t41 \t}"), lit("A"));
+      });
+
       it("parses \\0 as NUL", () => {
         assert.deepEqual(RegexParser.parse("\\0"), {
           type: "literal",
@@ -1999,6 +2416,10 @@ describe("RegexParser", () => {
 
       it("parses \\o{ddd...}", () => {
         assert.deepEqual(RegexParser.parse("\\o{101}"), lit("A"));
+      });
+
+      it("parses \\o{} with spaces around the digits", () => {
+        assert.deepEqual(RegexParser.parse("\\o{ 101 }"), lit("A"));
       });
 
       it("parses \\c with uppercase letter", () => {
@@ -2141,11 +2562,44 @@ describe("RegexParser", () => {
         );
       });
 
+      it("raises on \\x{} with only spaces", () => {
+        assertRegexParseError(
+          "\\x{ }",
+          "digits missing after \\x or in \\x{} or \\o{} or \\N{U+}",
+          4,
+        );
+      });
+
+      it("raises on \\x{ at end of pattern", () => {
+        assertRegexParseError(
+          "\\x{",
+          "digits missing after \\x or in \\x{} or \\o{} or \\N{U+}",
+          3,
+        );
+      });
+
       it("raises on non-hex character in \\x{}", () => {
         assertRegexParseError(
           "\\x{4g}",
           "non-hex character in \\x{} (closing brace missing?)",
           5,
+        );
+      });
+
+      it("raises on a space between the digits of \\x{}", () => {
+        assertRegexParseError(
+          "\\x{4 1}",
+          "non-hex character in \\x{} (closing brace missing?)",
+          6,
+        );
+      });
+
+      it("raises past a non-BMP character in \\x{}", () => {
+        assertRegexParseError(
+          "\\x{\ud83d\ude00}",
+          "non-hex character in \\x{} (closing brace missing?)",
+          5,
+          {unicode: true},
         );
       });
 
@@ -2165,6 +2619,22 @@ describe("RegexParser", () => {
         );
       });
 
+      it("raises on too large \\x{} value past the remaining digits", () => {
+        assertRegexParseError(
+          "\\x{100 7 7}",
+          "character code point value in \\x{} or \\o{} is too large",
+          8,
+        );
+      });
+
+      it("raises on too large \\x{} value before a missing closing brace", () => {
+        assertRegexParseError(
+          "\\x{1000zz",
+          "character code point value in \\x{} or \\o{} is too large",
+          7,
+        );
+      });
+
       it("raises on \\x{} value too large for unicode mode", () => {
         assertRegexParseError(
           "\\x{110000}",
@@ -2177,6 +2647,15 @@ describe("RegexParser", () => {
       it("raises on \\x{} surrogate value in unicode mode", () => {
         assertRegexParseError(
           "\\x{d800}",
+          "disallowed Unicode code point (>= 0xd800 && <= 0xdfff)",
+          7,
+          {unicode: true},
+        );
+      });
+
+      it("raises on \\x{} surrogate value before a missing closing brace", () => {
+        assertRegexParseError(
+          "\\x{d800",
           "disallowed Unicode code point (>= 0xd800 && <= 0xdfff)",
           7,
           {unicode: true},
@@ -2214,6 +2693,24 @@ describe("RegexParser", () => {
       it("raises on \\N{U+} without closing brace in unicode mode", () => {
         assertRegexParseError(
           "\\N{U+41",
+          "non-hex character in \\x{} (closing brace missing?)",
+          7,
+          {unicode: true},
+        );
+      });
+
+      it("raises on \\N{U+ at end of pattern in unicode mode", () => {
+        assertRegexParseError(
+          "\\N{U+",
+          "digits missing after \\x or in \\x{} or \\o{} or \\N{U+}",
+          5,
+          {unicode: true},
+        );
+      });
+
+      it("raises on a space before the digits of \\N{U+}", () => {
+        assertRegexParseError(
+          "\\N{U+ 41}",
           "non-hex character in \\x{} (closing brace missing?)",
           7,
           {unicode: true},
@@ -2265,6 +2762,30 @@ describe("RegexParser", () => {
           "\\N{U+41}",
           "\\N{U+dddd} is supported only in Unicode (UTF) mode",
           8,
+        );
+      });
+
+      it("raises on \\N{U+} with invalid digits in 8-bit mode", () => {
+        assertRegexParseError(
+          "\\N{U+zz}",
+          "\\N{U+dddd} is supported only in Unicode (UTF) mode",
+          5,
+        );
+      });
+
+      it("raises on \\N with brace quantifier bounds out of order", () => {
+        assertRegexParseError(
+          "\\N{3,2}",
+          "numbers out of order in {} quantifier",
+          2,
+        );
+      });
+
+      it("raises on \\N with a too big brace quantifier bound", () => {
+        assertRegexParseError(
+          "\\N{99999}",
+          "number too big in {} quantifier",
+          2,
         );
       });
     });
@@ -2732,6 +3253,7 @@ describe("RegexParser", () => {
                 {type: "optionSetting", reset: false, set: "x", unset: ""},
                 lit("a"),
               ),
+              lengths: null,
             },
           },
           yes: concat(lit(" "), lit("b")),
@@ -2843,6 +3365,134 @@ describe("RegexParser", () => {
       });
     });
 
+    describe("lookbehind lengths", () => {
+      const lookbehindLengths = (source) => {
+        const lengths = [];
+
+        walkAst(RegexParser.parse(source), (node) => {
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          if (node.type === "lookaround" && node.direction === "behind") {
+            lengths.push(node.lengths);
+          }
+        });
+
+        return lengths;
+      };
+
+      it("branches of fixed length", () => {
+        assert.deepEqual(lookbehindLengths("(?<=a|bcd)"), [[1, 3]]);
+      });
+
+      it("an empty branch", () => {
+        assert.deepEqual(lookbehindLengths("(?<=|a)"), [[0, 1]]);
+      });
+
+      it("a branch of variable length", () => {
+        assert.deepEqual(lookbehindLengths("(?<=a{1,3}|b)"), [[[1, 3], 1]]);
+      });
+
+      it("the min of the shortest branch", () => {
+        assert.deepEqual(lookbehindLengths("(?<=a?|bc)"), [
+          [
+            [0, 1],
+            [0, 2],
+          ],
+        ]);
+      });
+
+      it("branches of a group", () => {
+        assert.deepEqual(lookbehindLengths("(?<=x(?:a|bc))"), [[[2, 3]]]);
+      });
+
+      it("a repeated item", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(?:ab){2}c{0})"), [[4]]);
+      });
+
+      it("a line break sequence", () => {
+        assert.deepEqual(lookbehindLengths("(?<=\\R)"), [[[1, 2]]]);
+      });
+
+      it("an item without a length", () => {
+        assert.deepEqual(lookbehindLengths("(?<=^(?i)(?=abc){2}a)"), [[1]]);
+      });
+
+      it("a conditional group without a no branch", () => {
+        assert.deepEqual(lookbehindLengths("(a)?(?<=(?(1)bc))"), [[2]]);
+      });
+
+      it("a conditional group with an assertion", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(?(?<=ab)c|de))"), [
+          [[1, 2]],
+          [2],
+        ]);
+      });
+
+      it("a DEFINE group", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(?(DEFINE)abc)d)"), [[1]]);
+      });
+
+      it("a branch that (*ACCEPT) ends", () => {
+        assert.deepEqual(lookbehindLengths("(?<=ab(*ACCEPT)c)"), [[2]]);
+      });
+
+      it("a branch that (*FAIL) ends", () => {
+        assert.deepEqual(lookbehindLengths("(?<=a(*FAIL)c|b)"), [[1, 1]]);
+      });
+
+      it("a forward reference to a name", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(?&n))(?<n>ab)"), [[2]]);
+      });
+
+      it("a backreference", () => {
+        assert.deepEqual(lookbehindLengths("(ab?)(?<=\\1)"), [[[1, 2]]]);
+      });
+
+      it("a call to a number that several groups have", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(?1))(?|(a)|(bc))"), [[1]]);
+      });
+
+      it("nested lookbehinds", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(?<=ab)(?=(?<=c?))d)"), [
+          [1],
+          [2],
+          [[0, 1]],
+        ]);
+      });
+
+      it("a lookbehind in a group and in a condition", () => {
+        assert.deepEqual(lookbehindLengths("((?<=a))(?(?<=bc)d|(?<=e?))"), [
+          [1],
+          [2],
+          [[0, 1]],
+        ]);
+      });
+
+      it("a repeated lookbehind", () => {
+        assert.deepEqual(lookbehindLengths("(?<=ab)?c"), [[2]]);
+      });
+
+      it("no lengths for a lookbehind in a DEFINE group of another", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(?(DEFINE)(?<=a)))"), [
+          [0],
+          null,
+        ]);
+      });
+
+      it("no lengths for a lookbehind after (*ACCEPT) in another", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(*ACCEPT)(?<=a))"), [
+          [0],
+          null,
+        ]);
+      });
+
+      it("lengths for a called lookbehind in a DEFINE group", () => {
+        assert.deepEqual(
+          lookbehindLengths("(?<=(?(DEFINE)(?<n>(?<=ab)))(?&n))"),
+          [[0], [2]],
+        );
+      });
+    });
+
     describe("lookarounds", () => {
       it("parses positive lookahead", () => {
         assert.deepEqual(RegexParser.parse("(?=a)"), {
@@ -2851,6 +3501,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: lit("a"),
+          lengths: null,
         });
       });
 
@@ -2861,6 +3512,7 @@ describe("RegexParser", () => {
           negated: true,
           atomic: true,
           content: lit("a"),
+          lengths: null,
         });
       });
 
@@ -2871,6 +3523,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: lit("a"),
+          lengths: [1],
         });
       });
 
@@ -2881,6 +3534,7 @@ describe("RegexParser", () => {
           negated: true,
           atomic: true,
           content: lit("a"),
+          lengths: [1],
         });
       });
 
@@ -2891,6 +3545,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: grp(1, lit("a")),
+          lengths: null,
         });
       });
 
@@ -2903,6 +3558,7 @@ describe("RegexParser", () => {
             negated: false,
             atomic: true,
             content: lit("a"),
+            lengths: null,
           }),
         );
       });
@@ -2914,6 +3570,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: quant(0, 255, "greedy", lit("a")),
+          lengths: [[0, 255]],
         });
       });
 
@@ -2927,6 +3584,7 @@ describe("RegexParser", () => {
             type: "alternation",
             branches: [lit("a"), concat(lit("b"), lit("c"))],
           }),
+          lengths: [[1, 2]],
         });
       });
 
@@ -2943,9 +3601,11 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: quant(0, null, "greedy", lit("a")),
+              lengths: null,
             },
             lit("b"),
           ),
+          lengths: [1],
         });
       });
 
@@ -2956,6 +3616,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: quant(300, 300, "greedy", lit("a")),
+          lengths: [300],
         });
       });
 
@@ -2968,6 +3629,7 @@ describe("RegexParser", () => {
             negated: false,
             atomic: true,
             content: {type: "backreference", number: 1, name: null},
+            lengths: [5],
           }),
         );
       });
@@ -2982,6 +3644,7 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: {type: "backreference", number: 1, name: null},
+              lengths: [1],
             },
             grp(1, lit("a")),
           ),
@@ -2997,6 +3660,7 @@ describe("RegexParser", () => {
             negated: false,
             atomic: true,
             content: {type: "subroutine", number: 1, name: null},
+            lengths: [5],
           }),
         );
       });
@@ -3137,11 +3801,268 @@ describe("RegexParser", () => {
         );
       });
 
+      it("raises on \\C in a lookbehind in Unicode mode", () => {
+        assertRegexParseError(
+          "(?<=\\C)a",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          0,
+          {unicode: true},
+        );
+
+        assertRegexParseError(
+          "(*UTF)(?<=\\C)a",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          6,
+        );
+      });
+
+      it("raises on \\C in a group called in a lookbehind in Unicode mode", () => {
+        assertRegexParseError(
+          "(\\C)(?<=(?1))a",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          4,
+          {unicode: true},
+        );
+      });
+
+      it("reports the first problem in a lookbehind", () => {
+        assertRegexParseError(
+          "(?<=\\Ca*)b",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          0,
+          {unicode: true},
+        );
+
+        assertRegexParseError(
+          "(?<=\\C|a*)b",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          0,
+          {unicode: true},
+        );
+
+        assertRegexParseError(
+          "(?<=\\K\\C)b",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          0,
+          {unicode: true},
+        );
+
+        assertRegexParseError(
+          "(?<=a*|\\5)",
+          "length of lookbehind assertion is not limited",
+          0,
+        );
+      });
+
+      it("reports a problem in an outer lookbehind before a later nested one", () => {
+        assertRegexParseError(
+          "(?<=a*(?<=b*))c",
+          "length of lookbehind assertion is not limited",
+          0,
+        );
+      });
+
+      it("reports a problem in a nested lookbehind before a later one in the outer", () => {
+        assertRegexParseError(
+          "(?<=(?=(?<=\\C))a*)b",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          7,
+          {unicode: true},
+        );
+      });
+
+      it("checks a lookbehind condition inside a lookbehind", () => {
+        assertRegexParseError(
+          "(?<=(?(?<=\\C)a|b))",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          6,
+          {unicode: true},
+        );
+      });
+
+      it("raises on an unbounded quantifier in a lookbehind whatever it repeats", () => {
+        assertRegexParseError(
+          "(?<=(?:)*)a",
+          "length of lookbehind assertion is not limited",
+          0,
+        );
+
+        assertRegexParseError(
+          "(?<=(?:a*){0})b",
+          "length of lookbehind assertion is not limited",
+          0,
+        );
+
+        assertRegexParseError(
+          "(?<=(?<=a)*)b",
+          "length of lookbehind assertion is not limited",
+          0,
+        );
+      });
+
+      it("raises on a reference in a lookbehind to a group it stands in", () => {
+        assertRegexParseError(
+          "(a(?<=\\1))b",
+          "length of lookbehind assertion is not limited",
+          2,
+        );
+
+        assertRegexParseError(
+          "(a(?<=(?1)))b",
+          "length of lookbehind assertion is not limited",
+          2,
+        );
+      });
+
+      it("raises on a too long lookbehind before looking at what follows", () => {
+        assertRegexParseError(
+          "(?<=a{65535}a?)b",
+          "lookbehind assertion is too long",
+          0,
+        );
+
+        assertRegexParseError(
+          "(?<=a{65535}(?:a)*)b",
+          "lookbehind assertion is too long",
+          0,
+        );
+
+        assertRegexParseError(
+          "(?<=(?:a{40000}a{40000}){0})b",
+          "lookbehind assertion is too long",
+          0,
+        );
+      });
+
+      it("raises on too many branches in a lookbehind", () => {
+        assertRegexParseError(
+          `(?<=${"a|".repeat(2001)}a)b`,
+          "lookbehind is too complicated",
+          0,
+        );
+
+        assertRegexParseError(
+          "[[:>:]]".repeat(2002),
+          "lookbehind is too complicated",
+          0,
+        );
+
+        assertRegexParseError(
+          `(?<=${"a|".repeat(2000)}(?(?<=x)a|b))`,
+          "lookbehind is too complicated",
+          0,
+        );
+      });
+
+      it("measures long chains of groups that call each other", () => {
+        // The group at each number up to the count calls the next one
+        const chain = (count, buildGroup) => {
+          const groups = Array.from({length: count - 1}, (_item, index) =>
+            buildGroup(index + 2),
+          );
+
+          return `(?<=(?1))${groups.join("")}(a)`;
+        };
+
+        const callChain = (count) => chain(count, (next) => `((?${next}))`);
+
+        const lookbehindChain = (count) =>
+          chain(count, (next) => `((?<=(?${next})))`);
+
+        const message = "lookbehind is too complicated";
+
+        assert.doesNotThrow(() => RegexParser.parse(callChain(2000)));
+        assertRegexParseError(callChain(2001), message, 0);
+
+        assert.doesNotThrow(() => RegexParser.parse(lookbehindChain(667)));
+
+        // A lookbehind measured before has 65535 in the high 32 bits
+        assertRegexParseError(lookbehindChain(668), message, 281470681751909);
+        assertRegexParseError(lookbehindChain(1000), message, 281470681743381);
+        assertRegexParseError(lookbehindChain(1001), message, 12892);
+
+        // Also when its branches have different fixed lengths
+        assertRegexParseError(
+          chain(600, (next) => `((?<=a|(?${next})bb))`),
+          message,
+          65535 * 2 ** 32 + 1621,
+        );
+
+        // Its shortest length when a branch varies
+        assertRegexParseError(
+          chain(700, (next) => `((?<=(?${next})bb?))`),
+          message,
+          2 ** 32 + 9520,
+        );
+
+        assertRegexParseError(
+          chain(700, (next) => `((?<=(?${next})b?))`),
+          message,
+          8919,
+        );
+      });
+
+      it("skips lookbehinds inside DEFINE in a lookbehind", () => {
+        assert.doesNotThrow(() =>
+          RegexParser.parse("(?<=(?(DEFINE)(?<=a*)))b"),
+        );
+      });
+
+      it("ignores what follows (*ACCEPT) or (*FAIL) in a lookbehind branch", () => {
+        assert.doesNotThrow(() => RegexParser.parse("(?<=a(*ACCEPT)b*)c"));
+
+        assert.doesNotThrow(() => RegexParser.parse("(?<=a(*F)b*)c"));
+      });
+
+      it("measures a call to a duplicated number by its first group", () => {
+        assert.doesNotThrow(() =>
+          RegexParser.parse("(?|(a)|(?<n>b*))(?<=(?&n))"),
+        );
+      });
+
+      it("reports a lookbehind with a long name three chars before its colon", () => {
+        assertRegexParseError(
+          "x(*naplb:a*)",
+          "length of lookbehind assertion is not limited",
+          5,
+        );
+
+        assertRegexParseError(
+          "x(*positive_lookbehind:a*)",
+          "length of lookbehind assertion is not limited",
+          19,
+        );
+      });
+
       it("raises on \\K inside lookaround", () => {
         assertRegexParseError(
           "(?=a\\K)",
           "\\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)",
           7,
+        );
+      });
+
+      it("reports a \\K error before a missing reference after the \\K", () => {
+        assertRegexParseError(
+          "(?=\\K\\5)",
+          "\\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)",
+          8,
+        );
+      });
+
+      it("reports a missing call in a lookbehind at its own position", () => {
+        assertRegexParseError(
+          "(?5)(?<=(?5))",
+          "reference to non-existent subpattern",
+          11,
+        );
+      });
+
+      it("reports a missing name in a lookbehind at its own position", () => {
+        assertRegexParseError(
+          "\\k<n>(?<=\\k<n>)",
+          "reference to non-existent subpattern",
+          12,
         );
       });
 
@@ -3242,7 +4163,7 @@ describe("RegexParser", () => {
       it("doesn't read a quoted ? as the mode suffix", () => {
         assert.deepEqual(
           RegexParser.parse("a*\\Q?\\E"),
-          concat(quant(0, null, "greedy", lit("a")), lit("?")),
+          concat(needed("?"), quant(0, null, "greedy", lit("a")), lit("?")),
         );
       });
 
@@ -3275,6 +4196,13 @@ describe("RegexParser", () => {
         assert.deepEqual(
           RegexParser.parse("a{2,"),
           concat(lit("a"), lit("{"), lit("2"), lit(",")),
+        );
+      });
+
+      it("parses two bounds without a comma as literals", () => {
+        assert.deepEqual(
+          RegexParser.parse("a{2 3}"),
+          concat(...Array.from("a{2 3}", lit)),
         );
       });
 
@@ -3403,6 +4331,106 @@ describe("RegexParser", () => {
             {type: "startOption", name: "UTF", value: null},
             {type: "startOption", name: "UCP", value: null},
             lit("a"),
+          ),
+        );
+      });
+
+      it("puts an option in front when a match can't start inside a CRLF pair", () => {
+        const option = {
+          type: "startOption",
+          name: "skipsStartInsideCrlf",
+          value: null,
+        };
+
+        const crlf = {type: "startOption", name: "CRLF", value: null};
+
+        assert.deepEqual(
+          RegexParser.parse("(*CRLF)ab"),
+          concat(option, crlf, lit("a"), lit("b")),
+        );
+
+        assert.deepEqual(
+          RegexParser.parse("a", {newline: "any"}),
+          concat(option, lit("a")),
+        );
+
+        assert.deepEqual(
+          RegexParser.parse("(*LF)a", {newline: "crlf"}),
+          concat({type: "startOption", name: "LF", value: null}, lit("a")),
+        );
+      });
+
+      it("puts the skipped starts of a pattern with \\C in front", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*UTF)a\\C{2}", {newline: "crlf"}).items.slice(
+            0,
+            4,
+          ),
+          [
+            {type: "startOption", name: "skipsTornStart", value: null},
+            {type: "startOption", name: "minLength", value: 3},
+            {type: "startOption", name: "skipsStartInsideCrlf", value: null},
+            {type: "startOption", name: "UTF", value: null},
+          ],
+        );
+      });
+
+      it("puts the least length of a pattern with a backreference in its group in front", () => {
+        assert.deepEqual(RegexParser.parse("(aa|b\\1?)", {}), {
+          type: "concatenation",
+          items: [
+            {type: "startOption", name: "minLength", value: 2},
+            {
+              type: "group",
+              number: 1,
+              name: null,
+              content: {
+                type: "alternation",
+                branches: [
+                  {
+                    type: "concatenation",
+                    items: [
+                      {type: "literal", codePoint: 97},
+                      {type: "literal", codePoint: 97},
+                    ],
+                  },
+                  {
+                    type: "concatenation",
+                    items: [
+                      {type: "literal", codePoint: 98},
+                      {
+                        type: "quantifier",
+                        min: 0,
+                        max: 1,
+                        mode: "greedy",
+                        item: {type: "backreference", number: 1, name: null},
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      });
+
+      it("puts the needed character in front", () => {
+        const crlf = {type: "startOption", name: "CRLF", value: null};
+
+        const skips = {
+          type: "startOption",
+          name: "skipsStartInsideCrlf",
+          value: null,
+        };
+
+        assert.deepEqual(
+          RegexParser.parse("(*CRLF)a*b"),
+          concat(
+            needed("b"),
+            skips,
+            crlf,
+            quant(0, null, "greedy", lit("a")),
+            lit("b"),
           ),
         );
       });
@@ -3549,7 +4577,11 @@ describe("RegexParser", () => {
       it("resolves positive relative call", () => {
         assert.deepEqual(
           RegexParser.parse("(?+1)(a)"),
-          concat({type: "subroutine", number: 1, name: null}, grp(1, lit("a"))),
+          concat(
+            needed("a"),
+            {type: "subroutine", number: 1, name: null},
+            grp(1, lit("a")),
+          ),
         );
       });
 
@@ -3603,7 +4635,11 @@ describe("RegexParser", () => {
       it("resolves \\g with relative angle-bracketed number", () => {
         assert.deepEqual(
           RegexParser.parse("\\g<+1>(a)"),
-          concat({type: "subroutine", number: 1, name: null}, grp(1, lit("a"))),
+          concat(
+            needed("a"),
+            {type: "subroutine", number: 1, name: null},
+            grp(1, lit("a")),
+          ),
         );
       });
 
@@ -3629,6 +4665,64 @@ describe("RegexParser", () => {
           "reference to non-existent subpattern",
           4,
         );
+      });
+
+      it("raises on a relative zero call", () => {
+        assertRegexParseError(
+          "(a)(?+0)",
+          "a relative value of zero is not allowed",
+          7,
+        );
+      });
+
+      it("raises on a relative zero \\g call", () => {
+        assertRegexParseError(
+          "(a)\\g<-0>",
+          "a relative value of zero is not allowed",
+          5,
+        );
+      });
+
+      it("raises on a too big call number", () => {
+        assertRegexParseError("(?99999)", "subpattern number is too big", 7);
+      });
+
+      it("raises on a too big \\g call number", () => {
+        assertRegexParseError(
+          "(a)\\g'+65535'",
+          "subpattern number is too big",
+          5,
+        );
+      });
+
+      it("raises on relative \\g call before first group", () => {
+        assertRegexParseError(
+          "(a)\\g<-2>",
+          "reference to non-existent subpattern",
+          5,
+        );
+      });
+
+      it("raises on (?+ at end of pattern", () => {
+        assertRegexParseError("(?+", "missing closing parenthesis", 3);
+      });
+
+      it("raises on (?+ without a digit", () => {
+        assertRegexParseError("(a)(?+ 1)", "digit expected after (?+", 7);
+      });
+
+      it("raises past a non-BMP character after (?+", () => {
+        assertRegexParseError("(?+😀)", "digit expected after (?+", 5, {
+          unicode: true,
+        });
+      });
+
+      it("raises on (?&name without closing parenthesis", () => {
+        assertRegexParseError("(?&n", "missing closing parenthesis", 4);
+      });
+
+      it("raises on (?P>name without closing parenthesis", () => {
+        assertRegexParseError("(?P>n x)", "missing closing parenthesis", 5);
       });
 
       it("raises on numeric call without closing parenthesis", () => {

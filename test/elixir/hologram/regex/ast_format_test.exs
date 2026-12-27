@@ -101,7 +101,12 @@ defmodule Hologram.Regex.AstFormatTest do
     end
 
     test "lookaround" do
-      ast = {:lookaround, "behind", true, false, lit("a")}
+      ast = {:lookaround, "behind", true, false, lit("a"), [1, [0, 2]]}
+      assert encode(ast) == ~s([20,1,1,0,"a",[1,[0,2]]])
+    end
+
+    test "lookaround without lengths" do
+      ast = {:lookaround, "behind", true, false, lit("a"), nil}
       assert encode(ast) == ~s([20,1,1,0,"a"])
     end
 
@@ -135,7 +140,9 @@ defmodule Hologram.Regex.AstFormatTest do
     end
 
     test "assertion_condition" do
-      ast = conditional({:assertion_condition, {:lookaround, "ahead", false, true, lit("b")}})
+      ast =
+        conditional({:assertion_condition, {:lookaround, "ahead", false, true, lit("b"), nil}})
+
       assert encode(ast) == ~s([23,[28,[20,0,0,1,"b"]],"a"])
     end
 
@@ -281,7 +288,7 @@ defmodule Hologram.Regex.AstFormatTest do
 
     for {direction, index} <- Enum.with_index(["ahead", "behind"]) do
       test "lookaround direction #{direction}" do
-        ast = {:lookaround, unquote(direction), false, true, lit("a")}
+        ast = {:lookaround, unquote(direction), false, true, lit("a"), nil}
         assert encode(ast) == ~s([20,#{unquote(index)},0,1,"a"])
       end
     end

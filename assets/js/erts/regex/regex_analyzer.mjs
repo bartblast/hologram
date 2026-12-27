@@ -129,8 +129,9 @@ export default class RegexAnalyzer {
 
     if ($.#requiresInterpreter(ast, unicode)) return "interpreted";
 
-    // A backreference that can be reached with its group unset matches
-    // differently in JS (empty match) than in PCRE2 (failure)
+    // A backreference that can be reached with its group unset, in PCRE2 or
+    // in a lookbehind that JS reads backward, matches differently in JS
+    // (empty match) than in PCRE2 (failure)
     if ($.#hasUnsafeBackreference(ast, groupMap)) return "interpreted";
 
     return "native";
@@ -138,7 +139,10 @@ export default class RegexAnalyzer {
 
   // Returns the set of group numbers that have definitely participated after
   // the node matches, flagging backreferences that can be reached with their
-  // group unset.
+  // group unset. JS matches the items of a lookbehind from right to left and
+  // PCRE2 from left to right, so there a group is definite for the items after
+  // the whole concatenation, not for the other items in it. A lookahead inside
+  // a lookbehind is matched from left to right in both.
   static #collectDefiniteGroups(node, definite, groupMap, state) {
     switch (node.type) {
       case "alternation": {
@@ -176,6 +180,23 @@ export default class RegexAnalyzer {
       }
 
       case "concatenation": {
+        if (state.backward) {
+          const after = new Set(definite);
+
+          for (const item of node.items) {
+            const inner = $.#collectDefiniteGroups(
+              item,
+              new Set(definite),
+              groupMap,
+              state,
+            );
+
+            for (const number of inner) after.add(number);
+          }
+
+          return after;
+        }
+
         let current = definite;
 
         for (const item of node.items) {
@@ -199,12 +220,17 @@ export default class RegexAnalyzer {
       }
 
       case "lookaround": {
+        const outerBackward = state.backward;
+        state.backward = node.direction === "behind";
+
         const inner = $.#collectDefiniteGroups(
           node.content,
           new Set(definite),
           groupMap,
           state,
         );
+
+        state.backward = outerBackward;
 
         return node.negated ? definite : inner;
       }
@@ -309,7 +335,7 @@ export default class RegexAnalyzer {
   }
 
   static #hasUnsafeBackreference(ast, groupMap) {
-    const state = {unsafe: false};
+    const state = {backward: false, unsafe: false};
 
     $.#collectDefiniteGroups(ast, new Set(), groupMap, state);
 
@@ -336,7 +362,7 @@ export default class RegexAnalyzer {
     return false;
   }
 
-  static #requiresInterpreter(node, unicode) {
+  static #requiresInterpreter(node, unicode, backward = false) {
     switch (node.type) {
       case "anchor":
         return node.kind === "matchStart";
@@ -346,7 +372,7 @@ export default class RegexAnalyzer {
         // in PCRE2, which the tail-scoped native translation can't express
         return node.branches.some(
           (branch) =>
-            $.#requiresInterpreter(branch, unicode) ||
+            $.#requiresInterpreter(branch, unicode, backward) ||
             $.#leaksOptionSetting(branch),
         );
 
@@ -354,7 +380,7 @@ export default class RegexAnalyzer {
       case "group":
       case "nonCapturingGroup":
       case "optionGroup":
-        return $.#requiresInterpreter(node.content, unicode);
+        return $.#requiresInterpreter(node.content, unicode, backward);
 
       case "branchResetGroup":
       case "conditional":
@@ -379,18 +405,38 @@ export default class RegexAnalyzer {
         );
 
       case "concatenation":
-        return node.items.some((item) => $.#requiresInterpreter(item, unicode));
+        return node.items.some((item) =>
+          $.#requiresInterpreter(item, unicode, backward),
+        );
 
       case "lookaround":
-        return !node.atomic || $.#requiresInterpreter(node.content, unicode);
+        return (
+          !node.atomic ||
+          $.#requiresInterpreter(
+            node.content,
+            unicode,
+            node.direction === "behind",
+          )
+        );
 
       case "quantifier":
-        return $.#requiresInterpreter(node.item, unicode);
+        // A possessive quantifier translates to a lookahead and a backreference
+        // to what it matched, and JS reads a lookbehind backward, so there it
+        // would check the backreference first
+        return (
+          (backward && node.mode === "possessive") ||
+          $.#requiresInterpreter(node.item, unicode, backward)
+        );
 
       case "startOption":
         // Match limits require step counting, which only the interpreter
-        // does, and ucp semantics aren't implemented in the translator yet
-        return node.name.startsWith("LIMIT_") || node.name === "UCP";
+        // does, and ucp semantics aren't implemented in the translator yet.
+        // The parser adds the last one, see putLookbehindCaptures()
+        return (
+          node.name.startsWith("LIMIT_") ||
+          node.name === "UCP" ||
+          node.name === "unsafeLookbehindCapture"
+        );
 
       case "unicodeProperty":
         return !unicode;

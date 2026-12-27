@@ -179,6 +179,21 @@ describe("RegexAstFormat", () => {
           negated: true,
           atomic: false,
           content: lit("a"),
+          lengths: [1, [0, 2]],
+        },
+        '[20,1,1,0,"a",[1,[0,2]]]',
+      );
+    });
+
+    it("lookaround without lengths", () => {
+      assertFormat(
+        {
+          type: "lookaround",
+          direction: "behind",
+          negated: true,
+          atomic: false,
+          content: lit("a"),
+          lengths: null,
         },
         '[20,1,1,0,"a"]',
       );
@@ -239,6 +254,7 @@ describe("RegexAstFormat", () => {
             negated: false,
             atomic: true,
             content: lit("b"),
+            lengths: null,
           },
         }),
         '[23,[28,[20,0,0,1,"b"]],"a"]',
@@ -430,6 +446,7 @@ describe("RegexAstFormat", () => {
             negated: false,
             atomic: true,
             content: lit("a"),
+            lengths: null,
           },
           `[20,${index},0,1,"a"]`,
         );
