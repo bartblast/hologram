@@ -1,6 +1,9 @@
 # The names are looked up from strings. Client code must not use any of them as an atom value, since
 # that would make the atom when the bundle loads, and the scenarios would silently stop testing the
 # lookup of a name that client code only has in another form.
+#
+# The runtime-only name is one that only the runtime's own code names, for an error of its ETS
+# functions.
 defmodule HologramFeatureTests.ExistingAtoms.Page2 do
   use Hologram.Page
 
@@ -26,6 +29,7 @@ defmodule HologramFeatureTests.ExistingAtoms.Page2 do
       <button $click={:look_up, name: "existing_atoms_archived"}> Matched name </button>
       <button $click={:look_up, name: "client_label"}> Client function name </button>
       <button $click={:look_up, name: "server_label"}> Server function name </button>
+      <button $click={:look_up, name: "counter_not_integer"}> Runtime-only name </button>
       <button $click={:look_up, name: "existing_atoms_unknown"}> Unknown name </button>
       <button $click={:look_up_module, name: "HologramFeatureTests.ExistingAtomsFixture"}> Module name </button>
       <button $click={:look_up_module, name: "HologramFeatureTests.ExistingAtomsUnknown"}> Unknown module name </button>

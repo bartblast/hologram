@@ -1062,8 +1062,10 @@ export default class Interpreter {
   // blocks to the end of the call and returns the result (see callEntry() in erts/scheduler.mjs).
   // Only an exported function goes on the module proxy, as in defineErlangFunction().
   //
-  // Client stacktraces are read here, once, and not on each call, which would make calls slower. So
-  // Hologram.config and ERTS.scheduler have to be set before the functions are defined.
+  // A function defined with client stacktraces off has its bare code as the entry block, so its calls
+  // don't read the setting, which would make them slower, and never have a call stack frame. One
+  // defined with them on reads the setting on each call, like a plain function. So Hologram.config
+  // and ERTS.scheduler have to be set before the functions are defined.
   static definePausableFunction(
     moduleExName,
     functionName,

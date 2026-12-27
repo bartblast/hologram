@@ -37,8 +37,9 @@ defmodule Hologram.Compiler.FixedOptions do
   # Erlang, which any release can change. A rule that names only public functions, like :replace_args,
   # must save at least 1 KB.
   #
-  # Two kinds of calls by name don't count, since they never call a guarded function: the dispatch of
-  # a protocol's function to the implementation, and the calls of @safe_by_name_callers.
+  # Two kinds of calls by name don't count, since they add nothing to what other code is checked for:
+  # the dispatch of a protocol's function to the implementation, and the calls of
+  # @safe_by_name_callers.
 
   alias Hologram.Compiler.Helpers
   alias Hologram.Compiler.MFARunners
@@ -180,10 +181,23 @@ defmodule Hologram.Compiler.FixedOptions do
                         into: %{},
                         do: {{module, function}, true}
 
-  # Library functions whose only call by name can't be one of a guarded function. file:write/2 calls
-  # the module of a #file_descriptor{} record, which is a module with file operations, like
-  # raw_file_io.
-  @safe_by_name_callers [{:file, :write, 2}]
+  # Library functions whose calls by name, and the rules' modules they name, are no sign:
+  #
+  #   * file:write/2 and file_io_server:put_chars/3 call the module of a #file_descriptor{} record,
+  #     which is a module with file operations, like raw_file_io.
+  #   * The other functions of file_io_server, the process of a file device, run the function an io
+  #     request names, or pass it on. The request comes from a function of :io, whose callers are
+  #     checked for the format themselves, or from code that names io_lib in it, which is a sign of
+  #     its own. The io_lib they name is only for io_lib:get_until/4, which isn't guarded.
+  @safe_by_name_callers [
+    {:file, :write, 2},
+    {:file_io_server, :get_chars_apply, 7},
+    {:file_io_server, :get_chars_empty, 6},
+    {:file_io_server, :get_chars_notempty, 6},
+    {:file_io_server, :invalid_unicode_error, 4},
+    {:file_io_server, :io_request, 2},
+    {:file_io_server, :put_chars, 3}
+  ]
 
   # The control chars of a format that don't print with the pretty printer.
   @light_control_chars ~c"wWsefgbBxX+#c~ni"
@@ -261,6 +275,8 @@ defmodule Hologram.Compiler.FixedOptions do
   Returns the signs of an atom the given function names as a value.
   """
   @spec module_signs(mfa, atom) :: [sign]
+  def module_signs(from, _atom) when from in @safe_by_name_callers, do: []
+
   def module_signs({from_module, _function, _arity}, atom) do
     case @module_rules do
       %{^atom => rule} ->

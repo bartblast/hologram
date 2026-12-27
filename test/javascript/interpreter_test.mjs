@@ -5918,6 +5918,8 @@ describe("Interpreter", () => {
         globalThis.Hologram.config.stacktraces = false;
       }
 
+      globalThis.Hologram.config.stacktraces = true;
+
       try {
         fun.entry(stack);
 
@@ -5925,6 +5927,7 @@ describe("Interpreter", () => {
         assert.strictEqual(stack.length, 1);
         sinon.assert.calledOnceWithExactly(code, stack);
       } finally {
+        globalThis.Hologram.config.stacktraces = false;
         CallStack.reset();
       }
     });
