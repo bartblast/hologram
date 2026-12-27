@@ -15,10 +15,19 @@ import Type from "../../../assets/js/type.mjs";
 // The prefix of the output lines Hologram.Test.BytecodeRunner parses.
 export const RESULT_MARKER = "BYTECODE_RUNNER_RESULT ";
 
+const HEX_DIGITS = new TextEncoder().encode("0123456789abcdef");
+
+// Works on typed arrays, since results can hold tens of MB. It can't use Node's Buffer,
+// because stdlib_page.mjs runs this module in Chrome.
 function bytesToHex(bytes) {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
-    "",
-  );
+  const digits = new Uint8Array(bytes.length * 2);
+
+  for (let i = 0; i < bytes.length; i++) {
+    digits[2 * i] = HEX_DIGITS[bytes[i] >> 4];
+    digits[2 * i + 1] = HEX_DIGITS[bytes[i] & 15];
+  }
+
+  return new TextDecoder().decode(digits);
 }
 
 // Turns a term into tagged JSON that keeps what the Serializer loses: improper list
