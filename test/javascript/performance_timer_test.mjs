@@ -36,6 +36,13 @@ describe("PerformanceTimer", () => {
 
       assert.equal(result, "3 ms");
     });
+
+    it("returns the time until the given end time", () => {
+      const startTime = PerformanceTimer.start();
+      const result = PerformanceTimer.diff(startTime, 1_005);
+
+      assert.equal(result, "5 ms");
+    });
   });
 
   describe("start()", () => {

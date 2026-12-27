@@ -23,7 +23,7 @@
 - [Assets](https://hologram.page/docs/assets): Where static files live, asset_path/1 and file names with content hashes, linking stylesheets, images, fonts and media, absolute URLs, Tailwind, live reload of assets
 - [Events](https://hologram.page/docs/events): User interaction handling, event types, event data, binding syntax, event targets, window and document events, keyboard key filters, debouncing, throttling, firing once, the native default, stopping propagation, event flow
 - [Actions](https://hologram.page/docs/actions): Client-side operations, state updates, action parameters and results, targets, delays, execution order, writing data, leaving the page before an action finishes
-- [Commands](https://hologram.page/docs/commands): Server-side operations, command parameters and results, reading and writing data, async execution, command targets, leaving the page before the reply
+- [Commands](https://hologram.page/docs/commands): Server-side operations, command parameters and results, reading and writing data, async execution, command targets, leaving the page before the reply, size limits
 - [Navigation](https://hologram.page/docs/navigation): Link component, params in the path and query string, programmatic navigation, History PushState transitions, focus after navigation
 - [Forms](https://hologram.page/docs/forms): Synchronized vs non-synchronized inputs, event handling, input types, client-side validation, CSRF protection
 - [DOM](https://hologram.page/docs/dom): Focus control with $focused, autofocus on navigation and insertion, focus events, element refs with $ref and JS.element/1, JS interop changes kept across re-renders, nodes other tools add

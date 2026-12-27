@@ -7,6 +7,7 @@ import LazyQueries from "./lazy_queries.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Logger from "./logger.mjs";
 import OldDatabases from "./old_databases.mjs";
+import PageAnswers from "./page_answers.mjs";
 import Replica from "./replica.mjs";
 import Sse from "./sse.mjs";
 import SyncStream from "./sync_stream.mjs";
@@ -151,7 +152,8 @@ export default class Tabs {
   // can serve one cached page to two tabs, and the store can hold it.
   // A tab still starting up has no stream to replace: the one its page opens after the mount
   // greets the server as the replica of its own it now is, and opening one before the mount would
-  // greet it with none of the page's subscriptions (see where the page starts it, in hologram.mjs).
+  // greet it with none of the page's subscriptions (see where the page starts it, in
+  // PageMount.mountWhenReady).
   //
   // The group can hand the lead to a tab that has not taken it yet - one still starting, reading
   // the store again (see #takeStore), or waiting on the store's answer (see #lead). It holds the
@@ -520,6 +522,8 @@ export default class Tabs {
             message.ids,
             message.links,
             message.records,
+            message.landed,
+            message.inverses,
           );
 
           // As with a frame.
@@ -555,6 +559,7 @@ export default class Tabs {
             message.rows,
             message.anew,
             message.rebuildSeq,
+            message.landed,
           )
         ) {
           Tabs.#watch(message.tab);
@@ -678,14 +683,15 @@ export default class Tabs {
   }
 
   // Tells the tab that leads which lazy queries this tab keeps open, with the rows its pages carried
-  // (see LazyQueries.takeTab). Said only once this tab's presence is held, since the leader takes the
-  // lock being free as the tab being gone.
-  static postShown(queries, rows, anew) {
+  // and this tab's marks on them (see LazyQueries.takeTab). Said only once this tab's presence is
+  // held, since the leader takes the lock being free as the tab being gone.
+  static postShown(queries, rows, anew, landed) {
     if (Tabs.name !== null) {
       Tabs.post(
         {
           anew,
           kind: "shown",
+          landed,
           queries,
           rebuildSeq: LocalDatabase.rebuildSeqOf(SyncStream.syncCursor),
           rows,
@@ -997,13 +1003,16 @@ export default class Tabs {
         // frame stored now would land on a store about to be cleared, with a place.
         Tabs.takingLead = true;
 
+        const vouched = LocalDatabase.vouchedRowKeys();
+
         let startsOver;
 
         try {
           startsOver = await Durability.repair(
-            LocalDatabase.records(LocalDatabase.vouchedRowKeys()),
+            LocalDatabase.records(vouched),
             SyncStream.syncCursor,
             LocalDatabase.finalSeq(),
+            Batches.includedOn(vouched),
           );
         } finally {
           if (Tabs.#token === token) {
@@ -1018,6 +1027,7 @@ export default class Tabs {
         }
 
         if (startsOver === "lazyTypes") {
+          PageAnswers.settle();
           SyncStream.syncCursor = null;
         }
 
@@ -1116,9 +1126,17 @@ export default class Tabs {
       return;
     }
 
+    // Rows of this tab's types can be missing from what such a leader's stream sent, so its frame says
+    // nothing of how far a tab that follows got. The tab leaves right after it, and settles the
+    // pages' answers by the place it had before (see #partOverTypes).
+    const frame =
+      unserving && !Tabs.leader && message.event === "sync_deltas"
+        ? {...message.frame, cursor: null, final_seq: null}
+        : message.frame;
+
     SyncStream.receiveFrame(
       message.event,
-      message.frame,
+      frame,
       Tabs.#namesOwnLazyTypes(message) && !unserving,
     );
 
@@ -1129,7 +1147,8 @@ export default class Tabs {
     }
 
     // A place would name rows this tab never took up, and leading from it would ask the server only
-    // for what changed since.
+    // for what changed since. Nor does it say the tab has caught up with a page, so the pages' answers
+    // aren't settled by it (see PageAnswers.settle).
     if (Tabs.#readForeign) {
       SyncStream.syncCursor = null;
     }
@@ -1423,11 +1442,15 @@ export default class Tabs {
           // place taken up is the store's, so the rows held at it have to be the store's - the
           // server sends again only what changed after it, and an older value the page rendered
           // would stay for good. The sets a record names are the store's too; a set it says
-          // nothing about is left as the page filed it, which is what a restore does.
+          // nothing about is left as the page filed it, which is what a restore does, but for one of
+          // an inverse. Once every record is filed, that one is worked out from the pairs held, or only
+          // gains them when it holds rows of a lazy type.
           // How far their numbers are final is the store's too, written down with them.
           LocalDatabase.takeStoredFinal(base.finalSeq);
 
-          for (const {facts, id, logSeq, row, type, waiting} of base.records) {
+          const records = LocalDatabase.ownRecords(base.records);
+
+          for (const {facts, id, logSeq, row, type, waiting} of records) {
             if (row === null) {
               continue;
             }
@@ -1448,11 +1471,15 @@ export default class Tabs {
             LocalDatabase.unmarkCarried(type, id);
 
             for (const [relationship, targetIds] of Object.entries(facts)) {
-              LocalDatabase.replaceFacts(type, relationship, id, targetIds);
+              LocalDatabase.replaceFacts(type, relationship, id, targetIds, {
+                movesInverses: true,
+              });
             }
 
             LocalDatabase.noteFiledLogSeq(type, id, logSeq, facts);
           }
+
+          LocalDatabase.workOutRecordInverses(records);
 
           // Ahead of the place taken up, which it's told from.
           Tabs.#noteRebuildOf(base.cursor);
@@ -1619,6 +1646,7 @@ export default class Tabs {
   // has no place left to give up (see dissolve).
   static async #partOverTypes() {
     Tabs.#ready = false;
+    PageAnswers.settle();
     SyncStream.syncCursor = null;
 
     const token = Tabs.#token;

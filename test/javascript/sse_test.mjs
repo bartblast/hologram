@@ -25,6 +25,7 @@ import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Logger from "../../assets/js/logger.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
+import PageTransition from "../../assets/js/page_transition.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
@@ -46,7 +47,7 @@ describe("Sse", () => {
   let animationFrames;
   let fetchStub;
   let mockEventSource;
-  let originalInstanceId;
+  let originalInstanceId, originalInstanceToken;
   let originalSwitchNumber;
   let originalWindow;
 
@@ -144,7 +145,9 @@ describe("Sse", () => {
     };
 
     originalInstanceId = App.instanceId;
+    originalInstanceToken = App.instanceToken;
     App.instanceId = "test-instance-id";
+    App.instanceToken = "test-instance-token";
 
     originalSwitchNumber = Client.switchNumber;
     Client.switchNumber = 1_000;
@@ -158,6 +161,7 @@ describe("Sse", () => {
     Hologram.dataLayer = null;
 
     App.instanceId = originalInstanceId;
+    App.instanceToken = originalInstanceToken;
     Client.switchNumber = originalSwitchNumber;
 
     ComponentRegistry.clear();
@@ -430,6 +434,10 @@ describe("Sse", () => {
 
       const expected = Type.map([
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
         [Type.atom("receipts"), Type.list()],
       ]);
 
@@ -444,6 +452,10 @@ describe("Sse", () => {
 
       const expected = Type.map([
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
         [
           Type.atom("receipts"),
           Type.list([Type.bitstring("token-a"), Type.bitstring("token-b")]),
@@ -462,6 +474,10 @@ describe("Sse", () => {
 
       const expected = Type.map([
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
         [Type.atom("receipts"), Type.list()],
         [Type.atom("replica_id"), Type.bitstring("replica-held")],
         [Type.atom("replica_token"), Type.bitstring("token-held")],
@@ -3398,6 +3414,56 @@ describe("Sse", () => {
       );
     });
 
+    // On a fake clock, as an opened stream sets timers that would outlive the test.
+    it("takes the event's id for the last grant heard of", async () => {
+      const timers = sinon.useFakeTimers();
+
+      try {
+        stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+
+        await Sse.connect();
+        Sse.eventSource.onopen({});
+
+        Sse.eventSource.listeners.add_sub_receipts({
+          data: serializedText(Type.list([receiptA])),
+          lastEventId: "7",
+        });
+
+        assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+          handshakeId: "abc-handshake-id",
+          id: 7,
+        });
+      } finally {
+        timers.restore();
+      }
+    });
+
+    it("starts from no grant on a new stream once it opens", async () => {
+      const timers = sinon.useFakeTimers();
+
+      try {
+        stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+        SubscriptionReceiptRegistry.startStream("old-handshake-id");
+        SubscriptionReceiptRegistry.lastGrantId = 7;
+
+        await Sse.connect();
+
+        assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+          handshakeId: "old-handshake-id",
+          id: 7,
+        });
+
+        Sse.eventSource.onopen({});
+
+        assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+          handshakeId: "abc-handshake-id",
+          id: 0,
+        });
+      } finally {
+        timers.restore();
+      }
+    });
+
     // The page the request brings mounts with what it claimed.
     it("inserts the entries into the claim of a page request on its way", async () => {
       stubHandshakeResponse();
@@ -3585,7 +3651,7 @@ describe("Sse", () => {
         .returns(requestedPageModule);
 
       const loadingPageModule = Type.atom("Elixir.MyApp.Page3");
-      sinon.stub(Hologram, "loadingPageModule").value(loadingPageModule);
+      sinon.stub(PageTransition, "loadingPageModule").value(loadingPageModule);
 
       const handleReloadStub = sinon.stub(LiveReload, "handleReload");
 

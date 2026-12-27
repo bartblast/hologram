@@ -4,7 +4,8 @@ import Deserializer from "./deserializer.mjs";
 import Serializer from "./serializer.mjs";
 
 // Stores the snapshots of pages and finds them again, by history entry and URL: in memory, in OPFS
-// and in session storage. What a snapshot holds is up to the caller, apart from its URL.
+// and in session storage. What a snapshot holds is up to the caller, apart from its URL and the list
+// of scheduled actions its page waits for (see PendingActions).
 export default class PageSnapshots {
   static #KEY_PREFIX = "hologram_page_snapshot_";
 
@@ -30,6 +31,14 @@ export default class PageSnapshots {
     const pageSnapshot = await $.#read($.key(historyId, url));
 
     return pageSnapshot?.url === url ? pageSnapshot : null;
+  }
+
+  // The snapshots in memory that hold the given list of scheduled actions itself, not a copy of it.
+  // There can be several, one for each URL the page was saved under.
+  static holding(pendingActions) {
+    return Array.from($.#snapshots.values()).filter(
+      (pageSnapshot) => pageSnapshot?.pendingActions === pendingActions,
+    );
   }
 
   // Made public to make tests easier
@@ -76,32 +85,18 @@ export default class PageSnapshots {
   // session storage alone, and is there before the first await: the browser doesn't wait for async
   // work when the page is closing.
   static async put(historyId, url, pageSnapshot, forceSync = false) {
-    const snapshotKey = $.key(historyId, url);
-    const saveNumber = ++$.#saveCount;
+    await $.#store($.key(historyId, url), pageSnapshot, forceSync);
+  }
 
-    // Always save deserialized object to in-memory cache first (fastest)
-    $.#snapshots.set(snapshotKey, pageSnapshot);
+  // Stores a snapshot in memory again, under the key it has, after it changed there.
+  static async putAgain(pageSnapshot) {
+    for (const [snapshotKey, heldSnapshot] of $.#snapshots) {
+      if (heldSnapshot === pageSnapshot) {
+        await $.#store(snapshotKey, pageSnapshot, false);
 
-    const serializedPageSnapshot = Serializer.serialize(pageSnapshot, "client");
-
-    // For beforeunload: save synchronously to session storage only
-    if (forceSync) {
-      try {
-        sessionStorage.setItem(snapshotKey, serializedPageSnapshot);
-        $.#unloadSaves.set(snapshotKey, saveNumber);
-      } catch (error) {
-        console.error(
-          "Failed to save page snapshot to session storage:",
-          error,
-        );
+        return;
       }
-
-      return;
     }
-
-    await $.#queueWrite(snapshotKey, () =>
-      $.#write(snapshotKey, serializedPageSnapshot, saveNumber),
-    );
   }
 
   // A 53-bit hash of the given string (cyrb53) in base 36.
@@ -256,6 +251,35 @@ export default class PageSnapshots {
     } catch {
       return null;
     }
+  }
+
+  // Keeps the snapshot in memory under the given key and writes it to storage (see put).
+  static async #store(snapshotKey, pageSnapshot, forceSync) {
+    const saveNumber = ++$.#saveCount;
+
+    // Always save deserialized object to in-memory cache first (fastest)
+    $.#snapshots.set(snapshotKey, pageSnapshot);
+
+    const serializedPageSnapshot = Serializer.serialize(pageSnapshot, "client");
+
+    // For beforeunload: save synchronously to session storage only
+    if (forceSync) {
+      try {
+        sessionStorage.setItem(snapshotKey, serializedPageSnapshot);
+        $.#unloadSaves.set(snapshotKey, saveNumber);
+      } catch (error) {
+        console.error(
+          "Failed to save page snapshot to session storage:",
+          error,
+        );
+      }
+
+      return;
+    }
+
+    await $.#queueWrite(snapshotKey, () =>
+      $.#write(snapshotKey, serializedPageSnapshot, saveNumber),
+    );
   }
 
   // Writes a snapshot to OPFS, with session storage as the fallback. Never rejects, since the

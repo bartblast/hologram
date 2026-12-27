@@ -51,6 +51,11 @@ export default class Type {
     name = null,
     asyncClauses = null,
   ) {
+    // The clone shares the creator's pending matches, so without this every call
+    // would write its params into the same object and clash with the previous one.
+    const functionContext = Interpreter.cloneContext(context);
+    delete functionContext.vars.__matched__;
+
     return {
       type: "anonymous_function",
       arity: arity,
@@ -58,7 +63,7 @@ export default class Type {
       capturedFunction: null,
       capturedModule: null,
       clauses: clauses,
-      context: Interpreter.cloneContext(context),
+      context: functionContext,
       name: name,
       uniq: ERTS.funSequence.next(),
     };

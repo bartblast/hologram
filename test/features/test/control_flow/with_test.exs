@@ -128,6 +128,20 @@ defmodule HologramFeatureTests.ControlFlow.WithTest do
       |> assert_text(css("#result"), "{:error, :nomatch}")
     end
 
+    feature "routes the value to the else clauses when a guard raises", %{session: session} do
+      session
+      |> visit(WithPage)
+      |> click(button("Raising guard to else"))
+      |> assert_text(css("#result"), ":recovered")
+    end
+
+    feature "moves on to the next else clause when a guard raises", %{session: session} do
+      session
+      |> visit(WithPage)
+      |> click(button("Raising else guard"))
+      |> assert_text(css("#result"), ":second")
+    end
+
     feature "raises WithClauseError when no else clause matches", %{
       session: session
     } do

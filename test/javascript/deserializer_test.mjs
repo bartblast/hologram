@@ -510,14 +510,12 @@ describe("Deserializer", () => {
         });
 
         it("keeps the native object after the first reference is gone", async () => {
-          const object = {a: 1};
-
           const copy = (() =>
-            deserialize(serialize(ERTS.registerNativeObject(object))))();
+            deserialize(serialize(ERTS.registerNativeObject({a: 1}))))();
 
           await collectGarbage();
 
-          assert.strictEqual(ERTS.nativeObjectRegistry.get(copy), object);
+          assert.deepStrictEqual(ERTS.nativeObjectRegistry.get(copy), {a: 1});
         });
 
         it("doesn't keep the references it read", async () => {

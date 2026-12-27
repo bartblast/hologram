@@ -11,7 +11,9 @@ import LocalDatabase from "./local_database.mjs";
 import Logger from "./logger.mjs";
 import Model from "./model.mjs";
 import MountedPage from "./mounted_page.mjs";
+import PageAnswers from "./page_answers.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageMount from "./page_mount.mjs";
 import PageRender from "./page_render.mjs";
 import Replica from "./replica.mjs";
 import Sse from "./sse.mjs";
@@ -191,6 +193,10 @@ export default class SyncStream {
       // Only here, past the return above: a tab that does not lead and a page that has not mounted
       // greet with nothing, and marking rows for a fill that never arrives would have the leader's
       // own completeness sweep take away rows this browser rightly holds.
+      //
+      // The pages' answers the cut fill has caught up with go first, while the marks that say so are
+      // still there (see PageAnswers.settle).
+      PageAnswers.settle();
       LocalDatabase.beginRefill();
 
       // The stored rows go too, the way a resync takes them: a row the cut fill stored and the new
@@ -244,6 +250,7 @@ export default class SyncStream {
         actorEntityId: frame.actor_entity_id,
         actorKey: frame.actor_key,
         identityTag: frame.identity_tag,
+        inverses: frame.inverses,
         syncTokensDigest: frame.sync_tokens_digest,
         userRow: frame.user_row,
       });
@@ -270,19 +277,23 @@ export default class SyncStream {
       // Behind memory, and only what the STREAM delivered: the rows this frame wrote, and the
       // place they are dated at, in one transaction. Rows a page carried are not written - every
       // visit carries them again - and neither are the rows a confirmed batch promoted, since
-      // the server sends its own frame for that change.
+      // the server sends its own frame for that change. The rows whose inverse sets moved with a
+      // pair go down beside them, but land no batch (see #recordsToStore).
       //
       // The marks the frame puts on this browser's own batches go down with them, onto the
       // queue's records (see Durability.persistFrame).
       //
       // Not awaited. What is on screen is already correct, and what this buys is only whether it
       // is still there after a reload. The other tabs are told once it has landed (see tell).
+      const records = $.#recordsToStore(written);
+
       const stored = Durability.persistFrame(
-        LocalDatabase.records(written),
+        records,
         frame.cursor,
         LocalDatabase.takeStoredFactRemovals(),
         LocalDatabase.finalSeq(),
         {appliedSeq: frame.applied_seq, rowKeys: written},
+        $.#includedOn(records),
       );
 
       $.tell("sync_deltas", frame, stored);
@@ -301,7 +312,7 @@ export default class SyncStream {
       }
 
       if (frame.scope === "held") {
-        $.#receiveHeld(frame.ids, frame.links, frame.log_seq);
+        $.#receiveHeld(frame);
 
         return;
       }
@@ -390,20 +401,23 @@ export default class SyncStream {
       $.markServedBy(frame.data_model_digest);
 
       const written = $.receiveFrame("synced", frame);
+      const records = $.#recordsToStore(written ?? []);
       const factRemovals = LocalDatabase.takeStoredFactRemovals();
 
       // Written down through the same call a frame's rows go down by. A marker carries no rows, but
       // the sweep can take a row out of a set a stored row holds, and that row or that pair goes
-      // down again - which also takes the clock down beside it. The same truthiness the memory half
-      // tests, for the same reason: a marker naming no place says nothing about where this client
-      // stands.
+      // down again - which also takes the clock down beside it. So does a row whose inverse set
+      // moved with a pair. The same truthiness the memory half tests, for the same reason: a marker
+      // naming no place says nothing about where this client stands.
       const stored =
-        frame.cursor || written?.size > 0 || factRemovals.length > 0
+        frame.cursor || records.length > 0 || factRemovals.length > 0
           ? Durability.persistFrame(
-              LocalDatabase.records(written ?? []),
+              records,
               frame.cursor || null,
               factRemovals,
               LocalDatabase.finalSeq(),
+              null,
+              $.#includedOn(records),
             )
           : null;
 
@@ -412,8 +426,11 @@ export default class SyncStream {
   }
 
   // Drops the place, noting that the client held a whole pot when the place was one (see
-  // placeIsWhole and LocalDatabase.noteHeldPlace).
+  // placeIsWhole and LocalDatabase.noteHeldPlace). The place is what says which pages the tab has
+  // caught up with, so their answers go first (see PageAnswers.settle).
   static giveUpPlace() {
+    PageAnswers.settle();
+
     if ($.syncCursor !== null && $.placeIsWhole) {
       LocalDatabase.noteHeldPlace();
     }
@@ -493,9 +510,14 @@ export default class SyncStream {
   // bundle, or names none: its rows can be partial here, so the place held stops being a whole pot
   // before the frame is applied, and one the frame names isn't one either (see placeIsWhole). Only
   // the frames that bring rows or a place do that: a start-over, the rules or a reload leave the
-  // place held as whole as the frames before them left it.
+  // place held as whole as the frames before them left it. The pages' answers the whole place has
+  // caught up with go first, since a place that isn't one doesn't end them (see PageAnswers.settle).
   static receiveFrame(event, frame, ownLazyTypes = true) {
     if (!ownLazyTypes && (event === "sync_deltas" || event === "synced")) {
+      if ($.placeIsWhole) {
+        PageAnswers.settle();
+      }
+
       $.placeIsWhole = false;
     }
 
@@ -508,7 +530,10 @@ export default class SyncStream {
 
         $.noteServedModel(frame.data_model_digest);
 
-        const written = Deltas.apply(frame.deltas, {logSeq: frame.log_seq});
+        const written = Deltas.apply(frame.deltas, {
+          inverses: frame.inverses,
+          logSeq: frame.log_seq,
+        });
 
         // The whole row is here, and the group is handed the frame, so no tab has to be told of it.
         for (const [type, rows] of Object.entries(
@@ -641,7 +666,7 @@ export default class SyncStream {
       case "sync_rules":
         $.rules = frame;
 
-        Model.replaceRules(frame.rules);
+        LocalDatabase.workOutAddedInverses(Model.replaceRules(frame.rules));
 
         // Rules can bring a type this bundle never carried, whose rows can arrive with them.
         defineStructFunctions();
@@ -668,8 +693,8 @@ export default class SyncStream {
         $.noteServedModel(frame.data_model_digest);
 
         // What a frame relayed to this tab left, which only the tab storing that frame takes. Kept,
-        // it could take out a pair told again since (see LocalDatabase.takeStoredFactRemovals).
-        LocalDatabase.takeStoredFactRemovals();
+        // it could take out a pair told again since (see LocalDatabase.discardUnstored).
+        LocalDatabase.discardUnstored();
 
         // Ahead of the sweep, which goes by the rows rather than their numbers. A fill's marker
         // carries its edge, which a type's rows reach once its marker arrives, and only that
@@ -724,14 +749,18 @@ export default class SyncStream {
 
   // The rows the session found this client may read, as the tab leading the group tells of them: the
   // ids, the links at them, and the rows a tab that follows can hold only as a page carried them,
-  // or not at all.
-  static receiveGroupHeld(idsByType, links, records) {
-    $.#relink(idsByType, links);
+  // or not at all. `landed` are that tab's marks on those rows (see Batches.landedOn), and `inverses`
+  // is what the inverse sets among the links reverse on the server.
+  static receiveGroupHeld(idsByType, links, records, landed, inverses) {
+    $.#relink(idsByType, links, inverses);
 
-    LazyQueries.takeHeldRecords(records);
+    LazyQueries.takeHeldRecords(records, landed);
 
-    // This tab stores nothing (see LocalDatabase.takeStoredFactRemovals).
-    LocalDatabase.takeStoredFactRemovals();
+    // The records are of the rows another tab lacks alone, and this one holds the others.
+    LocalDatabase.workOutConfirmedInverses(idsByType);
+
+    // This tab stores nothing (see LocalDatabase.discardUnstored).
+    LocalDatabase.discardUnstored();
 
     $.scheduleRender();
   }
@@ -890,7 +919,7 @@ export default class SyncStream {
       // treated as a page arriving. The mount renders what was taken up.
       if (
         MountedPage.module() === null ||
-        Hologram.isMounting ||
+        PageMount.isMounting ||
         !PageEpochs.isSettled()
       ) {
         return;
@@ -935,20 +964,25 @@ export default class SyncStream {
   // The rows the session found this client may read, out of a page it was shown, as type -> ids, and
   // the links at them (see #relink). From here on the stream vouches for the rows, so they are
   // stored, each with how far the log went when the session read them.
-  static #receiveHeld(idsByType, links, logSeq) {
-    // What a frame before it left (see LocalDatabase.takeStoredFactRemovals).
-    LocalDatabase.takeStoredFactRemovals();
+  static #receiveHeld({ids: idsByType, inverses, links, log_seq: logSeq}) {
+    // What a frame before it left (see LocalDatabase.discardUnstored).
+    LocalDatabase.discardUnstored();
 
-    // Read before the links are filed, since filing one makes its row forget its seq.
+    // Read before the links are filed, since filing one makes its row forget its seq, and can change
+    // the copy.
+    const copies = new Map();
     const heldLogSeqs = new Map();
 
     for (const [type, ids] of Object.entries(idsByType)) {
       for (const id of ids) {
+        copies.set(`${type} ${id}`, PageAnswers.copyRead(type, id));
         heldLogSeqs.set(`${type} ${id}`, LocalDatabase.logSeq(type, id));
       }
     }
 
-    $.#relink(idsByType, links);
+    $.#relink(idsByType, links, inverses);
+
+    LocalDatabase.workOutConfirmedInverses(idsByType);
 
     const told = [];
     const written = [];
@@ -973,20 +1007,30 @@ export default class SyncStream {
             logSeq,
             heldLogSeqs.get(`${type} ${id}`),
           );
+          PageAnswers.noteTold(type, id, copies.get(`${type} ${id}`));
           written.push(`${type} ${id}`);
         }
       }
     }
 
+    const records = $.#recordsToStore(written);
+
+    // Stored with the rows, or the next load would count a move over a copy that holds it. In this
+    // tab they stay page marks: a patch read before the move can still come, and it takes them away
+    // (see Batch.forgetIncludedMoves).
+    const included = $.#includedOn(records);
+
     const factRemovals = LocalDatabase.takeStoredFactRemovals();
 
     const stored =
-      written.length > 0 || factRemovals.length > 0
+      records.length > 0 || factRemovals.length > 0
         ? Durability.persistFrame(
-            LocalDatabase.records(written),
+            records,
             null,
             factRemovals,
             LocalDatabase.finalSeq(),
+            null,
+            included,
           )
         : null;
 
@@ -997,9 +1041,16 @@ export default class SyncStream {
       const message = {
         ids: idsByType,
         kind: "held",
+        landed: Batches.landedOn(told),
         links,
         records: LocalDatabase.records(told),
       };
+
+      // The links go out as the session told them, since a tab of another build judges them by its own
+      // inverses.
+      if (inverses !== undefined) {
+        message.inverses = inverses;
+      }
 
       // As a frame names its write (see tell).
       if (stored !== null) {
@@ -1014,10 +1065,42 @@ export default class SyncStream {
     LazyQueries.held(idsByType);
   }
 
+  // The page marks standing on the rows of the given records, the ones whose inverse sets moved too:
+  // a page's copy the store read kept counts as the stream's, so it can go down with those (see
+  // LocalDatabase.restore).
+  static #includedOn(records) {
+    return Batches.includedOn(records.map(({id, type}) => `${type} ${id}`));
+  }
+
+  // The records of the given rows, keyed "<type> <id>", and of the ones whose inverse sets moved
+  // with a pair, which nothing told by name. Kept apart from the given ones up to here, since those
+  // land the pending writes on them (see LocalDatabase.takeMovedInverseKeys).
+  static #recordsToStore(rowKeys) {
+    return LocalDatabase.records(
+      new Set([...rowKeys, ...LocalDatabase.takeMovedInverseKeys()]),
+    );
+  }
+
   // Files the links the session told with the given rows, as type -> relationship -> id -> target
   // ids, and takes every other pair naming those rows out of the rows here: it may have been removed
   // while this client wasn't told. Both in one step, so that no render finds a standing pair missing.
-  static #relink(idsByType, links) {
+  //
+  // The links of an inverse that reverses something else here than the given meanings say are passed
+  // over (see Model.foreignInverses): they neither keep a pair nor file one.
+  static #relink(idsByType, statedLinks, inverses) {
+    const foreign = Model.foreignInverses(inverses);
+
+    const links = Object.fromEntries(
+      Object.entries(statedLinks).map(([type, relationships]) => [
+        type,
+        Object.fromEntries(
+          Object.entries(relationships).filter(
+            ([name]) => !foreign.get(type)?.has(name),
+          ),
+        ),
+      ]),
+    );
+
     for (const [type, ids] of Object.entries(idsByType)) {
       LocalDatabase.deleteFactsNaming(type, new Set(ids), {
         kept: links,
@@ -1025,13 +1108,18 @@ export default class SyncStream {
       });
     }
 
+    const startsInverseOf = (type, id) =>
+      LocalDatabase.baseRow(type, id) !== null;
+
     for (const [type, relationships] of Object.entries(links)) {
       for (const [relationship, targetIdsById] of Object.entries(
         relationships,
       )) {
         for (const [id, targetIds] of Object.entries(targetIdsById)) {
           for (const targetId of targetIds) {
-            LocalDatabase.addFact(type, relationship, id, targetId);
+            LocalDatabase.addFact(type, relationship, id, targetId, {
+              startsInverseOf,
+            });
           }
         }
       }

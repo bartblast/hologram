@@ -851,6 +851,22 @@ describe("OldDatabases", () => {
       );
     });
 
+    it("says to split the writes of a batch that took too much memory to decode", async () => {
+      sendStub.resolves({
+        ...refused("batch_too_large"),
+        memory_limit: 128_000_000,
+        request_size: 7_000_000,
+        server_limit: null,
+      });
+
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: batch 1 was refused: decoding it took more than the 128000000 bytes of memory the server allows. Split the writes of the action that made it into several actions.",
+      );
+    });
+
     it("deletes a batch refused after its user left, and tells the old group alone", async () => {
       await holdOpen();
 

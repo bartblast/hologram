@@ -515,6 +515,7 @@ defmodule Hologram.Compiler.CallGraph do
     {Hologram.Query.Stage, :increment, 3},
     {Hologram.Query.Stage, :normalize, 1},
     {Hologram.Query.Stage, :one, 1},
+    {Hologram.Query.Stage, :pinned_value, 1},
     {Hologram.Query.Stage, :put_attribute, 2},
     {Hologram.Query.Stage, :put_attribute, 3},
     {Hologram.Query.Stage, :skip, 2},
@@ -554,6 +555,16 @@ defmodule Hologram.Compiler.CallGraph do
   ]
 
   @mfas_used_by_client_runtime [
+    action_runner_class: [
+      {:maps, :get, 2},
+      {:maps, :get, 3},
+      {:maps, :put, 3}
+    ],
+    action_scheduler_class: [
+      {:maps, :get, 2},
+      {:maps, :get, 3},
+      {:maps, :put, 3}
+    ],
     asset_path_registry_class: [
       {:maps, :get, 3},
       {:maps, :put, 3}
@@ -566,9 +577,9 @@ defmodule Hologram.Compiler.CallGraph do
       {:maps, :get, 3},
       {:maps, :is_key, 2}
     ],
-    hologram_class: [
+    dispatch_class: [
+      {:maps, :from_list, 1},
       {:maps, :get, 2},
-      {:maps, :get, 3},
       {:maps, :put, 3}
     ],
     interpreter_class: [
@@ -629,10 +640,8 @@ defmodule Hologram.Compiler.CallGraph do
     model_class: [
       {:re, :compile, 2}
     ],
-    operation_class: [
-      {:maps, :from_list, 1},
-      {:maps, :get, 2},
-      {:maps, :put, 3}
+    page_prefetch_class: [
+      {:maps, :get, 2}
     ],
     renderer_class: [
       # The renderer raises these by name - Interpreter.raiseError takes the alias as a string, so no
@@ -654,9 +663,16 @@ defmodule Hologram.Compiler.CallGraph do
       {:maps, :merge, 2},
       {:maps, :put, 3}
     ],
+    sse_class: [
+      {:maps, :get, 2}
+    ],
     type_class: [
       {:maps, :get, 3},
       {:maps, :is_key, 2}
+    ],
+    ui_events_class: [
+      {:maps, :get, 2},
+      {:maps, :get, 3}
     ]
   ]
 

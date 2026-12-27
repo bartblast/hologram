@@ -18,7 +18,8 @@ import ManuallyPortedElixirHologramJob from "./elixir/hologram/job.mjs";
 import ManuallyPortedElixirHologramQueryStage from "./elixir/hologram/query/stage.mjs";
 import Model from "./model.mjs";
 import OldDatabases from "./old_databases.mjs";
-import Overlay from "./overlay.mjs";
+import PageAnswers from "./page_answers.mjs";
+import QueryAnswers from "./query_answers.mjs";
 import QueryCheck from "./query_check.mjs";
 import QueryKernel from "./query_kernel.mjs";
 import QuerySpelling from "./query_spelling.mjs";
@@ -184,7 +185,10 @@ export default class DataLayer {
     }
 
     if (lazyKey === null) {
-      return {ready: true, value: Model.boxResult(term, QueryKernel.run(term))};
+      return {
+        ready: true,
+        value: Model.boxResult(term, QueryAnswers.eager(term)),
+      };
     }
 
     const result = $.#readyResult(lazyKey, term);
@@ -650,6 +654,13 @@ export default class DataLayer {
 
     Interpreter.defineManuallyPortedFunction(
       "Hologram.Query.Stage",
+      "pinned_value/1",
+      "public",
+      ManuallyPortedElixirHologramQueryStage["pinned_value/1"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "Hologram.Query.Stage",
       "put_attribute/2",
       "public",
       ManuallyPortedElixirHologramQueryStage["put_attribute/2"],
@@ -881,9 +892,18 @@ export default class DataLayer {
 
       const filed = Deltas.apply(mountData.syncRows, {
         insertOnly: true,
+        inverses: mountData.syncInverses,
         logSeq: isUnderHeldDigest ? (mountData.syncLogSeq ?? null) : null,
         syncTokensDigest,
       });
+
+      // Before the store is read, the batches of an earlier page load aren't here to be judged, and
+      // neither is the replica they were numbered under (see #landKept).
+      if ($.isStoreRestored) {
+        Batches.landIncluded(mountData.syncApplied, filed);
+      } else {
+        LocalDatabase.keepApplied(mountData.syncApplied, filed);
+      }
 
       if (SyncStream.syncCursor === null) {
         $.#markFiledRefilled(filed);
@@ -901,6 +921,10 @@ export default class DataLayer {
       );
 
       LazyQueries.pageCarried(Object.keys(mountData.syncLazyKeys ?? {}));
+
+      // What the render answered each query with, the counts included, which answers it until this
+      // tab has caught up with the render (see PageAnswers).
+      PageAnswers.file(mountData);
 
       // A count has no rows behind it, so the rows cannot carry one - the numbers this render
       // answered with travel beside them. They join the ones earlier visits carried rather than
@@ -936,14 +960,22 @@ export default class DataLayer {
   // would each send under it from their own counter.
   //
   // `syncTokensDigest` is the digest of the sync tokens the numbers of `userRow` were taken under,
-  // or null when they were taken under none.
+  // or null when they were taken under none. `inverses` is what the inverse sets `userRow` states
+  // reverse, or undefined when the message says nothing of them.
   //
   // `heldSync` is whether the stream the tab is leaving held a sync session, which a tab that ends
   // up following has to close (see #moveGroup).
   //
   // Answers whether the tab moved to another user.
   static followIdentity(
-    {actorEntityId, actorKey, identityTag, syncTokensDigest = null, userRow},
+    {
+      actorEntityId,
+      actorKey,
+      identityTag,
+      inverses,
+      syncTokensDigest = null,
+      userRow,
+    },
     {heldSync = SyncStream.heldSync} = {},
   ) {
     // This stream's server side has moved to an identity this tab can't take for the latest, so
@@ -993,7 +1025,7 @@ export default class DataLayer {
 
         // The tab gives up its place below.
         $.#markFiledRefilled(
-          Deltas.apply(userRow, {insertOnly: true, syncTokensDigest}),
+          Deltas.apply(userRow, {insertOnly: true, inverses, syncTokensDigest}),
         );
 
         LocalDatabase.noteCarriedPoint(null, null);
@@ -1372,6 +1404,15 @@ export default class DataLayer {
     return [...LocalDatabase.countEntries($.#shownCounts), ...$.#unfiledCounts];
   }
 
+  // The replica to name when asking for a page, or null with no write queued and none kept on top of a
+  // page's answer: the page then says up to which of the replica's batches its rows include (see
+  // Batches.landIncluded and PageAnswers.file).
+  static queuedReplicaId() {
+    return Batches.pendingCount() > 0 || QueryAnswers.hasOwnChanges()
+      ? Replica.id
+      : null;
+  }
+
   // Why the given normalized term can't be a derived field's query, or null (see QueryCheck): what it
   // asks for that the browser may not hold, then a type it reads that sync never sends - in the
   // order the server refuses them.
@@ -1451,14 +1492,12 @@ export default class DataLayer {
 
     // No field reads them any more, so this client's own writes are noted from here.
     for (const [key, term] of LazyQueries.recentTerms()) {
-      if (
-        term.cardinality !== "count" &&
-        LocalDatabase.isQueryAnswered(key) &&
-        $.#ownBasisMoved(key, term)
-      ) {
-        $.#noteOwnChanges(key, term);
+      if (term.cardinality !== "count" && LocalDatabase.isQueryAnswered(key)) {
+        QueryAnswers.noteOwnChanges(key, term);
       }
     }
+
+    QueryAnswers.notePageOwnChanges();
 
     ReloadNotice.update(SyncStream.isStopped());
   }
@@ -1550,8 +1589,28 @@ export default class DataLayer {
 
     $.reconnectIfFollowed();
 
-    if (resumed !== null) {
+    if (resumed === null) {
+      $.#landKept();
+    } else {
       $.#resume(resumed);
+    }
+  }
+
+  // Judges the queue by what the pages mounted before the store was read said of their rows, for those
+  // whose page's copy still stands (see LocalDatabase.keepApplied).
+  static #landKept() {
+    const rowKeysByApplied = new Map();
+
+    for (const [rowKey, syncApplied] of LocalDatabase.takeApplied()) {
+      if (!rowKeysByApplied.has(syncApplied)) {
+        rowKeysByApplied.set(syncApplied, new Set());
+      }
+
+      rowKeysByApplied.get(syncApplied).add(rowKey);
+    }
+
+    for (const [syncApplied, rowKeys] of rowKeysByApplied) {
+      Batches.landIncluded(syncApplied, rowKeys);
     }
   }
 
@@ -1566,6 +1625,7 @@ export default class DataLayer {
 
     Batches.resumeFrom(resumed.seq);
     Batches.adopt(resumed.batches);
+    $.#landKept();
 
     // The rows just taken up can hold writes of a batch this tab holds unlanded, filed before the
     // move to another user's group, which promoted again would count a move twice.
@@ -1589,6 +1649,8 @@ export default class DataLayer {
 
     // And the sender of what older bundles left queued for this user.
     OldDatabases.drain();
+
+    Batches.clearReplicaCookie();
   }
 
   // Puts back the batch of an action that resumes after it stopped at Task.await/1 (see
@@ -1760,6 +1822,9 @@ export default class DataLayer {
   // client counts for itself once every one of them is marked, on whichever page and in whichever
   // tab. A count carried with no types waits for the whole pot.
   //
+  // The rows of a client holding all of them can still be behind the page: a type stays marked while
+  // the stream catches up. So the page's number comes first until then (see PageAnswers.count).
+  //
   // The key names the component, the derived field and the query it ran, spelled the way the
   // server spells it (see QuerySpelling). The query holds every value it reads, so a row argument
   // whose field the query reads changing is a query the server never counted, and misses, while
@@ -1772,13 +1837,26 @@ export default class DataLayer {
       return null;
     }
 
-    // Every count is local once the client holds every row, so no key needs spelling - unless the
-    // bundle has lazy types, whose rows the client never holds all of (see countsLocally).
-    if (LocalDatabase.isAllSynced() && !LocalDatabase.hasLazyTypes()) {
+    // Every count is local once the client holds every row and has caught up with the pages, so no key
+    // needs spelling - unless the bundle has lazy types, whose rows the client never holds all of (see
+    // countsLocally).
+    if (
+      LocalDatabase.isAllSynced() &&
+      !LocalDatabase.hasLazyTypes() &&
+      !PageAnswers.hasCounts()
+    ) {
       return null;
     }
 
     const key = `${module}/${name.value}/${QuerySpelling.spell(term)}`;
+
+    const counted = PageAnswers.count(key);
+
+    if (counted !== null) {
+      $.#shownCounts.add(key);
+
+      return counted;
+    }
 
     if (LocalDatabase.countsLocally(key)) {
       return null;
@@ -1821,51 +1899,6 @@ export default class DataLayer {
         LocalDatabase.isLazyType(type),
       )
     );
-  }
-
-  // Whether what this client's own pending writes change of the answer to the given lazy term under
-  // the given key can be other than when this was last asked: the answer, the held rows, the types held
-  // whole or the writes changed. Working that out reads every held row of the type once per batch.
-  static #ownBasisMoved(key, term) {
-    const before = LocalDatabase.ownBasis(key);
-    const types = QueryCheck.readTypes(term);
-
-    const basis = [
-      LocalDatabase.changes(),
-      Model.generation(),
-      ...types.map((type) => LocalDatabase.wasTypeSynced(type)),
-      ...Overlay.foldedOf(types),
-    ];
-
-    LocalDatabase.noteOwnBasis(key, basis);
-
-    return (
-      before === null ||
-      before.length !== basis.length ||
-      basis.some((value, index) => value !== before[index])
-    );
-  }
-
-  // Notes what this client's own pending writes change of the answer to the given lazy term under the
-  // given key, while they are told from the rows they were made on (see LocalDatabase.noteOwnRows).
-  static #noteOwnChanges(key, term) {
-    const batches = LocalDatabase.uncoveredBatches(
-      key,
-      QueryCheck.readTypes(term),
-    );
-
-    if (batches.length > 0) {
-      LocalDatabase.noteOwnRows(
-        key,
-        QueryKernel.ownChanges(
-          term,
-          LocalDatabase.queryRootIds(key),
-          batches,
-          LocalDatabase.queryOwnBatches(key),
-        ),
-        batches,
-      );
-    }
   }
 
   // The field's last ready answer kept under the given slot, read over the held rows it named, or
@@ -1915,21 +1948,12 @@ export default class DataLayer {
     // Before the carried rows, since a row created or loaded after a render that found none is the
     // answer all the same.
     if ($.#isHeldById(term)) {
-      return QueryKernel.run(term);
+      return QueryAnswers.heldById(term);
     }
 
-    if (LocalDatabase.isQueryAnswered(key)) {
-      $.#noteOwnChanges(key, term);
-
-      return QueryKernel.runIds(
-        term,
-        LocalDatabase.queryRootIds(key),
-        LocalDatabase.queryOwnIds(key),
-        LocalDatabase.queryOwnBatches(key),
-      );
-    }
-
-    return NOT_READY;
+    return LocalDatabase.isQueryAnswered(key)
+      ? QueryAnswers.lazy(key, term)
+      : NOT_READY;
   }
 
   // The ids of the rows of the given unboxed result of the given term, in order.

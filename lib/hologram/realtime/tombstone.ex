@@ -54,6 +54,7 @@ defmodule Hologram.Realtime.Tombstone do
   where `identity` is one of `{:instance, I}`, `{:session, S}`, or
   `{:user, U}`. The two shapes have different arities and are keyed
   independently in ETS, so both can coexist at the same identity level.
+  For an instance there is also the key made by `revoked_key/1`.
   """
   @spec insert(tuple, integer) :: :ok
   def insert(key, created_at) do
@@ -76,6 +77,62 @@ defmodule Hologram.Realtime.Tombstone do
       %Instance{id: id} -> {id, tombstone_key}
     end
   end
+
+  @doc """
+  Returns the time in milliseconds of the newest tombstone that refuses a receipt for the given
+  subscription key under any of the given identities, or nil when there is none.
+
+  Counts the ones a command's `delete_subscription` leaves too, unlike `revoked?/4`.
+  """
+  @spec newest({atom | tuple, String.t()}, [{atom, term}]) :: integer | nil
+  def newest({channel, cid}, identities) do
+    identities
+    |> Enum.flat_map(&[{&1, channel, cid}, {&1, channel}])
+    |> newest_of()
+  end
+
+  @doc """
+  Returns true if the given subscription key was removed at or after `valid_from` (in milliseconds)
+  under any of the given identities, by `Hologram.Realtime.unsubscribe/3` or `unsubscribe_all/2`.
+
+  `own_removals` are the removals that don't count: the time of each by its `{identity, channel, cid}`
+  or `{identity, channel}`. A removal under another key counts, and so does a later one under the same
+  key.
+
+  A command's `delete_subscription` doesn't count, since it's about the page that sent the command.
+  It leaves the same `{{:instance, id}, channel, cid}` tombstone `unsubscribe/3` does, so the key
+  made by `revoked_key/1` tells the two apart. A node on an earlier release leaves only the plain
+  tombstone for `unsubscribe/3` too, so such a removal of an instance's binding isn't seen here.
+
+  The tombstone under that key counts only when the plain one wasn't purged since. When a subscription
+  is made again with `Hologram.Realtime.subscribe/3`, a node on an earlier release purges only the
+  plain one, and the one left behind would refuse the subscription until it expires. The plain one
+  being there says nothing, since a later `delete_subscription` leaves it again.
+  """
+  @spec revoked?({atom | tuple, String.t()}, [{atom, term}], integer, %{tuple => integer}) ::
+          boolean
+  def revoked?({channel, cid}, identities, valid_from, own_removals \\ %{}) do
+    identities
+    |> Enum.flat_map(&[{&1, channel, cid}, {&1, channel}])
+    |> Enum.any?(fn key ->
+      counts_from =
+        case own_removals do
+          %{^key => own_removed_at} -> max(valid_from, own_removed_at + 1)
+          _no_own_removal -> valid_from
+        end
+
+      removed_at = removed_at(key)
+
+      removed_at != nil and removed_at >= counts_from
+    end)
+  end
+
+  @doc """
+  Returns the key of the tombstone that marks the given binding-level key of an instance as removed by
+  `Hologram.Realtime.unsubscribe/3`. It's passed through `key/1` like any other.
+  """
+  @spec revoked_key({{:instance, String.t()}, atom | tuple, String.t()}) :: tuple
+  def revoked_key({{:instance, _id}, _channel, _cid} = binding_key), do: {:revoked, binding_key}
 
   @doc """
   Starts the tombstone store process.
@@ -256,6 +313,23 @@ defmodule Hologram.Realtime.Tombstone do
       end
     end
   end
+
+  defp newest_of(tombstone_keys) do
+    tombstone_keys
+    |> Enum.flat_map(&:ets.lookup(@table_name, key(&1)))
+    |> Enum.map(fn {_key, created_at} -> created_at end)
+    |> Enum.max(fn -> nil end)
+  end
+
+  # The time of the newest removal made with Hologram.Realtime under the given key, nil when there is
+  # none or it was cancelled (see revoked?/4).
+  defp removed_at({{:instance, _id}, _channel, _cid} = key) do
+    removed_at = newest_of([revoked_key(key)])
+
+    if removed_at && !superseded_by_purge?(key(key), removed_at), do: removed_at
+  end
+
+  defp removed_at(key), do: newest_of([key])
 
   defp superseded_by_purge?(key, created_at) do
     case :ets.lookup(@purges_table_name, key) do

@@ -1986,6 +1986,19 @@ defmodule Hologram.Compiler.EncoderTest do
       assert encode_ir(ir, %Context{async?: true}) ==
                "(await Interpreter.asyncDotOperator(context.vars.my_module, Type.atom(\"my_key\")))"
     end
+
+    test "in a guard", %{ir: ir} do
+      assert encode_ir(%{ir | line: 123}, %Context{guard?: true}) ==
+               "Interpreter.guardDotOperator(context.vars.my_module, Type.atom(\"my_key\"))"
+    end
+
+    test "nested in a guard", %{ir: ir} do
+      # my_module.my_key.my_nested_key
+      nested_ir = %IR.DotOperator{left: ir, right: %IR.AtomType{value: :my_nested_key}}
+
+      assert encode_ir(nested_ir, %Context{guard?: true}) ==
+               "Interpreter.guardDotOperator(Interpreter.guardDotOperator(context.vars.my_module, Type.atom(\"my_key\")), Type.atom(\"my_nested_key\"))"
+    end
   end
 
   describe "encode_closure/2 (private, tested indirectly)" do

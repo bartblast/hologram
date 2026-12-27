@@ -3528,6 +3528,87 @@ describe("Durability", () => {
       ]);
     });
 
+    describe("a pair to take out of an inverse set", () => {
+      beforeEach(() => {
+        globalThis.Hologram.sync.model = {
+          "MyApp.Tag": {
+            attributes: {id: "id"},
+            inverses: {
+              tasks: {
+                forward: "tags",
+                reference: false,
+                sort: [],
+                toMany: true,
+                type: "MyApp.Task",
+              },
+            },
+            relationships: {},
+            serverOnly: [],
+          },
+          "MyApp.Task": {
+            attributes: {id: "id", title: "string"},
+            relationships: {
+              old_tags: {toMany: true, type: "MyApp.Tag"},
+              tags: {toMany: true, type: "MyApp.Tag"},
+            },
+            serverOnly: [],
+          },
+        };
+
+        Model.reset();
+      });
+
+      afterEach(() => {
+        Model.reset();
+      });
+
+      const removal = [
+        {id: "g1", relationship: "tasks", targetIds: ["t1"], type: "MyApp.Tag"},
+      ];
+
+      const tag = (extra) => ({
+        facts: {labels: ["l1"], tasks: ["t1", "t2"]},
+        id: "g1",
+        row: {id: "g1"},
+        type: "MyApp.Tag",
+        ...extra,
+      });
+
+      const persist = async (stored) => {
+        await Durability.open();
+        await Durability.load();
+        await Durability.persistFrame([stored], "place-1");
+        await Durability.persistFrame([], "place-2", removal);
+
+        return readAll("entities");
+      };
+
+      it("takes the whole set that reverses something else out", async () => {
+        const stored = tag({
+          inverses: {tasks: ["MyApp.Task", "old_tags"]},
+          logSeq: 7,
+        });
+
+        assert.deepStrictEqual(await persist(stored), [
+          tag({facts: {labels: ["l1"]}, inverses: {}}),
+        ]);
+      });
+
+      it("takes the pair alone out of a set that reverses the same", async () => {
+        const inverses = {tasks: ["MyApp.Task", "tags"]};
+
+        assert.deepStrictEqual(await persist(tag({inverses})), [
+          tag({facts: {labels: ["l1"], tasks: ["t2"]}, inverses}),
+        ]);
+      });
+
+      it("takes the pair alone out of a set the record says nothing of", async () => {
+        assert.deepStrictEqual(await persist(tag()), [
+          tag({facts: {labels: ["l1"], tasks: ["t2"]}}),
+        ]);
+      });
+    });
+
     it("judges a pair to take out against a record the same frame wrote", async () => {
       const written = {
         facts: {tags: ["g1", "g2"]},
@@ -3732,6 +3813,108 @@ describe("Durability", () => {
       assert.equal(Durability.mode, "memory");
       assert.equal(Durability.inFlight, 0);
       assert.notInclude(Logger.getLogs() ?? "", "durable storage stopped");
+    });
+
+    describe("with marks of a page's rows", () => {
+      const MARKS = [{indexes: [0], seq: 7}];
+
+      const storedMarks = async () =>
+        (await readAll("queue")).map(({seq, syncedWriteIndexes}) => [
+          seq,
+          syncedWriteIndexes,
+        ]);
+
+      const persist = (marks, landing = null) =>
+        Durability.persistFrame(
+          [taskRecord("t1", "Draft copy")],
+          null,
+          [],
+          null,
+          landing,
+          marks,
+        );
+
+      beforeEach(async () => {
+        await Durability.open();
+        await Durability.load();
+      });
+
+      it("adds them to the records they name, with the rows", async () => {
+        await storeBatch(7, null);
+        await storeBatch(8, null);
+
+        await persist(MARKS);
+
+        assert.deepStrictEqual(await storedMarks(), [
+          [7, [0]],
+          [8, []],
+        ]);
+
+        assert.deepStrictEqual(await readAll("entities"), [
+          taskRecord("t1", "Draft copy"),
+        ]);
+
+        assert.equal(await readMeta("seq"), 8);
+      });
+
+      it("keeps the marks the record holds, the frame's own among them", async () => {
+        const batch = new Batch(null);
+
+        for (const id of ["t1", "t2", "t3"]) {
+          batch.append({
+            entity_id: id,
+            entity_type: "MyApp.Task",
+            op: "delete",
+          });
+        }
+
+        batch.seal(7);
+
+        await writeBatches([{...batch.record(), syncedWriteIndexes: [2]}]);
+
+        await persist(MARKS, {
+          appliedSeq: 7,
+          rowKeys: new Set(["MyApp.Task t2"]),
+        });
+
+        assert.deepStrictEqual(await storedMarks(), [[7, [0, 1, 2]]]);
+      });
+
+      it("adds them to a record that has no marks field", async () => {
+        const {syncedWriteIndexes: _syncedWriteIndexes, ...older} = batchRecord(
+          7,
+          null,
+        );
+
+        await writeBatches([older]);
+        await persist(MARKS);
+
+        assert.deepStrictEqual(await storedMarks(), [[7, [0]]]);
+      });
+
+      it("puts no record the queue let go of back", async () => {
+        await persist(MARKS);
+
+        assert.deepStrictEqual(await readAll("queue"), []);
+      });
+
+      it("leaves another user's record alone", async () => {
+        await storeBatch(7, "u2");
+        await persist(MARKS);
+
+        assert.deepStrictEqual(await storedMarks(), [[7, []]]);
+      });
+
+      // They say something of the refused rows alone, unlike a frame's.
+      it("adds none when the rows are refused", async () => {
+        await storeBatch(7, null);
+        await writeMeta({actorKey: "u2"});
+
+        await persist(MARKS);
+
+        assert.deepStrictEqual(await storedMarks(), [[7, []]]);
+        assert.deepStrictEqual(await readAll("entities"), []);
+      });
     });
 
     describe("with a landing", () => {
@@ -4685,6 +4868,26 @@ describe("Durability", () => {
       });
     }
 
+    for (const [title, place, marks] of [
+      ["adds the marks of a page's rows it rewrites", "place-2", [0]],
+      ["adds no marks when it writes nothing", "place-1", []],
+    ]) {
+      it(title, async () => {
+        await seedPreviousLoad();
+        await writeBatches([batchRecord(7)]);
+        await Durability.open();
+        await Durability.load();
+
+        await Durability.repair([taskRecord("t1", "in memory")], place, null, [
+          {indexes: [0], seq: 7},
+        ]);
+
+        const [record] = await readAll("queue");
+
+        assert.deepStrictEqual(record.syncedWriteIndexes, marks);
+      });
+    }
+
     it("rewrites the rows at the same place when the store has no write id", async () => {
       await seedPreviousLoad();
       await Durability.open();
@@ -5016,6 +5219,120 @@ describe("Durability", () => {
       assert.deepStrictEqual(LocalDatabase.waitingNumbers("MyApp.Task", "t1"), {
         numbers: {server_updated_seq: 15},
         own: false,
+      });
+    });
+
+    describe("a stored inverse set", () => {
+      beforeEach(() => {
+        globalThis.Hologram.sync.model = {
+          "MyApp.Tag": {
+            attributes: {id: "id"},
+            inverses: {
+              tasks: {
+                forward: "tags",
+                reference: false,
+                sort: [],
+                toMany: true,
+                type: "MyApp.Task",
+              },
+            },
+            relationships: {},
+            serverOnly: [],
+          },
+          "MyApp.Task": {
+            attributes: {id: "id", title: "string"},
+            relationships: {
+              old_tags: {toMany: true, type: "MyApp.Tag"},
+              tags: {toMany: true, type: "MyApp.Tag"},
+            },
+            serverOnly: [],
+          },
+        };
+
+        Model.reset();
+      });
+
+      afterEach(() => {
+        Model.reset();
+      });
+
+      // The set names t2, which only `old_tags` links to g1.
+      const restoredTasks = async (extra, meta) => {
+        await seedPreviousLoad(meta);
+
+        await writeRecords([
+          {
+            facts: {tasks: ["t2"]},
+            id: "g1",
+            row: {id: "g1"},
+            type: "MyApp.Tag",
+            ...extra,
+          },
+          {
+            ...taskRecord("t1", "Draft copy"),
+            facts: {old_tags: [], tags: ["g1"]},
+          },
+          {
+            ...taskRecord("t2", "Ship it"),
+            facts: {old_tags: ["g1"], tags: []},
+          },
+        ]);
+
+        await Durability.open();
+        await Durability.load();
+
+        Durability.restore(true);
+
+        return LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g1");
+      };
+
+      it("is worked out when it reverses something else than this build's", async () => {
+        const inverses = {tasks: ["MyApp.Task", "old_tags"]};
+
+        assert.deepStrictEqual(
+          await restoredTasks({inverses}),
+          new Set(["t1"]),
+        );
+      });
+
+      // The leading tab restores before it connects, and the server's rules come after.
+      it("stays as it was worked out when the rules handed over next redefine the inverse", async () => {
+        const inverses = {tasks: ["MyApp.Task", "old_tags"]};
+
+        await restoredTasks({inverses});
+
+        const {tasks} = Model.inverses("MyApp.Tag");
+
+        LocalDatabase.workOutAddedInverses(
+          Model.replaceRules({
+            "MyApp.Tag": {
+              derived: {},
+              inverses: {tasks: {...tasks, forward: "old_tags"}},
+              operations: [],
+              policy: {},
+            },
+          }),
+        );
+
+        const [record] = LocalDatabase.records(["MyApp.Tag g1"]);
+
+        assert.deepStrictEqual(record.facts, {tasks: ["t1"]});
+        assert.deepStrictEqual(record.inverses, {
+          tasks: ["MyApp.Task", "tags"],
+        });
+      });
+
+      it("is worked out when the record says nothing of it and its rows are synced whole", async () => {
+        assert.deepStrictEqual(await restoredTasks(), new Set(["t1"]));
+      });
+
+      it("is kept when the record says nothing of it and its rows are of a lazy type", async () => {
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Task"];
+
+        assert.deepStrictEqual(
+          await restoredTasks({}, {lazyTypes: ["MyApp.Task"]}),
+          new Set(["t2"]),
+        );
       });
     });
 

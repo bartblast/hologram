@@ -13,13 +13,16 @@ defmodule Hologram.ControllerCommandIdentityTest do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Migration.History
+  alias Hologram.Realtime.InstanceToken
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
   alias Hologram.Runtime.CSRFProtection
   alias Hologram.Runtime.Session
   alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Frame
+  alias Hologram.Sync.Inverses
   alias Hologram.Test.Fixtures.Controller.Module109
+  alias Hologram.Test.Fixtures.Controller.Module114
   alias Hologram.Test.Fixtures.Entity.Module14
 
   use_module_stub :query_cache
@@ -60,10 +63,10 @@ defmodule Hologram.ControllerCommandIdentityTest do
     |> DB.create!()
   end
 
-  defp execute_command(name, params, session, client_identity) do
+  defp execute_command(module \\ Module109, name, params, session, client_identity) do
     parsed_json =
-      name
-      |> serialize_payload(params, client_identity)
+      module
+      |> serialize_payload(name, params, client_identity)
       |> Jason.decode!()
 
     :post
@@ -88,13 +91,17 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
   defp serialize_binary(binary), do: "b0#{Base.encode16(binary, case: :lower)}"
 
-  defp serialize_payload(name, params, client_identity) do
+  defp serialize_payload(module, name, params, client_identity) do
     serialized_params = serialize_pairs(params)
     serialized_client_identity = serialize_pairs(client_identity)
 
     serialized_map_data = [
       ["ainstance_id", serialize_binary("test-instance-id")],
-      ["amodule", "a#{Module109}"],
+      [
+        serialize_binary("instance_token"),
+        serialize_binary(InstanceToken.issue("test-instance-id"))
+      ],
+      ["amodule", "a#{module}"],
       ["aname", "a#{name}"],
       ["aparams", %{"t" => "m", "d" => serialized_params}],
       ["asub_receipts", %{"t" => "l", "d" => []}],
@@ -127,6 +134,16 @@ defmodule Hologram.ControllerCommandIdentityTest do
     |> Session.identity_tag()
   end
 
+  # The user entity of the fixtures declares no inverse of a to-many, so one of its attributes is
+  # taken for one.
+  defp stub_user_inverse do
+    on_exit(&Inverses.reset_cache/0)
+
+    :persistent_term.put({Inverses, nil}, %{
+      "Hologram.Test.Fixtures.Entity.Module14" => %{email: ["MyApp.Team", "members"]}
+    })
+  end
+
   test "names the user a login leaves, with the user's row" do
     user = create_user("command_identity_1@example.com")
 
@@ -151,6 +168,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     assert row["id"] == user.id
     assert row["email"] == "command_identity_1@example.com"
+    assert reply(conn)["identity"]["inverses"] == %{}
   end
 
   test "names the user a login as another user leaves, with that user's row alone" do
@@ -191,6 +209,23 @@ defmodule Hologram.ControllerCommandIdentityTest do
              reply(conn)["identity"]
   end
 
+  test "says what the inverse sets the user's row states reverse" do
+    stub_user_inverse()
+
+    user = create_user("command_identity_19@example.com")
+
+    conn =
+      execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
+        data_model_digest: Model.digest(),
+        protocol_version: Frame.protocol_version(),
+        identity_tag: tag_of(@anonymous_session)
+      })
+
+    assert reply(conn)["identity"]["inverses"] == %{
+             "Hologram.Test.Fixtures.Entity.Module14" => %{"email" => ["MyApp.Team", "members"]}
+           }
+  end
+
   test "keeps the server-only fields out of the user's row" do
     user = create_user("command_identity_2@example.com")
 
@@ -206,6 +241,29 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     refute Map.has_key?(row, "password_hash")
     refute conn.resp_body =~ "hash_3kVn"
+  end
+
+  test "names the user that middleware logs in when it redirects the command" do
+    user = create_user("command_identity_18@example.com")
+
+    conn =
+      execute_command(Module114, :my_command, %{user_id: user.id}, @anonymous_session, %{
+        data_model_digest: Model.digest(),
+        protocol_version: Frame.protocol_version(),
+        identity_tag: tag_of(@anonymous_session)
+      })
+
+    assert %{
+             "identity" => %{
+               "actorEntityId" => actor_entity_id,
+               "identityTag" => identity_tag,
+               "userRow" => _user_row
+             },
+             "redirect" => %{"to" => "https://example.com/x"}
+           } = reply(conn)
+
+    assert actor_entity_id == user.id
+    assert identity_tag == identity_tag_header(conn)
   end
 
   test "names nobody after a logout, with no row" do

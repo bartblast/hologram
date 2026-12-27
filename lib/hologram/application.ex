@@ -10,6 +10,7 @@ defmodule Hologram.Application do
   alias Hologram.Policy.Edges
   alias Hologram.Reflection
   alias Hologram.Runtime.ContentSecurityPolicy
+  alias Hologram.Sync.Inverses
   alias Hologram.Sync.Lens
   alias Hologram.Sync.Rules
   alias Hologram.WriteBatch.Body
@@ -24,6 +25,7 @@ defmodule Hologram.Application do
     Policy.reset_model_facts_cache()
     Edges.reset_index_cache()
     Rules.reset_cache()
+    Inverses.reset_cache()
 
     # An earlier start in the same VM that ran a tracer leaves its handle behind, and with that
     # tracer gone every session would be refused. A start that runs a tracer puts a new one.

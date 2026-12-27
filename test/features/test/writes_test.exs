@@ -250,6 +250,7 @@ defmodule HologramFeatureTests.WritesTest do
       actor_key: #{Jason.encode!(session_actor_key())},
       batch_id: globalThis.__batchIds[#{seq}],
       instance_id: globalThis.Hologram.instanceId,
+      instance_token: globalThis.Hologram.instanceToken,
       replica_id: #{replica_id_js},
       replica_token: #{replica_token_js},
       seq: #{seq},

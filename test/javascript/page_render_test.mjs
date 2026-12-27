@@ -21,7 +21,9 @@ import EventListeners from "../../assets/js/event_listeners.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
+import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
+import PageTransition from "../../assets/js/page_transition.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -96,8 +98,8 @@ describe("PageRender", () => {
       clock?.restore();
       clock = null;
       ActionQueue.entries = [];
-      Hologram.isMounting = false;
-      Hologram.isPageShown = false;
+      PageMount.isMounting = false;
+      PageTransition.isPageShown = false;
       PageRender.isRendering = false;
       PageRender.virtualDocument = null;
       BootState.state = "pending";
@@ -299,6 +301,7 @@ describe("PageRender", () => {
           assetManifest: {"hologram/runtime.js": "/hologram/runtime-AAAA.js"},
           chunks: ["CCCCCCCC"],
           instanceId: instanceId,
+          instanceToken: `${instanceId}-token`,
           pageDigest: "my_page_digest",
         });
 
@@ -359,7 +362,7 @@ describe("PageRender", () => {
         }
 
         App.cspNonce = null;
-        Hologram.isServedStateMounted = false;
+        PageMount.isServedStateMounted = false;
       });
 
       it("removes the runtime, chunk and page bundle scripts by their exact paths, in head and body, before the mirror", () => {
@@ -416,7 +419,7 @@ describe("PageRender", () => {
 
         BootData.read();
         // The block carries no mount data, so the page mounted with the state it was served with.
-        Hologram.isServedStateMounted = true;
+        PageMount.isServedStateMounted = true;
         stubFirstRender();
 
         PageRender.render();
@@ -476,6 +479,7 @@ describe("PageRender", () => {
         "initialChunkDigests",
         "initialPageDigest",
         "instanceId",
+        "instanceToken",
       ];
 
       const serialized = (term) =>
@@ -572,6 +576,7 @@ describe("PageRender", () => {
           csrfToken: "my_csrf_token",
           identityTag: "my_identity_tag",
           instanceId: "my_instance_id",
+          instanceToken: "my_instance_id-token",
           pageDigest: "my_page_digest",
           pageModule: serialized(servedPageModule),
           pageParams: serialized(servedPageParams),
@@ -585,7 +590,7 @@ describe("PageRender", () => {
         BootData.read();
 
         ComponentRegistry.entries = mountedRegistry;
-        Hologram.isServedStateMounted = false;
+        PageMount.isServedStateMounted = false;
         registriesRendered = [];
       });
 
@@ -600,7 +605,7 @@ describe("PageRender", () => {
         }
 
         ComponentRegistry.clear();
-        Hologram.isServedStateMounted = false;
+        PageMount.isServedStateMounted = false;
       });
 
       it("is rendered for the mirror when the page mounted with other state, and the patch goes from there to the mounted state's render", () => {
@@ -709,7 +714,7 @@ describe("PageRender", () => {
 
       it("is not rendered when the page mounted with it", () => {
         const {mirrorStub, renderPageStub} = stubFirstRender();
-        Hologram.isServedStateMounted = true;
+        PageMount.isServedStateMounted = true;
 
         PageRender.render();
 
@@ -963,7 +968,7 @@ describe("PageRender", () => {
           return PageRender.virtualDocument;
         });
 
-        Hologram.isMounting = true;
+        PageMount.isMounting = true;
 
         PageRender.render();
 
@@ -979,8 +984,8 @@ describe("PageRender", () => {
           return PageRender.virtualDocument;
         });
 
-        Hologram.isMounting = true;
-        Hologram.isPageShown = true;
+        PageMount.isMounting = true;
+        PageTransition.isPageShown = true;
 
         PageRender.render();
 
@@ -1000,7 +1005,7 @@ describe("PageRender", () => {
           return {sel: "html", data: {}, children: []};
         });
 
-        Hologram.isMounting = true;
+        PageMount.isMounting = true;
 
         PageRender.render();
 

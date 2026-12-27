@@ -70,6 +70,9 @@ export default class Model {
 
   static #entries = {};
 
+  // The inverses inversesReversing was asked for, by the type and the name of the to-many.
+  static #reversing = new Map();
+
   // Moves whenever the model's entries are read afresh, so what was worked out from them can tell
   // it is out of date.
   static #generation = 0;
@@ -285,8 +288,108 @@ export default class Model {
     return `${Interpreter.inspect(Type.atom(name))} of ${type} is set by the framework - an update can't change it`;
   }
 
+  // The names under which the given inverses reverse something else than this build's inverses of the
+  // same names do, as a Map of type -> a Set of names. The given ones are what a server, or a tab of
+  // another build, says of the sets it states (see Hologram.Sync.Inverses), as type -> name ->
+  // [source type, forward relationship]. An inverse isn't in the model digest, so a deploy can repoint
+  // one and leave the digest as it was. A name this build has no inverse by isn't among them (see
+  // LocalDatabase.knowsSet). None given, as by a server from before they were told, answers none.
+  static foreignInverses(inverses) {
+    const foreign = new Map();
+
+    for (const [type, meanings] of Object.entries(inverses ?? {})) {
+      const names = Object.entries(meanings)
+        .filter(([name, meaning]) =>
+          Model.isForeignInverse(type, name, meaning),
+        )
+        .map(([name]) => name);
+
+      if (names.length > 0) {
+        foreign.set(type, new Set(names));
+      }
+    }
+
+    return foreign;
+  }
+
   static inverses(type) {
     return Model.entry(type).inverses;
+  }
+
+  // The inverses of a to-many that reverse the given relationship of the given type, each as the type
+  // of the row holding it, which is the relationship's target, and its name there. None for a to-one,
+  // or when this build carries only one of the two types.
+  static inversesReversing(type, relationship) {
+    if (!Model.isEntityType(type)) {
+      return [];
+    }
+
+    const target = Model.own(Model.relationships(type) ?? {}, relationship);
+
+    if (!target?.toMany || !Model.isEntityType(target.type)) {
+      return [];
+    }
+
+    const key = `${type} ${relationship}`;
+
+    let reversing = Model.#reversing.get(key);
+
+    if (reversing === undefined) {
+      reversing = Object.entries(Model.inverses(target.type))
+        .filter(
+          ([_name, inverse]) =>
+            !inverse.reference &&
+            inverse.forward === relationship &&
+            inverse.type === type,
+        )
+        .map(([name]) => ({name, type: target.type}));
+
+      Model.#reversing.set(key, reversing);
+    }
+
+    return reversing;
+  }
+
+  // Whether the given meaning, [source type, forward relationship], isn't what this build's inverse of
+  // the given name reverses (see foreignInverses). False for a name this build has no inverse by.
+  static isForeignInverse(type, name, [sourceType, forward]) {
+    if (!Model.isEntityType(type)) {
+      return false;
+    }
+
+    const inverse = Model.own(Model.inverses(type), name);
+
+    return (
+      inverse !== undefined &&
+      (inverse.type !== sourceType || inverse.forward !== forward)
+    );
+  }
+
+  // The derived field a permission check reads under the given name, or null for a name that is no
+  // derived field to the rules in force: the one those rules were written against, which isn't the
+  // tab's own when a deploy redefined it, or gave its name to an inverse (see replaceRules).
+  static checkedDerivedField(type, name) {
+    const {redefinedDerived, redefinedInverses} = Model.entry(type);
+
+    if (Object.hasOwn(redefinedInverses, name)) {
+      return null;
+    }
+
+    return Model.own(redefinedDerived, name) ?? Model.derivedField(type, name);
+  }
+
+  // The inverse a permission check reads under the given name, or undefined for a name that is no
+  // inverse to the rules in force: the one those rules were written against, which isn't the tab's
+  // own when a deploy repointed it, or gave its name to a derived field (see replaceRules). One that
+  // isn't the tab's own has isRedefined set, and no sets filed under the name are its rows.
+  static checkedInverse(type, name) {
+    const {inverses, redefinedDerived, redefinedInverses} = Model.entry(type);
+
+    if (Object.hasOwn(redefinedDerived, name)) {
+      return undefined;
+    }
+
+    return Model.own(redefinedInverses, name) ?? Model.own(inverses, name);
   }
 
   // Whether this build carries the given entity type - the client's answer to the server's
@@ -327,6 +430,10 @@ export default class Model {
       frameworkFields: baked.frameworkFields ?? [],
       inverses: baked.inverses ?? {},
       policy: Model.readPolicy(baked.policy),
+      redefinedDerived: Model.#withIntegerLiterals(
+        baked.redefinedDerived ?? {},
+      ),
+      redefinedInverses: baked.redefinedInverses ?? {},
       relationships: baked.relationships,
       serverOnly: new Set(baked.serverOnly),
     };
@@ -379,13 +486,16 @@ export default class Model {
 
   // The type a chain of relationships leads to from the given type - what a path's last name is an
   // attribute of. A relationship leads to the type its rows are, so the chain may pass through a
-  // to-many or an inverse as well as a to-one.
-  static pathTarget(type, relationshipNames) {
+  // to-many or an inverse as well as a to-one. The inverses are the tab's own, or, for a permission
+  // check, the ones its rules read (see checkedInverse).
+  static pathTarget(type, relationshipNames, {isCheck = false} = {}) {
     return relationshipNames.reduce(
       (current, name) =>
         (
           Model.own(Model.relationships(current), name) ??
-          Model.own(Model.inverses(current), name)
+          (isCheck
+            ? Model.checkedInverse(current, name)
+            : Model.own(Model.inverses(current), name))
         ).type,
       type,
     );
@@ -642,18 +752,37 @@ export default class Model {
   // pages reach, so a type it leaves out declares no rule and no role.
   //
   // A type this client holds takes the entry's rules and verdict entries, and its operations,
-  // derived fields and inverses join the ones the bundle baked - added or redefined, never taken
-  // away, because the bundle's own code can still ask about an operation or read a field the new
-  // build dropped. An operation left without rules is denied, which is what the new build answers
-  // for it. A type the client holds that the entries leave out keeps everything but its rules and
-  // verdict entries, which go, the server's default deny. A type the client does not hold is taken
-  // whole: rules a deploy added can read a type the bundle never carried, and a derived field
-  // redefined can lead to one, whose rows arrive with them. Its defaults and constraints arrive
-  // serialized, since a frame carries JSON where the bundle spells their terms as JavaScript, and
-  // are taken in as the bundle would have baked them. Every other part of a held entry stays the
-  // bundle's - the model is the same, which is what the handshake checked before sending these.
+  // derived fields and inverses join the ones the bundle baked - never taken away, because the
+  // bundle's own code can still ask about an operation or read a field the new build dropped. An
+  // operation left without rules is denied, which is what the new build answers for it. A type the
+  // client holds that the entries leave out keeps everything but its rules and verdict entries,
+  // which go, the server's default deny. A type the client does not hold is taken whole: rules a
+  // deploy added can read a type the bundle never carried, and a derived field redefined can lead
+  // to one, whose rows arrive with them. Its defaults and constraints arrive serialized, since a
+  // frame carries JSON where the bundle spells their terms as JavaScript, and are taken in as the
+  // bundle would have baked them. Every other part of a held entry stays the bundle's - the model
+  // is the same, which is what the handshake checked before sending these.
+  //
+  // A derived field or an inverse the client holds stays as it is, and so does which of the two its
+  // name is: a deploy can redefine one with the model left the same, and the sets filed under an
+  // inverse's name, the deltas moving them and the pages reading either all go by the tab's own. The
+  // rules go by the entry's, so those are kept apart for permission checks (see checkedDerivedField
+  // and checkedInverse), until the next rules.
+  //
+  // Answers the inverses of a to-many the entries added, each as the type of the row holding it and
+  // its name there. Held rows have no sets filed under them yet (see
+  // LocalDatabase.workOutAddedInverses).
   static replaceRules(entries) {
     const model = globalThis.Hologram.sync.model;
+
+    const added = Object.entries(entries).flatMap(([type, {inverses}]) =>
+      Object.entries(inverses ?? {})
+        .filter(
+          ([name, inverse]) =>
+            !inverse.reference && !Model.#holdsComputed(model[type], name),
+        )
+        .map(([name]) => ({name, type})),
+    );
 
     for (const [type, held] of Object.entries(model)) {
       const entry = entries[type];
@@ -661,13 +790,21 @@ export default class Model {
       model[type] = entry
         ? {
             ...held,
-            derived: {...held.derived, ...entry.derived},
+            derived: {
+              ...held.derived,
+              ...Model.#newComputed(held, entry.derived),
+            },
             formerUpdateNames: Model.#formerUpdateNames(held, entry),
-            inverses: {...held.inverses, ...entry.inverses},
+            inverses: {
+              ...held.inverses,
+              ...Model.#newComputed(held, entry.inverses),
+            },
             operations: [
               ...new Set([...(held.operations ?? []), ...entry.operations]),
             ].sort(),
             policy: entry.policy,
+            redefinedDerived: Model.#redefinedDerived(held, entry),
+            redefinedInverses: Model.#redefinedInverses(held, entry),
             updateNames: entry.updateNames,
             verdicts: entry.verdicts,
           }
@@ -675,6 +812,8 @@ export default class Model {
             ...held,
             formerUpdateNames: Model.#formerUpdateNames(held, null),
             policy: {},
+            redefinedDerived: {},
+            redefinedInverses: {},
             updateNames: undefined,
             verdicts: {},
           };
@@ -685,6 +824,8 @@ export default class Model {
     }
 
     Model.reset();
+
+    return added;
   }
 
   // How many times the model's entries have been read afresh: a value worked out from the model is
@@ -696,6 +837,7 @@ export default class Model {
   static reset() {
     Model.#entries = {};
     Model.#generation += 1;
+    Model.#reversing = new Map();
   }
 
   // The model entries this client holds, in the shape a server hands them over in (see
@@ -1189,6 +1331,51 @@ export default class Model {
     ]
       .filter((name) => !current.includes(name))
       .sort();
+  }
+
+  // Whether the held entry has a derived field or an inverse of the given name. The held entry is
+  // undefined for a type the client doesn't hold.
+  static #holdsComputed(held, name) {
+    return (
+      Object.hasOwn(held?.derived ?? {}, name) ||
+      Object.hasOwn(held?.inverses ?? {}, name)
+    );
+  }
+
+  // The given derived fields or inverses an entry hands over under names the held entry has neither
+  // by.
+  static #newComputed(held, handed) {
+    return Object.fromEntries(
+      Object.entries(handed ?? {}).filter(
+        ([name]) => !Model.#holdsComputed(held, name),
+      ),
+    );
+  }
+
+  // The entry's derived fields under names the client holds, as a derived field or an inverse. One
+  // defined as the held one is among them, since it answers the same.
+  static #redefinedDerived(held, entry) {
+    return Object.fromEntries(
+      Object.entries(entry.derived ?? {}).filter(([name]) =>
+        Model.#holdsComputed(held, name),
+      ),
+    );
+  }
+
+  // The entry's inverses under names the client holds as a derived field, or as an inverse that
+  // reverses something else.
+  static #redefinedInverses(held, entry) {
+    return Object.fromEntries(
+      Object.entries(entry.inverses ?? {})
+        .filter(([name, {forward, type}]) => {
+          const own = Model.own(held.inverses ?? {}, name);
+
+          return own === undefined
+            ? Model.#holdsComputed(held, name)
+            : own.type !== type || own.forward !== forward;
+        })
+        .map(([name, inverse]) => [name, {...inverse, isRedefined: true}]),
+    );
   }
 
   // The client's Hologram.Policy.framework_operations/1, read off the raw baked entry: a job type is

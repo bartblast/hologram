@@ -161,6 +161,13 @@ export default class PageCode {
     return $.#registeredPageModules.has(pageModule.value);
   }
 
+  // The digests of the chunks this document was told of that have loaded.
+  static loadedChunkDigests() {
+    return Array.from($.chunkDigests).filter((digest) =>
+      ScriptRegistry.isLoaded([digest]),
+    );
+  }
+
   // Adds the given digests to the chunks this document was told of (see chunkDigests).
   static noteChunks(digests) {
     digests.forEach((digest) => $.chunkDigests.add(digest));

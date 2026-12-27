@@ -487,6 +487,28 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
     end
   end
 
+  describe "native value equality" do
+    feature "values for the same element are equal", %{session: session} do
+      session
+      |> visit(NativeValuesPage)
+      |> click(button("Compare elements"))
+      |> assert_text(
+        css("#result"),
+        "[same: {true, true, true, true, true}, other: {false, false, false, false, false}, uniq_count: 2]"
+      )
+    end
+
+    feature "element kept in state equals the one read again later", %{session: session} do
+      session
+      |> visit(NativeValuesPage)
+      |> click(button("Store element"))
+      |> assert_text(css("#result"), ":stored")
+      |> collect_garbage()
+      |> click(button("Compare stored element"))
+      |> assert_text(css("#result"), "{true, false}")
+    end
+  end
+
   describe "native value lifetime" do
     feature "element is released once it's removed and no term holds it", %{session: session} do
       session

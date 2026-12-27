@@ -981,6 +981,15 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Blocks until the gate `hold_traffic_on_load/2` armed for the document shown holds a write request
+  or its answer, then returns the `session`. The page has taken up its stored writes by then.
+  """
+  @spec await_write_on_hold(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_write_on_hold(session) do
+    await_script(session, "return globalThis.__hologramWriteGate?.holding === true;")
+  end
+
+  @doc """
   Holds every read and write of this browser's local store that touches its rows or its place, in
   every tab, until `unblock_store/1`, then returns the `session`. Armed again while it holds, it
   holds on as it is.
@@ -1420,9 +1429,6 @@ defmodule HologramFeatureTests.Helpers do
   one, with the rows the new identity's stream brings applied before the batch's answer. A frame
   of the old identity's stream would mark the batch as landed, and whether one gets through before
   the refusal depends on timing.
-
-  Only a new document's own scripts run before what it loads, so this goes through the browser's
-  DevTools rather than the page.
   """
   @spec hold_resent_answers_on_load(Wallaby.Session.t(), String.t()) :: Wallaby.Session.t()
   def hold_resent_answers_on_load(session, replica_id) do
@@ -1466,13 +1472,7 @@ defmodule HologramFeatureTests.Helpers do
     })();
     """
 
-    {:ok, _response} =
-      HTTPClient.request(:post, session.session_url <> "/goog/cdp/execute", %{
-        cmd: "Page.addScriptToEvaluateOnNewDocument",
-        params: %{source: script}
-      })
-
-    session
+    run_on_load(session, script)
   end
 
   @doc """
@@ -1498,6 +1498,56 @@ defmodule HologramFeatureTests.Helpers do
     """
 
     Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Arms, for every document this tab loads from now on, a gate on its write requests, and drops
+  every sync frame its stream brings. Returns the `session`. `release_writes/1` opens the gate of
+  the document shown, and the frames stay dropped.
+
+  With `:answers`, a request goes out and its answer is held. With `:requests`, the request itself
+  is held. `await_write_on_hold/1` waits for either.
+
+  What it buys a test: a browser whose local database stays empty, so every row it shows is its
+  page's, and which a new page load doesn't let through to the server either.
+  """
+  @spec hold_traffic_on_load(Wallaby.Session.t(), :answers | :requests) :: Wallaby.Session.t()
+  def hold_traffic_on_load(session, held) when held in [:answers, :requests] do
+    script = """
+    (() => {
+      const realFetch = globalThis.fetch.bind(globalThis);
+      const gate = {};
+
+      gate.gate = new Promise((resolve) => {
+        gate.release = resolve;
+      });
+
+      globalThis.__hologramWriteGate = gate;
+
+      globalThis.fetch = async (url, opts = {}) => {
+        if (typeof url !== "string" || !url.endsWith("/hologram/write")) {
+          return realFetch(url, opts);
+        }
+
+        const answer = #{held == :answers} ? await realFetch(url, opts) : null;
+
+        gate.holding = true;
+        await gate.gate;
+
+        return answer ?? realFetch(url, opts);
+      };
+
+      globalThis.EventSource = class extends globalThis.EventSource {
+        addEventListener(type, listener, ...rest) {
+          if (type !== "sync_deltas" && type !== "synced") {
+            super.addEventListener(type, listener, ...rest);
+          }
+        }
+      };
+    })();
+    """
+
+    run_on_load(session, script)
   end
 
   @doc """
@@ -2866,6 +2916,18 @@ defmodule HologramFeatureTests.Helpers do
         newest_seq -> do_await_log_settled(newest_seq, current_time())
       end
     end
+  end
+
+  # Only a new document's own scripts run before what it loads, so this goes through the browser's
+  # DevTools rather than the page.
+  defp run_on_load(session, script) do
+    {:ok, _response} =
+      HTTPClient.request(:post, session.session_url <> "/goog/cdp/execute", %{
+        cmd: "Page.addScriptToEvaluateOnNewDocument",
+        params: %{source: script}
+      })
+
+    session
   end
 
   # The sorted ids of the rows of the given entity type in this browser's stored database.

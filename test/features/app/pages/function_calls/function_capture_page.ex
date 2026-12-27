@@ -35,6 +35,7 @@ defmodule HologramFeatureTests.FunctionCalls.FunctionCapturePage do
       <button $click="partially_applied_remote_erlang_function_capture"> Partially applied remote Erlang function capture </button>
       <button $click="vars_scoping"> Vars scoping </button>
       <button $click="closure"> Closure </button>
+      <button $click="passed_next_to_match"> Passed next to a match </button>
       <button $click="arity_invalid_called_with_no_args"> Arity invalid, called with no args </button>
       <button $click="arity_invalid_called_with_single_arg"> Arity invalid, called with single arg </button>
       <button $click="arity_invalid_called_with_multple_args"> Arity invalid, called with multiple args </button>
@@ -145,6 +146,12 @@ defmodule HologramFeatureTests.FunctionCalls.FunctionCapturePage do
     result = local_fun_2(fun_capture)
 
     put_state(component, :result, result)
+  end
+
+  def action(:passed_next_to_match, _params, component) do
+    result = Enum.map(items = wrap_term([5, 6]), &(&1 + 1))
+
+    put_state(component, :result, {result, items})
   end
 
   def action(:arity_invalid_called_with_no_args, _params, _component) do

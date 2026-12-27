@@ -5022,13 +5022,11 @@ describe("Erlang", () => {
 
       // Client-only mechanics, no Elixir consistency test counterpart
       it("keeps the native object of a decoded reference after the first reference is gone", async () => {
-        const object = {a: 1};
-
         // Term to binary, by hand: 131 - VERSION_NUMBER, 90 - NEWER_REFERENCE_EXT, 0, 3 - number of
         // ID words, 119 - SMALL_ATOM_UTF8_EXT, node name length, node name, creation (4 bytes), ID
         // words (4 bytes each)
         const binary = (() => {
-          const ref = ERTS.registerNativeObject(object);
+          const ref = ERTS.registerNativeObject({a: 1});
           const nodeName = new TextEncoder().encode(ref.node);
           const numbers = new DataView(new ArrayBuffer(16));
 
@@ -5051,7 +5049,7 @@ describe("Erlang", () => {
         const copy = await binary_to_term(binary);
         await collectGarbage();
 
-        assert.strictEqual(ERTS.nativeObjectRegistry.get(copy), object);
+        assert.deepStrictEqual(ERTS.nativeObjectRegistry.get(copy), {a: 1});
       });
 
       it("raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node", async () => {
@@ -11674,16 +11672,14 @@ describe("Erlang", () => {
 
     // Client-only mechanics, no Elixir consistency test counterpart
     it("keeps the native object after the first reference is gone", async () => {
-      const object = {a: 1};
-
       const copy = (() =>
         list_to_ref(
-          Erlang["ref_to_list/1"](ERTS.registerNativeObject(object)),
+          Erlang["ref_to_list/1"](ERTS.registerNativeObject({a: 1})),
         ))();
 
       await collectGarbage();
 
-      assert.strictEqual(ERTS.nativeObjectRegistry.get(copy), object);
+      assert.deepStrictEqual(ERTS.nativeObjectRegistry.get(copy), {a: 1});
     });
 
     it("invalid textual representation of reference (missing parts)", () => {

@@ -132,6 +132,33 @@ defmodule Hologram.ExJsConsistency.TryTest do
         end
       end
     end
+
+    test "moves on to the next catch clause when a guard raises" do
+      result =
+        try do
+          throw([])
+        catch
+          x when hd(x) === 1 -> :first
+          _x -> :second
+        end
+
+      assert result == :second
+    end
+
+    test "re-propagates the original error when a guard raises and no other catch clause matches" do
+      thrown =
+        try do
+          try do
+            throw([])
+          catch
+            x when hd(x) === 1 -> :first
+          end
+        catch
+          value -> {:rethrown, value}
+        end
+
+      assert thrown == {:rethrown, []}
+    end
   end
 
   describe "__STACKTRACE__" do
@@ -171,6 +198,22 @@ defmodule Hologram.ExJsConsistency.TryTest do
         end
 
       assert result == :else_two
+    end
+
+    test "moves on to the next else clause when a guard raises" do
+      value = wrap_term([])
+
+      result =
+        try do
+          value
+        else
+          x when hd(x) === 1 -> :first
+          _x -> :second
+        after
+          nil
+        end
+
+      assert result == :second
     end
 
     test "raises TryClauseError when no else clause matches" do
