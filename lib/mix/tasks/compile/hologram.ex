@@ -861,7 +861,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       # was built from, when a module it carries was edited or had its waiting functions or copies
       # changed, or when its file is gone. The client config it sets is one of its inputs (see
       # Hologram.Compiler.client_config/0): the pages carry none of it. Asked before the pages are
-      # partitioned, since the pages with an atom list name the runtime's atoms.
+      # partitioned, since the pages that look up atoms name the runtime's atoms.
       client_config = Compiler.client_config()
 
       runtime_bundle_kept? =
@@ -1006,8 +1006,8 @@ defmodule Mix.Tasks.Compile.Hologram do
           subsystems: subsystems
         )
 
-      # The runtime's entry file, none for a kept bundle, and the names it brings to the atom lists of
-      # the pages (see Hologram.Compiler.list_runtime_body_atoms/2).
+      # The runtime's entry file, none for a kept bundle, and the names of its atoms, which the pages
+      # and the chunks that look up atoms list (see Hologram.Compiler.list_runtime_body_atoms/2).
       {runtime_entry_files_info, runtime_body_atoms} =
         if runtime_bundle_kept? do
           {[], cache.runtime.body_atoms}
@@ -1033,7 +1033,10 @@ defmodule Mix.Tasks.Compile.Hologram do
         end
 
       chunk_entry_file_opts =
-        Keyword.put(entry_file_opts, :runtime_js_binding_modules, runtime_js_binding_modules)
+        Keyword.merge(entry_file_opts,
+          runtime_js_binding_modules: runtime_js_binding_modules,
+          shared_body_atoms: runtime_body_atoms
+        )
 
       # Listed on the full graph: the pages' graph has lost the runtime's MFAs.
       pattern_makers = CallGraph.list_pattern_makers(call_graph)
@@ -1066,6 +1069,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           js_bindings_changed?:
             runtime_js_bindings_changed?(cache.runtime, runtime_js_binding_modules),
           js_fingerprints: js_fingerprints,
+          runtime_atoms_changed?: runtime_atoms_changed?(cache.runtime, runtime_body_atoms),
           static_dir: opts[:static_dir]
         )
 
@@ -2236,7 +2240,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   # (see async_changed_modules/3 and copy_changed_modules/2), whose files it read are unchanged (see
   # Hologram.Compiler.js_inputs_changed?/2) and whose bundle can be served from the static dir (see
   # Hologram.Compiler.usable_bundle?/2), unless the JS imports the runtime registers changed: a
-  # chunk leaves those out, as a page does. Every struct type has a chunk, so an edit of a struct
+  # chunk leaves those out, as a page does. A chunk that looks up atoms lists the runtime's, so it's
+  # rebuilt too when those changed. Every struct type has a chunk, so an edit of a struct
   # module that changes no waiting rebuilds the chunks that carry it and no other. None without a
   # state.
   defp keep_chunk_bundles(nil, _chunks, _reaching_modules, _inputs), do: %{}
@@ -2251,6 +2256,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           kept_chunks.mfas_by_signature[signature] == mfas,
           modules = page_state_modules(mfas),
           MapSet.disjoint?(modules, reaching_modules),
+          not (inputs[:runtime_atoms_changed?] and Compiler.looks_up_atoms?(mfas)),
           not Compiler.js_inputs_changed?(bundle_info.js_inputs, inputs[:js_fingerprints]),
           Compiler.usable_bundle?(bundle_info, inputs[:static_dir]),
           into: %{} do
@@ -2854,6 +2860,13 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   defp runtime_analysis(_kept_runtime, call_graph, false) do
     CallGraph.runtime_analysis(call_graph)
+  end
+
+  # Without a state the names the kept chunks were built with are unknown, so they count as changed.
+  defp runtime_atoms_changed?(nil, _runtime_body_atoms), do: true
+
+  defp runtime_atoms_changed?(kept_runtime, runtime_body_atoms) do
+    kept_runtime.body_atoms != runtime_body_atoms
   end
 
   defp runtime_js_bindings_changed?(nil, _js_binding_modules), do: false

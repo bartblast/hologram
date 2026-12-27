@@ -510,6 +510,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # rebuilt with the runtime.
   @page_looking_up_atoms Module23
 
+  # Matches a bundle that lists an atom which only Hologram's own JavaScript names.
+  @runtime_atom_listed ~r/registerAtoms\(\[[^\]]*Elixir\.Hologram\.Template\.TrustedHTML/
+
   # An implementation of String.Chars for a struct of the test build that no page and no runtime
   # function names, so that only the chunks reach it, and the struct.
   @chunk_only_impl String.Chars.Hologram.Test.Fixtures.Compiler.CallGraph.Module12
@@ -1353,6 +1356,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
   defp page_bundle_js(page_module) do
     {:ok, page_state} = PLT.get(cache_state().pages_plt, page_module)
     File.read!(page_state.bundle_info.static_bundle_path)
+  end
+
+  # The path of the chunk bundle that carries the chunk-only implementation.
+  defp chunk_only_impl_path do
+    chunks = cache_state().chunks
+    [signature] = signatures_carrying(chunks, @chunk_only_impl)
+
+    chunks.bundle_infos[signature].static_bundle_path
   end
 
   # Compiles, and returns the entries of the bundles it built.
@@ -6599,7 +6610,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "dumps the compile state with the bundles it built", %{opts: opts} do
       run(opts)
 
-      {3, compile_state} = load_compile_state_dump(opts)
+      {4, compile_state} = load_compile_state_dump(opts)
       state = cache_state()
 
       assert compile_state.pages == PLT.get_all(state.pages_plt)
@@ -6622,7 +6633,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
 
-      {3, compile_state} = load_compile_state_dump(opts)
+      {4, compile_state} = load_compile_state_dump(opts)
       assert compile_state.pending_pages == pending_pages
     end
 
@@ -6840,7 +6851,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) ==
                @num_pages + 1 + num_chunk_bundles()
 
-      assert {3, _compile_state} = load_compile_state_dump(opts)
+      assert {4, _compile_state} = load_compile_state_dump(opts)
     end
 
     # Stands for a compile killed between the call graph dump and the module info dump: the graph
@@ -6948,7 +6959,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       %{js_input_paths: js_input_paths, pages_plt: pages_plt, runtime: runtime} = cache_state()
       {:ok, page_state} = PLT.get(pages_plt, Module3)
-      {3, compile_state} = load_compile_state_dump(opts)
+      {4, compile_state} = load_compile_state_dump(opts)
 
       fixture_paths =
         Enum.map(
@@ -8461,7 +8472,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert Enum.sort(built -- [:runtime]) == Enum.sort(list_test_pages())
       assert page_state(Module1).lists_atoms?
       refute page_state(Module1).looks_up_atoms?
+
+      # The runtime lists its atoms itself, once, so no page does.
+      runtime_js = File.read!(cache_state().runtime.bundle_info.static_bundle_path)
+      assert runtime_js =~ @runtime_atom_listed
+
       assert page_bundle_js(Module1) =~ "registerAtoms("
+      refute page_bundle_js(Module1) =~ @runtime_atom_listed
+      refute page_bundle_js(@page_looking_up_atoms) =~ @runtime_atom_listed
     end
 
     test "every page lists its atoms once a chunk looks up atoms", %{opts: opts} do
@@ -8484,7 +8502,40 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute :runtime in built
       assert Enum.all?(list_test_pages(), &(&1 in [@page_looking_up_atoms | built]))
       assert page_state(Module1).lists_atoms?
+
+      # The chunk lists the runtime's atoms, so the page lists only its own.
+      assert File.read!(chunk_only_impl_path()) =~ @runtime_atom_listed
       assert page_bundle_js(Module1) =~ "registerAtoms("
+      refute page_bundle_js(Module1) =~ @runtime_atom_listed
+    end
+
+    test "a chunk that looks up atoms is rebuilt when the runtime's atoms changed", %{opts: opts} do
+      run(opts)
+
+      CallGraph.add_edge(
+        cache_state().call_graph,
+        {@chunk_only_impl, :to_string, 1},
+        {:erlang, :_existing_atom, 1}
+      )
+
+      fake_edit(Module7)
+      run(opts)
+
+      chunk_js = File.read!(chunk_only_impl_path())
+
+      # The runtime is rebuilt with the atoms it had, so nothing the chunk lists changed.
+      File.rm!(cache_state().runtime.bundle_info.static_bundle_path)
+      assert run_recording_built(opts) == [:runtime, @page_looking_up_atoms]
+
+      # As if the runtime on disk had been built with other atoms.
+      Cache.put_runtime(%{cache_state().runtime | body_atoms: ["old_runtime_atom"]})
+      File.rm!(cache_state().runtime.bundle_info.static_bundle_path)
+
+      File.write!(chunk_only_impl_path(), "stale")
+
+      # The pages that list only their own atoms are kept.
+      assert run_recording_built(opts) == [:runtime, :chunks, @page_looking_up_atoms]
+      assert File.read!(chunk_only_impl_path()) == chunk_js
     end
 
     test "a run with no changes copies no module info", %{opts: opts} do

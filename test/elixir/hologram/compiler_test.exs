@@ -1232,7 +1232,7 @@ defmodule Hologram.CompilerTest do
       refute String.contains?(result, "registerAtoms")
     end
 
-    test "registers its atoms and the runtime's, each once and in order, when told to", %{
+    test "registers its atoms without the runtime's when only another script looks up atoms", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
     } do
@@ -1243,6 +1243,26 @@ defmodule Hologram.CompilerTest do
           erlang_info_plt: erlang_info_plt,
           js_dir: @js_dir,
           list_atoms?: true,
+          shared_body_atoms: ["shared"]
+        )
+
+      names = registered_atoms(result)
+
+      assert "put_state" in names
+      refute "shared" in names
+    end
+
+    test "registers its atoms and the runtime's, each once and in order, when it looks up atoms",
+         %{
+           erlang_info_plt: erlang_info_plt,
+           ir_plt: ir_plt
+         } do
+      mfas = [{Module24, :action, 3}, {:erlang, :_existing_atom, 1}]
+
+      result =
+        build_page_js(mfas, ir_plt, @mfa_sets,
+          erlang_info_plt: erlang_info_plt,
+          js_dir: @js_dir,
           shared_body_atoms: ["zzz", "put_state", "a \"quoted\" one"]
         )
 
@@ -5152,6 +5172,31 @@ defmodule Hologram.CompilerTest do
       refute "action_24a" in names
     end
 
+    test "registers the runtime's atoms too only when it looks up atoms", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      mfas = [{Module24, :action, 3}]
+
+      opts = [
+        erlang_info_plt: erlang_info_plt,
+        js_dir: @js_dir,
+        shared_body_atoms: ["put_state", "shared"]
+      ]
+
+      without_lookup = build_chunk_js(mfas, ir_plt, @mfa_sets, opts)
+
+      with_lookup =
+        build_chunk_js([{:erlang, :_existing_atom, 1} | mfas], ir_plt, @mfa_sets, opts)
+
+      refute "shared" in registered_atoms(without_lookup)
+
+      names = registered_atoms(with_lookup)
+
+      assert "shared" in names
+      assert Enum.count(names, &(&1 == "put_state")) == 1
+    end
+
     test "registers nothing when its function bodies name no atom", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
@@ -8057,6 +8102,34 @@ defmodule Hologram.CompilerTest do
       assert checks_with_plt == 0
     end
 
+    @tag :tmp_dir
+    test "registers its atoms only when it looks up atoms", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt,
+      tmp_dir: tmp_dir
+    } do
+      mfas = [{Module24, :action, 3}]
+      opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir, subsystems: [:data_layer]]
+
+      without_lookup = build_runtime_js(mfas, ir_plt, @mfa_sets, [], opts)
+
+      with_lookup =
+        build_runtime_js([{:erlang, :_existing_atom, 1} | mfas], ir_plt, @mfa_sets, [], opts)
+
+      refute without_lookup =~ "registerAtoms"
+
+      names = registered_atoms(with_lookup)
+
+      # One that a function body names, and one that Hologram's own JS makes.
+      assert "put_state" in names
+      assert "Elixir.Hologram.Template.TrustedHTML" in names
+
+      entry_file_path = Path.join(tmp_dir, "runtime.entry.js")
+      File.write!(entry_file_path, with_lookup)
+
+      assert list_runtime_body_atoms(entry_file_path, @js_dir) == names
+    end
+
     test "renders the port that styles ANSI codes only when it's reached", %{
       call_graph: call_graph,
       erlang_info_plt: erlang_info_plt,
@@ -10345,7 +10418,7 @@ defmodule Hologram.CompilerTest do
       assert compiled_module_js(every_copy_js, Module24) =~ copy_js
     end
 
-    test "gives each page the atom list with the shared names", %{
+    test "gives the shared names only to the page that looks up atoms", %{
       ir_plt: ir_plt,
       mfas_by_page: mfas_by_page,
       opts: opts
@@ -10353,23 +10426,28 @@ defmodule Hologram.CompilerTest do
       tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "create_page_entry_files_5_atoms"])
       clean_dir(tmp_dir)
 
+      [{looking_up_page, mfas} | other_mfas_by_page] =
+        Enum.map(mfas_by_page, fn {page_module, mfas} ->
+          {page_module, List.delete(mfas, {:erlang, :_existing_atom, 1})}
+        end)
+
       result =
         create_page_entry_files(
-          mfas_by_page,
+          [{looking_up_page, [{:erlang, :_existing_atom, 1} | mfas]} | other_mfas_by_page],
           ir_plt,
           @mfa_sets,
           MapSet.new(),
           Keyword.merge(opts, list_atoms?: true, shared_body_atoms: ["shared"], tmp_dir: tmp_dir)
         )
 
-      assert Enum.all?(result, fn {_page_module, entry_file_path} ->
-               atoms =
-                 entry_file_path
-                 |> File.read!()
-                 |> registered_atoms()
+      pages_with_shared_names =
+        for {page_module, entry_file_path} <- result,
+            js = File.read!(entry_file_path),
+            "shared" in registered_atoms(js),
+            do: page_module
 
-               "shared" in atoms
-             end)
+      assert length(result) > 1
+      assert pages_with_shared_names == [looking_up_page]
     end
 
     test "renders the module metadata from the given map", %{
@@ -14595,7 +14673,7 @@ defmodule Hologram.CompilerTest do
       assert length(kept) == length(page_modules)
     end
 
-    test "rebuilds only the pages with an atom list when the runtime bundle isn't kept",
+    test "rebuilds only the pages that look up atoms when the runtime bundle isn't kept",
          context do
       [own_page, listed_page | _rest] = context.page_modules
 
@@ -14648,6 +14726,28 @@ defmodule Hologram.CompilerTest do
 
       assert Enum.sort(rebuilt) == Enum.sort(other_pages)
       assert Enum.map(kept, &elem(&1, 0)) == [listed_page]
+    end
+
+    test "keeps the pages that list only their own atoms when the runtime bundle isn't kept",
+         context do
+      [own_page | other_pages] = context.page_modules
+
+      update_page_state(context.pages_plt, own_page, %{lists_atoms?: true, looks_up_atoms?: true})
+      Enum.each(other_pages, &update_page_state(context.pages_plt, &1, %{lists_atoms?: true}))
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(
+          context.page_modules,
+          context.call_graph_without_runtime_mfas,
+          list_atoms?: true,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          runtime_bundle_kept?: false,
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [own_page]
+      assert length(kept) == length(other_pages)
     end
 
     test "rebuilds the pending pages although nothing reaches them", %{

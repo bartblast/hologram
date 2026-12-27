@@ -38,8 +38,10 @@ defmodule Hologram.Compiler.Cache do
   # Bumped when the compile state's shape changes, the shape of the parts forget_bundles/0 forgets
   # included: a dump of another version is not loaded. The bundle inputs, which the compile state
   # holds, don't cover an upgrade of Hologram: a VM still running the old code can compile after the
-  # new code was built, and then keeps the digests of the new modules with parts of the old shape.
-  @dump_version 3
+  # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
+  # it's also bumped when the new code can't use the bundles that the old one built, like when a list
+  # moves from one bundle to another.
+  @dump_version 4
 
   # What the chunk bundles were built from: the bundle info of each chunk on disk and the MFAs of
   # each chunk as bundled, folded (see Hologram.Compiler.fold_chunks/4), by signature, the modules
@@ -130,8 +132,9 @@ defmodule Hologram.Compiler.Cache do
           waiting_mfas: [mfa]
         }
 
-  # The body atoms are the names the runtime brings to the atom list of a page (see
-  # Hologram.Compiler.list_runtime_body_atoms/2), for a page rebuilt while the runtime is kept.
+  # The body atoms are the names of the runtime's atoms (see
+  # Hologram.Compiler.list_runtime_body_atoms/2), for a page or a chunk that looks up atoms and is
+  # rebuilt while the runtime is kept.
   @type runtime_state :: %{
           app_versions: keyword(String.t()),
           body_atoms: [String.t()],
