@@ -177,6 +177,63 @@ export default class Inspector {
     return {doc, limit: Math.max(0, limit - bytes.length)};
   }
 
+  // Spells a nonempty list the way a charlist literal does, up to the printable limit, or returns
+  // null for a list that isn't printed as a charlist. Only the items within the limit are checked, so
+  // the tail of an improper list counts only when it is reached. An unknown value of the charlists
+  // option acts as :as_lists, as in Elixir.
+  // Based on Inspect.List.inspect/2, List.ascii_printable?/2 and Enum.split/2
+  static #charlistText(term, options) {
+    const {charlists, printableLimit, printableLimitTerm} = options;
+    const mode = Type.atomText(charlists);
+
+    if (mode !== "infer" && mode !== "as_charlists") return null;
+
+    const isValidLimit = Inspector.#isValidPrintableLimit(printableLimit);
+
+    if (mode === "infer" && !isValidLimit) {
+      Interpreter.raiseFunctionClauseError("List", "ascii_printable?", 2, [
+        term,
+        printableLimitTerm,
+      ]);
+    }
+
+    const isCharlistItem =
+      mode === "infer"
+        ? Inspector.#isPrintableAsciiItem
+        : Inspector.#isCodePointItem;
+
+    // Elixir counts the limit down to exactly 0, which a negative limit or a float never gets to
+    const checkedCount = isValidLimit ? printableLimit : Infinity;
+
+    const isLimitNumeric =
+      printableLimit !== null || Type.isFloat(printableLimitTerm);
+
+    const chars = [];
+    let rest = term;
+
+    while (chars.length < checkedCount && !Type.isEmptyList(rest)) {
+      if (!Type.isList(rest)) return null;
+
+      const item = Type.listHead(rest);
+
+      if (!isCharlistItem(item)) return null;
+
+      // Elixir checks an item before it subtracts from the limit
+      if (!isLimitNumeric) Inspector.#assertNumericLimit(printableLimitTerm);
+
+      chars.push(String.fromCodePoint(Type.integerToNumber(item)));
+      rest = Type.listTail(rest);
+    }
+
+    // A negative limit leaves out that many items from the end
+    const isNegativeLimit = printableLimit !== null && printableLimit < 0;
+    const shownChars = isNegativeLimit ? chars.slice(0, printableLimit) : chars;
+    const isCut = isNegativeLimit || !Type.isEmptyList(rest);
+    const text = Inspector.#escapeText(shownChars.join(""));
+
+    return `~c"${text}"${isCut ? " ++ ..." : ""}`;
+  }
+
   // Prints the items until the limit runs out, each with what the ones before it left of the limit.
   // breakMode is the :break option of Elixir's function. The last item of an improper list is its
   // tail.
@@ -324,16 +381,6 @@ export default class Inspector {
     );
   }
 
-  static #inspectLeafList(term) {
-    if (Type.isEmptyList(term)) return "[]";
-
-    const text = Array.from(Type.listItems(term), (item) =>
-      String.fromCodePoint(Type.integerToNumber(item)),
-    ).join("");
-
-    return `~c"${Inspector.#escapeText(text)}"`;
-  }
-
   static #inspectPid(term) {
     const [id, serial, creation] = term.segments;
 
@@ -407,37 +454,30 @@ export default class Inspector {
     return true;
   }
 
-  // Mirrors List.ascii_printable?/1 on a proper, nonempty list: 7..13 are the
-  // characters "\a\b\t\n\v\f\r", 27 is "\e", and 32..126 are the printable
-  // ASCII ones. Such a list is what Elixir shows as a charlist.
-  static #isPrintableCharlist(term) {
-    if (!Type.isProperList(term) || Type.isEmptyList(term)) {
-      return false;
-    }
+  // Whether a list item is a code point that text can hold, which a surrogate isn't.
+  // Based on Inspect.List.unicode_list?/2
+  static #isCodePointItem(item) {
+    return (
+      Type.isInteger(item) &&
+      Bitstring.validateCodePoint(item) &&
+      !(item >= 0xd800 && item <= 0xdfff)
+    );
+  }
 
-    for (const item of Type.listItems(term)) {
-      if (!Type.isInteger(item)) {
-        return false;
-      }
-
-      const value = Type.integerToBigInt(item);
-
-      if (!(
-        (value >= 7n && value <= 13n) ||
-        value === 27n ||
-        (value >= 32n && value <= 126n)
-      )) {
-        return false;
-      }
-    }
-
-    return true;
+  // Whether a list item is one of the characters List.ascii_printable?/2 accepts. Unlike
+  // String.printable?/2, it doesn't accept the delete character, 127.
+  static #isPrintableAsciiItem(item) {
+    return (
+      Type.isInteger(item) &&
+      item < 127 &&
+      Bitstring.isPrintableCodePoint(Type.integerToNumber(item))
+    );
   }
 
   // Mirrors Inspect.List.keyword?/1 on a nonempty list: an alias key keeps the whole list in the
   // "{key, value}" form, since Foo: would read as the atom :Foo, not Foo.
   static #isPrintedAsKeywordList(term) {
-    if (Type.isEmptyList(term) || !Type.isKeywordList(term)) {
+    if (!Type.isKeywordList(term)) {
       return false;
     }
 
@@ -562,8 +602,9 @@ export default class Inspector {
           Inspector.#integerText(Type.integerToBigInt(term), base),
         );
 
+      // Any other list has a document of its own
       case "list":
-        return Type.bitstring(Inspector.#inspectLeafList(term));
+        return Type.bitstring("[]");
 
       case "anonymous_function":
         return Type.bitstring(Inspector.#inspectAnonymousFunction(term));
@@ -589,11 +630,17 @@ export default class Inspector {
     }
   }
 
-  static #listDoc(term, limit) {
+  static *#listDoc(term, limit, options) {
+    const charlistText = Inspector.#charlistText(term, options);
+
+    if (charlistText !== null) {
+      return {doc: Type.bitstring(charlistText), limit};
+    }
+
     const items = Type.listToArray(term);
 
     if (Inspector.#isPrintedAsKeywordList(term)) {
-      return Inspector.#containerDoc(items, limit, {
+      return yield* Inspector.#containerDoc(items, limit, {
         left: "[",
         right: "]",
         breakMode: "strict",
@@ -601,7 +648,7 @@ export default class Inspector {
       });
     }
 
-    return Inspector.#containerDoc(items, limit, {
+    return yield* Inspector.#containerDoc(items, limit, {
       left: "[",
       right: "]",
       breakMode: "maybe",
@@ -667,13 +714,14 @@ export default class Inspector {
 
   // Returns the generator that builds the document of a term with other terms in it, or null for a
   // term printed as a whole. The generator yields each nested term with the limit to print it with,
-  // and gets back its document with what is left of the limit. It returns the same for its term.
+  // and gets back its document with what is left of the limit. It returns the same for its term. A
+  // charlist has a generator too, which yields nothing.
   static #nestedDoc(term, limit, options) {
     switch (Type.typeOf(term)) {
       case "list":
-        return Type.isEmptyList(term) || Inspector.#isPrintableCharlist(term)
+        return Type.isEmptyList(term)
           ? null
-          : Inspector.#listDoc(term, limit);
+          : Inspector.#listDoc(term, limit, options);
 
       case "map":
         return Inspector.#mapDoc(term, limit, options);
@@ -703,6 +751,7 @@ export default class Inspector {
     const values = {
       base: Type.atom("decimal"),
       binaries: Type.atom("infer"),
+      charlists: Type.atom("infer"),
       custom_options: Type.list(),
       limit: Type.integer(Config.inspectLimit()),
       pretty: Type.boolean(false),
@@ -757,6 +806,7 @@ export default class Inspector {
     return {
       base: values.base,
       binaries: values.binaries,
+      charlists: values.charlists,
       customOptions: values.custom_options,
       limit,
       printableLimit,

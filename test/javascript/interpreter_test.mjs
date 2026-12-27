@@ -8356,6 +8356,175 @@ describe("Interpreter", () => {
       });
     });
 
+    describe("charlists option", () => {
+      const inspectWithCharlists = (term, charlists, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries({charlists, ...opts}).map(([name, value]) => [
+              Type.atom(name),
+              value,
+            ]),
+          ),
+        );
+
+      const asCharlists = Type.atom("as_charlists");
+      const asLists = Type.atom("as_lists");
+      const integerList = (values) => Type.list(values.map(Type.integer));
+
+      it(":as_lists, prints a charlist as a list", () => {
+        const term = Type.charlist("abc");
+
+        assert.equal(inspectWithCharlists(term, asLists), "[97, 98, 99]");
+
+        assert.equal(
+          inspectWithCharlists(term, asLists, {base: Type.atom("hex")}),
+          "[0x61, 0x62, 0x63]",
+        );
+
+        assert.equal(
+          inspectWithCharlists(term, asLists, {limit: Type.integer(2)}),
+          "[97, 98, ...]",
+        );
+      });
+
+      it(":as_charlists, characters shown as themselves", () => {
+        assert.equal(
+          inspectWithCharlists(Type.charlist("a#b é全\u{1F600}"), asCharlists),
+          '~c"a#b é全\u{1F600}"',
+        );
+      });
+
+      it(":as_charlists, characters shown as escape sequences", () => {
+        assert.equal(
+          inspectWithCharlists(
+            integerList([0, 7, 8, 9, 10, 11, 12, 13, 27, 127, 34, 92, 35, 123]),
+            asCharlists,
+          ),
+          '~c"\\0\\a\\b\\t\\n\\v\\f\\r\\e\\d\\"\\\\\\#{"',
+        );
+
+        assert.equal(
+          inspectWithCharlists(
+            integerList([
+              1, 0x1f, 0x80, 0x9f, 0xfffe, 0xffff, 0xa0, 0x200b, 0xfeff,
+            ]),
+            asCharlists,
+          ),
+          '~c"\\x01\\x1F\\x80\\x9F\\x{FFFE}\\x{FFFF}\\u00A0\\u200B\\uFEFF"',
+        );
+      });
+
+      it(":as_charlists, the first and last code points around the surrogates", () => {
+        assert.equal(
+          inspectWithCharlists(
+            integerList([0xd7ff, 0xe000, 0x10ffff]),
+            asCharlists,
+          ),
+          '~c"\uD7FF\uE000\u{10FFFF}"',
+        );
+
+        for (const value of [0xd800, 0xdfff, 0x110000, -1]) {
+          assert.equal(
+            inspectWithCharlists(integerList([97, value]), asCharlists),
+            `[97, ${value}]`,
+          );
+        }
+      });
+
+      it(":as_charlists, a list with an item that isn't a code point keeps the list form", () => {
+        const a = Type.integer(97);
+
+        assert.equal(
+          inspectWithCharlists(Type.list([a, Type.float(98.0)]), asCharlists),
+          "[97, 98.0]",
+        );
+
+        assert.equal(
+          inspectWithCharlists(
+            Type.list([a, Type.integer(2n ** 64n)]),
+            asCharlists,
+          ),
+          "[97, 18446744073709551616]",
+        );
+
+        assert.equal(
+          inspectWithCharlists(
+            Type.improperList([a, Type.integer(98)]),
+            asCharlists,
+          ),
+          "[97 | 98]",
+        );
+
+        assert.equal(
+          inspectWithCharlists(
+            Type.keywordList([[Type.atom("a"), Type.integer(1)]]),
+            asCharlists,
+          ),
+          "[a: 1]",
+        );
+      });
+
+      it(":as_charlists, doesn't read the base and the limit", () => {
+        assert.equal(
+          inspectWithCharlists(integerList([1, 97]), asCharlists, {
+            base: Type.atom("hex"),
+            limit: Type.integer(0),
+          }),
+          '~c"\\x01a"',
+        );
+      });
+
+      it("prints nested lists", () => {
+        const term = Type.list([
+          integerList([97]),
+          Type.map([[Type.atom("a"), integerList([1])]]),
+          Type.tuple([integerList([98]), Type.list()]),
+        ]);
+
+        assert.equal(
+          inspectWithCharlists(term, asLists),
+          "[[97], %{a: [1]}, {[98], []}]",
+        );
+
+        assert.equal(
+          inspectWithCharlists(term, asCharlists),
+          '[~c"a", %{a: ~c"\\x01"}, {~c"b", []}]',
+        );
+      });
+
+      it(":infer, prints only a list of printable ASCII characters as a charlist", () => {
+        const infer = Type.atom("infer");
+
+        assert.equal(
+          inspectWithCharlists(integerList([32, 126]), infer),
+          '~c" ~"',
+        );
+
+        for (const value of [6, 14, 26, 28, 31, 127, 233]) {
+          assert.equal(
+            inspectWithCharlists(integerList([97, value]), infer),
+            `[97, ${value}]`,
+          );
+        }
+      });
+
+      it("an unknown value, prints a charlist as a list", () => {
+        for (const charlists of [Type.atom("abc"), Type.integer(1)]) {
+          assert.equal(
+            inspectWithCharlists(Type.charlist("abc"), charlists),
+            "[97, 98, 99]",
+          );
+        }
+      });
+
+      it("empty list", () => {
+        for (const charlists of [asLists, asCharlists, Type.atom("abc")]) {
+          assert.equal(inspectWithCharlists(Type.list(), charlists), "[]");
+        }
+      });
+    });
+
     describe("custom_options option", () => {
       const inspectSorted = (sortMaps) =>
         Interpreter.inspect(
@@ -8528,6 +8697,156 @@ describe("Interpreter", () => {
           inspectWithLimit(term, 2),
           '["ab" <> ..., %{a: "de" <> ...}, {"gh"}]',
         );
+      });
+    });
+
+    describe("printable_limit option, lists", () => {
+      const inspectWithLimit = (term, limit, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries({
+              printable_limit:
+                typeof limit === "number" ? Type.integer(limit) : limit,
+              ...opts,
+            }).map(([name, value]) => [Type.atom(name), value]),
+          ),
+        );
+
+      const asCharlists = {charlists: Type.atom("as_charlists")};
+
+      it("cuts a charlist longer than the limit", () => {
+        const term = Type.charlist("abc");
+
+        for (const opts of [{}, asCharlists]) {
+          assert.equal(inspectWithLimit(term, 2, opts), '~c"ab" ++ ...');
+          assert.equal(inspectWithLimit(term, 3, opts), '~c"abc"');
+          assert.equal(inspectWithLimit(term, 4, opts), '~c"abc"');
+        }
+      });
+
+      it("zero", () => {
+        const keywordList = Type.keywordList([
+          [Type.atom("a"), Type.integer(1)],
+        ]);
+
+        for (const opts of [{}, asCharlists]) {
+          assert.equal(
+            inspectWithLimit(Type.charlist("abc"), 0, opts),
+            '~c"" ++ ...',
+          );
+
+          // No item is checked for being a character
+          assert.equal(inspectWithLimit(keywordList, 0, opts), '~c"" ++ ...');
+
+          assert.equal(inspectWithLimit(Type.list(), 0, opts), "[]");
+        }
+      });
+
+      it(":infinity", () => {
+        const text = "a".repeat(5000);
+
+        for (const opts of [{}, asCharlists]) {
+          assert.equal(
+            inspectWithLimit(Type.charlist(text), Type.atom("infinity"), opts),
+            `~c"${text}"`,
+          );
+        }
+      });
+
+      it("defaults to 4096", () => {
+        const text = "a".repeat(4096);
+
+        assert.equal(Interpreter.inspect(Type.charlist(text)), `~c"${text}"`);
+
+        assert.equal(
+          Interpreter.inspect(Type.charlist(text + "a")),
+          `~c"${text}" ++ ...`,
+        );
+      });
+
+      it("counts an interpolation opener as two", () => {
+        const term = Type.charlist("#{a");
+
+        assert.equal(inspectWithLimit(term, 1), '~c"#" ++ ...');
+        assert.equal(inspectWithLimit(term, 2), '~c"\\#{" ++ ...');
+        assert.equal(inspectWithLimit(term, 3), '~c"\\#{a"');
+      });
+
+      it("checks only the items within the limit", () => {
+        const term = Type.list([
+          Type.integer(97),
+          Type.integer(98),
+          Type.atom("c"),
+        ]);
+
+        for (const opts of [{}, asCharlists]) {
+          assert.equal(inspectWithLimit(term, 2, opts), '~c"ab" ++ ...');
+          assert.equal(inspectWithLimit(term, 3, opts), "[97, 98, :c]");
+        }
+      });
+
+      it("improper list", () => {
+        const term = Type.improperList([Type.integer(97), Type.integer(98)]);
+
+        for (const opts of [{}, asCharlists]) {
+          assert.equal(inspectWithLimit(term, 1, opts), '~c"a" ++ ...');
+          assert.equal(inspectWithLimit(term, 2, opts), "[97 | 98]");
+        }
+      });
+
+      it("isn't shared by nested lists", () => {
+        const term = Type.list([
+          Type.charlist("abc"),
+          Type.map([[Type.atom("a"), Type.charlist("def")]]),
+          Type.tuple([Type.charlist("gh")]),
+        ]);
+
+        assert.equal(
+          inspectWithLimit(term, 2),
+          '[~c"ab" ++ ..., %{a: ~c"de" ++ ...}, {~c"gh"}]',
+        );
+      });
+
+      it("negative, with :as_charlists, leaves out items from the end", () => {
+        const term = Type.charlist("abc");
+
+        assert.equal(inspectWithLimit(term, -1, asCharlists), '~c"ab" ++ ...');
+
+        assert.equal(inspectWithLimit(term, -3, asCharlists), '~c"" ++ ...');
+        assert.equal(inspectWithLimit(term, -5, asCharlists), '~c"" ++ ...');
+
+        // The whole list is checked
+        assert.equal(
+          inspectWithLimit(
+            Type.list([Type.integer(97), Type.atom("b")]),
+            -1,
+            asCharlists,
+          ),
+          "[97, :b]",
+        );
+
+        assert.equal(
+          inspectWithLimit(
+            Type.improperList([Type.integer(97), Type.integer(98)]),
+            -1,
+            asCharlists,
+          ),
+          "[97 | 98]",
+        );
+      });
+
+      it("float, with :as_charlists, doesn't cut the charlist", () => {
+        for (const limit of [0.0, 1.0, -1.5]) {
+          assert.equal(
+            inspectWithLimit(
+              Type.charlist("abc"),
+              Type.float(limit),
+              asCharlists,
+            ),
+            '~c"abc"',
+          );
+        }
       });
     });
 
@@ -8794,6 +9113,62 @@ describe("Interpreter", () => {
             ...opts,
           }),
           "<<97, 98, 99>>",
+        );
+      });
+
+      it("raises FunctionClauseError if the printable limit isn't :infinity or a non-negative integer and a list is checked for being printable", () => {
+        for (const limit of [
+          Type.integer(-1),
+          Type.atom("abc"),
+          Type.float(1.0),
+        ]) {
+          for (const term of [Type.charlist("abc"), Type.list([Type.nil()])]) {
+            assertBoxedError(
+              () => inspectWith(term, {printable_limit: limit}),
+              "FunctionClauseError",
+              buildFunctionClauseErrorMsg("List.ascii_printable?/2", [
+                term,
+                limit,
+              ]),
+            );
+          }
+        }
+      });
+
+      it("raises ArithmeticError if the printable limit isn't :infinity or a number and a list with :as_charlists starts with a code point", () => {
+        const opts = {
+          charlists: Type.atom("as_charlists"),
+          printable_limit: Type.atom("abc"),
+        };
+
+        for (const term of [
+          Type.charlist("abc"),
+          Type.list([Type.integer(97), Type.atom("b")]),
+        ]) {
+          assertBoxedError(
+            () => inspectWith(term, opts),
+            "ArithmeticError",
+            "bad argument in arithmetic expression: :abc - 1",
+          );
+        }
+
+        assert.equal(
+          inspectWith(Type.list([Type.atom("b"), Type.integer(97)]), opts),
+          "[:b, 97]",
+        );
+      });
+
+      it("doesn't read the printable limit when no list is checked for being a charlist", () => {
+        const opts = {printable_limit: Type.atom("abc")};
+
+        assert.equal(inspectWith(Type.list(), opts), "[]");
+
+        assert.equal(
+          inspectWith(Type.charlist("abc"), {
+            charlists: Type.atom("as_lists"),
+            ...opts,
+          }),
+          "[97, 98, 99]",
         );
       });
 
