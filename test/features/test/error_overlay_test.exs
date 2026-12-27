@@ -129,6 +129,42 @@ defmodule HologramFeatureTests.ErrorOverlayTest do
     )
   end
 
+  feature "shows the attempted clauses of a function with a computed segment size", %{
+    session: session
+  } do
+    expected_msg =
+      build_function_clause_error_msg("#{inspect(ErrorOverlayPage)}.sized_data/1", ["abc"], [
+        "defp sized_data(-<<size, data::binary-size(size)>>-)"
+      ])
+
+    assert_client_error session, FunctionClauseError, expected_msg, fn ->
+      session
+      |> visit(ErrorOverlayPage)
+      |> click(button("No matching computed size clause"))
+    end
+
+    session
+    |> assert_has(toned("banner", "Attempted function clauses (showing 1 out of 1):"))
+    |> assert_has(toned("banner", "defp sized_data(-<<size, data::binary-size(size)>>-)"))
+  end
+
+  feature "shows the attempted clauses of a function with a UTF-16 segment", %{session: session} do
+    expected_msg =
+      build_function_clause_error_msg("#{inspect(ErrorOverlayPage)}.utf16_codepoint/1", [<<1>>], [
+        "defp utf16_codepoint(-<<codepoint::utf16, _rest::binary>>-)"
+      ])
+
+    assert_client_error session, FunctionClauseError, expected_msg, fn ->
+      session
+      |> visit(ErrorOverlayPage)
+      |> click(button("No matching UTF-16 clause"))
+    end
+
+    session
+    |> assert_has(toned("banner", "Attempted function clauses (showing 1 out of 1):"))
+    |> assert_has(toned("banner", "defp utf16_codepoint(-<<codepoint::utf16, _rest::binary>>-)"))
+  end
+
   feature "dismisses on the dismiss button", %{session: session} do
     session
     |> raise_error()

@@ -21,7 +21,9 @@ defmodule HologramFeatureTests.ErrorOverlayPage do
     <p>
       <strong>Scenarios</strong>
       <button $click="no_matching_clause"> No matching clause </button>
+      <button $click="no_matching_computed_size_clause"> No matching computed size clause </button>
       <button $click="no_matching_std_lib_clause"> No matching standard library clause </button>
+      <button $click="no_matching_utf16_clause"> No matching UTF-16 clause </button>
       <button $click="raise_error"> Raise error </button>
       <button $click="raise_in_framework"> Raise in framework </button>
     </p>
@@ -44,8 +46,16 @@ defmodule HologramFeatureTests.ErrorOverlayPage do
     component
   end
 
+  def action(:no_matching_computed_size_clause, _params, component) do
+    put_state(component, :result, sized_data(wrap_term("abc")))
+  end
+
   def action(:no_matching_std_lib_clause, _params, component) do
     put_state(component, :result, Keyword.get([a: 1], wrap_term("a")))
+  end
+
+  def action(:no_matching_utf16_clause, _params, component) do
+    put_state(component, :result, utf16_codepoint(wrap_term(<<1>>)))
   end
 
   def action(:raise_error, _params, component) do
@@ -69,4 +79,8 @@ defmodule HologramFeatureTests.ErrorOverlayPage do
   defp only_tuple({_first, _second}), do: :ok
 
   defp outer_fun, do: {:outer, middle_fun()}
+
+  defp sized_data(<<size, data::binary-size(size)>>), do: data
+
+  defp utf16_codepoint(<<codepoint::utf16, _rest::binary>>), do: codepoint
 end
