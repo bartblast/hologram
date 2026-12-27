@@ -14,6 +14,7 @@ import Bitstring from "../../../../../assets/js/bitstring.mjs";
 import Elixir_Hologram_Query_Stage, {
   structFromTerm,
 } from "../../../../../assets/js/elixir/hologram/query/stage.mjs";
+import Inspector from "../../../../../assets/js/inspector.mjs";
 import Interpreter from "../../../../../assets/js/interpreter.mjs";
 import Model from "../../../../../assets/js/model.mjs";
 import Type from "../../../../../assets/js/type.mjs";
@@ -24,6 +25,7 @@ defineRuntimeGlobals();
 // and with the same raise messages. What differs is the term: these stages build the plain term
 // the client's kernel evaluates, where the Elixir ones build a boxed map keyed by atoms.
 describe("Elixir_Hologram_Query_Stage", () => {
+  let originalStructFromQueryTerm;
   let originalSync;
 
   const BINDER = "MyApp.Binder";
@@ -163,6 +165,9 @@ describe("Elixir_Hologram_Query_Stage", () => {
     );
 
   beforeEach(() => {
+    originalStructFromQueryTerm = Inspector.structFromQueryTerm;
+    Inspector.structFromQueryTerm = structFromTerm;
+
     originalSync = globalThis.Hologram.sync;
 
     globalThis.Hologram.sync = {
@@ -477,6 +482,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
   });
 
   afterEach(() => {
+    Inspector.structFromQueryTerm = originalStructFromQueryTerm;
     globalThis.Hologram.sync = originalSync;
   });
 
@@ -1226,7 +1232,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
       assertBoxedError(
         () => increment(term, Type.atom("count"), Type.integer(1)),
         "Hologram.MisuseError",
-        `increment takes an entity struct, got: ${JSON.stringify(term)}`,
+        "increment takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, take: 10}",
       );
     });
 
@@ -1355,6 +1361,98 @@ describe("Elixir_Hologram_Query_Stage", () => {
         () => decrement(entity(VAULT), Type.atom("balance"), Type.integer(1)),
         "Hologram.MisuseError",
         ":balance of MyApp.Vault is server-only - a browser cannot write it, set it in a command or a job",
+      );
+    });
+  });
+
+  // The query stages build a plain object, which Inspector converts to the struct with
+  // structFromTerm().
+  describe("printing a query term", () => {
+    const inspectWith = (term, opts) =>
+      Interpreter.inspect(
+        term,
+        Type.keywordList(
+          Object.entries(opts).map(([name, value]) => [Type.atom(name), value]),
+        ),
+      );
+
+    it("prints the struct", () => {
+      const spec = Type.keywordList([[Type.atom("position"), Type.integer(3)]]);
+
+      assert.equal(
+        Interpreter.inspect(take(filter(task, spec), Type.integer(5))),
+        '%Hologram.Query{entity: MyApp.Task, filter: [{:position, :"==", 3}], take: 5}',
+      );
+    });
+
+    it("prints the struct of a nested query", () => {
+      assert.equal(
+        Interpreter.inspect(include(project, Type.atom("owner"))),
+        "%Hologram.Query{entity: MyApp.Project, include: %{owner: %Hologram.Query{entity: MyApp.User}}}",
+      );
+    });
+
+    it("takes nothing of the limit of what follows the query", () => {
+      const query = take(
+        skip(sort(count(task), Type.atom("title")), Type.integer(1)),
+        Type.integer(5),
+      );
+
+      assert.equal(
+        inspectWith(Type.list([query, Type.integer(1)]), {
+          limit: Type.integer(4),
+        }),
+        "[%Hologram.Query{cardinality: :count, entity: MyApp.Task, skip: 1, ...}, 1]",
+      );
+    });
+
+    it("breaks lines with the pretty option", () => {
+      assert.equal(
+        inspectWith(take(task, Type.integer(5)), {
+          pretty: Type.boolean(true),
+          width: Type.integer(20),
+        }),
+        "%Hologram.Query{entity: MyApp.Task,\n take: 5}",
+      );
+    });
+
+    it("prints a map of every field when the structs option is false", () => {
+      const customOptions = Type.keywordList([
+        [Type.atom("sort_maps"), Type.boolean(true)],
+      ]);
+
+      assert.equal(
+        inspectWith(take(task, Type.integer(5)), {
+          custom_options: customOptions,
+          structs: Type.boolean(false),
+        }),
+        "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, filter: [], include: %{}, skip: nil, sort: [], source: nil, take: 5, trust: false}",
+      );
+    });
+
+    it("raises for a structs option that isn't a boolean", () => {
+      const structs = Type.integer(1);
+
+      assertBoxedError(
+        () => inspectWith(freshTerm, {structs}),
+        "BadBooleanError",
+        'expected a boolean on left-side of "and", got:\n\n    1\n',
+      );
+    });
+
+    it("prints JSON when the filter's entity type isn't in the model", () => {
+      const term = {
+        ...baseTerm("MyApp.Unknown"),
+        filter: [["title", "==", "a"]],
+      };
+
+      assert.equal(Interpreter.inspect(term), JSON.stringify(term));
+    });
+
+    it("prints JSON for an object with an entity that isn't a query term", () => {
+      assert.equal(
+        Interpreter.inspect({entity: TASK, take: 5}),
+        '{"entity":"MyApp.Task","take":5}',
       );
     });
   });
@@ -1620,7 +1718,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
       assertBoxedError(
         () => putAttribute(term, predicates([])),
         "Hologram.MisuseError",
-        `put_attribute takes an entity struct, got: ${JSON.stringify(term)}`,
+        "put_attribute takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, take: 10}",
       );
     });
 

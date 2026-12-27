@@ -9757,7 +9757,8 @@ describe("Interpreter", () => {
       });
     });
 
-    // A query term is the value that reaches this - the query stages build it as a plain object.
+    // A query term, the plain object the query stages build, prints this way when the data layer
+    // hasn't set Inspector.structFromQueryTerm, as in this file.
     describe("value with no boxed type", () => {
       it("plain object", () => {
         const term = {entity: "MyApp.Task", filter: [["done", "==", true]]};
