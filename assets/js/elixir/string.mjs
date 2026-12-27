@@ -27,6 +27,81 @@ function includes(subject, pattern) {
   return Bitstring.indexOfBytes(subject, pattern, 0) !== -1;
 }
 
+// Whether the subject binary contains any of the patterns, checked in the order the server's private
+// String.list_contains?/4 checks them.
+function listContains(subject, patterns) {
+  const caller = {function: "list_contains?", arityOrArgs: 4};
+  const items = [];
+  let rest = patterns;
+
+  for (; Type.isNonemptyList(rest); rest = Type.listTail(rest)) {
+    const pattern = Type.listHead(rest);
+
+    // The server sizes each pattern first, so a non-bitstring fails in the byte_size BIF.
+    if (!Type.isBitstring(pattern)) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "byte_size",
+        [pattern],
+        "erl_erts_errors",
+        null,
+        caller,
+      );
+    }
+
+    // The server doesn't look at the patterns after an empty one.
+    if (Bitstring.isEmpty(pattern)) {
+      return true;
+    }
+
+    items.push(pattern);
+  }
+
+  const isProper = Type.isList(rest);
+
+  // Sizing encodes text to bytes, so it's left to the calls whose result depends on it.
+  if (isProper && items.every((item) => Type.isBinary(item))) {
+    return items.some((item) => includes(subject, item));
+  }
+
+  // The server skips the patterns larger than the subject and collects the others in reverse order.
+  const subjectSize = Bitstring.byteCount(subject);
+
+  const kept = items
+    .filter((item) => Bitstring.byteCount(item) <= subjectSize)
+    .reverse();
+
+  if (!isProper) {
+    Interpreter.raiseFunctionClauseError("String", "list_contains?", 4, [
+      subject,
+      Type.integer(subjectSize),
+      rest,
+      Type.list(kept),
+    ]);
+  }
+
+  // The server searches with binary:match/2, which takes only binaries.
+  if (!kept.every((item) => Type.isBinary(item))) {
+    raiseInvalidPatternError(subject, Type.list(kept), caller);
+  }
+
+  return kept.some((item) => includes(subject, item));
+}
+
+// Raises the error of :binary.match/2 for an invalid pattern, called by the given function of String.
+function raiseInvalidPatternError(subject, pattern, caller) {
+  Interpreter.raiseBifError(
+    "badarg",
+    "binary",
+    "match",
+    [subject, pattern],
+    "erl_stdlib_errors",
+    null,
+    caller,
+  );
+}
+
 // Replaces every non-overlapping occurrence of the non-empty pattern in the subject, left to right,
 // comparing bytes. Used when one of the binaries isn't valid UTF-8.
 function replaceBytes(subject, pattern, replacement) {
@@ -77,6 +152,7 @@ function trimStart(text) {
 
 const Elixir_String = {
   // Hand-ported, not compiled: Elixir's version was 37 to 63 times slower when measured.
+  // Deps: [:binary.match/2]
   "contains?/2": (subject, patternOrPatterns) => {
     if (!Type.isBinary(subject)) {
       Interpreter.raiseFunctionClauseError("String", "contains?", 2, [
@@ -90,44 +166,21 @@ const Elixir_String = {
     }
 
     if (Type.isList(patternOrPatterns)) {
-      let result = false;
-
-      for (const pattern of Type.listItems(patternOrPatterns)) {
-        // The server sizes each pattern element first, so a non-bitstring
-        // fails in the byte_size BIF.
-        if (!Type.isBitstring(pattern)) {
-          Interpreter.raiseBifError("badarg", "erlang", "byte_size", [pattern]);
-        }
-
-        // The server searches with binary:match/2, so an invalid pattern
-        // reports that identity with the whole pattern list.
-        if (!Type.isBinary(pattern)) {
-          Interpreter.raiseBifError("badarg", "binary", "match", [
-            subject,
-            patternOrPatterns,
-          ]);
-        }
-
-        if (includes(subject, pattern)) {
-          result = true;
-        }
-      }
-
-      return Type.boolean(result);
+      return Type.boolean(listContains(subject, patternOrPatterns));
     }
 
     if (Type.isCompiledPattern(patternOrPatterns)) {
-      throw new HologramInterpreterError(
-        "String.contains?/2 with compiled patterns is not yet implemented in Hologram",
+      return Type.boolean(
+        Type.isTuple(Erlang_Binary["match/2"](subject, patternOrPatterns)),
       );
     }
 
     // The server searches with binary:match/2, so an invalid pattern
     // reports that identity.
-    Interpreter.raiseBifError("badarg", "binary", "match", [
-      subject,
-      patternOrPatterns,
-    ]);
+    raiseInvalidPatternError(subject, patternOrPatterns, {
+      function: "contains?",
+      arityOrArgs: 2,
+    });
   },
 
   // Hand-ported, not compiled: Elixir's version was 13 to 42 times slower when measured.

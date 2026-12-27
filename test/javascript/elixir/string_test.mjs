@@ -7,7 +7,10 @@ import {
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Elixir_String from "../../../assets/js/elixir/string.mjs";
+import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 
@@ -287,6 +290,85 @@ describe("Elixir_String", () => {
 
         assert.deepStrictEqual(result, expected);
       });
+
+      it("doesn't check the patterns after an empty one", () => {
+        const patterns = Type.list([Type.bitstring(""), Type.atom("a")]);
+
+        const result = contains(Type.bitstring("abc"), patterns);
+
+        assert.deepStrictEqual(result, Type.boolean(true));
+      });
+
+      it("skips a pattern longer than the subject", () => {
+        const patterns = Type.list([
+          Type.bitstring("abcd"),
+          Type.bitstring("b"),
+        ]);
+
+        const result = contains(Type.bitstring("abc"), patterns);
+
+        assert.deepStrictEqual(result, Type.boolean(true));
+      });
+
+      it("skips a non-binary bitstring longer than the subject", () => {
+        const patterns = Type.list([
+          Type.bitstring([1, 0, 1, 0, 1, 0, 1, 0, 1]),
+          Type.bitstring("a"),
+        ]);
+
+        const result = contains(Type.bitstring("a"), patterns);
+
+        assert.deepStrictEqual(result, Type.boolean(true));
+      });
+
+      it("returns false when every pattern is longer than the subject", () => {
+        const patterns = Type.list([
+          Type.bitstring([1, 0, 1, 0, 1, 0, 1, 0, 1]),
+          Type.bitstring("ab"),
+        ]);
+
+        const result = contains(Type.bitstring("a"), patterns);
+
+        assert.deepStrictEqual(result, Type.boolean(false));
+      });
+    });
+
+    describe("with a compiled pattern", () => {
+      const compile = Erlang_Binary["compile_pattern/1"];
+
+      it("returns true when a pattern of one string is found", () => {
+        const pattern = compile(Type.bitstring("world"));
+        const result = contains(Type.bitstring("hello world"), pattern);
+
+        assert.deepStrictEqual(result, Type.boolean(true));
+      });
+
+      it("returns false when a pattern of one string is not found", () => {
+        const pattern = compile(Type.bitstring("xyz"));
+        const result = contains(Type.bitstring("hello world"), pattern);
+
+        assert.deepStrictEqual(result, Type.boolean(false));
+      });
+
+      it("returns true when a pattern of several strings is found", () => {
+        const pattern = compile(
+          Type.list([Type.bitstring("xyz"), Type.bitstring("world")]),
+        );
+
+        const result = contains(Type.bitstring("hello world"), pattern);
+
+        assert.deepStrictEqual(result, Type.boolean(true));
+      });
+
+      it("returns false when a pattern of several strings is not found", () => {
+        const pattern = compile(
+          Type.list([Type.bitstring("xyz"), Type.bitstring("abc")]),
+        );
+
+        const result = contains(Type.bitstring("hello world"), pattern);
+
+        assert.deepStrictEqual(result, Type.boolean(false));
+      });
     });
 
     describe("error cases", () => {
@@ -370,18 +452,48 @@ describe("Elixir_String", () => {
         );
       });
 
-      it("raises HologramInterpreterError for compiled patterns", () => {
-        const subject = Type.bitstring("hello world");
+      // The attempted function clauses come from the clause heads the runtime script
+      // registers at bundle load, which unit tests don't run, so this twin asserts
+      // the message without them.
+      it("raises FunctionClauseError when pattern list is improper", () => {
+        const subject = Type.bitstring("abc");
 
-        const compiledPattern = Type.tuple([
-          Type.atom("bm"),
-          Type.reference("my_node", [0, 1, 2, 3]),
+        const patterns = Type.improperList([
+          Type.bitstring("a"),
+          Type.bitstring("b"),
         ]);
 
-        assert.throw(
-          () => contains(subject, compiledPattern),
-          HologramInterpreterError,
-          "String.contains?/2 with compiled patterns is not yet implemented in Hologram",
+        assertBoxedError(
+          () => contains(subject, patterns),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg("String.list_contains?/4", [
+            subject,
+            Type.integer(3),
+            Type.bitstring("b"),
+            Type.list([Type.bitstring("a")]),
+          ]),
+        );
+      });
+
+      it("raises FunctionClauseError when the tail of the pattern list is not a bitstring", () => {
+        const subject = Type.bitstring("abc");
+
+        const patterns = Type.improperList([
+          Type.bitstring("x"),
+          Type.bitstring("longer"),
+          Type.bitstring("y"),
+          Type.atom("b"),
+        ]);
+
+        assertBoxedError(
+          () => contains(subject, patterns),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg("String.list_contains?/4", [
+            subject,
+            Type.integer(3),
+            Type.atom("b"),
+            Type.list([Type.bitstring("y"), Type.bitstring("x")]),
+          ]),
         );
       });
     });
@@ -433,6 +545,46 @@ describe("Elixir_String", () => {
       ]);
     });
 
+    it("error frame carries the patterns that fit in the subject, reversed, for an invalid pattern element", () => {
+      const invalidPattern = Type.bitstring([0, 0, 1]);
+      let caught;
+
+      try {
+        Elixir_String["contains?/2"](
+          Type.bitstring("abc"),
+          Type.list([
+            Type.bitstring("longer"),
+            Type.bitstring("a"),
+            invalidPattern,
+            Type.bitstring("yy"),
+          ]),
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      const [frame] = caught.stacktrace;
+
+      const expectedArgs = Type.list([
+        Type.bitstring("abc"),
+        Type.list([Type.bitstring("yy"), invalidPattern, Type.bitstring("a")]),
+      ]);
+
+      assert.equal(caught.stacktrace.length, 1);
+      assert.equal(frame.module, "binary");
+      assert.equal(frame.function, "match");
+
+      // The port has read the bytes of the strings, so they aren't deeply equal to new ones.
+      assert.isTrue(
+        Interpreter.isStrictlyEqual(frame.arityOrArgs, expectedArgs),
+      );
+
+      assert.deepStrictEqual(
+        frame.errorInfo,
+        Type.map([[Type.atom("module"), Type.atom("erl_stdlib_errors")]]),
+      );
+    });
+
     it("error frame carries args and error_info for an invalid pattern type", () => {
       let caught;
 
@@ -454,6 +606,85 @@ describe("Elixir_String", () => {
           ]),
         },
       ]);
+    });
+
+    describe("error has the frames of the functions that led to it", () => {
+      // Runs contains?/2 as a call from my_fun/0 and returns the error's frames, without their
+      // args and locations.
+      const stacktraceFrames = (patterns) => {
+        const frame = {file: null, line: null, errorInfo: null};
+
+        CallStack.reset();
+        CallStack.push({
+          ...frame,
+          module: "MyModule",
+          function: "my_fun",
+          arityOrArgs: 0,
+        });
+
+        CallStack.push({
+          ...frame,
+          module: "String",
+          function: "contains?",
+          arityOrArgs: 2,
+        });
+
+        try {
+          contains(Type.bitstring("abc"), patterns);
+        } catch (error) {
+          return error.stacktrace.map(({module, function: name}) => [
+            module,
+            name,
+          ]);
+        } finally {
+          CallStack.reset();
+        }
+
+        throw new Error("expected contains?/2 to raise");
+      };
+
+      it("invalid pattern", () => {
+        assert.deepStrictEqual(stacktraceFrames(Type.integer(1)), [
+          ["binary", "match"],
+          ["String", "contains?"],
+          ["MyModule", "my_fun"],
+        ]);
+      });
+
+      it("non-bitstring pattern element", () => {
+        const patterns = Type.list([Type.bitstring("a"), Type.atom("b")]);
+
+        assert.deepStrictEqual(stacktraceFrames(patterns), [
+          ["erlang", "byte_size"],
+          ["String", "list_contains?"],
+          ["MyModule", "my_fun"],
+        ]);
+      });
+
+      it("non-binary bitstring pattern element", () => {
+        const patterns = Type.list([
+          Type.bitstring("a"),
+          Type.bitstring([0, 0, 1]),
+        ]);
+
+        assert.deepStrictEqual(stacktraceFrames(patterns), [
+          ["binary", "match"],
+          ["String", "list_contains?"],
+          ["MyModule", "my_fun"],
+        ]);
+      });
+
+      it("improper pattern list", () => {
+        const patterns = Type.improperList([
+          Type.bitstring("a"),
+          Type.atom("b"),
+        ]);
+
+        assert.deepStrictEqual(stacktraceFrames(patterns), [
+          ["String", "list_contains?"],
+          ["MyModule", "my_fun"],
+        ]);
+      });
     });
   });
 

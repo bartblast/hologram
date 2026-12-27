@@ -8357,6 +8357,11 @@ defmodule Hologram.CompilerTest do
       # A port can also raise for a private function of its module.
       assert String.contains?(
                js,
+               ~s/Interpreter.defineFunctionClauseHeads("String", "list_contains?", 4, "private"/
+             )
+
+      assert String.contains?(
+               js,
                ~s/Interpreter.defineFunctionClauseHeads("String.Tokenizer", "continue", 6, "private"/
              )
 

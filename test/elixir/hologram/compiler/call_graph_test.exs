@@ -10794,6 +10794,25 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert Enum.filter(1..3, &reaches?.({Module5, :my_fun, &1})) == [3]
     end
 
+    test "reaches :binary.match/2 from the callers of String.contains?/2", %{
+      full_call_graph: full_call_graph,
+      module_info_plt: module_info_plt
+    } do
+      graph =
+        full_call_graph
+        |> clone()
+        |> add_edge({Module5, :my_fun, 1}, {String, :trim, 1})
+        |> add_edge({Module5, :my_fun, 2}, {String, :contains?, 2})
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+
+      reaches? = fn mfa ->
+        {:binary, :match, 2} in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+      end
+
+      assert Enum.filter(1..2, &reaches?.({Module5, :my_fun, &1})) == [2]
+    end
+
     test "reaches :io.put_chars/2 from the callers of Process.group_leader/2, but not of Process.group_leader/0",
          %{full_call_graph: full_call_graph, module_info_plt: module_info_plt} do
       graph =
