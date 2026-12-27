@@ -7125,6 +7125,8 @@ end
 
 It takes the user entity, a user ID, or `nil` for a visitor, then an operation or a line's name, and the entity. `@current_user` here is the session user from Reading Data. It returns `true` or `false`, and an operation the entity type has no line for is `false`. A name no line carries raises a `Hologram.MisuseError`.
 
+The build checks the operation too. If no entity type declares it, because of a typo or a renamed line, the build fails with an error that names the line of the call. This covers every `can?` call in the project, even in a module nothing uses. The build can only check an operation written out in the call. When the operation is in a variable, or you call `can?` through `apply`, a wrong name raises only when the line runs.
+
 For updates, the bare `:update` counts only the lines that cover every field. `{:update, :status}` asks whether the user may change one field, and `{:update, [:status, :assignee]}` whether they may change all of them in one update. `can?` is an ordinary function, so it names fields with atoms, as `put_attribute` does.
 
 A rule with `new()` depends on the change, and without values `can?` doesn't know it. So it answers whether some change would pass. `can?(user, :finish, task)` is `true` for a member while the task is `:doing`, since setting it to `:done` would pass. To ask about one change, pass its values as `DB.update` takes them. A picker that moves a task to another project can ask about each project it lists:
