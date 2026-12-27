@@ -12,6 +12,8 @@ defmodule HologramSyncTests.Consistency.Model do
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB
+  alias Hologram.DB.Codec
+  alias Hologram.DB.QueryCache
   alias Hologram.Entity
   alias Hologram.Query
   alias HologramSyncTests.Entities.Board
@@ -25,15 +27,20 @@ defmodule HologramSyncTests.Consistency.Model do
 
   @types [Board, Card, Notice, NoticeBlock, Space, SpaceMember, Tag, User]
 
+  # Every type a state holds. Grant rows are among them even when the build doesn't sync them, since
+  # the grants decide who reads a board.
+  @state_types [RoleGrant | @types]
+
   # The to-many relationships a row travels with as a set of ids, by type: a card's tags, and the
   # inverse of that on a tag. Every other relationship is a to-one, whose reference field is the
   # row's, or the inverse of one, which travels as the other rows' reference fields.
   @sets %{Card => %{"tags" => Tag}, Tag => %{"cards" => Card}}
 
   @typedoc """
-  A state of the test's tables: the rows of each type by id, the card and tag pairs, the viewer
-  grants on boards, each `{user_id, board_id}`, or `{user_id, :all}` for a type-wide one, and the
-  numbers each row holds as stored, `{server_created_seq, server_updated_seq}` by type and id.
+  A state of the test's tables: the rows of each type by id, role grants included, the card and tag
+  pairs, the viewer grants on boards, each `{user_id, board_id}`, or `{user_id, :all}` for a
+  type-wide one, and the numbers each row holds as stored, `{server_created_seq,
+  server_updated_seq}` by type and id.
   """
   @type state :: %{
           grants: MapSet.t({String.t(), String.t() | :all}),
@@ -49,7 +56,7 @@ defmodule HologramSyncTests.Consistency.Model do
   """
   @spec expected(state, String.t() | nil) :: %{module => %{String.t() => map}}
   def expected(state, user_id) do
-    Map.new(@types, fn type ->
+    Map.new(types(), fn type ->
       rows =
         for {id, fields} <- Map.fetch!(state.rows, type),
             readable?(state, user_id, type, id),
@@ -92,14 +99,15 @@ defmodule HologramSyncTests.Consistency.Model do
 
   @doc """
   Returns the current state of the test's tables. Read with the server's own authority, so every
-  row is read whoever is acting, and in a statement per type, one for the pairs, one for the
-  grants and one per type for the numbers - a caller wanting one moment reads it where no write
-  can commit in between.
+  row is read whoever is acting, and in a statement per type, one for the pairs and one per type
+  for the numbers - a caller wanting one moment reads it where no write can commit in between.
+
+  Role grants are read whether or not the build syncs them.
   """
   @spec snapshot() :: state
   def snapshot do
     rows =
-      Map.new(@types, fn type ->
+      Map.new(@state_types, fn type ->
         rows =
           type
           |> read_all()
@@ -117,10 +125,12 @@ defmodule HologramSyncTests.Consistency.Model do
         {Entity.uuid_to_id(source_id), Entity.uuid_to_id(target_id)}
       end)
 
+    board_type = Codec.encode_enum_value(Board)
+
     grants =
-      for %{entity_type: Board, role: :viewer} = grant <- read_all(RoleGrant),
+      for {_id, %{"entity_type" => ^board_type, "role" => "viewer"} = grant} <- rows[RoleGrant],
           into: MapSet.new(),
-          do: {grant.user_id, grant.entity_id || :all}
+          do: {grant["user_id"], grant["entity_id"] || :all}
 
     %{grants: grants, pairs: pairs, rows: rows, seqs: seqs()}
   end
@@ -133,10 +143,13 @@ defmodule HologramSyncTests.Consistency.Model do
   def sets(type), do: Map.get(@sets, type, %{})
 
   @doc """
-  Returns the entity types the test syncs, sorted.
+  Returns the entity types the test syncs, sorted. Role grants are among them when the build checks
+  permissions in the browser.
   """
   @spec types() :: list(module)
-  def types, do: Enum.sort(@types)
+  def types do
+    if QueryCache.permission_checking?(), do: Enum.sort(@state_types), else: Enum.sort(@types)
+  end
 
   defp member?(state, space_id, user_id) do
     state.rows
@@ -169,7 +182,9 @@ defmodule HologramSyncTests.Consistency.Model do
 
   defp readable_row?(_state, user_id, User, id, _row), do: id == user_id
 
-  defp readable_row?(_state, user_id, type, _id, row) when type in [NoticeBlock, SpaceMember] do
+  # No type here has an `allow :read_roles` line, so a grant is read by its holder alone.
+  defp readable_row?(_state, user_id, type, _id, row)
+       when type in [NoticeBlock, RoleGrant, SpaceMember] do
     row["user_id"] == user_id
   end
 
@@ -209,7 +224,7 @@ defmodule HologramSyncTests.Consistency.Model do
   # judge what a client was shown against the numbers as they are. The ids come back in the UUID
   # spelling and are keyed by the entity id spelling the rows use.
   defp seqs do
-    Map.new(@types, fn type ->
+    Map.new(@state_types, fn type ->
       %{rows: rows} =
         DB.sql!(
           ~s(SELECT "id", "server_created_seq", "server_updated_seq" ) <>
@@ -228,6 +243,12 @@ defmodule HologramSyncTests.Consistency.Model do
   defp wire_fields(type, entity) do
     type
     |> fields()
-    |> Map.new(&{&1, Map.fetch!(entity, String.to_existing_atom(&1))})
+    |> Map.new(&{&1, wire_value(Map.fetch!(entity, String.to_existing_atom(&1)))})
   end
+
+  # The enums of the test's rows are the grants' alone: an entity type and a role.
+  defp wire_value(value) when is_atom(value) and not is_boolean(value) and value != nil,
+    do: Codec.encode_enum_value(value)
+
+  defp wire_value(value), do: value
 end

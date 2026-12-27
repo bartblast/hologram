@@ -1,6 +1,7 @@
 defmodule HologramSyncTests.Consistency.ChecksTest do
   use ExUnit.Case, async: true
 
+  alias Hologram.Auth.RoleGrant
   alias HologramSyncTests.Consistency.Checks
   alias HologramSyncTests.Consistency.Model
   alias HologramSyncTests.Entities.Board
@@ -240,6 +241,65 @@ defmodule HologramSyncTests.Consistency.ChecksTest do
     assert [_tag_leak, _pair_leak] = Checks.leaks([tag, pair], entries, "someone else")
   end
 
+  describe "role grants" do
+    setup do
+      grant = %{
+        "entity_id" => "b-1",
+        "entity_type" => "HologramSyncTests.Entities.Board",
+        "granted_by_id" => nil,
+        "role" => "viewer",
+        "user_id" => @member
+      }
+
+      granted = put_in(state(%{"name" => "space"}, []), [:rows, RoleGrant], %{"g-1" => grant})
+      revoked = state(%{"name" => "space"}, [])
+
+      entries = [
+        %{after_lock_at: 0, committed_at: 1, state: granted, max_seq: 100, min_seq: 100},
+        %{after_lock_at: 15, committed_at: 16, state: revoked, max_seq: 101, min_seq: 101}
+      ]
+
+      %{entries: entries, grant: grant, granted: granted, revoked: revoked}
+    end
+
+    test "flags a grant received by a user who doesn't hold it", %{entries: entries, grant: grant} do
+      record = grant_record(grant, opened_at: 10, received_at: 20)
+
+      assert [%{candidates: [0, 1], record: ^record, user_id: "u-2"}] =
+               Checks.leaks([record], entries, "u-2")
+    end
+
+    test "passes a grant its user held in a state the frame could come from", %{
+      entries: entries,
+      grant: grant
+    } do
+      record = grant_record(grant, opened_at: 10, received_at: 20)
+
+      assert Checks.leaks([record], entries, @member) == []
+    end
+
+    test "flags a grant on a connection opened after it was revoked", %{
+      entries: entries,
+      grant: grant
+    } do
+      record = grant_record(grant, opened_at: 20, received_at: 30)
+
+      assert [%{candidates: [1]}] = Checks.leaks([record], entries, @member)
+    end
+
+    test "show in the diff when missing or extra", %{
+      grant: grant,
+      granted: granted,
+      revoked: revoked
+    } do
+      held = Model.expected(granted, @member)
+      none = Model.expected(revoked, @member)
+
+      assert Checks.diff(none, held) == [{:missing, RoleGrant, "g-1", grant}]
+      assert Checks.diff(held, none) == [{:extra, RoleGrant, "g-1", grant}]
+    end
+  end
+
   # Check 3. Tag "t" is created holding serial 5 and tag "u" after it holding 9, and every user
   # reads both.
   describe "below_final/4" do
@@ -467,6 +527,40 @@ defmodule HologramSyncTests.Consistency.ChecksTest do
       view = %{at: 20, finals: %{Space => 10}, rows: %{Space => %{}}}
 
       assert Checks.below_final([view], [created, joined, floor], @member, 20) == []
+    end
+
+    # A grant's id comes from what it states, so one revoked and granted again in one commit is a new
+    # row with the old one's id. An earlier fill's marker filed its number, above the limit held now.
+    test "passes a grant shown with the number of a commit above the limit granting it again" do
+      grant = %{"entity_id" => "b-1", "user_id" => @member}
+      state = put_in(state(%{"name" => "space"}, []), [:rows, RoleGrant], %{"g-1" => grant})
+
+      granted = %{
+        after_lock_at: 0,
+        committed_at: 1,
+        max_seq: 5,
+        min_seq: 5,
+        ops: ["grant_viewer #{@member} b-1"],
+        state: Map.put(state, :seqs, %{RoleGrant => %{"g-1" => {5, 5}}})
+      }
+
+      granted_again = %{
+        after_lock_at: 10,
+        committed_at: 11,
+        max_seq: 21,
+        min_seq: 20,
+        ops: ["revoke_viewer #{@member} b-1", "grant_viewer #{@member} b-1"],
+        state: Map.put(state, :seqs, %{RoleGrant => %{"g-1" => {21, 21}}})
+      }
+
+      view = %{
+        at: 20,
+        finals: %{RoleGrant => 10},
+        proven: %{RoleGrant => 21},
+        rows: %{RoleGrant => %{"g-1" => {21, 21}}}
+      }
+
+      assert Checks.below_final([view], [granted, granted_again], @member, 21) == []
     end
 
     # A row's created number is set once it's at or below the limit, so no commit on its way changes
@@ -974,6 +1068,8 @@ defmodule HologramSyncTests.Consistency.ChecksTest do
       type: Space
     }
   end
+
+  defp grant_record(grant, opts), do: %{record(grant, opts) | id: "g-1", type: RoleGrant}
 
   # A card created at 5 on a board in the space, whose user is a member, then a commit holding 20,
   # locked at the given time, that has another user join the space.

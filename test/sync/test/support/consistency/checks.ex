@@ -14,6 +14,7 @@ defmodule HologramSyncTests.Consistency.Checks do
   # once the writes stop, every batch a client sent was either applied exactly once or refused, the
   # client was told which, and the server's record of it says the same.
 
+  alias Hologram.Auth.RoleGrant
   alias HologramSyncTests.Consistency.Client
   alias HologramSyncTests.Consistency.Model
   alias HologramSyncTests.Entities.Board
@@ -380,7 +381,7 @@ defmodule HologramSyncTests.Consistency.Checks do
             readable_throughout?(window, user_id, type, id),
             problem = row_problem(view, window, type, id, created_seq, final_seq),
             problem != nil,
-            wrong_created?(problem, created_seq) or
+            wrong_created?(type, problem, created_seq) or
               not touched_above?(indexed, view.at, final_seq, user_id, type, id),
             do:
               Map.merge(problem, %{
@@ -454,11 +455,14 @@ defmodule HologramSyncTests.Consistency.Checks do
   end
 
   # A row's created number never changes once it's at or below the limit, so no commit still on its
-  # way excuses one shown with another.
-  defp wrong_created?(%{problem: :numbers, shown: {shown_seq, _updated_seq}}, created_seq),
+  # way excuses one shown with another. A grant's can: revoked and granted again, it's a new row with
+  # the same id.
+  defp wrong_created?(RoleGrant, _problem, _created_seq), do: false
+
+  defp wrong_created?(_type, %{problem: :numbers, shown: {shown_seq, _updated_seq}}, created_seq),
     do: shown_seq != nil and shown_seq != created_seq
 
-  defp wrong_created?(_problem, _created_seq), do: false
+  defp wrong_created?(_type, _problem, _created_seq), do: false
 
   defp row_problem(view, window, type, id, created_seq, final_seq) do
     shown = get_in(view.rows, [type, id])

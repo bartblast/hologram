@@ -6,6 +6,7 @@ defmodule HologramSyncTests.Consistency.ClientTest do
   import HologramSyncTests.Helpers
 
   alias Hologram.Auth
+  alias Hologram.Auth.RoleGrant
   alias Hologram.DB
   alias Hologram.DB.Oplog
   alias Hologram.DB.QueryCache
@@ -793,6 +794,64 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     assert [%{"board_id" => board_id}] = Map.values(Client.store(client)[Card])
     assert board_id == open_board.id
     assert {"keep_hashed", wire_type(Board)} in received_ops(client)
+    assert resync_reasons(client) == []
+    assert Client.failures(client) == []
+  end
+
+  # A grant's id comes from what it states, so the same role granted again is a row with the same id.
+  test "a client holds its user's grant, drops it on revoke and holds it once granted again", %{
+    users: [_member, viewer, _wide_viewer, _outsider]
+  } do
+    client = start_client(viewer.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, viewer.id, 5_000) == :ok
+
+    [board] = read_where(Board, :name, "archived")
+    grant_id = RoleGrant.derive_id(viewer.id, Board, board.id, :viewer)
+
+    grant = %{
+      "entity_id" => board.id,
+      "entity_type" => wire_type(Board),
+      "granted_by_id" => nil,
+      "role" => "viewer",
+      "user_id" => viewer.id
+    }
+
+    assert Client.store(client)[RoleGrant] == %{grant_id => grant}
+
+    Auth.revoke_role(viewer, :viewer, board)
+
+    assert Checks.await_converged(client, viewer.id, 5_000) == :ok
+    assert Client.store(client)[RoleGrant] == %{}
+
+    Auth.grant_role(viewer, :viewer, board)
+
+    assert Checks.await_converged(client, viewer.id, 5_000) == :ok
+    assert Client.store(client)[RoleGrant] == %{grant_id => grant}
+    assert resync_reasons(client) == []
+    assert Client.failures(client) == []
+  end
+
+  # The session never tells which grants went, only which ones the client may keep.
+  test "a client whose user lost a grant while it was away drops the grant", %{
+    users: [_member, viewer, _wide_viewer, _outsider]
+  } do
+    client = start_client(viewer.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, viewer.id, 5_000) == :ok
+    assert map_size(Client.store(client)[RoleGrant]) == 1
+
+    [board] = read_where(Board, :name, "archived")
+
+    Client.cut(client)
+    Auth.revoke_role(viewer, :viewer, board)
+    Client.connect(client)
+
+    assert Checks.await_converged(client, viewer.id, 5_000) == :ok
+    assert Client.store(client)[RoleGrant] == %{}
+    assert {"keep_hashed", wire_type(RoleGrant)} in received_ops(client)
     assert resync_reasons(client) == []
     assert Client.failures(client) == []
   end
