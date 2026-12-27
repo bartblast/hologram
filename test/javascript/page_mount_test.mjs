@@ -4,6 +4,7 @@ import {
   assert,
   clearIdentityTracker,
   defineRuntimeGlobals,
+  errorsRaisedLater,
   encodedSubscriptionReceiptKey,
   ownUrl,
   registerWebApis,
@@ -41,6 +42,7 @@ import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
 import EtsStorage from "../../assets/js/ets_storage.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
+import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
@@ -4047,6 +4049,228 @@ describe("PageMount", () => {
         const entry = awaitReply();
 
         assert.deepStrictEqual(snapshot.awaitedReplies, [entry]);
+      });
+
+      describe("sent for real", () => {
+        const replyWith = (action = Type.nil(), chunks = []) => ({
+          headers: new Headers(),
+          ok: true,
+          json: async () => ({
+            action: serialized(action),
+            chunks: chunks,
+            selfEchoes: serialized(Type.list()),
+            status: 1,
+            subReceiptAdds: serialized(Type.list()),
+            subReceiptDrops: serialized(Type.list()),
+          }),
+        });
+
+        // Sends a command from the page on screen, and returns what settles its request.
+        const sendCommand = () => {
+          let fail, reply;
+
+          globalThis.fetch = () =>
+            new Promise((resolve, reject) => {
+              fail = reject;
+              reply = resolve;
+            });
+
+          const sending = Client.sendCommand(
+            Type.commandStruct({
+              name: Type.atom("my_command"),
+              params: Type.map(),
+              target: Type.bitstring("page"),
+            }),
+          ).catch((error) => error);
+
+          return {
+            fail: async () => {
+              fail(new TypeError("Failed to fetch"));
+              assert.instanceOf(await sending, HologramRuntimeError);
+            },
+            reply: async (...args) => {
+              reply(replyWith(...args));
+              assert.isUndefined(await sending);
+            },
+          };
+        };
+
+        const assertAskedFor = async (historyId) => {
+          await startAnotherDocument(historyId);
+          await goTo(historyId);
+
+          assert.equal(pageName(), "PageB");
+          sinon.assert.calledOnce(fetchPageStub);
+        };
+
+        const assertRestored = async (historyId) => {
+          await startAnotherDocument(historyId);
+          await goToAndRender(historyId);
+          clock.tick(0);
+
+          assert.equal(pageName(), "PageA");
+          sinon.assert.notCalled(fetchPageStub);
+        };
+
+        let originalFetch;
+
+        beforeEach(() => {
+          originalFetch = globalThis.fetch;
+
+          // What a command is sent with. The outer afterEach puts them back.
+          App.instanceId = "my-instance";
+          App.instanceToken = "my-instance-token";
+        });
+
+        afterEach(() => {
+          globalThis.fetch = originalFetch;
+
+          // An action one test leaves waiting for its chunk would run in the next.
+          ScriptRegistry.waiters = [];
+        });
+
+        it("have another document ask for the page while one hasn't come", async () => {
+          const historyId = await mountPage("PageA");
+          sendCommand();
+          await mountPage("PageB");
+
+          await assertAskedFor(historyId);
+        });
+
+        // A browser fails the requests of a page being left before pagehide.
+        it("have another document ask for the page when the request fails between its save and pagehide", async () => {
+          const historyId = await mountPage("PageA");
+          const request = sendCommand();
+
+          Hologram.handleBeforeunloadEvent();
+          await request.fail();
+
+          // Has the page saved again at pagehide.
+          schedule("my_action", 100);
+          hidePage();
+          assert.deepStrictEqual(storedActionNames(historyId), ["my_action"]);
+
+          await mountPage("PageB");
+          await assertAskedFor(historyId);
+        });
+
+        it("don't keep another document from restoring the page when one comes between its save and pagehide", async () => {
+          const historyId = await mountPage("PageA");
+          const request = sendCommand();
+
+          Hologram.handleBeforeunloadEvent();
+          assert.equal(storedReplies(historyId).length, 1);
+
+          await request.reply();
+          hidePage();
+          assert.deepStrictEqual(storedReplies(historyId), []);
+
+          await mountPage("PageB");
+          await assertRestored(historyId);
+        });
+
+        it("don't keep another document from restoring the page when one with no action comes on another page", async () => {
+          const historyId = await mountPage("PageA");
+          const request = sendCommand();
+          await mountPage("PageB");
+          assert.equal(storedReplies(historyId).length, 1);
+
+          await request.reply();
+          await clock.tickAsync(0);
+          assert.deepStrictEqual(storedReplies(historyId), []);
+
+          await assertRestored(historyId);
+        });
+
+        it("run their action in another document when one comes on another page", async () => {
+          const historyId = await mountPage("PageA");
+          const request = sendCommand();
+          await mountPage("PageB");
+
+          await request.reply(actionNamed("my_action"));
+          await clock.tickAsync(0);
+          assert.deepStrictEqual(storedReplies(historyId), []);
+
+          await assertRestored(historyId);
+          assert.deepStrictEqual(ran, ["my_action on PageA"]);
+        });
+
+        it("have another document ask for the page while the action of one waits for its chunk", async () => {
+          const historyId = await mountPage("PageA");
+          const request = sendCommand();
+          await request.reply(actionNamed("my_action"), ["LATE0001"]);
+          await mountPage("PageB");
+
+          await assertAskedFor(historyId);
+        });
+
+        it("run their action in another document once its chunk loaded on another page", async () => {
+          const historyId = await mountPage("PageA");
+          const request = sendCommand();
+          await request.reply(actionNamed("my_action"), ["LATE0001"]);
+          await mountPage("PageB");
+          assert.equal(storedReplies(historyId).length, 1);
+
+          await announceChunk("LATE0001");
+          assert.deepStrictEqual(storedReplies(historyId), []);
+
+          await assertRestored(historyId);
+          assert.deepStrictEqual(ran, ["my_action on PageA"]);
+        });
+
+        it("have another document ask for the page when a chunk of the action of one failed to load", async () => {
+          const historyId = await mountPage("PageA");
+          const request = sendCommand();
+          await request.reply(actionNamed("my_action"), ["LATE0001"]);
+          await mountPage("PageB");
+
+          const [script] = chunkScripts();
+          const errors = errorsRaisedLater(() => script.onerror());
+          await clock.tickAsync(0);
+          assert.lengthOf(errors, 1);
+
+          await assertAskedFor(historyId);
+        });
+
+        it("leave the stored copy alone when one with no action comes after Back", async () => {
+          const historyId = await mountPage("PageA");
+          const request = sendCommand();
+          await mountPage("PageB");
+          await goToAndRender(historyId);
+
+          const putAgainSpy = sinon.spy(PageSnapshots, "putAgain");
+
+          try {
+            await request.reply();
+            sinon.assert.notCalled(putAgainSpy);
+          } finally {
+            putAgainSpy.restore();
+          }
+
+          assert.deepStrictEqual(
+            AwaitedReplies.list(PageEpochs.registryEpoch),
+            [],
+          );
+        });
+
+        it("land in the same document after Back", async () => {
+          const historyId = await mountPage("PageA");
+          const request = sendCommand();
+          await mountPage("PageB");
+          await goToAndRender(historyId);
+
+          await request.reply(actionNamed("my_action"));
+          clock.tick(0);
+
+          assert.deepStrictEqual(ran, ["my_action on PageA"]);
+
+          assert.deepStrictEqual(
+            AwaitedReplies.list(PageEpochs.registryEpoch),
+            [],
+          );
+
+          sinon.assert.notCalled(fetchPageStub);
+        });
       });
     });
   });

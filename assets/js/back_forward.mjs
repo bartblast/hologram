@@ -1011,9 +1011,10 @@ export default class BackForward {
     await PageSnapshots.put($.historyId, $.pageUrl, pageSnapshot, forceSync);
   }
 
-  // Stores the given snapshots in memory again, after an action was added to the list they hold. The
+  // Stores the given snapshots in memory again, after what their page waits for changed: an action
+  // was added to the list they hold, or the reply to a command came, with an action or none. The
   // state they share with the page can have changed since they were saved too, as the page went on
-  // running until it was left, so they get every chunk loaded by now, not only the action's. Those
+  // running until it was left, so they get every chunk loaded by now, not only an action's. Those
   // include the ones each had: its page ran in this document, with all of them loaded.
   static storeAgain(pageSnapshots) {
     for (const pageSnapshot of pageSnapshots) {
@@ -1552,7 +1553,8 @@ export default class BackForward {
   //   The reply went with that document, so an action it carried can never run, and sending the
   //   command again would repeat its side effects. Before the reply nothing tells whether it will
   //   carry an action, so every command counts. So does one whose request leaving the page can have
-  //   failed (see AwaitedReplies.dropOldFailures).
+  //   failed (see AwaitedReplies.dropOldFailures), and one whose reply came, while the chunks of its
+  //   action hadn't loaded.
   static #refusalOf(pageSnapshot, {isDocumentLoad, pageDigest, url}) {
     const isAddressSettled = !isDocumentLoad || BootState.waiters.length === 0;
 

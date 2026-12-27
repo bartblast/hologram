@@ -1199,11 +1199,50 @@ describe("ActionScheduler", () => {
       );
     });
 
-    it("drops the action, and says so, when one of its chunks fails to load", async () => {
+    it("calls the callback for a scheduled action right before it schedules the action", () => {
+      const onScheduled = sinon.spy();
+
+      ActionScheduler.schedulePushed(action, [], 3, null, null, onScheduled);
+
+      sinon.assert.calledOnce(onScheduled);
+      sinon.assert.callOrder(onScheduled, scheduleActionStub);
+    });
+
+    it("calls the callback for a scheduled action only once its chunks have loaded", async () => {
+      const onScheduled = sinon.spy();
+
+      ActionScheduler.schedulePushed(
+        action,
+        ["AAAAAAAA"],
+        3,
+        null,
+        null,
+        onScheduled,
+      );
+
+      await flushPromises();
+      sinon.assert.notCalled(onScheduled);
+
+      announce("AAAAAAAA");
+      await flushPromises();
+
+      sinon.assert.calledOnce(onScheduled);
+      sinon.assert.callOrder(onScheduled, scheduleActionStub);
+    });
+
+    it("drops the action, says so and calls no callback, when one of its chunks fails to load", async () => {
+      const onScheduled = sinon.spy();
       const warnStub = sinon.stub(console, "warn");
 
       try {
-        ActionScheduler.schedulePushed(action, ["AAAAAAAA"]);
+        ActionScheduler.schedulePushed(
+          action,
+          ["AAAAAAAA"],
+          3,
+          null,
+          null,
+          onScheduled,
+        );
 
         const [script] = chunkScripts();
 
@@ -1214,6 +1253,7 @@ describe("ActionScheduler", () => {
         await flushPromises();
 
         sinon.assert.notCalled(scheduleActionStub);
+        sinon.assert.notCalled(onScheduled);
 
         sinon.assert.calledOnceWithExactly(
           warnStub,

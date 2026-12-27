@@ -1,9 +1,10 @@
 "use strict";
 
-// The commands whose reply each page still waits for, by the page's epoch. Like the asynchronous
-// actions a page awaits (see AwaitingActions), a page restored from history takes over the list its
-// snapshot saved. They aren't on one list with those, since an action a component awaits holds back
-// its other actions, and a command holds back none.
+// The commands whose reply each page still waits for, by the page's epoch. One whose reply
+// came still counts until the chunks its action needs are in, for good when one can't be had. Like
+// the asynchronous actions a page awaits (see AwaitingActions), a page restored from history takes
+// over the list its snapshot saved. They aren't on one list with those, since an action a component
+// awaits holds back its other actions, and a command holds back none.
 //
 // An entry holds the name of the command, as text, and, once its request failed with no whole
 // answer, when that was and whether leaving the page is taken to have caused it (see markFailed).
