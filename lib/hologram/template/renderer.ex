@@ -1310,7 +1310,9 @@ defmodule Hologram.Template.Renderer do
     |> Enum.reverse()
     |> Enum.uniq_by(fn {attr_dom, index} ->
       name = elem(attr_dom, 0)
-      if String.starts_with?(name, "$"), do: {name, index}, else: name
+
+      # Names that differ only in invalid bytes are the same name once the browser decodes them.
+      if String.starts_with?(name, "$"), do: {name, index}, else: encode_text(name)
     end)
     |> Enum.reverse()
     |> Enum.map(fn {attr_dom, _index} -> attr_dom end)

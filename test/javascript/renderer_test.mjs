@@ -6353,6 +6353,42 @@ describe("Renderer", () => {
       );
     });
 
+    it("names that differ only in invalid bytes in one spread, last by name wins", () => {
+      const attrsDom = [
+        spread(
+          Type.map([
+            [Bitstring.fromBytes([0x61, 0xff]), Type.bitstring("my_value_2")],
+            [Bitstring.fromBytes([0x61, 0xfe]), Type.bitstring("my_value_1")],
+          ]),
+        ),
+      ];
+
+      assert.deepStrictEqual(
+        renderElement("div", attrsDom),
+        vnode("div", {attrs: {"a\uFFFD": "my_value_2"}, on: {}}, []),
+      );
+    });
+
+    it("names that differ only in invalid bytes, later spread wins", () => {
+      const attrsDom = [
+        spread(
+          Type.map([
+            [Bitstring.fromBytes([0x61, 0xff]), Type.bitstring("my_value_1")],
+          ]),
+        ),
+        spread(
+          Type.map([
+            [Bitstring.fromBytes([0x61, 0xfe]), Type.bitstring("my_value_2")],
+          ]),
+        ),
+      ];
+
+      assert.deepStrictEqual(
+        renderElement("div", attrsDom),
+        vnode("div", {attrs: {"a\uFFFD": "my_value_2"}, on: {}}, []),
+      );
+    });
+
     // A named attribute which is overridden by a spread must not survive as a leftover, even when
     // the winning entry renders nothing.
     it("named attribute overridden by a nil spread entry is dropped", () => {

@@ -628,6 +628,27 @@ defmodule Hologram.Template.RendererTest do
       assert render_dom(node, @env, @server) == {~s(<div id="my_value_2"></div>), %{}, @server}
     end
 
+    test "names that differ only in invalid bytes in one spread, last by name wins" do
+      node =
+        {:element, "div",
+         [{:spread, {%{<<"a", 0xFF>> => "my_value_2", <<"a", 0xFE>> => "my_value_1"}}}], []}
+
+      assert render_dom(node, @env, @server) ==
+               {<<"<div a", 0xFF, "=\"my_value_2\"></div>">>, %{}, @server}
+    end
+
+    test "names that differ only in invalid bytes, later spread wins" do
+      node =
+        {:element, "div",
+         [
+           {:spread, {%{<<"a", 0xFF>> => "my_value_1"}}},
+           {:spread, {%{<<"a", 0xFE>> => "my_value_2"}}}
+         ], []}
+
+      assert render_dom(node, @env, @server) ==
+               {<<"<div a", 0xFE, "=\"my_value_2\"></div>">>, %{}, @server}
+    end
+
     # Attribute order carries no meaning in HTML, so the winning entry simply stays where it is.
     test "overridden name is rendered at the position of the winning entry" do
       node =
