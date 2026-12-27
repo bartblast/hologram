@@ -71,6 +71,9 @@ updates:
     multi-ecosystem-group: "dependencies"
     patterns:
       - "*"
+    # Dependabot takes the path deps of umbrella child apps for Hex packages and fails on them
+    ignore:
+      - dependency-name: "hologram"
 
   - package-ecosystem: "github-actions"
     directory: "/"
