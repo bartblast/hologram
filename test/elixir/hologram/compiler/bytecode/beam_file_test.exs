@@ -51,6 +51,18 @@ defmodule Hologram.Compiler.Bytecode.BeamFileTest do
     replaced
   end
 
+  # Loads the binary, gives what the server answers for each item and unloads it.
+  defp server_info(binary, module, items) do
+    {:module, ^module} = :code.load_binary(module, ~c"nofile", binary)
+
+    try do
+      Map.new(items, &{&1, module.module_info(&1)})
+    after
+      :code.purge(module)
+      :code.delete(module)
+    end
+  end
+
   @fixture """
   -module(beam_file_fixture).
   -export([sum/1, ok/0, reverse_length/1]).
@@ -362,6 +374,112 @@ defmodule Hologram.Compiler.Bytecode.BeamFileTest do
       {:ok, {:beam_file_fixture, md5}} = :beam_lib.md5(binary)
 
       assert read(binary).md5 == md5
+    end
+
+    test "info, attributes and compile info as the server gives them" do
+      binary =
+        compile_erlang("""
+        -module(beam_file_info_attributes).
+        -vsn("1").
+        -zebra(1).
+        -behaviour(gen_event).
+        -apple(2).
+        -zebra(3).
+        """)
+
+      beam_file = read(binary)
+      info = beam_file.info
+
+      assert info.attributes == [
+               vsn: ~c"1",
+               zebra: [1],
+               behaviour: [:gen_event],
+               apple: [2],
+               zebra: [3]
+             ]
+
+      # beam_disasm sorts them.
+      assert beam_file.attributes != info.attributes
+
+      assert Keyword.has_key?(info.compile, :version)
+
+      assert Map.take(info, [:attributes, :compile, :md5]) ==
+               server_info(binary, :beam_file_info_attributes, [:attributes, :compile, :md5])
+    end
+
+    test "info, functions and exports in BEAM order" do
+      binary =
+        compile_erlang("""
+        -module(beam_file_info_functions).
+        -export([apple/0, zebra/1]).
+        zebra(X) -> local(X).
+        local(X) -> fun(Y) -> Y + X end.
+        apple() -> ok.
+        """)
+
+      info = read(binary).info
+
+      assert info.functions == [
+               zebra: 1,
+               local: 1,
+               apple: 0,
+               module_info: 0,
+               module_info: 1,
+               "-local/1-fun-0-": 2
+             ]
+
+      assert info.exports == [zebra: 1, apple: 0, module_info: 0, module_info: 1]
+
+      server = server_info(binary, :beam_file_info_functions, [:exports, :functions])
+
+      assert info.functions == server.functions
+      assert Enum.sort(info.exports) == Enum.sort(server.exports)
+    end
+
+    test "info, NIFs of a -nifs list" do
+      info =
+        """
+        -module(beam_file_fixture).
+        -export([load/0, zebra/0]).
+        -nifs([apple/1, zebra/0]).
+        zebra() -> apple(1).
+        load() -> erlang:load_nif("path", 0).
+        apple(_X) -> ok.
+        """
+        |> compile_erlang()
+        |> read()
+        |> Map.fetch!(:info)
+
+      assert info.nifs == [zebra: 0, apple: 1]
+    end
+
+    test "info, no NIFs in a module that calls load_nif without a -nifs list" do
+      info =
+        """
+        -module(beam_file_fixture).
+        -export([load/0]).
+        load() -> erlang:load_nif("path", 0).
+        """
+        |> compile_erlang()
+        |> read()
+        |> Map.fetch!(:info)
+
+      assert info.nifs == []
+    end
+
+    test "info of a stripped BEAM file" do
+      {:ok, {:beam_file_fixture, binary}} =
+        @fixture
+        |> compile_erlang()
+        |> :beam_lib.strip()
+
+      info = read(binary).info
+
+      assert info.attributes == []
+      assert info.compile == []
+
+      assert Map.take(info, [:attributes, :compile, :md5]) ==
+               server_info(binary, :beam_file_fixture, [:attributes, :compile, :md5])
     end
 
     test "binary that isn't a BEAM file" do

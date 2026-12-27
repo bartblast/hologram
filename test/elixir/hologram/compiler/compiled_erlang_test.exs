@@ -359,6 +359,21 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert result.lambda_md5s == %{}
     end
 
+    test "keeps the server's module info when it hides defaults" do
+      type = __MODULE__.BeamFileInfoType
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+
+      binary = compile_struct_builder(:compiled_erlang_test_beam_file_info, type)
+      original = BeamFile.read(binary)
+
+      # The rewritten module has other functions and another MD5.
+      hidden = read_hidden(binary)
+      assert hidden.info.functions != original.info.functions
+      assert hidden.info.md5 != original.info.md5
+
+      assert beam_file(binary).info == original.info
+    end
+
     test "keeps the server's fun identities when it hides a copy of an attribute's options" do
       module = :compiled_erlang_test_beam_file_opts
 
@@ -629,6 +644,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       {:ok, {String.Chars, md5}} = :beam_lib.md5(binary)
 
       assert result.md5 == md5
+      assert result.info == BeamFile.read(binary).info
     end
 
     test "reads an Erlang module's BEAM as it is" do
