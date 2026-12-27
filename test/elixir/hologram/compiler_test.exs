@@ -5349,14 +5349,14 @@ defmodule Hologram.CompilerTest do
         # implemented in C
         {:erlang, :load_nif, 2},
         # implemented in C, in a module with no port file
-        {:atomics, :get, 2},
+        {:erl_ddll, :try_load, 3},
         # uses an instruction that can't be compiled yet
         {module, :wait, 0},
         # in a module with no BEAM file
         {:compiler_test_erlang_render_no_beam, :run, 0}
       ]
 
-      modules = [:atomics, :compiler_test_erlang_render_no_beam, :erlang, module]
+      modules = [:compiler_test_erlang_render_no_beam, :erl_ddll, :erlang, module]
       result = render.(mfas, modules, ir_plt)
 
       for {stub_module, function, arity} <- mfas do

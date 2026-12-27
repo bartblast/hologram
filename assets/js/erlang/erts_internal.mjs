@@ -12,6 +12,54 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Erts_Internal = {
+  // Start atomics_new/2
+  "atomics_new/2": (size, opts) => {
+    const raise = (reason) =>
+      Interpreter.raiseBifError(reason, "erts_internal", "atomics_new", [
+        size,
+        opts,
+      ]);
+
+    // The BEAM reads both arguments as machine words, the size first.
+    if (!Type.isInteger(size) || size <= 0) {
+      raise("badarg");
+    }
+
+    if (size >= 2n ** 64n) {
+      raise("system_limit");
+    }
+
+    if (!Type.isInteger(opts) || opts < 0) {
+      raise("badarg");
+    }
+
+    // The most atomics whose bytes a machine word can count
+    if (opts >= 2n ** 64n || size > (2n ** 64n - 1n) / 8n) {
+      raise("system_limit");
+    }
+
+    // The lowest bit of the options is set for a signed array.
+    const isSigned = (Type.integerToBigInt(opts) & 1n) === 1n;
+    const arrayClass = isSigned ? BigInt64Array : BigUint64Array;
+    let array;
+
+    // The BEAM itself aborts when it can't allocate the array. What is thrown isn't checked, as it
+    // differs between browsers.
+    try {
+      array = new arrayClass(Number(size));
+    } catch {
+      raise("system_limit");
+    }
+
+    // The registry also holds other native objects, so the functions that take the reference check
+    // the kind.
+    array[Symbol.for("hologram.atomic_array")] = "atomics";
+
+    return ERTS.registerNativeObject(array);
+  },
+  // End atomics_new/2
+  // Deps: []
+
   // Start binary_to_integer/2
   "binary_to_integer/2": (binary, base) => {
     // Returns big only for an integer past the BEAM's size limit or a text erlang.erl refuses by its

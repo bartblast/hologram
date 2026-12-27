@@ -23,6 +23,7 @@ import Utils from "./utils.mjs";
 // modules naming erl_stdlib_errors. Only the modules that depart from the stdlib default are
 // listed - a raise site whose module names a different formatter states it at the site.
 const BIF_FORMAT_MODULES = {
+  atomics: "erl_erts_errors",
   erlang: "erl_erts_errors",
   erts_internal: "erl_erts_errors",
   os: "erl_kernel_errors",

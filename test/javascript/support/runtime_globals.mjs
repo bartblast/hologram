@@ -11,6 +11,7 @@ import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_claus
 import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Application from "../../../assets/js/erlang/application.mjs";
+import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Code from "../../../assets/js/erlang/code.mjs";
 import Erlang_Crypto from "../../../assets/js/erlang/crypto.mjs";
@@ -717,6 +718,7 @@ export function defineRuntimeGlobals() {
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);
+  defineGlobalModule("Erlang_Atomics", Erlang_Atomics);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);
   defineGlobalModule("Erlang_Code", Erlang_Code);
   defineGlobalModule("Erlang_Crypto", Erlang_Crypto);

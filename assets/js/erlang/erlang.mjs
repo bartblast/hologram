@@ -8771,6 +8771,10 @@ const Erlang = {
         case "endian":
           return Type.atom("little");
 
+        // The client has no thread library to describe.
+        case "ethread_info":
+          return Type.list();
+
         case "max_integer":
           return Type.maxInteger();
 
