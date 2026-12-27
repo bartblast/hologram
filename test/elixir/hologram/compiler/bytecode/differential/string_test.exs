@@ -9,18 +9,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
     # this VM are also those of the other tests. The consistency tests of :erlang cover it.
     only = String.module_info(:exports) -- [to_existing_atom: 1, module_info: 0, module_info: 1]
 
-    # Regex asks :re for its errors since Elixir 1.20.5.
-    known =
-      if Version.match?(System.version(), ">= 1.20.5"),
-        do: %{{:count, 2} => "#2821"},
-        else: %{}
-
     assert_module_runs_like_beam(String, tmp_dir,
       args: %{
         {:count, 2} => [["", %Regex{re_pattern: ~c")="}]],
         {:valid?, 1} => [[<<1::4>>]]
       },
-      known: known,
       only: only,
       other_modules: elixir_modules(String)
     )
