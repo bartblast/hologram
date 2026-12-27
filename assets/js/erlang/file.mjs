@@ -2,6 +2,7 @@
 
 import Bitstring from "../bitstring.mjs";
 import ERTS from "../erts.mjs";
+import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
 // IMPORTANT!
@@ -57,6 +58,75 @@ const Erlang_File = {
     return true;
   },
   // End _is_path/1
+  // Deps: []
+
+  // Gives the text the way ~ts prints a binary or a list in io_lib:format/2: as a charlist that nests
+  // other lists the way the text does. Returns null for a text ~ts can't print.
+  // Start _text_to_chars/1
+  "_text_to_chars/1": (text) => {
+    // A binary that isn't valid UTF-8 is printed byte by byte.
+    const binaryToChars = (binary) => {
+      const string = Bitstring.toText(binary);
+
+      return string === false
+        ? Type.list(
+            Array.from(Bitstring.toBytes(binary), (byte) => Type.integer(byte)),
+          )
+        : Type.charlist(string);
+    };
+
+    if (!Type.isBinary(text) && !Type.isList(text)) {
+      return null;
+    }
+
+    // The walk doesn't recurse, as a text can nest deeper than the JS stack allows. An entry is an
+    // item to convert, or a function that builds a list once its items are converted.
+    const pending = [text];
+    const converted = [];
+
+    while (pending.length > 0) {
+      const entry = pending.pop();
+
+      if (typeof entry === "function") {
+        entry();
+      } else if (Type.isBinary(entry)) {
+        converted.push(binaryToChars(entry));
+      } else if (Type.isList(entry)) {
+        let items = Type.listToArray(entry);
+
+        if (!Type.isProperList(entry)) {
+          const tail = items.at(-1);
+
+          if (!Type.isBinary(tail)) {
+            return null;
+          }
+
+          // The characters of a binary tail continue the list.
+          items = items
+            .slice(0, -1)
+            .concat(Type.listToArray(binaryToChars(tail)));
+        }
+
+        pending.push(() => {
+          // The last item is converted first.
+          const chars = converted.splice(converted.length - items.length);
+          converted.push(Type.list(chars.reverse()));
+        });
+
+        for (const item of items) {
+          pending.push(item);
+        }
+      } else if (Type.isInteger(entry) && entry >= 0) {
+        // ~ts lets through integers that aren't code points.
+        converted.push(entry);
+      } else {
+        return null;
+      }
+    }
+
+    return converted[0];
+  },
+  // End _text_to_chars/1
   // Deps: []
 
   // Writes a term the way ~w does in io_lib:format/2: as a charlist that nests other lists the way
@@ -188,6 +258,98 @@ const Erlang_File = {
   },
   // End _write_term/1
   // Deps: []
+
+  // Ported for the bundle size: compiled, it brings in io_lib:format/2, which only the reasons with a
+  // line need, to every page that can raise a File.Error.
+  // Start format_error/1
+  "format_error/1": (reason) => {
+    const atomName = (term) =>
+      Type.isAtom(term) ? Type.atomToString(term) : null;
+
+    const fixedTexts = {
+      badarg: "bad argument",
+      system_limit: "a system limit was hit, probably not enough ports",
+      terminated: "the file server process is terminated",
+    };
+
+    const reasonName = atomName(reason);
+
+    if (reasonName !== null && Object.hasOwn(fixedTexts, reasonName)) {
+      return Type.charlist(fixedTexts[reasonName]);
+    }
+
+    if (!Type.isTuple(reason) || Type.tupleSize(reason) !== 3) {
+      Interpreter.markTailCall();
+
+      return Interpreter.moduleProxy(Type.atom("erl_posix_msg"))["message/1"](
+        reason,
+      );
+    }
+
+    const [line, module, error] = Type.tupleToArray(reason);
+    const write = Erlang_File["_write_term/1"];
+
+    // Joins the parts the way io_lib:format/2 does: a string's characters go straight into the list,
+    // and a term is one item of it.
+    const join = (...parts) =>
+      Type.list(
+        parts.flatMap((part) =>
+          typeof part === "string"
+            ? Type.listToArray(Type.charlist(part))
+            : [part],
+        ),
+      );
+
+    if (atomName(module) === "file") {
+      if (atomName(error) === "undefined_script") {
+        return Type.charlist("no value returned from script");
+      }
+
+      const errorSize = Type.isTuple(error) ? Type.tupleSize(error) : 0;
+
+      if (errorSize === 2 || errorSize === 3) {
+        const items = Type.tupleToArray(error).map((item) => write(item));
+        const stacktrace = items.at(-1);
+        const cause = errorSize === 3 ? [items[0], ":", items[1]] : [items[0]];
+
+        return join(
+          write(line),
+          ": evaluation failed with reason ",
+          ...cause,
+          " and stacktrace ",
+          stacktrace,
+        );
+      }
+    }
+
+    // TODO: in #2304, let the module's function wait, once compiled code that calls a port can pause.
+    // Until then a format_error/1 that waits for a message crashes here, also with pausable execution
+    // on, where OTP's function would let it wait.
+    const text = Interpreter.applySync(
+      module,
+      Type.atom("format_error"),
+      Type.list([error]),
+    );
+
+    const chars = Type.isAtom(text)
+      ? Type.atomToString(text)
+      : Erlang_File["_text_to_chars/1"](text);
+
+    // On the BEAM io_lib:format/2 raises it.
+    if (chars === null) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "file",
+        "format_error",
+        [reason],
+        null,
+      );
+    }
+
+    return join(write(line), ": ", chars);
+  },
+  // End format_error/1
+  // Deps: [:erl_posix_msg.message/1, :file._text_to_chars/1, :file._write_term/1]
 
   // Start get_cwd/0
   // The browser has no file system yet, so it has no working directory either.

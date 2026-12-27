@@ -2,16 +2,21 @@
 
 import {
   assert,
+  assertBoxedError,
   contextFixture,
   DEEP_NESTING,
   deepTermFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
+  raiseWithFrames,
+  sinon,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Erlang_File from "../../../assets/js/erlang/file.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -211,6 +216,325 @@ describe("Erlang_File", () => {
         assert.isTrue(text === expected);
       });
     }
+  });
+
+  describe("format_error/1", () => {
+    const format_error = Erlang_File["format_error/1"];
+
+    const lineReason = (module, error) =>
+      Type.tuple([Type.integer(1), Type.atom(module), error]);
+
+    // The parts are strings, whose characters go into the list, and terms.
+    const flatList = (...parts) =>
+      Type.list(
+        parts.flatMap((part) =>
+          typeof part === "string"
+            ? Type.listToArray(Type.charlist(part))
+            : [part],
+        ),
+      );
+
+    // The error is the text that aaa_bbb:format_error/1 gives.
+    const assertText = (error, ...expected) => {
+      assert.deepStrictEqual(
+        format_error(lineReason("aaa_bbb", error)),
+        flatList(Type.charlist("1"), ": ", ...expected),
+      );
+    };
+
+    beforeEach(() => {
+      Interpreter.defineErlangFunction(
+        "aaa_bbb",
+        "format_error",
+        1,
+        (text) => text,
+      );
+    });
+
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    it("badarg", () => {
+      assert.deepStrictEqual(
+        format_error(Type.atom("badarg")),
+        Type.charlist("bad argument"),
+      );
+    });
+
+    it("system_limit", () => {
+      assert.deepStrictEqual(
+        format_error(Type.atom("system_limit")),
+        Type.charlist("a system limit was hit, probably not enough ports"),
+      );
+    });
+
+    it("terminated", () => {
+      assert.deepStrictEqual(
+        format_error(Type.atom("terminated")),
+        Type.charlist("the file server process is terminated"),
+      );
+    });
+
+    it("script that returned no value", () => {
+      assert.deepStrictEqual(
+        format_error(lineReason("file", Type.atom("undefined_script"))),
+        Type.charlist("no value returned from script"),
+      );
+    });
+
+    it("failed evaluation, with the class", () => {
+      const error = Type.tuple([
+        Type.atom("error"),
+        Type.atom("a"),
+        Type.list(),
+      ]);
+
+      assert.deepStrictEqual(
+        format_error(lineReason("file", error)),
+        flatList(
+          Type.charlist("1"),
+          ": evaluation failed with reason ",
+          Type.charlist("error"),
+          ":",
+          Type.charlist("a"),
+          " and stacktrace ",
+          Type.charlist("[]"),
+        ),
+      );
+    });
+
+    it("failed evaluation, without the class", () => {
+      const error = Type.tuple([
+        Type.tuple([Type.atom("a"), Type.integer(1)]),
+        Type.list([Type.integer(2)]),
+      ]);
+
+      const reason = Type.tuple([Type.atom("x"), Type.atom("file"), error]);
+
+      assert.deepStrictEqual(
+        format_error(reason),
+        flatList(
+          Type.charlist("x"),
+          ": evaluation failed with reason ",
+          flatList(
+            "{",
+            flatList(Type.charlist("a"), ",", Type.charlist("1")),
+            "}",
+          ),
+          " and stacktrace ",
+          flatList("[", Type.list([Type.charlist("2")]), "]"),
+        ),
+      );
+    });
+
+    it("another reason of the file module", () => {
+      assert.deepStrictEqual(
+        format_error(lineReason("file", Type.atom("badarg"))),
+        flatList(Type.charlist("1"), ": ", Type.charlist("bad argument")),
+      );
+    });
+
+    it("module that gives a string", () => {
+      assertText(Type.charlist("aż"), Type.charlist("aż"));
+    });
+
+    it("module that gives an empty string", () => {
+      assertText(Type.list(), Type.list());
+    });
+
+    it("module that gives a binary", () => {
+      assertText(Type.bitstring("aż"), Type.charlist("aż"));
+    });
+
+    it("module that gives a binary that isn't UTF-8", () => {
+      assertText(
+        Bitstring.fromBytes([97, 197]),
+        Type.list([Type.integer(97), Type.integer(197)]),
+      );
+    });
+
+    it("module that gives a nested list", () => {
+      assertText(
+        Type.list([
+          Type.integer(97),
+          Type.list([Type.bitstring("ż"), Type.charlist("c"), Type.list()]),
+          Bitstring.fromBytes([200]),
+        ]),
+        Type.list([
+          Type.integer(97),
+          Type.list([Type.charlist("ż"), Type.charlist("c"), Type.list()]),
+          Type.list([Type.integer(200)]),
+        ]),
+      );
+    });
+
+    it("module that gives an improper list with a binary tail", () => {
+      assertText(
+        Type.improperList([Type.integer(97), Type.bitstring("bż")]),
+        Type.charlist("abż"),
+      );
+
+      assertText(
+        Type.improperList([Type.integer(97), Bitstring.fromBytes([255])]),
+        Type.list([Type.integer(97), Type.integer(255)]),
+      );
+    });
+
+    it("module that gives a list with integers that aren't code points", () => {
+      const text = Type.list([
+        Type.integer(0x110000),
+        Type.integer(0xd800),
+        Type.integer(2n ** 70n),
+      ]);
+
+      assertText(text, text);
+    });
+
+    it("module that gives an atom", () => {
+      assertText(Type.atom("aż"), "aż");
+    });
+
+    it("module that gives a deeply nested list", () => {
+      let text = Type.charlist("a");
+
+      for (let i = 0; i < DEEP_NESTING; i++) {
+        text = Type.list([text]);
+      }
+
+      // Walked by hand, since deepStrictEqual() recurses
+      let result = Type.listToArray(
+        format_error(lineReason("aaa_bbb", text)),
+      )[3];
+
+      for (let i = 0; i < DEEP_NESTING; i++) {
+        assert.equal(Type.listLength(result), 1);
+        result = Type.listHead(result);
+      }
+
+      assert.deepStrictEqual(result, Type.charlist("a"));
+    });
+
+    it("module that gives a text that can't be printed", () => {
+      const texts = [
+        Type.integer(1),
+        Type.float(1.5),
+        Type.map(),
+        Type.bitstring([0, 0, 1]),
+        Type.list([Type.integer(-1)]),
+        Type.list([Type.atom("a")]),
+        Type.list([Type.list([Type.float(1.5)])]),
+        Type.improperList([Type.integer(97), Type.integer(98)]),
+        Type.improperList([Type.integer(97), Type.atom("b")]),
+      ];
+
+      for (const text of texts) {
+        assertBoxedError(
+          () => format_error(lineReason("aaa_bbb", text)),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
+    it("module that isn't loaded", () => {
+      assertBoxedError(
+        () => format_error(lineReason("nomod", Type.integer(1))),
+        "UndefinedFunctionError",
+        "function :nomod.format_error/1 is undefined (module :nomod is not available)",
+      );
+    });
+
+    it("module that isn't an atom", () => {
+      const reason = Type.tuple([
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+      assertBoxedError(
+        () => format_error(reason),
+        "ArgumentError",
+        "you attempted to apply a function on 2. Modules (the first argument of apply) must always be an atom",
+      );
+    });
+
+    // Client-only: on the BEAM the frame is the one of io_lib:format/2.
+    it("names itself in the trace of a text that can't be printed", () => {
+      const reason = lineReason("aaa_bbb", Type.integer(1));
+
+      const wrapper = Interpreter.defineErlangFunction(
+        "aaa_bbb",
+        "wrapped_format_error",
+        1,
+        format_error,
+      );
+
+      const error = raiseWithFrames(() => wrapper(reason));
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => [frame.module, frame.function]),
+        [["file", "format_error"]],
+      );
+
+      assert.deepStrictEqual(
+        error.stacktrace[0].arityOrArgs,
+        Type.list([reason]),
+      );
+    });
+
+    // Client-only: the unit tests load no compiled code, so what the compiled function returns and
+    // raises is covered by file_errors_test.exs in test/elixir/hologram/compiler/bytecode.
+    describe("hand-over to the compiled erl_posix_msg:message/1", () => {
+      const returned = Type.charlist("returned");
+      let message, originalModule;
+
+      beforeEach(() => {
+        originalModule = globalThis.Erlang_Erl_Posix_Msg;
+        message = sinon.stub().returns(returned);
+        globalThis.Erlang_Erl_Posix_Msg = {"message/1": message};
+      });
+
+      afterEach(() => {
+        CallStack.reset();
+
+        if (originalModule === undefined) {
+          delete globalThis.Erlang_Erl_Posix_Msg;
+        } else {
+          globalThis.Erlang_Erl_Posix_Msg = originalModule;
+        }
+      });
+
+      for (const [name, reason] of [
+        ["POSIX error", Type.atom("enoent")],
+        ["atom that names a property of every object", Type.atom("toString")],
+        ["string", Type.charlist("a")],
+        ["2-tuple", Type.tuple([Type.integer(1), Type.integer(2)])],
+        ["4-tuple", Type.tuple([1, 2, 3, 4].map((item) => Type.integer(item)))],
+      ]) {
+        it(name, () => {
+          assert.equal(format_error(reason), returned);
+          sinon.assert.calledOnceWithExactly(message, reason);
+        });
+      }
+
+      it("hides the frame of file:format_error/1", () => {
+        CallStack.reset();
+
+        CallStack.push({
+          module: "file",
+          function: "format_error",
+          arityOrArgs: 1,
+          file: null,
+          line: null,
+          errorInfo: null,
+        });
+
+        format_error(Type.atom("enoent"));
+
+        assert.isTrue(CallStack.peek().hidden);
+      });
+    });
   });
 
   describe("get_cwd/0", () => {

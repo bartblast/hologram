@@ -797,6 +797,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :update_counter, 4}, {:ets, :_update_counter, 1}},
     {{:ets, :update_element, 3}, {:ets, :_update_element, 1}},
     {{:ets, :update_element, 4}, {:ets, :_update_element, 1}},
+    {{:file, :format_error, 1}, {:erl_posix_msg, :message, 1}},
+    {{:file, :format_error, 1}, {:file, :_text_to_chars, 1}},
+    {{:file, :format_error, 1}, {:file, :_write_term, 1}},
     {{:file, :read_file_info, 1}, {:file, :_is_path, 1}},
     {{:file, :read_link, 1}, {:file, :_is_path, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
@@ -868,8 +871,9 @@ defmodule Hologram.Compiler.CallGraph do
   # port calls and the async versions of those, so it has no "Deps" comment of its own.
   # TODO: in #2304, compile these functions instead of using their ports once pausable execution is
   # on, since a callback a port calls can't wait. :erlang.apply/2 stays a port, since pausable code
-  # doesn't go through it. :elixir_erl_pass.no_parens_remote/2 stays one for the bundle size, so it
-  # needs another way to let the function it calls pause.
+  # doesn't go through it. :elixir_erl_pass.no_parens_remote/2 and :file.format_error/1, which has no
+  # async version, stay ports for the bundle size, so they need another way to let the function they
+  # call pause.
   @async_ported_erlang_mfas [
     {:binary, :replace, 4},
     {:elixir_erl_pass, :no_parens_remote, 2},
@@ -1234,7 +1238,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The edges only a build with pausable execution on needs. The error formatter of :io, which is in
   # every app's runtime, explains a POSIX error with :erl_posix_msg. Only a device process the app
-  # wrote answers with such an error, and :io.execute_request/3 is what waits for its answer.
+  # wrote answers with such an error, and :io.execute_request/3 is what waits for its answer. In other
+  # builds only the pages whose code reaches :erl_posix_msg have it, like the ones that can raise a
+  # file error, through :file.format_error/1.
   # TODO: in #2304, move these edges to @erlang_mfa_edges once pausable execution is always on.
   @pausable_execution_edges [
     {{:io, :execute_request, 3}, {:erl_posix_msg, :message, 1}}

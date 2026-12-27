@@ -2545,6 +2545,15 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {:io_lib, :do_format_prompt, 2} in from_vertices
     end
 
+    test "adds no edge to io_lib from file:format_error/1, which is ported", %{
+      empty_call_graph: call_graph
+    } do
+      build_beam_module(call_graph, :file, CompiledErlang.info(:file, @erlang_js_dir), nil)
+
+      assert has_vertex?(call_graph, {:file, :consult, 1})
+      refute has_edge?(call_graph, {:file, :format_error, 1}, {:io_lib, :format, 2})
+    end
+
     test "adds the edges of an Elixir module's functions to the option vertices", %{
       empty_call_graph: call_graph
     } do
