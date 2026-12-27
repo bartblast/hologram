@@ -30,6 +30,10 @@ defmodule Hologram.Compiler.QueryChains do
   #
   # An entity module handed to a database read as it is, with no stage, is a chain too: it reads every
   # row of the type, or the one with the given id.
+  #
+  # A chain also tells which indexes its query needs, whatever tier runs it. Its shape is the chain as
+  # data alone, with nothing of where it is written, and is replayed into the terms the needs come
+  # from. Nothing is refused there: a stage that raises gives no term.
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler.IR
@@ -99,6 +103,12 @@ defmodule Hologram.Compiler.QueryChains do
           steps: [{atom, list, non_neg_integer | nil}]
         }
 
+  @typedoc """
+  What a chain reads, without where it is written: what it starts from, and each stage with what it
+  was given, the names the query macros saw left out.
+  """
+  @type shape :: {module | Query.t(), [{atom, list}]}
+
   @doc """
   Returns the query chains the given function clauses write, outermost first.
   """
@@ -107,6 +117,35 @@ defmodule Hologram.Compiler.QueryChains do
     clauses
     |> Enum.reduce([], &walk_clause(&1, mfa, &2))
     |> Enum.reverse()
+  end
+
+  @doc """
+  Returns the shapes of the given chains, sorted, each once. A chain with no stage on an entity
+  module has none, since it reads what its bare type does.
+  """
+  @spec shapes([t]) :: [shape]
+  def shapes(chains) do
+    chains
+    |> Enum.reject(&(&1.steps == [] and is_atom(&1.start)))
+    |> Enum.map(&shape/1)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  @doc """
+  Returns the normalized query terms the given shape builds: one after each of its stages, up to
+  the first that raises, whatever it raises, led by the term of the query it starts from when a
+  module attribute holds it. A shape whose root is no entity type builds none.
+  """
+  @spec terms(shape) :: [Query.t()]
+  def terms({start, stages}) do
+    root = root(start)
+
+    cond do
+      not Reflection.entity?(root) -> []
+      is_atom(start) -> stage_terms(stages, start)
+      true -> query_terms(start, stages)
+    end
   end
 
   @doc """
@@ -439,6 +478,15 @@ defmodule Hologram.Compiler.QueryChains do
 
   defp query_literal(_ir), do: :error
 
+  # The normalized term of the given query, and those of the stages called on it.
+  defp query_terms(query, stages) do
+    term = Stage.normalize(query)
+
+    [term | stage_terms(stages, query)]
+  rescue
+    _error -> []
+  end
+
   defp raise_compile_error!({module, _function, _arity}, line, message) do
     raise Hologram.CompileError,
       message: message,
@@ -456,6 +504,11 @@ defmodule Hologram.Compiler.QueryChains do
   # is.
   defp unwind(%IR.RemoteFunctionCall{args: [query | _args]} = call, calls) do
     if stage_call?(query), do: unwind(query, [call | calls]), else: {query, [call | calls]}
+  end
+
+  # The arguments after the first are what the query macros saw, which only a refusal names.
+  defp shape(%{start: start, steps: steps}) do
+    {start, Enum.map(steps, fn {function, args, _line} -> {function, Enum.take(args, 1)} end)}
   end
 
   defp sort_entry(%IR.AtomType{value: key}), do: key
@@ -476,6 +529,18 @@ defmodule Hologram.Compiler.QueryChains do
   end
 
   defp stage_call?(_ir), do: false
+
+  # Code only the server runs isn't checked, so a stage in it may raise anything, and the build goes
+  # on.
+  defp stage_terms([], _query), do: []
+
+  defp stage_terms([{function, args} | rest], query) do
+    Stage
+    |> apply(function, [query | args])
+    |> query_terms(rest)
+  rescue
+    _error -> []
+  end
 
   # What a chain with the given root starts from, or :error for one only known at run time.
   defp start(ir) do

@@ -6,12 +6,20 @@ defmodule Hologram.Compiler.QueryChainsTest do
   alias Hologram.Compiler.IR
   alias Hologram.Query
   alias Hologram.Query.Placeholder
+  alias Hologram.Query.Stage
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module1
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module2
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module4
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module5
   alias Hologram.Test.Fixtures.Entity.Module15, as: Entity15
   alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
+  alias Hologram.Test.Fixtures.Entity.Module26, as: Entity26
+  alias Hologram.Test.Fixtures.Query.Shape.Module1, as: ShapeModule1
+  alias Hologram.Test.Fixtures.Query.Shape.Module2, as: ShapeModule2
+  alias Hologram.Test.Fixtures.Query.Shape.Module3, as: ShapeModule3
+  alias Hologram.Test.Fixtures.Query.Shape.Module4, as: ShapeModule4
+  alias Hologram.Test.Fixtures.Query.Shape.Module5, as: ShapeModule5
+  alias Hologram.Test.Fixtures.Query.Shape.Module6, as: ShapeModule6
 
   defp chains(module, function, arity) do
     {_visibility, clauses} =
@@ -22,6 +30,22 @@ defmodule Hologram.Compiler.QueryChainsTest do
       |> Map.fetch!({function, arity})
 
     collect(clauses, {module, function, arity})
+  end
+
+  defp function_shapes(module, function, arity) do
+    module
+    |> chains(function, arity)
+    |> shapes()
+  end
+
+  defp module_shapes(module) do
+    module
+    |> IR.for_module()
+    |> IR.aggregate_module_funs()
+    |> Enum.flat_map(fn {{function, arity}, {_visibility, clauses}} ->
+      collect(clauses, {module, function, arity})
+    end)
+    |> shapes()
   end
 
   defp lazy_message(subject) do
@@ -269,6 +293,172 @@ defmodule Hologram.Compiler.QueryChainsTest do
 
     test "collects no chain for a query struct with no entity" do
       assert chains(Module5, :no_entity, 0) == []
+    end
+  end
+
+  describe "shapes/1" do
+    test "gives a chain written twice once, with all its stages" do
+      assert module_shapes(ShapeModule1) == [
+               {Entity2, [filter: [[a: {:==, %Placeholder{name: :a}}]], sort: [:b], take: [5]]}
+             ]
+    end
+
+    test "gives nested stage calls and the cardinality stages" do
+      assert module_shapes(ShapeModule2) ==
+               Enum.sort([
+                 {Entity2, [filter: [[a: {:==, true}]], count: []]},
+                 {Entity2, [filter: [[b: {:==, %Placeholder{name: :b}}]], one: []]}
+               ])
+    end
+
+    test "gives none for a query held in a variable, a pinned predicate list or a pinned include spec on the type alone" do
+      assert module_shapes(ShapeModule3) == []
+    end
+
+    test "gives stages called through the module, trust and the values a stage was given" do
+      outer_name = {:attribute, {:outer, 1, :name}}
+
+      assert module_shapes(ShapeModule4) ==
+               Enum.sort([
+                 {Entity26, [filter: [[any: {[:messages], [body: {:==, outer_name}]}]]]},
+                 {Entity2,
+                  [filter: [[c: {:starts_with, %Placeholder{name: :query}, mode: :exact}]]]},
+                 {Entity2,
+                  [
+                    sort: [[c: :desc]],
+                    paginate: [[page: %Placeholder{name: :pinned}, size: 10]]
+                  ]},
+                 {Entity2, [filter: [[b: {:in, 1..3}]], take: [2]]},
+                 {Entity2, [trust: [], filter: [[b: {:>=, -1}, c: {:==, "x"}]]]}
+               ])
+    end
+
+    test "gives chains starting at __MODULE__ or a module attribute, pins the stages take, and leaves what an include pins out of its chain" do
+      bounds = %Range{first: %Placeholder{name: :lo}, last: %Placeholder{name: :hi}, step: 1}
+      opts = %Placeholder{name: :opts}
+
+      assert module_shapes(ShapeModule5) ==
+               Enum.sort([
+                 {Entity2, [filter: [[a: {:==, true}]]]},
+                 {ShapeModule5, [take: [1]]},
+                 {Entity2, [filter: [[b: {:in, bounds}]], take: [%Placeholder{name: :n}]]},
+                 {Entity2, [filter: [[b: {:in, bounds}]], take: [3]]},
+                 {Entity2, [filter: [[a: {:==, %Placeholder{name: :a}}]], take: [5]]},
+                 {Entity26, [include: [[:topic]]]},
+                 {Entity2, [sort: [:b], paginate: [[page: opts, size: opts]]]},
+                 {Entity26,
+                  [filter: [[any: {[:messages], [body: {:==, %Placeholder{name: :body}}]}]]]},
+                 {Entity2, [count: []]},
+                 {Entity2, [one: []]}
+               ])
+    end
+
+    test "gives the chains of a derived field starting at an alias or a module attribute" do
+      assert module_shapes(ShapeModule6) ==
+               Enum.sort([
+                 {Entity2, [filter: [[a: {:==, true}]], sort: [:created_at], take: [5]]},
+                 {Entity2, [filter: [[b: {:==, 1}]], sort: [:a], take: [5]]}
+               ])
+    end
+
+    test "gives a query a module attribute holds, with no stage called on it" do
+      assert function_shapes(Module5, :returned, 0) == [{Module5.returned(), []}]
+    end
+
+    test "gives the stages called on a query a module attribute holds" do
+      assert function_shapes(Module5, :staged, 1) == [
+               {Module5.returned(), [sort: [:c], take: [%Placeholder{name: :limit}]]}
+             ]
+    end
+
+    test "gives the steps of a chain before one only the run knows" do
+      assert function_shapes(Module1, :take_before_pinned, 1) == [{Entity2, [take: [5]]}]
+    end
+
+    test "gives none for a chain cut at its first stage" do
+      assert [%{steps: []}] = chains(Module1, :pinned_predicates, 1)
+      assert function_shapes(Module1, :pinned_predicates, 1) == []
+    end
+
+    test "gives none for an entity module handed to the database as it is" do
+      assert [%{bare?: true}] = chains(Module4, :bare, 0)
+      assert function_shapes(Module4, :bare, 0) == []
+    end
+
+    test "leaves out the names the query macros saw" do
+      hints = [{:key, 0, :a, nil, []}]
+      step = {:filter, [[a: {:==, true}], hints], 1}
+
+      assert shapes([%{start: Entity2, steps: [step]}]) == [
+               {Entity2, [filter: [[a: {:==, true}]]]}
+             ]
+    end
+  end
+
+  describe "terms/1" do
+    test "gives the normalized term after each stage" do
+      predicates = [a: {:==, %Placeholder{name: :a}}]
+
+      filtered = Stage.filter(Entity2, predicates)
+      sorted = Stage.sort(filtered, :b)
+      taken = Stage.take(sorted, 5)
+
+      assert terms({Entity2, [filter: [predicates], sort: [:b], take: [5]]}) ==
+               Enum.map([filtered, sorted, taken], &Stage.normalize/1)
+    end
+
+    test "gives the term of a query a module attribute holds, then one after each stage called on it" do
+      recent = Module5.returned()
+      sorted = Stage.sort(recent, :c)
+
+      assert terms({recent, []}) == [Stage.normalize(recent)]
+
+      assert terms({recent, [sort: [:c]]}) == [Stage.normalize(recent), Stage.normalize(sorted)]
+    end
+
+    test "gives a range with pinned ends the comparisons a range gives" do
+      bounds = %Range{first: %Placeholder{name: :lo}, last: %Placeholder{name: :hi}, step: 1}
+
+      assert [%{filter: [{:b, :<=, {:placeholder, :hi}}, {:b, :>=, {:placeholder, :lo}}]}] =
+               terms({Entity2, [filter: [[b: {:in, bounds}]]]})
+
+      assert [%{filter: [{:b, :<=, 3}, {:b, :>=, 1}]}] =
+               terms({Entity2, [filter: [[b: {:in, 1..3}]]]})
+    end
+
+    test "gives an exact search with a pinned term" do
+      predicates = [c: {:starts_with, %Placeholder{name: :query}, mode: :exact}]
+
+      assert [%{filter: [{:c, :starts_with_exact, {:placeholder, :query}}]}] =
+               terms({Entity2, [filter: [predicates]]})
+    end
+
+    test "gives pinned pagination options as placeholder bounds" do
+      opts = %Placeholder{name: :opts}
+
+      assert [%{skip: {:placeholder, :opts}, take: {:placeholder, :opts}}] =
+               terms({Entity2, [paginate: [[page: opts, size: opts]]]})
+    end
+
+    test "stops at the first stage that refuses" do
+      assert [%{take: 5, sort: [id: :asc]}] =
+               terms({Entity2, [take: [5], filter: [[unknown: {:==, 1}]], sort: [:b]]})
+
+      assert terms({Entity2, [filter: [[unknown: {:==, 1}]], take: [5]]}) == []
+    end
+
+    test "stops at a stage raising something else than a refusal" do
+      improper_predicates = [b: {:in, [1 | 2]}]
+
+      assert_raise FunctionClauseError, fn -> Stage.filter(Entity2, improper_predicates) end
+
+      assert [%{take: 5, sort: [id: :asc]}] =
+               terms({Entity2, [take: [5], filter: [improper_predicates], sort: [:b]]})
+    end
+
+    test "gives none for a shape whose root is no entity type" do
+      assert terms({Enum, [take: [1]]}) == []
+      assert terms({%Query{entity: Enum}, []}) == []
     end
   end
 
