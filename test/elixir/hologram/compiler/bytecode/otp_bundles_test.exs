@@ -179,6 +179,42 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     assert ports -- reached_mfas([{:net_kernel, :start, 1}]) == []
   end
 
+  test "beam_lib's crypto key server", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(otp_bundles_test_crypto_key).
+    -export([f/0]).
+    f() ->
+      Missing = beam_lib:get_crypto_key({debug_info, des3_cbc, my_module, "my_file"}),
+      Set = beam_lib:crypto_key_fun(fun(init) -> ok; (clear) -> cleared; (_What) -> "my_key" end),
+      Key = beam_lib:get_crypto_key({debug_info, des3_cbc, my_module, "my_file"}),
+      {Missing, Set, Key, beam_lib:clear_crypto_key_fun()}.
+    """
+
+    mfas = [
+      {:beam_lib, :clear_crypto_key_fun, 0},
+      {:beam_lib, :crypto_key_fun, 1},
+      {:beam_lib, :get_crypto_key, 1}
+    ]
+
+    assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) ==
+             [ok: {:error, :ok, ~c"my_key", {:ok, :cleared}}]
+  end
+
+  # Without a key function the server looks for one in a file, which OTP evaluates.
+  test "beam_lib's crypto key server is reached without the Erlang compiler" do
+    reached_mfas = reached_mfas([{:beam_lib, :handle_call, 3}])
+
+    assert {:beam_lib, :crypto_key_fun_from_file, 0} in reached_mfas
+
+    compiler_modules =
+      for {module, _function, _arity} <- reached_mfas,
+          module in [:compile, :erl_eval, :erl_lint, :qlc],
+          uniq: true,
+          do: module
+
+    assert compiler_modules == []
+  end
+
   # The functions run in elixir_config, and add handlers to erl_signal_server. On the BEAM the signals
   # are untrapped at the end of each function, so the test VM stays as it was.
   describe "System.trap_signal/2,3 and System.untrap_signal/2" do
