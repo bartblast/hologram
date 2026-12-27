@@ -2894,7 +2894,7 @@ By default, commands are executed on the component that contains them. If the co
 
 The action a command puts with `put_action` runs on the page the command was sent from, never on another one. If the visitor navigates to another page before that action runs, it runs once Back or Forward restores its page. If the action has a delay, the delay starts when the reply arrives and keeps running while the visitor is away. When the page loads fresh instead, like through a link or after a login, the action doesn't run. See the Browser History section of the Navigation documentation for when Hologram restores a page.
 
-A full page load before the reply arrives, like a reload or a link to another site, loses the reply and its action.
+A full page load before the reply arrives, like a reload or a link to another site, loses the reply and its action. If the visitor then comes back to the page with Back or Forward, it loads fresh from the server, unless the browser itself kept the old page in memory. This also applies to a command that puts no action, since the browser can't tell before the reply. The page loses its unsaved state then, like text typed into a form.
 
 Leaving the page doesn't stop the command on the server, so its database writes and broadcasts to other tabs still apply. Its session and cookie changes come to the browser with the reply, so a full page load before the reply arrives can lose them too.
 
@@ -2991,6 +2991,8 @@ Hologram restores a page only under the URL it was left at, query string include
 A restored page also runs the actions it was still waiting for when the visitor left, like one with a delay or one from a command's reply. It gets the results of actions that were awaiting a `Task` too. See the Actions and Commands documentation for the details.
 
 An action that awaits a `Task` can't finish after a full page load, like a reload or a visit to another site. If the visitor left a page during such an action and comes back to it after a full page load, the page loads fresh, unless the browser itself kept the old page in memory. A page with an action that awaits for as long as the page is open, like one that listens for messages in a loop, always loads fresh in that case.
+
+A command's reply can't reach its page after a full page load either. If a page was still waiting for a reply at that point, it loads fresh when the visitor comes back to it, unless the browser itself kept the old page in memory. This also applies to a command that puts no action, and the page loses its unsaved state.
 
 After a login or a logout, Back and forward don't restore a page left before it. The page renders the way a fresh visit would, so its middleware runs, and a page whose middleware requires a login redirects.
 
