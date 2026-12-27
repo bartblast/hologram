@@ -552,10 +552,10 @@ defmodule Hologram.Migration.GeneratorTest do
       assert_builds(migrations, path, current, opts)
     end
 
-    # A backfill applies apart from the ops around it, so the relaxation ending the cycle is
-    # written above the question.
+    # A backfill applies apart from the ops around it, and a create has to give what its target
+    # requires where it stands, so a relaxation is written above the question.
     @tag :database
-    test "writes a relaxation ending a required cycle above a fill a backfill answers" do
+    test "writes a relaxation above a fill a backfill answers" do
       opts = opts!("backfilled_cycle")
 
       migrations =
@@ -613,7 +613,7 @@ defmodule Hologram.Migration.GeneratorTest do
            [optional: true, unique: true], "optional: true, unique: true"}
         ] do
       @tag :database
-      test "writes a relaxation #{label} ending a required cycle above another block's fill a backfill answers" do
+      test "writes a relaxation #{label} above another block's fill a backfill answers" do
         opts = opts!(unquote(dir))
 
         migrations =
@@ -781,10 +781,9 @@ defmodule Hologram.Migration.GeneratorTest do
       assert_builds(migrations, path, current, opts)
     end
 
-    # A block asking no fill comes before the fill blocks, so a retarget there can close a cycle
-    # that a relaxation from a fill block ends.
+    # The relaxation goes right below the creations, so above the blocks asking no fill too.
     @tag :database
-    test "writes a relaxation ending a required cycle above a retarget closing it" do
+    test "writes a relaxation from a fill block above a block asking no fill" do
       opts = opts!("retargeted_cycle_relaxation")
 
       migrations =
@@ -879,6 +878,80 @@ defmodule Hologram.Migration.GeneratorTest do
       MyApp.Address => %{attributes: trip_fields},
       MyApp.Trip => %{relationships: [link]}
     }
+
+    # Trip and Zone each move values to the other, so one of the creates stands above the block of
+    # its target.
+    create_city_trip = """
+    create_entity_type MyApp.Trip do
+      add_attribute :city, :string
+    end
+    """
+
+    zone_trip = %{
+      attributes: [{:m, :string, [optional: true]}],
+      relationships: [{:zone, MyApp.Zone, [optional: true]}]
+    }
+
+    both_ways = [
+      {"resolve! :attributes, deleted: [:city], added: [:m]",
+       "add_attribute :m, :string, optional: true"},
+      {"resolve! :move, attributes: [:city], to: MyApp.Zone\n", ""},
+      {"    add_relationship :zone, MyApp.Zone, optional: true\n",
+       "    add_relationship :zone, MyApp.Zone, optional: true, backfill: create(city: city)\n" <>
+         "    delete_attribute :city\n"},
+      {"resolve! :move, attributes: [:m], to: MyApp.Trip\n", ""},
+      {"    add_relationship :trip, MyApp.Trip, optional: true\n",
+       "    add_relationship :trip, MyApp.Trip, optional: true, " <>
+         "backfill: create(m: m, zone_id: id)\n"}
+    ]
+
+    # Carrier creates rows of Zone, Trip creates rows of Carrier and reads Zone, so Zone's block, which
+    # asks nothing, stands below the create of its rows.
+    create_ring = """
+    create_entity_type MyApp.Order
+
+    create_entity_type MyApp.Carrier do
+      add_attribute :city, :string
+      add_attribute :n, :string
+    end
+
+    create_entity_type MyApp.Zone do
+      add_attribute :city, :string
+      add_attribute :code, :string
+      add_relationship :boss, MyApp.Order
+    end
+
+    create_entity_type MyApp.Trip do
+      add_attribute :n, :string
+      add_relationship :place, MyApp.Zone
+    end
+    """
+
+    zone_fields = [{:city, :string, []}, {:code, :string, []}]
+
+    ring = %{
+      MyApp.Carrier => %{
+        attributes: [{:n, :string, []}],
+        relationships: [{:zone, MyApp.Zone, [optional: true]}]
+      },
+      MyApp.Order => %{},
+      MyApp.Trip => %{
+        attributes: [{:code, :string, [optional: true]}],
+        relationships: [{:carrier, MyApp.Carrier, [optional: true]}]
+      }
+    }
+
+    ring_edits = [
+      {"resolve! :move, attributes: [:city], to: MyApp.Zone\n", ""},
+      {"    add_relationship :zone, MyApp.Zone, optional: true\n",
+       "    add_relationship :zone, MyApp.Zone, optional: true, " <>
+         "backfill: create(city: city, code: \"none\")\n"},
+      {"resolve! :attributes, deleted: [:n], added: [:code]",
+       "add_attribute :code, :string, optional: true, backfill: place.code"},
+      {"resolve! :relationships, deleted: [:place], added: [:carrier]",
+       "add_relationship :carrier, MyApp.Carrier, optional: true, backfill: create(n: n)\n" <>
+         "    delete_relationship :place\n    delete_attribute :n"}
+    ]
 
     for {label, dir, bodies, current, draft_lines, edits} <- [
           {"dropped values of an extract", "extract_dropped", [create_trip], extracted,
@@ -1286,7 +1359,59 @@ defmodule Hologram.Migration.GeneratorTest do
               "add_attribute :city, :string, optional: true, backfill: address.city"},
              {"resolve! :fill, attributes: [:street]",
               "add_attribute :street, :string, backfill: address.street"}
-           ]}
+           ]},
+          {"an extract into a target relaxing a to-one, with one the other way",
+           "extract_relaxed_to_one",
+           [
+             "create_entity_type MyApp.Boss\n",
+             create_city_trip,
+             """
+             create_entity_type MyApp.Zone do
+               add_attribute :city, :string
+               add_attribute :m, :string, optional: true
+               add_relationship :boss, MyApp.Boss
+             end
+             """
+           ],
+           %{
+             MyApp.Boss => %{},
+             MyApp.Trip => zone_trip,
+             MyApp.Zone => %{
+               attributes: [{:city, :string, []}],
+               relationships: [
+                 {:boss, MyApp.Boss, [optional: true]},
+                 {:trip, MyApp.Trip, [optional: true]}
+               ]
+             }
+           }, [], both_ways},
+          {"an extract into a target relaxing an attribute, with one the other way",
+           "extract_relaxed_attribute",
+           [
+             create_city_trip,
+             """
+             create_entity_type MyApp.Zone do
+               add_attribute :city, :string
+               add_attribute :kind, :string
+               add_attribute :m, :string, optional: true
+             end
+             """
+           ],
+           %{
+             MyApp.Trip => zone_trip,
+             MyApp.Zone => %{
+               attributes: [{:city, :string, []}, {:kind, :string, [optional: true]}],
+               relationships: [{:trip, MyApp.Trip, [optional: true]}]
+             }
+           }, [], both_ways},
+          {"an extract into a target losing a to-one, in a ring with a merge from it",
+           "extract_ring_delete", [create_ring],
+           Map.put(ring, MyApp.Zone, %{attributes: zone_fields}), [], ring_edits},
+          {"an extract into a target whose to-one turns into a to-many, in a ring with a merge from it",
+           "extract_ring_widen", [create_ring],
+           Map.put(ring, MyApp.Zone, %{
+             attributes: zone_fields,
+             relationships: [{:boss, [MyApp.Order], []}]
+           }), [], ring_edits}
         ] do
       @tag :database
       test "writes a draft whose answer stands: #{label}" do
@@ -3165,8 +3290,8 @@ defmodule Hologram.Migration.GeneratorTest do
                  "  end\n\n" <>
                  "  update_entity_type MyApp.Alpha do"
 
-      # A retarget can add a required edge, and it, optional or not, a to-many and a delete change
-      # what Beta's own backfill can still read.
+      # A retarget, optional or not, a to-many and a delete change what Beta's own backfill can still
+      # read.
       beta_lines = String.split(beta_question, "\n")
 
       for line <- [
@@ -3778,6 +3903,61 @@ defmodule Hologram.Migration.GeneratorTest do
       blocks = Regex.scan(~r/update_entity_type (\S+) do/, render(plan, @module))
 
       assert Enum.map(blocks, &List.last/1) == ["MyApp.C", "MyApp.D", "MyApp.A", "MyApp.B"]
+    end
+
+    test "writes what goes above the fills of a type that's only read in one block" do
+      path = %{
+        op: %{op: :add_attribute, entity_type: MyApp.Trip, name: :street, type: :string, opts: []},
+        value: {:path, [:address, :street]},
+        target: MyApp.Address,
+        attributes: [:street],
+        later_ops: [],
+        notes: []
+      }
+
+      op = fn kind, name, fields ->
+        Map.merge(%{op: kind, entity_type: MyApp.Address, name: name}, fields)
+      end
+
+      plan = %{
+        ops: [
+          %{op: :create_entity_type, entity_type: MyApp.Zone},
+          %{op: :delete_unique, entity_type: MyApp.Address, fields: [:code, :zone]},
+          op.(:delete_relationship, :depot, %{}),
+          op.(:delete_attribute, :street, %{}),
+          op.(:update_relationship, :boss, %{changes: [optional: true]}),
+          op.(:update_relationship, :zone, %{changes: [type: [MyApp.Zone]]}),
+          %{op: :delete_attribute, entity_type: MyApp.Aaa, name: :note}
+        ],
+        questions: [
+          %{
+            kind: :fill,
+            entity_type: MyApp.Trip,
+            attributes: [:street],
+            members: [{:add_attribute, :street, :string, []}],
+            moves: [path],
+            withheld_ops: [],
+            freeing_ops: []
+          }
+        ]
+      }
+
+      rendered = render(plan, @module)
+
+      assert rendered =~
+               "  create_entity_type MyApp.Zone do\n  end\n\n" <>
+                 "  update_entity_type MyApp.Address do\n" <>
+                 "    delete_unique [:code, :zone]\n" <>
+                 "    update_relationship :boss, optional: true\n" <>
+                 "    delete_relationship :depot\n" <>
+                 "    update_relationship :zone, type: [MyApp.Zone]\n" <>
+                 "  end\n\n" <>
+                 "  update_entity_type MyApp.Aaa do\n"
+
+      assert String.ends_with?(
+               rendered,
+               "  update_entity_type MyApp.Address do\n    delete_attribute :street\n  end\nend\n"
+             )
     end
 
     # The key waits for the answer, so the delete of what it names does too.

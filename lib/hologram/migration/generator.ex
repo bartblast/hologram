@@ -507,18 +507,6 @@ defmodule Hologram.Migration.Generator do
         do: op
   end
 
-  # A change making a to-one optional, whatever else it changes but its type. It only ever takes a
-  # required edge away, so it can't close a cycle wherever it goes. A retarget stays below, an
-  # optional one too: it can add an edge, and the block's own backfill can read through the old
-  # target - as it can read what the deletes and the changes to a to-many take away.
-  defp ends_required_edge?(%{op: :update_attribute, changes: [optional: true]}), do: true
-
-  defp ends_required_edge?(%{op: :update_relationship, changes: changes}) do
-    Keyword.get(changes, :optional) == true and not Keyword.has_key?(changes, :type)
-  end
-
-  defp ends_required_edge?(_op), do: false
-
   # The entity type the starting test file's comment shows: the first one the given ops touch that
   # exists on both sides of the migration, so up/2 and down/2 both take it, else the first one they
   # touch, else the first one the model has, else a placeholder. A rename of an entity type names no
@@ -959,13 +947,12 @@ defmodule Hologram.Migration.Generator do
   # renames (the ordering rule - every later line names the current model's spelling),
   # then the entity type blocks, then the flat ops that take no scope. A backfill answering a fill
   # applies apart from the ops around it, so the ops above it have to stand without the ones
-  # below: the blocks asking for a fill come after the others, and the changes that can end a
-  # cycle of required to-ones go to blocks of their own above all of them, since another block's
-  # fill can need one. A block a suggested backfill reads an attribute of comes below the one asking,
-  # with the fill blocks. When it asks no fill of its own, what can end a cycle and can't close one
-  # goes above them, as nothing in it is read: a path goes through the asking type's own to-ones. Its
-  # deletes go with the relaxations, and its to-ones turning into to-manies below the creations, since
-  # one can target a created type.
+  # below: the blocks asking for a fill come after the others. A block a suggested backfill reads an
+  # attribute of comes below the one asking, with the fill blocks. A create backfill is refused when
+  # it leaves out a member its target requires where it stands, and the target's own block can have
+  # to stay below it. So the lines relaxing a required member or taking a to-one away go to a block
+  # of their own above the fills, and below the creations, since a to-one turning into a to-many can
+  # target a created type.
   # What the global roles extend changes above all of it when a question asks about those roles.
   defp group_sections(plan) do
     {entity_ops, flat_ops} = Enum.split_with(plan.ops, &block_op?/1)
@@ -994,9 +981,8 @@ defmodule Hologram.Migration.Generator do
       end)
 
     splits = Enum.map(late_blocks, &split_early/1)
-    edge_blocks = for {block, _widening, _late} <- splits, not empty_block?(block), do: block
-    widening_blocks = for {_edge, block, _late} <- splits, not empty_block?(block), do: block
-    fill_blocks = for {_edge, _widening, block} <- splits, not empty_block?(block), do: block
+    early_blocks = for {block, _late} <- splits, not empty_block?(block), do: block
+    fill_blocks = for {_early, block} <- splits, not empty_block?(block), do: block
 
     {created_blocks, updated_blocks} =
       Enum.split_with(plain_blocks, fn {:block, _entity_type, ops, _questions} ->
@@ -1008,14 +994,11 @@ defmodule Hologram.Migration.Generator do
       |> order_blocks()
       |> note_order()
 
-    # The relaxations and deletes go above the other blocks too, where a retarget can close a cycle
-    # one ends. They take away from types that exist, so they need nothing those blocks write.
     Enum.map(extends_updates, &{:flat, &1}) ++
       Enum.map(flat_questions, &{:question, note_reads(&1, read_types)}) ++
       Enum.map(renames, &{:flat, &1}) ++
-      edge_blocks ++
       created_blocks ++
-      widening_blocks ++
+      early_blocks ++
       updated_blocks ++ answered_blocks ++ Enum.map(other_flat_ops, &{:flat, &1})
   end
 
@@ -1069,22 +1052,19 @@ defmodule Hologram.Migration.Generator do
 
   defp empty_block?({:block, _entity_type, ops, questions}), do: ops == [] and questions == []
 
-  # The relaxations of a block, with what else of a type that's only read goes above the fills and
-  # can't close a cycle: its deletes, and apart from those its to-ones turning into to-manies, each
-  # with the key deletes it needs. What a withheld key names waits for the answer deleting the key.
+  # The lines of a block that go above the fills, and the rest of it. The relaxations always go. In a
+  # block asking a fill the others stay, since its own backfill can read what a retarget, a delete or
+  # a to-one turning into a to-many takes away. In one that's only read nothing they take away is
+  # read, as a path goes through the asking type's own to-ones, so its deletes and to-manies go too,
+  # with the key deletes they need. A retarget stays there as well: it leaves the to-one required, so
+  # no create gains from it going up. What a withheld key names waits for the answer deleting the key.
   defp split_early({:block, entity_type, ops, questions}) do
-    {relaxations, kept_ops} = Enum.split_with(ops, &ends_required_edge?/1)
-
+    {relaxations, kept_ops} = Enum.split_with(ops, &relaxes?/1)
     movable_ops = if asks_fill?(questions), do: [], else: movable_ops(kept_ops, questions)
-
-    {deletes, rest} =
-      split_with_keys(kept_ops, Enum.filter(movable_ops, &(&1.op == :delete_relationship)))
-
-    {widenings, late_ops} = split_with_keys(rest, Enum.filter(movable_ops, &widens?/1))
+    {moved_ops, late_ops} = split_with_keys(kept_ops, movable_ops)
 
     {
-      {:block, entity_type, relaxations ++ deletes, []},
-      {:block, entity_type, widenings, []},
+      {:block, entity_type, relaxations ++ moved_ops, []},
       {:block, entity_type, late_ops, questions}
     }
   end
@@ -1100,6 +1080,17 @@ defmodule Hologram.Migration.Generator do
       (op.op == :delete_relationship or widens?(op)) and op.name not in withheld_fields
     end)
   end
+
+  # A change making a member optional, whatever else it changes of a to-one but its type. A create
+  # above it would have to give the member. A retarget isn't one, an optional one included: the
+  # block's own backfill can read through the old target.
+  defp relaxes?(%{op: :update_attribute, changes: [optional: true]}), do: true
+
+  defp relaxes?(%{op: :update_relationship, changes: changes}) do
+    Keyword.get(changes, :optional) == true and not Keyword.has_key?(changes, :type)
+  end
+
+  defp relaxes?(_op), do: false
 
   # An answer about roles can delete one that a surviving role stops extending, and the replay
   # refuses the delete of a role still extended, so the ops changing what a role extends go above
