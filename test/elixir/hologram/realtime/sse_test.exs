@@ -4498,6 +4498,21 @@ defmodule Hologram.Realtime.SSETest do
       assert_receive :hello_new
     end
 
+    test "swaps the topics when only the type of the user id changes" do
+      old_topic = Realtime.user_announce_topic(7)
+      new_topic = Realtime.user_announce_topic("7")
+
+      Phoenix.PubSub.subscribe(Hologram.PubSub, old_topic)
+
+      maybe_reconcile_user_announce_sub(7, "7")
+
+      Phoenix.PubSub.broadcast(Hologram.PubSub, old_topic, :hello_old)
+      Phoenix.PubSub.broadcast(Hologram.PubSub, new_topic, :hello_new)
+
+      refute_receive :hello_old
+      assert_receive :hello_new
+    end
+
     test "subscribes to the new user announce topic on login (nil -> user)" do
       new_topic = Realtime.user_announce_topic("u-new")
 
