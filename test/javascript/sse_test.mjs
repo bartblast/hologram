@@ -1295,6 +1295,11 @@ describe("Sse", () => {
       const syncListener = sinon.stub();
 
       setDataLayer();
+
+      // The stream greets with no page, so it needs no sync settings: a test file before this one can
+      // leave the runtime on a page it mounted.
+      sinon.stub(MountedPage, "module").returns(null);
+
       sinon.stub(DataLayer, "streamBeat").callsFake(streamBeat);
 
       sinon.stub(DataLayer, "listenToStream").callsFake((source) => {
@@ -1458,6 +1463,11 @@ describe("Sse", () => {
 
       it("shakes hands again when a batch refused meanwhile needs a new pair", async () => {
         setDataLayer();
+
+        // The stream greets with no page, so it needs no sync settings: a test file before this one can
+        // leave the runtime on a page it mounted.
+        sinon.stub(MountedPage, "module").returns(null);
+
         sinon.stub(DataLayer, "awaitsFreshPair").returns(true);
         const handshakes = fetchStub.callCount;
 
