@@ -2483,6 +2483,24 @@ describe("Erlang_Binary", () => {
           buildArgumentErrorMsg(2, "not a valid pattern"),
         );
       });
+
+      it("raises ArgumentError when pattern is invalid and scope length is zero", () => {
+        const subject = Bitstring.fromText("test");
+        const pattern = Bitstring.fromText("");
+
+        const options = Type.list([
+          Type.tuple([
+            Type.atom("scope"),
+            Type.tuple([Type.integer(0), Type.integer(0)]),
+          ]),
+        ]);
+
+        assertBoxedError(
+          () => match(subject, pattern, options),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a valid pattern"),
+        );
+      });
     });
 
     describe("options validation", () => {
@@ -2732,6 +2750,59 @@ describe("Erlang_Binary", () => {
           result,
           Type.tuple([Type.integer(4), Type.integer(2)]),
         );
+      });
+
+      it("raises ArgumentError when the compiled pattern's type doesn't match its data", () => {
+        const subject = Bitstring.fromText("abc");
+
+        const compiledPattern = Erlang_Binary["compile_pattern/1"](
+          Bitstring.fromText("b"),
+        );
+
+        const pattern = Type.tuple([
+          Type.atom("ac"),
+          Type.tupleGet(compiledPattern, 1),
+        ]);
+
+        assertBoxedError(
+          () => match(subject, pattern, Type.list()),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a valid pattern"),
+        );
+      });
+
+      it("doesn't register a single pattern that isn't compiled", () => {
+        ERTS.binaryPatternRegistry.clear();
+
+        const result = match(
+          Bitstring.fromText("abcabc"),
+          Bitstring.fromText("bc"),
+          Type.list(),
+        );
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([Type.integer(1), Type.integer(2)]),
+        );
+
+        assert.equal(ERTS.binaryPatternRegistry.size, 0);
+      });
+
+      it("doesn't register a list of patterns that isn't compiled", () => {
+        ERTS.binaryPatternRegistry.clear();
+
+        const result = match(
+          Bitstring.fromText("abcabc"),
+          Type.list([Bitstring.fromText("ca"), Bitstring.fromText("bc")]),
+          Type.list(),
+        );
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([Type.integer(1), Type.integer(2)]),
+        );
+
+        assert.equal(ERTS.binaryPatternRegistry.size, 0);
       });
     });
   });
