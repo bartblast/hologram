@@ -3431,24 +3431,27 @@ export default class Interpreter {
       const segmentValue = segment.value;
       const isLastSegment = i === left.segments.length - 1;
 
-      if (segmentType === "utf16" || segmentType === "utf32") {
-        const message =
-          "Pattern matching on bitstring segments with utf16 and utf32 type modifiers is not yet implemented in Hologram";
-
-        throw new HologramInterpreterError(message);
-      }
-
       let chunkBitCount;
+      let codePoint = null;
 
-      // A utf8 segment is as wide as the sequence it matches, so what it
-      // consumes is known only by reading that sequence. Anything that isn't
-      // one code point there is a failed match, as on the BEAM.
-      if (segmentType === "utf8") {
-        chunkBitCount = Bitstring.utf8SegmentBitCount(right, chunkOffset);
+      // A utf8, utf16 or utf32 segment is as wide as the code point it matches,
+      // so what it consumes is known only by reading that code point. Anything
+      // that isn't one code point there is a failed match, as on the BEAM.
+      if (
+        segmentType === "utf8" ||
+        segmentType === "utf16" ||
+        segmentType === "utf32"
+      ) {
+        const matchContext = Bitstring.startMatch(right);
+        matchContext.offset = chunkOffset;
 
-        if (chunkBitCount === null) {
+        codePoint = $.#matchCodePoint(matchContext, segment);
+
+        if (codePoint === null) {
           return $.#handleMatchFail(right, raiseMatchError);
         }
+
+        chunkBitCount = matchContext.offset - chunkOffset;
       } else if (
         // Special case: last segment with binary or bitstring type and no explicit size
         // should consume all remaining bits
@@ -3501,7 +3504,9 @@ export default class Interpreter {
 
       if (Type.isVariablePattern(segmentValue)) {
         const decodedChunk =
-          decodedFloat ?? Bitstring.decodeSegmentChunk(segment, chunk);
+          decodedFloat ??
+          codePoint ??
+          Bitstring.decodeSegmentChunk(segment, chunk);
 
         // An integer too big for the BEAM fails the match.
         if (decodedChunk === null) {
@@ -3542,11 +3547,12 @@ export default class Interpreter {
         ) {
           return $.#handleMatchFail(right, raiseMatchError);
         }
-      } else if (segmentType === "integer") {
+      } else if (segmentType === "integer" || codePoint !== null) {
         // The BEAM decodes the chunk and compares the integer with =:=, so a literal that doesn't
         // fit the segment, or a negative one in an unsigned segment, never matches. Neither does
         // a chunk whose integer is too big for the BEAM.
-        const decodedInteger = Bitstring.decodeSegmentChunk(segment, chunk);
+        const decodedInteger =
+          codePoint ?? Bitstring.decodeSegmentChunk(segment, chunk);
 
         if (
           decodedInteger === null ||
@@ -3555,7 +3561,7 @@ export default class Interpreter {
           return $.#handleMatchFail(right, raiseMatchError);
         }
       } else {
-        // A pinned value the BEAM can't build into the segment, like an atom in a utf8 segment,
+        // A pinned value the BEAM can't build into the segment, like an atom in a binary segment,
         // fails the match on the BEAM instead of raising.
         if (Bitstring.findSegmentFailure(segment) !== null) {
           return $.#handleMatchFail(right, raiseMatchError);
@@ -3576,6 +3582,24 @@ export default class Interpreter {
     }
 
     return right;
+  }
+
+  // Reads the code point of a utf8, utf16 or utf32 segment from a match context and moves past it.
+  // Gives null when no valid code point starts at the context's position.
+  static #matchCodePoint(matchContext, segment) {
+    const isLittle = segment.endianness === "little";
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    switch (segment.type) {
+      case "utf8":
+        return Bitstring.matchUtf8(matchContext);
+
+      case "utf16":
+        return Bitstring.matchUtf16(matchContext, isLittle);
+
+      case "utf32":
+        return Bitstring.matchUtf32(matchContext, isLittle);
+    }
   }
 
   // Deps: [:erlang.hd/1, :erlang.tl/1]

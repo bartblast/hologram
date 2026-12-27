@@ -11546,6 +11546,34 @@ describe("Interpreter", () => {
         });
       });
 
+      // Matches <<value::modifiers, rest::binary>> with the given bytes and returns the bound variables.
+      const matchCodePoint = (bytes, value, modifiers) => {
+        const context = contextFixture();
+
+        Interpreter.matchOperator(
+          Bitstring.fromBytes(bytes),
+          Type.bitstringPattern([
+            Type.bitstringSegment(value, modifiers),
+            Type.bitstringSegment(Type.variablePattern("rest"), {
+              type: "binary",
+            }),
+          ]),
+          context,
+        );
+
+        Interpreter.updateVarsToMatchedValues(context);
+
+        return context.vars;
+      };
+
+      const assertNoCodePointMatch = (bytes, value, modifiers) => {
+        assertBoxedError(
+          () => matchCodePoint(bytes, value, modifiers),
+          "MatchError",
+          buildMatchErrorMsg(Bitstring.fromBytes(bytes)),
+        );
+      };
+
       // IMPORTANT!
       // Each test here has a related Elixir consistency test in
       // test/elixir/hologram/ex_js_consistency/match_operator_test.exs ("utf8 type modifier" section).
@@ -11721,14 +11749,14 @@ describe("Interpreter", () => {
           assert.deepStrictEqual(context.vars.x, Type.integer(97));
         });
 
-        // <<"a", x::utf8>> = <<"a", 0xEF, 0xBB, 0xBF>>
+        // <<?a::utf8, x::utf8>> = <<"a", 0xEF, 0xBB, 0xBF>>
         it("byte order mark after a byte", () => {
           const context = contextFixture();
 
           Interpreter.matchOperator(
             Bitstring.fromBytes([0x61, 0xef, 0xbb, 0xbf]),
             Type.bitstringPattern([
-              Type.bitstringSegment(Type.string("a"), {type: "utf8"}),
+              Type.bitstringSegment(Type.integer(97), {type: "utf8"}),
               Type.bitstringSegment(Type.variablePattern("x"), {type: "utf8"}),
             ]),
             context,
@@ -11846,10 +11874,182 @@ describe("Interpreter", () => {
             buildMatchErrorMsg(myBitstring),
           );
         });
+      });
 
-        // Not implemented on the client - the raise names them.
-        // it("utf16 type modifier")
-        // it("utf32 type modifier")
+      describe("utf16 type modifier", () => {
+        // <<x::utf16, rest::binary>> = <<0, 97, 1>>
+        it("variable", () => {
+          const vars = matchCodePoint(
+            [0x00, 0x61, 0x01],
+            Type.variablePattern("x"),
+            {type: "utf16"},
+          );
+
+          assert.deepStrictEqual(vars.x, Type.integer(97));
+          assertBoxedStrictEqual(vars.rest, Bitstring.fromBytes([0x01]));
+        });
+
+        // <<?a::utf16, rest::binary>> = <<0, 97, 1>>
+        it("literal code point that matches", () => {
+          const vars = matchCodePoint([0x00, 0x61, 0x01], Type.integer(97), {
+            type: "utf16",
+          });
+
+          assertBoxedStrictEqual(vars.rest, Bitstring.fromBytes([0x01]));
+        });
+
+        // <<?z::utf16, rest::binary>> = <<0, 97, 1>>
+        it("literal code point that doesn't match", () => {
+          assertNoCodePointMatch([0x00, 0x61, 0x01], Type.integer(122), {
+            type: "utf16",
+          });
+        });
+
+        // <<x::utf16-little, rest::binary>> = <<97, 0, 1>>
+        it("little-endian", () => {
+          const vars = matchCodePoint(
+            [0x61, 0x00, 0x01],
+            Type.variablePattern("x"),
+            {type: "utf16", endianness: "little"},
+          );
+
+          assert.deepStrictEqual(vars.x, Type.integer(97));
+          assertBoxedStrictEqual(vars.rest, Bitstring.fromBytes([0x01]));
+        });
+
+        // <<x::utf16, rest::binary>> = <<0xD8, 0x3D, 0xDE, 0x00, 1>>
+        it("surrogate pair", () => {
+          const vars = matchCodePoint(
+            [0xd8, 0x3d, 0xde, 0x00, 0x01],
+            Type.variablePattern("x"),
+            {type: "utf16"},
+          );
+
+          assert.deepStrictEqual(vars.x, Type.integer(0x1f600));
+          assertBoxedStrictEqual(vars.rest, Bitstring.fromBytes([0x01]));
+        });
+
+        // <<x::utf16, rest::binary>> = <<0xD8, 0x3D, 0, 97>>
+        it("lone surrogate", () => {
+          assertNoCodePointMatch(
+            [0xd8, 0x3d, 0x00, 0x61],
+            Type.variablePattern("x"),
+            {type: "utf16"},
+          );
+        });
+
+        // <<x::utf16, rest::binary>> = <<0>>
+        it("too few bits", () => {
+          assertNoCodePointMatch([0x00], Type.variablePattern("x"), {
+            type: "utf16",
+          });
+        });
+
+        // <<1::1, x::utf16, _::bitstring>> = <<1::1, 0, 97>>
+        it("a code point needs no byte alignment", () => {
+          const context = contextFixture();
+
+          Interpreter.matchOperator(
+            Type.bitstring([
+              Type.bitstringSegment(Type.integer(1), {
+                type: "integer",
+                size: Type.integer(1),
+              }),
+              Type.bitstringSegment(Type.integer(0), {type: "integer"}),
+              Type.bitstringSegment(Type.integer(97), {type: "integer"}),
+            ]),
+            Type.bitstringPattern([
+              Type.bitstringSegment(Type.integer(1), {
+                type: "integer",
+                size: Type.integer(1),
+              }),
+              Type.bitstringSegment(Type.variablePattern("x"), {type: "utf16"}),
+              Type.bitstringSegment(Type.matchPlaceholder(), {
+                type: "bitstring",
+              }),
+            ]),
+            context,
+          );
+
+          Interpreter.updateVarsToMatchedValues(context);
+
+          assert.deepStrictEqual(context.vars.x, Type.integer(97));
+        });
+
+        // <<_::utf16, rest::binary>> = <<0, 97, 1>>
+        it("placeholder", () => {
+          const vars = matchCodePoint(
+            [0x00, 0x61, 0x01],
+            Type.matchPlaceholder(),
+            {type: "utf16"},
+          );
+
+          assertBoxedStrictEqual(vars.rest, Bitstring.fromBytes([0x01]));
+        });
+      });
+
+      describe("utf32 type modifier", () => {
+        // <<x::utf32, rest::binary>> = <<0, 0, 0, 97, 1>>
+        it("variable", () => {
+          const vars = matchCodePoint(
+            [0x00, 0x00, 0x00, 0x61, 0x01],
+            Type.variablePattern("x"),
+            {type: "utf32"},
+          );
+
+          assert.deepStrictEqual(vars.x, Type.integer(97));
+          assertBoxedStrictEqual(vars.rest, Bitstring.fromBytes([0x01]));
+        });
+
+        // <<?a::utf32, rest::binary>> = <<0, 0, 0, 97, 1>>
+        it("literal code point that matches", () => {
+          const vars = matchCodePoint(
+            [0x00, 0x00, 0x00, 0x61, 0x01],
+            Type.integer(97),
+            {type: "utf32"},
+          );
+
+          assertBoxedStrictEqual(vars.rest, Bitstring.fromBytes([0x01]));
+        });
+
+        // <<?z::utf32, rest::binary>> = <<0, 0, 0, 97, 1>>
+        it("literal code point that doesn't match", () => {
+          assertNoCodePointMatch(
+            [0x00, 0x00, 0x00, 0x61, 0x01],
+            Type.integer(122),
+            {type: "utf32"},
+          );
+        });
+
+        // <<x::utf32-little, rest::binary>> = <<97, 0, 0, 0, 1>>
+        it("little-endian", () => {
+          const vars = matchCodePoint(
+            [0x61, 0x00, 0x00, 0x00, 0x01],
+            Type.variablePattern("x"),
+            {type: "utf32", endianness: "little"},
+          );
+
+          assert.deepStrictEqual(vars.x, Type.integer(97));
+          assertBoxedStrictEqual(vars.rest, Bitstring.fromBytes([0x01]));
+        });
+
+        // <<x::utf32, rest::binary>> = <<0, 0x11, 0, 0>>
+        it("code point past 0x10FFFF", () => {
+          assertNoCodePointMatch(
+            [0x00, 0x11, 0x00, 0x00],
+            Type.variablePattern("x"),
+            {type: "utf32"},
+          );
+        });
+
+        // <<x::utf32, rest::binary>> = <<0, 0, 97>>
+        it("too few bits", () => {
+          assertNoCodePointMatch(
+            [0x00, 0x00, 0x61],
+            Type.variablePattern("x"),
+            {type: "utf32"},
+          );
+        });
       });
     });
 

@@ -6432,14 +6432,13 @@ defmodule Hologram.CompilerTest do
       assert clause_head_functions(js, CallGraphModule50) == [{"my_fun_3/1", "public"}]
     end
 
-    # A segment size read from the pattern, then a UTF-16 segment.
+    # A segment size read from the pattern.
     test "aren't registered for a function with a pattern the client can't match", %{
       render: render
     } do
-      mfas = [{CallGraphModule50, :my_fun_5, 1}, {CallGraphModule50, :my_fun_6, 1}]
-      js = render.(mfas, [CallGraphModule50], true)
+      js = render.([{CallGraphModule50, :my_fun_5, 1}], [CallGraphModule50], true)
 
-      assert defined_erlang_functions(js, CallGraphModule50) == ["my_fun_5/1", "my_fun_6/1"]
+      assert defined_erlang_functions(js, CallGraphModule50) == ["my_fun_5/1"]
       assert clause_head_functions(js, CallGraphModule50) == []
     end
 
@@ -6510,6 +6509,40 @@ defmodule Hologram.CompilerTest do
                 [
                   {[node.("<<first, _rest::binary>> = value", true)], [node.("first > 9", false)]}
                 ]}
+    end
+
+    @tag :tmp_dir
+    test "give a clause miss of a UTF-16 pattern its attempted clauses", %{
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      js = render.([{CallGraphModule50, :my_fun_6, 1}], [CallGraphModule50], true)
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_utf16_clause_heads_caller).
+        -export([run/1]).
+        run(X) ->
+            try '#{CallGraphModule50}':my_fun_6(X)
+            catch error:function_clause:Stacktrace ->
+                [{M, F, Args, _} | _] = Stacktrace,
+                Error = \#{module => M, function => F, arity => length(Args)},
+                {Blamed, _} = 'Elixir.FunctionClauseError':blame(Error, Stacktrace),
+                {maps:get(kind, Blamed), maps:get(clauses, Blamed)}
+            end.
+        """)
+
+      # Too few bits for a code point, then a tail that isn't whole bytes.
+      results =
+        run_js(caller, [run: [<<1>>], run: [<<0, 97, 1::1>>]], tmp_dir,
+          setup_js: page_defs_js(js),
+          stacktraces: true
+        )
+
+      miss =
+        {:def, [{[%{match?: false, source: "<<codepoint::utf16, _rest::binary>>"}], []}]}
+
+      assert results == [{:ok, miss}, {:ok, miss}]
     end
   end
 

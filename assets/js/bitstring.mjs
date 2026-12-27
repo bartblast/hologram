@@ -428,7 +428,6 @@ export default class Bitstring {
 
   // Gives null for a float chunk that is an infinity or NaN, and for an integer chunk whose value is
   // too big for the BEAM: neither matches.
-  // TODO: support utf8, utf16, utf32 modifiers
   static decodeSegmentChunk(segment, chunk) {
     let endianness, signedness;
 
@@ -450,14 +449,6 @@ export default class Bitstring {
           signedness === "signed",
           endianness === "little",
         );
-
-      // The chunk holds exactly the sequence that utf8SegmentBitCount() measured and validated, so
-      // the code point is read without validating it again.
-      case "utf8": {
-        const bytes = $.toBytes(chunk);
-
-        return Type.integer($.decodeUtf8CodePoint(bytes, 0, bytes.length));
-      }
 
       default:
         throw new HologramInterpreterError(
@@ -1617,47 +1608,6 @@ export default class Bitstring {
     flushInvalidBytes();
 
     return runs;
-  }
-
-  // Returns how many bits the UTF-8 sequence starting at the given bit offset
-  // occupies, or null when no valid sequence starts there - too few bits left,
-  // a byte that leads no sequence, a broken continuation, an overlong encoding,
-  // a surrogate, or a code point beyond Unicode. A sequence needs no byte
-  // alignment, the same way the BEAM matches one.
-  static utf8SegmentBitCount(bitstring, bitOffset) {
-    const bitCount = $.calculateBitCount(bitstring);
-
-    if (bitOffset + 8 > bitCount) {
-      return null;
-    }
-
-    const leaderChunk = $.takeChunk(bitstring, bitOffset, 8);
-
-    const sequenceByteCount = $.getUtf8SequenceLength(
-      $.toBytes(leaderChunk)[0],
-    );
-
-    if (sequenceByteCount === false) {
-      return null;
-    }
-
-    const sequenceBitCount = 8 * sequenceByteCount;
-
-    if (bitOffset + sequenceBitCount > bitCount) {
-      return null;
-    }
-
-    const sequenceChunk = $.takeChunk(bitstring, bitOffset, sequenceBitCount);
-
-    try {
-      // The decoder is fatal, so it rejects everything the leader byte alone
-      // can't rule out.
-      $.#decoder.decode($.toBytes(sequenceChunk));
-    } catch {
-      return null;
-    }
-
-    return sequenceBitCount;
   }
 
   static validateCodePoint(codePoint) {
