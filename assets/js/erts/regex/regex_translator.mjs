@@ -2,6 +2,8 @@
 
 "use strict";
 
+import {patternCaseless} from "./regex_analyzer.mjs";
+import {caseVariants} from "./regex_case_folding.mjs";
 import {posixSet, SHORTHAND_SETS} from "./regex_char_sets.mjs";
 import {applyOptionSetting, startOptionSettings} from "./regex_options.mjs";
 import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
@@ -11,6 +13,9 @@ const CLASS_METACHARS = new Set([..."\\]^-"]);
 
 // Chars that must be escaped outside character classes.
 const METACHARS = new Set([..."$()*+.?[\\]^{|}"]);
+
+// The last code point that has case variants (ADLAM SMALL LETTER SHA).
+const LAST_CASED_CODE_POINT = 0x1e943;
 
 // Newline-convention-dependent translations. The dot excludes the chars that
 // alone form a complete newline. There are none under crlf, where the dot
@@ -66,11 +71,17 @@ export default class RegexTranslator {
     const settings = startOptionSettings(ast);
     const unicode = opts.unicode === true || settings.unicode === true;
 
+    const caseless = patternCaseless(ast, opts);
+
     const context = {
       bsrAnycrlf: (settings.bsr_anycrlf ?? opts.bsr_anycrlf) === true,
       caseless: opts.caseless === true,
       dollarEndonly: opts.dollar_endonly === true,
       dotall: opts.dotall === true,
+      // The i flag applies to the whole regexp, and JS engines match modifier
+      // groups like (?i:a|b) wrong or don't have them. So when the case mode
+      // changes inside the pattern, the caseless parts are written out.
+      expandsCase: caseless === null,
       maxCodePoint: unicode ? 0x10ffff : 0xff,
       multiline: opts.multiline === true,
       newline: settings.newline ?? opts.newline ?? "lf",
@@ -82,7 +93,7 @@ export default class RegexTranslator {
 
     let flags = "";
 
-    if (opts.caseless === true) flags += "i";
+    if (caseless) flags += "i";
     if (unicode) flags += "u";
 
     return {
@@ -90,6 +101,41 @@ export default class RegexTranslator {
       flags: flags,
       groupMapping: context.state.groupMapping,
     };
+  }
+
+  // Returns the case variants of the range's code points that are outside the
+  // range, as class content. It's empty where the i flag covers them or the
+  // pattern isn't caseless.
+  static #caseVariantsClassContent(from, to, context) {
+    if (!context.expandsCase || !context.caseless) return "";
+
+    const variants = new Set();
+    const last = Math.min(to, LAST_CASED_CODE_POINT);
+
+    for (let codePoint = from; codePoint <= last; codePoint++) {
+      for (const variant of caseVariants(codePoint)) {
+        if (
+          variant <= context.maxCodePoint &&
+          (variant < from || variant > to)
+        ) {
+          variants.add(variant);
+        }
+      }
+    }
+
+    const ranges = [];
+
+    for (const variant of [...variants].sort((a, b) => a - b)) {
+      const lastRange = ranges.at(-1);
+
+      if (lastRange?.[1] === variant - 1) {
+        lastRange[1] = variant;
+      } else {
+        ranges.push([variant, variant]);
+      }
+    }
+
+    return $.#rangesToClassContent(ranges);
   }
 
   // Returns the ranges of all code points up to maxCodePoint that are not
@@ -224,7 +270,11 @@ export default class RegexTranslator {
     for (const item of node.items) {
       switch (item.type) {
         case "literal":
-          members += $.#escapeClassChar(item.codePoint);
+          members += $.#translateClassRange(
+            item.codePoint,
+            item.codePoint,
+            context,
+          );
           break;
 
         case "posixClass":
@@ -236,7 +286,7 @@ export default class RegexTranslator {
           break;
 
         case "range":
-          members += `${$.#escapeClassChar(item.from)}-${$.#escapeClassChar(item.to)}`;
+          members += $.#translateClassRange(item.from, item.to, context);
           break;
 
         case "shorthand":
@@ -262,35 +312,39 @@ export default class RegexTranslator {
     return `[${node.negated ? "^" : ""}${members}]`;
   }
 
+  static #translateClassRange(from, to, context) {
+    return (
+      $.#rangesToClassContent([[from, to]]) +
+      $.#caseVariantsClassContent(from, to, context)
+    );
+  }
+
   static #translateConcatenation(node, context) {
+    let itemContext = context;
     let result = "";
 
-    for (let index = 0; index < node.items.length; index++) {
-      const item = node.items[index];
-
+    for (const item of node.items) {
       // An inline option setting applies to the rest of the enclosing group,
-      // so the remaining items are translated with the updated context, in a
-      // caseless modifier group when the i option changed
+      // so the remaining items are translated with the updated context
       if (item.type === "optionSetting") {
-        const nextContext = applyOptionSetting(context, item);
-
-        const rest = {
-          type: "concatenation",
-          items: node.items.slice(index + 1),
-        };
-
-        const restSource = $.#translateNode(rest, nextContext);
-
-        return result + $.#wrapCaselessChange(restSource, context, nextContext);
+        itemContext = applyOptionSetting(itemContext, item);
+        continue;
       }
 
-      result +=
-        item.type === "alternation"
-          ? `(?:${$.#translateNode(item, context)})`
-          : $.#translateNode(item, context);
+      const source = $.#translateNode(item, itemContext);
+
+      result += item.type === "alternation" ? `(?:${source})` : source;
     }
 
     return result;
+  }
+
+  static #translateLiteral(codePoint, context) {
+    const variants = $.#caseVariantsClassContent(codePoint, codePoint, context);
+
+    return variants === ""
+      ? $.#escapeChar(codePoint)
+      : `[${$.#escapeClassChar(codePoint)}${variants}]`;
   }
 
   static #translateNode(node, context) {
@@ -342,7 +396,7 @@ export default class RegexTranslator {
       }
 
       case "literal":
-        return $.#escapeChar(node.codePoint);
+        return $.#translateLiteral(node.codePoint, context);
 
       case "lookaround": {
         const content = $.#translateNode(node.content, context);
@@ -371,18 +425,8 @@ export default class RegexTranslator {
       case "notNewline":
         return NEWLINE_VARIANTS[context.newline].dot;
 
-      case "optionGroup": {
-        const nextContext = applyOptionSetting(context, node);
-        const content = $.#translateNode(node.content, nextContext);
-
-        // Only caseless needs JS-level support (a modifier group), the other
-        // options are handled by context-sensitive rewrites
-        if (nextContext.caseless !== context.caseless) {
-          return $.#wrapCaselessChange(content, context, nextContext);
-        }
-
-        return `(?:${content})`;
-      }
+      case "optionGroup":
+        return `(?:${$.#translateNode(node.content, applyOptionSetting(context, node))})`;
 
       // A standalone option setting has nothing left in its scope
       case "optionSetting":
@@ -451,14 +495,6 @@ export default class RegexTranslator {
     const atoms = unicodePropertyAtoms(item.name, false);
 
     return item.negated ? atoms[0].replace("\\p", "\\P") : atoms.join("");
-  }
-
-  // Wraps the source in a caseless modifier group when the i option differs
-  // between the two contexts, returning it unchanged otherwise.
-  static #wrapCaselessChange(source, context, nextContext) {
-    if (nextContext.caseless === context.caseless) return source;
-
-    return `(?${nextContext.caseless ? "i" : "-i"}:${source})`;
   }
 }
 

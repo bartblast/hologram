@@ -939,6 +939,54 @@ describe("RegexEngine", () => {
       }
     });
 
+    it("matches patterns with inline case changes caselessly on the native engine", () => {
+      for (const [source, subject, start, end, opts = {}] of [
+        ["(?i:foo|bar)", "FOO", 0, 3],
+        ["(?i:foo|bar)", "xBar", 1, 4],
+        ["(?i)\\.(jpg|png)$", "a.JPG", 1, 5],
+        ["(?i:x|[a-c])", "B", 0, 1],
+        ["x(?i)(1|[a-c])", "xB", 0, 2],
+        ["(?i:jpe?g|[a-z]{3})$", "x.PNG", 2, 5],
+        ["(?i:\\d+|[a-f]+)", "FF", 0, 2],
+        ["(?i:ſ)", "s", 0, 1, {unicode: true}],
+        ["(?-i:a)b", "ABaB", 2, 4, {caseless: true}],
+      ]) {
+        const compiled = RegexCompiler.compile(source, opts);
+
+        assert.equal(compiled.strategy, "native", source);
+
+        const result = RegexEngine.match(compiled, subject);
+
+        assert.isNotNull(result, source);
+        assert.equal(result.start, start, source);
+        assert.equal(result.end, end, source);
+      }
+    });
+
+    it("keeps the case outside the caseless part of a pattern", () => {
+      assert.isNull(match("(?i:foo|bar)x", "FOOX"));
+      assert.isNull(match("x(?i)(1|[a-c])", "XB"));
+      assert.isNull(match("(?-i:a)b", "AB", {caseless: true}));
+    });
+
+    it("matches a caseless backreference after an inline case change", () => {
+      assert.deepEqual(match("(a)(?i)\\1", "AAaA"), {
+        start: 2,
+        end: 4,
+        captures: [null, {start: 2, end: 3}],
+      });
+    });
+
+    it("matches many rounds of a group after an inline case change", () => {
+      const subject = `x${"FOObar".repeat(2500)}Y`;
+
+      assert.deepEqual(match("x(?i)(?:foo|bar)+y", subject), {
+        start: 0,
+        end: subject.length,
+        captures: [null],
+      });
+    });
+
     it("doesn't match inside a surrogate pair on the native engine", () => {
       const compiled = RegexCompiler.compile("(?<!b)(?!b)", {unicode: true});
 
