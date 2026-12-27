@@ -13783,6 +13783,821 @@ describe("Erlang", () => {
     });
   });
 
+  describe("decode_packet/3", () => {
+    const decode_packet = Erlang["decode_packet/3"];
+
+    const abc = Type.bitstring("abc");
+    const raw = Type.atom("raw");
+
+    const invalid = Type.tuple([Type.atom("error"), Type.atom("invalid")]);
+
+    const bytes = (data) =>
+      typeof data === "string"
+        ? Type.bitstring(data)
+        : Bitstring.fromBytes(data);
+
+    const decode = (type, binary, options) =>
+      decode_packet(
+        typeof type === "string" ? Type.atom(type) : Type.integer(type),
+        binary,
+        Type.list(
+          options.map(([key, value]) =>
+            Type.tuple([Type.atom(key), Type.integer(value)]),
+          ),
+        ),
+      );
+
+    const more = (size = null) =>
+      Type.tuple([
+        Type.atom("more"),
+        size === null ? Type.atom("undefined") : Type.integer(size),
+      ]);
+
+    const ok = (packet, rest) =>
+      Type.tuple([Type.atom("ok"), bytes(packet), bytes(rest)]);
+
+    const okSslTls = (contentType, major, minor, data, rest) =>
+      Type.tuple([
+        Type.atom("ok"),
+        Type.tuple([
+          Type.atom("ssl_tls"),
+          Type.list(),
+          Type.integer(contentType),
+          Type.tuple([Type.integer(major), Type.integer(minor)]),
+          bytes(data),
+        ]),
+        bytes(rest),
+      ]);
+
+    const assertRows = (rows) => {
+      for (const [type, input, options, expected] of rows) {
+        assertBoxedStrictEqual(decode(type, bytes(input), options), expected);
+      }
+    };
+
+    it("gives all the bytes for raw and 0", () => {
+      const rows = [
+        ["raw", "abc", [], ok("abc", "")],
+        [0, "abc", [], ok("abc", "")],
+        ["raw", [255, 0, 128], [], ok([255, 0, 128], "")],
+        ["raw", "", [], more()],
+        [0, "", [], more()],
+        ["raw", "", [["packet_size", 1]], more()],
+        ["raw", "abc", [["packet_size", 3]], ok("abc", "")],
+        ["raw", "abcd", [["packet_size", 3]], invalid],
+        ["raw", "abcd", [["line_length", 3]], ok("abcd", "")],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("reads a packet with its length in 1, 2 or 4 bytes", () => {
+      const rows = [
+        [1, [3, 97, 98, 99, 100, 101], [], ok("abc", "de")],
+        [1, [3, 97, 98, 99], [], ok("abc", "")],
+        [1, [0, 97, 98], [], ok("", "ab")],
+        [1, "", [], more()],
+        [1, [255, 97, 98], [], more(256)],
+        [1, [3, 97, 98, 99], [["packet_size", 3]], ok("abc", "")],
+        [1, [4, 97, 98, 99, 100], [["packet_size", 3]], invalid],
+        [1, [4], [["packet_size", 3]], invalid],
+        [2, [0, 3, 97, 98, 99, 100, 101], [], ok("abc", "de")],
+        [2, [0, 0], [], ok("", "")],
+        [2, "", [], more()],
+        [2, [1], [], more()],
+        [2, [1, 2, 97, 98], [], more(260)],
+        [2, [0, 4, 97, 98, 99, 100], [["packet_size", 3]], invalid],
+        [2, [0], [["packet_size", 1]], invalid],
+        [2, [0], [["packet_size", 2]], more()],
+        [4, [0, 0, 0, 3, 97, 98, 99, 100, 101], [], ok("abc", "de")],
+        [4, [0, 0, 0, 0], [], ok("", "")],
+        [4, "", [], more()],
+        [4, [0, 0, 0], [], more()],
+        [4, [0, 1, 2, 3, 97, 98], [], more(66055)],
+        [4, [0, 0, 0, 4, 97, 98, 99, 100], [["packet_size", 3]], invalid],
+        [4, [0, 0, 0], [["packet_size", 3]], invalid],
+        [4, [0, 0, 0], [["packet_size", 4]], more()],
+        [4, [127, 255, 255, 251], [], more(2147483647)],
+        [4, [127, 255, 255, 252], [], invalid],
+        [4, [127, 255, 255, 255], [], invalid],
+        [4, [128, 0, 0, 1, 97], [], invalid],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("reads a sunrm packet", () => {
+      const rows = [
+        [
+          "sunrm",
+          [0, 0, 0, 3, 97, 98, 99, 100, 101],
+          [],
+          ok([0, 0, 0, 3, 97, 98, 99], "de"),
+        ],
+        [
+          "sunrm",
+          [128, 0, 0, 3, 97, 98, 99, 100, 101],
+          [],
+          ok([128, 0, 0, 3, 97, 98, 99], "de"),
+        ],
+        ["sunrm", "", [], more()],
+        ["sunrm", [128, 0, 0], [], more()],
+        ["sunrm", [128, 0, 0, 3, 97, 98], [], more(7)],
+        [
+          "sunrm",
+          [128, 0, 0, 3, 97, 98, 99],
+          [["packet_size", 3]],
+          ok([128, 0, 0, 3, 97, 98, 99], ""),
+        ],
+        [
+          "sunrm",
+          [128, 0, 0, 4, 97, 98, 99, 100],
+          [["packet_size", 3]],
+          invalid,
+        ],
+        ["sunrm", [128, 0, 0], [["packet_size", 3]], invalid],
+        ["sunrm", [255, 255, 255, 251], [], more(2147483647)],
+        ["sunrm", [255, 255, 255, 252], [], invalid],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("reads an asn1 packet", () => {
+      const rows = [
+        // Short tag, short length
+        [
+          "asn1",
+          [48, 3, 97, 98, 99, 100, 101],
+          [],
+          ok([48, 3, 97, 98, 99], "de"),
+        ],
+        ["asn1", [48, 0, 97, 98], [], ok([48, 0], "ab")],
+        ["asn1", "", [], more()],
+        ["asn1", "0", [], more()],
+        ["asn1", [48, 3, 97, 98], [], more(5)],
+        [
+          "asn1",
+          [48, 3, 97, 98, 99],
+          [["packet_size", 3]],
+          ok([48, 3, 97, 98, 99], ""),
+        ],
+        ["asn1", [48, 4, 97, 98, 99, 100], [["packet_size", 3]], invalid],
+        ["asn1", "0", [["packet_size", 1]], invalid],
+        // Long tag
+        [
+          "asn1",
+          [31, 129, 1, 2, 97, 98, 99],
+          [],
+          ok([31, 129, 1, 2, 97, 98], "c"),
+        ],
+        ["asn1", [63, 1, 2, 97, 98, 99], [], ok([63, 1, 2, 97, 98], "c")],
+        ["asn1", [31, 129], [], more()],
+        ["asn1", [31, 129, 130], [], more()],
+        ["asn1", [31, 129, 1], [], more()],
+        ["asn1", [31, 129, 1], [["packet_size", 3]], invalid],
+        ["asn1", [31, 129, 1, 2], [], more(6)],
+        // Long length
+        ["asn1", [48, 128, 97, 98], [], ok([48, 128], "ab")],
+        ["asn1", [48, 129, 2, 97, 98, 99], [], ok([48, 129, 2, 97, 98], "c")],
+        [
+          "asn1",
+          [48, 130, 0, 2, 97, 98, 99],
+          [],
+          ok([48, 130, 0, 2, 97, 98], "c"),
+        ],
+        [
+          "asn1",
+          [48, 131, 0, 0, 2, 97, 98, 99],
+          [],
+          ok([48, 131, 0, 0, 2, 97, 98], "c"),
+        ],
+        [
+          "asn1",
+          [48, 132, 0, 0, 0, 2, 97, 98, 99],
+          [],
+          ok([48, 132, 0, 0, 0, 2, 97, 98], "c"),
+        ],
+        ["asn1", [48, 133, 0, 0, 0, 0, 2, 97, 98, 99], [], invalid],
+        ["asn1", [48, 130, 1, 2], [], more(262)],
+        ["asn1", [48, 131, 1, 2, 3], [], more(66056)],
+        ["asn1", [48, 132, 127, 255, 255, 249], [], more(2147483647)],
+        ["asn1", [48, 132, 127, 255, 255, 250], [], invalid],
+        ["asn1", [48, 132, 255, 255, 255, 255], [], invalid],
+        ["asn1", [48, 129], [], more()],
+        ["asn1", [48, 132, 0, 0, 0], [], more()],
+        ["asn1", [48, 133, 0, 0, 0, 0], [], more()],
+        ["asn1", [48, 132, 0], [["packet_size", 3]], invalid],
+        // Long tag and long length
+        [
+          "asn1",
+          [31, 129, 1, 129, 2, 97, 98, 99],
+          [],
+          ok([31, 129, 1, 129, 2, 97, 98], "c"),
+        ],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("reads a cdr packet", () => {
+      const rows = [
+        [
+          "cdr",
+          [71, 73, 79, 80, 1, 2, 0, 0, 0, 0, 0, 3, 97, 98, 99, 100, 101],
+          [],
+          ok([71, 73, 79, 80, 1, 2, 0, 0, 0, 0, 0, 3, 97, 98, 99], "de"),
+        ],
+        [
+          "cdr",
+          [71, 73, 79, 80, 1, 2, 1, 0, 3, 0, 0, 0, 97, 98, 99, 100, 101],
+          [],
+          ok([71, 73, 79, 80, 1, 2, 1, 0, 3, 0, 0, 0, 97, 98, 99], "de"),
+        ],
+        [
+          "cdr",
+          [71, 73, 79, 80, 1, 2, 2, 0, 0, 0, 0, 3, 97, 98, 99],
+          [],
+          ok([71, 73, 79, 80, 1, 2, 2, 0, 0, 0, 0, 3, 97, 98, 99], ""),
+        ],
+        ["cdr", "", [], more()],
+        ["cdr", [71, 73, 79, 80, 1, 2, 0, 0, 0, 0, 0], [], more()],
+        ["cdr", "abc", [], more()],
+        ["cdr", [71, 73, 79, 80, 1, 2, 0, 0, 0, 0, 0, 3, 97, 98], [], more(15)],
+        [
+          "cdr",
+          [71, 73, 79, 80, 1, 2, 0, 0, 0, 0, 0, 4, 97, 98, 99, 100],
+          [["packet_size", 3]],
+          invalid,
+        ],
+        ["cdr", "GIO", [["packet_size", 3]], invalid],
+        ["cdr", [71, 73, 79, 80, 1, 2, 0, 0, 255, 255, 255, 255], [], invalid],
+        ["cdr", [71, 73, 79, 80, 1, 2, 1, 0, 0, 0, 0, 128], [], invalid],
+        [
+          "cdr",
+          [71, 73, 79, 88, 1, 2, 0, 0, 0, 0, 0, 3, 97, 98, 99],
+          [],
+          invalid,
+        ],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("reads an fcgi packet and drops its padding", () => {
+      const rows = [
+        [
+          "fcgi",
+          [1, 6, 0, 1, 0, 3, 0, 0, 97, 98, 99, 100, 101],
+          [],
+          ok([1, 6, 0, 1, 0, 3, 0, 0, 97, 98, 99], "de"),
+        ],
+        [
+          "fcgi",
+          [1, 6, 0, 1, 0, 3, 2, 0, 97, 98, 99, 0, 0, 100, 101],
+          [],
+          ok([1, 6, 0, 1, 0, 3, 2, 0, 97, 98, 99], "de"),
+        ],
+        [
+          "fcgi",
+          [1, 6, 0, 1, 0, 0, 2, 0, 0, 0],
+          [],
+          ok([1, 6, 0, 1, 0, 0, 2, 0], ""),
+        ],
+        ["fcgi", "", [], more()],
+        ["fcgi", [1, 6, 0, 1, 0, 3, 2], [], more()],
+        ["fcgi", [1, 6, 0, 1, 1, 3, 2, 0, 97, 98, 99], [], more(269)],
+        [
+          "fcgi",
+          [1, 6, 0, 1, 0, 3, 2, 0, 97, 98, 99, 0, 0],
+          [["packet_size", 5]],
+          ok([1, 6, 0, 1, 0, 3, 2, 0, 97, 98, 99], ""),
+        ],
+        [
+          "fcgi",
+          [1, 6, 0, 1, 0, 3, 2, 0, 97, 98, 99, 0, 0],
+          [["packet_size", 4]],
+          invalid,
+        ],
+        ["fcgi", [1, 6, 0], [["packet_size", 3]], invalid],
+        ["fcgi", [2, 6, 0, 1, 0, 3, 0, 0, 97, 98, 99], [], invalid],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("reads a tpkt packet", () => {
+      const rows = [
+        [
+          "tpkt",
+          [3, 0, 0, 7, 97, 98, 99, 100, 101],
+          [],
+          ok([3, 0, 0, 7, 97, 98, 99], "de"),
+        ],
+        ["tpkt", [3, 0, 0, 4, 97, 98], [], ok([3, 0, 0, 4], "ab")],
+        ["tpkt", "", [], more()],
+        ["tpkt", [3, 0, 0], [], more()],
+        ["tpkt", [3, 0, 1, 7, 97, 98], [], more(263)],
+        [
+          "tpkt",
+          [3, 0, 0, 7, 97, 98, 99],
+          [["packet_size", 3]],
+          ok([3, 0, 0, 7, 97, 98, 99], ""),
+        ],
+        ["tpkt", [3, 0, 0, 8, 97, 98, 99, 100], [["packet_size", 3]], invalid],
+        ["tpkt", [3, 0, 0], [["packet_size", 3]], invalid],
+        ["tpkt", [2, 0, 0, 7, 97, 98, 99], [], invalid],
+        ["tpkt", [3, 0, 0, 3, 97, 98, 99], [], invalid],
+        ["tpkt", [3, 0, 0, 0], [], invalid],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("reads an ssl_tls packet", () => {
+      const rows = [
+        [
+          "ssl_tls",
+          [23, 3, 1, 0, 3, 97, 98, 99, 100, 101],
+          [],
+          okSslTls(23, 3, 1, "abc", "de"),
+        ],
+        ["ssl_tls", [21, 3, 3, 0, 0], [], okSslTls(21, 3, 3, "", "")],
+        [
+          "ssl_tls",
+          [150, 3, 3, 0, 1, 97, 98],
+          [],
+          okSslTls(150, 3, 3, "a", "b"),
+        ],
+        ["ssl_tls", "", [], more()],
+        ["ssl_tls", [22, 3, 1, 0], [], more()],
+        ["ssl_tls", [22, 3, 1, 1, 3, 97, 98], [], more(264)],
+        [
+          "ssl_tls",
+          [22, 3, 1, 0, 3, 97, 98, 99],
+          [["packet_size", 3]],
+          okSslTls(22, 3, 1, "abc", ""),
+        ],
+        [
+          "ssl_tls",
+          [22, 3, 1, 0, 4, 97, 98, 99, 100],
+          [["packet_size", 3]],
+          invalid,
+        ],
+        ["ssl_tls", [22, 3, 1], [["packet_size", 3]], invalid],
+        // SSL v2 client hello
+        [
+          "ssl_tls",
+          [128, 6, 1, 3, 2, 97, 98, 99, 100, 101],
+          [],
+          okSslTls(22, 3, 2, [1, 0, 0, 5, 3, 2, 97, 98, 99], "de"),
+        ],
+        [
+          "ssl_tls",
+          [128, 3, 1, 3, 2],
+          [],
+          okSslTls(22, 3, 2, [1, 0, 0, 2, 3, 2], ""),
+        ],
+        ["ssl_tls", [129, 6, 1, 3, 2, 97, 98, 99], [], more(264)],
+        [
+          "ssl_tls",
+          [128, 7, 1, 3, 2, 97, 98, 99, 100],
+          [["packet_size", 3]],
+          invalid,
+        ],
+        ["ssl_tls", [128, 2, 1, 3, 2], [], invalid],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("reads a line", () => {
+      const rows = [
+        ["line", "abc\nde", [], ok("abc\n", "de")],
+        ["line", "abc\r\n", [], ok("abc\r\n", "")],
+        ["line", "\nab", [], ok("\n", "ab")],
+        ["line", "", [], more()],
+        ["line", "abc", [], more()],
+        ["line", "ab;cd\n", [["line_delimiter", 59]], ok("ab;", "cd\n")],
+        ["line", "ab\ncd", [["line_delimiter", 59]], more()],
+        [
+          "line",
+          [97, 98, 0, 99, 100, 10],
+          [["line_delimiter", 0]],
+          ok([97, 98, 0], "cd\n"),
+        ],
+        [
+          "line",
+          [97, 98, 255, 99, 100, 10],
+          [["line_delimiter", 255]],
+          ok([97, 98, 255], "cd\n"),
+        ],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("limits a line with line_length and packet_size", () => {
+      const rows = [
+        // line_length cuts the line
+        ["line", "abcdef\ngh", [["line_length", 4]], ok("abcd", "ef\ngh")],
+        ["line", "abcdef", [["line_length", 4]], ok("abcd", "ef")],
+        ["line", "abcd", [["line_length", 4]], ok("abcd", "")],
+        ["line", "abcd\n", [["line_length", 4]], ok("abcd", "\n")],
+        ["line", "abc\nde", [["line_length", 4]], ok("abc\n", "de")],
+        ["line", "abc", [["line_length", 4]], more()],
+        ["line", "", [["line_length", 4]], more()],
+        // packet_size, which counts the delimiter
+        ["line", "abc\nde", [["packet_size", 4]], ok("abc\n", "de")],
+        ["line", "abcd\ne", [["packet_size", 4]], invalid],
+        ["line", "abc", [["packet_size", 4]], more()],
+        ["line", "abcd", [["packet_size", 4]], invalid],
+        ["line", "abcde", [["packet_size", 4]], invalid],
+        // Both
+        [
+          "line",
+          "ab\ncd",
+          [
+            ["packet_size", 4],
+            ["line_length", 4],
+          ],
+          ok("ab\n", "cd"),
+        ],
+        [
+          "line",
+          "ab",
+          [
+            ["packet_size", 4],
+            ["line_length", 4],
+          ],
+          more(),
+        ],
+        [
+          "line",
+          "abc\nde",
+          [
+            ["packet_size", 4],
+            ["line_length", 2],
+          ],
+          ok("ab", "c\nde"),
+        ],
+        [
+          "line",
+          "abc",
+          [
+            ["packet_size", 4],
+            ["line_length", 2],
+          ],
+          ok("ab", "c"),
+        ],
+        [
+          "line",
+          "abcd\ne",
+          [
+            ["packet_size", 4],
+            ["line_length", 5],
+          ],
+          invalid,
+        ],
+        [
+          "line",
+          "abcdef",
+          [
+            ["packet_size", 4],
+            ["line_length", 5],
+          ],
+          invalid,
+        ],
+      ];
+
+      assertRows(rows);
+    });
+
+    // The checks of otp_9389_line in OTP's decode_packet_SUITE, except the last one, which is in the
+    // client-only test below
+    it("reads the lines of OTP's test of packet_size and line_length", () => {
+      const rows = [
+        [
+          "line",
+          "0123456789012345678\n0123456789\n01234567890123456789\n",
+          [["packet_size", 20]],
+          ok("0123456789012345678\n", "0123456789\n01234567890123456789\n"),
+        ],
+        [
+          "line",
+          "0123456789\n01234567890123456789\n",
+          [["packet_size", 20]],
+          ok("0123456789\n", "01234567890123456789\n"),
+        ],
+        ["line", "01234567890123456789\n", [["packet_size", 20]], invalid],
+        [
+          "line",
+          "0123456789012345678\n0123456789\n01234567890123456789\n",
+          [["line_length", 20]],
+          ok("0123456789012345678\n", "0123456789\n01234567890123456789\n"),
+        ],
+        [
+          "line",
+          "0123456789\n01234567890123456789\n",
+          [["line_length", 20]],
+          ok("0123456789\n", "01234567890123456789\n"),
+        ],
+        [
+          "line",
+          "01234567890123456789\n",
+          [["line_length", 20]],
+          ok("01234567890123456789", "\n"),
+        ],
+        [
+          "line",
+          "0123456789012345678\n0123456789\n01234567890123456789\n",
+          [
+            ["packet_size", 20],
+            ["line_length", 20],
+          ],
+          ok("0123456789012345678\n", "0123456789\n01234567890123456789\n"),
+        ],
+        [
+          "line",
+          "0123456789\n01234567890123456789\n",
+          [
+            ["packet_size", 20],
+            ["line_length", 20],
+          ],
+          ok("0123456789\n", "01234567890123456789\n"),
+        ],
+      ];
+
+      assertRows(rows);
+    });
+
+    // Client-only, since these inputs give the cut line on OTP older than 28.5.0.11 and 29.2.1
+    it("gives an error for a line over packet_size when line_length is not over packet_size", () => {
+      const both = (packetSize, lineLength) => [
+        ["packet_size", packetSize],
+        ["line_length", lineLength],
+      ];
+
+      const rows = [
+        ["line", "abcd\ne", both(4, 4), invalid],
+        ["line", "abcd", both(4, 4), invalid],
+        ["line", "abcdef\n", both(4, 4), invalid],
+        ["line", "abcdef", both(4, 4), invalid],
+        ["line", "abcd\ne", both(4, 2), invalid],
+        ["line", "abcdef", both(4, 2), invalid],
+        // The last check of otp_9389_line in OTP's decode_packet_SUITE
+        ["line", "01234567890123456789\n", both(20, 20), invalid],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("takes the options up to their limits, and the last one of a repeated option", () => {
+      const rows = [
+        [
+          "raw",
+          "abc",
+          [
+            ["packet_size", 2],
+            ["packet_size", 3],
+          ],
+          ok("abc", ""),
+        ],
+        [
+          "raw",
+          "abc",
+          [
+            ["packet_size", 3],
+            ["packet_size", 2],
+          ],
+          invalid,
+        ],
+        [
+          "line",
+          "abcd\n",
+          [
+            ["line_length", 2],
+            ["line_length", 3],
+          ],
+          ok("abc", "d\n"),
+        ],
+        [
+          "line",
+          "a;b,c",
+          [
+            ["line_delimiter", 59],
+            ["line_delimiter", 44],
+          ],
+          ok("a;b,", "c"),
+        ],
+        [
+          "raw",
+          "abc",
+          [
+            ["packet_size", 2],
+            ["packet_size", 0],
+          ],
+          ok("abc", ""),
+        ],
+        [
+          "line",
+          "abc\n",
+          [
+            ["packet_size", 0],
+            ["line_length", 0],
+          ],
+          ok("abc\n", ""),
+        ],
+        [
+          "line",
+          "abc\n",
+          [
+            ["packet_size", 4294967295],
+            ["line_length", 4294967295],
+          ],
+          ok("abc\n", ""),
+        ],
+        [4, [255, 255, 255, 255], [["packet_size", 4294967295]], invalid],
+        [1, [1, 97, 98], [["line_length", 0]], ok("a", "b")],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("reads a binary that starts inside a byte of a bigger bitstring", () => {
+      const rows = [
+        ["raw", "abc", [], ok("abc", "")],
+        [1, [3, 97, 98, 99, 100, 101], [], ok("abc", "de")],
+        [
+          "fcgi",
+          [1, 6, 0, 1, 0, 3, 2, 0, 97, 98, 99, 0, 0, 100, 101],
+          [],
+          ok([1, 6, 0, 1, 0, 3, 2, 0, 97, 98, 99], "de"),
+        ],
+        ["line", "abc\nde", [], ok("abc\n", "de")],
+        [
+          "ssl_tls",
+          [23, 3, 1, 0, 3, 97, 98, 99, 100, 101],
+          [],
+          okSslTls(23, 3, 1, "abc", "de"),
+        ],
+        [
+          "ssl_tls",
+          [128, 6, 1, 3, 2, 97, 98, 99, 100, 101],
+          [],
+          okSslTls(22, 3, 2, [1, 0, 0, 5, 3, 2, 97, 98, 99], "de"),
+        ],
+      ];
+
+      for (const [type, input, options, expected] of rows) {
+        const binary = bytes(input);
+        const byteCount = Bitstring.byteCount(binary);
+
+        const bigger = Bitstring.concat([
+          Bitstring.fromBits([1, 0, 1]),
+          binary,
+          Bitstring.fromBytes([9]),
+        ]);
+
+        const shifted = Bitstring.takeChunk(bigger, 3, byteCount * 8);
+
+        assertBoxedStrictEqual(decode(type, shifted, options), expected);
+        assertBoxedStrictEqual(shifted, bytes(input));
+      }
+    });
+
+    it("raises ArgumentError if the type is unknown", () => {
+      const types = [
+        atomA,
+        Type.atom("1"),
+        Type.integer(3),
+        Type.integer(-1),
+        float1,
+        Type.integer(2n ** 70n),
+        Type.bitstring("raw"),
+        Type.list(),
+        Type.tuple([Type.atom("raw")]),
+      ];
+
+      for (const type of types) {
+        assertBoxedError(
+          () => decode_packet(type, abc, Type.list()),
+          "ArgumentError",
+          buildMultiArgumentErrorMsg([
+            [1, "invalid packet type"],
+            [3, "invalid option in list"],
+          ]),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the type is unknown and the second argument is not a binary", () => {
+      assertBoxedError(
+        () => decode_packet(atomA, atomB, Type.list()),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "invalid packet type"],
+          [2, "not a binary"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not a binary", () => {
+      const terms = [
+        atomA,
+        Type.charlist("abc"),
+        Bitstring.fromBits([1, 0, 1]),
+        Bitstring.concat([abc, Bitstring.fromBits([1])]),
+      ];
+
+      for (const term of terms) {
+        assertBoxedError(
+          () => decode_packet(raw, term, Type.list()),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a binary"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the options are not a list", () => {
+      assertBoxedError(
+        () => decode_packet(raw, abc, atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError if the options are an improper list", () => {
+      const options = Type.improperList([
+        Type.tuple([Type.atom("packet_size"), Type.integer(5)]),
+        atomA,
+      ]);
+
+      assertBoxedError(
+        () => decode_packet(raw, abc, options),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError for an invalid option", () => {
+      const line = Type.atom("line");
+      const lineDelimiter = Type.atom("line_delimiter");
+      const lineLength = Type.atom("line_length");
+      const packetSize = Type.atom("packet_size");
+
+      const rows = [
+        [raw, packetSize],
+        [raw, Type.tuple([atomA, integer1])],
+        [raw, Type.tuple([Type.bitstring("packet_size"), integer1])],
+        [raw, Type.tuple([packetSize])],
+        [raw, Type.tuple([packetSize, integer1, integer2])],
+        [raw, Type.tuple([packetSize, Type.integer(-1)])],
+        [raw, Type.tuple([packetSize, Type.integer(0x100000000)])],
+        [raw, Type.tuple([packetSize, Type.integer(2n ** 70n)])],
+        [raw, Type.tuple([packetSize, float1])],
+        [raw, Type.tuple([packetSize, atomA])],
+        [line, Type.tuple([lineLength, Type.integer(-1)])],
+        [line, Type.tuple([lineLength, Type.integer(0x100000000)])],
+        [line, Type.tuple([lineDelimiter, Type.integer(-1)])],
+        [line, Type.tuple([lineDelimiter, Type.integer(256)])],
+        [line, Type.tuple([lineDelimiter, Type.bitstring("\n")])],
+        [raw, Type.tuple([lineDelimiter, Type.integer(10)])],
+      ];
+
+      for (const [type, option] of rows) {
+        const options = Type.list([
+          Type.tuple([packetSize, Type.integer(5)]),
+          option,
+        ]);
+
+        assertBoxedError(
+          () => decode_packet(type, abc, options),
+          "ArgumentError",
+          buildArgumentErrorMsg(3, "invalid option in list"),
+        );
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [raw, atomA, Type.list()];
+
+      assert.deepStrictEqual(
+        catchError(() => decode_packet(...args)).stacktrace,
+        [ertsErrorFrame("decode_packet", Type.list(args))],
+      );
+    });
+
+    it("error frame carries the cause for an unknown type", () => {
+      const args = [atomA, abc, Type.list()];
+
+      assert.deepStrictEqual(
+        catchError(() => decode_packet(...args)).stacktrace,
+        [ertsErrorFrame("decode_packet", Type.list(args), "badopt")],
+      );
+    });
+  });
+
   describe("delete_element/2", () => {
     const delete_element = Erlang["delete_element/2"];
 

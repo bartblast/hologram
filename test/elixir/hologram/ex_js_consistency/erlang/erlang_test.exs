@@ -7159,6 +7159,431 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "decode_packet/3" do
+    test "gives all the bytes for raw and 0" do
+      rows = [
+        {:raw, "abc", [], {:ok, "abc", ""}},
+        {0, "abc", [], {:ok, "abc", ""}},
+        {:raw, <<255, 0, 128>>, [], {:ok, <<255, 0, 128>>, ""}},
+        {:raw, "", [], {:more, :undefined}},
+        {0, "", [], {:more, :undefined}},
+        {:raw, "", [packet_size: 1], {:more, :undefined}},
+        {:raw, "abc", [packet_size: 3], {:ok, "abc", ""}},
+        {:raw, "abcd", [packet_size: 3], {:error, :invalid}},
+        {:raw, "abcd", [line_length: 3], {:ok, "abcd", ""}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "reads a packet with its length in 1, 2 or 4 bytes" do
+      rows = [
+        {1, <<3, "abcde">>, [], {:ok, "abc", "de"}},
+        {1, <<3, "abc">>, [], {:ok, "abc", ""}},
+        {1, <<0, "ab">>, [], {:ok, "", "ab"}},
+        {1, "", [], {:more, :undefined}},
+        {1, <<255, "ab">>, [], {:more, 256}},
+        {1, <<3, "abc">>, [packet_size: 3], {:ok, "abc", ""}},
+        {1, <<4, "abcd">>, [packet_size: 3], {:error, :invalid}},
+        {1, <<4>>, [packet_size: 3], {:error, :invalid}},
+        {2, <<0, 3, "abcde">>, [], {:ok, "abc", "de"}},
+        {2, <<0, 0>>, [], {:ok, "", ""}},
+        {2, "", [], {:more, :undefined}},
+        {2, <<1>>, [], {:more, :undefined}},
+        {2, <<1, 2, "ab">>, [], {:more, 260}},
+        {2, <<0, 4, "abcd">>, [packet_size: 3], {:error, :invalid}},
+        {2, <<0>>, [packet_size: 1], {:error, :invalid}},
+        {2, <<0>>, [packet_size: 2], {:more, :undefined}},
+        {4, <<0, 0, 0, 3, "abcde">>, [], {:ok, "abc", "de"}},
+        {4, <<0, 0, 0, 0>>, [], {:ok, "", ""}},
+        {4, "", [], {:more, :undefined}},
+        {4, <<0, 0, 0>>, [], {:more, :undefined}},
+        {4, <<0, 1, 2, 3, "ab">>, [], {:more, 66_055}},
+        {4, <<0, 0, 0, 4, "abcd">>, [packet_size: 3], {:error, :invalid}},
+        {4, <<0, 0, 0>>, [packet_size: 3], {:error, :invalid}},
+        {4, <<0, 0, 0>>, [packet_size: 4], {:more, :undefined}},
+        {4, <<0x7F, 0xFF, 0xFF, 0xFB>>, [], {:more, 2_147_483_647}},
+        {4, <<0x7F, 0xFF, 0xFF, 0xFC>>, [], {:error, :invalid}},
+        {4, <<0x7F, 0xFF, 0xFF, 0xFF>>, [], {:error, :invalid}},
+        {4, <<0x80, 0, 0, 1, "a">>, [], {:error, :invalid}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "reads a sunrm packet" do
+      rows = [
+        {:sunrm, <<0, 0, 0, 3, "abcde">>, [], {:ok, <<0, 0, 0, 3, "abc">>, "de"}},
+        {:sunrm, <<0x80, 0, 0, 3, "abcde">>, [], {:ok, <<0x80, 0, 0, 3, "abc">>, "de"}},
+        {:sunrm, "", [], {:more, :undefined}},
+        {:sunrm, <<0x80, 0, 0>>, [], {:more, :undefined}},
+        {:sunrm, <<0x80, 0, 0, 3, "ab">>, [], {:more, 7}},
+        {:sunrm, <<0x80, 0, 0, 3, "abc">>, [packet_size: 3], {:ok, <<0x80, 0, 0, 3, "abc">>, ""}},
+        {:sunrm, <<0x80, 0, 0, 4, "abcd">>, [packet_size: 3], {:error, :invalid}},
+        {:sunrm, <<0x80, 0, 0>>, [packet_size: 3], {:error, :invalid}},
+        {:sunrm, <<0xFF, 0xFF, 0xFF, 0xFB>>, [], {:more, 2_147_483_647}},
+        {:sunrm, <<0xFF, 0xFF, 0xFF, 0xFC>>, [], {:error, :invalid}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "reads an asn1 packet" do
+      rows = [
+        # Short tag, short length
+        {:asn1, <<0x30, 3, "abcde">>, [], {:ok, <<0x30, 3, "abc">>, "de"}},
+        {:asn1, <<0x30, 0, "ab">>, [], {:ok, <<0x30, 0>>, "ab"}},
+        {:asn1, "", [], {:more, :undefined}},
+        {:asn1, <<0x30>>, [], {:more, :undefined}},
+        {:asn1, <<0x30, 3, "ab">>, [], {:more, 5}},
+        {:asn1, <<0x30, 3, "abc">>, [packet_size: 3], {:ok, <<0x30, 3, "abc">>, ""}},
+        {:asn1, <<0x30, 4, "abcd">>, [packet_size: 3], {:error, :invalid}},
+        {:asn1, <<0x30>>, [packet_size: 1], {:error, :invalid}},
+        # Long tag
+        {:asn1, <<0x1F, 0x81, 0x01, 2, "abc">>, [], {:ok, <<0x1F, 0x81, 0x01, 2, "ab">>, "c"}},
+        {:asn1, <<0x3F, 0x01, 2, "abc">>, [], {:ok, <<0x3F, 0x01, 2, "ab">>, "c"}},
+        {:asn1, <<0x1F, 0x81>>, [], {:more, :undefined}},
+        {:asn1, <<0x1F, 0x81, 0x82>>, [], {:more, :undefined}},
+        {:asn1, <<0x1F, 0x81, 0x01>>, [], {:more, :undefined}},
+        {:asn1, <<0x1F, 0x81, 0x01>>, [packet_size: 3], {:error, :invalid}},
+        {:asn1, <<0x1F, 0x81, 0x01, 2>>, [], {:more, 6}},
+        # Long length
+        {:asn1, <<0x30, 0x80, "ab">>, [], {:ok, <<0x30, 0x80>>, "ab"}},
+        {:asn1, <<0x30, 0x81, 2, "abc">>, [], {:ok, <<0x30, 0x81, 2, "ab">>, "c"}},
+        {:asn1, <<0x30, 0x82, 0, 2, "abc">>, [], {:ok, <<0x30, 0x82, 0, 2, "ab">>, "c"}},
+        {:asn1, <<0x30, 0x83, 0, 0, 2, "abc">>, [], {:ok, <<0x30, 0x83, 0, 0, 2, "ab">>, "c"}},
+        {:asn1, <<0x30, 0x84, 0, 0, 0, 2, "abc">>, [],
+         {:ok, <<0x30, 0x84, 0, 0, 0, 2, "ab">>, "c"}},
+        {:asn1, <<0x30, 0x85, 0, 0, 0, 0, 2, "abc">>, [], {:error, :invalid}},
+        {:asn1, <<0x30, 0x82, 1, 2>>, [], {:more, 262}},
+        {:asn1, <<0x30, 0x83, 1, 2, 3>>, [], {:more, 66_056}},
+        {:asn1, <<0x30, 0x84, 0x7F, 0xFF, 0xFF, 0xF9>>, [], {:more, 2_147_483_647}},
+        {:asn1, <<0x30, 0x84, 0x7F, 0xFF, 0xFF, 0xFA>>, [], {:error, :invalid}},
+        {:asn1, <<0x30, 0x84, 0xFF, 0xFF, 0xFF, 0xFF>>, [], {:error, :invalid}},
+        {:asn1, <<0x30, 0x81>>, [], {:more, :undefined}},
+        {:asn1, <<0x30, 0x84, 0, 0, 0>>, [], {:more, :undefined}},
+        {:asn1, <<0x30, 0x85, 0, 0, 0, 0>>, [], {:more, :undefined}},
+        {:asn1, <<0x30, 0x84, 0>>, [packet_size: 3], {:error, :invalid}},
+        # Long tag and long length
+        {:asn1, <<0x1F, 0x81, 0x01, 0x81, 2, "abc">>, [],
+         {:ok, <<0x1F, 0x81, 0x01, 0x81, 2, "ab">>, "c"}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "reads a cdr packet" do
+      rows = [
+        {:cdr, <<"GIOP", 1, 2, 0, 0, 0, 0, 0, 3, "abcde">>, [],
+         {:ok, <<"GIOP", 1, 2, 0, 0, 0, 0, 0, 3, "abc">>, "de"}},
+        {:cdr, <<"GIOP", 1, 2, 1, 0, 3, 0, 0, 0, "abcde">>, [],
+         {:ok, <<"GIOP", 1, 2, 1, 0, 3, 0, 0, 0, "abc">>, "de"}},
+        {:cdr, <<"GIOP", 1, 2, 2, 0, 0, 0, 0, 3, "abc">>, [],
+         {:ok, <<"GIOP", 1, 2, 2, 0, 0, 0, 0, 3, "abc">>, ""}},
+        {:cdr, "", [], {:more, :undefined}},
+        {:cdr, <<"GIOP", 1, 2, 0, 0, 0, 0, 0>>, [], {:more, :undefined}},
+        {:cdr, "abc", [], {:more, :undefined}},
+        {:cdr, <<"GIOP", 1, 2, 0, 0, 0, 0, 0, 3, "ab">>, [], {:more, 15}},
+        {:cdr, <<"GIOP", 1, 2, 0, 0, 0, 0, 0, 4, "abcd">>, [packet_size: 3], {:error, :invalid}},
+        {:cdr, "GIO", [packet_size: 3], {:error, :invalid}},
+        {:cdr, <<"GIOP", 1, 2, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF>>, [], {:error, :invalid}},
+        {:cdr, <<"GIOP", 1, 2, 1, 0, 0, 0, 0, 0x80>>, [], {:error, :invalid}},
+        {:cdr, <<"GIOX", 1, 2, 0, 0, 0, 0, 0, 3, "abc">>, [], {:error, :invalid}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "reads an fcgi packet and drops its padding" do
+      rows = [
+        {:fcgi, <<1, 6, 0, 1, 0, 3, 0, 0, "abcde">>, [],
+         {:ok, <<1, 6, 0, 1, 0, 3, 0, 0, "abc">>, "de"}},
+        {:fcgi, <<1, 6, 0, 1, 0, 3, 2, 0, "abc", 0, 0, "de">>, [],
+         {:ok, <<1, 6, 0, 1, 0, 3, 2, 0, "abc">>, "de"}},
+        {:fcgi, <<1, 6, 0, 1, 0, 0, 2, 0, 0, 0>>, [], {:ok, <<1, 6, 0, 1, 0, 0, 2, 0>>, ""}},
+        {:fcgi, "", [], {:more, :undefined}},
+        {:fcgi, <<1, 6, 0, 1, 0, 3, 2>>, [], {:more, :undefined}},
+        {:fcgi, <<1, 6, 0, 1, 1, 3, 2, 0, "abc">>, [], {:more, 269}},
+        {:fcgi, <<1, 6, 0, 1, 0, 3, 2, 0, "abc", 0, 0>>, [packet_size: 5],
+         {:ok, <<1, 6, 0, 1, 0, 3, 2, 0, "abc">>, ""}},
+        {:fcgi, <<1, 6, 0, 1, 0, 3, 2, 0, "abc", 0, 0>>, [packet_size: 4], {:error, :invalid}},
+        {:fcgi, <<1, 6, 0>>, [packet_size: 3], {:error, :invalid}},
+        {:fcgi, <<2, 6, 0, 1, 0, 3, 0, 0, "abc">>, [], {:error, :invalid}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "reads a tpkt packet" do
+      rows = [
+        {:tpkt, <<3, 0, 0, 7, "abcde">>, [], {:ok, <<3, 0, 0, 7, "abc">>, "de"}},
+        {:tpkt, <<3, 0, 0, 4, "ab">>, [], {:ok, <<3, 0, 0, 4>>, "ab"}},
+        {:tpkt, "", [], {:more, :undefined}},
+        {:tpkt, <<3, 0, 0>>, [], {:more, :undefined}},
+        {:tpkt, <<3, 0, 1, 7, "ab">>, [], {:more, 263}},
+        {:tpkt, <<3, 0, 0, 7, "abc">>, [packet_size: 3], {:ok, <<3, 0, 0, 7, "abc">>, ""}},
+        {:tpkt, <<3, 0, 0, 8, "abcd">>, [packet_size: 3], {:error, :invalid}},
+        {:tpkt, <<3, 0, 0>>, [packet_size: 3], {:error, :invalid}},
+        {:tpkt, <<2, 0, 0, 7, "abc">>, [], {:error, :invalid}},
+        {:tpkt, <<3, 0, 0, 3, "abc">>, [], {:error, :invalid}},
+        {:tpkt, <<3, 0, 0, 0>>, [], {:error, :invalid}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "reads an ssl_tls packet" do
+      rows = [
+        {:ssl_tls, <<23, 3, 1, 0, 3, "abcde">>, [],
+         {:ok, {:ssl_tls, [], 23, {3, 1}, "abc"}, "de"}},
+        {:ssl_tls, <<21, 3, 3, 0, 0>>, [], {:ok, {:ssl_tls, [], 21, {3, 3}, ""}, ""}},
+        {:ssl_tls, <<0x96, 3, 3, 0, 1, "ab">>, [], {:ok, {:ssl_tls, [], 0x96, {3, 3}, "a"}, "b"}},
+        {:ssl_tls, "", [], {:more, :undefined}},
+        {:ssl_tls, <<22, 3, 1, 0>>, [], {:more, :undefined}},
+        {:ssl_tls, <<22, 3, 1, 1, 3, "ab">>, [], {:more, 264}},
+        {:ssl_tls, <<22, 3, 1, 0, 3, "abc">>, [packet_size: 3],
+         {:ok, {:ssl_tls, [], 22, {3, 1}, "abc"}, ""}},
+        {:ssl_tls, <<22, 3, 1, 0, 4, "abcd">>, [packet_size: 3], {:error, :invalid}},
+        {:ssl_tls, <<22, 3, 1>>, [packet_size: 3], {:error, :invalid}},
+        # SSL v2 client hello
+        {:ssl_tls, <<0x80, 6, 1, 3, 2, "abcde">>, [],
+         {:ok, {:ssl_tls, [], 22, {3, 2}, <<1, 0, 0, 5, 3, 2, "abc">>}, "de"}},
+        {:ssl_tls, <<0x80, 3, 1, 3, 2>>, [],
+         {:ok, {:ssl_tls, [], 22, {3, 2}, <<1, 0, 0, 2, 3, 2>>}, ""}},
+        {:ssl_tls, <<0x81, 6, 1, 3, 2, "abc">>, [], {:more, 264}},
+        {:ssl_tls, <<0x80, 7, 1, 3, 2, "abcd">>, [packet_size: 3], {:error, :invalid}},
+        {:ssl_tls, <<0x80, 2, 1, 3, 2>>, [], {:error, :invalid}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "reads a line" do
+      rows = [
+        {:line, "abc\nde", [], {:ok, "abc\n", "de"}},
+        {:line, "abc\r\n", [], {:ok, "abc\r\n", ""}},
+        {:line, "\nab", [], {:ok, "\n", "ab"}},
+        {:line, "", [], {:more, :undefined}},
+        {:line, "abc", [], {:more, :undefined}},
+        {:line, "ab;cd\n", [line_delimiter: ?;], {:ok, "ab;", "cd\n"}},
+        {:line, "ab\ncd", [line_delimiter: ?;], {:more, :undefined}},
+        {:line, <<"ab", 0, "cd\n">>, [line_delimiter: 0], {:ok, <<"ab", 0>>, "cd\n"}},
+        {:line, <<"ab", 255, "cd\n">>, [line_delimiter: 255], {:ok, <<"ab", 255>>, "cd\n"}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    # The client-only test has no counterpart here:
+    # "gives an error for a line over packet_size when line_length is not over packet_size"
+    test "limits a line with line_length and packet_size" do
+      rows = [
+        # line_length cuts the line
+        {:line, "abcdef\ngh", [line_length: 4], {:ok, "abcd", "ef\ngh"}},
+        {:line, "abcdef", [line_length: 4], {:ok, "abcd", "ef"}},
+        {:line, "abcd", [line_length: 4], {:ok, "abcd", ""}},
+        {:line, "abcd\n", [line_length: 4], {:ok, "abcd", "\n"}},
+        {:line, "abc\nde", [line_length: 4], {:ok, "abc\n", "de"}},
+        {:line, "abc", [line_length: 4], {:more, :undefined}},
+        {:line, "", [line_length: 4], {:more, :undefined}},
+        # packet_size, which counts the delimiter
+        {:line, "abc\nde", [packet_size: 4], {:ok, "abc\n", "de"}},
+        {:line, "abcd\ne", [packet_size: 4], {:error, :invalid}},
+        {:line, "abc", [packet_size: 4], {:more, :undefined}},
+        {:line, "abcd", [packet_size: 4], {:error, :invalid}},
+        {:line, "abcde", [packet_size: 4], {:error, :invalid}},
+        # Both
+        {:line, "ab\ncd", [packet_size: 4, line_length: 4], {:ok, "ab\n", "cd"}},
+        {:line, "ab", [packet_size: 4, line_length: 4], {:more, :undefined}},
+        {:line, "abc\nde", [packet_size: 4, line_length: 2], {:ok, "ab", "c\nde"}},
+        {:line, "abc", [packet_size: 4, line_length: 2], {:ok, "ab", "c"}},
+        {:line, "abcd\ne", [packet_size: 4, line_length: 5], {:error, :invalid}},
+        {:line, "abcdef", [packet_size: 4, line_length: 5], {:error, :invalid}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    # The checks of otp_9389_line in OTP's decode_packet_SUITE. The last one is client-only, see the
+    # comment above.
+    test "reads the lines of OTP's test of packet_size and line_length" do
+      line_1 = "0123456789012345678\n"
+      line_2 = "0123456789\n"
+      line_3 = "01234567890123456789\n"
+
+      rows = [
+        {:line, line_1 <> line_2 <> line_3, [packet_size: 20], {:ok, line_1, line_2 <> line_3}},
+        {:line, line_2 <> line_3, [packet_size: 20], {:ok, line_2, line_3}},
+        {:line, line_3, [packet_size: 20], {:error, :invalid}},
+        {:line, line_1 <> line_2 <> line_3, [line_length: 20], {:ok, line_1, line_2 <> line_3}},
+        {:line, line_2 <> line_3, [line_length: 20], {:ok, line_2, line_3}},
+        {:line, line_3, [line_length: 20], {:ok, "01234567890123456789", "\n"}},
+        {:line, line_1 <> line_2 <> line_3, [packet_size: 20, line_length: 20],
+         {:ok, line_1, line_2 <> line_3}},
+        {:line, line_2 <> line_3, [packet_size: 20, line_length: 20], {:ok, line_2, line_3}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "takes the options up to their limits, and the last one of a repeated option" do
+      rows = [
+        {:raw, "abc", [packet_size: 2, packet_size: 3], {:ok, "abc", ""}},
+        {:raw, "abc", [packet_size: 3, packet_size: 2], {:error, :invalid}},
+        {:line, "abcd\n", [line_length: 2, line_length: 3], {:ok, "abc", "d\n"}},
+        {:line, "a;b,c", [line_delimiter: ?;, line_delimiter: ?,], {:ok, "a;b,", "c"}},
+        {:raw, "abc", [packet_size: 2, packet_size: 0], {:ok, "abc", ""}},
+        {:line, "abc\n", [packet_size: 0, line_length: 0], {:ok, "abc\n", ""}},
+        {:line, "abc\n", [packet_size: 0xFFFFFFFF, line_length: 0xFFFFFFFF], {:ok, "abc\n", ""}},
+        {4, <<0xFF, 0xFF, 0xFF, 0xFF>>, [packet_size: 0xFFFFFFFF], {:error, :invalid}},
+        {1, <<1, "ab">>, [line_length: 0], {:ok, "a", "b"}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "reads a binary that starts inside a byte of a bigger bitstring" do
+      rows = [
+        {:raw, "abc", [], {:ok, "abc", ""}},
+        {1, <<3, "abcde">>, [], {:ok, "abc", "de"}},
+        {:fcgi, <<1, 6, 0, 1, 0, 3, 2, 0, "abc", 0, 0, "de">>, [],
+         {:ok, <<1, 6, 0, 1, 0, 3, 2, 0, "abc">>, "de"}},
+        {:line, "abc\nde", [], {:ok, "abc\n", "de"}},
+        {:ssl_tls, <<23, 3, 1, 0, 3, "abcde">>, [],
+         {:ok, {:ssl_tls, [], 23, {3, 1}, "abc"}, "de"}},
+        {:ssl_tls, <<0x80, 6, 1, 3, 2, "abcde">>, [],
+         {:ok, {:ssl_tls, [], 22, {3, 2}, <<1, 0, 0, 5, 3, 2, "abc">>}, "de"}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        <<_start::3, tail::binary>> = <<5::3, input::binary, 9>>
+        shifted = binary_part(tail, 0, byte_size(input))
+
+        assert :erlang.decode_packet(type, shifted, options) == expected
+        assert shifted == input
+      end
+    end
+
+    test "raises ArgumentError if the type is unknown" do
+      for type <- [:a, :"1", 3, -1, 1.0, 2 ** 70, "raw", [], {:raw}] do
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg([
+                       {1, "invalid packet type"},
+                       {3, "invalid option in list"}
+                     ]),
+                     {:erlang, :decode_packet, [type, "abc", []]}
+      end
+    end
+
+    test "raises ArgumentError if the type is unknown and the second argument is not a binary" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "invalid packet type"},
+                     {2, "not a binary"}
+                   ]),
+                   {:erlang, :decode_packet, [:a, :b, []]}
+    end
+
+    test "raises ArgumentError if the second argument is not a binary" do
+      for term <- [:a, ~c"abc", <<5::3>>, <<"abc", 1::1>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a binary"),
+                     {:erlang, :decode_packet, [:raw, term, []]}
+      end
+    end
+
+    test "raises ArgumentError if the options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   {:erlang, :decode_packet, [:raw, "abc", :a]}
+    end
+
+    test "raises ArgumentError if the options are an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :decode_packet, [:raw, "abc", [{:packet_size, 5} | :a]]}
+    end
+
+    test "raises ArgumentError for an invalid option" do
+      rows = [
+        {:raw, :packet_size},
+        {:raw, {:a, 1}},
+        {:raw, {"packet_size", 1}},
+        {:raw, {:packet_size}},
+        {:raw, {:packet_size, 1, 2}},
+        {:raw, {:packet_size, -1}},
+        {:raw, {:packet_size, 0x100000000}},
+        {:raw, {:packet_size, 2 ** 70}},
+        {:raw, {:packet_size, 1.0}},
+        {:raw, {:packet_size, :a}},
+        {:line, {:line_length, -1}},
+        {:line, {:line_length, 0x100000000}},
+        {:line, {:line_delimiter, -1}},
+        {:line, {:line_delimiter, 256}},
+        {:line, {:line_delimiter, "\n"}},
+        {:raw, {:line_delimiter, 10}}
+      ]
+
+      for {type, option} <- rows do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, "invalid option in list"),
+                     {:erlang, :decode_packet, [type, "abc", [{:packet_size, 5}, option]]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.decode_packet(:raw, wrap_term(:a), [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :decode_packet, [:raw, :a, []],
+                [error_info: %{module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries the cause for an unknown type" do
+      top_frame =
+        try do
+          :a
+          |> wrap_term()
+          |> :erlang.decode_packet("abc", [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :decode_packet, [:a, "abc", []],
+                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+  end
+
   describe "delete_element/2" do
     test "deletes the only item from a single-item tuple" do
       assert :erlang.delete_element(1, {5}) == {}

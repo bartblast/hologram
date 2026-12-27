@@ -2118,6 +2118,211 @@ const Erlang = {
   // End _next_heap_size/1
   // Deps: []
 
+  // Ports packet_get_length in OTP's packet_parser.c. Returns the length of the packet at the start of
+  // the bytes, header included, 0 when more bytes are needed to tell it, or -1 when the packet is
+  // invalid or too long. The type is a JS string, and a max or truncate length of 0 means no limit.
+  // Start _packet_get_length/5
+  "_packet_get_length/5": (
+    type,
+    bytes,
+    maxLength,
+    truncateLength,
+    delimiter,
+  ) => {
+    const INT_MAX = 0x7fffffff;
+
+    const byteCount = bytes.length;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, byteCount);
+
+    const more = () =>
+      byteCount >= INT_MAX || (maxLength !== 0 && byteCount >= maxLength)
+        ? -1
+        : 0;
+
+    // The length limit is for the length without the header.
+    const remain = (headerLength, length) =>
+      length > INT_MAX - headerLength || (maxLength !== 0 && length > maxLength)
+        ? -1
+        : headerLength + length;
+
+    const done = (length) => remain(0, length);
+
+    switch (type) {
+      case "raw":
+        return byteCount === 0 ? more() : done(byteCount);
+
+      case "1":
+        return byteCount < 1 ? more() : remain(1, bytes[0]);
+
+      case "2":
+        return byteCount < 2 ? more() : remain(2, view.getUint16(0));
+
+      case "4":
+        return byteCount < 4 ? more() : remain(4, view.getUint32(0));
+
+      // The top bit marks the last fragment of a record.
+      case "sunrm":
+        return byteCount < 4
+          ? more()
+          : remain(4, view.getUint32(0) & 0x7fffffff);
+
+      case "line": {
+        const delimiterIndex = bytes.indexOf(delimiter);
+
+        const contentLength =
+          delimiterIndex === -1 ? byteCount : delimiterIndex;
+
+        if (contentLength >= INT_MAX) {
+          return -1;
+        }
+
+        const lineLength = contentLength + 1;
+
+        if (maxLength !== 0 && lineLength > maxLength) {
+          return -1;
+        }
+
+        if (truncateLength !== 0 && contentLength >= truncateLength) {
+          return truncateLength;
+        }
+
+        return delimiterIndex === -1 ? 0 : lineLength;
+      }
+
+      case "asn1": {
+        if (byteCount < 2) {
+          return more();
+        }
+
+        let offset = 1;
+
+        // Long tag format
+        if ((bytes[0] & 0x1f) === 0x1f) {
+          while (offset < byteCount && (bytes[offset] & 0x80) !== 0) {
+            ++offset;
+          }
+
+          // The last byte of the tag and the first one of the length
+          if (byteCount - offset < 2) {
+            return more();
+          }
+
+          ++offset;
+        }
+
+        const lengthByte = bytes[offset++];
+
+        if ((lengthByte & 0x80) === 0) {
+          return remain(offset, lengthByte);
+        }
+
+        // Long length format
+        const lengthByteCount = lengthByte & 0x7f;
+
+        if (byteCount - offset < lengthByteCount) {
+          return more();
+        }
+
+        if (lengthByteCount > 4) {
+          return -1;
+        }
+
+        let length = 0;
+
+        for (let i = 0; i < lengthByteCount; ++i) {
+          length = length * 256 + bytes[offset++];
+        }
+
+        return remain(offset, length);
+      }
+
+      case "cdr":
+        if (byteCount < 12) {
+          return more();
+        }
+
+        // The magic is "GIOP".
+        return view.getUint32(0) === 0x47494f50
+          ? remain(12, view.getUint32(8, (bytes[6] & 1) === 1))
+          : -1;
+
+      // The length is the one of the content and its padding.
+      case "fcgi":
+        if (byteCount < 8) {
+          return more();
+        }
+
+        return bytes[0] === 1 ? remain(8, view.getUint16(4) + bytes[6]) : -1;
+
+      // The length in the header includes the header.
+      case "tpkt": {
+        if (byteCount < 4) {
+          return more();
+        }
+
+        const length = view.getUint16(2);
+
+        return bytes[0] === 3 && length >= 4 ? remain(4, length - 4) : -1;
+      }
+
+      case "ssl_tls": {
+        if (byteCount < 5) {
+          return more();
+        }
+
+        // SSL v2 client hello, whose length also counts the last 3 bytes of the header
+        if ((bytes[0] & 0x80) !== 0 && bytes[2] === 1) {
+          const length = view.getUint16(0) & 0x7fff;
+
+          return length < 3 ? -1 : remain(5, length - 3);
+        }
+
+        return remain(5, view.getUint16(3));
+      }
+    }
+  },
+  // End _packet_get_length/5
+  // Deps: []
+
+  // Ports packet_parse_ssl in OTP's packet_parser.c. Returns the packet term for the SSL/TLS record in
+  // the first size bytes of the binary. An SSL v2 client hello comes out as the handshake record of a
+  // later version.
+  // Start _packet_parse_ssl/2
+  "_packet_parse_ssl/2": (bitstring, size) => {
+    const bytes = Bitstring.toBytes(bitstring);
+
+    let contentType, versionOffset, data;
+
+    if ((bytes[0] & 0x80) !== 0 && bytes[2] === 1) {
+      const length = size - 3;
+      const dataBytes = new Uint8Array(4 + length);
+
+      new DataView(dataBytes.buffer).setUint32(0, 0x1000000 + length);
+      dataBytes.set(bytes.subarray(3, size), 4);
+
+      contentType = 22;
+      versionOffset = 3;
+      data = Bitstring.fromBytes(dataBytes);
+    } else {
+      contentType = bytes[0];
+      versionOffset = 1;
+      data = Bitstring.takeChunk(bitstring, 5 * 8, (size - 5) * 8);
+    }
+
+    return Type.tuple([
+      Type.atom("ssl_tls"),
+      Type.list(),
+      Type.integer(contentType),
+      Type.tuple([
+        Type.integer(bytes[versionOffset]),
+        Type.integer(bytes[versionOffset + 1]),
+      ]),
+      data,
+    ]);
+  },
+  // End _packet_parse_ssl/2
+  // Deps: []
+
   // Mirrors the ERTS time_to_parts/2 shape check plus the IN_RANGE bounds
   // that univ_to_seconds, univ_to_local and local_to_univ apply. Returns
   // [year, month, day, hour, minute, second] as BigInts, or null when the
@@ -5013,6 +5218,137 @@ const Erlang = {
   },
   // End date/0
   // Deps: [:erlang.localtime/0]
+
+  // Start decode_packet/3
+  "decode_packet/3": (type, bitstring, options) => {
+    const MAX_UINT = 0xffffffff;
+
+    const raiseBadarg = (cause) => {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "decode_packet",
+        [type, bitstring, options],
+        undefined,
+        cause,
+      );
+    };
+
+    let typeName;
+
+    if (type === 0) {
+      typeName = "raw";
+    } else if (type === 1 || type === 2 || type === 4) {
+      typeName = String(type);
+    } else if (
+      Type.isAtom(type) &&
+      [
+        "raw",
+        "asn1",
+        "sunrm",
+        "cdr",
+        "fcgi",
+        "line",
+        "tpkt",
+        "ssl_tls",
+      ].includes(Type.atomToString(type))
+    ) {
+      typeName = Type.atomToString(type);
+    } else {
+      raiseBadarg("badopt");
+    }
+
+    if (!Type.isBinary(bitstring) || !Type.isProperList(options)) {
+      raiseBadarg();
+    }
+
+    // 0 means no limit.
+    let maxLength = 0;
+    let truncateLength = 0;
+    let delimiter = 10;
+
+    // A repeated option overrides the earlier one.
+    for (const option of Type.listItems(options)) {
+      if (!Type.isTupleOfSize(option, 2)) {
+        raiseBadarg();
+      }
+
+      const [key, value] = Type.tupleToArray(option);
+
+      if (
+        !Type.isAtom(key) ||
+        !Type.isInteger(value) ||
+        value < 0 ||
+        value > MAX_UINT
+      ) {
+        raiseBadarg();
+      }
+
+      const keyName = Type.atomToString(key);
+
+      if (keyName === "packet_size") {
+        maxLength = value;
+      } else if (keyName === "line_length") {
+        truncateLength = value;
+      } else if (
+        keyName === "line_delimiter" &&
+        typeName === "line" &&
+        value <= 255
+      ) {
+        delimiter = value;
+      } else {
+        raiseBadarg();
+      }
+    }
+
+    const bytes = Bitstring.toBytes(bitstring);
+
+    const size = Erlang["_packet_get_length/5"](
+      typeName,
+      bytes,
+      maxLength,
+      truncateLength,
+      delimiter,
+    );
+
+    if (size < 0) {
+      return Type.tuple([Type.atom("error"), Type.atom("invalid")]);
+    }
+
+    if (size === 0 || size > bytes.length) {
+      return Type.tuple([
+        Type.atom("more"),
+        size === 0 ? Type.atom("undefined") : Type.integer(size),
+      ]);
+    }
+
+    let packet;
+
+    if (typeName === "ssl_tls") {
+      packet = Erlang["_packet_parse_ssl/2"](bitstring, size);
+    } else {
+      // The body as packet_get_body in OTP's packet_parser.h picks it. The other types keep
+      // their header.
+      const bodyStart = Type.isInteger(type) ? type : 0;
+      const bodyEnd = typeName === "fcgi" ? size - bytes[6] : size;
+
+      packet = Bitstring.takeChunk(
+        bitstring,
+        bodyStart * 8,
+        (bodyEnd - bodyStart) * 8,
+      );
+    }
+
+    const rest = Bitstring.takeChunk(
+      bitstring,
+      size * 8,
+      (bytes.length - size) * 8,
+    );
+
+    return Type.tuple([Type.atom("ok"), packet, rest]);
+  },
+  // End decode_packet/3
+  // Deps: [:erlang._packet_get_length/5, :erlang._packet_parse_ssl/2]
 
   // Start delete_element/2
   "delete_element/2": (index, tuple) => {
