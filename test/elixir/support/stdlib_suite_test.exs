@@ -3,6 +3,7 @@ defmodule Hologram.Test.StdlibSuiteTest do
 
   import Hologram.Test.StdlibSuite
 
+  alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Stdlib.Evaluated
   alias Hologram.Test.Fixtures.Stdlib.FirstByName
   alias Hologram.Test.Fixtures.Stdlib.Helper
@@ -10,12 +11,14 @@ defmodule Hologram.Test.StdlibSuiteTest do
   alias Hologram.Test.Fixtures.Stdlib.SecondByName
   alias Hologram.Test.Fixtures.Stdlib.SkippedCases
   alias Hologram.Test.Fixtures.Stdlib.SkippedModule
+  alias Hologram.Test.Fixtures.Stdlib.StructWithImpl
   alias Hologram.Test.StdlibSuite
 
   @moduletag :skip_on_windows
   @moduletag :tmp_dir
 
   @elixir_path Path.join(@fixtures_dir, "stdlib/ex_unit_cases.exs")
+  @protocol_path Path.join(@fixtures_dir, "stdlib/protocol_cases.exs")
   @skipped_path Path.join(@fixtures_dir, "stdlib/skipped_cases.exs")
   @otp_path Path.join(@fixtures_dir, "stdlib/fixture_SUITE.erl")
 
@@ -156,6 +159,30 @@ defmodule Hologram.Test.StdlibSuiteTest do
                {SecondByName, :"test by group"} => "due to test_group filter",
                {SkippedCases, :"test by async"} => "due to async filter"
              }
+    end
+
+    test "consolidates the protocols the suite implements, and only those", %{beam_dir: beam_dir} do
+      {:consolidated, project_types} = String.Chars.__protocol__(:impls)
+
+      suite = compile_elixir!(@protocol_path, beam_dir)
+      on_exit(fn -> unload(suite) end)
+
+      dir = Path.join(beam_dir, "consolidated")
+      beam_path = Path.join(dir, "Elixir.String.Chars.beam")
+
+      assert to_string(Reflection.list_consolidated_beams()[String.Chars]) == beam_path
+      assert consolidated_types(beam_path) == Enum.sort([StructWithImpl | project_types])
+
+      # The suite defines a protocol of its own too.
+      assert File.ls!(dir) == ["Elixir.String.Chars.beam"]
+    end
+
+    test "makes no dir for a suite that implements no protocols", %{beam_dir: beam_dir} do
+      compile_elixir!(@elixir_path, beam_dir)
+
+      refute beam_dir
+             |> Path.join("consolidated")
+             |> File.exists?()
     end
 
     test "raises for a parameterized module, and unloads the suite", %{
@@ -317,6 +344,20 @@ defmodule Hologram.Test.StdlibSuiteTest do
     for module <- modules, do: refute(Code.ensure_loaded?(module))
   end
 
+  test "unload/1 gives the project's protocols back to the compiler", %{beam_dir: beam_dir} do
+    project_path = Reflection.list_consolidated_beams()[String.Chars]
+    assert project_path
+
+    suite = compile_elixir!(@protocol_path, beam_dir)
+    on_exit(fn -> unload(suite) end)
+
+    suite_path = Path.join(beam_dir, "consolidated/Elixir.String.Chars.beam")
+    assert to_string(Reflection.list_consolidated_beams()[String.Chars]) == suite_path
+
+    assert unload(suite) == :ok
+    assert Reflection.list_consolidated_beams()[String.Chars] == project_path
+  end
+
   # The suite calls a helper and another suite. The helper calls a second one, which calls it back.
   defp compile_with_helpers!(tmp_dir, beam_dir) do
     sources = [
@@ -335,6 +376,23 @@ defmodule Hologram.Test.StdlibSuiteTest do
     tmp_dir
     |> Path.join("fixture_SUITE.erl")
     |> compile_otp!(beam_dir)
+  end
+
+  # Reads the types from the beam's debug info, since loading the beam would replace the protocol the
+  # VM uses.
+  defp consolidated_types(beam_path) do
+    {:ok, {_module, [debug_info: {:debug_info_v1, _backend, {:elixir_v1, module_map, _specs}}]}} =
+      beam_path
+      |> String.to_charlist()
+      |> :beam_lib.chunks([:debug_info])
+
+    {_name_arity, _kind, _meta, clauses} =
+      List.keyfind!(module_map.definitions, {:__protocol__, 1}, 0)
+
+    Enum.find_value(clauses, fn
+      {_meta, [:impls], [], {:consolidated, types}} -> types
+      _clause -> nil
+    end)
   end
 
   defp fixture_case(name, groups), do: %{module: :fixture_SUITE, name: name, groups: groups}

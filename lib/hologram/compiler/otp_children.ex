@@ -17,9 +17,10 @@ defmodule Hologram.Compiler.OtpChildren do
   # value, where a module is mostly named for another reason, like in Agent.get(MyCache, fun). Nor is an
   # option or a value in a map, like in [name: MyCache], except under a :child_spec key.
   #
-  # A module written in Erlang that the code starts a server with is found here too. Its name is a plain
-  # atom, which can mean anything, so it's taken for a module only where a server is started with it.
-  # It isn't found when the function that starts the server is itself named as data, like in
+  # A module that the code starts a server with is found here too. The name of one written in Erlang is a
+  # plain atom, which can mean anything, so it's taken for a module only where a server is started with
+  # it. An Elixir module there doesn't have to declare its OTP behaviour, since the start shows it.
+  # The module isn't found when the function that starts the server is itself named as data, like in
   # Task.start_link(:gen_server, :enter_loop, [:my_server, [], state]).
   #
   # One that a running server switches to is found too, in a tuple that a callback returns, like
@@ -59,7 +60,10 @@ defmodule Hologram.Compiler.OtpChildren do
   #     start with "start", unless it's in the place of a start tuple in a child spec
   #   * what a start function runs, when its whole args list, or the one of the function it runs, is held
   #     in a variable, or when the supervisor adds some of the args that name it
-  #   * a server written in Erlang, when the args list that names it is held in a variable, like in
+  #   * the module of a server, when it's held in a variable, like in GenServer.start_link(mod, arg). An
+  #     Elixir module that declares its OTP behaviour still gets its callbacks where the code names it.
+  #     An Erlang module, or an Elixir one that declares none, doesn't
+  #   * the module of a server, when the args list that names it is held in a variable, like in
   #     args = [:my_server, [], []], or has its tail in one, like in [:my_server | rest]. The function
   #     that starts it is found
   #   * one built by a helper in another module that gets the module alone, like Specs.child(MyServer),
@@ -110,8 +114,8 @@ defmodule Hologram.Compiler.OtpChildren do
           | :unknown
 
   @doc """
-  Lists the call graph vertices of the children, of the servers written in Erlang and of the Erlang
-  modules that running servers switch to in the given IR, each once, sorted.
+  Lists the call graph vertices of the children, of the modules that servers are started with and of the
+  ones that running servers switch to in the given IR, each once, sorted.
 
   A child is the OTP vertex (see `Hologram.Compiler.CallGraph.otp_vertex/1`) of each Elixir module that
   is written in one of these places, and each start function:
@@ -154,19 +158,19 @@ defmodule Hologram.Compiler.OtpChildren do
   `Hologram.Compiler.MFARunners.run_calls/3`), when its args list is written out and only with the arity
   the code shows, and so on when that function is such a one itself.
 
-  A server written in Erlang is the OTP vertex of the Erlang module that a function like
-  `GenServer.start_link/3` takes, in a call or as a start function listed here (see
-  `Hologram.Compiler.OtpBehaviours.start_functions/0`), when it takes as many args as the code shows.
+  A module that a server is started with is the one that a function like `GenServer.start_link/3` takes,
+  in a call or as a start function listed here (see
+  `Hologram.Compiler.OtpBehaviours.start_functions/0`), when it takes as many args as the code shows. It's
+  listed as its server vertex (see `Hologram.Compiler.CallGraph.server_vertex/1`) when it's an Elixir
+  module, and as its OTP vertex when it's an Erlang one.
   When none takes as many as a start function is written with, like in
   `{:gen_server, :start_link, [:my_server]}`, the server is taken from the written args of the one with
   the fewest args that has an atom in the server's place, since a supervisor can add the rest after them.
-  An Elixir module in such a call isn't listed, since the module's own vertex leads to its OTP vertex.
 
-  An Erlang module that a running server switches to is the OTP vertex of the one in a tuple like
+  A module that a running server switches to is the one in a tuple like
   `{:change_callback_module, :my_server}` (see `Hologram.Compiler.OtpBehaviours.switch_tuples/0`),
-  anywhere in the code. An Elixir module there isn't listed either, for the same reason. Such a tuple is
-  taken for the old 6-tuple form of a child spec only when it has a child's type, `:supervisor` or
-  `:worker`, in the module's place.
+  anywhere in the code, listed as the same vertices. Such a tuple is taken for the old 6-tuple form of a
+  child spec only when it has a child's type, `:supervisor` or `:worker`, in the module's place.
 
   Patterns and guards are skipped, since they can't give a supervisor anything, and so is a tuple of
   two atoms under a `:label` key, which names the module a log report is about.
@@ -294,7 +298,7 @@ defmodule Hologram.Compiler.OtpChildren do
   defp add_result(vertices, ir), do: add_module(vertices, ir)
 
   defp add_server(vertices, %IR.AtomType{value: value}, _kind) do
-    if Reflection.alias?(value), do: vertices, else: [CallGraph.otp_vertex(value) | vertices]
+    [CallGraph.started_vertex(value) | vertices]
   end
 
   defp add_server(vertices, %IR.TupleType{data: [module, _id]}, :handler),
