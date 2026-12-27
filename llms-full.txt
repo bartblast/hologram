@@ -10417,7 +10417,7 @@ Comprehensive overview of all Hologram features organized by area. Each feature 
 
 **Comprehensions:** Bitstring Generator (done), Enumerable Generator (done), Filter (done), :into Option (done), :reduce Option (done), :uniq Option (done)
 
-**Bitstrings:** Computed-Size Matching (todo), Construction (done), Dynamic-Size Matching (todo), Fixed-Size Matching (done), UTF8 Segments (done), UTF16 Segments (todo), UTF32 Segments (todo)
+**Bitstrings:** Computed-Size Matching (done), Construction (done), Dynamic-Size Matching (done), Fixed-Size Matching (done), UTF8 Segments (done), UTF16 Segments (done), UTF32 Segments (done)
 
 **Other:** Behaviours (done), Bitwise Module Operators (done), Error Handling (done), Error Stacktraces (done), Essential Stdlib Functions (done), Processes (todo), Protocols (done), Regular Expressions (done)
 
@@ -10439,7 +10439,6 @@ Our development roadmap is organized by timeline, with colors representing proxi
 
 #### Medium-Term Goals - Advanced Features & Enhanced DX
 
-- **Advanced Bitstring Support** - Add support for the remaining bitstring capabilities: dynamic and computed segment sizes in patterns, UTF pattern matching, and UTF16/UTF32 encodings.
 - **Advanced Routing** - Add support for multi-tenant routing (subdomain-based), catch-all (wildcard) routes for dynamic path segments of arbitrary depth, and mapping multiple routes to a single page.
 - **Bundle Size Optimization** - Reduce the size of the compiled JavaScript bundle shipped to the client for faster page loads.
 - **Client MFAs Whitelisting** - Create a mechanism to explicitly whitelist Module-Function-Arity combinations that should be compiled for client-side execution when not automatically detected by the compiler.

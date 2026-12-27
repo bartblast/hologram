@@ -2712,6 +2712,163 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang decode_packet: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("decode_packet", Type.integer(3));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map([]));
+    });
+
+    it("erlang decode_packet: bad type", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([Type.atom("a"), Type.bitstring("abc"), Type.list()]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("invalid packet type")],
+          [Type.integer(3), Type.bitstring("invalid option in list")],
+        ]),
+      );
+    });
+
+    it("erlang decode_packet: bad type and not a binary", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([Type.atom("a"), Type.atom("a"), Type.list()]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("invalid packet type")],
+          [Type.integer(2), Type.bitstring("not a binary")],
+        ]),
+      );
+    });
+
+    it("erlang decode_packet: not a binary", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([Type.atom("raw"), Type.atom("a"), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("erlang decode_packet: bitstring instead of a binary", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([Type.atom("raw"), Type.bitstring([1, 0, 1]), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("erlang decode_packet: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([Type.atom("raw"), Type.bitstring("abc"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang decode_packet: options not a proper list", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([
+          Type.atom("raw"),
+          Type.bitstring("abc"),
+          Type.improperList([Type.atom("a"), Type.atom("b")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang decode_packet: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([
+          Type.atom("raw"),
+          Type.bitstring("abc"),
+          Type.list([Type.atom("a")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang decode_packet: bad option not blamed next to a bad binary", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([
+          Type.atom("raw"),
+          Type.atom("a"),
+          Type.list([Type.atom("a")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("erlang decode_packet: not a binary and options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([Type.atom("raw"), Type.atom("a"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not a binary")],
+          [Type.integer(3), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
     it("erlang delete_element delegates to the element clause", () => {
       const stacktrace = erlangStacktrace(
         "delete_element",
