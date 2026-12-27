@@ -17015,6 +17015,35 @@ describe("Interpreter", () => {
         return Type.tupleGet(Type.listHead(clauses), 1);
       };
 
+      // The blamed params and guards of a function with the given clause head, called with the given
+      // args
+      const blamedClause = (params, blame, args) => {
+        Interpreter.defineFunctionClauseHeads(
+          "MyBlamedModule",
+          "my_fun",
+          args.length,
+          "public",
+          [{params: (_context) => params, guards: [], blame: blame}],
+        );
+
+        let caught;
+
+        try {
+          Interpreter.raiseFunctionClauseError(
+            "MyBlamedModule",
+            "my_fun",
+            args.length,
+            args,
+          );
+        } catch (error) {
+          caught = error;
+        }
+
+        return Type.listHead(
+          Type.mapGet(caught.blamedStruct, Type.atom("clauses")),
+        );
+      };
+
       // The error def my_fun(x) with the given guards raises when called with the given x
       const raisedError = (guards, x) => {
         Interpreter.defineFunctionClauseHeads(
@@ -17220,6 +17249,127 @@ describe("Interpreter", () => {
         assert.equal(
           boxedErrorMessage(raisedError(guards, Type.integer(-1))),
           `(FunctionClauseError) no function clause matching in MyChainModule.my_fun/1\n\nThe following arguments were given to MyChainModule.my_fun/1:\n\n    # 1\n    -1\n\nAttempted function clauses (showing 1 out of 1):\n\n    def my_fun(x) when ${expectedGuard}\n`,
+        );
+      });
+
+      it("compares a variable used in two params across them", () => {
+        // def my_fun(x, x)
+        const params = [Type.variablePattern("x"), Type.variablePattern("x")];
+        const blame = {params: ["x", "x"], guards: []};
+
+        assert.deepStrictEqual(
+          blamedClause(params, blame, [Type.integer(1), Type.integer(2)]),
+          Type.tuple([
+            Type.list([blamedNode(true, "x"), blamedNode(false, "x")]),
+            Type.list(),
+          ]),
+        );
+      });
+
+      it("drops what a param bound before it failed to match", () => {
+        // def my_fun({x, 1}, y) when x > 0
+        const params = [
+          Type.tuple([Type.variablePattern("x"), Type.integer(1)]),
+          Type.variablePattern("y"),
+        ];
+
+        const blame = {
+          params: ["{x, 1}", "y"],
+          guards: [
+            {
+              source: "x > 0",
+              test: (context) => Erlang[">/2"](context.vars.x, Type.integer(0)),
+            },
+          ],
+        };
+
+        const args = [
+          Type.tuple([Type.integer(5), Type.integer(2)]),
+          Type.integer(3),
+        ];
+
+        assert.deepStrictEqual(
+          blamedClause(params, blame, args),
+          Type.tuple([
+            Type.list([blamedNode(false, "{x, 1}"), blamedNode(true, "y")]),
+            Type.list([blamedNode(false, "x > 0")]),
+          ]),
+        );
+      });
+
+      it("keeps what a param binds after one that failed to match", () => {
+        // def my_fun(x, {y, 1}, y) when x === 1 and y === 3
+        const params = [
+          Type.variablePattern("x"),
+          Type.tuple([Type.variablePattern("y"), Type.integer(1)]),
+          Type.variablePattern("y"),
+        ];
+
+        const blame = {
+          params: ["x", "{y, 1}", "y"],
+          guards: [
+            {
+              operator: "and",
+              operands: [
+                equals(1),
+                {
+                  source: "y === 3",
+                  test: (context) =>
+                    Erlang["=:=/2"](context.vars.y, Type.integer(3)),
+                },
+              ],
+            },
+          ],
+        };
+
+        const args = [
+          Type.integer(1),
+          Type.tuple([Type.integer(2), Type.integer(2)]),
+          Type.integer(3),
+        ];
+
+        assert.deepStrictEqual(
+          blamedClause(params, blame, args),
+          Type.tuple([
+            Type.list([
+              blamedNode(true, "x"),
+              blamedNode(false, "{y, 1}"),
+              blamedNode(true, "y"),
+            ]),
+            Type.list([
+              Type.tuple([
+                Type.atom("and"),
+                Type.list([
+                  blamedNode(true, "x === 1"),
+                  blamedNode(true, "y === 3"),
+                ]),
+              ]),
+            ]),
+          ]),
+        );
+      });
+
+      it("treats a guard that reads a variable no param bound as one that didn't hold", () => {
+        // def my_fun({x}) when x > 1000
+        const params = [Type.tuple([Type.variablePattern("x")])];
+
+        const blame = {
+          params: ["{x}"],
+          guards: [
+            {
+              source: "x > 1000",
+              test: (context) =>
+                Erlang[">/2"](context.vars.x, Type.integer(1000)),
+            },
+          ],
+        };
+
+        assert.deepStrictEqual(
+          blamedClause(params, blame, [Type.integer(1)]),
+          Type.tuple([
+            Type.list([blamedNode(false, "{x}")]),
+            Type.list([blamedNode(false, "x > 1000")]),
+          ]),
         );
       });
 

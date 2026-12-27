@@ -2599,24 +2599,33 @@ export default class Interpreter {
     const context = Interpreter.buildContext();
     const patterns = clauseHead.params(context);
 
+    // What a param binds is visible to the params after it and to the guards, and
+    // a param that doesn't match binds nothing, as in the server's blame.
     const params = clauseHead.blame.params.map((source, index) => {
+      const matchedBefore = {...context.vars.__matched__};
+
       const matched = Interpreter.isMatched(
         patterns[index],
         args[index],
         context,
       );
 
-      if (matched) {
-        // What a param binds is visible to the params and guards after it,
-        // the way the BEAM matches a clause head.
-        Interpreter.updateVarsToMatchedValues(context);
+      if (!matched) {
+        context.vars.__matched__ = matchedBefore;
       }
 
       return Interpreter.#blameNode(matched, source);
     });
 
+    Interpreter.updateVarsToMatchedValues(context);
+
+    const guardContext = {
+      ...context,
+      vars: Interpreter.#throwOnUnboundVars(context.vars),
+    };
+
     const guards = clauseHead.blame.guards.map((guard) =>
-      Interpreter.#blameGuard(guard, context),
+      Interpreter.#blameGuard(guard, guardContext),
     );
 
     return Type.tuple([Type.list(params), Type.list(guards)]);
@@ -3290,7 +3299,8 @@ export default class Interpreter {
     try {
       return Type.isTrue(test(context));
     } catch {
-      // A guard that raises is a guard that didn't hold, as on the BEAM.
+      // A guard that raises, or reads a variable no param bound, is a guard that
+      // didn't hold, as in the server's blame.
       return false;
     }
   }
@@ -3835,6 +3845,22 @@ export default class Interpreter {
     entries.sort(([key1], [key2]) =>
       comparer.orderAt(key1, key2, depth + 1, true),
     );
+  }
+
+  // The given vars, with reading a variable that isn't there throwing instead of
+  // giving undefined, which a comparison could take for a term.
+  static #throwOnUnboundVars(vars) {
+    return new Proxy(vars, {
+      get(target, name) {
+        if (!Object.hasOwn(target, name)) {
+          throw new HologramInterpreterError(
+            `variable ${String(name)} is unbound`,
+          );
+        }
+
+        return target[name];
+      },
+    });
   }
 
   // What the message of an UndefinedFunctionError adds for the given function,
