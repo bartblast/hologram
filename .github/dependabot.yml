@@ -25,6 +25,12 @@ updates:
       - dependency-name: "jsdom"
 
   - package-ecosystem: "mix"
+    directory: "/benchmarks/sync"
+    multi-ecosystem-group: "dependencies"
+    patterns:
+      - "*"
+
+  - package-ecosystem: "mix"
     directory: "/test/cluster"
     multi-ecosystem-group: "dependencies"
     patterns:
