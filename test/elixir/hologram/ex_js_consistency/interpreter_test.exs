@@ -929,6 +929,82 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
                "[\n  <<0x61, 0x62,\n    0x63>>,\n  <<0xC8>>\n]"
     end
 
+    test "binaries option, :as_binaries, prints a string as bytes" do
+      assert Kernel.inspect("aé", binaries: :as_binaries) == "<<97, 195, 169>>"
+      assert Kernel.inspect("aé", binaries: :as_binaries, base: :hex) == "<<0x61, 0xC3, 0xA9>>"
+    end
+
+    test "binaries option, :as_binaries, with limit" do
+      assert Kernel.inspect("abc", binaries: :as_binaries, limit: 2) == "<<97, 98, ...>>"
+
+      # The bytes of a string count against the limit
+      assert Kernel.inspect(["a", 1, 2], binaries: :as_binaries, limit: 3) == "[<<97>>, 1, ...]"
+    end
+
+    test "binaries option, :as_strings, characters shown as themselves" do
+      assert Kernel.inspect("a#b 全\u{1F600}", binaries: :as_strings) == ~s'"a#b 全\u{1F600}"'
+    end
+
+    test "binaries option, :as_strings, characters with a short escape sequence" do
+      assert Kernel.inspect("\0\a\b\t\n\v\f\r\e\d\"\\\#{", binaries: :as_strings) ==
+               ~S'"\0\a\b\t\n\v\f\r\e\d\"\\\#{"'
+    end
+
+    test "binaries option, :as_strings, non-printable characters" do
+      term = "\x01\x06\x0E\x1A\x1C\x1F\u0080\u009F\uFFFE\uFFFF"
+
+      assert Kernel.inspect(term, binaries: :as_strings) ==
+               ~S'"\x01\x06\x0E\x1A\x1C\x1F\x80\x9F\x{FFFE}\x{FFFF}"'
+    end
+
+    test "binaries option, :as_strings, invisible characters" do
+      assert Kernel.inspect("\u00A0\u034F\u200B\uFEFF\uFFFC", binaries: :as_strings) ==
+               ~S'"\u00A0\u034F\u200B\uFEFF\uFFFC"'
+    end
+
+    test "binaries option, :as_strings, invalid UTF-8" do
+      # An invalid byte, "a", a truncated "全", "\n", "é", a surrogate
+      term = <<255, 97, 0xE5, 0x85, 10, 0xC3, 0xA9, 0xED, 0xA0, 0x80>>
+
+      assert Kernel.inspect(term, binaries: :as_strings) == ~S'"\xFFa\xE5\x85\né\xED\xA0\x80"'
+    end
+
+    test "binaries option, :as_strings, doesn't read the base and the limit" do
+      assert Kernel.inspect(<<97, 255>>, binaries: :as_strings, base: :hex, limit: 0) ==
+               ~S'"a\xFF"'
+    end
+
+    test "binaries option, :infer, prints only a printable binary as a string" do
+      assert Kernel.inspect("abc", binaries: :infer) == ~s'"abc"'
+      assert Kernel.inspect("a\x01", binaries: :infer) == "<<97, 1>>"
+      assert Kernel.inspect(<<97, 255>>, binaries: :infer) == "<<97, 255>>"
+    end
+
+    test "binaries option, an unknown value, prints a string as bytes" do
+      assert Kernel.inspect("abc", binaries: wrap_term(:abc)) == "<<97, 98, 99>>"
+      assert Kernel.inspect("abc", binaries: wrap_term(1)) == "<<97, 98, 99>>"
+    end
+
+    test "binaries option, prints a bitstring with leftover bits as bytes" do
+      for binaries <- [:as_binaries, :as_strings, :infer] do
+        assert Kernel.inspect(<<97, 3::size(2)>>, binaries: binaries) == "<<97, 3::size(2)>>"
+      end
+    end
+
+    test "binaries option, empty binary" do
+      assert Kernel.inspect("", binaries: :as_binaries) == "<<>>"
+      assert Kernel.inspect("", binaries: :as_strings) == ~s'""'
+      assert Kernel.inspect("", binaries: :infer) == ~s'""'
+      assert Kernel.inspect("", binaries: wrap_term(:abc)) == "<<>>"
+    end
+
+    test "binaries option, prints nested binaries" do
+      term = ["a", %{b: <<255>>}, {"c"}]
+
+      assert Kernel.inspect(term, binaries: :as_binaries) == "[<<97>>, %{b: <<255>>}, {<<99>>}]"
+      assert Kernel.inspect(term, binaries: :as_strings) == ~S'["a", %{b: "\xFF"}, {"c"}]'
+    end
+
     test "custom_options option, any truthy sort_maps sorts" do
       term = %{__struct__: 2, __exception__: 1}
 

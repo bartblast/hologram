@@ -24,11 +24,11 @@ const INTEGER_BASES = new Map([
   ["octal", {prefix: "0o", radix: 8}],
 ]);
 
-// The characters printable text shows as an escape sequence instead of itself:
-// the control characters that have a letter escape, and the quote and backslash
-// that would otherwise close or escape the literal. Anything the regex below
-// matches without an entry here is invisible and renders as \uXXXX.
+// The characters with a short escape sequence: null, the control characters that
+// have a letter escape, and the quote and backslash that would otherwise close
+// or escape the literal.
 const TEXT_ESCAPES = {
+  0: "\\0",
   7: "\\a",
   8: "\\b",
   9: "\\t",
@@ -42,17 +42,17 @@ const TEXT_ESCAPES = {
   127: "\\d",
 };
 
-// What printable text doesn't spell as itself: the characters above, the
-// invisible codepoints - spaces other than the plain one, joiners, direction
-// marks and annotation controls, which String.printable?/2 still accepts - and
-// the interpolation opener, matched as a pair since a "#" alone stands for
-// itself.
+// What text doesn't spell as itself: the characters above, the ones that aren't
+// printable, the invisible codepoints - spaces other than the plain one,
+// joiners, direction marks and annotation controls, which String.printable?/2
+// still accepts - and the interpolation opener, matched as a pair since a "#"
+// alone stands for itself.
 const TEXT_ESCAPE_REGEX =
   // The control characters are matched on purpose, and every codepoint below
   // is written as an escape - so the pair the character class rule reads as one
   // combined character is two that the text really holds.
   // eslint-disable-next-line no-control-regex, no-misleading-character-class
-  /#\{|[\x07-\x0D\x1B"\\\x7F\u00A0\u034F\u061C\u2000-\u200F\u2028-\u202E\u205F-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFC]/g;
+  /#\{|[\x00-\x1F"\\\x7F-\u00A0\u034F\u061C\u2000-\u200F\u2028-\u202E\u205F-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFC\uFFFE\uFFFF]/g;
 
 // Prints terms the way Kernel.inspect/2 and IO.inspect/3 do.
 export default class Inspector {
@@ -115,11 +115,12 @@ export default class Inspector {
   // Returns the document of a bitstring with what is left of the limit. A string takes nothing of
   // the limit, the bytes of any other bitstring count against it.
   // Based on Inspect.BitString.inspect/2
-  static #bitstringDoc(term, limit, {base}) {
-    if (Bitstring.isPrintableText(term) && Type.atomText(base) === "decimal") {
-      const text = Inspector.#escapeText(Bitstring.cachedText(term));
-
-      return {doc: Type.bitstring(`"${text}"`), limit};
+  static #bitstringDoc(term, limit, {base, binaries}) {
+    if (Inspector.#isPrintedAsString(term, base, binaries)) {
+      return {
+        doc: Type.bitstring(`"${Inspector.#escapeBinary(term)}"`),
+        limit,
+      };
     }
 
     if (Bitstring.isEmpty(term)) {
@@ -241,8 +242,30 @@ export default class Inspector {
     return limit <= 0 ? limit : limit - 1;
   }
 
-  // Spells printable text the way a string or charlist literal does: the
-  // characters that stand for themselves as they are, the rest as escapes.
+  // Spells a binary the way a string literal does. It doesn't have to be valid UTF-8.
+  // Based on Code.Identifier.escape/4
+  static #escapeBinary(binary) {
+    const text = Bitstring.toText(binary);
+
+    if (text !== false) return Inspector.#escapeText(text);
+
+    return Bitstring.toUtf8Runs(binary)
+      .map((run) =>
+        typeof run === "string"
+          ? Inspector.#escapeText(run)
+          : Array.from(run, (byte) => Inspector.#escapeByte(byte)).join(""),
+      )
+      .join("");
+  }
+
+  // Spells a byte that isn't a part of a valid UTF-8 character, or a character below 0x100 that isn't
+  // printable.
+  static #escapeByte(byte) {
+    return `\\x${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+
+  // Spells text the way a string or charlist literal does: the characters that
+  // stand for themselves as they are, the rest as escapes.
   static #escapeText(text) {
     return text.replace(TEXT_ESCAPE_REGEX, (match) => {
       if (match === "#{") {
@@ -250,11 +273,18 @@ export default class Inspector {
       }
 
       const codePoint = match.codePointAt(0);
+      const shortEscape = TEXT_ESCAPES[codePoint];
 
-      return (
-        TEXT_ESCAPES[codePoint] ??
-        `\\u${codePoint.toString(16).toUpperCase().padStart(4, "0")}`
-      );
+      if (shortEscape !== undefined) return shortEscape;
+
+      // The no-break space is the first of the invisible characters
+      if (codePoint < 0xa0) return Inspector.#escapeByte(codePoint);
+
+      const hex = codePoint.toString(16).toUpperCase().padStart(4, "0");
+
+      return Bitstring.isPrintableCodePoint(codePoint)
+        ? `\\u${hex}`
+        : `\\x{${hex}}`;
     });
   }
 
@@ -440,6 +470,24 @@ export default class Inspector {
     );
   }
 
+  // An unknown value of the binaries option acts as :as_binaries, as in Elixir.
+  static #isPrintedAsString(term, base, binaries) {
+    if (!Type.isBinary(term)) return false;
+
+    switch (Type.atomText(binaries)) {
+      case "as_strings":
+        return true;
+
+      case "infer":
+        return (
+          Bitstring.isPrintableText(term) && Type.atomText(base) === "decimal"
+        );
+
+      default:
+        return false;
+    }
+  }
+
   static #joinDocs(docs, isFlex, separator = ",") {
     let result = docs.at(-1);
 
@@ -618,6 +666,7 @@ export default class Inspector {
   static #parseOptions(opts, followsWidthAlways) {
     const values = {
       base: Type.atom("decimal"),
+      binaries: Type.atom("infer"),
       custom_options: Type.list(),
       limit: Type.integer(Config.inspectLimit()),
       pretty: Type.boolean(false),
@@ -662,6 +711,7 @@ export default class Inspector {
 
     return {
       base: values.base,
+      binaries: values.binaries,
       customOptions: values.custom_options,
       limit,
       width:

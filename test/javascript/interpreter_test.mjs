@@ -8181,6 +8181,181 @@ describe("Interpreter", () => {
       });
     });
 
+    describe("binaries option", () => {
+      const inspectWithBinaries = (term, binaries, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries({binaries: Type.atom(binaries), ...opts}).map(
+              ([name, value]) => [Type.atom(name), value],
+            ),
+          ),
+        );
+
+      it(":as_binaries, prints a string as bytes", () => {
+        assert.equal(
+          inspectWithBinaries(Type.bitstring("aé"), "as_binaries"),
+          "<<97, 195, 169>>",
+        );
+
+        assert.equal(
+          inspectWithBinaries(Type.bitstring("aé"), "as_binaries", {
+            base: Type.atom("hex"),
+          }),
+          "<<0x61, 0xC3, 0xA9>>",
+        );
+      });
+
+      it(":as_binaries, with limit", () => {
+        const limit = Type.integer(2);
+
+        assert.equal(
+          inspectWithBinaries(Type.bitstring("abc"), "as_binaries", {limit}),
+          "<<97, 98, ...>>",
+        );
+
+        // The bytes of a string count against the limit
+        assert.equal(
+          inspectWithBinaries(
+            Type.list([Type.bitstring("a"), Type.integer(1), Type.integer(2)]),
+            "as_binaries",
+            {limit: Type.integer(3)},
+          ),
+          "[<<97>>, 1, ...]",
+        );
+      });
+
+      it(":as_strings, characters shown as themselves", () => {
+        assert.equal(
+          inspectWithBinaries(Type.bitstring("a#b 全\u{1F600}"), "as_strings"),
+          '"a#b 全\u{1F600}"',
+        );
+      });
+
+      it(":as_strings, characters with a short escape sequence", () => {
+        assert.equal(
+          inspectWithBinaries(
+            Type.bitstring('\x00\x07\b\t\n\v\f\r\x1B\x7F"\\#{'),
+            "as_strings",
+          ),
+          '"\\0\\a\\b\\t\\n\\v\\f\\r\\e\\d\\"\\\\\\#{"',
+        );
+      });
+
+      it(":as_strings, non-printable characters", () => {
+        assert.equal(
+          inspectWithBinaries(
+            Type.bitstring("\x01\x06\x0E\x1A\x1C\x1F\x80\x9F\uFFFE\uFFFF"),
+            "as_strings",
+          ),
+          '"\\x01\\x06\\x0E\\x1A\\x1C\\x1F\\x80\\x9F\\x{FFFE}\\x{FFFF}"',
+        );
+      });
+
+      it(":as_strings, invisible characters", () => {
+        assert.equal(
+          inspectWithBinaries(
+            Type.bitstring("\u00A0\u034F\u200B\uFEFF\uFFFC"),
+            "as_strings",
+          ),
+          '"\\u00A0\\u034F\\u200B\\uFEFF\\uFFFC"',
+        );
+      });
+
+      it(":as_strings, invalid UTF-8", () => {
+        // An invalid byte, "a", a truncated "全", "\n", "é", a surrogate
+        const term = Bitstring.fromBytes([
+          255, 97, 0xe5, 0x85, 10, 0xc3, 0xa9, 0xed, 0xa0, 0x80,
+        ]);
+
+        assert.equal(
+          inspectWithBinaries(term, "as_strings"),
+          '"\\xFFa\\xE5\\x85\\né\\xED\\xA0\\x80"',
+        );
+      });
+
+      it(":as_strings, doesn't read the base and the limit", () => {
+        assert.equal(
+          inspectWithBinaries(Bitstring.fromBytes([97, 255]), "as_strings", {
+            base: Type.atom("hex"),
+            limit: Type.integer(0),
+          }),
+          '"a\\xFF"',
+        );
+      });
+
+      it(":infer, prints only a printable binary as a string", () => {
+        assert.equal(
+          inspectWithBinaries(Type.bitstring("abc"), "infer"),
+          '"abc"',
+        );
+
+        assert.equal(
+          inspectWithBinaries(Type.bitstring("a\x01"), "infer"),
+          "<<97, 1>>",
+        );
+
+        assert.equal(
+          inspectWithBinaries(Bitstring.fromBytes([97, 255]), "infer"),
+          "<<97, 255>>",
+        );
+      });
+
+      it("an unknown value, prints a string as bytes", () => {
+        assert.equal(
+          inspectWithBinaries(Type.bitstring("abc"), "abc"),
+          "<<97, 98, 99>>",
+        );
+
+        assert.equal(
+          Interpreter.inspect(
+            Type.bitstring("abc"),
+            Type.keywordList([[Type.atom("binaries"), Type.integer(1)]]),
+          ),
+          "<<97, 98, 99>>",
+        );
+      });
+
+      it("prints a bitstring with leftover bits as bytes", () => {
+        // <<97, 3::size(2)>>
+        const term = Type.bitstring([0, 1, 1, 0, 0, 0, 0, 1, 1, 1]);
+
+        for (const binaries of ["as_binaries", "as_strings", "infer"]) {
+          assert.equal(
+            inspectWithBinaries(term, binaries),
+            "<<97, 3::size(2)>>",
+          );
+        }
+      });
+
+      it("empty binary", () => {
+        const term = Type.bitstring("");
+
+        assert.equal(inspectWithBinaries(term, "as_binaries"), "<<>>");
+        assert.equal(inspectWithBinaries(term, "as_strings"), '""');
+        assert.equal(inspectWithBinaries(term, "infer"), '""');
+        assert.equal(inspectWithBinaries(term, "abc"), "<<>>");
+      });
+
+      it("prints nested binaries", () => {
+        const term = Type.list([
+          Type.bitstring("a"),
+          Type.map([[Type.atom("b"), Bitstring.fromBytes([255])]]),
+          Type.tuple([Type.bitstring("c")]),
+        ]);
+
+        assert.equal(
+          inspectWithBinaries(term, "as_binaries"),
+          "[<<97>>, %{b: <<255>>}, {<<99>>}]",
+        );
+
+        assert.equal(
+          inspectWithBinaries(term, "as_strings"),
+          '["a", %{b: "\\xFF"}, {"c"}]',
+        );
+      });
+    });
+
     describe("custom_options option", () => {
       const inspectSorted = (sortMaps) =>
         Interpreter.inspect(
