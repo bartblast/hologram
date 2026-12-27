@@ -10,6 +10,7 @@ import {
   codePointInRanges,
   isWordCodePoint,
   POSIX_SETS,
+  posixSet,
   SHORTHAND_SETS,
 } from "./regex_char_sets.mjs";
 
@@ -529,7 +530,9 @@ export default class RegexInterpreter {
       : $.#nextPosition(state, position);
   }
 
-  static #classItemsMatch(items, codePoint, caseless) {
+  static #classItemsMatch(items, codePoint, state) {
+    const {caseless, ucp} = state;
+
     for (const item of items) {
       switch (item.type) {
         case "literal":
@@ -538,7 +541,10 @@ export default class RegexInterpreter {
 
         case "posixClass":
           if (
-            codePointInRanges(POSIX_SETS[item.name], codePoint) !== item.negated
+            codePointInRanges(
+              posixSet(item.name, caseless && !ucp),
+              codePoint,
+            ) !== item.negated
           ) {
             return true;
           }
@@ -577,7 +583,7 @@ export default class RegexInterpreter {
   }
 
   static #classMatches(node, codePoint, state) {
-    if ($.#classItemsMatch(node.items, codePoint, state.caseless)) return true;
+    if ($.#classItemsMatch(node.items, codePoint, state)) return true;
 
     if (state.caseless) {
       // PCRE2 caseless classes fold literal and range members, while
@@ -587,7 +593,7 @@ export default class RegexInterpreter {
       );
 
       for (const variant of caseVariants(codePoint)) {
-        if ($.#classItemsMatch(foldableItems, variant, state.caseless)) {
+        if ($.#classItemsMatch(foldableItems, variant, state)) {
           return true;
         }
       }

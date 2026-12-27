@@ -913,6 +913,32 @@ describe("RegexEngine", () => {
       );
     });
 
+    it("matches upper and lower POSIX classes caselessly on both routes", () => {
+      // A match limit forces the interpreter
+      for (const runOpts of [{}, {matchLimit: 1000}]) {
+        for (const [source, subject, start] of [
+          ["[[:upper:]]", "1a", 1],
+          ["[[:lower:]]", "1A", 1],
+          ["[[:^upper:]]", "aA1", 2],
+          ["[[:^lower:]]", "aA1", 2],
+          ["[^[:upper:]]", "aA1", 2],
+          ["[^[:^lower:]]", "1A", 1],
+        ]) {
+          assert.deepEqual(
+            match(source, subject, {caseless: true}, runOpts),
+            {start: start, end: start + 1, captures: [null]},
+            source,
+          );
+        }
+
+        assert.deepEqual(match("(?i)[[:upper:]]|x", "a", {}, runOpts), {
+          start: 0,
+          end: 1,
+          captures: [null],
+        });
+      }
+    });
+
     it("doesn't match inside a surrogate pair on the native engine", () => {
       const compiled = RegexCompiler.compile("(?<!b)(?!b)", {unicode: true});
 

@@ -186,6 +186,25 @@ describe("RegexTranslator", () => {
           flags: "",
         });
       });
+
+      it("expands caseless upper and lower POSIX class members to all letters", () => {
+        for (const name of ["lower", "upper"]) {
+          assert.deepEqual(translate(`[[:${name}:]]`, {caseless: true}), {
+            source: "[A-Za-z]",
+            flags: "i",
+          });
+
+          assert.deepEqual(translate(`[[:^${name}:]]`, {caseless: true}), {
+            source: "[\\x00-@[-`{-ÿ]",
+            flags: "i",
+          });
+
+          assert.deepEqual(translate(`[^[:${name}:]]`, {caseless: true}), {
+            source: "[^A-Za-z]",
+            flags: "i",
+          });
+        }
+      });
     });
 
     describe("dot", () => {

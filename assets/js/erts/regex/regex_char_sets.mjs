@@ -99,3 +99,12 @@ export function codePointInRanges(ranges, codePoint) {
 export function isWordCodePoint(codePoint) {
   return codePointInRanges(WORD_RANGES, codePoint);
 }
+
+// Returns the ranges of a POSIX class. In a caseless pattern PCRE2 reads upper
+// and lower as alpha, so negated they leave out all the ASCII letters. With ucp
+// it doesn't, so there the caller has to pass false.
+export function posixSet(name, isCaseless) {
+  return POSIX_SETS[
+    isCaseless && (name === "lower" || name === "upper") ? "alpha" : name
+  ];
+}

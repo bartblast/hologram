@@ -3,7 +3,7 @@
 import RegexAnalyzer from "./regex_analyzer.mjs";
 import RegexAstFormat from "./regex_ast_format.mjs";
 import {caseVariants} from "./regex_case_folding.mjs";
-import {POSIX_SETS, SHORTHAND_SETS} from "./regex_char_sets.mjs";
+import {posixSet, SHORTHAND_SETS} from "./regex_char_sets.mjs";
 import {Bitstring, ERTS, provideDeps, Type} from "./regex_deps.mjs";
 import RegexInterpreter from "./regex_interpreter.mjs";
 
@@ -65,7 +65,7 @@ export default class RegexEngine {
   // the option letters and the version conditions here, for the same reason.
   static applyOptionSetting = applyOptionSetting;
   static caseVariants = caseVariants;
-  static POSIX_SETS = POSIX_SETS;
+  static posixSet = posixSet;
   static SHORTHAND_SETS = SHORTHAND_SETS;
   static unicodePropertyAtoms = unicodePropertyAtoms;
   static versionHolds = RegexInterpreter.versionHolds;

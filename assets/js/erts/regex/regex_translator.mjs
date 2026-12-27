@@ -2,7 +2,7 @@
 
 "use strict";
 
-import {POSIX_SETS, SHORTHAND_SETS} from "./regex_char_sets.mjs";
+import {posixSet, SHORTHAND_SETS} from "./regex_char_sets.mjs";
 import {applyOptionSetting, startOptionSettings} from "./regex_options.mjs";
 import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
 
@@ -229,7 +229,7 @@ export default class RegexTranslator {
 
         case "posixClass":
           members += $.#setToClassContent(
-            POSIX_SETS[item.name],
+            posixSet(item.name, context.caseless),
             item.negated,
             context,
           );
