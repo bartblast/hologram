@@ -75,7 +75,6 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "pseudoknot_SUITE",
        "ref_SUITE"
      ]},
-    {"#2818, counters", ["counters_SUITE"]},
     {"#2819, time and timers", ["after_SUITE", "time_SUITE", "timer_bif_SUITE"]},
     {"#2820, processes and messages",
      [
@@ -102,7 +101,8 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "match_spec_SUITE",
        "persistent_term_SUITE",
        "unique_SUITE"
-     ]}
+     ]},
+    {"#2990, counters", ["counters_SUITE"]}
   ]
 
   # The suites of @to_add that OTP has since release 29.
