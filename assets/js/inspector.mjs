@@ -1,0 +1,715 @@
+"use strict";
+
+import Bitstring from "./bitstring.mjs";
+import Config from "./config.mjs";
+import ErlangTermPrinter from "./erlang_term_printer.mjs";
+import InspectAlgebra from "./inspect_algebra.mjs";
+import Interpreter from "./interpreter.mjs";
+import NodeTable from "./erts/node_table.mjs";
+import Type from "./type.mjs";
+import Utils from "./utils.mjs";
+
+// The import cycle interpreter -> inspector -> interpreter is safe because no top-level code in
+// either file calls the other.
+
+// An atom whose name matches is an alias. It mirrors Macro's valid_alias?/1: "Elixir" followed by
+// dot-separated segments, each starting with an uppercase letter.
+const ALIAS_REGEX = /^Elixir(\.[A-Z][a-zA-Z0-9_]*)*$/;
+
+// The characters printable text shows as an escape sequence instead of itself:
+// the control characters that have a letter escape, and the quote and backslash
+// that would otherwise close or escape the literal. Anything the regex below
+// matches without an entry here is invisible and renders as \uXXXX.
+const TEXT_ESCAPES = {
+  7: "\\a",
+  8: "\\b",
+  9: "\\t",
+  10: "\\n",
+  11: "\\v",
+  12: "\\f",
+  13: "\\r",
+  27: "\\e",
+  34: '\\"',
+  92: "\\\\",
+  127: "\\d",
+};
+
+// What printable text doesn't spell as itself: the characters above, the
+// invisible codepoints - spaces other than the plain one, joiners, direction
+// marks and annotation controls, which String.printable?/2 still accepts - and
+// the interpolation opener, matched as a pair since a "#" alone stands for
+// itself.
+const TEXT_ESCAPE_REGEX =
+  // The control characters are matched on purpose, and every codepoint below
+  // is written as an escape - so the pair the character class rule reads as one
+  // combined character is two that the text really holds.
+  // eslint-disable-next-line no-control-regex, no-misleading-character-class
+  /#\{|[\x07-\x0D\x1B"\\\x7F\u00A0\u034F\u061C\u2000-\u200F\u2028-\u202E\u205F-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFC]/g;
+
+// Prints terms the way Kernel.inspect/2 and IO.inspect/3 do.
+export default class Inspector {
+  // TODO: use String.Chars (to_string/1) protocol for structs
+  // Kernel.inspect/2 follows the width option only with pretty, and IO.inspect/3 always does, whatever
+  // pretty is.
+  static inspect(term, opts, followsWidthAlways = false) {
+    const options = Inspector.#parseOptions(opts, followsWidthAlways);
+
+    const doc = InspectAlgebra.group(Inspector.#termDoc(term, options));
+
+    return InspectAlgebra.format(doc, options.width);
+  }
+
+  static inspectAtom(term) {
+    const atomStr = Type.atomToString(term);
+
+    if (Type.isBoolean(term) || Type.isNil(term)) {
+      return atomStr;
+    }
+
+    // An alias drops its "Elixir." prefix, unless what follows is Elixir
+    // itself - the prefix is then what tells :"Elixir.Elixir" from :Elixir.
+    if (ALIAS_REGEX.test(atomStr)) {
+      const isElixirItself =
+        atomStr === "Elixir" ||
+        atomStr === "Elixir.Elixir" ||
+        atomStr.startsWith("Elixir.Elixir.");
+
+      return isElixirItself ? atomStr : Interpreter.moduleExName(term);
+    }
+
+    return Interpreter.inspectAtomAs("literal", atomStr);
+  }
+
+  // Raises the error of the server, which subtracts from the limit without checking it first.
+  static #assertNumericLimit(limit) {
+    if (typeof limit !== "number") {
+      Interpreter.raiseBifError("badarith", "erlang", "-", [
+        limit,
+        Type.integer(1),
+      ]);
+    }
+  }
+
+  // Based on Inspect.Map.to_assoc/3
+  static *#assocItemDoc([key, value], limit) {
+    const keyResult = yield {term: key, limit};
+    const valueResult = yield {term: value, limit: keyResult.limit};
+
+    return {
+      doc: InspectAlgebra.concat(
+        InspectAlgebra.concat(keyResult.doc, Type.bitstring(" => ")),
+        valueResult.doc,
+      ),
+      limit: valueResult.limit,
+    };
+  }
+
+  // Returns the document of a bitstring with what is left of the limit. A string takes nothing of
+  // the limit, the bytes of any other bitstring count against it.
+  // Based on Inspect.BitString.inspect_bitstring/2
+  static #bitstringDoc(term, limit) {
+    if (Bitstring.isPrintableText(term)) {
+      const text = Inspector.#escapeText(Bitstring.cachedText(term));
+
+      return {doc: Type.bitstring(`"${text}"`), limit};
+    }
+
+    Inspector.#assertNumericLimit(limit);
+
+    const bytes = Bitstring.toBytes(term);
+
+    // Elixir counts the limit down to exactly 0, which a negative limit or a float never gets to
+    const isCut = Number.isInteger(limit) && limit >= 0 && limit < bytes.length;
+
+    const shownBytes = isCut ? bytes.subarray(0, limit) : bytes;
+    const itemTexts = Array.from(shownBytes, String);
+    const leftoverBitCount = Bitstring.leftoverBitCount(term);
+
+    if (isCut) {
+      itemTexts.push("...");
+    } else if (leftoverBitCount > 0) {
+      const leftoverBits = Number(itemTexts.at(-1)) >>> (8 - leftoverBitCount);
+
+      itemTexts[itemTexts.length - 1] =
+        `${leftoverBits}::size(${leftoverBitCount})`;
+    }
+
+    const itemsDoc = Inspector.#joinDocs(
+      itemTexts.map((text) => Type.bitstring(text)),
+      true,
+    );
+
+    const doc = InspectAlgebra.group(
+      InspectAlgebra.concat(
+        InspectAlgebra.concat(
+          Type.bitstring("<<"),
+          InspectAlgebra.nest(itemsDoc, 2),
+        ),
+        Type.bitstring(">>"),
+      ),
+    );
+
+    return {doc, limit: Math.max(0, limit - bytes.length)};
+  }
+
+  // Prints the items until the limit runs out, each with what the ones before it left of the limit.
+  // breakMode is the :break option of Elixir's function. The last item of an improper list is its
+  // tail.
+  // Based on Inspect.Algebra.container_doc_with_opts/6
+  static *#containerDoc(items, limit, config) {
+    const {left, right, breakMode, itemDoc, isImproper = false} = config;
+
+    if (items.length === 0) {
+      return {
+        doc: InspectAlgebra.concat(Type.bitstring(left), Type.bitstring(right)),
+        limit,
+      };
+    }
+
+    const docs = [];
+    const headCount = isImproper ? items.length - 1 : items.length;
+    let isSimple = breakMode === "maybe";
+
+    for (let i = 0; i < headCount; ++i) {
+      // A tuple is a JS array, which compares with a number
+      if (typeof limit === "number" && limit <= 0) {
+        docs.push(Type.bitstring("..."));
+        break;
+      }
+
+      const result = yield* itemDoc(items[i], Inspector.#decrementLimit(limit));
+
+      let doc = result.doc;
+      limit = result.limit;
+      isSimple = isSimple && InspectAlgebra.isSimple(doc);
+
+      if (isImproper && i === headCount - 1) {
+        // What the tail takes of the limit isn't passed on, as in Elixir
+        const tailResult = yield* itemDoc(
+          items[headCount],
+          Inspector.#decrementLimit(limit),
+        );
+
+        isSimple = isSimple && InspectAlgebra.isSimple(tailResult.doc);
+        doc = Inspector.#joinDocs([doc, tailResult.doc], isSimple, " |");
+      }
+
+      docs.push(doc);
+    }
+
+    const isFlex = isSimple || breakMode === "flex";
+    const itemsDoc = Inspector.#joinDocs(docs, isFlex);
+    const leftDoc = Type.bitstring(left);
+    const rightDoc = Type.bitstring(right);
+
+    const doc = isFlex
+      ? InspectAlgebra.concat(
+          InspectAlgebra.concat(leftDoc, InspectAlgebra.nest(itemsDoc, 1)),
+          rightDoc,
+        )
+      : InspectAlgebra.glue(
+          InspectAlgebra.nest(InspectAlgebra.glue(leftDoc, "", itemsDoc), 2),
+          "",
+          rightDoc,
+        );
+
+    return {doc: InspectAlgebra.group(doc), limit};
+  }
+
+  // The limit the next item of a container is printed with.
+  // Based on call_container_fun/3
+  static #decrementLimit(limit) {
+    Inspector.#assertNumericLimit(limit);
+
+    return limit <= 0 ? limit : limit - 1;
+  }
+
+  // Spells printable text the way a string or charlist literal does: the
+  // characters that stand for themselves as they are, the rest as escapes.
+  static #escapeText(text) {
+    return text.replace(TEXT_ESCAPE_REGEX, (match) => {
+      if (match === "#{") {
+        return "\\#{";
+      }
+
+      const codePoint = match.codePointAt(0);
+
+      return (
+        TEXT_ESCAPES[codePoint] ??
+        `\\u${codePoint.toString(16).toUpperCase().padStart(4, "0")}`
+      );
+    });
+  }
+
+  static #inspectAnonymousFunction(term) {
+    if (term.capturedModule) {
+      const module = Type.atom(
+        Interpreter.capturedModuleAtomText(term.capturedModule),
+      );
+
+      const functionName = Interpreter.inspectAtomAs(
+        "remote_call",
+        term.capturedFunction,
+      );
+
+      return `&${Inspector.inspectAtom(module)}.${functionName}/${term.arity}`;
+    }
+
+    Interpreter.resolveCompiledFun(term);
+
+    const place = Interpreter.compiledFunctionPlace(term);
+    return `#Function<${term.index}.${term.oldUniq}/${term.arity} in ${place}>`;
+  }
+
+  // Mirrors Elixir's Inspect.Float: whole floats from 1.0 up to (not including)
+  // 1.0e16 print as their integer digits plus ".0", the rest as the shortest
+  // round-tripping form. No float term holds Infinity or NaN: JS interop boxes
+  // them as native values, and arithmetic and float segments refuse them. The
+  // branch for them only keeps a value from a runtime bug printable, as
+  // JavaScript writes it.
+  // Deps: [:erlang.float_to_binary/2]
+  static #inspectFloat(term) {
+    const value = Type.floatToNumber(term);
+
+    if (!Number.isFinite(value)) {
+      return String(value);
+    }
+
+    const abs = Math.abs(value);
+
+    if (abs >= 1 && abs < 1e16 && Number.isInteger(value)) {
+      return BigInt(value).toString() + ".0";
+    }
+
+    return Bitstring.toText(
+      Erlang["float_to_binary/2"](term, Type.list([Type.atom("short")])),
+    );
+  }
+
+  static #inspectLeafList(term) {
+    if (Type.isEmptyList(term)) return "[]";
+
+    const text = Array.from(Type.listItems(term), (item) =>
+      String.fromCodePoint(Type.integerToNumber(item)),
+    ).join("");
+
+    return `~c"${Inspector.#escapeText(text)}"`;
+  }
+
+  static #inspectPid(term) {
+    const [id, serial, creation] = term.segments;
+
+    const localIncarnationId = NodeTable.getLocalIncarnationId(
+      term.node,
+      creation,
+    );
+
+    return `#PID<${localIncarnationId}.${id}.${serial}>`;
+  }
+
+  static #inspectPort(term) {
+    const [id, creation] = term.segments;
+
+    const localIncarnationId = NodeTable.getLocalIncarnationId(
+      term.node,
+      creation,
+    );
+
+    return `#Port<${localIncarnationId}.${id}>`;
+  }
+
+  static #inspectReference(term) {
+    const localIncarnationId = NodeTable.getLocalIncarnationId(
+      term.node,
+      term.creation,
+    );
+
+    return `#Reference<${localIncarnationId}.${term.idWords.toReversed().join(".")}>`;
+  }
+
+  // A value no boxed type describes - a query term, which the query stages
+  // build as a plain object, passed where something else goes - prints as its
+  // JSON, so a message names what it was handed rather than "undefined", a
+  // BigInt as its digits. JSON answers undefined for a function, a symbol or
+  // undefined, which print as String spells them, and throws on a cycle, which
+  // prints as its object tag ("[object Object]") - neither may lose the message
+  // being built.
+  static #inspectUnboxed(term) {
+    try {
+      return Utils.stringify(term) ?? String(term);
+    } catch {
+      return Object.prototype.toString.call(term);
+    }
+  }
+
+  // Mirrors Inspect.List.keyword?/1: an alias key keeps the whole map in the
+  // "key => value" form, since Foo: would read as the atom :Foo, not Foo.
+  static #isAtomKeyMapPairs(pairs) {
+    for (const [key, _value] of pairs) {
+      if (!Type.isAtom(key) || Type.isAlias(key)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  // Mirrors List.ascii_printable?/1 on a proper, nonempty list: 7..13 are the
+  // characters "\a\b\t\n\v\f\r", 27 is "\e", and 32..126 are the printable
+  // ASCII ones. Such a list is what Elixir shows as a charlist.
+  static #isPrintableCharlist(term) {
+    if (!Type.isProperList(term) || Type.isEmptyList(term)) {
+      return false;
+    }
+
+    for (const item of Type.listItems(term)) {
+      if (!Type.isInteger(item)) {
+        return false;
+      }
+
+      const value = Type.integerToBigInt(item);
+
+      if (!(
+        (value >= 7n && value <= 13n) ||
+        value === 27n ||
+        (value >= 32n && value <= 126n)
+      )) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  // Mirrors Inspect.List.keyword?/1 on a nonempty list: an alias key keeps the whole list in the
+  // "{key, value}" form, since Foo: would read as the atom :Foo, not Foo.
+  static #isPrintedAsKeywordList(term) {
+    if (Type.isEmptyList(term) || !Type.isKeywordList(term)) {
+      return false;
+    }
+
+    for (const item of Type.listItems(term)) {
+      if (Type.isAlias(Type.tupleGet(item, 0))) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  // A map that names Range as its struct but has other keys than a range's prints as a map.
+  static #isPrintedAsRange(term) {
+    return (
+      Type.isRange(term) &&
+      Type.mapSize(term) === 4 &&
+      ["first", "last", "step"].every((name) =>
+        Type.mapHas(term, Type.atom(name)),
+      )
+    );
+  }
+
+  static #joinDocs(docs, isFlex, separator = ",") {
+    let result = docs.at(-1);
+
+    for (let i = docs.length - 2; i >= 0; --i) {
+      const left = InspectAlgebra.concat(docs[i], Type.bitstring(separator));
+
+      result = isFlex
+        ? InspectAlgebra.flexGlue(left, " ", result)
+        : InspectAlgebra.glue(left, " ", result);
+    }
+
+    return result;
+  }
+
+  // Based on Inspect.List.keyword/2
+  static *#keywordItemDoc([key, value], limit) {
+    const keyText = Interpreter.inspectAtomAs("key", Type.atomToString(key));
+    const result = yield {term: value, limit};
+
+    return {
+      doc: InspectAlgebra.concat(
+        Type.bitstring(keyText),
+        InspectAlgebra.concat(Type.bitstring(" "), result.doc),
+      ),
+      limit: result.limit,
+    };
+  }
+
+  // Returns the document of a term, other than a bitstring, that is printed as a whole.
+  static #leafDoc(term) {
+    // Cases ordered by expected frequency (most common first)
+    switch (Type.typeOf(term)) {
+      case "atom":
+        return Type.bitstring(Inspector.inspectAtom(term));
+
+      case "integer":
+        return Type.bitstring(Type.integerToBigInt(term).toString());
+
+      case "list":
+        return Type.bitstring(Inspector.#inspectLeafList(term));
+
+      case "anonymous_function":
+        return Type.bitstring(Inspector.#inspectAnonymousFunction(term));
+
+      case "float":
+        return Type.bitstring(Inspector.#inspectFloat(term));
+
+      case "pid":
+        return Type.bitstring(Inspector.#inspectPid(term));
+
+      case "reference":
+        return Type.bitstring(Inspector.#inspectReference(term));
+
+      case "port":
+        return Type.bitstring(Inspector.#inspectPort(term));
+
+      // Elixir prints a native record in Erlang syntax, with :io_lib.format("~p", [record]).
+      case "native_record":
+        return Type.bitstring(ErlangTermPrinter.print(term));
+
+      default:
+        return Type.bitstring(Inspector.#inspectUnboxed(term));
+    }
+  }
+
+  static #listDoc(term, limit) {
+    const items = Type.listToArray(term);
+
+    if (Inspector.#isPrintedAsKeywordList(term)) {
+      return Inspector.#containerDoc(items, limit, {
+        left: "[",
+        right: "]",
+        breakMode: "strict",
+        itemDoc: Inspector.#keywordItemDoc,
+      });
+    }
+
+    return Inspector.#containerDoc(items, limit, {
+      left: "[",
+      right: "]",
+      breakMode: "maybe",
+      itemDoc: Inspector.#termItemDoc,
+      isImproper: !Type.isProperList(term),
+    });
+  }
+
+  // TODO: inspect structs
+  static #mapDoc(term, limit, options) {
+    if (Inspector.#isPrintedAsRange(term)) {
+      return Inspector.#rangeDoc(term, limit);
+    }
+
+    const pairs = Inspector.#mapPairs(term, options);
+
+    return Inspector.#containerDoc(pairs, limit, {
+      left: "%{",
+      right: "}",
+      breakMode: "strict",
+      itemDoc: Inspector.#isAtomKeyMapPairs(pairs)
+        ? Inspector.#keywordItemDoc
+        : Inspector.#assocItemDoc,
+    });
+  }
+
+  // The sorted pairs stay an array: a map rebuilt from them wouldn't keep their order.
+  // Deps: [:lists.keyfind/3, :lists.sort/1]
+  static #mapPairs(term, {customOptions}) {
+    const sortMaps = Type.atom("sort_maps");
+
+    if (!Type.isList(customOptions)) {
+      Interpreter.raiseFunctionClauseError("Keyword", "get", 3, [
+        customOptions,
+        sortMaps,
+        Type.nil(),
+      ]);
+    }
+
+    const sortMapsOption = Erlang_Lists["keyfind/3"](
+      sortMaps,
+      Type.integer(1),
+      customOptions,
+    );
+
+    const isFound = Type.isTuple(sortMapsOption);
+
+    if (isFound && Type.tupleSize(sortMapsOption) !== 2) {
+      Interpreter.raiseCaseClauseError(sortMapsOption);
+    }
+
+    const isSorted = isFound && Type.isTruthy(Type.tupleGet(sortMapsOption, 1));
+    const pairs = Type.mapEntries(term);
+
+    return isSorted
+      ? Type.listToArray(
+          Erlang_Lists["sort/1"](
+            Type.list(pairs.map((pair) => Type.tuple(pair))),
+          ),
+        )
+      : pairs;
+  }
+
+  // Returns the generator that builds the document of a term with other terms in it, or null for a
+  // term printed as a whole. The generator yields each nested term with the limit to print it with,
+  // and gets back its document with what is left of the limit. It returns the same for its term.
+  static #nestedDoc(term, limit, options) {
+    switch (Type.typeOf(term)) {
+      case "list":
+        return Type.isEmptyList(term) || Inspector.#isPrintableCharlist(term)
+          ? null
+          : Inspector.#listDoc(term, limit);
+
+      case "map":
+        return Inspector.#mapDoc(term, limit, options);
+
+      case "tuple":
+        return Inspector.#containerDoc(Type.tupleToArray(term), limit, {
+          left: "{",
+          right: "}",
+          breakMode: "flex",
+          itemDoc: Inspector.#termItemDoc,
+        });
+
+      default:
+        return null;
+    }
+  }
+
+  // Returns the options the printer reads. The last one with a given key counts, and the unknown
+  // ones are ignored. The limit is a JS number, or the term itself when it isn't one: Elixir
+  // compares the limit with 0 and raises only when it subtracts from it. A float is moved to half
+  // below the next integer, which shows as many items and stays distinct from an integer limit.
+  // Based on Inspect.Opts.new/1, Kernel.inspect/2 and IO.inspect/3
+  static #parseOptions(opts, followsWidthAlways) {
+    const values = {
+      custom_options: Type.list(),
+      limit: Type.integer(Config.inspectLimit()),
+      pretty: Type.boolean(false),
+      width: Type.integer(80),
+    };
+
+    const items = Type.listToArray(opts);
+    const headCount = Type.isProperList(opts) ? items.length : items.length - 1;
+
+    for (let i = 0; i < headCount; ++i) {
+      if (!Type.isTupleOfSize(items[i], 2)) {
+        Interpreter.raiseFunctionClauseError("Kernel", "-struct/2-fun-0-", 2);
+      }
+
+      const [key, value] = Type.tupleToArray(items[i]);
+      const name = Type.atomText(key);
+
+      if (name !== null && Object.hasOwn(values, name)) values[name] = value;
+    }
+
+    if (!Type.isProperList(opts)) {
+      Interpreter.raiseFunctionClauseError(
+        "Enum",
+        "-reduce/3-lists^foldl/2-0-",
+        3,
+      );
+    }
+
+    if (!followsWidthAlways && !Type.isBoolean(values.pretty)) {
+      Interpreter.raiseCaseClauseError(values.pretty);
+    }
+
+    let limit = values.limit;
+
+    if (Type.isInteger(limit) || Type.isFloat(limit)) {
+      limit = Type.isInteger(limit)
+        ? Number(Type.integerToBigInt(limit))
+        : Math.ceil(Type.floatToNumber(limit)) - 0.5;
+    } else if (Type.atomText(limit) === "infinity") {
+      limit = Infinity;
+    }
+
+    return {
+      customOptions: values.custom_options,
+      limit,
+      width:
+        followsWidthAlways || Type.isTrue(values.pretty)
+          ? values.width
+          : Type.atom("infinity"),
+    };
+  }
+
+  // Mirrors Inspect.Range: the step is left out only when a range without it would get the same one,
+  // and the fields take nothing of the limit.
+  static *#rangeDoc(term, limit) {
+    const first = Type.mapGet(term, Type.atom("first"));
+    const last = Type.mapGet(term, Type.atom("last"));
+    const step = Type.mapGet(term, Type.atom("step"));
+
+    const isStepShown =
+      !Interpreter.isStrictlyEqual(step, Type.integer(1)) ||
+      !Interpreter.isAtLeast(last, first);
+
+    const firstResult = yield {term: first, limit};
+    const lastResult = yield {term: last, limit};
+    let endDoc = lastResult.doc;
+
+    if (isStepShown) {
+      const stepResult = yield {term: step, limit};
+
+      endDoc = InspectAlgebra.concat(
+        endDoc,
+        InspectAlgebra.concat(Type.bitstring("//"), stepResult.doc),
+      );
+    }
+
+    return {
+      doc: InspectAlgebra.concat(
+        firstResult.doc,
+        InspectAlgebra.concat(Type.bitstring(".."), endDoc),
+      ),
+      limit,
+    };
+  }
+
+  // Returns the document of the term. The generators of the containers being printed are kept in an
+  // array rather than on the JS stack, as terms can nest deeper than the stack allows.
+  static #termDoc(term, options) {
+    const generators = [];
+    let request = {term, limit: options.limit};
+
+    while (true) {
+      const generator = Inspector.#nestedDoc(
+        request.term,
+        request.limit,
+        options,
+      );
+
+      let result;
+
+      if (generator === null) {
+        result =
+          Type.typeOf(request.term) === "bitstring"
+            ? Inspector.#bitstringDoc(request.term, request.limit)
+            : {doc: Inspector.#leafDoc(request.term), limit: request.limit};
+      } else {
+        generators.push(generator);
+      }
+
+      while (true) {
+        if (generators.length === 0) return result.doc;
+
+        // The first call of a generator ignores the result, there is none for it yet
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        const {done, value} = generators.at(-1).next(result);
+
+        if (!done) {
+          request = value;
+          break;
+        }
+
+        generators.pop();
+        result = value;
+      }
+    }
+  }
+
+  static *#termItemDoc(term, limit) {
+    return yield {term, limit};
+  }
+}

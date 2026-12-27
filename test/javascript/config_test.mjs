@@ -14,6 +14,33 @@ describe("Config", () => {
     assert.equal(Config.batchEnvelopeSize, 64_000);
   });
 
+  describe("inspectLimit()", () => {
+    let config;
+
+    beforeEach(() => {
+      config = globalThis.Hologram.config;
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.config = config;
+    });
+
+    it("the limit the runtime bundle carries", () => {
+      globalThis.Hologram.config = {inspectLimit: 100};
+      assert.equal(Config.inspectLimit(), 100);
+    });
+
+    it("without a limit in the client config", () => {
+      globalThis.Hologram.config = {};
+      assert.equal(Config.inspectLimit(), 200);
+    });
+
+    it("without the client config", () => {
+      globalThis.Hologram.config = undefined;
+      assert.equal(Config.inspectLimit(), 200);
+    });
+  });
+
   // IMPORTANT!
   // The same default is pinned by "max_write_batch_size/0" in test/elixir/hologram_test.exs.
   // Always update both together.

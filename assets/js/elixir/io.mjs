@@ -2,6 +2,7 @@
 
 import Bitstring from "../bitstring.mjs";
 import ERTS from "../erts.mjs";
+import Inspector from "../inspector.mjs";
 import Interpreter from "../interpreter.mjs";
 import Stacktrace from "../stacktrace.mjs";
 import Type from "../type.mjs";
@@ -262,7 +263,7 @@ function inspect(device, term, opts) {
     ? Type.list()
     : Type.list([toChardata(label), Type.bitstring(": ")]);
 
-  const text = Type.bitstring(Interpreter.inspect(term, opts));
+  const text = Type.bitstring(Inspector.inspect(term, opts, true));
 
   // Nested the way IO.puts/2 gives it to :io.put_chars/2, since an error carries it.
   const line = Type.list([labelChardata, text]);

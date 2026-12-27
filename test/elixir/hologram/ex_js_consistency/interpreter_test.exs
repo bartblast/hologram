@@ -312,6 +312,32 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       assert Kernel.inspect(&DateTime.now/2) == "&DateTime.now/2"
     end
 
+    test "anonymous function, remote function capture, Erlang module" do
+      assert Kernel.inspect(&:lists.map/2, []) == "&:lists.map/2"
+    end
+
+    test "anonymous function, remote function capture, Erlang module whose name needs quoting" do
+      capture = Function.capture(:"a-b", :c, 1)
+
+      assert Kernel.inspect(capture, []) == ~s(&:"a-b".c/1)
+    end
+
+    test "anonymous function, remote function capture, Elixir module that isn't an alias" do
+      capture = Function.capture(:"Elixir.a-b", :c, 1)
+
+      assert Kernel.inspect(capture, []) == ~s(&:"Elixir.a-b".c/1)
+    end
+
+    test "anonymous function, remote function capture, function whose name needs quoting" do
+      capture = Function.capture(MyModule, :"foo bar", 1)
+
+      assert Kernel.inspect(capture, []) == ~s(&MyModule."foo bar"/1)
+    end
+
+    test "anonymous function, remote function capture, operator" do
+      assert Kernel.inspect(&Kernel.+/2, []) == "&:erlang.+/2"
+    end
+
     test "atom, true" do
       assert Kernel.inspect(true, []) == "true"
     end
@@ -460,7 +486,37 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       assert Kernel.inspect([104 | 105], []) == "[104 | 105]"
     end
 
-    # TODO: lits / keyword list (see client-side Interpreter.inspect() tests)
+    test "list, keyword list, single item" do
+      assert Kernel.inspect([a: 1], []) == "[a: 1]"
+    end
+
+    test "list, keyword list, multiple items" do
+      assert Kernel.inspect([a: 1, b: 2], []) == "[a: 1, b: 2]"
+    end
+
+    test "list, keyword list, nil key" do
+      assert Kernel.inspect([nil: 1], []) == "[nil: 1]"
+    end
+
+    test "list, keyword list, true key" do
+      assert Kernel.inspect([true: 1], []) == "[true: 1]"
+    end
+
+    test "list, keyword list, false key" do
+      assert Kernel.inspect([false: 1], []) == "[false: 1]"
+    end
+
+    test "list, keyword list, alias key" do
+      assert Kernel.inspect([{:a, 1}, {Aaa.Bbb, 2}], []) == "[{:a, 1}, {Aaa.Bbb, 2}]"
+    end
+
+    test "list, keyword list, capitalized key that isn't an alias" do
+      assert Kernel.inspect([Aaa: 1], []) == "[Aaa: 1]"
+    end
+
+    test "list, keyword list, key that isn't a valid identifier" do
+      assert Kernel.inspect(["aaa bbb": 1], []) == ~s'["aaa bbb": 1]'
+    end
 
     test "map, empty" do
       assert Kernel.inspect(%{}, []) == "%{}"
@@ -487,7 +543,49 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
 
     # TODO: maps / sort_maps opt (see client-side Interpreter.inspect() tests)
 
-    # TODO: maps / structs
+    test "map, range, step == 1" do
+      assert Kernel.inspect(123..234, []) == "123..234"
+    end
+
+    test "map, range, step == 1, first == last" do
+      assert Kernel.inspect(1..1, []) == "1..1"
+    end
+
+    test "map, range, step == 1, first > last" do
+      assert Kernel.inspect(10..1//1, []) == "10..1//1"
+    end
+
+    test "map, range, step > 1" do
+      assert Kernel.inspect(123..234//345, []) == "123..234//345"
+    end
+
+    test "map, range, step == -1, first > last" do
+      assert Kernel.inspect(10..1//-1, []) == "10..1//-1"
+    end
+
+    test "map, range, step == -1, first < last" do
+      assert Kernel.inspect(1..10//-1, []) == "1..10//-1"
+    end
+
+    test "map, range, step < -1" do
+      assert Kernel.inspect(10..1//-2, []) == "10..1//-2"
+    end
+
+    test "map, range, missing key" do
+      term = Map.delete(1..10, :step)
+
+      assert Kernel.inspect(term, custom_options: [sort_maps: true]) ==
+               "%{__struct__: Range, first: 1, last: 10}"
+    end
+
+    test "map, range, extra key" do
+      term = Map.put(1..10, :extra, 2)
+
+      assert Kernel.inspect(term, custom_options: [sort_maps: true]) ==
+               "%{__struct__: Range, extra: 2, first: 1, last: 10, step: 1}"
+    end
+
+    # TODO: maps / other structs
 
     test "PID" do
       result =
@@ -522,6 +620,360 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
 
     test "tuple, non-empty" do
       assert Kernel.inspect({1, 2, 3}, []) == "{1, 2, 3}"
+    end
+
+    test "limit option, counts the items of a list" do
+      assert Kernel.inspect([1, 2, 3], limit: 2) == "[1, 2, ...]"
+      assert Kernel.inspect([1, 2, 3], limit: 3) == "[1, 2, 3]"
+    end
+
+    test "limit option, counts the items of a tuple" do
+      assert Kernel.inspect({1, 2, 3}, limit: 2) == "{1, 2, ...}"
+      assert Kernel.inspect({1, 2, 3}, limit: 3) == "{1, 2, 3}"
+    end
+
+    test "limit option, counts the pairs of a keyword list and what their values hold" do
+      assert Kernel.inspect([a: [1, 2], b: 3, c: 4], limit: 4) == "[a: [1, 2], b: 3, ...]"
+    end
+
+    test "limit option, counts the pairs of a map with atom keys" do
+      assert Kernel.inspect(%{a: 1}, limit: 0) == "%{...}"
+      assert Kernel.inspect(%{a: 1}, limit: 1) == "%{a: 1}"
+    end
+
+    test "limit option, counts the pairs of a map with other keys and what the keys and values hold" do
+      term = %{{1, 2} => {3, 4}}
+
+      assert Kernel.inspect(term, limit: 1) == "%{{...} => {...}}"
+      assert Kernel.inspect(term, limit: 3) == "%{{1, 2} => {...}}"
+      assert Kernel.inspect(term, limit: 4) == "%{{1, 2} => {3, ...}}"
+    end
+
+    test "limit option, is shared by nested containers" do
+      term = [[1, 2], [3, 4], [5]]
+
+      assert Kernel.inspect(term, limit: 3) == "[[1, 2], ...]"
+      assert Kernel.inspect(term, limit: 4) == "[[1, 2], [...], ...]"
+      assert Kernel.inspect(term, limit: 5) == "[[1, 2], [3, ...], ...]"
+    end
+
+    test "limit option, counts the tail of an improper list only inside the tail" do
+      assert Kernel.inspect([1 | 2], limit: 1) == "[1 | 2]"
+      assert Kernel.inspect([1 | {2}], limit: 1) == "[1 | {...}]"
+      assert Kernel.inspect([1, 2 | 3], limit: 1) == "[1, ...]"
+
+      assert Kernel.inspect([[1, 2 | {3, 4}], 5, 6, 7], limit: 5) ==
+               "[[1, 2 | {3, ...}], 5, 6, ...]"
+    end
+
+    test "limit option, counts a range as one item" do
+      assert Kernel.inspect({1..2, 3..4, 5..6}, limit: 2) == "{1..2, 3..4, ...}"
+    end
+
+    test "limit option, counts the bytes of a non-printable bitstring" do
+      term = <<200, 1, 2>>
+
+      assert Kernel.inspect(term, limit: 0) == "<<...>>"
+      assert Kernel.inspect(term, limit: 2) == "<<200, 1, ...>>"
+      assert Kernel.inspect(term, limit: 3) == "<<200, 1, 2>>"
+      assert Kernel.inspect(term, limit: 4) == "<<200, 1, 2>>"
+    end
+
+    test "limit option, counts the last bits of a bitstring that don't make a whole byte as a byte" do
+      term = <<200, 1, 3::size(2)>>
+
+      assert Kernel.inspect(term, limit: 2) == "<<200, 1, ...>>"
+      assert Kernel.inspect(term, limit: 3) == "<<200, 1, 3::size(2)>>"
+      assert Kernel.inspect([term, 1, 2], limit: 5) == "[<<200, 1, 3::size(2)>>, 1, ...]"
+    end
+
+    test "limit option, counts the bytes of a bitstring nested in a list" do
+      term = [<<200, 1, 2>>, 5, 6, 7]
+
+      assert Kernel.inspect(term, limit: 1) == "[<<...>>, ...]"
+      assert Kernel.inspect(term, limit: 3) == "[<<200, 1, ...>>, ...]"
+      assert Kernel.inspect(term, limit: 6) == "[<<200, 1, 2>>, 5, 6, ...]"
+    end
+
+    test "limit option, doesn't cut a bitstring if negative or a float" do
+      term = <<200, 1, 2>>
+
+      for limit <- [-1, 0.0, 2.0, 2.5] do
+        assert Kernel.inspect(term, limit: wrap_term(limit)) == "<<200, 1, 2>>"
+      end
+
+      assert Kernel.inspect([term, 5, 6, 7], limit: wrap_term(6.0)) ==
+               "[<<200, 1, 2>>, 5, 6, ...]"
+    end
+
+    test "limit option, doesn't count or cut a printable string" do
+      assert Kernel.inspect("abc", limit: 0) == ~s'"abc"'
+      assert Kernel.inspect(["abc", 1, 2], limit: 2) == ~s'["abc", 1, ...]'
+    end
+
+    test "limit option, prints empty containers whatever the limit" do
+      for limit <- [0, -1] do
+        assert Kernel.inspect([], limit: limit) == "[]"
+        assert Kernel.inspect({}, limit: limit) == "{}"
+        assert Kernel.inspect(%{}, limit: limit) == "%{}"
+      end
+    end
+
+    test "limit option, zero and negative" do
+      assert Kernel.inspect([1, 2, 3], limit: 0) == "[...]"
+      assert Kernel.inspect([1, 2, 3], limit: -1) == "[...]"
+    end
+
+    test "limit option, float" do
+      assert Kernel.inspect([1, 2, 3, 4], limit: wrap_term(1.5)) == "[1, 2, ...]"
+    end
+
+    test "limit option, :infinity" do
+      term = Enum.to_list(0..999)
+
+      assert Kernel.inspect(term, limit: :infinity) ==
+               "[#{Enum.join(0..999, ", ")}]"
+    end
+
+    test "limit option, :infinity, bitstring" do
+      term = :binary.copy(<<255>>, 1_000)
+
+      assert Kernel.inspect(term, limit: :infinity) ==
+               "<<#{String.duplicate("255, ", 999)}255>>"
+    end
+
+    test "limit option, defaults to the limit in the client config" do
+      limit = %Inspect.Opts{}.limit
+      term = Enum.to_list(0..200)
+
+      assert Kernel.inspect(term, []) ==
+               "[#{Enum.join(0..(limit - 1), ", ")}, ...]"
+    end
+
+    test "limit option, defaults to the limit in the client config, bitstring" do
+      limit = %Inspect.Opts{}.limit
+      term = :binary.copy(<<255>>, limit + 1)
+
+      assert Kernel.inspect(term, []) == "<<#{String.duplicate("255, ", limit)}...>>"
+    end
+
+    test "limit option, the last of repeated options counts" do
+      assert Kernel.inspect([1, 2, 3], limit: 1, limit: 2) == "[1, 2, ...]"
+    end
+
+    test "pretty and width options, list of texts, which fills the lines" do
+      term = [1, 2, 3, 4, 5]
+
+      assert Kernel.inspect(term, pretty: true, width: 15) == "[1, 2, 3, 4, 5]"
+      assert Kernel.inspect(term, pretty: true, width: 14) == "[1, 2, 3, 4,\n 5]"
+      assert Kernel.inspect(term, pretty: true, width: 9) == "[1, 2, 3,\n 4, 5]"
+      assert Kernel.inspect(term, pretty: true, width: 0) == "[1,\n 2,\n 3,\n 4,\n 5]"
+    end
+
+    test "pretty and width options, list of ranges, which count as texts" do
+      assert Kernel.inspect([1..2, 3..4, 5..6//2], pretty: true, width: 12) ==
+               "[1..2, 3..4,\n 5..6//2]"
+    end
+
+    test "pretty and width options, list with a nested container, which prints an item per line" do
+      assert Kernel.inspect([:a, {1, 2}, :b], pretty: true, width: 9) ==
+               "[\n  :a,\n  {1, 2},\n  :b\n]"
+    end
+
+    test "pretty and width options, improper list" do
+      assert Kernel.inspect([1, 2 | 3], pretty: true, width: 6) == "[1,\n 2 |\n 3]"
+
+      assert Kernel.inspect([:a, :b | {1, 2}], pretty: true, width: 6) ==
+               "[\n  :a,\n  :b |\n  {1,\n   2}\n]"
+
+      assert Kernel.inspect([{1}, 2 | 3], pretty: true, width: 6) ==
+               "[\n  {1},\n  2 |\n  3\n]"
+    end
+
+    test "pretty and width options, keyword list" do
+      assert Kernel.inspect([a: 1, b: 2], pretty: true, width: 12) == "[a: 1, b: 2]"
+      assert Kernel.inspect([a: 1, b: 2], pretty: true, width: 11) == "[\n  a: 1,\n  b: 2\n]"
+    end
+
+    test "pretty and width options, tuple" do
+      assert Kernel.inspect({1, 2, {3, 4}, 5}, pretty: true, width: 9) ==
+               "{1, 2,\n {3, 4},\n 5}"
+    end
+
+    test "pretty and width options, map with atom keys" do
+      assert Kernel.inspect(%{a: %{b: [1, 2, 3]}}, pretty: true, width: 10) ==
+               "%{\n  a: %{\n    b: [1,\n     2, 3]\n  }\n}"
+    end
+
+    test "pretty and width options, map with other keys" do
+      assert Kernel.inspect(%{"a" => 1}, pretty: true, width: 11) == ~s'%{"a" => 1}'
+      assert Kernel.inspect(%{"a" => 1}, pretty: true, width: 10) == ~s'%{\n  "a" => 1\n}'
+    end
+
+    test "pretty and width options, bitstring" do
+      assert Kernel.inspect(<<1, 2, 3, 4, 200>>, pretty: true, width: 10) ==
+               "<<1, 2, 3,\n  4, 200>>"
+
+      assert Kernel.inspect(<<1, 2, 3::3>>, pretty: true, width: 10) ==
+               "<<1, 2,\n  3::size(3)>>"
+    end
+
+    test "pretty and width options, empty containers, which never break" do
+      assert Kernel.inspect([], pretty: true, width: 0) == "[]"
+      assert Kernel.inspect({}, pretty: true, width: 0) == "{}"
+      assert Kernel.inspect(%{}, pretty: true, width: 0) == "%{}"
+    end
+
+    test "pretty and width options, text wider than the width, which never breaks" do
+      assert Kernel.inspect("a b", pretty: true, width: 0) == ~s'"a b"'
+    end
+
+    test "pretty and width options, counts the width in bytes" do
+      term = ["ééééé", "ééééé"]
+
+      assert Kernel.inspect(term, pretty: true, width: 28) == ~s'["ééééé", "ééééé"]'
+      assert Kernel.inspect(term, pretty: true, width: 27) == ~s'["ééééé",\n "ééééé"]'
+    end
+
+    test "pretty and width options, width of :infinity" do
+      term = Enum.to_list(0..99)
+
+      assert Kernel.inspect(term, pretty: true, width: :infinity) ==
+               "[#{Enum.join(0..99, ", ")}]"
+    end
+
+    test "pretty and width options, width defaults to 80" do
+      text_36 = String.duplicate("a", 36)
+      text_37 = String.duplicate("a", 37)
+
+      assert Kernel.inspect([text_36, text_36], pretty: true) == ~s'["#{text_36}", "#{text_36}"]'
+
+      assert Kernel.inspect([text_37, text_36], pretty: true) ==
+               ~s'["#{text_37}",\n "#{text_36}"]'
+    end
+
+    test "pretty and width options, width without pretty is ignored" do
+      assert Kernel.inspect([1, 2, 3], width: 0) == "[1, 2, 3]"
+      assert Kernel.inspect([1, 2, 3], width: wrap_term(:abc)) == "[1, 2, 3]"
+    end
+
+    test "pretty and width options, with limit" do
+      assert Kernel.inspect([1, 2, 3], limit: 2, pretty: true, width: 6) == "[1, 2,\n ...]"
+    end
+
+    test "custom_options option, any truthy sort_maps sorts" do
+      term = %{__struct__: 2, __exception__: 1}
+
+      assert Kernel.inspect(term, custom_options: [sort_maps: 1]) ==
+               "%{__exception__: 1, __struct__: 2}"
+    end
+
+    # The client's message has no arguments
+    test "refused options, raises FunctionClauseError if an option isn't a pair" do
+      expected_msg = ~r"^no function clause matching in anonymous fn/2 in Kernel\.struct/2"
+
+      for option <- [:abc, {:limit, 1, 2}] do
+        assert_error FunctionClauseError, expected_msg, fn ->
+          Kernel.inspect([1], wrap_term([option]))
+        end
+      end
+    end
+
+    # The client's message has no arguments
+    test "refused options, raises FunctionClauseError if the options are an improper list" do
+      expected_msg = ~r'^no function clause matching in Enum\."-reduce/3-lists\^foldl/2-0-"/3'
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        Kernel.inspect([1], wrap_term([{:limit, 1} | :abc]))
+      end
+    end
+
+    test "refused options, ignores unknown options" do
+      assert Kernel.inspect([1], wrap_term([{"limit", 0}, {:abc, 0}])) == "[1]"
+    end
+
+    test "refused options, raises ArithmeticError if the limit isn't a number" do
+      assert_error ArithmeticError, "bad argument in arithmetic expression: :abc - 1", fn ->
+        Kernel.inspect([1], limit: wrap_term(:abc))
+      end
+
+      assert_error ArithmeticError, "bad argument in arithmetic expression: {} - 1", fn ->
+        Kernel.inspect([1], limit: wrap_term({}))
+      end
+    end
+
+    test "refused options, raises ArithmeticError if the limit isn't a number, bitstring" do
+      for term <- [<<255>>, <<255, 254>>, <<3::size(2)>>] do
+        assert_error ArithmeticError, "bad argument in arithmetic expression: {} - 1", fn ->
+          Kernel.inspect(term, limit: wrap_term({}))
+        end
+      end
+    end
+
+    test "refused options, doesn't read the limit when no container has items" do
+      assert Kernel.inspect(1, limit: wrap_term(:abc)) == "1"
+      assert Kernel.inspect([], limit: wrap_term(:abc)) == "[]"
+      assert Kernel.inspect("abc", limit: wrap_term(:abc)) == ~s'"abc"'
+    end
+
+    test "refused options, raises CaseClauseError if pretty isn't a boolean" do
+      # The limit is checked later
+      assert_error CaseClauseError, build_case_clause_error_msg(nil), fn ->
+        Kernel.inspect([1], limit: wrap_term(:abc), pretty: wrap_term(nil))
+      end
+    end
+
+    test "refused options, raises FunctionClauseError if the width isn't :infinity or a non-negative integer" do
+      # Inspect.Algebra.group/1 of the document of [1], in a group of its own
+      doc =
+        {:doc_group, {:doc_group, [["[" | {:doc_nest, "1", 1, :always}] | "]"], :normal}, :normal}
+
+      for width <- [:abc, -1, 1.5] do
+        expected_msg =
+          "Inspect.Algebra.format/2"
+          |> build_function_clause_error_msg([doc, width])
+          |> Regex.escape()
+          |> then(&Regex.compile!("^" <> &1))
+
+        assert_error FunctionClauseError, expected_msg, fn ->
+          Kernel.inspect([1], pretty: true, width: wrap_term(width))
+        end
+      end
+    end
+
+    test "refused options, raises for the limit before the width" do
+      assert_error ArithmeticError, "bad argument in arithmetic expression: :abc - 1", fn ->
+        Kernel.inspect([1], limit: wrap_term(:abc), pretty: true, width: wrap_term(:abc))
+      end
+    end
+
+    test "refused options, raises FunctionClauseError if custom_options isn't a list and a map is printed" do
+      opts = [custom_options: wrap_term(:abc)]
+
+      assert Kernel.inspect([1], opts) == "[1]"
+      assert Kernel.inspect(1..2, opts) == "1..2"
+
+      expected_msg =
+        "Keyword.get/3"
+        |> build_function_clause_error_msg([:abc, :sort_maps, nil])
+        |> Regex.escape()
+        |> then(&Regex.compile!("^" <> &1))
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        Kernel.inspect(%{}, opts)
+      end
+    end
+
+    test "refused options, raises CaseClauseError if the sort_maps custom option isn't a pair and a map is printed" do
+      for option <- [{:sort_maps}, {:sort_maps, 1, 2}] do
+        opts = [custom_options: wrap_term([option])]
+
+        assert Kernel.inspect([1], opts) == "[1]"
+
+        assert_error CaseClauseError, build_case_clause_error_msg(option), fn ->
+          Kernel.inspect(%{}, opts)
+        end
+      end
     end
   end
 end

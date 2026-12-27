@@ -15,8 +15,7 @@ defmodule Hologram.Conformance.Elixir.EnumTest do
     {"captures IO, which starts a process, and the client can't do that yet (#2304)",
      [:"test take/2 with side effects"]},
     {"needs a temporary directory, and the client has no files yet (#1532)",
-     [:"test take/2 does not consume next without a need"]},
-    {"the client shows 1..3//-2 as 1..3 (#2381)", [{EnumTest.Range, :"test slice/2"}]}
+     [:"test take/2 does not consume next without a need"]}
   ]
 
   # The test file of Elixir 1.19 doesn't have this test.
