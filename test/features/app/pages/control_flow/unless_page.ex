@@ -51,6 +51,7 @@ defmodule HologramFeatureTests.ControlFlow.UnlessPage do
   end
 
   def action(:multiple_expression_condition, params, component) do
+    # credo:disable-for-lines:2 Credo.Check.Readability.ParenthesesInCondition
     result =
       unless (
                true
@@ -82,6 +83,7 @@ defmodule HologramFeatureTests.ControlFlow.UnlessPage do
   end
 
   def action(:single_expression_else_body, _params, component) do
+    # credo:disable-for-lines:2 Credo.Check.Refactor.UnlessWithElse
     result =
       unless true do
         :a
@@ -93,6 +95,7 @@ defmodule HologramFeatureTests.ControlFlow.UnlessPage do
   end
 
   def action(:multiple_expression_else_body, _params, component) do
+    # credo:disable-for-lines:2 Credo.Check.Refactor.UnlessWithElse
     result =
       unless true do
         :a
@@ -107,6 +110,7 @@ defmodule HologramFeatureTests.ControlFlow.UnlessPage do
   def action(:vars_scoping_in_unless_body, params, component) do
     z = 3
 
+    # credo:disable-for-lines:4 /Credo.Check.Readability.ParenthesesInCondition|Credo.Check.Refactor.MatchInCondition/
     result =
       unless (
                x = 1
@@ -123,6 +127,7 @@ defmodule HologramFeatureTests.ControlFlow.UnlessPage do
   def action(:vars_scoping_in_else_body, params, component) do
     z = 3
 
+    # credo:disable-for-lines:4 /Readability.ParenthesesInCondition|Refactor.MatchInCondition|Refactor.UnlessWithElse/
     result =
       unless (
                x = 1
@@ -142,6 +147,7 @@ defmodule HologramFeatureTests.ControlFlow.UnlessPage do
     # The trailing params.expr keeps the condition dynamic so the Elixir 1.20 type checker
     # doesn't flag it as constant. It is never reached at runtime, because maybe_raise_error/1
     # raises first (the feature test always sets flag to true).
+    # credo:disable-for-next-line Credo.Check.Readability.ParenthesesInCondition
     unless (
              maybe_raise_error(params.flag)
              params.expr
@@ -157,6 +163,7 @@ defmodule HologramFeatureTests.ControlFlow.UnlessPage do
   end
 
   def action(:error_in_else_body, _params, _component) do
+    # credo:disable-for-next-line Credo.Check.Refactor.UnlessWithElse
     unless true do
       :a
     else

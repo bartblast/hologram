@@ -118,11 +118,11 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
 
   describe "__STACKTRACE__" do
     # The line `raise "boom"` sits on in app/pages/control_flow/try_page.ex.
-    @raise_line 352
+    @raise_line 357
 
     # The line `raise "bang"` sits on in app/pages/control_flow/try_page.ex -
     # the raise site reraise has to preserve, not the clause re-raising it.
-    @reraise_line 274
+    @reraise_line 277
 
     feature "holds the frame the error was raised in", %{session: session} do
       expected =
