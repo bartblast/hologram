@@ -88,6 +88,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module81
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module82
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module83
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module84
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
@@ -107,6 +108,17 @@ defmodule Hologram.Compiler.CallGraphTest do
   @format_mfas [{:io_lib, :format, 2}, {:io_lib_format, :print, 12}]
 
   @pretty_print {:io_lib_pretty, :print, 2}
+
+  # The functions of Module84 that call String.replace/3, by whether it can need String.replace/4.
+  @heavy_replace_mfas [
+    {Module84, :heavy_by_name, 3},
+    {Module84, :heavy_capture, 0},
+    {Module84, :heavy_empty_pattern, 1},
+    {Module84, :heavy_fun, 2},
+    {Module84, :heavy_list, 1},
+    {Module84, :heavy_pattern, 2}
+  ]
+  @light_replace_mfas [{Module84, :light_apply, 1}, {Module84, :light_literals, 1}]
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
@@ -1817,6 +1829,15 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_edge?(call_graph, {:lists, :reverse, 2}, callback_call_vertex())
     end
 
+    test "adds an edge from the option vertex of a ported function's rule to what the port calls",
+         %{
+           empty_call_graph: call_graph
+         } do
+      add_non_discoverable_edges(call_graph)
+
+      assert has_edge?(call_graph, option_vertex(:replace_args), {String, :replace, 4})
+    end
+
     test "adds edges to the option vertices from the by-name ones and the logger", %{
       empty_call_graph: call_graph
     } do
@@ -1824,6 +1845,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert option_edges(call_graph) == [
                {option_by_name_vertex(:pretty_print), option_vertex(:pretty_print)},
+               {option_by_name_vertex(:replace_args), option_vertex(:replace_args)},
                {option_by_name_vertex(:unknown_feature), option_vertex(:unknown_feature)},
                {{:logger, :_format_message, 2}, option_vertex(:pretty_print)}
              ]
@@ -4873,6 +4895,87 @@ defmodule Hologram.Compiler.CallGraphTest do
                MapSet.new([from])
     end
 
+    test "leads through the option vertices of a manually ported function with a waiting version" do
+      port = {String, :replace, 3}
+      compiled = {String, :replace, 4}
+
+      call_graph =
+        start()
+        |> add_non_discoverable_edges()
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> add_edge({MyModule, :action, 3}, port)
+        |> add_edge({MyModule, :action, 3}, option_vertex(:replace_args))
+        |> add_edge({MyModule, :action, 3}, {MyModule, :by_name, 1})
+        |> add_edge({MyModule, :by_name, 1}, option_by_name_vertex(:replace_args))
+        |> add_edge(port, compiled)
+        |> add_edge(compiled, callback_call_vertex())
+
+      async_mfas = list_async_mfas(call_graph)
+      copy_mfas = list_async_copy_mfas(call_graph, async_mfas)
+      mfa_sets = %{async_mfas: async_mfas, copy_mfas: copy_mfas, pausable_mfas: MapSet.new()}
+      waiting_graph = build_waiting_graph(call_graph, mfa_sets)
+
+      assert port in async_manually_ported_elixir_mfas()
+      assert Digraph.has_edge?(waiting_graph, {MyModule, :action, 3}, compiled)
+      assert Digraph.has_edge?(waiting_graph, {MyModule, :by_name, 1}, compiled)
+      refute Digraph.has_vertex?(waiting_graph, port)
+
+      refute waiting_graph
+             |> Digraph.vertices()
+             |> Enum.any?(&option_vertex?/1)
+
+      page_mfas = [{MyModule, :action, 3}, {MyModule, :by_name, 1}, compiled]
+
+      assert Compiler.list_page_copy_mfas(page_mfas, mfa_sets, waiting_graph) ==
+               MapSet.new([{MyModule, :by_name, 1}, compiled])
+    end
+
+    test "leads through an option vertex of a manually ported function to a compiled one that waits itself" do
+      port = {String, :replace, 3}
+      compiled = {String, :replace, 4}
+
+      call_graph =
+        start()
+        |> add_non_discoverable_edges()
+        |> add_edge({MyModule, :helper, 1}, port)
+        |> add_edge({MyModule, :helper, 1}, option_vertex(:replace_args))
+        |> add_edge({MyModule, :light_helper, 1}, port)
+        |> add_edge(port, compiled)
+        |> add_edge(compiled, {Task, :await, 1})
+
+      mfa_sets = %{
+        async_mfas: list_async_mfas(call_graph),
+        copy_mfas: MapSet.new(),
+        pausable_mfas: MapSet.new()
+      }
+
+      waiting_graph = build_waiting_graph(call_graph, mfa_sets)
+
+      assert Digraph.sorted_edges(waiting_graph) ==
+               Enum.sort([{{MyModule, :helper, 1}, compiled}, {compiled, {Task, :await, 1}}])
+    end
+
+    test "doesn't lead through a manually ported function without a waiting version" do
+      port = {IO, :inspect, 3}
+      helper = {MyModule, :helper, 1}
+
+      mfa_sets = %{
+        async_mfas: MapSet.new([{MyModule, :action, 3}]),
+        copy_mfas: MapSet.new([helper]),
+        pausable_mfas: MapSet.new()
+      }
+
+      waiting_graph =
+        start()
+        |> add_edge({MyModule, :action, 3}, port)
+        |> add_edge(port, helper)
+        |> build_waiting_graph(mfa_sets)
+
+      assert port in manually_ported_elixir_mfas()
+      refute port in async_manually_ported_elixir_mfas()
+      assert Digraph.sorted_edges(waiting_graph) == []
+    end
+
     test "leaves out the waiting functions the graph doesn't hold" do
       mfa_sets = %{
         async_mfas: MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}]),
@@ -5415,6 +5518,108 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result == MapSet.new([{MyModule, :neighbour, 1}])
     end
 
+    test "lists what a manually ported function with a waiting version calls for some args, but not the port" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      for vertex <- [option_vertex(:replace_args), option_by_name_vertex(:replace_args)] do
+        result =
+          start()
+          |> add_non_discoverable_edges()
+          |> add_edge({MyModule, :action, 3}, {String, :replace, 3})
+          |> add_edge({MyModule, :action, 3}, vertex)
+          |> add_edge({MyModule, :action, 3}, {MyModule, :literal_caller, 1})
+          |> add_edge({MyModule, :literal_caller, 1}, {String, :replace, 3})
+          |> add_edge({String, :replace, 3}, {String, :replace, 4})
+          |> add_edge({String, :replace, 4}, callback_call_vertex())
+          |> list_async_copy_mfas(async_mfas)
+
+        assert {String, :replace, 3} in async_manually_ported_elixir_mfas()
+        assert result == MapSet.new([{String, :replace, 4}])
+      end
+    end
+
+    test "lists a function that reaches a callback call only through the option vertex of a manually ported function" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_non_discoverable_edges()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 2})
+        |> add_edge({MyModule, :helper, 2}, {String, :replace, 3})
+        |> add_edge({MyModule, :helper, 2}, option_vertex(:replace_args))
+        |> add_edge({String, :replace, 4}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :helper, 2}, {String, :replace, 4}])
+    end
+
+    test "doesn't go through the option vertices of the other rules" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, option_vertex(:pretty_print))
+        |> add_edge(option_vertex(:pretty_print), {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "lists the functions of String that call the replacement function of String.replace/3",
+         %{
+           full_call_graph: full_call_graph
+         } do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      for mfa <- @heavy_replace_mfas do
+        call_graph =
+          full_call_graph
+          |> clone()
+          |> build_compiled_module(Module84)
+          |> add_edge({MyModule, :action, 3}, mfa)
+
+        copy_mfas = list_async_copy_mfas(call_graph, async_mfas)
+
+        graph = get_graph(call_graph)
+
+        reached_in_string =
+          Digraph.reachable(graph, [{String, :replace, 4}],
+            opaque_vertex?: &(not match?({String, _function, _arity}, &1))
+          )
+
+        callback_callers =
+          for {caller, _target} <- Digraph.incoming_edges(graph, callback_call_vertex()),
+              match?({String, _function, _arity}, caller),
+              caller in reached_in_string,
+              do: caller
+
+        assert {mfa, mfa in copy_mfas} == {mfa, true}
+        assert {String, :replace, 4} in copy_mfas
+        refute {String, :replace, 3} in copy_mfas
+
+        assert callback_callers != []
+        assert Enum.all?(callback_callers, &(&1 in copy_mfas))
+      end
+    end
+
+    test "lists nothing for calls of String.replace/3 with only string literals", %{
+      full_call_graph: full_call_graph
+    } do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      for mfa <- @light_replace_mfas do
+        result =
+          full_call_graph
+          |> clone()
+          |> build_compiled_module(Module84)
+          |> add_edge({MyModule, :action, 3}, mfa)
+          |> list_async_copy_mfas(async_mfas)
+
+        assert {mfa, result} == {mfa, MapSet.new()}
+      end
+    end
+
     test "doesn't list what only the Elixir body of Task.await/1 calls" do
       async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
 
@@ -5803,6 +6008,47 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
     end
 
+    test "goes through the option vertices of a manually ported function with a waiting version, but excludes them and the port" do
+      result =
+        start()
+        |> add_non_discoverable_edges()
+        |> add_edge({MyModule, :helper, 1}, {String, :replace, 3})
+        |> add_edge({MyModule, :helper, 1}, option_vertex(:replace_args))
+        |> add_edge({MyModule, :by_name, 1}, option_by_name_vertex(:replace_args))
+        |> add_edge({MyModule, :light_helper, 1}, {String, :replace, 3})
+        |> add_edge({String, :replace, 3}, {String, :replace, 4})
+        |> add_edge({String, :replace, 4}, {Task, :await, 1})
+        |> list_async_mfas()
+
+      assert {String, :replace, 3} in async_manually_ported_elixir_mfas()
+
+      assert result ==
+               MapSet.new([
+                 {MyModule, :by_name, 1},
+                 {MyModule, :helper, 1},
+                 {String, :replace, 4},
+                 {Task, :await, 1}
+               ])
+    end
+
+    # String.replace/4 goes over a list pattern with Enum.
+    test "includes a caller of String.replace/3 when an Enumerable implementation awaits, unless its args are string literals",
+         %{full_call_graph: full_call_graph} do
+      reduce = {Enumerable.MyModule, :reduce, 3}
+
+      result =
+        full_call_graph
+        |> clone()
+        |> build_compiled_module(Module84)
+        |> add_edge({Enumerable, :reduce, 3}, reduce)
+        |> add_edge(reduce, {Task, :await, 1})
+        |> list_async_mfas()
+
+      assert {String, :replace, 4} in result
+      assert {Module84, :heavy_list, 1} in result
+      assert Enum.filter(@light_replace_mfas, &(&1 in result)) == []
+    end
+
     test "excludes manually ported functions and what reaches Task.await/1 only through one" do
       result =
         start()
@@ -6092,6 +6338,29 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert {:io_lib_format, :print, 12} in result[ReachTest.TypeB]
       assert {:io_lib_pretty, :print, 2} in result[ReachTest.TypeB]
+    end
+
+    test "includes what a manually ported function calls only for some args for the types whose own code can need it",
+         %{client_protocols: client_protocols} do
+      modules =
+        Map.merge(reach_modules(), %{
+          ReachTest.Proto.TypeA => reach_impl(ReachTest.TypeA, [{String, :replace, 3}]),
+          ReachTest.Proto.TypeB =>
+            reach_impl(ReachTest.TypeB, [{String, :replace, 3}, option_vertex(:replace_args)]),
+          String => {%{}, [{:replace, 4, []}]}
+        })
+
+      call_graph =
+        modules
+        |> reach_full()
+        |> add_non_discoverable_edges()
+
+      entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
+
+      result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+
+      refute {String, :replace, 4} in result[ReachTest.TypeA]
+      assert {String, :replace, 4} in result[ReachTest.TypeB]
     end
 
     test "includes the gated code of a type that can need it when the runtime has the caller only",
@@ -7160,6 +7429,30 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       # The page doesn't use the struct type.
       refute {Module.safe_concat(Protocol1, Struct1), :my_fun, 1} in result
+    end
+
+    test "includes String.replace/4 only when a call of String.replace/3 can need it", %{
+      bundle_runtime_mfas: runtime_mfas,
+      full_call_graph: full_call_graph
+    } do
+      includes? = fn vertex, mfa ->
+        full_call_graph
+        |> clone()
+        |> build_compiled_module(Module84)
+        |> add_edge({Module14, :action, 3}, {Module84, :light_literals, 1})
+        |> add_edge({Module14, :template, 0}, Module39)
+        |> add_edge(vertex, mfa)
+        |> remove_manually_ported_mfas()
+        |> remove_runtime_mfas!(runtime_mfas)
+        |> list_page_mfas_with_analysis(Module14)
+        |> Enum.member?({String, :replace, 4})
+      end
+
+      mfas = @heavy_replace_mfas ++ @light_replace_mfas
+
+      # The page's own calls, then those of a component it renders.
+      assert Enum.filter(mfas, &includes?.({Module14, :action, 3}, &1)) == @heavy_replace_mfas
+      assert Enum.filter(mfas, &includes?.({Module39, :template, 0}, &1)) == @heavy_replace_mfas
     end
 
     test "excludes Hex MFAs" do
@@ -8524,6 +8817,25 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert Compiler.list_regex_scripts(runtime_mfas, pattern_makers) == []
     end
+
+    test "finds no regex in a page that calls String.replace/3", %{
+      full_call_graph: full_call_graph
+    } do
+      page_mfas =
+        full_call_graph
+        |> clone()
+        |> build_compiled_module(Module84)
+        |> add_edge({Module14, :action, 3}, {Module84, :heavy_pattern, 2})
+        |> remove_manually_ported_mfas()
+        |> list_page_mfas_with_analysis(Module14)
+
+      # Without it, the page would run no regex and the check below would prove nothing.
+      assert {Regex, :replace, 4} in page_mfas
+
+      pattern_makers = list_pattern_makers(full_call_graph)
+
+      assert Compiler.list_regex_scripts(page_mfas, pattern_makers) == []
+    end
   end
 
   describe "list_runtime_entry_mfas/0" do
@@ -8575,10 +8887,16 @@ defmodule Hologram.Compiler.CallGraphTest do
         {"erts/scheduler.mjs", "erlang.hibernate/3"}
       ]
 
-      assert called_for_blocks -- calls == []
+      # The callers of the port that calls it ship it (see @manually_ported_elixir_mfa_edges in
+      # Hologram.Compiler.CallGraph).
+      shipped_by_callers = [{"elixir/string.mjs", "binary.match/2"}]
+
+      exempt = called_for_blocks ++ shipped_by_callers
+
+      assert exempt -- calls == []
 
       assert Enum.reject(calls, fn {_path, mfa} = call ->
-               call in called_for_blocks or MapSet.member?(entry_mfas, mfa)
+               call in exempt or MapSet.member?(entry_mfas, mfa)
              end) == []
     end
   end
@@ -8650,6 +8968,11 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {:erlang, :unregister, 1} in result
       refute {:erts_internal, :group_leader, 2} in result
       refute {:io, :put_chars, 2} in result
+    end
+
+    # Only a page or a component whose call of String.replace/3 can need it pays for it.
+    test "excludes the function the port of String.replace/3 calls", %{runtime_mfas: result} do
+      refute {String, :replace, 4} in result
     end
 
     # Only an app whose code reaches a function of IO.ANSI that returns escape codes pays for it.
@@ -9321,6 +9644,35 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> Enum.sort()
 
     assert defined_module_names == ported_module_names
+  end
+
+  describe "async_manually_ported_elixir_mfas/0" do
+    test "lists manually ported functions" do
+      result = async_manually_ported_elixir_mfas()
+
+      assert {String, :replace, 3} in result
+      assert result -- manually_ported_elixir_mfas() == []
+    end
+
+    # A port listed here without its waiting version in PortedFunctions would run its plain version.
+    test "lists the functions whose waiting version is registered" do
+      ported_functions_js =
+        [Reflection.root_dir(), "assets", "js", "ported_functions.mjs"]
+        |> Path.join()
+        |> File.read!()
+
+      registered =
+        ~r/ManuallyPorted\w+\["([^"]+)@async\/(\d+)"\]/
+        |> Regex.scan(ported_functions_js, capture: :all_but_first)
+        |> Enum.map(fn [function, arity] -> {function, String.to_integer(arity)} end)
+
+      listed =
+        Enum.map(async_manually_ported_elixir_mfas(), fn {_module, function, arity} ->
+          {to_string(function), arity}
+        end)
+
+      assert Enum.sort(registered) == Enum.sort(listed)
+    end
   end
 
   test "async_ported_erlang_mfas/0" do
@@ -10792,6 +11144,44 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
 
       assert Enum.filter(1..3, &reaches?.({Module5, :my_fun, &1})) == [3]
+    end
+
+    test "reaches :binary.match/2 from the callers of String.contains?/2", %{
+      full_call_graph: full_call_graph,
+      module_info_plt: module_info_plt
+    } do
+      graph =
+        full_call_graph
+        |> clone()
+        |> add_edge({Module5, :my_fun, 1}, {String, :trim, 1})
+        |> add_edge({Module5, :my_fun, 2}, {String, :contains?, 2})
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+
+      reaches? = fn mfa ->
+        {:binary, :match, 2} in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+      end
+
+      assert Enum.filter(1..2, &reaches?.({Module5, :my_fun, &1})) == [2]
+    end
+
+    test "reaches String.replace/4 only from the callers of String.replace/3 that can need it", %{
+      full_call_graph: full_call_graph,
+      module_info_plt: module_info_plt
+    } do
+      graph =
+        full_call_graph
+        |> clone()
+        |> build_compiled_module(Module84)
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+
+      reaches? = fn mfa ->
+        {String, :replace, 4} in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+      end
+
+      mfas = @heavy_replace_mfas ++ @light_replace_mfas
+      assert Enum.filter(mfas, reaches?) == @heavy_replace_mfas
     end
 
     test "reaches :io.put_chars/2 from the callers of Process.group_leader/2, but not of Process.group_leader/0",

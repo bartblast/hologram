@@ -114,7 +114,7 @@ defmodule Hologram.Compiler do
 
   # The private functions the manually ported Elixir functions raise a FunctionClauseError for, as the
   # server does. Their clause heads are rendered too.
-  @clause_error_private_functions [{String.Tokenizer, :continue}]
+  @clause_error_private_functions [{String, :list_contains?}, {String.Tokenizer, :continue}]
 
   # The manually ported modules whose clause heads aren't rendered. The ones of String.Unicode take
   # 0.8 KB on every page, and its callers only give it binaries, which its functions always take.

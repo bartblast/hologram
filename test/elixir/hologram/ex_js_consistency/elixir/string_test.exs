@@ -9,6 +9,18 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
 
   @moduletag :consistency
 
+  # Returns the modules and names of the error's frames, up to this function's.
+  defp contains_error_frames(patterns) do
+    String.contains?("abc", wrap_term(patterns))
+  rescue
+    _error ->
+      frames =
+        Enum.map(__STACKTRACE__, fn {module, function, _args, _location} -> {module, function} end)
+
+      index = Enum.find_index(frames, &(&1 == {__MODULE__, :contains_error_frames}))
+      Enum.take(frames, index + 1)
+  end
+
   describe "contains?/2, with a single pattern" do
     test "returns true when pattern is found" do
       assert String.contains?("hello world", "world")
@@ -95,6 +107,40 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
     test "invalid byte pattern not found in a text subject" do
       refute String.contains?("false", ["x", <<255>>])
     end
+
+    test "doesn't check the patterns after an empty one" do
+      assert String.contains?("abc", wrap_term(["", :a]))
+    end
+
+    test "skips a pattern longer than the subject" do
+      assert String.contains?("abc", ["abcd", "b"])
+    end
+
+    test "skips a non-binary bitstring longer than the subject" do
+      assert String.contains?("a", wrap_term([<<0b101010101::9>>, "a"]))
+    end
+
+    test "returns false when every pattern is longer than the subject" do
+      refute String.contains?("a", wrap_term([<<0b101010101::9>>, "ab"]))
+    end
+  end
+
+  describe "contains?/2, with a compiled pattern" do
+    test "returns true when a pattern of one string is found" do
+      assert String.contains?("hello world", :binary.compile_pattern("world"))
+    end
+
+    test "returns false when a pattern of one string is not found" do
+      refute String.contains?("hello world", :binary.compile_pattern("xyz"))
+    end
+
+    test "returns true when a pattern of several strings is found" do
+      assert String.contains?("hello world", :binary.compile_pattern(["xyz", "world"]))
+    end
+
+    test "returns false when a pattern of several strings is not found" do
+      refute String.contains?("hello world", :binary.compile_pattern(["xyz", "abc"]))
+    end
   end
 
   describe "contains?/2, error cases" do
@@ -164,6 +210,38 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
       end
     end
 
+    # The attempted function clauses come from the clause heads the runtime script
+    # registers at bundle load, which unit tests don't run, so the JavaScript twin
+    # asserts the message without them.
+    test "raises FunctionClauseError when pattern list is improper" do
+      expected_msg =
+        build_function_clause_error_msg("String.list_contains?/4", ["abc", 3, "b", ["a"]], [
+          "defp list_contains?(string, size, -[head | tail]-, acc)",
+          "defp list_contains?(_string, _size, -[]-, -[]-)",
+          "defp list_contains?(string, _size, -[]-, contents)"
+        ])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        String.contains?("abc", wrap_term(["a" | "b"]))
+      end
+    end
+
+    # The attempted function clauses come from the clause heads the runtime script
+    # registers at bundle load, which unit tests don't run, so the JavaScript twin
+    # asserts the message without them.
+    test "raises FunctionClauseError when the tail of the pattern list is not a bitstring" do
+      expected_msg =
+        build_function_clause_error_msg("String.list_contains?/4", ["abc", 3, :b, ["y", "x"]], [
+          "defp list_contains?(string, size, -[head | tail]-, acc)",
+          "defp list_contains?(_string, _size, -[]-, -[]-)",
+          "defp list_contains?(string, _size, -[]-, contents)"
+        ])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        String.contains?("abc", wrap_term(["x", "longer", "y" | :b]))
+      end
+    end
+
     test "error frame carries args" do
       arg = wrap_term(:abc)
 
@@ -198,6 +276,23 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
       assert location[:error_info] == %{module: :erl_erts_errors}
     end
 
+    test "error frame carries the patterns that fit in the subject, reversed, for an invalid pattern element" do
+      arg = wrap_term(["longer", "a", <<1::3>>, "yy"])
+
+      top_frame =
+        try do
+          String.contains?("abc", arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      # The server implements this function in Elixir code that searches with binary:match/2, so its frame
+      # location also carries the corresponding file and line, which the
+      # client doesn't mirror.
+      assert {:binary, :match, ["abc", ["yy", <<1::3>>, "a"]], location} = wrap_term(top_frame)
+      assert location[:error_info] == %{module: :erl_stdlib_errors}
+    end
+
     test "error frame carries args and error_info for an invalid pattern type" do
       arg = wrap_term(1)
 
@@ -213,6 +308,39 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
       # client doesn't mirror.
       assert {:binary, :match, ["abc", 1], location} = wrap_term(top_frame)
       assert location[:error_info] == %{module: :erl_stdlib_errors}
+    end
+  end
+
+  describe "contains?/2, error has the frames of the functions that led to it" do
+    test "invalid pattern" do
+      assert contains_error_frames(1) == [
+               {:binary, :match},
+               {String, :contains?},
+               {__MODULE__, :contains_error_frames}
+             ]
+    end
+
+    test "non-bitstring pattern element" do
+      assert contains_error_frames(["a", :b]) == [
+               {:erlang, :byte_size},
+               {String, :list_contains?},
+               {__MODULE__, :contains_error_frames}
+             ]
+    end
+
+    test "non-binary bitstring pattern element" do
+      assert contains_error_frames(["a", <<1::3>>]) == [
+               {:binary, :match},
+               {String, :list_contains?},
+               {__MODULE__, :contains_error_frames}
+             ]
+    end
+
+    test "improper pattern list" do
+      assert contains_error_frames(["a" | :b]) == [
+               {String, :list_contains?},
+               {__MODULE__, :contains_error_frames}
+             ]
     end
   end
 

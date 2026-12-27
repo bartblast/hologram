@@ -163,6 +163,45 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       assert fixed_call_signs(mfa, [:unknown, :unknown]) == [option: :pretty_print]
     end
 
+    test "String.replace/3 with string literals" do
+      for {pattern, replacement} <- [{"a", "b"}, {"a", ""}, {"ą", "ć"}] do
+        args = [:unknown, {:fixed, pattern}, {:fixed, replacement}]
+        assert fixed_call_signs({String, :replace, 3}, args) == []
+      end
+
+      # The port raises the error of a wrong subject.
+      args = [{:fixed, :abc}, {:fixed, "a"}, {:fixed, "b"}]
+      assert fixed_call_signs({String, :replace, 3}, args) == []
+    end
+
+    test "String.replace/3 with other args" do
+      for {pattern, replacement} <- [
+            {:unknown, {:fixed, "b"}},
+            {{:fixed, "a"}, :unknown},
+            {{:fixed, ""}, {:fixed, "b"}},
+            {{:fixed, ["a", "b"]}, {:fixed, "c"}},
+            {{:list, [:unknown]}, {:fixed, "c"}},
+            {{:fixed, <<1::3>>}, {:fixed, "b"}},
+            {{:fixed, :a}, {:fixed, "b"}},
+            {{:fixed, "a"}, {:fixed, nil}},
+            {{:fixed, "a"}, {:fixed, <<1::3>>}}
+          ] do
+        args = [{:fixed, "abc"}, pattern, replacement]
+
+        assert {args, fixed_call_signs({String, :replace, 3}, args)} ==
+                 {args, [option: :replace_args]}
+      end
+    end
+
+    test "a captured String.replace/3" do
+      args = List.duplicate(:unknown, 3)
+      assert fixed_call_signs({String, :replace, 3}, args) == [option: :replace_args]
+    end
+
+    test "String.replace/4" do
+      assert fixed_call_signs({String, :replace, 4}, List.duplicate(:unknown, 4)) == []
+    end
+
     test "a function that isn't guarded" do
       assert fixed_call_signs({:io_lib, :write, 1}, [:unknown]) == []
       assert fixed_call_signs({:io_lib_format, :fwrite_g, 1}, [:unknown]) == []
@@ -309,6 +348,18 @@ defmodule Hologram.Compiler.FixedOptionsTest do
                [option_by_name: :unknown_feature]
     end
 
+    test "of String.replace/3" do
+      name = {:fixed, :replace}
+      literals = [:unknown, {:fixed, "a"}, {:fixed, "b"}]
+
+      assert call_signs(@caller, :unknown, name, literals) == []
+      assert call_signs(@caller, :unknown, name, :unknown) == [option_by_name: :replace_args]
+      assert call_signs(@caller, :unknown, name, [:unknown]) == []
+
+      assert call_signs(@caller, :unknown, name, List.duplicate(:unknown, 3)) ==
+               [option_by_name: :replace_args]
+    end
+
     test "with another arity or name" do
       assert call_signs(@caller, :unknown, {:fixed, :format}, List.duplicate(:unknown, 4)) == []
       assert call_signs(@caller, :unknown, {:fixed, :my_name}, [:unknown]) == []
@@ -359,6 +410,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
            ]
 
     assert {:io_lib, :format, 2} in guarded_functions(:pretty_print)
+    assert guarded_functions(:replace_args) == [{String, :replace, 3}]
   end
 
   describe "module_signs/2" do
@@ -376,6 +428,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
     test "other atoms" do
       assert module_signs(@caller, :io_lib_pretty) == []
       assert module_signs(@caller, nil) == []
+      assert module_signs(@caller, String) == []
     end
 
     test "in a module of the same rule" do
@@ -386,6 +439,20 @@ defmodule Hologram.Compiler.FixedOptionsTest do
   end
 
   describe "named_call_signs/3" do
+    test "String.replace/3 run by its name" do
+      signs = fn args ->
+        named_args = [{:fixed, String}, {:fixed, :replace}, args]
+
+        {:erlang, :apply, 3}
+        |> split_named(named_args)
+        |> Enum.flat_map(&named_call_signs(@caller, &1, []))
+      end
+
+      assert signs.({:list, [:unknown, {:fixed, "a"}, {:fixed, "b"}]}) == []
+      assert signs.({:list, [:unknown, :unknown, {:fixed, "b"}]}) == [option: :replace_args]
+      assert signs.(:unknown) == [option: :replace_args]
+    end
+
     test "known name" do
       named_call = {:unknown, {:fixed, :format}, :unknown}
       assert named_call_signs(@caller, named_call, [:info]) == [option_by_name: :pretty_print]
@@ -402,7 +469,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
   end
 
   test "rules/0" do
-    assert Enum.sort(rules()) == [:pretty_print, :unknown_feature]
+    assert Enum.sort(rules()) == [:pretty_print, :replace_args, :unknown_feature]
   end
 
   test "source_function/2" do
