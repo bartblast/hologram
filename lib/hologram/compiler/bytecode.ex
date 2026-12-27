@@ -155,7 +155,9 @@ defmodule Hologram.Compiler.Bytecode do
        the function's constants or in a map its instructions build (see
        `Hologram.Compiler.Bytecode.ErrorInfoFormatters`), to the calls of a function that calls
        `erlang:error/3`, each function a call of one in `Hologram.Compiler.MFARunners` names and
-       each one those run in turn (see `Hologram.Compiler.Bytecode.NamedTargets`), what a function gives OTP to run (see
+       each one those run in turn (see `Hologram.Compiler.Bytecode.NamedTargets`), the
+       `module_info/0,1` of a module whose info the function asks for in another way (see
+       `Hologram.Compiler.Bytecode.ModuleInfoCalls`), what a function gives OTP to run (see
        `Hologram.Compiler.Bytecode.OtpTargets`), the function that starts each server the
        function names that the client starts on demand, like `kernel_sup` (see
        `Hologram.Compiler.Bytecode.OnDemandServers`), and the rules whose option code the function
@@ -178,6 +180,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.ErrorInfoFormatters
   alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Bytecode.ModuleInfoCalls
   alias Hologram.Compiler.Bytecode.NamedTargets
   alias Hologram.Compiler.Bytecode.OnDemandServers
   alias Hologram.Compiler.Bytecode.OptionCalls
@@ -295,7 +298,10 @@ defmodule Hologram.Compiler.Bytecode do
   calls each function it names, and each one those run in turn, when the instructions show it (see
   `Hologram.Compiler.Bytecode.NamedTargets`), and one that calls `erlang:error/3` the formatters its
   error_info options name, as literals or in maps built at runtime whose instructions show the
-  formatter (see `Hologram.Compiler.Bytecode.ErrorInfoFormatters`). A function that can need the
+  formatter (see `Hologram.Compiler.Bytecode.ErrorInfoFormatters`). A function that asks for a
+  module's info with `erlang:get_module_info/1,2` or `__info__/1` also calls the module's
+  `module_info/0` or `module_info/1`, which brings the info into the bundle (see
+  `Hologram.Compiler.Bytecode.ModuleInfoCalls`). A function that can need the
   code only some option values need has a sign of it among its calls (see
   `Hologram.Compiler.Bytecode.OptionCalls`). With pausable execution on, a function that names a
   server the client starts on demand, like `kernel_sup`, also calls the function that starts it (see
@@ -473,10 +479,12 @@ defmodule Hologram.Compiler.Bytecode do
   defp function_calls(function, module_context, exports, table) do
     {_js, context} = compile_function(function, module_context, exports, table, :plain)
 
+    named_calls = MapSet.union(context.calls, named_targets(function, context))
+
     calls =
-      context.calls
+      named_calls
       |> MapSet.union(error_info_formatters(function, context))
-      |> MapSet.union(named_targets(function, context))
+      |> MapSet.union(module_info_calls(function, named_calls))
       |> MapSet.union(server_starters(function))
       |> MapSet.union(otp_targets(function))
 
@@ -492,6 +500,18 @@ defmodule Hologram.Compiler.Bytecode do
       function.body
       |> ErrorInfoFormatters.list(context.module)
       |> Enum.into(context.error_info_formatters)
+    else
+      MapSet.new()
+    end
+  end
+
+  # The module_info/0,1 of the modules whose info this function asks for in another way, which bring
+  # the info into the bundle. The calls are the ones it makes and names.
+  defp module_info_calls(function, calls) do
+    if Enum.any?(calls, &ModuleInfoCalls.module_info_call?/1) do
+      function
+      |> ModuleInfoCalls.list()
+      |> MapSet.new()
     else
       MapSet.new()
     end

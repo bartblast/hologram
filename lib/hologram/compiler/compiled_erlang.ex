@@ -66,6 +66,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Receives,
     Bytecode.Instructions.Records,
     LambdaMatching,
+    Bytecode.ModuleInfoCalls,
     Bytecode.NamedTargets,
     Bytecode.OnDemandServers,
     Bytecode.OptionCalls,

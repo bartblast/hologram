@@ -2013,6 +2013,58 @@ defmodule Hologram.Compiler.BytecodeTest do
              end)
     end
 
+    test "module_info/0,1 of a module whose info a function asks for in another way" do
+      assert calls("""
+             -export([all/0, item/1, key/0, own_key/0, unknown_key/1, unknown_module/1]).
+             all() -> erlang:get_module_info(lists).
+             item(X) -> [erlang:get_module_info(lists, X)].
+             key() -> 'Elixir.Enum':'__info__'(md5).
+             own_key() -> 'Elixir.Enum':'__info__'(functions).
+             unknown_key(K) -> 'Elixir.Enum':'__info__'(K).
+             unknown_module(M) -> erlang:get_module_info(M).
+             """) == %{
+               {:all, 0} => [{:erlang, :get_module_info, 1}, {:lists, :module_info, 0}],
+               {:item, 1} => [{:erlang, :get_module_info, 2}, {:lists, :module_info, 1}],
+               {:key, 0} => [{Enum, :__info__, 1}, {Enum, :module_info, 1}],
+               {:own_key, 0} => [{Enum, :__info__, 1}],
+               {:unknown_key, 1} => [{Enum, :__info__, 1}, {Enum, :module_info, 1}],
+               {:unknown_module, 1} => [{:erlang, :get_module_info, 1}]
+             }
+    end
+
+    test "module_info/1 of a module whose __info__/1 a function makes a fun of or names" do
+      assert calls("""
+             -export([fun_of/1, named/0]).
+             fun_of(L) -> lists:map(fun 'Elixir.Enum':'__info__'/1, L).
+             named() -> timer:tc('Elixir.Enum', '__info__', [md5]).
+             """) == %{
+               {:fun_of, 1} => [
+                 {Enum, :__info__, 1},
+                 {Enum, :module_info, 1},
+                 {:lists, :map, 2}
+               ],
+               {:named, 0} => [
+                 {Enum, :__info__, 1},
+                 {Enum, :module_info, 1},
+                 {:timer, :tc, 3}
+               ]
+             }
+    end
+
+    test "no module_info/0,1 for the bodies of module_info/0,1 and __info__/1" do
+      {_module, binary, _path} = :code.get_object_code(Module1)
+      calls = list_calls(BeamFile.read(binary))
+
+      for {function, info_arity} <- [
+            {{:__info__, 1}, 2},
+            {{:module_info, 0}, 1},
+            {{:module_info, 1}, 2}
+          ] do
+        assert MapSet.member?(calls[function], {:erlang, :get_module_info, info_arity})
+        refute MapSet.member?(calls[function], {Module1, :module_info, info_arity - 1})
+      end
+    end
+
     test "signs that a function can need option code" do
       assert calls("""
              -export([by_name/2, heavy/1, light/1]).
