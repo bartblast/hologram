@@ -12,6 +12,7 @@ import {
   assertCallbackCantWaitError,
   assertPortOnceInTrace,
   asyncFunFixture,
+  clauseFunFixture,
   waitingFunFixture,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
@@ -27,6 +28,7 @@ import {
   DEEP_NESTING,
   deepIolistFixture,
   deepTermFixture,
+  defineFunctionFixture,
   defineRuntimeGlobals,
   freshAtomName,
   nativeRecordFixture,
@@ -1085,7 +1087,7 @@ describe("Erlang", () => {
 
     describe("function captures", () => {
       const buildCapture = (module, name, arity) =>
-        Type.functionCapture(module, name, arity, [], contextFixture());
+        Type.functionCapture(module, name, arity, contextFixture());
 
       it("Elixir function", () => {
         assertEncoded(
@@ -1149,10 +1151,6 @@ describe("Erlang", () => {
         ...initPidBytes,
       ];
 
-      beforeEach(() => {
-        ERTS.funSequence.reset();
-      });
-
       it("compiled, without env", () => {
         assertEncoded(buildCompiledFun(0, 1, []), [
           131,
@@ -1207,90 +1205,28 @@ describe("Erlang", () => {
         ]);
       });
 
-      it("interpreted, without env", () => {
-        const fun = Type.anonymousFunction(
-          2,
+      it("compiled, with numbers over 31 bits", () => {
+        const fun = Type.compiledFunction(
+          Type.atom("u"),
+          "-a/2-fun-0-",
+          0,
+          2 ** 31 + 1,
+          2 ** 31 + 1,
           [],
-          contextFixture({module: "M"}),
+          (...args) => Type.tuple(args),
         );
 
         assertEncoded(fun, [
           131,
           112,
-          ...[0, 0, 0, 73],
-          2,
-          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
-          ...[0, 0, 0, 1],
-          ...[0, 0, 0, 0],
-          ...[119, 8, 69, 108, 105, 120, 105, 114, 46, 77],
-          ...[97, 1],
-          ...[97, 1],
-          ...initPidBytes,
-        ]);
-      });
-
-      it("interpreted, with env", () => {
-        const fun = Type.anonymousFunction(
+          ...[0, 0, 0, 72],
           0,
-          [],
-          contextFixture({module: "M", vars: {x: integer1, y: atomB}}),
-        );
-
-        assertEncoded(fun, [
-          131,
-          112,
-          ...[0, 0, 0, 78],
-          0,
-          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
-          ...[0, 0, 0, 1],
-          ...[0, 0, 0, 2],
-          ...[119, 8, 69, 108, 105, 120, 105, 114, 46, 77],
-          ...[97, 1],
-          ...[97, 1],
-          ...initPidBytes,
-          ...[97, 1],
-          ...[119, 1, 98],
-        ]);
-      });
-
-      it("interpreted, with a number over 31 bits", () => {
-        ERTS.funSequence.advanceTo(2 ** 31);
-
-        const fun = Type.anonymousFunction(
-          0,
-          [],
-          contextFixture({module: "M"}),
-        );
-
-        assertEncoded(fun, [
-          131,
-          112,
-          ...[0, 0, 0, 79],
-          0,
-          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 1],
+          ...[0, 0, 0, 0, 128, 0, 0, 1, 0, 0, 0, 0, 128, 0, 0, 1],
           ...[128, 0, 0, 1],
           ...[0, 0, 0, 0],
-          ...[119, 8, 69, 108, 105, 120, 105, 114, 46, 77],
+          ...[119, 1, 117],
           ...[98, 128, 0, 0, 1],
           ...[98, 128, 0, 0, 1],
-          ...initPidBytes,
-        ]);
-      });
-
-      it("interpreted, defined outside of any module", () => {
-        const fun = Type.anonymousFunction(0, [], Interpreter.buildContext());
-
-        assertEncoded(fun, [
-          131,
-          112,
-          ...[0, 0, 0, 68],
-          0,
-          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
-          ...[0, 0, 0, 1],
-          ...[0, 0, 0, 0],
-          ...[119, 3, 110, 105, 108],
-          ...[97, 1],
-          ...[97, 1],
           ...initPidBytes,
         ]);
       });
@@ -3228,8 +3164,8 @@ describe("Erlang", () => {
     });
 
     it("long lists, compound items", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
-      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
+      const fun2 = clauseFunFixture(0, [], contextFixture());
       const mapA1 = Type.map([[Type.atom("a"), Type.integer(1)]]);
       const mapA2 = Type.map([[Type.atom("a"), Type.integer(2)]]);
       const nestedList = Type.list([Type.list([Type.integer(1)])]);
@@ -3885,26 +3821,25 @@ describe("Erlang", () => {
     });
 
     it("atom < function (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
 
       assertBoxedTrue(testedFun(atomA, fun1));
     });
 
     it("reference < function (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
       const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
 
       assertBoxedTrue(testedFun(reference, fun1));
     });
 
     it("local function < capture (always)", () => {
-      const closure = Type.anonymousFunction(0, [], contextFixture());
+      const closure = clauseFunFixture(0, [], contextFixture());
 
       const capture = Type.functionCapture(
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -3916,7 +3851,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -3924,7 +3858,6 @@ describe("Erlang", () => {
         ":lists",
         "sort",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4364,34 +4297,33 @@ describe("Erlang", () => {
 
     it("equal tuples holding a map with function keys", () => {
       const map = Type.map([
-        [Type.anonymousFunction(0, [], contextFixture()), integer1],
-        [Type.anonymousFunction(0, [], contextFixture()), integer2],
+        [clauseFunFixture(0, [], contextFixture()), integer1],
+        [clauseFunFixture(0, [], contextFixture()), integer2],
       ]);
 
       assertBoxedTrue(testedFun(Type.tuple([map]), Type.tuple([map])));
     });
 
     it("atom =< function (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
 
       assertBoxedTrue(testedFun(atomA, fun1));
     });
 
     it("reference =< function (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
       const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
 
       assertBoxedTrue(testedFun(reference, fun1));
     });
 
     it("local function =< capture (always)", () => {
-      const closure = Type.anonymousFunction(0, [], contextFixture());
+      const closure = clauseFunFixture(0, [], contextFixture());
 
       const capture = Type.functionCapture(
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4403,7 +4335,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4411,7 +4342,6 @@ describe("Erlang", () => {
         ":lists",
         "sort",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4746,26 +4676,25 @@ describe("Erlang", () => {
     });
 
     it("function > atom (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
 
       assertBoxedTrue(testedFun(fun1, atomA));
     });
 
     it("function > reference (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
       const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
 
       assertBoxedTrue(testedFun(fun1, reference));
     });
 
     it("capture > local function (always)", () => {
-      const closure = Type.anonymousFunction(0, [], contextFixture());
+      const closure = clauseFunFixture(0, [], contextFixture());
 
       const capture = Type.functionCapture(
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4777,7 +4706,6 @@ describe("Erlang", () => {
         ":lists",
         "sort",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4785,7 +4713,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4959,34 +4886,33 @@ describe("Erlang", () => {
 
     it("equal tuples holding a map with function keys", () => {
       const map = Type.map([
-        [Type.anonymousFunction(0, [], contextFixture()), integer1],
-        [Type.anonymousFunction(0, [], contextFixture()), integer2],
+        [clauseFunFixture(0, [], contextFixture()), integer1],
+        [clauseFunFixture(0, [], contextFixture()), integer2],
       ]);
 
       assertBoxedTrue(testedFun(Type.tuple([map]), Type.tuple([map])));
     });
 
     it("function >= atom (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
 
       assertBoxedTrue(testedFun(fun1, atomA));
     });
 
     it("function >= reference (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
       const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
 
       assertBoxedTrue(testedFun(fun1, reference));
     });
 
     it("capture >= local function (always)", () => {
-      const closure = Type.anonymousFunction(0, [], contextFixture());
+      const closure = clauseFunFixture(0, [], contextFixture());
 
       const capture = Type.functionCapture(
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4998,7 +4924,6 @@ describe("Erlang", () => {
         ":lists",
         "sort",
         1,
-        [],
         contextFixture(),
       );
 
@@ -5006,7 +4931,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -5365,7 +5289,7 @@ describe("Erlang", () => {
   describe("apply/2", () => {
     const apply = Erlang["apply/2"];
 
-    const funNoArgs = Type.anonymousFunction(
+    const funNoArgs = clauseFunFixture(
       0,
       [
         {
@@ -5377,7 +5301,7 @@ describe("Erlang", () => {
       contextFixture(),
     );
 
-    const funSingleArg = Type.anonymousFunction(
+    const funSingleArg = clauseFunFixture(
       1,
       [
         {
@@ -5389,7 +5313,7 @@ describe("Erlang", () => {
       contextFixture(),
     );
 
-    const funMultipleArgs = Type.anonymousFunction(
+    const funMultipleArgs = clauseFunFixture(
       2,
       [
         {
@@ -5959,7 +5883,7 @@ describe("Erlang", () => {
     });
 
     it("raises ArgumentError if the first argument is a map with an anonymous function under the function name", () => {
-      const anonFun = Type.anonymousFunction(
+      const anonFun = clauseFunFixture(
         0,
         [
           {
@@ -11064,20 +10988,6 @@ describe("Erlang", () => {
           Uint8Array.from(expected),
         );
       });
-
-      // Such funs are encoded with their uniq as the index and the old uniq, so no lambda has them.
-      it("decodes a fun of the Elixir-to-JS compiler as a fun without code", () => {
-        const fun = Type.anonymousFunction(
-          1,
-          [],
-          contextFixture({module: "M"}),
-        );
-
-        const result = binary_to_term(Erlang["term_to_binary/1"](fun));
-
-        assert.strictEqual(result.lambda, Interpreter.PENDING_LAMBDA);
-        assert.isFalse(Interpreter.isEqual(result, fun));
-      });
     });
 
     describe("native records", () => {
@@ -15455,9 +15365,181 @@ describe("Erlang", () => {
       ]);
     });
 
+    it("uses the last error_info when several are given", () => {
+      CallStack.push(buildCallerFrame());
+
+      const errorInfo = Type.map([[Type.atom("b"), Type.integer(1)]]);
+
+      const options = Type.list([
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+        Type.tuple([Type.atom("error_info"), errorInfo]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...buildCallerFrame(), errorInfo},
+      ]);
+    });
+
     it("ignores options other than error_info", () => {
       CallStack.push(buildCallerFrame());
       const options = Type.list([Type.atom("my_option")]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores tuples other than error_info", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([Type.atom("bad"), Type.atom("tuple")]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info that is not a map", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([Type.atom("error_info"), Type.atom("not_map")]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info given before an invalid option", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+        Type.atom("bad"),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info given after an invalid option", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.atom("bad"),
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info given before error_info that is not a map", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+        Type.tuple([Type.atom("error_info"), Type.atom("not_map")]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info given after error_info that is not a map", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([Type.atom("error_info"), Type.atom("not_map")]),
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info in an improper list", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.improperList([
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+        Type.atom("x"),
+      ]);
 
       let caught;
 
@@ -18248,6 +18330,7 @@ describe("Erlang", () => {
       "name",
       "arity",
       "env",
+      "refc",
       "type",
     ];
 
@@ -18273,19 +18356,15 @@ describe("Erlang", () => {
         name: Type.atom(name),
         arity: Type.integer(arity),
         env: Type.list(),
+        refc: Type.atom("undefined"),
         type: Type.atom("external"),
       });
-
-    beforeEach(() => {
-      ERTS.funSequence.reset();
-    });
 
     it("external function, arity 0", () => {
       const fun = Type.functionCapture(
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_0",
         0,
-        [],
         contextFixture(),
       );
 
@@ -18302,7 +18381,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_1",
         1,
-        [],
         contextFixture(),
       );
 
@@ -18319,7 +18397,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_2",
         2,
-        [],
         contextFixture(),
       );
 
@@ -18332,31 +18409,20 @@ describe("Erlang", () => {
     });
 
     it("external function, Erlang module", () => {
-      const fun = Type.functionCapture(
-        ":erlang",
-        "abs",
-        1,
-        [],
-        contextFixture(),
-      );
+      const fun = Type.functionCapture(":erlang", "abs", 1, contextFixture());
 
       assertExternalItems(fun, Type.atom("erlang"), "abs", 1);
     });
 
     it("local function, arity 0, empty env", () => {
-      const fun = Type.anonymousFunction(
-        0,
-        [
-          {
-            params: (_context) => [],
-            guards: [],
-            body: (_context) => Type.integer(123),
-          },
-        ],
-        contextFixture({
-          module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
-        }),
+      const fun = Type.compiledFunction(
+        Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
         "-test fun_info/2 local function, arity 0, empty env/1-fun-0-",
+        0,
+        0,
+        1,
+        [],
+        () => Type.integer(123),
       );
 
       assertItems(fun, {
@@ -18364,40 +18430,34 @@ describe("Erlang", () => {
         module: Type.alias(
           "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         ),
-        new_index: Type.integer(1),
+        new_index: Type.integer(0),
         new_uniq: Type.bitstring([
           Type.bitstringSegment(Type.integer(1), {
             type: "integer",
             size: Type.integer(128),
           }),
         ]),
-        index: Type.integer(1),
+        index: Type.integer(0),
         uniq: Type.integer(1),
         name: Type.atom(
           "-test fun_info/2 local function, arity 0, empty env/1-fun-0-",
         ),
         arity: Type.integer(0),
         env: Type.list(),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
 
     it("local function, arity 1, closure reference", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.variablePattern("x")],
-            guards: [],
-            body: (context) =>
-              Erlang["+/2"](context.vars.x, context.vars.my_var),
-          },
-        ],
-        contextFixture({
-          module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
-          vars: {my_var: Type.integer(123)},
-        }),
+      const fun = Type.compiledFunction(
+        Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
         "-test fun_info/2 local function, arity 1, closure reference/1-fun-0-",
+        1,
+        0,
+        1,
+        [Type.integer(123)],
+        (x, myVar) => Erlang["+/2"](x, myVar),
       );
 
       assertItems(fun, {
@@ -18405,49 +18465,35 @@ describe("Erlang", () => {
         module: Type.alias(
           "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         ),
-        new_index: Type.integer(1),
+        new_index: Type.integer(0),
         new_uniq: Type.bitstring([
           Type.bitstringSegment(Type.integer(1), {
             type: "integer",
             size: Type.integer(128),
           }),
         ]),
-        index: Type.integer(1),
+        index: Type.integer(0),
         uniq: Type.integer(1),
         name: Type.atom(
           "-test fun_info/2 local function, arity 1, closure reference/1-fun-0-",
         ),
         arity: Type.integer(1),
         env: Type.list([Type.integer(123)]),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
 
     it("local function, arity 2, multiple closure references", () => {
-      const fun = Type.anonymousFunction(
-        2,
-        [
-          {
-            params: (_context) => [
-              Type.variablePattern("x"),
-              Type.variablePattern("y"),
-            ],
-            guards: [],
-            body: (context) =>
-              Erlang["+/2"](
-                Erlang["+/2"](
-                  Erlang["+/2"](context.vars.x, context.vars.y),
-                  context.vars.var_a,
-                ),
-                context.vars.var_b,
-              ),
-          },
-        ],
-        contextFixture({
-          module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
-          vars: {var_a: Type.integer(10), var_b: Type.integer(20)},
-        }),
+      const fun = Type.compiledFunction(
+        Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
         "-test fun_info/2 local function, arity 2, multiple closure references/1-fun-0-",
+        2,
+        0,
+        1,
+        [Type.integer(10), Type.integer(20)],
+        (x, y, varA, varB) =>
+          Erlang["+/2"](Erlang["+/2"](Erlang["+/2"](x, y), varA), varB),
       );
 
       assertItems(fun, {
@@ -18455,20 +18501,21 @@ describe("Erlang", () => {
         module: Type.alias(
           "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         ),
-        new_index: Type.integer(1),
+        new_index: Type.integer(0),
         new_uniq: Type.bitstring([
           Type.bitstringSegment(Type.integer(1), {
             type: "integer",
             size: Type.integer(128),
           }),
         ]),
-        index: Type.integer(1),
+        index: Type.integer(0),
         uniq: Type.integer(1),
         name: Type.atom(
           "-test fun_info/2 local function, arity 2, multiple closure references/1-fun-0-",
         ),
         arity: Type.integer(2),
         env: Type.list([Type.integer(10), Type.integer(20)]),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
@@ -18504,6 +18551,7 @@ describe("Erlang", () => {
         name: Type.atom("-a/2-fun-0-"),
         arity: Type.integer(1),
         env: Type.list([Type.integer(1), Type.atom("b")]),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
@@ -18531,25 +18579,6 @@ describe("Erlang", () => {
       const name = Type.tupleGet(fun_info(fun, Type.atom("name")), 1);
 
       assert.deepStrictEqual(name, Type.atom("-a/1-fun-0-"));
-    });
-
-    // Client only, the BEAM has no such funs.
-    it("local function defined outside of any module", () => {
-      const fun = Type.anonymousFunction(0, [], Interpreter.buildContext());
-      const module = Type.tupleGet(fun_info(fun, Type.atom("module")), 1);
-
-      assert.strictEqual(module, Type.nil());
-    });
-
-    it("local function made in the same expression as a match", () => {
-      // {x = 1, fn -> 2 end}, with y = 3 bound before
-      const context = contextFixture({vars: {y: integer3}});
-      Interpreter.matchOperator(integer1, Type.variablePattern("x"), context);
-
-      const fun = Type.anonymousFunction(0, [], context);
-      const env = Type.tupleGet(fun_info(fun, Type.atom("env")), 1);
-
-      assert.deepStrictEqual(env, Type.list([integer3]));
     });
 
     it("compiled fun with a new uniq, new_uniq item", () => {
@@ -18602,7 +18631,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_1",
         1,
-        [],
         contextFixture(),
       );
 
@@ -18618,7 +18646,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_1",
         1,
-        [],
         contextFixture(),
       );
 
@@ -18630,7 +18657,7 @@ describe("Erlang", () => {
     });
 
     it("local function, invalid item raises ArgumentError", () => {
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         1,
         [
           {
@@ -18690,7 +18717,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_1",
         1,
-        [],
         contextFixture(),
       );
 
@@ -18702,13 +18728,7 @@ describe("Erlang", () => {
     });
 
     it("external function, Erlang module", () => {
-      const fun = Type.functionCapture(
-        ":erlang",
-        "abs",
-        1,
-        [],
-        contextFixture(),
-      );
+      const fun = Type.functionCapture(":erlang", "abs", 1, contextFixture());
 
       assertBoxedStrictEqual(
         fun_info_mfa(fun),
@@ -18719,7 +18739,7 @@ describe("Erlang", () => {
     it("local function", () => {
       const name = "-test fun_info_mfa/1 local function/1-fun-0-";
 
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         2,
         [],
         contextFixture({
@@ -18806,15 +18826,6 @@ describe("Erlang", () => {
         ),
       );
 
-    it("local function", () => {
-      const fun = Type.anonymousFunction(1, [], contextFixture());
-
-      assertBoxedStrictEqual(
-        fun_to_list(fun),
-        bytes(`#Fun<Elixir.MyModule.${fun.uniq}.${fun.uniq}>`),
-      );
-    });
-
     it("compiled fun", () => {
       const fun = Type.compiledFunction(
         Type.atom("u"),
@@ -18845,14 +18856,13 @@ describe("Erlang", () => {
 
     describe("capture", () => {
       const capture = (module, name) =>
-        Type.functionCapture(`:${module}`, name, 1, [], contextFixture());
+        Type.functionCapture(`:${module}`, name, 1, contextFixture());
 
       it("Elixir module", () => {
         const fun = Type.functionCapture(
           "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
           "fun_1",
           1,
-          [],
           contextFixture(),
         );
 
@@ -19026,7 +19036,7 @@ describe("Erlang", () => {
       // Mirrors Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2
 
       // def public_fun_0, do: :ok
-      Interpreter.defineElixirFunction(
+      defineFunctionFixture(
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2",
         "public_fun_0",
         0,
@@ -19041,7 +19051,7 @@ describe("Erlang", () => {
       );
 
       // def public_fun(x), do: x + private_fun(x)
-      Interpreter.defineElixirFunction(
+      defineFunctionFixture(
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2",
         "public_fun",
         1,
@@ -19062,7 +19072,7 @@ describe("Erlang", () => {
       );
 
       // defp private_fun(x), do: x * 2
-      Interpreter.defineElixirFunction(
+      defineFunctionFixture(
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2",
         "private_fun",
         1,
@@ -20703,11 +20713,7 @@ describe("Erlang", () => {
     const is_function = Erlang["is_function/1"];
 
     it("function", () => {
-      const term = Type.anonymousFunction(
-        "dummyArity",
-        "dummyClauses",
-        "dummyContext",
-      );
+      const term = clauseFunFixture(1, [], contextFixture());
 
       assertBoxedTrue(is_function(term));
     });
@@ -20721,19 +20727,19 @@ describe("Erlang", () => {
     const is_function = Erlang["is_function/2"];
 
     it("function with the given arity", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedTrue(is_function(term, Type.integer(3)));
     });
 
     it("function with a different arity", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedFalse(is_function(term, Type.integer(4)));
     });
 
     it("returns false for an integer arity above 255", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedFalse(is_function(term, Type.integer(300)));
     });
@@ -20743,7 +20749,7 @@ describe("Erlang", () => {
     });
 
     it("raises ArgumentError when the arity is an atom", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedError(
         () => is_function(term, Type.atom("a")),
@@ -20753,7 +20759,7 @@ describe("Erlang", () => {
     });
 
     it("raises ArgumentError when the arity is a float equal to the function's arity", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedError(
         () => is_function(term, Type.float(3.0)),
@@ -20763,7 +20769,7 @@ describe("Erlang", () => {
     });
 
     it("raises ArgumentError when the arity is negative", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedError(
         () => is_function(term, Type.integer(-1)),
@@ -26819,7 +26825,7 @@ describe("Erlang", () => {
 
       it("prints external funs in errors", () => {
         const buildCapture = (module, name, arity) =>
-          Type.functionCapture(module, name, arity, [], contextFixture());
+          Type.functionCapture(module, name, arity, contextFixture());
 
         const enumMap = buildCapture("Enum", "map", 2);
 
@@ -26875,18 +26881,6 @@ describe("Erlang", () => {
             oldIndex,
           );
 
-        const interpretedFun = Type.anonymousFunction(
-          0,
-          [],
-          contextFixture({module: "MyModule"}),
-        );
-
-        const funWithoutModule = Type.anonymousFunction(
-          0,
-          [],
-          contextFixture({module: null}),
-        );
-
         const rows = [
           [Type.pid(clientNode, [1, 2, clientCreation]), "<0.1.2>"],
           [Type.pid("a@host", [1, 2, 7]), `<${remoteId}.1.2>`],
@@ -26902,14 +26896,6 @@ describe("Erlang", () => {
           [
             buildCompiledFun("Elixir.MyModule", null),
             "#Fun<Elixir.MyModule.1.33408613>",
-          ],
-          [
-            interpretedFun,
-            `#Fun<Elixir.MyModule.${interpretedFun.uniq}.${interpretedFun.uniq}>`,
-          ],
-          [
-            funWithoutModule,
-            `#Fun<nil.${funWithoutModule.uniq}.${funWithoutModule.uniq}>`,
           ],
         ];
 
@@ -30817,14 +30803,14 @@ describe("Erlang", () => {
 
     it("capture of an Elixir function", () => {
       assertHash(
-        Type.functionCapture("Enum", "map", 2, [], contextFixture()),
+        Type.functionCapture("Enum", "map", 2, contextFixture()),
         3304570586,
       );
     });
 
     it("capture of an Erlang function", () => {
       assertHash(
-        Type.functionCapture(":lists", "map", 2, [], contextFixture()),
+        Type.functionCapture(":lists", "map", 2, contextFixture()),
         904024396,
       );
     });
@@ -30968,14 +30954,6 @@ describe("Erlang", () => {
           ),
           3609969593,
         );
-      });
-
-      // TODO: remove with the old compiler in #2300.
-      it("old compiler's fun hashes the same each time", () => {
-        const fun = Type.anonymousFunction(0, [], contextFixture());
-        const range = Type.integer(2 ** 32);
-
-        assert.deepStrictEqual(testedFun(fun, range), testedFun(fun, range));
       });
 
       // The BEAM orders the names and the values by its atom table, so the hash differs from one VM
@@ -31273,14 +31251,14 @@ describe("Erlang", () => {
 
     it("capture of an Elixir function", () => {
       assertHash(
-        Type.functionCapture("Enum", "map", 2, [], contextFixture()),
+        Type.functionCapture("Enum", "map", 2, contextFixture()),
         3561230584,
       );
     });
 
     it("capture of an Erlang function", () => {
       assertHash(
-        Type.functionCapture(":lists", "map", 2, [], contextFixture()),
+        Type.functionCapture(":lists", "map", 2, contextFixture()),
         840287883,
       );
     });
@@ -31424,14 +31402,6 @@ describe("Erlang", () => {
           ),
           4254536645,
         );
-      });
-
-      // TODO: remove with the old compiler in #2300.
-      it("old compiler's fun hashes the same each time", () => {
-        const fun = Type.anonymousFunction(0, [], contextFixture());
-        const range = Type.integer(2 ** 32);
-
-        assert.deepStrictEqual(testedFun(fun, range), testedFun(fun, range));
       });
 
       // The BEAM orders the values by its atom table, so the hash differs from one VM to another.
@@ -33874,7 +33844,7 @@ describe("Erlang", () => {
     });
 
     it("preserves a fun stacktrace entry", () => {
-      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const fun = clauseFunFixture(0, [], contextFixture());
 
       const stacktrace = Type.list([
         Type.tuple([fun, Type.integer(0), Type.list()]),
@@ -38222,15 +38192,15 @@ describe("Erlang", () => {
       assertRoundTrip(term);
     });
 
-    // binary_to_term/1 doesn't decode local funs on the client yet.
     it("local fun, laid out as fun_info/1 describes it", () => {
-      const fun = Type.anonymousFunction(
+      const fun = Type.compiledFunction(
+        Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
+        "-my_fun/0-fun-0-",
         1,
-        [],
-        contextFixture({
-          module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
-          vars: {x: integer5},
-        }),
+        0,
+        1,
+        [integer5],
+        (...args) => Type.tuple(args),
       );
 
       const fetchInfo = (item) =>

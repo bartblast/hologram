@@ -2,7 +2,12 @@
 
 import {putState} from "../../../helpers.mjs";
 
-import Interpreter from "../../../../../../assets/js/interpreter.mjs";
+import {
+  clauseFunFixture,
+  contextFixture,
+  defineFunctionFixture,
+} from "../../../helpers.mjs";
+
 import Type from "../../../../../../assets/js/type.mjs";
 
 /*
@@ -26,7 +31,7 @@ end
 
 */
 export function defineClientOnlyModule9Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9",
     "__props__",
     0,
@@ -48,7 +53,7 @@ export function defineClientOnlyModule9Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9",
     "__state__",
     0,
@@ -70,7 +75,7 @@ export function defineClientOnlyModule9Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9",
     "init",
     2,
@@ -96,7 +101,7 @@ export function defineClientOnlyModule9Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9",
     "template",
     0,
@@ -106,7 +111,7 @@ export function defineClientOnlyModule9Fixture() {
         params: (_context) => [],
         guards: [],
         body: (_context) => {
-          return Type.anonymousFunction(
+          return clauseFunFixture(
             1,
             [
               {
@@ -117,7 +122,7 @@ export function defineClientOnlyModule9Fixture() {
                 },
               },
             ],
-            {vars: {}},
+            contextFixture(),
           );
         },
       },

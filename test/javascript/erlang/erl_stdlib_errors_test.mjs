@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
+  clauseFunFixture,
   contextFixture,
   deepIolistFixture,
   defineRuntimeGlobals,
@@ -4143,7 +4144,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("io format: a fun with a wrong arity as the order of map keys", () => {
-      const fun1 = Type.anonymousFunction(1, [], contextFixture());
+      const fun1 = clauseFunFixture(1, [], contextFixture());
 
       const result = formatIoError(
         "format",
@@ -4165,7 +4166,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("io format: valid order of map keys", () => {
-      const fun2 = Type.anonymousFunction(2, [], contextFixture());
+      const fun2 = clauseFunFixture(2, [], contextFixture());
 
       const result = formatIoError(
         "format",
@@ -5137,7 +5138,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("maps fold: valid fun and iterator skip their fragments", () => {
-      const fun = Type.anonymousFunction(3, [], contextFixture());
+      const fun = clauseFunFixture(3, [], contextFixture());
 
       const iterator = Type.improperList([
         Type.integer(0),
@@ -5155,7 +5156,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("maps fold: iterator validity is checked recursively", () => {
-      const fun = Type.anonymousFunction(3, [], contextFixture());
+      const fun = clauseFunFixture(3, [], contextFixture());
 
       const invalidIterator = Type.tuple([
         Type.integer(1),
@@ -5179,7 +5180,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("maps fold: ordered iterator skips its fragment", () => {
-      const fun = Type.anonymousFunction(3, [], contextFixture());
+      const fun = clauseFunFixture(3, [], contextFixture());
 
       const iterator = Type.improperList([
         Type.list([Type.atom("b"), Type.atom("a")]),
@@ -5200,7 +5201,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("maps fold: ordered iterator that names a missing key", () => {
-      const fun = Type.anonymousFunction(3, [], contextFixture());
+      const fun = clauseFunFixture(3, [], contextFixture());
 
       const iterator = Type.improperList([
         Type.list([Type.atom("a"), Type.atom("c")]),
@@ -5345,8 +5346,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = mapsStacktrace(
         "groups_from_list",
         Type.list([
-          Type.anonymousFunction(1, [], contextFixture()),
-          Type.anonymousFunction(2, [], contextFixture()),
+          clauseFunFixture(1, [], contextFixture()),
+          clauseFunFixture(2, [], contextFixture()),
           Type.improperList([Type.integer(1), Type.integer(2)]),
         ]),
       );
@@ -5369,8 +5370,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = mapsStacktrace(
         "groups_from_list",
         Type.list([
-          Type.anonymousFunction(2, [], contextFixture()),
-          Type.anonymousFunction(1, [], contextFixture()),
+          clauseFunFixture(2, [], contextFixture()),
+          clauseFunFixture(1, [], contextFixture()),
           Type.list([]),
         ]),
       );
@@ -5507,10 +5508,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     it("maps iterator/2: fun order is valid", () => {
       const stacktrace = mapsStacktrace(
         "iterator",
-        Type.list([
-          Type.integer(1),
-          Type.anonymousFunction(2, [], contextFixture()),
-        ]),
+        Type.list([Type.integer(1), clauseFunFixture(2, [], contextFixture())]),
       );
 
       const result = format_error(Type.atom("badarg"), stacktrace);
@@ -5524,10 +5522,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     it("maps iterator/2: fun order with a wrong arity", () => {
       const stacktrace = mapsStacktrace(
         "iterator",
-        Type.list([
-          Type.integer(1),
-          Type.anonymousFunction(1, [], contextFixture()),
-        ]),
+        Type.list([Type.integer(1), clauseFunFixture(1, [], contextFixture())]),
       );
 
       const result = format_error(Type.atom("badarg"), stacktrace);
@@ -6289,7 +6284,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         Type.list([
           Type.bitstring("abc"),
           Type.bitstring("a"),
-          Type.anonymousFunction(2, [], contextFixture()),
+          clauseFunFixture(2, [], contextFixture()),
         ]),
       );
 
@@ -6309,7 +6304,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         Type.list([
           Type.bitstring("abc"),
           Type.bitstring("a"),
-          Type.anonymousFunction(1, [], contextFixture()),
+          clauseFunFixture(1, [], contextFixture()),
         ]),
       );
 
@@ -7146,7 +7141,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("raises FunctionClauseError when the top frame is not a 4-tuple", () => {
-      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const fun = clauseFunFixture(0, [], contextFixture());
 
       const stacktrace = Type.list([
         Type.tuple([fun, Type.list([Type.integer(1)]), errorInfo]),

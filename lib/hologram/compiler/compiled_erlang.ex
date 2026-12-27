@@ -17,7 +17,7 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   A function that is neither compiled nor hand-ported raises on the client when it's called.
 
-  An Elixir module can be compiled the same way. Its hand-written functions are the ones in
+  Elixir modules are compiled the same way. Their hand-written functions are the ones in
   `Hologram.Compiler.CallGraph.manually_ported_elixir_mfas/0` (see `info/3`).
 
   The functions are compiled from the module's BEAM with the defaults and the validation options of
@@ -304,9 +304,9 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   A function of an Elixir module that is ported by hand (see
   `Hologram.Compiler.CallGraph.manually_ported_elixir_mfas/0`) is listed both as compiled and as
-  skipped. Its calls are kept because the call graph built from the module's IR holds them too, until
-  the manually ported functions are removed from it. Its JS is never compiled, so it's skipped, which
-  also sends the module's own calls of it to the hand-written version, and it can't pause.
+  skipped. Its calls are kept because the call graph holds them until the manually ported functions
+  are removed from it. Its JS is never compiled, so it's skipped, which also sends the module's own
+  calls of it to the hand-written version, and it can't pause.
 
   A module with no BEAM file has no functions and names no types, its digest is `:missing`, and its
   MD5 and stamp are nil. The stamp is nil too when it can't tell that the file is still the same one:

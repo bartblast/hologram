@@ -19,6 +19,7 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
 
     test "float" do
       assert encode(1.5e300) == "Type.float(1.5e300)"
+      assert encode(5.0) == "Type.float(5.0)"
     end
 
     test "negative zero float" do
@@ -47,6 +48,14 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
 
     test "empty list" do
       assert encode([]) == "Type.list([])"
+    end
+
+    test "list" do
+      assert encode([1, :a]) == ~s/Type.list([1, Type.atom("a")])/
+    end
+
+    test "tuple" do
+      assert encode({1, :a}) == ~s/Type.tuple([1, Type.atom("a")])/
     end
 
     test "improper list" do

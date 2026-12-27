@@ -3,8 +3,8 @@
 // Runs the cases of a compiled OTP or Elixir test suite on the page Hologram.Test.StdlibPage
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
 //
-// The page runs the code that ships, except for a few functions (see defineApplicationControl() and
-// defineInternalState()).
+// The page runs the code that ships, except for a few functions (see defineApplicationControl(),
+// defineInternalState(), defineRuntimeStatistics() and defineTimetrapScaleFactor()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -133,6 +133,37 @@ function defineInternalState() {
     "set_internal_state",
     2,
     (_item, _value) => Type.boolean(true),
+  );
+}
+
+// Replaces erlang:statistics/1, which the client doesn't have yet, with one that answers only for
+// runtime. pseudoknot_SUITE times itself with it and checks nothing about the time. The page's clock
+// stands for the CPU time, which the browser doesn't tell. To be removed once #2312 ports the function.
+function defineRuntimeStatistics() {
+  let lastTime = 0;
+
+  Interpreter.defineErlangFunction("erlang", "statistics", 1, (item) => {
+    if (!Interpreter.isStrictlyEqual(item, Type.atom("runtime"))) {
+      Interpreter.raiseNotYetPortedError("erlang", "statistics", 1);
+    }
+
+    const time = Math.floor(performance.now());
+    const timeSinceLastCall = time - lastTime;
+    lastTime = time;
+
+    return Type.tuple([Type.integer(time), Type.integer(timeSinceLastCall)]);
+  });
+}
+
+// Replaces test_server:timetrap_scale_factor/0 with one that answers as on a regular build of the BEAM.
+// The compiled one asks the VM whether it's a debug build or runs under a tool that slows it down, which
+// the client can't answer. The cases use the factor only to scale their work or their time limits.
+function defineTimetrapScaleFactor() {
+  Interpreter.defineErlangFunction(
+    "test_server",
+    "timetrap_scale_factor",
+    0,
+    () => Type.integer(1),
   );
 }
 
@@ -449,4 +480,6 @@ export function start({appVersions, config, pcre2Version}) {
   // These come last, so that they replace the compiled functions.
   defineApplicationControl();
   defineInternalState();
+  defineRuntimeStatistics();
+  defineTimetrapScaleFactor();
 }

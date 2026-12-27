@@ -1,10 +1,11 @@
 "use strict";
 
-import Interpreter from "../../../../../../assets/js/interpreter.mjs";
+import {defineFunctionFixture} from "../../../helpers.mjs";
+
 import Type from "../../../../../../assets/js/type.mjs";
 
 export function defineModule3Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module3",
     "format_error",
     2,

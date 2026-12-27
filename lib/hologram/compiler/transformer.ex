@@ -32,11 +32,10 @@ defmodule Hologram.Compiler.Transformer do
   @spec transform(AST.t(), Context.t()) :: IR.t()
   def transform(ast, context)
 
-  def transform({{:., _meta_2, [function]}, meta_1, args}, context) do
+  def transform({{:., _meta_2, [function]}, _meta_1, args}, context) do
     %IR.AnonymousFunctionCall{
       function: transform(function, context),
-      args: transform_list(args, context),
-      line: meta_1[:line]
+      args: transform_list(args, context)
     }
   end
 
@@ -139,14 +138,14 @@ defmodule Hologram.Compiler.Transformer do
     %IR.AtomType{value: value}
   end
 
-  def transform({:<<>>, meta, segments}, context) do
+  def transform({:<<>>, _meta, segments}, context) do
     segments_ir =
       segments
       |> Enum.map(&transform_bitstring_segment(&1, context))
       |> flatten_bitstring_segments()
       |> filter_out_empty_bitstring_segments()
 
-    %IR.BitstringType{segments: segments_ir, line: meta[:line]}
+    %IR.BitstringType{segments: segments_ir}
   end
 
   def transform({:__block__, _meta, exprs}, context) do
@@ -194,14 +193,13 @@ defmodule Hologram.Compiler.Transformer do
     }
   end
 
-  def transform({:for, meta, parts}, context) when is_list(parts) do
+  def transform({:for, _meta, parts}, context) when is_list(parts) do
     initial_acc = %{
       qualifiers: [],
       collectable: %IR.ListType{data: []},
       unique: %IR.AtomType{value: false},
       mapper: nil,
-      reducer: nil,
-      unused?: true
+      reducer: nil
     }
 
     %{
@@ -209,8 +207,7 @@ defmodule Hologram.Compiler.Transformer do
       collectable: collectable,
       unique: unique,
       mapper: mapper,
-      reducer: reducer,
-      unused?: unused?
+      reducer: reducer
     } =
       Enum.reduce(
         parts,
@@ -223,9 +220,7 @@ defmodule Hologram.Compiler.Transformer do
       collectable: collectable,
       unique: unique,
       mapper: mapper,
-      reducer: reducer,
-      line: meta[:line],
-      unused?: unused?
+      reducer: reducer
     }
   end
 
@@ -267,21 +262,21 @@ defmodule Hologram.Compiler.Transformer do
   end
 
   def transform(
-        {marker, meta_1, [{:when, _meta_2, [{name, _meta_3, params}, guards]}, [do: body]]},
+        {marker, _meta_1, [{:when, _meta_2, [{name, _meta_3, params}, guards]}, [do: body]]},
         context
       )
       when marker in [:def, :defp] do
-    transform_function_definition(marker, name, params, guards, body, meta_1, context)
+    transform_function_definition(marker, name, params, guards, body, context)
   end
 
-  def transform({marker, meta_1, [{name, _meta_2, params}, [do: body]]}, context)
+  def transform({marker, _meta_1, [{name, _meta_2, params}, [do: body]]}, context)
       when marker in [:def, :defp] and (is_list(params) or is_nil(params)) do
-    transform_function_definition(marker, name, List.wrap(params), nil, body, meta_1, context)
+    transform_function_definition(marker, name, List.wrap(params), nil, body, context)
   end
 
-  def transform({marker, meta_1, [{name, _meta_2, module}, [do: body]]}, context)
+  def transform({marker, _meta_1, [{name, _meta_2, module}, [do: body]]}, context)
       when marker in [:def, :defp] and is_atom(module) do
-    transform_function_definition(marker, name, [], nil, body, meta_1, context)
+    transform_function_definition(marker, name, [], nil, body, context)
   end
 
   def transform(value, _context) when is_integer(value) do
@@ -397,7 +392,7 @@ defmodule Hologram.Compiler.Transformer do
     }
   end
 
-  def transform({:try, meta, [opts]}, context) do
+  def transform({:try, _meta, [opts]}, context) do
     initial_acc = %{
       body: nil,
       rescue_clauses: [],
@@ -424,19 +419,17 @@ defmodule Hologram.Compiler.Transformer do
       rescue_clauses: rescue_clauses,
       catch_clauses: catch_clauses,
       else_clauses: else_clauses,
-      after_block: after_block,
-      line: meta[:line]
+      after_block: after_block
     }
   end
 
-  def transform({:with, meta, parts}, context) when is_list(parts) do
+  def transform({:with, _meta, parts}, context) when is_list(parts) do
     {clauses_ast, [[{:do, do_part}, {:else, else_clauses}]]} = Enum.split(parts, -1)
 
     %IR.With{
       clauses: Enum.map(clauses_ast, &transform_with_clause(&1, context)),
       else_clauses: Enum.map(else_clauses, &transform_with_else_clause(&1, context)),
-      body: transform(do_part, context),
-      line: meta[:line]
+      body: transform(do_part, context)
     }
   end
 
@@ -666,7 +659,7 @@ defmodule Hologram.Compiler.Transformer do
   end
 
   defp transform_anonymous_function_clause(
-         {:->, meta_1, [[{:when, _meta_2, params_and_guards}], body]},
+         {:->, _meta_1, [[{:when, _meta_2, params_and_guards}], body]},
          context
        ) do
     {guards, params} = List.pop_at(params_and_guards, -1)
@@ -674,17 +667,15 @@ defmodule Hologram.Compiler.Transformer do
     %IR.FunctionClause{
       params: transform_list(params, %{context | pattern?: true}),
       guards: transform_guards(guards, context),
-      body: transform(body, context),
-      line: meta_1[:line]
+      body: transform(body, context)
     }
   end
 
-  defp transform_anonymous_function_clause({:->, meta, [params, body]}, context) do
+  defp transform_anonymous_function_clause({:->, _meta, [params, body]}, context) do
     %IR.FunctionClause{
       params: transform_list(params, %{context | pattern?: true}),
       guards: [],
-      body: transform(body, context),
-      line: meta[:line]
+      body: transform(body, context)
     }
   end
 
@@ -833,10 +824,8 @@ defmodule Hologram.Compiler.Transformer do
     %{acc | mapper: transform(block, context)}
   end
 
-  # Elixir adds "into: []" to a comprehension whose result is used, unless it has an :into or a
-  # :reduce already, so one with neither has an unused result.
   defp transform_comprehension_opt({:into, collectable}, acc, context) do
-    %{acc | collectable: transform(collectable, context), unused?: false}
+    %{acc | collectable: transform(collectable, context)}
   end
 
   defp transform_comprehension_opt({:reduce, initial_value}, acc, context) do
@@ -845,7 +834,7 @@ defmodule Hologram.Compiler.Transformer do
       clauses: []
     }
 
-    %{acc | reducer: reducer, unused?: false}
+    %{acc | reducer: reducer}
   end
 
   defp transform_comprehension_opt({:uniq, unique}, acc, context) do
@@ -858,7 +847,7 @@ defmodule Hologram.Compiler.Transformer do
     transform(ast, context)
   end
 
-  defp transform_function_definition(marker, name, params, guards, body, meta, context) do
+  defp transform_function_definition(marker, name, params, guards, body, context) do
     visibility =
       if marker == :def do
         :public
@@ -884,7 +873,6 @@ defmodule Hologram.Compiler.Transformer do
         params: params_ir,
         guards: guards_ir,
         body: transform(body, context),
-        line: meta[:line],
         blame: ClauseBlame.build(params, guards_asts)
       }
     }
