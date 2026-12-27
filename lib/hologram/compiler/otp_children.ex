@@ -60,6 +60,9 @@ defmodule Hologram.Compiler.OtpChildren do
   #     start with "start", unless it's in the place of a start tuple in a child spec
   #   * what a start function runs, when its whole args list, or the one of the function it runs, is held
   #     in a variable, or when the supervisor adds some of the args that name it
+  #   * the module of a server, when it's held in a variable, like in GenServer.start_link(mod, arg). An
+  #     Elixir module that declares its OTP behaviour still gets its callbacks where the code names it.
+  #     An Erlang module, or an Elixir one that declares none, doesn't
   #   * the module of a server, when the args list that names it is held in a variable, like in
   #     args = [:my_server, [], []], or has its tail in one, like in [:my_server | rest]. The function
   #     that starts it is found
