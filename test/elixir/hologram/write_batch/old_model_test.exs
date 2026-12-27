@@ -35,9 +35,12 @@ defmodule Hologram.WriteBatch.OldModelTest do
   alias Hologram.Test.Fixtures.Job.Module5, as: Export
   alias Hologram.Test.Fixtures.Policy.Module2, as: Shared
   alias Hologram.Test.Fixtures.Policy.Module38, as: Room
+  alias Hologram.Test.Fixtures.Policy.Module46, as: Workshop
+  alias Hologram.Test.Fixtures.Policy.Module53, as: Bin
   alias Hologram.Test.Fixtures.Policy.Module59, as: Task
   alias Hologram.Test.Fixtures.Policy.Module60, as: Label
   alias Hologram.Test.Fixtures.Policy.Module61, as: Board
+  alias Hologram.Test.Fixtures.Policy.Module69, as: Notice
   alias Hologram.Test.Fixtures.Policy.Module70, as: Labelled
   alias Hologram.Test.Fixtures.WriteBatch.Module10, as: Trip
   alias Hologram.Test.Fixtures.WriteBatch.Module11, as: Tour
@@ -2114,6 +2117,159 @@ defmodule Hologram.WriteBatch.OldModelTest do
     DB.update!(Topic, topic.id, %{summary: "hidden"})
 
     assert total.() == 0
+  end
+
+  test "reads no linked row at rest an old update's sender may not read" do
+    Lens.reset_cache()
+
+    optional = fn name, type ->
+      %{op: :add_attribute, entity_type: Stop, name: name, type: type, opts: [optional: true]}
+    end
+
+    fill = fn name, term ->
+      %{
+        op: :update_attribute,
+        entity_type: Stop,
+        line: 1,
+        name: name,
+        changes: [optional: false, backfill: %Value{term: term}]
+      }
+    end
+
+    helpers = {:relationship, [:helpers]}
+
+    stand_history(
+      %{@old_version => @old_digest, @current_version => Model.digest()},
+      {[
+         %{op: :create_entity_type, entity_type: Module14},
+         %{op: :add_attribute, entity_type: Module14, name: :email, type: :string, opts: []},
+         %{op: :create_entity_type, entity_type: Stop},
+         %{op: :add_relationship, entity_type: Stop, name: :helpers, type: [Module14], opts: []},
+         optional.(:label, :string),
+         optional.(:size, :integer)
+       ],
+       [
+         fill.(:label, {:most_common, helpers, :email}),
+         fill.(:size, {:count, helpers})
+       ]}
+    )
+
+    user = create_user("read@example.com")
+
+    # Two of them, so theirs would be the most common email.
+    hidden = for _index <- 1..2, do: create_user("hidden@example.com")
+
+    stop =
+      %{}
+      |> Stop.new()
+      |> DB.create!()
+
+    for helper <- [user | hidden] do
+      EntityOperations.add_relationship(Stop, stop.id, :helpers, helper.id)
+    end
+
+    write =
+      typed_write("update", Stop, stop.id, %{"label" => nil, "size" => nil},
+        stamp: stamp_above(stop)
+      )
+
+    assert {:ok, [filled], %{}} = translated([write], user.id)
+    assert filled["new_data"] == %{"label" => "read@example.com", "size" => 1}
+  end
+
+  # The batch's point has a note's `source` pointing at the given type, and the file after it fills the
+  # note's `flag` from the given boolean of the row there and deletes the reference.
+  defp stand_flag_fill(old_type, name, added) do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_digest, @current_version => Model.digest()},
+      {[
+         %{
+           op: :add_relationship,
+           entity_type: @old_note,
+           name: :source,
+           type: old_type,
+           opts: [optional: true]
+         }
+         | added
+       ],
+       [
+         %{
+           op: :add_attribute,
+           entity_type: Note,
+           line: 1,
+           name: :flag,
+           type: :boolean,
+           opts: [optional: true, backfill: %Value{term: {:name, [:source, name]}}]
+         },
+         %{op: :delete_relationship, entity_type: Note, name: :source}
+       ]}
+    )
+  end
+
+  # The flag an old create pointing at the given row lands with, sent by the given user.
+  defp landed_flag(source, user_id) do
+    write = old_note_create(%{"source_id" => source.id})
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server(user_id))
+    end)
+
+    EntityOperations.get(Note, write["entity_id"]).flag
+  end
+
+  test "fills an old create from a row only a role lets its sender read" do
+    stand_flag_fill(@old_shared, :public, [])
+
+    [member, other] = [create_user("member@example.com"), create_user("other@example.com")]
+    shared = DB.create!(Shared.new())
+
+    Auth.grant_role(member, :member, shared)
+
+    assert landed_flag(shared, member.id) == false
+    assert landed_flag(shared, other.id) == nil
+  end
+
+  test "fills an old create from a row only a related row lets its sender read" do
+    stand_flag_fill(Bin, :visible, [
+      %{op: :create_entity_type, entity_type: Bin},
+      %{op: :add_attribute, entity_type: Bin, name: :visible, type: :boolean, opts: []}
+    ])
+
+    [member, other] = [create_user("member@example.com"), create_user("other@example.com")]
+    workshop = DB.create!(Workshop.new())
+
+    bin =
+      %{workshop_id: workshop.id}
+      |> Bin.new()
+      |> DB.create!()
+
+    Auth.grant_role(member, :member, workshop)
+
+    assert landed_flag(bin, member.id) == false
+    assert landed_flag(bin, other.id) == nil
+  end
+
+  # An app's own serial id, which no user entity can have, so it reads as a signed-out visitor.
+  test "fills an old create of a sender with an integer user id only from a row anyone may read" do
+    stand_flag_fill(Notice, :public, [
+      %{op: :create_entity_type, entity_type: Notice},
+      %{op: :add_attribute, entity_type: Notice, name: :public, type: :boolean, opts: []}
+    ])
+
+    user = create_user("read@example.com")
+
+    [public, members_only] =
+      for public? <- [true, false] do
+        %{public: public?}
+        |> Notice.new()
+        |> DB.create!()
+      end
+
+    assert landed_flag(public, 7) == true
+    assert landed_flag(members_only, 7) == nil
+    assert landed_flag(members_only, user.id) == false
   end
 
   test "judges a row at rest an old batch changes as it stands there, and one it creates not at all" do
