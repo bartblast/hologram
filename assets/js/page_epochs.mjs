@@ -33,10 +33,11 @@ export default class PageEpochs {
   }
 
   // Whether the page an epoch names is gone: left for another page, or never mounted because its
-  // navigation failed. The one definition behind every drop - the queue's, a command's, an
-  // asynchronous action's result - so that they cannot disagree about it. Equality means the page
-  // has not been left: a navigation away from it always moves one side past it, and a mount only
-  // brings the two level.
+  // navigation failed. The one definition behind every drop - the queue's, a command's - so that
+  // they cannot disagree about it. For an asynchronous action's result it only says that the result
+  // can't land yet: it's held when the page can still be restored (see ActionRunner). Equality means
+  // the page has not been left: a navigation away from it always moves one side past it, and a mount
+  // only brings the two level.
   static isLeft(epoch) {
     return epoch < $.latest() || $.deadEpochs.has(epoch);
   }

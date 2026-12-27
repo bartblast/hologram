@@ -12,6 +12,7 @@ defmodule Hologram.Test.StdlibPage do
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.Reflection
+  alias Hologram.Test.Helpers
   alias Hologram.Test.StdlibSuite
 
   @root Path.expand("../../..", __DIR__)
@@ -137,8 +138,7 @@ defmodule Hologram.Test.StdlibPage do
     )
     |> CallGraph.add_non_discoverable_edges()
 
-    no_diff = %{added_modules: [], edited_modules: [], removed_modules: []}
-    Compiler.build_reach!(call_graph, ir_plt, no_diff)
+    Compiler.build_reach!(call_graph, ir_plt)
 
     # Listed before the manually ported MFAs are removed, as in the compile task.
     async_mfas = CallGraph.list_async_mfas(call_graph)
@@ -188,7 +188,8 @@ defmodule Hologram.Test.StdlibPage do
       PLT.put(plt, module, beam_info)
     end
 
-    plt
+    # The page reaches what the runtime's entries lead to, and no page of the project.
+    Helpers.keep_walk_entries(plt, [])
   end
 
   defp regex_script_js(:regex_compiler), do: Compiler.build_regex_compiler_js(@js_dir)

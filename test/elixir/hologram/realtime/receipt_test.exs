@@ -34,6 +34,19 @@ defmodule Hologram.Realtime.ReceiptTest do
     end
   end
 
+  describe "issue/5" do
+    test "stamps the given created_at on the receipt" do
+      token = issue({:room, 42}, "comp_1", "test-instance-id", 7, 1_700_000_000_000)
+
+      assert {:ok, receipt} = verify(token)
+      assert receipt.channel == {:room, 42}
+      assert receipt.cid == "comp_1"
+      assert receipt.created_at == 1_700_000_000_000
+      assert receipt.instance_id == "test-instance-id"
+      assert receipt.user_id == 7
+    end
+  end
+
   describe "verify/2" do
     test "returns :invalid for a tampered token" do
       token = issue(:room_a, "page", "test-instance-id", nil)

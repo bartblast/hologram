@@ -21,10 +21,10 @@ Benchmark suite executing on the following system:
     <td style="white-space: nowrap">16 GB</td>
   </tr><tr>
     <th style="white-space: nowrap">Elixir Version</th>
-    <td style="white-space: nowrap">1.20.0</td>
+    <td style="white-space: nowrap">1.20.5</td>
   </tr><tr>
     <th style="white-space: nowrap">Erlang Version</th>
-    <td style="white-space: nowrap">29.0.1</td>
+    <td style="white-space: nowrap">29.2</td>
   </tr>
 </table>
 
@@ -63,20 +63,20 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">one edited page</td>
-    <td style="white-space: nowrap; text-align: right">161.27</td>
-    <td style="white-space: nowrap; text-align: right">6.20 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;1.66%</td>
-    <td style="white-space: nowrap; text-align: right">6.15 ms</td>
-    <td style="white-space: nowrap; text-align: right">6.45 ms</td>
+    <td style="white-space: nowrap; text-align: right">5.77 K</td>
+    <td style="white-space: nowrap; text-align: right">0.173 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;129.02%</td>
+    <td style="white-space: nowrap; text-align: right">0.156 ms</td>
+    <td style="white-space: nowrap; text-align: right">0.39 ms</td>
   </tr>
 
   <tr>
-    <td style="white-space: nowrap">every caller</td>
-    <td style="white-space: nowrap; text-align: right">154.19</td>
-    <td style="white-space: nowrap; text-align: right">6.49 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;6.27%</td>
-    <td style="white-space: nowrap; text-align: right">6.40 ms</td>
-    <td style="white-space: nowrap; text-align: right">7.11 ms</td>
+    <td style="white-space: nowrap">every asking module</td>
+    <td style="white-space: nowrap; text-align: right">0.24 K</td>
+    <td style="white-space: nowrap; text-align: right">4.24 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;41.11%</td>
+    <td style="white-space: nowrap; text-align: right">3.87 ms</td>
+    <td style="white-space: nowrap; text-align: right">10.73 ms</td>
   </tr>
 
 </table>
@@ -91,14 +91,14 @@ Run Time Comparison
     <th style="text-align: right">Slower</th>
   <tr>
     <td style="white-space: nowrap">one edited page</td>
-    <td style="white-space: nowrap;text-align: right">161.27</td>
+    <td style="white-space: nowrap;text-align: right">5.77 K</td>
     <td>&nbsp;</td>
   </tr>
 
   <tr>
-    <td style="white-space: nowrap">every caller</td>
-    <td style="white-space: nowrap; text-align: right">154.19</td>
-    <td style="white-space: nowrap; text-align: right">1.05x</td>
+    <td style="white-space: nowrap">every asking module</td>
+    <td style="white-space: nowrap; text-align: right">0.24 K</td>
+    <td style="white-space: nowrap; text-align: right">24.45x</td>
   </tr>
 
 </table>

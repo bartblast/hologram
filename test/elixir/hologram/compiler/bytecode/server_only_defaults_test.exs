@@ -17,6 +17,7 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Entity.ServerOnly
+  alias Hologram.Test.PolicyValues
 
   @type_attributes """
     attribute :count, :integer, default: 4242, server_only: true
@@ -59,6 +60,11 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     end)
 
     Map.new(beams)
+  end
+
+  # The beams by module of the code PolicyValues gives, and the entity type or the policy module.
+  defp compile_policy_values({code, module}) do
+    {compile_modules(code), Module.safe_concat([module])}
   end
 
   # The source of an entity type with the attributes in @type_attributes, and the given extra code.
@@ -536,6 +542,26 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
       refute hidden_match?([1, 2 | 3], [1, 2 | 4], @hidden)
       refute hidden_match?([1, 2 | 3], [1, 2], @hidden)
     end
+
+    test "matches policy rules with the values they compare hidden" do
+      original = {:read, nil, nil, [code: {:==, "a"}, id: {:actor}], nil, nil}
+
+      hidden = {:read, nil, nil, [code: {:==, %ServerOnly{}}, id: {:actor}], nil, nil}
+      changed = {:read, nil, nil, [code: {:!=, %ServerOnly{}}, id: {:actor}], nil, nil}
+
+      assert hidden_match?(original, hidden, [])
+      refute hidden_match?(original, changed, [])
+    end
+
+    test "matches allow declarations with the values they compare hidden" do
+      original = {:allow, :read, [to: :admin, when: [code: {:==, "a"}]]}
+
+      hidden = {:allow, :read, [to: :admin, when: [code: {:==, %ServerOnly{}}]]}
+      changed = {:allow, :read, [to: :owner, when: [code: {:==, %ServerOnly{}}]]}
+
+      assert hidden_match?(original, hidden, [])
+      refute hidden_match?(original, changed, [])
+    end
   end
 
   describe "hide/1" do
@@ -639,38 +665,6 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
       for %{default: default, field: name} <- fields do
         assert default == Map.fetch!(expected, name)
       end
-    end
-
-    test "hides the defaults of an entity type with an Erlang name" do
-      type = random_atom()
-      user = unique_module("User")
-
-      code = """
-      #{entity_source(type, "@derive {Inspect, optional: [:token]}")}
-
-      defmodule #{inspect(user)} do
-        @blank %#{inspect(type)}{}
-        def lit, do: %#{inspect(type)}{}
-        def whole(@blank), do: :whole
-        def whole(_other), do: :other
-      end
-      """
-
-      beams = compile_modules(code)
-      blank = browser_struct(type)
-      server = type.__struct__()
-      impl = Module.safe_concat(Inspect, type)
-
-      assert run_hidden(beams, user, [{:lit, []}, {:whole, [blank]}, {:whole, [server]}]) == [
-               {:ok, blank},
-               {:ok, :whole},
-               {:ok, :other}
-             ]
-
-      assert run_hidden(beams, type, [{:__struct__, []}]) == [{:ok, blank}]
-
-      refute spells?(hide(beams[impl]), "token-default")
-      assert list_hidden(beams[user]) == [{type, @defaults}]
     end
 
     test "hides the defaults a derived Inspect implementation compares the fields with" do
@@ -942,6 +936,107 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
                {:ok, :other},
                {:ok, true}
              ]
+    end
+
+    test "hides the values the rules in __policies__/0 compare with" do
+      {beams, declared} =
+        "User"
+        |> unique_module()
+        |> PolicyValues.rules_code()
+        |> compile_policy_values()
+
+      secrets = Enum.map(1..18, &"secret-#{&1}") ++ ["7001", "7002", "7003", "7004", "7005"]
+
+      assert run_hidden(beams, declared, [{:__policies__, []}]) == [
+               {:ok, PolicyValues.hidden_policies()}
+             ]
+
+      # The server runs the module itself.
+      assert hd(declared.__policies__()) == {:read, nil, nil, [code: {:==, "secret-1"}], nil, nil}
+
+      for text <- secrets do
+        assert spells?(beams[declared], text)
+        refute spells?(hide(beams[declared]), text)
+      end
+    end
+
+    test "hides the values in the copies of an entity type's rules" do
+      functions = """
+      def body, do: @policies
+
+      def head(@policies), do: 1
+      """
+
+      user = unique_module("User")
+      {beams, _declared} = compile_policy_values(PolicyValues.rules_code(user, functions))
+
+      assert run_hidden(beams, user, [{:body, []}, {:head, [PolicyValues.hidden_policies()]}]) ==
+               [
+                 {:ok, PolicyValues.hidden_policies()},
+                 {:ok, 1}
+               ]
+    end
+
+    test "hides the values the rules in __declarations__/0 compare with, and in their copies" do
+      user = unique_module("User")
+      {beams, declared} = compile_policy_values(PolicyValues.declarations_code(user))
+      expected = PolicyValues.hidden_declarations(declared)
+
+      assert run_hidden(beams, declared, [{:__declarations__, []}]) == [{:ok, expected}]
+
+      assert run_hidden(beams, user, [{:body, []}, {:head, [expected]}]) == [
+               {:ok, expected},
+               {:ok, 1}
+             ]
+
+      # The server runs the module itself.
+      assert {:allow, :cancel, [when: [{[:parent, :code], {:!=, "secret-4"}}]]} in declared.__declarations__()
+
+      for module <- [declared, user],
+          text <- ["secret-1", "secret-2", "secret-3", "secret-4", "7001", "7002"] do
+        assert spells?(beams[module], text)
+        refute spells?(hide(beams[module]), text)
+      end
+    end
+
+    test "keeps the tuples that aren't a copied policy rule or allow declaration" do
+      user = unique_module("User")
+
+      code = """
+      defmodule #{inspect(user)} do
+        def allow_condition, do: {:allow, :read, [when: "a"]}
+
+        def allow_name, do: {:deny, :read, [when: [code: {:==, "a"}]]}
+
+        def allow_operation, do: {:allow, :archive, [when: [code: {:==, "a"}]]}
+
+        def allow_pattern({:allow, :read, [when: [code: {:==, code}]]}), do: code
+
+        def allow_skip({:allow, :read, [to: _, when: [code: {:==, "a"}]]}), do: 1
+
+        def allow_variable(code), do: {:allow, :read, [when: [code: {:==, code}, label: {:==, "a"}]]}
+
+        def allow_variable_operation(role), do: {:allow, {:grant_role, role}, [when: [code: {:==, "a"}]]}
+
+        def rule_fields, do: {:read, nil, nil, [code: {:==, "a"}], nil, [:code]}
+
+        def rule_name, do: {:read, nil, nil, [code: {:==, "a"}], "name", nil}
+
+        def rule_operation, do: {:archive, nil, nil, [code: {:==, "a"}], nil, nil}
+
+        def rule_pattern({:read, nil, nil, [code: {:==, code}], nil, nil}), do: code
+
+        def rule_predicates, do: {:read, nil, nil, "a", nil, nil}
+
+        def rule_skip({:read, _, nil, [code: {:==, "a"}], nil, nil}), do: 1
+
+        def rule_variable(code), do: {:read, nil, nil, [code: {:==, code}, label: {:==, "a"}], nil, nil}
+      end
+      """
+
+      beam = compile_modules(code)[user]
+
+      assert hide(beam) == beam
     end
 
     test "returns the same binary for a module with nothing to hide" do

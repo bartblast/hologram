@@ -145,6 +145,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Policy.Edges
   alias Hologram.Policy.Validator, as: PolicyValidator
   alias Hologram.Reflection
+  alias Hologram.Sync.Inverses
   alias Hologram.Sync.Lens
   alias Hologram.Sync.Rules
 
@@ -490,12 +491,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       changed_erlang_modules = Compiler.check_erlang_modules(call_graph)
 
       # The graph holds the modules the pages, the runtime and the broadcast callers reach and the
-      # struct types, no more (see Hologram.Compiler.build_reach!/3 and
+      # struct types, no more (see Hologram.Compiler.build_reach!/2 and
       # CallGraph.build_chunk_reach/4), so only the modules of the diff it holds or must come to
       # hold are patched. On a build into an empty build dir those are the pages and the broadcast
-      # callers, from which the walk grows the graph, and the struct types. Narrowed before the walk
-      # below, which takes its added modules, and before the patch, since it reads the vertices that
-      # code calling an added module already has.
+      # callers, from which the walk grows the graph, and the struct types. Narrowed before the patch,
+      # since it reads the vertices that code calling an added module already has, and before the walk
+      # below, since it reads what the last compile's walk reached.
       graph_diff = CallGraph.narrow_diff(call_graph, ir_diff)
 
       # Before the patch, while the removed and edited modules still have their vertices and their
@@ -565,10 +566,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       graph_unchanged? =
         walk_diff == %{added_modules: [], edited_modules: [], removed_modules: []}
 
-      # Grows the graph by the modules the patched functions start reaching, their IR included. A
-      # compile whose patch touched nothing the graph holds reaches nothing new and does not walk.
-      built_modules =
-        if graph_unchanged?, do: [], else: Compiler.build_reach!(call_graph, ir_plt, walk_diff)
+      # Walks the graph from its entries, whatever the last compile reached, and grows it by the
+      # modules the patched functions start reaching, their IR included. A compile that left the graph
+      # as it was would reach the same again and does not walk.
+      if not graph_unchanged?, do: Compiler.build_reach!(call_graph, ir_plt)
 
       # What the chunks hold is derived from the graph alone, since the graph holds every struct
       # type, which the narrowed diff keeps when one is added or edited, so a compile that left the
@@ -588,6 +589,11 @@ defmodule Mix.Tasks.Compile.Hologram do
           component_modules,
           chunk_analysis_kept?
         )
+
+      # What neither walk reached is dropped before anything reads the graph as a whole, so that the
+      # graph is the one a build into an empty build dir makes. The IR of the dropped modules goes with
+      # the IR prune before the bundling.
+      prune_call_graph(call_graph, chunk_reach, graph_unchanged?)
 
       # What the data layer kept of each page's reach that still holds, and the pages whose reach it
       # lists again, if it derives at all (see partition_kept_page_reach/4).
@@ -724,11 +730,13 @@ defmodule Mix.Tasks.Compile.Hologram do
       # is read and no module is asked.
       entity_types = Reflection.list_entities(new_module_info_plt)
 
-      # Before the IR prune, which drops the IR this builds for a caller no page reaches.
-      maybe_validate_operations!(entity_types, call_graph, ir_plt, %{
+      # Before the IR prune, which drops the IR this builds for a module no page reaches.
+      maybe_validate_operations!(entity_types, new_module_info_plt, ir_plt, %{
         data_model_changed?: data_model_changed?,
         kept_data_layer: cache.data_layer,
-        module_digests_diff: module_digests_diff
+        module_digests_diff: module_digests_diff,
+        new_operation_askers:
+          list_new_operation_askers(new_module_info_plt, old_module_info_plt, previous_infos)
       })
 
       # The statement the data model bundle sets the client's data layer constants with and the
@@ -832,15 +840,14 @@ defmodule Mix.Tasks.Compile.Hologram do
       }
 
       # Derived before the graph is split into runtime and page parts, so that the
-      # applications reached from pages are named as well. Kept whenever the runtime's MFAs are:
-      # the walk built nothing then, and no dependency was edited. A changed Erlang module counts as
-      # a built one: it can belong to a dependency and call into others.
+      # applications reached from pages are named as well. Kept whenever the runtime's MFAs are: the
+      # graph is the same then, and no dependency was edited.
       app_versions =
         build_app_versions(
           cache.app_versions,
           call_graph_for_runtime,
           module_digests_diff,
-          built_modules ++ chunk_built_modules(chunk_reach) ++ changed_erlang_modules
+          graph_unchanged?
         )
 
       call_graph_for_pages = build_pages_graph(call_graph_for_runtime, runtime_mfas, off_rules)
@@ -966,10 +973,24 @@ defmodule Mix.Tasks.Compile.Hologram do
       # renders no entry file this time, but its IR stays, so that a later compile that does
       # rebuild it finds the IR it reads. The chunks' modules are kept like the runtime's: their
       # entry files read the same IR.
+      #
+      # A module only an old state names goes here if the graph doesn't hold it. The dependents of a
+      # changed struct are looked up in the graph, so what is kept of such a module would miss the
+      # change, and be used if a later compile's page reaches the module again. Its IR can be back
+      # since the graph dropped it: the validations build the IR of what they check. The manually ported
+      # modules keep their IR even when the graph doesn't hold them: none of them names an entity type
+      # that hides a value, so their IR can't go stale with a secret in it.
+      graph_modules = CallGraph.modules(call_graph)
+
+      graph_modules_by_page =
+        Enum.map(modules_by_page, fn {page_module, modules} ->
+          {page_module, MapSet.intersection(modules, graph_modules)}
+        end)
+
       kept_modules =
         Compiler.list_kept_modules(
           runtime_mfas ++ chunk_mfas(chunk_mfas_by_signature),
-          modules_by_page,
+          graph_modules_by_page,
           new_module_info_plt
         )
 
@@ -1309,20 +1330,21 @@ defmodule Mix.Tasks.Compile.Hologram do
     end
   end
 
-  # The versions of the applications the graph reaches, kept between compiles: an ordinary save edits
-  # the project's own modules, which can move neither the set of applications the graph reaches nor
-  # any of their versions (see Hologram.Compiler.app_versions_changed?/2). Unless the walk built
-  # modules into the graph: one of them can belong to an application the graph did not reach before.
-  defp build_app_versions(nil, call_graph, _module_digests_diff, _built_modules) do
+  # The versions of the applications the graph reaches, kept between compiles: they are a fact of the
+  # graph, so a compile that left it as it was keeps them, unless a dependency outside the graph was
+  # edited, which can move a version (see Hologram.Compiler.app_versions_changed?/2). Any change of
+  # the graph can move the set: an edited function can start calling an application the graph didn't
+  # reach, or stop calling one nothing else reaches, whether or not a module was built or dropped.
+  defp build_app_versions(nil, call_graph, _module_digests_diff, _graph_unchanged?) do
     Compiler.build_app_versions(call_graph)
   end
 
-  defp build_app_versions(kept_app_versions, call_graph, module_digests_diff, built_modules) do
-    if built_modules != [] or
-         Compiler.app_versions_changed?(module_digests_diff, Reflection.otp_app()) do
-      Compiler.build_app_versions(call_graph)
-    else
+  defp build_app_versions(kept_app_versions, call_graph, module_digests_diff, graph_unchanged?) do
+    if graph_unchanged? and
+         not Compiler.app_versions_changed?(module_digests_diff, Reflection.otp_app()) do
       kept_app_versions
+    else
+      Compiler.build_app_versions(call_graph)
     end
   end
 
@@ -2423,6 +2445,12 @@ defmodule Mix.Tasks.Compile.Hologram do
     end
   end
 
+  # A compile that left the graph as it was has nothing to drop.
+  defp prune_call_graph(_call_graph, _chunk_reach, true), do: []
+
+  defp prune_call_graph(call_graph, chunk_reach, false),
+    do: CallGraph.prune(call_graph, chunk_reach)
+
   # The kept walks of the implementations of the types each kept page holds through rows (see
   # Hologram.Compiler.fold_held_impls/5), without the walks of a page one of whose walks reached or
   # named a module reaching the edit.
@@ -2551,6 +2579,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     Policy.reset_model_facts_cache()
     Edges.reset_index_cache()
     Rules.reset_cache()
+    Inverses.reset_cache()
   end
 
   # The given diff with the modules that depend on a changed entity type's struct among the edited
@@ -2624,16 +2653,36 @@ defmodule Mix.Tasks.Compile.Hologram do
     Compiler.list_query_shapes(module_info_plt)
   end
 
-  # The modules whose callers' asks are judged: every one when nothing was kept, and when the
-  # vocabulary the asks are judged against can have moved (see data_model_changed?/4). Else the
-  # added and edited modules alone: the rest were judged by the compile that derived the kept data
-  # layer, and their IR need not be built again (see Hologram.Compiler.operation_asks/3).
-  defp operation_ask_modules(nil, _module_digests_diff, _data_model_changed?), do: nil
+  # The modules that ask about an entity operation now and didn't before this compile, the added ones
+  # included. The digest is taken of the debug info, which is the same for every module compiled
+  # without it, so an edit that adds the first ask to such a module is in no diff, only here.
+  defp list_new_operation_askers(module_info_plt, old_module_info_plt, previous_infos) do
+    module_info_plt
+    |> PLT.keys(%{operation_asker?: true})
+    |> Enum.reject(&operation_asker_info?(previous_info(&1, old_module_info_plt, previous_infos)))
+  end
 
-  defp operation_ask_modules(_kept_data_layer, _module_digests_diff, true), do: nil
+  defp operation_asker_info?({:ok, %{operation_asker?: operation_asker?}}), do: operation_asker?
 
-  defp operation_ask_modules(_kept_data_layer, module_digests_diff, false) do
-    module_digests_diff.added_modules ++ module_digests_diff.edited_modules
+  defp operation_asker_info?(_module_info), do: false
+
+  # The modules whose asks are judged: every one when nothing was kept, and when the vocabulary the
+  # asks are judged against can have moved (see data_model_changed?/4). Else the added and edited
+  # modules and the new askers (see list_new_operation_askers/3) alone: the verdict on a module depends
+  # only on its own code and the vocabulary, so the compile that judged each of the rest still holds,
+  # and their IR need not be built again (see Hologram.Compiler.operation_asks/3).
+  defp operation_ask_modules(%{kept_data_layer: nil}), do: nil
+
+  defp operation_ask_modules(%{data_model_changed?: true}), do: nil
+
+  defp operation_ask_modules(inputs) do
+    %{module_digests_diff: module_digests_diff, new_operation_askers: new_operation_askers} =
+      inputs
+
+    Enum.uniq(
+      module_digests_diff.added_modules ++
+        module_digests_diff.edited_modules ++ new_operation_askers
+    )
   end
 
   # Whether the vocabulary the queries and the operation asks are judged against can have moved: an
@@ -3169,7 +3218,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       # is a graph dump of another dump version or of the other pausable execution setting, which
       # the graph does not load (see CallGraph.load/2). Without a graph dump every module counts as
       # added, of which the pages and the broadcast callers are patched in, and the graph is grown
-      # from them (see Hologram.Compiler.build_reach!/3). Nor are the dumps while a compile that
+      # from them (see Hologram.Compiler.build_reach!/2). Nor are the dumps while a compile that
       # stopped writing them left the before picture marker (see compile/1): the graph can be from
       # an edit the infos are from before.
       {module_info_plt, dump_stamp} =
@@ -3318,24 +3367,22 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # A check spells the entity operation it asks about, and a name no allow line on any entity type
-  # declares is a typo or a rename - refused here rather than answered no forever. Only the asks in
-  # modules the call graph holds are judged, the others when they run (see
-  # Hologram.Policy.validate_operation!/2). Judged on every compile whose diff is not empty, whether
-  # or not the data layer is kept: an edit of any module the graph holds can add an ask, server code
+  # declares is a typo or a rename - refused here rather than answered no forever. The asks of every
+  # module are judged, whether or not anything calls it, so that an incremental compile refuses what a
+  # build into an empty build dir does. Judged on every compile whose diff is not empty or that found a
+  # new asker, whether or not the data layer is kept: an edit of any module can add an ask, server code
   # included. And on every compile that keeps no data layer, since no compile judged the asks for it.
-  # Asked of the UNSPLIT graph: the ask functions are hand-ported, so the runtime graph no longer
-  # holds the vertices whose callers this reads.
-  defp maybe_validate_operations!(entity_types, call_graph, ir_plt, inputs) do
+  defp maybe_validate_operations!(entity_types, module_info_plt, ir_plt, inputs) do
     %{
-      data_model_changed?: data_model_changed?,
       kept_data_layer: kept_data_layer,
-      module_digests_diff: module_digests_diff
+      module_digests_diff: module_digests_diff,
+      new_operation_askers: new_operation_askers
     } = inputs
 
-    if kept_data_layer == nil or
+    if kept_data_layer == nil or new_operation_askers != [] or
          module_digests_diff != %{added_modules: [], edited_modules: [], removed_modules: []} do
-      Compiler.validate_operations!(entity_types, call_graph, ir_plt,
-        modules: operation_ask_modules(kept_data_layer, module_digests_diff, data_model_changed?)
+      Compiler.validate_operations!(entity_types, module_info_plt, ir_plt,
+        modules: operation_ask_modules(inputs)
       )
     end
   end

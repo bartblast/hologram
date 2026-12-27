@@ -272,6 +272,7 @@ defmodule Hologram.ReflectionTest do
                ecto_schema?: false,
                js_imports?: false,
                broadcast_caller?: false,
+               operation_asker?: false,
                source_path: source_path,
                layout_module: nil,
                route: nil,
@@ -298,6 +299,23 @@ defmodule Hologram.ReflectionTest do
       module = Hologram.Test.Fixtures.Controller.Module6
 
       assert %{broadcast_caller?: true} = beam_info(:code.which(module))
+    end
+
+    test "module asking about an entity operation" do
+      module = Hologram.Test.Fixtures.Page.Module11
+
+      assert %{operation_asker?: true} = beam_info(:code.which(module))
+    end
+
+    test "module asking about an entity operation with can?/4" do
+      bytecode =
+        compile_with_debug_info("""
+        defmodule Hologram.Test.Fixtures.Reflection.OperationAsker do
+          def ask(user, entity), do: Hologram.Auth.can?(user, :read, entity, [])
+        end
+        """)
+
+      assert %{operation_asker?: true} = beam_info(bytecode)
     end
 
     test "module recording query shapes" do
@@ -1902,6 +1920,10 @@ defmodule Hologram.ReflectionTest do
 
   test "module_name/1" do
     assert module_name(Aaa.Bbb) == "Aaa.Bbb"
+  end
+
+  test "operation_ask_mfas/0" do
+    assert operation_ask_mfas() == [{Hologram.Auth, :can?, 3}, {Hologram.Auth, :can?, 4}]
   end
 
   describe "otp_app/0" do
