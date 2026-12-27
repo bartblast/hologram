@@ -388,7 +388,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @copy_page Hologram.Test.Fixtures.UI.Link.Module3
 
   # A module no page reaches that writes queries on an entity type, and the need of its read.
-  @query_shape_module Hologram.Test.Fixtures.Query.Shape.Module1
+  @query_shape_module Hologram.Test.Fixtures.Compiler.QueryChains.Module6
   @query_shape_need %{
     table: "test_fixtures_entity_module2",
     eq: MapSet.new(["a"]),
@@ -1105,6 +1105,31 @@ defmodule Mix.Tasks.Compile.HologramTest do
     File.rm!(beam_path)
   end
 
+  # Compiles the module again with its source moved down a line, as an edit adding a line at its top
+  # does. The beam and its code are put back when the test exits.
+  defp move_down_a_line(module) do
+    beam_path = :code.which(module)
+    source_path = to_string(module.module_info(:compile)[:source])
+    code = "\n" <> File.read!(source_path)
+
+    remove_beam(module)
+    unload(module)
+
+    # Code compiled inside the test run carries no debug info unless asked for.
+    debug_info? = Code.get_compiler_option(:debug_info)
+    Code.put_compiler_option(:debug_info, true)
+
+    try do
+      [{^module, bytecode}] = Code.compile_string(code, source_path)
+      File.write!(beam_path, bytecode)
+    after
+      Code.put_compiler_option(:debug_info, debug_info?)
+    end
+
+    reload_beam(module)
+    report_compiled(module)
+  end
+
   # Writes the module info dump again with the given change to its entries, as another OS process's
   # compile does, with an mtime the given number of seconds past the one it had: 0 for a dump
   # written in the same second.
@@ -1501,7 +1526,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   # The needs of what the server runs: here, a registered query's filter, an entity type's read
-  # rule and a query server code writes (Hologram.Test.Fixtures.Query.Shape.Module1).
+  # rule and a query server code writes (Hologram.Test.Fixtures.Compiler.QueryChains.Module6).
   defp test_index_needs_plt(opts) do
     dump_path = Path.join(opts[:build_dir], Reflection.index_needs_plt_dump_file_name())
 
@@ -2953,6 +2978,37 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_data_layer_dumps(fn -> run(opts) end) == [0, 0, 0]
     end
 
+    test "an edit that only moves a module's queries to other lines keeps the data layer", %{
+      opts: opts
+    } do
+      run(opts)
+
+      %{data_layer: data_layer, module_infos: module_infos} = cache_state()
+      assert Map.has_key?(data_layer.query_shapes, @query_shape_module)
+
+      move_down_a_line(@query_shape_module)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [0, 0, 0]
+
+      new_module_infos = cache_state().module_infos
+
+      assert new_module_infos[@query_shape_module].query_stages?
+
+      assert new_module_infos[@query_shape_module].digest !=
+               module_infos[@query_shape_module].digest
+
+      assert cache_state().data_layer.query_shapes == data_layer.query_shapes
+    end
+
+    test "the IR built to read the queries of a module no page reaches isn't kept", %{opts: opts} do
+      run(opts)
+
+      %{data_layer: data_layer, ir_plt: ir_plt} = cache_state()
+
+      assert Map.has_key?(data_layer.query_shapes, @query_shape_module)
+      refute PLT.member?(ir_plt, @query_shape_module)
+    end
+
     test "a removed module's query shapes are forgotten", %{opts: opts} do
       run(opts)
 
@@ -2968,7 +3024,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       Cache.put_data_layer(%{data_layer | query_shapes: query_shapes})
 
       module_infos
-      |> Map.put(:removed_module, %{digest: "removed", query_shapes: removed_shapes})
+      |> Map.put(:removed_module, %{digest: "removed", query_stages?: true})
       |> put_kept_module_infos(dumped_at, MapSet.put(editable_modules, :removed_module))
 
       assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]

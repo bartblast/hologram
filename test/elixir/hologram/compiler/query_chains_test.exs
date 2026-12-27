@@ -8,18 +8,18 @@ defmodule Hologram.Compiler.QueryChainsTest do
   alias Hologram.Query.Placeholder
   alias Hologram.Query.Stage
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module1
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module10
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module11
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module2
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module4
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module5
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module6
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module7
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module8
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module9
   alias Hologram.Test.Fixtures.Entity.Module15, as: Entity15
   alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
   alias Hologram.Test.Fixtures.Entity.Module26, as: Entity26
-  alias Hologram.Test.Fixtures.Query.Shape.Module1, as: ShapeModule1
-  alias Hologram.Test.Fixtures.Query.Shape.Module2, as: ShapeModule2
-  alias Hologram.Test.Fixtures.Query.Shape.Module3, as: ShapeModule3
-  alias Hologram.Test.Fixtures.Query.Shape.Module4, as: ShapeModule4
-  alias Hologram.Test.Fixtures.Query.Shape.Module5, as: ShapeModule5
-  alias Hologram.Test.Fixtures.Query.Shape.Module6, as: ShapeModule6
 
   defp chains(module, function, arity) do
     {_visibility, clauses} =
@@ -298,13 +298,13 @@ defmodule Hologram.Compiler.QueryChainsTest do
 
   describe "shapes/1" do
     test "gives a chain written twice once, with all its stages" do
-      assert module_shapes(ShapeModule1) == [
+      assert module_shapes(Module6) == [
                {Entity2, [filter: [[a: {:==, %Placeholder{name: :a}}]], sort: [:b], take: [5]]}
              ]
     end
 
     test "gives nested stage calls and the cardinality stages" do
-      assert module_shapes(ShapeModule2) ==
+      assert module_shapes(Module7) ==
                Enum.sort([
                  {Entity2, [filter: [[a: {:==, true}]], count: []]},
                  {Entity2, [filter: [[b: {:==, %Placeholder{name: :b}}]], one: []]}
@@ -312,13 +312,13 @@ defmodule Hologram.Compiler.QueryChainsTest do
     end
 
     test "gives none for a query held in a variable, a pinned predicate list or a pinned include spec on the type alone" do
-      assert module_shapes(ShapeModule3) == []
+      assert module_shapes(Module8) == []
     end
 
     test "gives stages called through the module, trust and the values a stage was given" do
       outer_name = {:attribute, {:outer, 1, :name}}
 
-      assert module_shapes(ShapeModule4) ==
+      assert module_shapes(Module9) ==
                Enum.sort([
                  {Entity26, [filter: [[any: {[:messages], [body: {:==, outer_name}]}]]]},
                  {Entity2,
@@ -337,10 +337,10 @@ defmodule Hologram.Compiler.QueryChainsTest do
       bounds = %Range{first: %Placeholder{name: :lo}, last: %Placeholder{name: :hi}, step: 1}
       opts = %Placeholder{name: :opts}
 
-      assert module_shapes(ShapeModule5) ==
+      assert module_shapes(Module10) ==
                Enum.sort([
                  {Entity2, [filter: [[a: {:==, true}]]]},
-                 {ShapeModule5, [take: [1]]},
+                 {Module10, [take: [1]]},
                  {Entity2, [filter: [[b: {:in, bounds}]], take: [%Placeholder{name: :n}]]},
                  {Entity2, [filter: [[b: {:in, bounds}]], take: [3]]},
                  {Entity2, [filter: [[a: {:==, %Placeholder{name: :a}}]], take: [5]]},
@@ -354,7 +354,7 @@ defmodule Hologram.Compiler.QueryChainsTest do
     end
 
     test "gives the chains of a derived field starting at an alias or a module attribute" do
-      assert module_shapes(ShapeModule6) ==
+      assert module_shapes(Module11) ==
                Enum.sort([
                  {Entity2, [filter: [[a: {:==, true}]], sort: [:created_at], take: [5]]},
                  {Entity2, [filter: [[b: {:==, 1}]], sort: [:a], take: [5]]}

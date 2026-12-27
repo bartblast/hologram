@@ -583,9 +583,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       derived_stale? = derived_stale?(cache.data_layer, module_digests_diff, data_model_changed?)
 
       # The shapes of the queries the code writes, which the index needs are derived from (see
-      # list_query_shapes/3).
+      # list_query_shapes/4). Before the IR prune, which drops the IR this builds for a module no
+      # page reaches.
       query_shapes =
-        list_query_shapes(cache.data_layer, new_module_info_plt, module_digests_diff)
+        list_query_shapes(cache.data_layer, new_module_info_plt, ir_plt, module_digests_diff)
 
       # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
       async_mfas = list_async_mfas(cache.encoding_inputs, call_graph, graph_unchanged?)
@@ -2421,11 +2422,17 @@ defmodule Mix.Tasks.Compile.Hologram do
     opts[:component_modules] || Compiler.list_components(module_info_plt)
   end
 
-  # The shapes of the queries server code writes, by module (see Hologram.Query.Shape): the ones the
-  # kept data layer was derived with, the modules the edit added, edited or removed read again. A
-  # module's shapes are in its debug info, so a module whose shapes changed is an edited one. Every
-  # module's are read when nothing is kept, or what is kept was derived without them.
-  defp list_query_shapes(%{query_shapes: kept_shapes}, module_info_plt, module_digests_diff)
+  # The shapes of the queries the code writes, by module (see
+  # Hologram.Compiler.list_query_shapes/3): the ones the kept data layer was derived with, the
+  # modules the edit added, edited or removed read again. A module's shapes come from its own code,
+  # so a module whose shapes changed is an edited one. Every module's are read when nothing is kept,
+  # or what is kept was derived without them.
+  defp list_query_shapes(
+         %{query_shapes: kept_shapes},
+         module_info_plt,
+         ir_plt,
+         module_digests_diff
+       )
        when is_map(kept_shapes) do
     %{
       added_modules: added_modules,
@@ -2433,13 +2440,16 @@ defmodule Mix.Tasks.Compile.Hologram do
       removed_modules: removed_modules
     } = module_digests_diff
 
+    read_shapes =
+      Compiler.list_query_shapes(module_info_plt, ir_plt, added_modules ++ edited_modules)
+
     kept_shapes
     |> Map.drop(edited_modules ++ removed_modules)
-    |> Map.merge(Compiler.list_query_shapes(module_info_plt, added_modules ++ edited_modules))
+    |> Map.merge(read_shapes)
   end
 
-  defp list_query_shapes(_kept_data_layer, module_info_plt, _module_digests_diff) do
-    Compiler.list_query_shapes(module_info_plt)
+  defp list_query_shapes(_kept_data_layer, module_info_plt, ir_plt, _module_digests_diff) do
+    Compiler.list_query_shapes(module_info_plt, ir_plt)
   end
 
   # The modules whose callers' asks are judged: every one when nothing was kept, and when the

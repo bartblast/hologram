@@ -1,5 +1,5 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-defmodule Hologram.Test.Fixtures.Query.Shape.Module2 do
+defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module7 do
   # Stages written as nested calls, and the cardinality stages.
 
   use Hologram.DB
