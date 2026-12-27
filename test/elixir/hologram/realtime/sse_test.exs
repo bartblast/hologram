@@ -2251,6 +2251,21 @@ defmodule Hologram.Realtime.SSETest do
       assert {:halt, ^conn} = process_message(conn, nil, nil)
     end
 
+    test "halts when a stream of another session took the entry over and no close message comes" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      attach_stream(instance_id, nil, nil, "other-session-#{instance_id}")
+
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      task =
+        Task.async(fn ->
+          send(self(), :heartbeat)
+          process_message(conn, "my-session", nil, close_message_timeout_ms: 1)
+        end)
+
+      assert {:ok, {:halt, ^conn}} = Task.yield(task, 1_000) || Task.shutdown(task, :brutal_kill)
+    end
+
     test "drains when another stream superseded this one" do
       conn = prepared_test_conn()
       send(self(), {:close, :superseded})

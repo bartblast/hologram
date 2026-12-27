@@ -45,6 +45,10 @@ defmodule Hologram.Realtime.SSE do
   # Read only when the host app enables the test seams - see maybe_delay_subscribe/1.
   @subscribe_delay_cookie "hologram_sse_subscribe_delay_ms"
 
+  # How long a stream whose entry was taken over waits for the message that says so. The registry sends
+  # it right after it changes the entry.
+  @close_message_timeout_ms 1_000
+
   # How long a new stream waits for the tab's previous one, on another node, to hand over its
   # subscriptions. No answer comes from a node on an earlier release, or when that stream is gone.
   @hand_over_wait_ms 500
@@ -1897,8 +1901,17 @@ defmodule Hologram.Realtime.SSE do
   # A stream of another session took the entry over, and the message that tells this stream of it is
   # further back in the mailbox, or about to come. It's acted on now, and the message at hand is the
   # first one of the drain, so a removal that came before a broadcast still counts for it.
+  #
+  # The message never comes when the registry restarted and forgot this stream before the other one
+  # attached. The stream ends then, as it has no entry left to deliver by.
   defp leave_taken_entry(message, conn, session_id, user_id, opts) do
-    close_message = receive(do: ({:close, _reason} = close_message -> close_message))
+    close_message =
+      receive do
+        {:close, _reason} = close_message -> close_message
+      after
+        Keyword.get(opts, :close_message_timeout_ms, @close_message_timeout_ms) ->
+          {:close, :entry_taken}
+      end
 
     case handle_message(close_message, conn, session_id, user_id, opts) do
       {:drain, conn} -> {:drain, conn, nil, message}
