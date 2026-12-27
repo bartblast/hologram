@@ -22434,6 +22434,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:endian) == :little
     end
 
+    # Note: JS test is named "returns no details of a thread library"
+    # The BEAM describes its thread library, which the client doesn't have.
+    test "returns the details of the thread library" do
+      assert [_detail | _rest] = :erlang.system_info(:ethread_info)
+    end
+
     test "returns the max integer" do
       # 2^4194240 is past the limit itself, so the expected value is built from its half
       half = Bitwise.bsl(1, 4_194_239)

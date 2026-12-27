@@ -412,6 +412,19 @@ defmodule Hologram.Compiler.CallGraph do
 
   # TODO: Determine automatically based on deps annotations next to function implementations
   @erlang_mfa_edges [
+    {{:atomics, :_get_atomic, 2}, {:atomics, :_get_array, 2}},
+    {{:atomics, :add, 3}, {:atomics, :_get_atomic, 2}},
+    {{:atomics, :add, 3}, {:atomics, :_get_increment, 1}},
+    {{:atomics, :add_get, 3}, {:atomics, :_get_atomic, 2}},
+    {{:atomics, :add_get, 3}, {:atomics, :_get_increment, 1}},
+    {{:atomics, :compare_exchange, 4}, {:atomics, :_get_atomic, 2}},
+    {{:atomics, :compare_exchange, 4}, {:atomics, :_get_value, 2}},
+    {{:atomics, :exchange, 3}, {:atomics, :_get_atomic, 2}},
+    {{:atomics, :exchange, 3}, {:atomics, :_get_value, 2}},
+    {{:atomics, :get, 2}, {:atomics, :_get_atomic, 2}},
+    {{:atomics, :info, 1}, {:atomics, :_get_array, 2}},
+    {{:atomics, :put, 3}, {:atomics, :_get_atomic, 2}},
+    {{:atomics, :put, 3}, {:atomics, :_get_value, 2}},
     {{:binary, :compile_pattern, 1}, {:erlang, :make_ref, 0}},
     {{:binary, :decode_unsigned, 1}, {:binary, :decode_unsigned, 2}},
     {{:binary, :encode_unsigned, 1}, {:binary, :encode_unsigned, 2}},
@@ -477,6 +490,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:crypto, :ng_crypto_update_nif, 2}, {:crypto, :_get_state, 2}},
     {{:crypto, :ng_crypto_update_nif, 2}, {:crypto, :_iodata_to_bytes, 1}},
     {{:crypto, :ng_crypto_update_nif, 2}, {:crypto, :_raise_error, 3}},
+    {{:erl_erts_errors, :_format_atomics_error, 4}, {:atomics, :_get_array, 2}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erl_stdlib_errors, :_is_iodata, 1}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erlang, :_is_valid_node_info_opts, 1}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erlang, :_is_valid_time_unit, 1}},
@@ -484,6 +498,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erlang, :_select_nodes, 1}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erlang, :md5_init, 0}},
     {{:erl_erts_errors, :_format_error_map, 3}, {:erl_erts_errors, :_expand_error, 1}},
+    {{:erl_erts_errors, :format_error, 2}, {:erl_erts_errors, :_format_atomics_error, 4}},
     {{:erl_erts_errors, :format_error, 2}, {:erl_erts_errors, :_format_erlang_error, 3}},
     {{:erl_erts_errors, :format_error, 2}, {:erl_erts_errors, :_format_error_map, 3}},
     {{:erl_kernel_errors, :_format_error_map, 3}, {:erl_kernel_errors, :_expand_error, 1}},
@@ -1051,12 +1066,18 @@ defmodule Hologram.Compiler.CallGraph do
       {:maps, :is_key, 2}
     ],
     dispatch_class: [
+      {:erlang, :_binary_atom_text, 2},
       {:maps, :from_list, 1},
       {:maps, :get, 2},
       {:maps, :put, 3}
     ],
     erlang_term_printer_class: [
       {:erlang, :float_to_binary, 2}
+    ],
+    inspector_class: [
+      {:erlang, :float_to_binary, 2},
+      {:lists, :keyfind, 3},
+      {:lists, :sort, 1}
     ],
     interpreter_class: [
       # Interpreter.raiseMisuseError raises this by name, for the reason given at
@@ -1071,11 +1092,9 @@ defmodule Hologram.Compiler.CallGraph do
       # Interpreter.applySync, the apply/3 of compiled code outside waiting code.
       {:erlang, :apply, 3},
       {:erlang, :error, 1},
-      {:erlang, :float_to_binary, 2},
       {:erlang, :hd, 1},
       {:erlang, :tl, 1},
       {:lists, :keyfind, 3},
-      {:lists, :sort, 1},
       {:maps, :get, 2}
     ],
     # The auth port raises this by name, the way the renderer raises Hologram.PropError (see

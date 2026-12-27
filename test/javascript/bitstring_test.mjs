@@ -2730,6 +2730,45 @@ describe("Bitstring", () => {
     });
   });
 
+  describe("decodeJoinedText()", () => {
+    const join = (...chunks) =>
+      Bitstring.decodeJoinedText(
+        chunks
+          .map((bytes) => Bitstring.toJoinableText(Bitstring.fromBytes(bytes)))
+          .join(""),
+      );
+
+    it("valid text", () => {
+      assert.equal(Bitstring.decodeJoinedText("aé😀"), "aé😀");
+    });
+
+    it("invalid byte between valid texts", () => {
+      assert.equal(join([97], [0xff], [98]), "a\uFFFDb");
+    });
+
+    it("character split between two binaries", () => {
+      assert.equal(join([97, 0xc3], [0xa9, 98]), "aéb");
+    });
+
+    it("character split between four binaries", () => {
+      assert.equal(join([0xf0], [0x9f], [0x98], [0x80]), "😀");
+    });
+
+    it("halves that don't fit together", () => {
+      assert.equal(join([0xe2, 0x82], [0xc3]), "\uFFFD\uFFFD");
+    });
+
+    it("invalid byte next to a surrogate pair", () => {
+      const emoji = [0xf0, 0x9f, 0x98, 0x80];
+
+      assert.equal(join(emoji, [0xff], emoji), "😀\uFFFD😀");
+    });
+
+    it("split byte order mark", () => {
+      assert.equal(join([0xef, 0xbb], [0xbf, 97]), "\uFEFFa");
+    });
+  });
+
   describe("decodeSegmentChunk()", () => {
     describe("binary segment type", () => {
       it("returns the chunk unchanged", () => {
@@ -11703,6 +11742,45 @@ describe("Bitstring", () => {
     });
   });
 
+  describe("toDisplayText()", () => {
+    const displayText = (bytes) =>
+      Bitstring.toDisplayText(Bitstring.fromBytes(bytes));
+
+    it("valid text", () => {
+      assert.equal(Bitstring.toDisplayText(Type.bitstring("aé😀")), "aé😀");
+      assert.equal(displayText([97, 0xc3, 0xa9]), "aé");
+    });
+
+    it("invalid byte", () => {
+      assert.equal(displayText([97, 0xff, 98]), "a\uFFFDb");
+    });
+
+    it("cut-off character at the end", () => {
+      assert.equal(displayText([99, 97, 102, 0xc3]), "caf\uFFFD");
+    });
+
+    it("cut-off 4-byte character followed by an ASCII one", () => {
+      assert.equal(displayText([0xf0, 0x9f, 0x98, 97]), "\uFFFDa");
+    });
+
+    it("keeps a leading byte order mark", () => {
+      assert.equal(displayText([0xef, 0xbb, 0xbf, 97]), "\uFEFFa");
+      assert.equal(displayText([0xef, 0xbb, 0xbf, 0xff]), "\uFEFF\uFFFD");
+    });
+
+    it("isn't kept on the term", () => {
+      const binary = Bitstring.fromBytes([97, 0xff]);
+      Bitstring.toDisplayText(binary);
+
+      assert.isFalse(Bitstring.toText(binary));
+
+      assert.deepStrictEqual(
+        Bitstring.toBytes(binary),
+        new Uint8Array([97, 0xff]),
+      );
+    });
+  });
+
   describe("toFloat()", () => {
     describe("big-endian", () => {
       describe("64-bit", () => {
@@ -12896,6 +12974,19 @@ describe("Bitstring", () => {
           Type.integer(0x157fn),
         );
       });
+    });
+  });
+
+  describe("toJoinableText()", () => {
+    it("valid text", () => {
+      assert.equal(Bitstring.toJoinableText(Type.bitstring("aé😀")), "aé😀");
+    });
+
+    it("keeps each invalid byte as a lone surrogate", () => {
+      const binary = Bitstring.fromBytes([97, 0xc3, 0xff, 0xc3, 0xa9]);
+
+      assert.equal(Bitstring.toJoinableText(binary), "a\uDCC3\uDCFFé");
+      assert.isFalse(Bitstring.toText(binary));
     });
   });
 

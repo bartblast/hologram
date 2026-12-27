@@ -61,15 +61,6 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "trace_session_SUITE",
        "tracer_SUITE"
      ]},
-    {"#2818, atomics, counters, checksums and packets",
-     [
-       "atomics_SUITE",
-       "counters_SUITE",
-       "crypto_SUITE",
-       "match_spec_SUITE",
-       "persistent_term_SUITE",
-       "unique_SUITE"
-     ]},
     {"#2819, time and timers", ["after_SUITE", "time_SUITE", "timer_bif_SUITE"]},
     {"#2820, processes and messages",
      [
@@ -88,7 +79,15 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "statistics_SUITE",
        "system_info_SUITE"
      ]},
-    {"#2842, property tests", ["hash_property_test_SUITE"]}
+    {"#2842, property tests", ["hash_property_test_SUITE"]},
+    {"#2986, checksums, persistent terms, match specs and unique integers",
+     [
+       "crypto_SUITE",
+       "match_spec_SUITE",
+       "persistent_term_SUITE",
+       "unique_SUITE"
+     ]},
+    {"#2990, counters", ["counters_SUITE"]}
   ]
 
   test "every emulator suite has a test file or is on one of the lists" do

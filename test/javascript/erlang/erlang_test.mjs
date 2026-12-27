@@ -40177,6 +40177,12 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.atom("little"));
     });
 
+    it("returns no details of a thread library", () => {
+      const result = system_info(Type.atom("ethread_info"));
+
+      assert.deepStrictEqual(result, Type.list());
+    });
+
     it("returns the max integer", () => {
       const result = system_info(Type.atom("max_integer"));
 

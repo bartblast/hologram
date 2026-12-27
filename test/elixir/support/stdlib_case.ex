@@ -20,7 +20,14 @@ defmodule Hologram.Test.StdlibCase do
 
   using do
     quote do
-      import Hologram.Test.StdlibCase, only: [assert_suite_passes: 3, before_otp: 2, from_otp: 2]
+      import Hologram.Test.StdlibCase,
+        only: [
+          assert_suite_passes: 3,
+          before_elixir: 2,
+          before_otp: 2,
+          from_elixir: 2,
+          from_otp: 2
+        ]
 
       @moduletag :stdlib
       # Covers the download, Chrome's slow first start on a fresh machine and the cases.
@@ -74,12 +81,32 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   @doc """
+  Returns the case list when the running Elixir is earlier than the given version, and an empty list
+  otherwise, for the cases that behave differently on an earlier version. The version is a full one,
+  like `"1.20.0"`.
+  """
+  @spec before_elixir(String.t(), case_list) :: case_list
+  def before_elixir(version, case_list) do
+    if Version.compare(System.version(), version) == :lt, do: case_list, else: []
+  end
+
+  @doc """
   Returns the case list when the running OTP is earlier than the given release, and an empty list
   otherwise, for the cases that behave differently on an earlier release.
   """
   @spec before_otp(pos_integer, case_list) :: case_list
   def before_otp(release, case_list) do
     if String.to_integer(System.otp_release()) < release, do: case_list, else: []
+  end
+
+  @doc """
+  Returns the case list when the running Elixir is the given version or a later one, and an empty
+  list otherwise, for the cases an earlier version doesn't have, or that behave differently on it.
+  The version is a full one, like `"1.20.0"`.
+  """
+  @spec from_elixir(String.t(), case_list) :: case_list
+  def from_elixir(version, case_list) do
+    if Version.compare(System.version(), version) == :lt, do: [], else: case_list
   end
 
   @doc """

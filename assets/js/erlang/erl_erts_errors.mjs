@@ -25,6 +25,7 @@ const Erlang_Erl_Erts_Errors = {
     }
 
     const texts = {
+      bad_atomics_ref: "invalid atomics reference",
       bad_base: "not an integer in the range 2 through 36",
       bad_boolean: "not a boolean ('true' or 'false')",
       bad_destination: "invalid destination",
@@ -72,6 +73,100 @@ const Erlang_Erl_Erts_Errors = {
   },
   // End _expand_error/1
   // Deps: []
+
+  // Mirrors OTP's private format_atomics_error/4. OTP raises for some calls it has no clause for, like
+  // add/3 with an arity in place of the args, which Elixir turns into the plain "argument error" text -
+  // the client gets the same text from the empty fragment list.
+  // Start _format_atomics_error/4
+  "_format_atomics_error/4": (fun, argsOrArity, reason, cause) => {
+    const isAtomNamed = (term, name) =>
+      Type.isAtom(term) && Type.atomToString(term) === name;
+
+    const mustBeInt = (term, min = -Infinity, max = Infinity) => {
+      if (!Type.isInteger(term)) {
+        return "not_integer";
+      }
+
+      return term >= min && term <= max ? "" : "range";
+    };
+
+    const mustBeList = (term, error = "") => {
+      if (!Type.isList(term)) {
+        return "not_list";
+      }
+
+      return Type.isProperList(term) ? error : "not_proper_list";
+    };
+
+    // Mirrors OTP's do_atomics_operation/1 and its compare_exchange clause, which check any number of
+    // values the same way.
+    const checkOperation = (ref, index, ...values) => {
+      const array = Erlang_Atomics["_get_array/2"](ref, "atomics");
+
+      if (array === null) {
+        return [
+          "bad_atomics_ref",
+          mustBeInt(index, 1),
+          ...values.map((value) => mustBeInt(value)),
+        ];
+      }
+
+      const isSigned = array instanceof BigInt64Array;
+      const min = isSigned ? -(2n ** 63n) : 0n;
+      const max = 2n ** (isSigned ? 63n : 64n) - 1n;
+
+      return [
+        "",
+        mustBeInt(index, 1, array.length),
+        ...values.map((value) => mustBeInt(value, min, max)),
+      ];
+    };
+
+    if (!Type.isAtom(fun) || !Type.isProperList(argsOrArity)) {
+      return [];
+    }
+
+    const args = Type.listToArray(argsOrArity);
+
+    switch (`${Type.atomToString(fun)}/${args.length}`) {
+      case "add/3":
+      case "add_get/3":
+      case "compare_exchange/4":
+      case "exchange/3":
+      case "get/2":
+      case "put/3":
+      case "sub/3":
+      case "sub_get/3":
+        return checkOperation(...args);
+
+      case "info/1":
+        return ["bad_atomics_ref"];
+
+      case "new/2": {
+        const [size, options] = args;
+
+        if (isAtomNamed(reason, "system_limit")) {
+          return [
+            "atomics array size reached a system limit",
+            mustBeList(options),
+          ];
+        }
+
+        if (!isAtomNamed(reason, "badarg")) {
+          return [];
+        }
+
+        return isAtomNamed(cause, "badopt")
+          ? [mustBeInt(size, 1), mustBeList(options, "bad_option")]
+          : [mustBeInt(size, 1)];
+      }
+
+      default:
+        return [];
+    }
+  },
+  // End _format_atomics_error/4
+  // Deps: [:atomics._get_array/2]
 
   // Mirrors OTP's private format_erlang_error/3. Clauses for functions whose
   // client ports don't raise with an erl_erts_errors error_info frame are
@@ -1617,6 +1712,13 @@ const Erlang_Erl_Erts_Errors = {
         frame.arityOrArgs,
         cause,
       );
+    } else if (moduleName === "atomics") {
+      fragments = Erlang_Erl_Erts_Errors["_format_atomics_error/4"](
+        frame.function,
+        frame.arityOrArgs,
+        reason,
+        cause,
+      );
     } else if (
       // Mirrors OTP's format_pt_error/2, which ignores the reason. OTP has only
       // the get/1 clause and raises on any other call, which Elixir turns into
@@ -1638,7 +1740,7 @@ const Erlang_Erl_Erts_Errors = {
     );
   },
   // End format_error/2
-  // Deps: [:erl_erts_errors._format_erlang_error/3, :erl_erts_errors._format_error_map/3]
+  // Deps: [:erl_erts_errors._format_atomics_error/4, :erl_erts_errors._format_erlang_error/3, :erl_erts_errors._format_error_map/3]
 };
 
 export default Erlang_Erl_Erts_Errors;

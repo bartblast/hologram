@@ -57,6 +57,71 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     answer
   end
 
+  describe "atomics_new/2" do
+    # The client-only test has no counterpart here, as the BEAM aborts when it can't allocate the array:
+    # "raises SystemLimitError if the browser can't allocate the array"
+
+    test "returns a new reference on each call" do
+      ref_1 = :erts_internal.atomics_new(1, 1)
+      ref_2 = :erts_internal.atomics_new(1, 1)
+
+      assert is_reference(ref_1)
+      assert is_reference(ref_2)
+      refute ref_1 == ref_2
+    end
+
+    test "makes a signed array if the lowest bit of the options is set" do
+      for opts <- [1, 7] do
+        ref = :erts_internal.atomics_new(1, opts)
+        assert :atomics.info(ref).max == 2 ** 63 - 1
+      end
+    end
+
+    test "makes an unsigned array if the lowest bit of the options isn't set" do
+      for opts <- [0, 2, 2 ** 64 - 2] do
+        ref = :erts_internal.atomics_new(1, opts)
+        assert :atomics.info(ref).max == 2 ** 64 - 1
+      end
+    end
+
+    test "raises ArgumentError if an argument is not valid" do
+      for args <- [
+            [0, 1],
+            [-1, 1],
+            [-(2 ** 70), 1],
+            [1.0, 1],
+            [:abc, 2 ** 64],
+            [1, -1],
+            [1, :abc],
+            [2 ** 61, :abc]
+          ] do
+        assert_error ArgumentError, "argument error", {:erts_internal, :atomics_new, args}
+      end
+    end
+
+    test "raises SystemLimitError if an argument is too big" do
+      for args <- [[2 ** 61, 1], [2 ** 64, 1], [2 ** 64, :abc], [1, 2 ** 64]] do
+        assert_error SystemLimitError,
+                     "a system limit has been reached",
+                     {:erts_internal, :atomics_new, args}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      size = wrap_term(0)
+
+      top_frame =
+        try do
+          :erts_internal.atomics_new(size, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erts_internal, :atomics_new, [0, 1], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
   describe "binary_to_integer/2" do
     test "base 10" do
       assert :erts_internal.binary_to_integer("123", 10) == 123

@@ -1,9 +1,6 @@
 defmodule HologramFeatureTests.Ets.Page1 do
   use Hologram.Page
 
-  import Hologram.Commons.KernelUtils, only: [inspect: 1]
-  import Kernel, except: [inspect: 1]
-
   alias Hologram.UI.Link
   alias HologramFeatureTests.Ets.Page2
 
@@ -49,7 +46,7 @@ defmodule HologramFeatureTests.Ets.Page1 do
       <Link to={Page2}>Page 2 link</Link>
     </p>
     <p>
-      Result: <strong id="result"><code>{inspect(@result)}</code></strong>
+      Result: <strong id="result"><code>{inspect(@result, limit: :infinity, custom_options: [sort_maps: true])}</code></strong>
     </p>
     """
   end

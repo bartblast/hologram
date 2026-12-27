@@ -20,6 +20,7 @@ defmodule HologramFeatureTests.IOPage do
       <button $click="build_decreasing_range"> Build decreasing range </button>
       <button $click="collect_warning"> Collect warning </button>
       <button $click="dbg"> Dbg </button>
+      <button $click="dbg_wide_term"> Debug wide term </button>
       <button $click="display"> Display </button>
       <button $click="format"> Format text </button>
       <button $click="format_badly"> Format badly </button>
@@ -29,6 +30,7 @@ defmodule HologramFeatureTests.IOPage do
       <button $click="gets"> Gets </button>
       <button $click="inspect"> Inspect term </button>
       <button $click="inspect_to_unknown_device"> Inspect to unknown device </button>
+      <button $click="inspect_wide_term"> Inspect wide term </button>
       <button $click="inspect_with_label"> Inspect with label </button>
       <button $click="list_narrow_page"> List narrow page </button>
       <button $click="list_page"> List page </button>
@@ -80,6 +82,13 @@ defmodule HologramFeatureTests.IOPage do
     put_state(component, :result, result)
   end
 
+  def action(:dbg_wide_term, _params, component) do
+    # credo:disable-for-next-line Credo.Check.Warning.Dbg
+    dbg(Enum.to_list(1..30))
+
+    component
+  end
+
   def action(:display, _params, component) do
     put_state(component, :result, :erlang.display(1.5))
   end
@@ -126,6 +135,15 @@ defmodule HologramFeatureTests.IOPage do
   def action(:inspect_to_unknown_device, _params, component) do
     # credo:disable-for-next-line Credo.Check.Warning.IoInspect
     IO.inspect(:my_device, {:a, 1.5, "b"}, [])
+
+    component
+  end
+
+  def action(:inspect_wide_term, _params, component) do
+    1..30
+    |> Enum.to_list()
+    # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+    |> IO.inspect()
 
     component
   end

@@ -12,9 +12,8 @@ defmodule Hologram.Conformance.Elixir.TupleTest do
   ]
 
   test "tuple_test.exs", %{tmp_dir: tmp_dir} do
-    since_1_20 =
-      if Version.match?(System.version(), ">= 1.20.0"), do: @failing_since_1_20, else: []
-
-    assert_suite_passes({:elixir, "tuple_test"}, tmp_dir, failing: @failing ++ since_1_20)
+    assert_suite_passes({:elixir, "tuple_test"}, tmp_dir,
+      failing: @failing ++ from_elixir("1.20.0", @failing_since_1_20)
+    )
   end
 end

@@ -13,7 +13,7 @@ defmodule HologramFeatureTests.UpdateSyntaxTest do
 
   # TODO: expect the BEAM form, %HologramFeatureTests.UpdateSyntaxStructFixture{limit: 3, other: 99},
   # once struct inspect is implemented (see the "TODO: inspect structs" note on
-  # Interpreter.#inspectMap/2 in assets/js/interpreter.mjs).
+  # Inspector.#inspectMap in assets/js/inspector.mjs).
   feature "struct update", %{session: session} do
     session
     |> visit(UpdateSyntaxPage)
