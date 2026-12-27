@@ -2609,24 +2609,33 @@ export default class Interpreter {
     const context = Interpreter.buildContext();
     const patterns = clauseHead.params(context);
 
+    // What a param binds is visible to the params after it and to the guards, and
+    // a param that doesn't match binds nothing, as in the server's blame.
     const params = clauseHead.blame.params.map((source, index) => {
+      const matchedBefore = {...context.vars.__matched__};
+
       const matched = Interpreter.isMatched(
         patterns[index],
         args[index],
         context,
       );
 
-      if (matched) {
-        // What a param binds is visible to the params and guards after it,
-        // the way the BEAM matches a clause head.
-        Interpreter.updateVarsToMatchedValues(context);
+      if (!matched) {
+        context.vars.__matched__ = matchedBefore;
       }
 
       return Interpreter.#blameNode(matched, source);
     });
 
+    Interpreter.updateVarsToMatchedValues(context);
+
+    const guardContext = {
+      ...context,
+      vars: Interpreter.#throwOnUnboundVars(context.vars),
+    };
+
     const guards = clauseHead.blame.guards.map((guard) =>
-      Interpreter.#blameGuard(guard, context),
+      Interpreter.#blameGuard(guard, guardContext),
     );
 
     return Type.tuple([Type.list(params), Type.list(guards)]);
@@ -3300,7 +3309,8 @@ export default class Interpreter {
     try {
       return Type.isTrue(test(context));
     } catch {
-      // A guard that raises is a guard that didn't hold, as on the BEAM.
+      // A guard that raises, or reads a variable no param bound, is a guard that
+      // didn't hold, as in the server's blame.
       return false;
     }
   }
@@ -3424,31 +3434,39 @@ export default class Interpreter {
     const rightBitCount = Bitstring.calculateBitCount(right);
 
     for (let i = 0; i < left.segments.length; i++) {
-      const segment = left.segments[i];
+      const segment = $.#resolveComputedSize(left.segments[i], context);
+
+      if (segment === null) {
+        return $.#handleMatchFail(right, raiseMatchError);
+      }
+
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const segmentType = segment.type;
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const segmentValue = segment.value;
       const isLastSegment = i === left.segments.length - 1;
 
-      if (segmentType === "utf16" || segmentType === "utf32") {
-        const message =
-          "Pattern matching on bitstring segments with utf16 and utf32 type modifiers is not yet implemented in Hologram";
-
-        throw new HologramInterpreterError(message);
-      }
-
       let chunkBitCount;
+      let codePoint = null;
 
-      // A utf8 segment is as wide as the sequence it matches, so what it
-      // consumes is known only by reading that sequence. Anything that isn't
-      // one code point there is a failed match, as on the BEAM.
-      if (segmentType === "utf8") {
-        chunkBitCount = Bitstring.utf8SegmentBitCount(right, chunkOffset);
+      // A utf8, utf16 or utf32 segment is as wide as the code point it matches,
+      // so what it consumes is known only by reading that code point. Anything
+      // that isn't one code point there is a failed match, as on the BEAM.
+      if (
+        segmentType === "utf8" ||
+        segmentType === "utf16" ||
+        segmentType === "utf32"
+      ) {
+        const matchContext = Bitstring.startMatch(right);
+        matchContext.offset = chunkOffset;
 
-        if (chunkBitCount === null) {
+        codePoint = $.#matchCodePoint(matchContext, segment);
+
+        if (codePoint === null) {
           return $.#handleMatchFail(right, raiseMatchError);
         }
+
+        chunkBitCount = matchContext.offset - chunkOffset;
       } else if (
         // Special case: last segment with binary or bitstring type and no explicit size
         // should consume all remaining bits
@@ -3457,6 +3475,11 @@ export default class Interpreter {
         segment.size === null
       ) {
         chunkBitCount = rightBitCount - chunkOffset;
+
+        // The rest has to be a whole number of units, like whole bytes for a binary.
+        if (chunkBitCount % Bitstring.resolveSegmentUnit(segment) !== 0) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else {
         chunkBitCount = Bitstring.calculateSegmentBitCount(segment);
 
@@ -3496,7 +3519,9 @@ export default class Interpreter {
 
       if (Type.isVariablePattern(segmentValue)) {
         const decodedChunk =
-          decodedFloat ?? Bitstring.decodeSegmentChunk(segment, chunk);
+          decodedFloat ??
+          codePoint ??
+          Bitstring.decodeSegmentChunk(segment, chunk);
 
         // An integer too big for the BEAM fails the match.
         if (decodedChunk === null) {
@@ -3518,8 +3543,14 @@ export default class Interpreter {
       } else if (Type.isMatchPlaceholder(segmentValue)) {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
-        // The compiler also gives it to an integer segment whose variable is never read, so an
-        // integer too big for the BEAM matches there, as on the BEAM
+        // An integer too big for the BEAM fails the match here too: the server evaluates the
+        // patterns of the attempted clauses, which builds the integer, unlike compiled code
+        if (
+          segmentType === "integer" &&
+          Bitstring.decodeSegmentChunk(segment, chunk) === null
+        ) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else if (segmentType === "float") {
         // The BEAM decodes the chunk and compares the float with =:=, so a
         // literal that doesn't fit the segment's size never matches, and -0.0
@@ -3537,9 +3568,22 @@ export default class Interpreter {
         ) {
           return $.#handleMatchFail(right, raiseMatchError);
         }
+      } else if (segmentType === "integer" || codePoint !== null) {
+        // The BEAM decodes the chunk and compares the integer with =:=, so a literal that doesn't
+        // fit the segment, or a negative one in an unsigned segment, never matches. Neither does
+        // a chunk whose integer is too big for the BEAM.
+        const decodedInteger =
+          codePoint ?? Bitstring.decodeSegmentChunk(segment, chunk);
+
+        if (
+          decodedInteger === null ||
+          !Interpreter.isStrictlyEqual(decodedInteger, segmentValue)
+        ) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else {
-        // A pinned value the BEAM can't build into the segment, like a float in an integer
-        // segment, fails the match on the BEAM instead of raising.
+        // A pinned value the BEAM can't build into the segment, like an atom in a binary segment,
+        // fails the match on the BEAM instead of raising.
         if (Bitstring.findSegmentFailure(segment) !== null) {
           return $.#handleMatchFail(right, raiseMatchError);
         }
@@ -3559,6 +3603,24 @@ export default class Interpreter {
     }
 
     return right;
+  }
+
+  // Reads the code point of a utf8, utf16 or utf32 segment from a match context and moves past it.
+  // Gives null when no valid code point starts at the context's position.
+  static #matchCodePoint(matchContext, segment) {
+    const isLittle = segment.endianness === "little";
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    switch (segment.type) {
+      case "utf8":
+        return Bitstring.matchUtf8(matchContext);
+
+      case "utf16":
+        return Bitstring.matchUtf16(matchContext, isLittle);
+
+      case "utf32":
+        return Bitstring.matchUtf32(matchContext, isLittle);
+    }
   }
 
   // Deps: [:erlang.hd/1, :erlang.tl/1]
@@ -3840,11 +3902,53 @@ export default class Interpreter {
     moduleProxy[key] = fun;
   }
 
+  // The given pattern segment with its computed size evaluated, in a copy, since the pattern isn't to
+  // be changed. The size can read what the segments before it bound. Gives null when the size raises
+  // or isn't a non-negative integer, which on the BEAM fails the match. A segment without a computed
+  // size is given back as it is.
+  static #resolveComputedSize(segment, context) {
+    if (typeof segment.size !== "function") {
+      return segment;
+    }
+
+    const vars = {...context.vars, ...context.vars.__matched__};
+
+    let size;
+
+    try {
+      size = segment.size({...context, vars});
+    } catch {
+      return null;
+    }
+
+    if (!Type.isInteger(size) || Type.integerToBigInt(size) < 0n) {
+      return null;
+    }
+
+    return {...segment, size};
+  }
+
   // Sorts entries whose first item is a key of a map at the given depth, in place.
   static #sortEntriesByKey(entries, depth) {
     entries.sort(([key1], [key2]) =>
       comparer.orderAt(key1, key2, depth + 1, true),
     );
+  }
+
+  // The given vars, with reading a variable that isn't there throwing instead of
+  // giving undefined, which a comparison could take for a term.
+  static #throwOnUnboundVars(vars) {
+    return new Proxy(vars, {
+      get(target, name) {
+        if (!Object.hasOwn(target, name)) {
+          throw new HologramInterpreterError(
+            `variable ${String(name)} is unbound`,
+          );
+        }
+
+        return target[name];
+      },
+    });
   }
 
   // What the message of an UndefinedFunctionError adds for the given function,

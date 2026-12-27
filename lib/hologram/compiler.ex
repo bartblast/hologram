@@ -7937,12 +7937,6 @@ defmodule Hologram.Compiler do
   # error it raises has no attempted clauses to report. Only an Elixir module has IR. With client
   # stacktraces off the errors report none, so nothing is rendered. A protocol's dispatcher heads name
   # none of the given dropped implementations, like its compiled code.
-  #
-  # A function with a pattern the clause head matcher of the error reports can't match gets none (see
-  # unmatchable_segment?/1): trying to match it would fail, and the error report would lose the message
-  # and the arguments too. The compiled code itself matches these patterns.
-  # TODO: in #3020, render these heads too, and give their functions edges to what the sizes call (see
-  # CallGraph.build_beam_module/4).
   defp render_compiled_clause_heads(module, functions, dropped_impls, ir_plt) do
     with true <- Reflection.alias?(module) and Hologram.client_stacktraces?(),
          {:ok, module_def} <- PLT.get(ir_plt, module) do
@@ -7957,15 +7951,6 @@ defmodule Hologram.Compiler do
           _expression ->
             false
         end)
-
-      unmatchable_functions =
-        for %{name: name, arity: arity, clause: clause} <- function_defs,
-            unmatchable_segment?(clause.params),
-            into: MapSet.new(),
-            do: {name, arity}
-
-      function_defs =
-        Enum.reject(function_defs, &MapSet.member?(unmatchable_functions, {&1.name, &1.arity}))
 
       render_clause_heads(module, %{module_def | body: %IR.Block{expressions: function_defs}})
     else
@@ -8500,36 +8485,6 @@ defmodule Hologram.Compiler do
 
   defp template_ref_components({_kind, parts}),
     do: Enum.flat_map(parts, &template_ref_components/1)
-
-  # Whether a bitstring pattern anywhere in the given IR has a segment the clause head matcher of the
-  # error reports can't match yet: one with a size that isn't a literal, or a UTF-16 or UTF-32 one. The
-  # compiled code itself matches them.
-  defp unmatchable_segment?(%IR.BitstringSegment{value: value, modifiers: modifiers}) do
-    size = modifiers[:size]
-
-    (size != nil and not is_struct(size, IR.IntegerType)) or
-      modifiers[:type] in [:utf16, :utf32] or
-      unmatchable_segment?(value)
-  end
-
-  defp unmatchable_segment?(%_struct{} = ir) do
-    ir
-    |> Map.from_struct()
-    |> Map.values()
-    |> unmatchable_segment?()
-  end
-
-  defp unmatchable_segment?(list) when is_list(list) do
-    Enum.any?(list, &unmatchable_segment?/1)
-  end
-
-  defp unmatchable_segment?(tuple) when is_tuple(tuple) do
-    tuple
-    |> Tuple.to_list()
-    |> unmatchable_segment?()
-  end
-
-  defp unmatchable_segment?(_ir), do: false
 
   defp validate_atom_ref(name, occurrences, root_label) do
     # A loop in a branch that doesn't count still repeats the ref whenever that branch renders.

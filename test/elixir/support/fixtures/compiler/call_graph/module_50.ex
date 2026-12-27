@@ -10,6 +10,10 @@ defmodule Hologram.Test.Fixtures.Compiler.CallGraph.Module50 do
 
   def my_fun_6(<<codepoint::utf16, _rest::binary>>), do: codepoint
 
+  def my_fun_7(<<size, data::binary-size(tuple_size({size}))>>), do: data
+
+  def my_fun_8(<<size, data::binary-size(div(8, size))>>) when data > "b", do: data
+
   defp my_fun_2(<<first, _rest::binary>> = value) when first > 9, do: value
 
   defp my_fun_4(value) when is_pid(value), do: value

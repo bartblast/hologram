@@ -6436,15 +6436,11 @@ defmodule Hologram.CompilerTest do
       assert clause_head_functions(js, CallGraphModule50) == [{"my_fun_3/1", "public"}]
     end
 
-    # A segment size read from the pattern, then a UTF-16 segment.
-    test "aren't registered for a function with a pattern the clause head matcher can't match", %{
-      render: render
-    } do
-      mfas = [{CallGraphModule50, :my_fun_5, 1}, {CallGraphModule50, :my_fun_6, 1}]
-      js = render.(mfas, [CallGraphModule50], true)
+    test "are registered for a function with a computed segment size", %{render: render} do
+      js = render.([{CallGraphModule50, :my_fun_5, 1}], [CallGraphModule50], true)
 
-      assert defined_erlang_functions(js, CallGraphModule50) == ["my_fun_5/1", "my_fun_6/1"]
-      assert clause_head_functions(js, CallGraphModule50) == []
+      assert defined_erlang_functions(js, CallGraphModule50) == ["my_fun_5/1"]
+      assert clause_head_functions(js, CallGraphModule50) == [{"my_fun_5/1", "public"}]
     end
 
     test "aren't registered for a manually ported function", %{render: render} do
@@ -6514,6 +6510,83 @@ defmodule Hologram.CompilerTest do
                 [
                   {[node.("<<first, _rest::binary>> = value", true)], [node.("first > 9", false)]}
                 ]}
+    end
+
+    @tag :tmp_dir
+    test "give a clause miss of a UTF-16 pattern its attempted clauses", %{
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      js = render.([{CallGraphModule50, :my_fun_6, 1}], [CallGraphModule50], true)
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_utf16_clause_heads_caller).
+        -export([run/1]).
+        run(X) ->
+            try '#{CallGraphModule50}':my_fun_6(X)
+            catch error:function_clause:Stacktrace ->
+                [{M, F, Args, _} | _] = Stacktrace,
+                Error = \#{module => M, function => F, arity => length(Args)},
+                {Blamed, _} = 'Elixir.FunctionClauseError':blame(Error, Stacktrace),
+                {maps:get(kind, Blamed), maps:get(clauses, Blamed)}
+            end.
+        """)
+
+      # Too few bits for a code point, then a tail that isn't whole bytes.
+      results =
+        run_js(caller, [run: [<<1>>], run: [<<0, 97, 1::1>>]], tmp_dir,
+          setup_js: page_defs_js(js),
+          stacktraces: true
+        )
+
+      miss =
+        {:def, [{[%{match?: false, source: "<<codepoint::utf16, _rest::binary>>"}], []}]}
+
+      assert results == [{:ok, miss}, {:ok, miss}]
+    end
+
+    @tag :tmp_dir
+    test "give a clause miss of a pattern with a computed size its attempted clauses", %{
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      mfas = [{CallGraphModule50, :my_fun_5, 1}, {CallGraphModule50, :my_fun_8, 1}]
+      js = render.(mfas, [CallGraphModule50], true)
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_computed_size_clause_heads_caller).
+        -export([run/2]).
+        run(Fun, X) ->
+            try '#{CallGraphModule50}':Fun(X)
+            catch error:function_clause:Stacktrace ->
+                [{M, F, Args, _} | _] = Stacktrace,
+                Error = \#{module => M, function => F, arity => length(Args)},
+                {Blamed, _} = 'Elixir.FunctionClauseError':blame(Error, Stacktrace),
+                {maps:get(kind, Blamed), maps:get(clauses, Blamed)}
+            end.
+        """)
+
+      # A size past the end, a size that matches with a guard that doesn't hold, and one that raises.
+      calls = [
+        run: [:my_fun_5, "abc"],
+        run: [:my_fun_8, <<8, "a">>],
+        run: [:my_fun_8, <<0, "c">>]
+      ]
+
+      results = run_js(caller, calls, tmp_dir, setup_js: page_defs_js(js), stacktraces: true)
+
+      node = fn source, match? -> %{match?: match?, source: source} end
+      param_5 = "<<size, data::binary-size(size)>>"
+      param_8 = "<<size, data::binary-size(:erlang.div(8, size))>>"
+      guard_8 = ~s(data > "b")
+
+      assert results == [
+               {:ok, {:def, [{[node.(param_5, false)], []}]}},
+               {:ok, {:def, [{[node.(param_8, true)], [node.(guard_8, false)]}]}},
+               {:ok, {:def, [{[node.(param_8, false)], [node.(guard_8, false)]}]}}
+             ]
     end
   end
 

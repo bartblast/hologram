@@ -198,6 +198,40 @@ defmodule Hologram.Compiler.ClauseHeadEncoderTest do
                ~s/Type.bitstringSegment(Type.integer(123n), {type: "integer", size: Type.integer(16n), unit: 1n, signedness: "signed", endianness: "big"})/
     end
 
+    test "variable size in a pattern" do
+      # <<data::binary-size(x)>>
+      ir = %IR.BitstringSegment{
+        value: %IR.Variable{name: :data, version: 1},
+        modifiers: [type: :binary, size: %IR.Variable{name: :x, version: 0}]
+      }
+
+      assert encode_ir(ir, %Context{pattern?: true}) ==
+               ~s/Type.bitstringSegment(Type.variablePattern("data_1"), {type: "binary", size: (context) => context.vars.x_0})/
+    end
+
+    for {name, pattern?, prefix} <- [
+          {"in a pattern", true, "(context) => "},
+          {"outside a pattern", false, ""}
+        ] do
+      test "expression size #{name}" do
+        # <<1::size(x + 2)>>
+        ir = %IR.BitstringSegment{
+          value: %IR.IntegerType{value: 1},
+          modifiers: [
+            type: :integer,
+            size: %IR.RemoteFunctionCall{
+              module: %IR.AtomType{value: :erlang},
+              function: :+,
+              args: [%IR.Variable{name: :x, version: 0}, %IR.IntegerType{value: 2}]
+            }
+          ]
+        }
+
+        assert encode_ir(ir, %Context{pattern?: unquote(pattern?)}) ==
+                 ~s/Type.bitstringSegment(Type.integer(1n), {type: "integer", size: #{unquote(prefix)}Erlang["+\/2"](context.vars.x_0, Type.integer(2n))})/
+      end
+    end
+
     test "single modifier specified" do
       # <<123::big>>
       ir = %IR.BitstringSegment{
@@ -211,10 +245,54 @@ defmodule Hologram.Compiler.ClauseHeadEncoderTest do
 
     test "from string type" do
       # <<"abc">>
-      ir = %IR.BitstringSegment{value: %IR.StringType{value: "abc"}, modifiers: [type: "utf8"]}
+      ir = %IR.BitstringSegment{value: %IR.StringType{value: "abc"}, modifiers: [type: :binary]}
 
       assert encode_ir(ir) ==
-               ~s/Type.bitstringSegment(Type.string(\"abc\"), {type: "utf8"})/
+               ~s/Type.bitstringSegment(Type.string("abc"), {type: "binary"})/
+    end
+
+    test "from string type, utf8" do
+      # <<"aé"::utf8>>
+      ir = %IR.BitstringSegment{value: %IR.StringType{value: "aé"}, modifiers: [type: :utf8]}
+
+      assert encode_ir(ir) ==
+               ~s/Type.bitstringSegment(Type.string("aé"), {type: "binary"})/
+    end
+
+    for {type, endianness, hex} <- [
+          {:utf16, nil, "006100e9"},
+          {:utf16, :big, "006100e9"},
+          {:utf16, :little, "6100e900"},
+          {:utf16, :native, "6100e900"},
+          {:utf32, nil, "00000061000000e9"},
+          {:utf32, :big, "00000061000000e9"},
+          {:utf32, :little, "61000000e9000000"},
+          {:utf32, :native, "61000000e9000000"}
+        ] do
+      test "from string type, #{type}, #{endianness || "default"} endianness" do
+        # <<"aé"::utf16>> and the like
+        endianness_modifiers =
+          if unquote(endianness), do: [endianness: unquote(endianness)], else: []
+
+        ir = %IR.BitstringSegment{
+          value: %IR.StringType{value: "aé"},
+          modifiers: [{:type, unquote(type)} | endianness_modifiers]
+        }
+
+        assert encode_ir(ir) ==
+                 ~s/Type.bitstringSegment(Type.bitstring("#{unquote(hex)}", "hex"), {type: "binary"})/
+      end
+    end
+
+    test "native endianness" do
+      # <<123::native>>
+      ir = %IR.BitstringSegment{
+        value: %IR.IntegerType{value: 123},
+        modifiers: [type: :integer, endianness: :native]
+      }
+
+      assert encode_ir(ir) ==
+               ~s/Type.bitstringSegment(Type.integer(123n), {type: "integer", endianness: "little"})/
     end
 
     test "from string type that is not valid UTF-8" do
@@ -237,151 +315,6 @@ defmodule Hologram.Compiler.ClauseHeadEncoderTest do
 
       assert encode_ir(ir) ==
                ~s/Type.bitstringSegment(Type.integer(123n), {type: "integer", endianness: "big"})/
-    end
-  end
-
-  describe "bitstring segment, variable in a pattern" do
-    defp clause_ir(segments, body_exprs) do
-      %IR.FunctionClause{
-        params: [%IR.BitstringType{segments: segments}],
-        guards: [],
-        body: %IR.Block{expressions: body_exprs}
-      }
-    end
-
-    defp encode_clause_head(clause), do: encode_clause_heads([clause])
-
-    defp segment_ir(value, modifiers \\ [type: :integer]) do
-      %IR.BitstringSegment{value: value, modifiers: modifiers}
-    end
-
-    @x %IR.Variable{name: :x, version: 0}
-    @x_js ~s/Type.bitstringSegment(Type.variablePattern("x_0"), {type: "integer"})/
-    @placeholder_js ~s/Type.bitstringSegment(Type.matchPlaceholder(), {type: "integer"})/
-
-    test "never read" do
-      # (<<x>>) do :ok end
-      js =
-        [segment_ir(@x)]
-        |> clause_ir([%IR.AtomType{value: :ok}])
-        |> encode_clause_head()
-
-      assert js =~ "Type.bitstringPattern([#{@placeholder_js}])"
-    end
-
-    test "never read, while another version of it is" do
-      # (<<x>>) do x = 1; x end, where the second x has a version of its own
-      other_x = %IR.Variable{name: :x, version: 1}
-      match = %IR.MatchOperator{left: other_x, right: %IR.IntegerType{value: 1}}
-      js = encode_clause_head(clause_ir([segment_ir(@x)], [match, other_x]))
-
-      assert js =~ "Type.bitstringPattern([#{@placeholder_js}])"
-    end
-
-    test "read in the body" do
-      # (<<x>>) do x end
-      js = encode_clause_head(clause_ir([segment_ir(@x)], [@x]))
-
-      assert js =~ "Type.bitstringPattern([#{@x_js}])"
-    end
-
-    test "read only in a nested anonymous function" do
-      # (<<x>>) do fn -> x end end
-      fun = %IR.AnonymousFunctionType{
-        arity: 0,
-        clauses: [
-          %IR.FunctionClause{params: [], guards: [], body: %IR.Block{expressions: [@x]}}
-        ]
-      }
-
-      js = encode_clause_head(clause_ir([segment_ir(@x)], [fun]))
-
-      assert js =~ "Type.bitstringPattern([#{@x_js}])"
-    end
-
-    test "read as the size of a later segment" do
-      # (<<x, _::binary-size(x)>>) do :ok end
-      rest = segment_ir(%IR.MatchPlaceholder{}, type: :binary, size: @x)
-      js = encode_clause_head(clause_ir([segment_ir(@x), rest], [%IR.AtomType{value: :ok}]))
-
-      assert js =~ "Type.bitstringPattern([#{@x_js}, "
-    end
-
-    test "bound twice" do
-      # (<<x, x>>) do :ok end
-      js =
-        encode_clause_head(
-          clause_ir([segment_ir(@x), segment_ir(@x)], [%IR.AtomType{value: :ok}])
-        )
-
-      assert js =~ "Type.bitstringPattern([#{@x_js}, #{@x_js}])"
-    end
-
-    test "without a version" do
-      # (<<x>>) do :ok end
-      js =
-        [segment_ir(%IR.Variable{name: :x})]
-        |> clause_ir([%IR.AtomType{value: :ok}])
-        |> encode_clause_head()
-
-      assert js =~
-               ~s/Type.bitstringPattern([Type.bitstringSegment(Type.variablePattern("x"), {type: "integer"})])/
-    end
-
-    test "never read, in a segment that isn't an integer one" do
-      # (<<x::binary>>) do :ok end
-      js =
-        encode_clause_head(clause_ir([segment_ir(@x, type: :binary)], [%IR.AtomType{value: :ok}]))
-
-      assert js =~
-               ~s/Type.bitstringPattern([Type.bitstringSegment(Type.variablePattern("x_0"), {type: "binary"})])/
-    end
-
-    test "in a compiled module" do
-      source = """
-      defmodule Hologram.Compiler.ClauseHeadEncoderTest.UnusedVariables do
-        @compile :debug_info
-
-        def unused(<<x, r::binary>>), do: r
-        def read(<<x, r::binary>>), do: {x, r}
-        def read_in_guard(<<x, r::binary>>) when x > 1, do: r
-        def rebound(<<x, r::binary>>), do: (x = r; x)
-        def read_in_fn(<<x, _r::binary>>), do: fn -> x end
-      end
-      """
-
-      {[{module, binary}], _diagnostics} =
-        Code.with_diagnostics(fn -> Code.compile_string(source) end)
-
-      on_exit(fn ->
-        :code.purge(module)
-        :code.delete(module)
-      end)
-
-      functions =
-        module
-        |> IR.for_module(binary)
-        |> IR.aggregate_module_funs()
-
-      placeholder? =
-        Map.new(functions, fn {{function, _arity}, {_visibility, clauses}} ->
-          {function, encode_clause_heads(clauses) =~ @placeholder_js}
-        end)
-
-      assert %{
-               unused: true,
-               read: false,
-               read_in_guard: false,
-               rebound: true,
-               read_in_fn: false
-             } = placeholder?
-    end
-
-    test "outside a function clause" do
-      # <<x>>
-      ir = %IR.BitstringType{segments: [segment_ir(@x)]}
-
-      assert encode_ir(ir, %Context{pattern?: true}) == "Type.bitstringPattern([#{@x_js}])"
     end
   end
 
