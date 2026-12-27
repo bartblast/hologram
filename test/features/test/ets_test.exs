@@ -25,7 +25,7 @@ defmodule HologramFeatureTests.EtsTest do
     |> assert_text(css("#result"), inspect(Page1.test_match_spec_errors()))
   end
 
-  # The client's inspect has no limit, so the long results need the limit lifted on the server.
+  # The page lifts inspect's limit, so the long results need it lifted on the server too.
   feature "walking a table gives the same keys and objects as on the server", %{session: session} do
     session
     |> visit(Page1)
