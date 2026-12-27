@@ -210,6 +210,28 @@ describe("Hologram", () => {
       });
     }
 
+    // The browser can go back past the page on screen, to another page of the same document, whose
+    // own snapshot its popstate restores.
+    it("doesn't load another page's entry afresh when leaving failed a command", () => {
+      const originalHistoryId = BackForward.historyId;
+      const originalState = history.state;
+
+      BackForward.historyId = "hologram-page-on-screen";
+      history.replaceState("hologram-other-page", null);
+
+      try {
+        failFromLeaving(PageEpochs.componentsEpoch);
+
+        Hologram.handlePageshowEvent({persisted: true});
+
+        sinon.assert.notCalled(calls.reload);
+        sinon.assert.calledOnce(calls.resumeStream);
+      } finally {
+        BackForward.historyId = originalHistoryId;
+        history.replaceState(originalState, null);
+      }
+    });
+
     it("doesn't load a page that was not in the cache afresh when leaving failed a command", () => {
       failFromLeaving(PageEpochs.componentsEpoch);
 

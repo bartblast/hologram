@@ -610,6 +610,15 @@ export default class BackForward {
     );
   }
 
+  // Whether the browser is on the entry of another page than the one on screen, which it shows once
+  // that entry's popstate is handled. An entry whose state isn't an id Hologram made can be the
+  // page's own, since app code can push one, so it isn't taken for another page's.
+  static isOnOtherPageEntry() {
+    return (
+      $.#isHologramHistoryId(history.state) && history.state !== $.historyId
+    );
+  }
+
   // Whether a snapshot restore in flight waits for the chunk with the given digest.
   static isRestoreWaitingFor(digest) {
     return Array.from($.#restoresInFlight).some((digests) =>

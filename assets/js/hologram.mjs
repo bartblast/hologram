@@ -88,8 +88,12 @@ export default class Hologram {
     // Forward load, so the next document doesn't look for the page's snapshot (see
     // BackForward.findDocumentSnapshot). Last, since a leave prompt of the app's can stop the reload,
     // and the page then goes on with everything above resumed.
+    //
+    // Not when the browser came back on another page's entry: the reload would load that page afresh,
+    // while its popstate can restore it from its snapshot.
     if (
       event.persisted &&
+      !BackForward.isOnOtherPageEntry() &&
       AwaitedReplies.hasFailureFromLeaving(
         AwaitedReplies.list(PageEpochs.componentsEpoch),
       )

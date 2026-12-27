@@ -5129,6 +5129,47 @@ describe("BackForward", () => {
     });
   });
 
+  describe("isOnOtherPageEntry()", () => {
+    let originalHistoryId;
+    let originalState;
+
+    beforeEach(() => {
+      originalHistoryId = BackForward.historyId;
+      originalState = history.state;
+
+      BackForward.historyId = "hologram-a";
+    });
+
+    afterEach(() => {
+      BackForward.historyId = originalHistoryId;
+      history.replaceState(originalState, null);
+    });
+
+    it("is false on the entry of the page on screen", () => {
+      history.replaceState("hologram-a", null);
+
+      assert.isFalse(BackForward.isOnOtherPageEntry());
+    });
+
+    it("is true on the entry of another page", () => {
+      history.replaceState("hologram-b", null);
+
+      assert.isTrue(BackForward.isOnOtherPageEntry());
+    });
+
+    it("is false on an entry with no state", () => {
+      history.replaceState(null, null);
+
+      assert.isFalse(BackForward.isOnOtherPageEntry());
+    });
+
+    it("is false on an entry with a state of the app's", () => {
+      history.replaceState({tab: 1}, null);
+
+      assert.isFalse(BackForward.isOnOtherPageEntry());
+    });
+  });
+
   describe("listenForEntryChange()", () => {
     let listener;
 
