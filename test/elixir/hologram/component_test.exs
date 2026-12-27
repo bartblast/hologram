@@ -8,6 +8,7 @@ defmodule Hologram.ComponentTest do
   alias Hologram.Component.Action
   alias Hologram.Component.Command
   alias Hologram.Component.Metadata
+  alias Hologram.Realtime.RemovalNotes
   alias Hologram.Reflection
   alias Hologram.Server
   alias Hologram.Server.Broadcast
@@ -115,6 +116,25 @@ defmodule Hologram.ComponentTest do
 
     test "raises ArgumentError for an invalid channel" do
       assert_raise ArgumentError, fn -> delete_subscription(@server, "not_a_valid_channel") end
+    end
+
+    test "drops the handler's own removals recorded for the subscription" do
+      server = %{
+        @server
+        | __meta__: %{
+            @server.__meta__
+            | own_subscription_removals: %{
+                {:room_a, "page"} => %{{{:user, 7}, :room_a} => 1},
+                {:room_b, "page"} => %{{{:user, 7}, :room_b} => 2}
+              }
+          }
+      }
+
+      result = delete_subscription(server, :room_a)
+
+      assert result.__meta__.own_subscription_removals == %{
+               {:room_b, "page"} => %{{{:user, 7}, :room_b} => 2}
+             }
     end
   end
 
@@ -2220,14 +2240,30 @@ defmodule Hologram.ComponentTest do
            }
   end
 
-  test "put_page/2" do
-    assert put_page(%Component{}, MyPage) == %Component{next_page: MyPage}
+  describe "put_page/2" do
+    test "puts the page module" do
+      assert put_page(%Component{}, MyPage) == %Component{next_page: MyPage}
+    end
+
+    test "raises when given the server struct" do
+      assert_error Hologram.MisuseError,
+                   "put_page takes the component struct, but it was given the server struct. To open another page from a command, put an action that calls put_page. In middleware or a page's init/3, use put_redirect.",
+                   fn -> put_page(@server, MyPage) end
+    end
   end
 
-  test "put_page/3" do
-    assert put_page(%Component{}, MyPage, a: 1, b: 2) == %Component{
-             next_page: {MyPage, a: 1, b: 2}
-           }
+  describe "put_page/3" do
+    test "puts the page module with params" do
+      assert put_page(%Component{}, MyPage, a: 1, b: 2) == %Component{
+               next_page: {MyPage, a: 1, b: 2}
+             }
+    end
+
+    test "raises when given the server struct" do
+      assert_error Hologram.MisuseError,
+                   "put_page takes the component struct, but it was given the server struct. To open another page from a command, put an action that calls put_page. In middleware or a page's init/3, use put_redirect.",
+                   fn -> put_page(@server, MyPage, a: 1, b: 2) end
+    end
   end
 
   describe "put_state/2" do
@@ -2313,6 +2349,40 @@ defmodule Hologram.ComponentTest do
 
     test "raises ArgumentError for an invalid channel" do
       assert_raise ArgumentError, fn -> put_subscription(@server, "not_a_valid_channel") end
+    end
+
+    test "records no own removals when the handler removed nothing" do
+      RemovalNotes.start()
+      RemovalNotes.put({{:user, 7}, :room_b, "page"}, 1_700_000_000_000)
+
+      result = put_subscription(@server, :room_a)
+
+      assert result.__meta__.own_subscription_removals == %{}
+    end
+
+    test "records the handler's own removals of the subscription, under any identity" do
+      own_removals = %{
+        {{:instance, "instance-1"}, :room_a, "page"} => 1_700_000_000_000,
+        {{:user, 7}, :room_a} => 1_700_000_000_001
+      }
+
+      RemovalNotes.start()
+      Enum.each(own_removals, fn {key, removed_at} -> RemovalNotes.put(key, removed_at) end)
+
+      result = put_subscription(@server, :room_a)
+
+      assert result.__meta__.own_subscription_removals == %{{:room_a, "page"} => own_removals}
+    end
+
+    test "returns only once the clock is past the handler's own removal" do
+      RemovalNotes.start()
+
+      removed_at = System.system_time(:millisecond)
+      RemovalNotes.put({{:user, 7}, :room_a, "page"}, removed_at)
+
+      put_subscription(%{@server | user_id: 7}, :room_a)
+
+      assert System.system_time(:millisecond) > removed_at
     end
   end
 

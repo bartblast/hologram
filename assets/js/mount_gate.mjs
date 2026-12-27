@@ -4,7 +4,8 @@ import ScriptRegistry from "./script_registry.mjs";
 
 // What stands between a page and its mount: the scripts the page needs, named by their digests
 // (see ScriptRegistry), and the mount that waits for them. The gate holds those two things and
-// nothing else. Hologram says which scripts a page requires and what mounting is.
+// nothing else. PageTransition, BackForward and the start in Hologram say which scripts a page
+// requires, and PageMount what mounting is.
 export default class MountGate {
   // Made public to make tests easier
   // The mount waiting for the required scripts, or null when none waits.

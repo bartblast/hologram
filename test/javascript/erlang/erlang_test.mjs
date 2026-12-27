@@ -9776,13 +9776,11 @@ describe("Erlang", () => {
 
       // Client-only mechanics, no Elixir consistency test counterpart
       it("keeps the native object of a decoded reference after the first reference is gone", async () => {
-        const object = {a: 1};
-
         // Term to binary, by hand: 131 - VERSION_NUMBER, 90 - NEWER_REFERENCE_EXT, 0, 3 - number of
         // ID words, 119 - SMALL_ATOM_UTF8_EXT, node name length, node name, creation (4 bytes), ID
         // words (4 bytes each)
         const binary = (() => {
-          const ref = ERTS.registerNativeObject(object);
+          const ref = ERTS.registerNativeObject({a: 1});
           const nodeName = new TextEncoder().encode(ref.node);
           const numbers = new DataView(new ArrayBuffer(16));
 
@@ -9805,7 +9803,7 @@ describe("Erlang", () => {
         const copy = await binary_to_term(binary);
         await collectGarbage();
 
-        assert.strictEqual(ERTS.nativeObjectRegistry.get(copy), object);
+        assert.deepStrictEqual(ERTS.nativeObjectRegistry.get(copy), {a: 1});
       });
 
       it("raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node", () => {
@@ -15365,9 +15363,181 @@ describe("Erlang", () => {
       ]);
     });
 
+    it("uses the last error_info when several are given", () => {
+      CallStack.push(buildCallerFrame());
+
+      const errorInfo = Type.map([[Type.atom("b"), Type.integer(1)]]);
+
+      const options = Type.list([
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+        Type.tuple([Type.atom("error_info"), errorInfo]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...buildCallerFrame(), errorInfo},
+      ]);
+    });
+
     it("ignores options other than error_info", () => {
       CallStack.push(buildCallerFrame());
       const options = Type.list([Type.atom("my_option")]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores tuples other than error_info", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([Type.atom("bad"), Type.atom("tuple")]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info that is not a map", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([Type.atom("error_info"), Type.atom("not_map")]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info given before an invalid option", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+        Type.atom("bad"),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info given after an invalid option", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.atom("bad"),
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info given before error_info that is not a map", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+        Type.tuple([Type.atom("error_info"), Type.atom("not_map")]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info given after error_info that is not a map", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([Type.atom("error_info"), Type.atom("not_map")]),
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info in an improper list", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.improperList([
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+        Type.atom("x"),
+      ]);
 
       let caught;
 
@@ -18158,6 +18328,7 @@ describe("Erlang", () => {
       "name",
       "arity",
       "env",
+      "refc",
       "type",
     ];
 
@@ -18183,6 +18354,7 @@ describe("Erlang", () => {
         name: Type.atom(name),
         arity: Type.integer(arity),
         env: Type.list(),
+        refc: Type.atom("undefined"),
         type: Type.atom("external"),
       });
 
@@ -18270,6 +18442,7 @@ describe("Erlang", () => {
         ),
         arity: Type.integer(0),
         env: Type.list(),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
@@ -18304,6 +18477,7 @@ describe("Erlang", () => {
         ),
         arity: Type.integer(1),
         env: Type.list([Type.integer(123)]),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
@@ -18339,6 +18513,7 @@ describe("Erlang", () => {
         ),
         arity: Type.integer(2),
         env: Type.list([Type.integer(10), Type.integer(20)]),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
@@ -18374,6 +18549,7 @@ describe("Erlang", () => {
         name: Type.atom("-a/2-fun-0-"),
         arity: Type.integer(1),
         env: Type.list([Type.integer(1), Type.atom("b")]),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
@@ -23915,16 +24091,14 @@ describe("Erlang", () => {
 
     // Client-only mechanics, no Elixir consistency test counterpart
     it("keeps the native object after the first reference is gone", async () => {
-      const object = {a: 1};
-
       const copy = (() =>
         list_to_ref(
-          Erlang["ref_to_list/1"](ERTS.registerNativeObject(object)),
+          Erlang["ref_to_list/1"](ERTS.registerNativeObject({a: 1})),
         ))();
 
       await collectGarbage();
 
-      assert.strictEqual(ERTS.nativeObjectRegistry.get(copy), object);
+      assert.deepStrictEqual(ERTS.nativeObjectRegistry.get(copy), {a: 1});
     });
 
     it("invalid textual representation of reference (missing parts)", () => {

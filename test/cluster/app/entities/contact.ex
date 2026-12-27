@@ -6,7 +6,8 @@ defmodule HologramClusterTests.Entities.Contact do
 
   relationship :manager, HologramClusterTests.Entities.Contact, optional: true
 
-  # Anyone may read, update and delete one, for the tests that post a batch of writes.
+  # Anyone may write and read one, for the tests that post a batch of writes.
+  allow :create
   allow :delete
   allow :read
   allow :update

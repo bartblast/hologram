@@ -264,6 +264,25 @@ defmodule Hologram.Compiler.QueryChainsTest do
       end
     end
 
+    test "refuses a range with pinned constant bounds on an attribute it can't compare with" do
+      for name <- [:mistyped_pinned_range, :mistyped_pinned_stepped_range] do
+        assert_raise Hologram.CompileError, ~r/builds an invalid query - .*range 1\.\.5/, fn ->
+          validate_all!(Module1, name, 0)
+        end
+      end
+    end
+
+    test "refuses a list written under a pin as a comparison operand" do
+      assert_raise Hologram.CompileError, ~r/builds an invalid query - invalid operand/, fn ->
+        validate_all!(Module1, :pinned_list_of_values, 1)
+      end
+    end
+
+    test "passes a range with pinned bounds on an integer attribute" do
+      assert validate_all!(Module1, :pinned_constant_range, 0) == :ok
+      assert validate_all!(Module1, :pinned_variable_range, 1) == :ok
+    end
+
     test "passes a list of operators beside a pinned one" do
       assert validate_all!(Module1, :pinned_operator, 1) == :ok
     end

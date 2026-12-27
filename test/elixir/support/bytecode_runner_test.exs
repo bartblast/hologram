@@ -499,6 +499,14 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     )
   end
 
+  test "otp_module_opts/1 gives compiled modules and their hand ports" do
+    opts = otp_module_opts([:io, :lists])
+
+    assert Enum.map(opts[:other_modules], &:beam_lib.info(&1)[:module]) == [:io, :lists]
+    assert {:lists, :keyfind, 3} in opts[:ported]
+    refute {:io, :execute_request, 3} in opts[:ported]
+  end
+
   describe "the :prepared_other_modules option" do
     setup do
       other_binary =

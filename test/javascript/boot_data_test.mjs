@@ -28,6 +28,7 @@ describe("BootData", () => {
     "initialChunkDigests",
     "initialPageDigest",
     "instanceId",
+    "instanceToken",
     "replicaId",
     "replicaToken",
     "userSeal",
@@ -43,6 +44,7 @@ describe("BootData", () => {
       csrfToken: "my_csrf_token",
       identityTag: "my_identity_tag",
       instanceId: instanceId,
+      instanceToken: `${instanceId}-token`,
       pageDigest: "my_page_digest",
       userSeal: "my_user_seal",
     });
@@ -97,8 +99,11 @@ describe("BootData", () => {
     const dataLayerFields = {
       actorEntityId: "my_actor_entity_id",
       actorKey: "my_actor_key",
+      syncAnswers: {eager: ["id"]},
+      syncApplied: {replicaId: "my_replica_id", seq: 5},
       syncCountTypes: {count: "integer"},
       syncCounts: {count: 3},
+      syncInverses: {"MyApp.Tag": {posts: ["MyApp.Post", "tags"]}},
       syncLazyKeys: {lazy: ["key"]},
       syncLogSeq: "my_sync_log_seq",
       syncPoint: "my_sync_point",
@@ -187,6 +192,8 @@ describe("BootData", () => {
 
       assert.equal(globalThis.Hologram.initialPageDigest, "my_page_digest");
       assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
+
+      assert.equal(globalThis.Hologram.instanceToken, "my_instance_id-token");
       assert.equal(globalThis.Hologram.userSeal, "my_user_seal");
     });
 

@@ -4704,6 +4704,37 @@ defmodule Hologram.Entity.ValidatorTest do
   end
 
   describe "validate_use_opts!/2" do
+    test "rejects an entity type module name that isn't an Elixir alias" do
+      expected_msg =
+        "invalid entity type module name :validator_test_voucher - Hologram finds entity types by their Elixir module names, so give it a name like MyApp.Voucher"
+
+      code = """
+      defmodule :validator_test_voucher do
+        use Hologram.Entity
+
+        attribute :code, :string, optional: true, server_only: true
+      end
+      """
+
+      assert_error Hologram.CompileError, expected_msg, fn -> Code.eval_string(code) end
+    end
+
+    test "rejects a job type module name that isn't an Elixir alias" do
+      expected_msg =
+        "invalid entity type module name :validator_test_job - Hologram finds entity types by their Elixir module names, so give it a name like MyApp.Voucher"
+
+      code = """
+      defmodule :validator_test_job do
+        use Hologram.Job
+
+        @impl Hologram.Job
+        def run(_job), do: :ok
+      end
+      """
+
+      assert_error Hologram.CompileError, expected_msg, fn -> Code.eval_string(code) end
+    end
+
     test "rejects an entity type module name whose table name would hold __" do
       expected_msg =
         ~s(invalid entity type module name Hologram.Entity.ValidatorTest.Blog_Post - its segment "blog__post" in the derived table name can't start or end with _ or hold __, so drop the underscores from the module name)

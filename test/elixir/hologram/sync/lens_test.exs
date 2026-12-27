@@ -2182,6 +2182,54 @@ defmodule Hologram.Sync.LensTest do
     end
   end
 
+  describe "old_inverse/3" do
+    test "names the type and the relationship reversed as they are when nothing renamed them" do
+      assert old_inverse(lens!([]), Module30, :followers) == {Module30, :follows}
+    end
+
+    test "names a renamed source type by its old name" do
+      lens = lens!([%{op: :rename_entity_type, from: MyApp.Task, to: PolicyTask}])
+
+      assert old_inverse(lens, PolicyTag, :tasks) == {MyApp.Task, :tags}
+    end
+
+    test "names a renamed relationship by its old name" do
+      lens =
+        lens!([
+          %{op: :rename_relationship, entity_type: PolicyTask, from: :labels, to: :tags}
+        ])
+
+      assert old_inverse(lens, PolicyTag, :tasks) == {PolicyTask, :labels}
+    end
+
+    test "tells an inverse is new when its relationship, its source type or its own type is" do
+      add_tags = %{
+        op: :add_relationship,
+        entity_type: PolicyTask,
+        name: :tags,
+        opts: [],
+        type: [PolicyTag]
+      }
+
+      for op <- [
+            add_tags,
+            %{op: :create_entity_type, entity_type: PolicyTask},
+            %{op: :create_entity_type, entity_type: PolicyTag}
+          ] do
+        assert old_inverse(lens!([op]), PolicyTag, :tasks) == new_since()
+      end
+    end
+
+    test "tells an inverse is new when the tab has its name for another member" do
+      lens =
+        lens!([
+          %{op: :rename_relationship, entity_type: Module30, from: :followers, to: :follows}
+        ])
+
+      assert old_inverse(lens, Module30, :followers) == new_since()
+    end
+  end
+
   describe "old_name?/3" do
     test "tells the old names of what was renamed, a to-one's reference field included" do
       lens =

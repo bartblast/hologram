@@ -18,6 +18,53 @@ defmodule HologramFeatureTests.IOTest do
     end
   end
 
+  describe ":ets.i/1" do
+    feature "prints the whole table and the prompt to the console", %{session: session} do
+      session
+      |> visit(IOPage)
+      |> record_console("log")
+      |> click(button("List table"))
+      |> assert_text(css("#result"), ":ok")
+      |> await_printed([
+        ["<1   > {1,a}"],
+        [~s'<2   > {2,<<"abcdef">>}'],
+        ["<3   > {3,c}"],
+        ["<4   > {4,d}"],
+        ["EOT  (q)uit (p)Digits (k)ill /Regexp -->"]
+      ])
+    end
+  end
+
+  describe ":ets.i/2" do
+    feature "stops after the first page", %{session: session} do
+      session
+      |> visit(IOPage)
+      |> record_console("log")
+      |> click(button("List page"))
+      |> assert_text(css("#result"), ":ok")
+      |> await_printed([
+        ["<1   > {1,a}"],
+        [~s'<2   > {2,<<"abcdef">>}'],
+        ["(c)ontinue (q)uit (p)Digits (k)ill /Regexp -->"]
+      ])
+    end
+  end
+
+  describe ":ets.i/3" do
+    feature "cuts a row to the width", %{session: session} do
+      session
+      |> visit(IOPage)
+      |> record_console("log")
+      |> click(button("List narrow page"))
+      |> assert_text(css("#result"), ":ok")
+      |> await_printed([
+        ["<1   > {1,a}"],
+        [~s'<2   > {2,<<"a  ...'],
+        ["(c)ontinue (q)uit (p)Digits (k)ill /Regexp -->"]
+      ])
+    end
+  end
+
   describe ":io.format/2" do
     feature "prints the formatted text to the console", %{session: session} do
       session

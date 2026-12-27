@@ -71,6 +71,32 @@ defmodule Hologram.Runtime.CookieTest do
         Cookie.decode(invalid_encoded)
       end
     end
+
+    test "raises ArgumentError for a compressed term" do
+      compressed =
+        "a"
+        |> String.duplicate(1_000)
+        |> :erlang.term_to_binary(compressed: 9, minor_version: 2)
+
+      assert <<131, 80, _rest::binary>> = compressed
+
+      encoded = "%H" <> Base.encode64(compressed, padding: false)
+
+      assert_error ArgumentError, "a cookie can't hold a compressed term", fn ->
+        Cookie.decode(encoded)
+      end
+    end
+
+    test "decodes a string that holds a compressed term" do
+      compressed =
+        "a"
+        |> String.duplicate(1_000)
+        |> :erlang.term_to_binary(compressed: 9, minor_version: 2)
+
+      encoded = Cookie.encode(compressed)
+
+      assert Cookie.decode(encoded) == compressed
+    end
   end
 
   describe "decode/1 of a value a browser forged" do
@@ -108,6 +134,17 @@ defmodule Hologram.Runtime.CookieTest do
 
       assert_error Hologram.MisuseError,
                    "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
+                   fn -> Cookie.decode(encoded) end
+    end
+
+    test "refuses a File.Stream struct" do
+      encoded =
+        "a.txt"
+        |> File.stream!()
+        |> Cookie.encode()
+
+      assert_error Hologram.MisuseError,
+                   "a %File.Stream{} can't be sent to the server - it names something only the server can read, so send the data itself instead",
                    fn -> Cookie.decode(encoded) end
     end
 

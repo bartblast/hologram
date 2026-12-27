@@ -8168,8 +8168,139 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert error_info == %{module: :my_format_module}
     end
 
+    test "uses the last error_info when several are given" do
+      caller = fn ->
+        :erlang.error(
+          :my_reason,
+          :none,
+          wrap_term([{:error_info, %{a: 1}}, {:error_info, %{b: 1}}])
+        )
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line, error_info: error_info]} =
+               top_frame
+
+      assert error_info == %{b: 1}
+    end
+
     test "ignores options other than error_info" do
       caller = fn -> :erlang.error(:my_reason, :none, wrap_term([:my_option])) end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores tuples other than error_info" do
+      caller = fn -> :erlang.error(:my_reason, :none, wrap_term([{:bad, :tuple}])) end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info that is not a map" do
+      caller = fn -> :erlang.error(:my_reason, :none, wrap_term([{:error_info, :not_map}])) end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info given before an invalid option" do
+      caller = fn ->
+        :erlang.error(:my_reason, :none, wrap_term([{:error_info, %{a: 1}}, :bad]))
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info given after an invalid option" do
+      caller = fn ->
+        :erlang.error(:my_reason, :none, wrap_term([:bad, {:error_info, %{a: 1}}]))
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info given before error_info that is not a map" do
+      caller = fn ->
+        :erlang.error(
+          :my_reason,
+          :none,
+          wrap_term([{:error_info, %{a: 1}}, {:error_info, :not_map}])
+        )
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info given after error_info that is not a map" do
+      caller = fn ->
+        :erlang.error(
+          :my_reason,
+          :none,
+          wrap_term([{:error_info, :not_map}, {:error_info, %{a: 1}}])
+        )
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info in an improper list" do
+      caller = fn ->
+        :erlang.error(:my_reason, :none, wrap_term([{:error_info, %{a: 1}} | :x]))
+      end
 
       top_frame =
         try do
@@ -10035,6 +10166,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       fun = fn x -> x + 1 end
 
       assert :erlang.fun_info(fun, :arity) == {:arity, 1}
+    end
+
+    test "external function, refc item" do
+      assert :erlang.fun_info(&Module1.fun_1/1, :refc) == {:refc, :undefined}
+    end
+
+    test "local function just made, refc item" do
+      my_var = wrap_term(123)
+      fun = fn x -> x + my_var end
+
+      assert :erlang.fun_info(fun, :refc) == {:refc, 1}
     end
 
     test "raises ArgumentError if the first arg is not a fun" do
