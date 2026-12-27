@@ -1,7 +1,6 @@
 "use strict";
 
 import {
-  DEEP_NESTING,
   assert,
   assertBoxedError,
   clauseFunFixture,
@@ -2633,7 +2632,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
       assertBoxedError(
         () => filter(task, predicates([["position", range(5, 1)]])),
         "Hologram.MisuseError",
-        "range 5..1 for attribute :position is empty - it would match nothing",
+        "range 5..1//1 for attribute :position is empty - it would match nothing",
       );
     });
 
@@ -2825,12 +2824,23 @@ describe("Elixir_Hologram_Query_Stage", () => {
     });
 
     // The check goes into lists, improper lists and tuples. Inspected, each puts its text before
-    // and after the nested value's.
+    // and after the nested value's, and the default :limit cuts the levels below it to "...".
     describe("in a value nested deeper than the JS stack allows", () => {
       const affixes = {
         improperList: ["[", " | 1]"],
         list: ["[", "]"],
         tuple: ["{", "}"],
+      };
+
+      // The levels the default :limit of 200 leaves in a value inspected on its own. The keyword
+      // pair around a value takes one of them.
+      const SPELLED_LEVELS = 201;
+
+      // The innermost level left holds only the "...", so an improper list has no tail there.
+      const spell = (shape, levels) => {
+        const [before, after] = affixes[shape];
+
+        return `${before.repeat(levels)}...${after.at(-1)}${after.repeat(levels - 1)}`;
       };
 
       // What the value is refused as, once the check finds no actor in it.
@@ -2843,26 +2853,24 @@ describe("Elixir_Hologram_Query_Stage", () => {
           `invalid filter value ${spelled} for attribute :title`,
       };
 
-      for (const [shape, [before, after]] of Object.entries(affixes)) {
+      for (const shape of Object.keys(affixes)) {
         it(`raises on the actor at the bottom, ${shape}`, () => {
           const value = deepTermFixture(shape, {leaf: actor});
 
           assertActorRefused(
             task,
             predicates([["title", value]]),
-            `[title: ${before.repeat(DEEP_NESTING)}{:actor}${after.repeat(DEEP_NESTING)}]`,
+            `[title: ${spell(shape, SPELLED_LEVELS - 1)}]`,
           );
         });
 
         it(`goes on to check the value, ${shape}`, () => {
           const value = deepTermFixture(shape);
 
-          const spelled = `${before.repeat(DEEP_NESTING)}1${after.repeat(DEEP_NESTING)}`;
-
           assertBoxedError(
             () => filter(task, predicates([["title", value]])),
             "Hologram.MisuseError",
-            refusals[shape](spelled),
+            refusals[shape](spell(shape, SPELLED_LEVELS)),
           );
         });
       }
