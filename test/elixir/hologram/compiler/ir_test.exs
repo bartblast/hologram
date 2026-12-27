@@ -186,7 +186,8 @@ defmodule Hologram.Compiler.IRTest do
                               line: 7
                             }
                           ]
-                        }
+                        },
+                        line: 7
                       }
                     ]
                   }

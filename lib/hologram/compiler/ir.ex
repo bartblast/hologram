@@ -224,14 +224,18 @@ defmodule Hologram.Compiler.IR do
   defmodule FunctionClause do
     @moduledoc false
 
+    # line is the line of an anonymous function's clause in the module's source
+    # file, or nil for a clause of a named function, whose line nothing reads, or
+    # when the AST metadata carries none.
     # blame is the clause head rendered for attempted-clause reporting, or nil
     # for an anonymous function clause, which the server doesn't report either.
-    defstruct [:params, :guards, :body, :blame]
+    defstruct [:params, :guards, :body, :line, :blame]
 
     @type t :: %__MODULE__{
             params: list(IR.t()),
             guards: list(IR.t()),
             body: IR.Block.t(),
+            line: integer | nil,
             blame: %{params: list(String.t()), guards: list(ClauseBlame.guard())} | nil
           }
   end

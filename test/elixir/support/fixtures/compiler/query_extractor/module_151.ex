@@ -378,6 +378,13 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
     take(messages, ^count)
   end
 
+  def refusal_in_fn_part_without_line(messages) do
+    function = value_lister()
+    count = run_function(function, [1, 2])
+
+    take(messages, ^count)
+  end
+
   def same_capture_by_real_code(messages) do
     count =
       [__MODULE__.wrap_capture(), &wrap/1]
@@ -587,4 +594,11 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
   defp same_count(function, function), do: 1
 
   defp same_count(_first, _second), do: 2
+
+  # A comprehension has no line in the IR, so the fn's line is the nearest one.
+  defp value_lister do
+    fn last ->
+      for value <- [last], do: value
+    end
+  end
 end
