@@ -1291,6 +1291,77 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang decode_packet: arity instead of args" do
+      stacktrace = [{:erlang, :decode_packet, 3, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang decode_packet: bad type" do
+      stacktrace = [{:erlang, :decode_packet, [:a, "abc", []], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "invalid packet type",
+               3 => "invalid option in list"
+             }
+    end
+
+    test "erlang decode_packet: bad type and not a binary" do
+      stacktrace = [{:erlang, :decode_packet, [:a, :a, []], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "invalid packet type",
+               2 => "not a binary"
+             }
+    end
+
+    test "erlang decode_packet: not a binary" do
+      stacktrace = [{:erlang, :decode_packet, [:raw, :a, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a binary"}
+    end
+
+    test "erlang decode_packet: bitstring instead of a binary" do
+      stacktrace = [{:erlang, :decode_packet, [:raw, <<5::size(3)>>, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a binary"}
+    end
+
+    test "erlang decode_packet: options not a list" do
+      stacktrace = [{:erlang, :decode_packet, [:raw, "abc", :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a list"}
+    end
+
+    test "erlang decode_packet: options not a proper list" do
+      stacktrace = [{:erlang, :decode_packet, [:raw, "abc", [:a | :b]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a proper list"}
+    end
+
+    test "erlang decode_packet: bad option" do
+      stacktrace = [{:erlang, :decode_packet, [:raw, "abc", [:a]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               3 => "invalid option in list"
+             }
+    end
+
+    test "erlang decode_packet: bad option not blamed next to a bad binary" do
+      stacktrace = [{:erlang, :decode_packet, [:raw, :a, [:a]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a binary"}
+    end
+
+    test "erlang decode_packet: not a binary and options not a list" do
+      stacktrace = [{:erlang, :decode_packet, [:raw, :a, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a binary",
+               3 => "not a list"
+             }
+    end
+
     test "erlang delete_element delegates to the element clause" do
       stacktrace = [{:erlang, :delete_element, [:a, :b], @error_info}]
 

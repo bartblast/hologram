@@ -511,9 +511,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @linked_page Hologram.Test.Fixtures.Page.Module2
   @linking_page Hologram.Test.Fixtures.Page.Module5
 
-  # The page that looks up atoms: it starts a GenServer. Its bundle names the runtime's atoms, so it's
-  # rebuilt with the runtime.
+  # The page that looks up atoms: it starts a GenServer.
   @page_looking_up_atoms Module23
+
+  # Matches a bundle that lists an atom which only Hologram's own JavaScript names.
+  @runtime_atom_listed ~r/registerAtoms\(\[[^\]]*Elixir\.Hologram\.Template\.TrustedHTML/
+
+  # The signature of the chunk with the runtime's atoms.
+  @runtime_atoms_signature MapSet.new([:runtime_atoms])
 
   # An implementation of String.Chars for a struct of the test build that no page and no runtime
   # function names, so that only the chunks reach it, and the struct.
@@ -1069,8 +1074,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
     put_kept_module_infos(%{module_infos | module => edited_info}, dumped_at, editable_modules)
   end
 
-  # A module the kept runtime carries whose beam a save can rewrite, since only such a beam is
-  # rechecked, so that a fake edit of it is seen.
   # Fakes an edit of the module since the dumps were written, as a new VM sees one: the module info
   # dump gets a digest the beam does not have and an mtime the beam does not have, so the scan reads
   # the beam again and finds a digest that differs from the dumped one.
@@ -1098,6 +1101,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     {ctime, inode, mtime, size}
   end
 
+  # A module the kept runtime carries whose beam a save can rewrite, since only such a beam is
+  # rechecked, so that a fake edit of it is seen.
   defp find_editable_runtime_module do
     %{editable_modules: editable_modules, module_infos: module_infos, runtime: runtime} =
       cache_state()
@@ -1357,6 +1362,21 @@ defmodule Mix.Tasks.Compile.HologramTest do
   defp page_bundle_js(page_module) do
     {:ok, page_state} = PLT.get(cache_state().pages_plt, page_module)
     File.read!(page_state.bundle_info.static_bundle_path)
+  end
+
+  # The path of the chunk bundle that carries the chunk-only implementation.
+  defp chunk_only_impl_path do
+    chunks = cache_state().chunks
+    [signature] = signatures_carrying(chunks, @chunk_only_impl)
+
+    chunks.bundle_infos[signature].static_bundle_path
+  end
+
+  # The script of the chunk with the runtime's atoms, and the path of its bundle.
+  defp runtime_atoms_js, do: File.read!(runtime_atoms_path())
+
+  defp runtime_atoms_path do
+    cache_state().chunks.bundle_infos[@runtime_atoms_signature].static_bundle_path
   end
 
   # Compiles, and returns the entries of the bundles it built.
@@ -6675,7 +6695,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "dumps the compile state with the bundles it built", %{opts: opts} do
       run(opts)
 
-      {3, compile_state} = load_compile_state_dump(opts)
+      {5, compile_state} = load_compile_state_dump(opts)
       state = cache_state()
 
       assert compile_state.pages == PLT.get_all(state.pages_plt)
@@ -6698,7 +6718,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
 
-      {3, compile_state} = load_compile_state_dump(opts)
+      {5, compile_state} = load_compile_state_dump(opts)
       assert compile_state.pending_pages == pending_pages
     end
 
@@ -6916,7 +6936,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) ==
                @num_pages + 1 + num_chunk_bundles()
 
-      assert {3, _compile_state} = load_compile_state_dump(opts)
+      assert {5, _compile_state} = load_compile_state_dump(opts)
     end
 
     # Stands for a compile killed between the call graph dump and the module info dump: the graph
@@ -6991,7 +7011,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert recorded_built.() == [[Module3]]
     end
 
-    test "rebuilds only the runtime and the pages naming its atoms when imported JavaScript it registers changed",
+    test "rebuilds only the runtime when imported JavaScript it registers changed",
          %{opts: opts} do
       run(opts)
       assert MapSet.member?(cache_state().runtime.js_binding_modules, Module5)
@@ -7001,11 +7021,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
         run(Keyword.put(opts, :bundles_built, record_built))
       end)
 
-      assert recorded_built.() == [[:runtime, @page_looking_up_atoms]]
+      assert recorded_built.() == [[:runtime]]
       test_runtime_bundle(opts)
     end
 
-    test "a new VM rebuilds only the runtime and the pages naming its atoms when imported JavaScript it registers changed",
+    test "a new VM rebuilds only the runtime when imported JavaScript it registers changed",
          %{opts: opts} do
       run(opts)
       Cache.reset()
@@ -7015,7 +7035,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         run(Keyword.put(opts, :bundles_built, record_built))
       end)
 
-      assert recorded_built.() == [[:runtime, @page_looking_up_atoms]]
+      assert recorded_built.() == [[:runtime]]
       test_runtime_bundle(opts)
     end
 
@@ -7024,7 +7044,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       %{js_input_paths: js_input_paths, pages_plt: pages_plt, runtime: runtime} = cache_state()
       {:ok, page_state} = PLT.get(pages_plt, Module3)
-      {3, compile_state} = load_compile_state_dump(opts)
+      {5, compile_state} = load_compile_state_dump(opts)
 
       fixture_paths =
         Enum.map(
@@ -7082,7 +7102,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert recorded_built.() == [[Module3]]
     end
 
-    test "rebuilds only the runtime and the pages naming its atoms when the client config it sets changed",
+    test "rebuilds only the runtime when the client config it sets changed",
          %{opts: opts} do
       on_exit(fn -> Application.delete_env(:hologram, :client_error_overlay) end)
       run(opts)
@@ -7092,11 +7112,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :bundles_built, record_built))
 
-      assert recorded_built.() == [[:runtime, @page_looking_up_atoms]]
+      assert recorded_built.() == [[:runtime]]
       test_runtime_bundle(opts)
     end
 
-    test "a new VM rebuilds only the runtime and the pages naming its atoms when the client config it sets changed",
+    test "a new VM rebuilds only the runtime when the client config it sets changed",
          %{opts: opts} do
       on_exit(fn -> Application.delete_env(:hologram, :client_error_overlay) end)
       run(opts)
@@ -7107,7 +7127,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :bundles_built, record_built))
 
-      assert recorded_built.() == [[:runtime, @page_looking_up_atoms]]
+      assert recorded_built.() == [[:runtime]]
       test_runtime_bundle(opts)
     end
 
@@ -7287,7 +7307,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_runtime_bundle(opts)
     end
 
-    test "rebuilds only the runtime and the pages naming its atoms when the subsystems it was built with differ",
+    test "rebuilds only the runtime when the subsystems it was built with differ",
          %{opts: opts} do
       run(opts)
 
@@ -7299,7 +7319,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :bundles_built, record_built))
 
-      assert recorded_built.() == [[:runtime, @page_looking_up_atoms]]
+      assert recorded_built.() == [[:runtime]]
       assert cache_state().runtime.subsystems == [:data_layer]
       test_runtime_bundle(opts)
     end
@@ -7429,7 +7449,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       runtime = cache_state().runtime
       File.rm!(runtime.bundle_info.static_bundle_path)
 
-      assert run_recording_built(opts) == [:runtime, @page_looking_up_atoms]
+      assert run_recording_built(opts) == [:runtime]
 
       assert File.exists?(cache_state().runtime.bundle_info.static_bundle_path)
       test_runtime_bundle(opts)
@@ -7441,7 +7461,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       runtime = cache_state().runtime
       File.rm!(runtime.bundle_info.static_source_map_path)
 
-      assert run_recording_built(opts) == [:runtime, @page_looking_up_atoms]
+      assert run_recording_built(opts) == [:runtime]
 
       test_runtime_bundle(opts)
     end
@@ -8506,25 +8526,71 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert {:ok, [_mfa | _rest]} = PLT.get(page_mfas_plt, Module1)
     end
 
-    test "only a page that looks up atoms lists them, with the runtime's", %{opts: opts} do
+    test "only a page that looks up atoms lists them, without the runtime's", %{opts: opts} do
       run(opts)
 
       assert %{lists_atoms?: true, looks_up_atoms?: true} = page_state(@page_looking_up_atoms)
       assert %{lists_atoms?: false, looks_up_atoms?: false} = page_state(Module1)
 
-      assert "function_clause" in cache_state().runtime.body_atoms
-      assert page_bundle_js(@page_looking_up_atoms) =~ ~r/registerAtoms\(.*function_clause/
+      assert page_bundle_js(@page_looking_up_atoms) =~ "registerAtoms("
+      refute page_bundle_js(@page_looking_up_atoms) =~ @runtime_atom_listed
       refute page_bundle_js(Module1) =~ "registerAtoms("
     end
 
-    test "a page rebuilt while the runtime is kept lists the runtime's atoms", %{opts: opts} do
+    test "only a page that looks up atoms loads the chunk with the runtime's atoms", %{opts: opts} do
+      run(opts)
+
+      assert runtime_atoms_js() =~ @runtime_atom_listed
+      assert runtime_atoms_js() =~ ~r/registerAtoms\(.*function_clause/
+
+      items = load_chunk_registry_items(opts)
+
+      assert [digest] = items[{:type, :runtime_atoms}]
+
+      keys_with_it =
+        for {key, digests} <- items, key != :chunks_digest, digest in digests, do: key
+
+      assert Enum.sort(keys_with_it) == [
+               {:page, @page_looking_up_atoms},
+               {:type, :runtime_atoms}
+             ]
+    end
+
+    test "the chunk with the runtime's atoms rebuilt while the runtime is kept registers them", %{
+      opts: opts
+    } do
       run(opts)
 
       Cache.put_runtime(%{cache_state().runtime | body_atoms: ["kept_runtime_atom"]})
-      Cache.put_pending_pages([@page_looking_up_atoms])
+      File.rm!(runtime_atoms_path())
 
-      assert run_recording_built(opts) == [@page_looking_up_atoms]
-      assert page_bundle_js(@page_looking_up_atoms) =~ ~r/registerAtoms\(.*kept_runtime_atom/
+      assert run_recording_built(opts) == [:chunks]
+      assert runtime_atoms_js() =~ ~r/registerAtoms\(.*kept_runtime_atom/
+    end
+
+    test "only the chunk with the runtime's atoms is rebuilt with the runtime when they changed",
+         %{
+           opts: opts
+         } do
+      run(opts)
+
+      js = runtime_atoms_js()
+      other_bundle_infos = Map.delete(cache_state().chunks.bundle_infos, @runtime_atoms_signature)
+
+      # The runtime is rebuilt with the atoms it had, so the chunk is kept.
+      File.rm!(cache_state().runtime.bundle_info.static_bundle_path)
+      assert run_recording_built(opts) == [:runtime]
+
+      # As if the runtime on disk had been built with other atoms.
+      Cache.put_runtime(%{cache_state().runtime | body_atoms: ["old_runtime_atom"]})
+      File.rm!(cache_state().runtime.bundle_info.static_bundle_path)
+      File.write!(runtime_atoms_path(), "stale")
+
+      assert run_recording_built(opts) == [:runtime, :chunks]
+      assert runtime_atoms_js() == js
+
+      assert Map.delete(cache_state().chunks.bundle_infos, @runtime_atoms_signature) ==
+               other_bundle_infos
     end
 
     test "every page lists its atoms once the runtime looks up atoms", %{opts: opts} do
@@ -8544,7 +8610,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert Enum.sort(built -- [:runtime]) == Enum.sort(list_test_pages())
       assert page_state(Module1).lists_atoms?
       refute page_state(Module1).looks_up_atoms?
+
+      # The runtime lists its atoms itself, so there is no chunk of them, and no page needs it.
+      refute Map.has_key?(cache_state().chunks.mfas_by_signature, @runtime_atoms_signature)
+      refute Map.has_key?(cache_state().chunks.bundle_infos, @runtime_atoms_signature)
+
+      registry_items = load_chunk_registry_items(opts)
+      refute Map.has_key?(registry_items, {:type, :runtime_atoms})
+
+      refute page_state(@page_looking_up_atoms).looks_up_atoms?
+      refute :runtime_atoms in page_state(@page_looking_up_atoms).chunk_types
+
+      runtime_js = File.read!(cache_state().runtime.bundle_info.static_bundle_path)
+      assert runtime_js =~ @runtime_atom_listed
+
       assert page_bundle_js(Module1) =~ "registerAtoms("
+      refute page_bundle_js(Module1) =~ @runtime_atom_listed
+      refute page_bundle_js(@page_looking_up_atoms) =~ @runtime_atom_listed
     end
 
     test "every page lists its atoms once a chunk looks up atoms", %{opts: opts} do
@@ -8567,7 +8649,50 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute :runtime in built
       assert Enum.all?(list_test_pages(), &(&1 in [@page_looking_up_atoms | built]))
       assert page_state(Module1).lists_atoms?
+
+      # The chunk and the page list only their own atoms. The types of the chunk need the one with the
+      # runtime's.
+      assert File.read!(chunk_only_impl_path()) =~ "registerAtoms("
+      refute File.read!(chunk_only_impl_path()) =~ @runtime_atom_listed
       assert page_bundle_js(Module1) =~ "registerAtoms("
+      refute page_bundle_js(Module1) =~ @runtime_atom_listed
+
+      items = load_chunk_registry_items(opts)
+      assert [digest] = items[{:type, :runtime_atoms}]
+
+      types_needing_it =
+        for {{:type, type}, digests} <- items,
+            type != :runtime_atoms,
+            digest in digests,
+            do: type
+
+      assert @chunk_only_type in types_needing_it
+
+      assert Enum.sort(types_needing_it) ==
+               Compiler.list_atom_lookup_types(cache_state().chunks.mfas_by_signature)
+    end
+
+    test "a chunk that looks up atoms is kept when the runtime's atoms changed", %{opts: opts} do
+      run(opts)
+
+      CallGraph.add_edge(
+        cache_state().call_graph,
+        {@chunk_only_impl, :to_string, 1},
+        {:erlang, :_existing_atom, 1}
+      )
+
+      fake_edit(Module7)
+      run(opts)
+
+      path = chunk_only_impl_path()
+      stamp = file_stamp(path)
+
+      Cache.put_runtime(%{cache_state().runtime | body_atoms: ["old_runtime_atom"]})
+      File.rm!(cache_state().runtime.bundle_info.static_bundle_path)
+
+      assert run_recording_built(opts) == [:runtime, :chunks]
+      assert chunk_only_impl_path() == path
+      assert file_stamp(path) == stamp
     end
 
     test "a run with no changes copies no module info", %{opts: opts} do
@@ -8816,6 +8941,30 @@ defmodule Mix.Tasks.Compile.HologramTest do
       end
 
       assert cache_state().runtime.mfas == runtime.mfas
+      test_runtime_bundle(opts)
+    end
+
+    # The failed run forgets which JS imports the runtime registers, and the pages and the chunks leave
+    # those out.
+    test "a run that fails while bundling the runtime leaves the next one rebuilding every bundle",
+         %{opts: opts} do
+      run(opts)
+
+      fake_edit(find_editable_runtime_module())
+
+      missing_esbuild_path = Path.join(opts[:build_dir], "missing_esbuild")
+      failing_opts = Keyword.put(opts, :esbuild_bin_path, missing_esbuild_path)
+
+      assert_raise RuntimeError, ~r/executable not found/, fn -> run(failing_opts) end
+
+      assert cache_state().runtime == nil
+      assert MapSet.size(cache_state().pending_pages) < @num_pages
+
+      assert count_built_bundles(fn -> run(opts) end) ==
+               @num_pages + 1 + num_chunk_bundles()
+
+      test_chunk_bundles(opts)
+      test_page_bundles(opts)
       test_runtime_bundle(opts)
     end
 

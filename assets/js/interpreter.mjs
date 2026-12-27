@@ -610,8 +610,8 @@ export default class Interpreter {
 
   // The callNamedFunction() waiting code makes: the same checks, then the function's waiting
   // version is called - its waiting copy, an alias of the function itself, or an Erlang function's
-  // async version - and the function itself when it has none, like a manually ported function or
-  // an Erlang function that calls no callbacks. The caller awaits the result.
+  // async version - and the function itself when it has none, like an Erlang function that calls no
+  // callbacks. The caller awaits the result.
   static asyncCallNamedFunction(module, functionName, args, context) {
     const functionNameStr = Type.atomToString(functionName);
     const argsArray = Type.listToArray(args);
@@ -956,11 +956,16 @@ export default class Interpreter {
     Interpreter.#functionClauseHeads[key] = {visibility, clauses: clauseHeads};
   }
 
+  // The waiting version is what waiting code calls in place of the function, for a function that calls
+  // callbacks, so a callback that waits is waited for (see @async_manually_ported_elixir_mfas in
+  // Hologram.Compiler.CallGraph). Frames name the function itself. It isn't exported, so apply/3 and
+  // function_exported?/3 see only the function, as on the server.
   static defineManuallyPortedFunction(
     moduleExName,
     functionArityStr,
     visibility,
     fun,
+    waitingFun = null,
   ) {
     const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
 
@@ -973,24 +978,27 @@ export default class Interpreter {
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
     Type.atom(functionName);
 
-    const wrapper = Interpreter.#buildFrameTrackingWrapper(
-      moduleExName,
-      false,
-      functionName,
-      arity,
-      fun,
-    );
+    const wrap = (wrappedFun) =>
+      Interpreter.#buildFrameTrackingWrapper(
+        moduleExName,
+        false,
+        functionName,
+        arity,
+        wrappedFun,
+      );
+
+    const wrapper = wrap(fun);
 
     globalThis[moduleJsName][functionArityStr] = wrapper;
 
-    // Waiting code calls a manually ported function by its plain key, but a function defined here
-    // that also has a compiled version, like an entity type's __struct__/1, is called by its waiting
-    // one.
+    // Waiting code calls a manually ported function without a waiting version by its plain key, but a
+    // function defined here that also has a compiled version, like an entity type's __struct__/1, is
+    // called by its waiting one.
     Interpreter.#setWaitingVersion(
       globalThis[moduleJsName],
       functionName,
       arity,
-      wrapper,
+      waitingFun === null ? wrapper : wrap(waitingFun),
     );
 
     if (visibility === "public") {
@@ -1054,8 +1062,10 @@ export default class Interpreter {
   // blocks to the end of the call and returns the result (see callEntry() in erts/scheduler.mjs).
   // Only an exported function goes on the module proxy, as in defineErlangFunction().
   //
-  // Client stacktraces are read here, once, and not on each call, which would make calls slower. So
-  // Hologram.config and ERTS.scheduler have to be set before the functions are defined.
+  // A function defined with client stacktraces off has its bare code as the entry block, so its calls
+  // don't read the setting, which would make them slower, and never have a call stack frame. One
+  // defined with them on reads the setting on each call, like a plain function. So Hologram.config
+  // and ERTS.scheduler have to be set before the functions are defined.
   static definePausableFunction(
     moduleExName,
     functionName,

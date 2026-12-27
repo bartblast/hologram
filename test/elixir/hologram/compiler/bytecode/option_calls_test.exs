@@ -412,6 +412,28 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
       assert {:option, :unknown_feature} in signs[{:short, 1}]
     end
 
+    test "file_io_server" do
+      {:file_io_server, binary, _path} = :code.get_object_code(:file_io_server)
+      beam_file = BeamFile.read(binary)
+
+      assert list(beam_file.functions, :file_io_server) == %{}
+
+      # The same code in another module, whose calls by name count, shows which functions make them. A
+      # function a new OTP version adds here has to be checked before the rule leaves it out.
+      assert list(beam_file.functions, :other_module) ==
+               Map.new(
+                 [
+                   get_chars_apply: 7,
+                   get_chars_empty: 6,
+                   get_chars_notempty: 6,
+                   invalid_unicode_error: 4,
+                   io_request: 2,
+                   put_chars: 3
+                 ],
+                 &{&1, [option_by_name: :pretty_print]}
+               )
+    end
+
     test "file:write/2" do
       # The sign comes from its call of io:request/2.
       assert module_signs(:file)[{:write, 2}] == [option: :pretty_print]

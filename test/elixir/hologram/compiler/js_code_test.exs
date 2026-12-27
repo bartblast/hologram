@@ -507,9 +507,14 @@ defmodule Hologram.Compiler.JsCodeTest do
                ~s'(await Interpreter.waitingFunction(Ref, "reverse", 1)(x))'
     end
 
-    test "calls a manually ported Elixir function the plain way" do
+    test "calls a manually ported Elixir function without a waiting version the plain way" do
       assert encode_waiting_remote_call("Ref", {Kernel, :inspect, 1}, "x", MapSet.new()) ==
                ~s'Ref["inspect/1"](x)'
+    end
+
+    test "awaits the waiting version of a manually ported Elixir function that has one" do
+      assert encode_waiting_remote_call("Ref", {String, :replace, 3}, "x, y, z", MapSet.new()) ==
+               ~s'(await Ref["replace@async/3"](x, y, z))'
     end
 
     test "calls an :erlang function without an async port the plain way" do

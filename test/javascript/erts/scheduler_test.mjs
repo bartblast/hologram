@@ -5845,6 +5845,14 @@ describe("Scheduler", () => {
     }
 
     describe("with traced entries", () => {
+      beforeEach(() => {
+        globalThis.Hologram.config.stacktraces = true;
+      });
+
+      afterEach(() => {
+        globalThis.Hologram.config.stacktraces = false;
+      });
+
       it("runs the function's block with the stack", () => {
         const body = sinon.spy(identity);
         const fun = buildFunction("my_fun", body);
@@ -6031,6 +6039,91 @@ describe("Scheduler", () => {
         assert.strictEqual(process.status, "done");
         assert.deepStrictEqual(seenByRethrower, ["rethrowing", "handling"]);
         assert.deepStrictEqual(seenByCatcher, ["handling"]);
+      });
+    });
+
+    describe("with client stacktraces turned on or off after the definition", () => {
+      afterEach(() => {
+        globalThis.Hologram.config.stacktraces = false;
+      });
+
+      // Returns the names of the frames and a copy of the stack.
+      function returnStacks(stack) {
+        x[0] = [frameNames(), stack.slice()];
+        return stack.pop();
+      }
+
+      it("pushes no frame and no marker while they are off, and pushes both once they are on again", () => {
+        globalThis.Hologram.config.stacktraces = true;
+        const fun = buildFunction("my_fun", returnStacks);
+
+        globalThis.Hologram.config.stacktraces = false;
+        const processOff = Scheduler.spawn(fun.entry, []);
+        const stackBefore = processOff.stack.slice();
+        Scheduler.run();
+
+        assert.strictEqual(processOff.status, "done");
+        assert.deepStrictEqual(processOff.result, [[], stackBefore]);
+
+        globalThis.Hologram.config.stacktraces = true;
+        const processOn = Scheduler.spawn(fun.entry, []);
+        Scheduler.run();
+
+        assert.strictEqual(processOn.status, "done");
+
+        const [names, stack] = processOn.result;
+        assert.deepStrictEqual(names, ["my_fun"]);
+        assert.strictEqual(stack.length, stackBefore.length + 1);
+      });
+
+      it("pops the frame of a function that was called before they were turned off", () => {
+        globalThis.Hologram.config.stacktraces = true;
+        const callee = buildFunction("callee", returnFrameNames);
+
+        function callerContinuation() {
+          x[0] = [x[0], frameNames()];
+          return state.stack.pop();
+        }
+
+        const caller = buildFunction("caller", () => {
+          globalThis.Hologram.config.stacktraces = false;
+          state.stack.push(callerContinuation);
+          return callee.entry;
+        });
+
+        function outerContinuation() {
+          x[0] = [...x[0], frameNames()];
+          return state.stack.pop();
+        }
+
+        const process = Scheduler.spawn(
+          buildCaller(caller.entry, outerContinuation),
+          [],
+        );
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(process.result, [["caller"], ["caller"], []]);
+      });
+
+      it("pops no frame for a function that was called before they were turned on", () => {
+        const fun = buildFunction("my_fun", () => {
+          globalThis.Hologram.config.stacktraces = true;
+          // Pushed straight on the call stack, so a pop the return shouldn't make would show.
+          CallStack.push(buildFrame("pushed"));
+          return state.stack.pop();
+        });
+
+        const process = Scheduler.spawn(
+          buildCaller(fun.entry, returnFrameNames),
+          [],
+        );
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(process.result, ["pushed"]);
       });
     });
 
@@ -6528,9 +6621,13 @@ describe("Scheduler", () => {
 
       // The calls run inside a block, which finds the caller's continuation on the stack.
       state.stack = ["saved", continuation];
+
+      // Turned on after the definitions, so that the entry blocks are the bare code.
+      globalThis.Hologram.config.stacktraces = true;
     });
 
     afterEach(() => {
+      globalThis.Hologram.config.stacktraces = false;
       state.stack = null;
       delete globalThis.Erlang_Aaa_Bbb;
     });
@@ -7604,10 +7701,16 @@ describe("Scheduler", () => {
     let error;
 
     beforeEach(() => {
+      globalThis.Hologram.config.stacktraces = true;
+
       error = new HologramBoxedError(
         Type.atom("my_reason"),
         Type.atom("throw"),
       );
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.config.stacktraces = false;
     });
 
     // Returns x0 * 10 + x1.

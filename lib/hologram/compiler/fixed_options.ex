@@ -9,10 +9,15 @@ defmodule Hologram.Compiler.FixedOptions do
   # A rule has:
   #
   #   * gated calls: the calls, by caller and callee, that lead to the code only some option values
-  #     need. They run only when some reached code can need all of the rule's code.
+  #     need. They run only when some reached code can need all of the rule's code. A rule for a
+  #     function ported by hand has none, since the port is no vertex of the graph the bundles are
+  #     listed on: an edge from the rule's option vertex leads to the code instead (see
+  #     @ported_option_edges in Hologram.Compiler.CallGraph).
   #   * guarded functions, each with the arg that decides and a test for a light value, one that
   #     doesn't need the gated code. Any other value needs it, and so does one that isn't known. A
-  #     function with :heavy instead of a test needs it whatever its args are.
+  #     function with :heavy instead of a test needs it whatever its args are, and one with
+  #     :literal_replace needs it unless its pattern is a non-empty string literal and its
+  #     replacement a string literal.
   #   * forwarders: library functions that pass on an arg their own caller was already checked for, so
   #     their calls of guarded functions add nothing. A function erlc or the Elixir compiler made out
   #     of another one's code, like -approved/0-lc$^0/1-0-, counts as the function its name starts
@@ -25,13 +30,16 @@ defmodule Hologram.Compiler.FixedOptions do
   # isn't known counts as one that needs all the code, which only costs size. So does the name of a
   # called function, when the definition that calls it holds the name of a guarded function as an
   # atom. A call is not seen when the definition holds no such atom, even if it makes the name from
-  # a string, and no code names the module.
+  # a string, and no code names one of the rule's modules. A rule without modules, like :replace_args,
+  # doesn't see such a call at all.
   #
-  # A rule must save at least 10 KB gzipped on a page, since it names internal functions of Elixir or
-  # Erlang, which any release can change.
+  # A rule must save at least 10 KB gzipped on a page when it names internal functions of Elixir or
+  # Erlang, which any release can change. A rule that names only public functions, like :replace_args,
+  # must save at least 1 KB.
   #
-  # Two kinds of calls by name don't count, since they never call a guarded function: the dispatch of
-  # a protocol's function to the implementation, and the calls of @safe_by_name_callers.
+  # Two kinds of calls by name don't count, since they add nothing to what other code is checked for:
+  # the dispatch of a protocol's function to the implementation, and the calls of
+  # @safe_by_name_callers.
 
   alias Hologram.Compiler.Helpers
   alias Hologram.Compiler.MFARunners
@@ -103,6 +111,16 @@ defmodule Hologram.Compiler.FixedOptions do
       ],
       modules: [:io, :io_lib, :io_lib_format]
     },
+    # The port of String.replace/3 calls String.replace/4 for any args but strings with a non-empty
+    # pattern. A subject that isn't a string doesn't count, since the port raises that error itself.
+    # Naming String isn't a sign: Elixir's own code that every app runs names it, so the runtime would
+    # get String.replace/4.
+    replace_args: %{
+      gated: [],
+      guarded: %{{String, :replace, 3} => :literal_replace},
+      forwarders: [],
+      modules: []
+    },
     # The error for an unknown feature has a formatter that uses ~p. Writing any atom reaches the
     # functions that raise it, but only with the features OTP itself lists. collect_features/1 does
     # in OTP 28 what approved/0 does in OTP 29.
@@ -163,15 +181,28 @@ defmodule Hologram.Compiler.FixedOptions do
                         into: %{},
                         do: {{module, function}, true}
 
-  # Library functions whose only call by name can't be one of a guarded function. file:write/2 calls
-  # the module of a #file_descriptor{} record, which is a module with file operations, like
-  # raw_file_io.
-  @safe_by_name_callers [{:file, :write, 2}]
+  # Library functions whose calls by name, and the rules' modules they name, are no sign:
+  #
+  #   * file:write/2 and file_io_server:put_chars/3 call the module of a #file_descriptor{} record,
+  #     which is a module with file operations, like raw_file_io.
+  #   * The other functions of file_io_server, the process of a file device, run the function an io
+  #     request names, or pass it on. The request comes from a function of :io, whose callers are
+  #     checked for the format themselves, or from code that names io_lib in it, which is a sign of
+  #     its own. The io_lib they name is only for io_lib:get_until/4, which isn't guarded.
+  @safe_by_name_callers [
+    {:file, :write, 2},
+    {:file_io_server, :get_chars_apply, 7},
+    {:file_io_server, :get_chars_empty, 6},
+    {:file_io_server, :get_chars_notempty, 6},
+    {:file_io_server, :invalid_unicode_error, 4},
+    {:file_io_server, :io_request, 2},
+    {:file_io_server, :put_chars, 3}
+  ]
 
   # The control chars of a format that don't print with the pretty printer.
   @light_control_chars ~c"wWsefgbBxX+#c~ni"
 
-  @type rule :: :pretty_print | :unknown_feature
+  @type rule :: :pretty_print | :replace_args | :unknown_feature
 
   # What a call's args, its module or its function name are known to be: a term written in the code,
   # a list or a tuple with a known number of elements, the module a protocol's impl_for!/1 returned,
@@ -244,6 +275,8 @@ defmodule Hologram.Compiler.FixedOptions do
   Returns the signs of an atom the given function names as a value.
   """
   @spec module_signs(mfa, atom) :: [sign]
+  def module_signs(from, _atom) when from in @safe_by_name_callers, do: []
+
   def module_signs({from_module, _function, _arity}, atom) do
     case @module_rules do
       %{^atom => rule} ->
@@ -338,6 +371,11 @@ defmodule Hologram.Compiler.FixedOptions do
   end
 
   defp light_args?(:heavy, _args), do: false
+
+  defp light_args?(:literal_replace, [_subject, {:fixed, pattern}, {:fixed, replacement}]),
+    do: is_binary(pattern) and pattern != "" and is_binary(replacement)
+
+  defp light_args?(:literal_replace, _args), do: false
 
   defp light_args?({index, test}, args) do
     case Enum.at(args, index) do

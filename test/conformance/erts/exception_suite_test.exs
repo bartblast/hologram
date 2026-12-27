@@ -4,8 +4,6 @@ defmodule Hologram.Conformance.ERTS.ExceptionSuiteTest do
   test "exception_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "exception_SUITE"}, tmp_dir,
       failing: [
-        {"asks for its current function with process_info/2, which the client can't do yet " <>
-           "(#2312)", [:stacktrace]},
         {"compiles code at runtime, and the client doesn't have the compiler",
          [:no_line_numbers]},
         {"expects the suite's file name without its folder in a stack trace, and past that " <>

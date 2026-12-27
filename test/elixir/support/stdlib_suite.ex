@@ -4,7 +4,8 @@ defmodule Hologram.Test.StdlibSuite do
   # Compiles a Common Test suite of OTP or an ExUnit test file of Elixir, and lists its cases.
   #
   # The BEAM files go to a dir the caller gives, which holds nothing else and is put on the code
-  # path. The caller unloads the suite once it's done with it.
+  # path. The protocols an ExUnit test file implements go to a "consolidated" dir in it, which is put
+  # on the code path too. The caller unloads the suite once it's done with it.
 
   @compile_script_path Path.join(__DIR__, "stdlib_compile.exs")
 
@@ -55,8 +56,9 @@ defmodule Hologram.Test.StdlibSuite do
 
   @doc """
   Compiles the ExUnit test file, together with the `test_helper.exs` beside it when there is one,
-  and the files they require. Raises for a module with the `:parameterize` option, since its tests
-  would run once and without their parameters.
+  and the files they require. The protocols they implement are consolidated again, with their
+  implementations. Raises for a module with the `:parameterize` option, since its tests would run
+  once and without their parameters.
   """
   @spec compile_elixir!(Path.t(), Path.t()) :: t
   def compile_elixir!(path, beam_dir) do
@@ -80,6 +82,8 @@ defmodule Hologram.Test.StdlibSuite do
           exports?(module, :__ex_unit__, 0),
           test <- module.__ex_unit__().tests,
           do: %{module: module, name: test.name, groups: []}
+
+    consolidate_protocols!(modules, beam_dir)
 
     suite = %__MODULE__{
       kind: :elixir,
@@ -138,11 +142,16 @@ defmodule Hologram.Test.StdlibSuite do
   end
 
   @doc """
-  Takes the suite's BEAM dir off the code path and purges its modules and helpers.
+  Takes the suite's BEAM dir and its consolidated protocols off the code path, and purges its modules
+  and helpers.
   """
   @spec unload(t()) :: :ok
   def unload(suite) do
     Code.delete_path(suite.beam_dir)
+
+    suite.beam_dir
+    |> consolidated_dir()
+    |> Code.delete_path()
 
     for module <- suite.modules ++ suite.helpers do
       :code.purge(module)
@@ -198,6 +207,40 @@ defmodule Hologram.Test.StdlibSuite do
          else: compiled
     end)
   end
+
+  # Consolidates the protocols the suite's modules implement again, with the suite's implementations
+  # added to the ones Mix consolidated them with, as in an app that has these modules. The compiler
+  # takes a protocol from the first dir named "consolidated" on the code path (see
+  # Hologram.Reflection.list_consolidated_beams/0). The VM keeps the protocols it has loaded.
+  #
+  # A protocol the suite defines itself isn't consolidated, so it finds its implementations at run
+  # time.
+  defp consolidate_protocols!(modules, beam_dir) do
+    types_by_protocol =
+      modules
+      |> Enum.filter(&exports?(&1, :__impl__, 1))
+      |> Enum.group_by(& &1.__impl__(:protocol), & &1.__impl__(:for))
+      |> Map.drop(modules)
+
+    if types_by_protocol != %{} do
+      dir = consolidated_dir(beam_dir)
+      File.mkdir_p!(dir)
+
+      for {protocol, types} <- types_by_protocol do
+        # Raises for a protocol Mix didn't consolidate, since its beam would lack the suite's types.
+        {:consolidated, consolidated_types} = protocol.__protocol__(:impls)
+        {:ok, binary} = Protocol.consolidate(protocol, Enum.uniq(consolidated_types ++ types))
+
+        dir
+        |> Path.join("#{protocol}.beam")
+        |> File.write!(binary)
+      end
+
+      Code.prepend_path(dir)
+    end
+  end
+
+  defp consolidated_dir(beam_dir), do: Path.join(beam_dir, "consolidated")
 
   # The elixir script of the running Elixir, which may not be the one in PATH.
   defp elixir_path do
