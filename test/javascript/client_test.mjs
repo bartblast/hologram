@@ -4288,19 +4288,23 @@ describe("Client", () => {
         assert.deepStrictEqual(entries(), []);
       });
 
-      for (const [description, response] of [
-        ["a reply", replyWith(withAction)],
+      // The cases below build their responses inside the tests: Node loads its fetch code with the
+      // first Headers or Response, and loading it while the test files load, before tabs_test.mjs
+      // warms up the BroadcastChannel, breaks the channel for the whole run.
+      for (const [description, buildResponse] of [
+        ["a reply", () => replyWith(withAction)],
         [
           "an error status that carries a reply",
-          replyWith(withAction, {
-            headers: new Headers({"hologram-command-reply": "true"}),
-            ok: false,
-            status: 422,
-          }),
+          () =>
+            replyWith(withAction, {
+              headers: new Headers({"hologram-command-reply": "true"}),
+              ok: false,
+              status: 422,
+            }),
         ],
       ]) {
         it(`ends only once the action of ${description} is scheduled`, async () => {
-          stubFetch(response);
+          stubFetch(buildResponse());
 
           await send();
 
@@ -4322,24 +4326,35 @@ describe("Client", () => {
         assert.deepStrictEqual(entries(), []);
       });
 
-      for (const [description, response] of [
+      for (const [description, buildResponse] of [
         [
           "the command raised",
-          replyWith({action: serialized(Type.bitstring("boom")), status: 0}),
+          () =>
+            replyWith({action: serialized(Type.bitstring("boom")), status: 0}),
         ],
-        ["the reply has an error status", new Response("", {status: 500})],
+        [
+          "the reply has an error status",
+          () => new Response("", {status: 500}),
+        ],
         [
           "the command goes over one of the server's limits",
-          new Response("too large", {
-            headers: {"hologram-command-too-large": "true"},
-            status: 413,
-          }),
+          () =>
+            new Response("too large", {
+              headers: {"hologram-command-too-large": "true"},
+              status: 413,
+            }),
         ],
-        ["the reply can't be deserialized", replyWith({action: ["invalid"]})],
-        ["the reply isn't JSON", new Response("<html></html>", {status: 200})],
+        [
+          "the reply can't be deserialized",
+          () => replyWith({action: ["invalid"]}),
+        ],
+        [
+          "the reply isn't JSON",
+          () => new Response("<html></html>", {status: 200}),
+        ],
       ]) {
         it(`ends when ${description}`, async () => {
-          stubFetch(response);
+          stubFetch(buildResponse());
 
           assert.instanceOf(await send(), HologramRuntimeError);
           assert.deepStrictEqual(entries(), []);
@@ -4414,23 +4429,23 @@ describe("Client", () => {
         assertKeptAsFailed();
       });
 
-      for (const [description, responseFields] of [
-        ["a reply", {}],
+      for (const [description, buildResponseFields] of [
+        ["a reply", () => ({})],
         [
           "an error status that carries a reply",
-          {
+          () => ({
             headers: new Headers({"hologram-command-reply": "true"}),
             ok: false,
             status: 422,
-          },
+          }),
         ],
         [
           "a reply that names one of the server's limits",
-          {
+          () => ({
             headers: new Headers({"hologram-command-too-large": "true"}),
             ok: false,
             status: 413,
-          },
+          }),
         ],
       ]) {
         it(`goes on after the body of ${description} was cut off`, async () => {
@@ -4439,7 +4454,10 @@ describe("Client", () => {
           };
 
           stubFetch(
-            replyWith({}, {...responseFields, json: cutOff, text: cutOff}),
+            replyWith(
+              {},
+              {...buildResponseFields(), json: cutOff, text: cutOff},
+            ),
           );
 
           assert.instanceOf(await send(), HologramRuntimeError);
