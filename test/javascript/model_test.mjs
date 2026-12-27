@@ -1819,9 +1819,188 @@ describe("Model", () => {
     });
   });
 
+  describe("foreignInverses()", () => {
+    const POST = "MyApp.Post";
+    const TAG = "MyApp.Tag";
+
+    beforeEach(() => {
+      const inverse = (forward, reference = false) => ({
+        forward,
+        reference,
+        sort: [],
+        toMany: true,
+        type: POST,
+      });
+
+      globalThis.Hologram.sync.model[TAG] = {
+        attributes: {id: "id"},
+        inverses: {
+          authored: inverse("author", true),
+          drafts: inverse("draft_tags"),
+          posts: inverse("tags"),
+        },
+        relationships: {},
+        serverOnly: [],
+      };
+
+      Model.reset();
+    });
+
+    it("returns the names that reverse another relationship or another type here", () => {
+      assert.deepStrictEqual(
+        Model.foreignInverses({
+          [TAG]: {
+            authored: [POST, "co_author_tags"],
+            drafts: [TASK, "draft_tags"],
+            posts: [POST, "draft_tags"],
+          },
+        }),
+        new Map([[TAG, new Set(["authored", "drafts", "posts"])]]),
+      );
+    });
+
+    it("leaves out a name that reverses the same here", () => {
+      assert.deepStrictEqual(
+        Model.foreignInverses({
+          [TAG]: {drafts: [POST, "tags"], posts: [POST, "tags"]},
+        }),
+        new Map([[TAG, new Set(["drafts"])]]),
+      );
+
+      assert.deepStrictEqual(
+        Model.foreignInverses({[TAG]: {posts: [POST, "tags"]}}),
+        new Map(),
+      );
+    });
+
+    it("leaves out a name and a type the model doesn't have", () => {
+      assert.deepStrictEqual(
+        Model.foreignInverses({
+          "MyApp.Stray": {posts: [POST, "tags"]},
+          [TAG]: {articles: [POST, "tags"], constructor: [POST, "tags"]},
+        }),
+        new Map(),
+      );
+    });
+
+    it("returns none when nothing is said", () => {
+      assert.deepStrictEqual(Model.foreignInverses(undefined), new Map());
+    });
+  });
+
+  describe("isForeignInverse()", () => {
+    const TAG = "MyApp.Tag";
+
+    beforeEach(() => {
+      globalThis.Hologram.sync.model[TAG] = {
+        attributes: {id: "id"},
+        inverses: {
+          tasks: {
+            forward: "tags",
+            reference: false,
+            sort: [],
+            toMany: true,
+            type: TASK,
+          },
+        },
+        relationships: {},
+        serverOnly: [],
+      };
+
+      Model.reset();
+    });
+
+    it("tells whether the name reverses another relationship or another type here", () => {
+      assert.isTrue(Model.isForeignInverse(TAG, "tasks", [TASK, "labels"]));
+      assert.isTrue(
+        Model.isForeignInverse(TAG, "tasks", ["MyApp.Post", "tags"]),
+      );
+      assert.isFalse(Model.isForeignInverse(TAG, "tasks", [TASK, "tags"]));
+    });
+
+    it("is false for a name and a type the model doesn't have", () => {
+      assert.isFalse(Model.isForeignInverse(TAG, "posts", [TASK, "labels"]));
+
+      assert.isFalse(
+        Model.isForeignInverse("MyApp.Stray", "tasks", [TASK, "labels"]),
+      );
+    });
+  });
+
   describe("inverses()", () => {
     it("returns no inverses for an entry baked without any", () => {
       assert.deepEqual(Model.inverses(TASK), {});
+    });
+  });
+
+  describe("inversesReversing()", () => {
+    const POST = "MyApp.Post";
+    const TAG = "MyApp.Tag";
+
+    const inverse = (overrides = {}) => ({
+      forward: "tags",
+      reference: false,
+      sort: [],
+      toMany: true,
+      type: POST,
+      ...overrides,
+    });
+
+    const declare = (inverses) => {
+      globalThis.Hologram.sync.model[POST] = {
+        attributes: {id: "id"},
+        relationships: {
+          author: {toMany: false, type: TAG},
+          strays: {toMany: true, type: "MyApp.Stray"},
+          tags: {toMany: true, type: TAG},
+        },
+        serverOnly: [],
+      };
+
+      globalThis.Hologram.sync.model[TAG] = {
+        attributes: {id: "id"},
+        inverses,
+        relationships: {},
+        serverOnly: [],
+      };
+
+      Model.reset();
+    };
+
+    it("returns the target type's inverses that reverse the to-many, and no other", () => {
+      declare({
+        authored: inverse({forward: "author", reference: true}),
+        others: inverse({forward: "others"}),
+        posts: inverse(),
+        strangers: inverse({type: TASK}),
+      });
+
+      assert.deepStrictEqual(Model.inversesReversing(POST, "tags"), [
+        {name: "posts", type: TAG},
+      ]);
+    });
+
+    it("returns none for a to-one, an unknown name or a type outside the model", () => {
+      declare({posts: inverse()});
+
+      assert.deepStrictEqual(Model.inversesReversing(POST, "author"), []);
+      assert.deepStrictEqual(Model.inversesReversing(POST, "constructor"), []);
+      assert.deepStrictEqual(Model.inversesReversing(POST, "strays"), []);
+      assert.deepStrictEqual(
+        Model.inversesReversing("MyApp.Stray", "tags"),
+        [],
+      );
+    });
+
+    it("follows a changed model once it's reset", () => {
+      declare({posts: inverse()});
+      Model.inversesReversing(POST, "tags");
+
+      declare({articles: inverse()});
+
+      assert.deepStrictEqual(Model.inversesReversing(POST, "tags"), [
+        {name: "articles", type: TAG},
+      ]);
     });
   });
 
@@ -2126,6 +2305,31 @@ describe("Model", () => {
     });
   });
 
+  describe("checkedInverse()", () => {
+    const DOC = "MyApp.Doc";
+
+    const notes = {
+      forward: "docs",
+      reference: false,
+      sort: [],
+      toMany: true,
+      type: TASK,
+    };
+
+    beforeEach(() => {
+      globalThis.Hologram.sync = {model: {[DOC]: {inverses: {notes}}}};
+      Model.reset();
+    });
+
+    it("answers the tab's own inverse when no rules redefined it", () => {
+      assert.deepStrictEqual(Model.checkedInverse(DOC, "notes"), notes);
+    });
+
+    it("answers undefined for a name the type has no inverse by", () => {
+      assert.isUndefined(Model.checkedInverse(DOC, "toString"));
+    });
+  });
+
   describe("replaceRules()", () => {
     const DOC = "MyApp.Doc";
     const FOLDER = "MyApp.Folder";
@@ -2334,13 +2538,8 @@ describe("Model", () => {
     });
 
     // The bundle's own code can still read a field the new build dropped, so nothing is taken
-    // away - a field the entry defines anew replaces the bundle's, and one it adds joins it.
-    it("adds and redefines a held type's derived fields and inverses, removing none", () => {
-      const relabel = {
-        definition: {value: "b"},
-        kind: "scalar",
-        type: "string",
-      };
+    // away, and one the entry adds joins the bundle's.
+    it("adds a held type's derived fields and inverses, removing none", () => {
       const shout = {definition: {value: "c"}, kind: "scalar", type: "string"};
       const notes = {
         forward: "doc",
@@ -2352,7 +2551,7 @@ describe("Model", () => {
 
       Model.replaceRules({
         [DOC]: {
-          derived: {label: relabel, shout},
+          derived: {shout},
           inverses: {notes},
           operations: [],
           policy: {},
@@ -2360,9 +2559,14 @@ describe("Model", () => {
       });
 
       const doc = globalThis.Hologram.sync.model[DOC];
-      const held = {definition: {value: "k"}, kind: "scalar", type: "string"};
 
-      assert.deepStrictEqual(doc.derived, {kept: held, label: relabel, shout});
+      assert.deepStrictEqual(Object.keys(doc.derived), [
+        "kept",
+        "label",
+        "shout",
+      ]);
+
+      assert.deepStrictEqual(doc.derived.shout, shout);
       assert.deepStrictEqual(Object.keys(doc.inverses), [
         "kept_notes",
         "notes",
@@ -2473,25 +2677,220 @@ describe("Model", () => {
       });
     });
 
+    it("answers the inverses of a to-many the entries added", () => {
+      const inverse = (forward, reference) => ({
+        forward,
+        reference,
+        sort: [],
+        toMany: true,
+        type: TASK,
+      });
+
+      const entry = {
+        derived: {},
+        inverses: {
+          holders: inverse("docs", false),
+          kept_notes: inverse("doc", true),
+          other_notes: inverse("other_doc", true),
+        },
+        operations: [],
+        policy: {},
+      };
+
+      assert.deepStrictEqual(Model.replaceRules({[DOC]: entry}), [
+        {name: "holders", type: DOC},
+      ]);
+
+      assert.deepStrictEqual(Model.replaceRules({[DOC]: entry}), []);
+    });
+
+    describe("with a derived field the client holds", () => {
+      const inverse = {
+        forward: "docs",
+        reference: false,
+        sort: [],
+        toMany: true,
+        type: TASK,
+      };
+
+      const own = {definition: {value: "a"}, kind: "scalar", type: "string"};
+      const handed = {...own, definition: {value: "b"}};
+
+      const replace = (entry) =>
+        Model.replaceRules({
+          [DOC]: {
+            derived: {},
+            inverses: {},
+            operations: [],
+            policy: {},
+            ...entry,
+          },
+        });
+
+      it("keeps it when the entry defines it anew, and has permission checks read the entry's", () => {
+        replace({derived: {label: handed}});
+
+        assert.deepStrictEqual(Model.derivedField(DOC, "label"), own);
+
+        assert.deepStrictEqual(Model.checkedDerivedField(DOC, "label"), handed);
+      });
+
+      it("has permission checks read a big integer literal of the entry's as a BigInt", () => {
+        const definition = {value: {$integer: "9007199254740993"}};
+
+        replace({
+          derived: {label: {definition, kind: "scalar", type: "integer"}},
+        });
+
+        assert.deepStrictEqual(
+          Model.checkedDerivedField(DOC, "label").definition,
+          {value: 9007199254740993n},
+        );
+      });
+
+      it("keeps it when its name is an inverse in the entry, and has permission checks read the inverse", () => {
+        assert.deepStrictEqual(replace({inverses: {label: inverse}}), []);
+
+        assert.deepStrictEqual(Model.derivedField(DOC, "label"), own);
+        assert.notProperty(Model.inverses(DOC), "label");
+
+        assert.isNull(Model.checkedDerivedField(DOC, "label"));
+
+        assert.deepStrictEqual(Model.checkedInverse(DOC, "label"), {
+          ...inverse,
+          isRedefined: true,
+        });
+      });
+
+      it("has permission checks read it again once later rules define it the same", () => {
+        replace({derived: {label: handed}});
+        replace({derived: {label: own}});
+
+        assert.deepStrictEqual(Model.checkedDerivedField(DOC, "label"), own);
+      });
+
+      it("has permission checks read it again once its name is no inverse in later rules", () => {
+        replace({inverses: {label: inverse}});
+        replace({derived: {label: own}});
+
+        assert.deepStrictEqual(Model.checkedDerivedField(DOC, "label"), own);
+        assert.isUndefined(Model.checkedInverse(DOC, "label"));
+      });
+
+      it("has permission checks read it again once later rules leave the type out", () => {
+        replace({derived: {label: handed}});
+        Model.replaceRules({});
+
+        assert.deepStrictEqual(Model.checkedDerivedField(DOC, "label"), own);
+      });
+    });
+
+    describe("with an inverse the client holds", () => {
+      const own = {
+        forward: "docs",
+        reference: false,
+        sort: [["id", "asc"]],
+        toMany: true,
+        type: TASK,
+      };
+
+      const replace = (inverses) =>
+        Model.replaceRules({
+          [DOC]: {derived: {}, inverses, operations: [], policy: {}},
+        });
+
+      beforeEach(() => {
+        globalThis.Hologram.sync.model[DOC].inverses = {tasks: own};
+        Model.reset();
+      });
+
+      it("keeps it when the entry's reverses another relationship, and has permission checks read the entry's", () => {
+        const handed = {...own, forward: "old_docs"};
+
+        assert.deepStrictEqual(replace({tasks: handed}), []);
+        assert.deepStrictEqual(Model.inverses(DOC), {tasks: own});
+
+        assert.deepStrictEqual(Model.checkedInverse(DOC, "tasks"), {
+          ...handed,
+          isRedefined: true,
+        });
+
+        assert.isFalse(Model.isForeignInverse(DOC, "tasks", [TASK, "docs"]));
+        assert.isTrue(Model.isForeignInverse(DOC, "tasks", [TASK, "old_docs"]));
+      });
+
+      it("has permission checks read the entry's when it reverses another type", () => {
+        replace({tasks: {...own, type: FOLDER}});
+
+        assert.deepStrictEqual(Model.inverses(DOC), {tasks: own});
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(Model.checkedInverse(DOC, "tasks").type, FOLDER);
+      });
+
+      it("keeps it when its name is a derived field in the entry, and has permission checks read the derived field", () => {
+        const derived = {
+          definition: {value: "b"},
+          kind: "scalar",
+          type: "string",
+        };
+
+        Model.replaceRules({
+          [DOC]: {
+            derived: {tasks: derived},
+            inverses: {},
+            operations: [],
+            policy: {},
+          },
+        });
+
+        assert.deepStrictEqual(Model.inverses(DOC), {tasks: own});
+        assert.isNull(Model.derivedField(DOC, "tasks"));
+
+        assert.isUndefined(Model.checkedInverse(DOC, "tasks"));
+
+        assert.deepStrictEqual(
+          Model.checkedDerivedField(DOC, "tasks"),
+          derived,
+        );
+      });
+
+      it("keeps it whole when the entry's reverses the same in another order, as one row", () => {
+        replace({tasks: {...own, sort: [["title", "desc"]], toMany: false}});
+
+        assert.deepStrictEqual(Model.inverses(DOC), {tasks: own});
+        assert.deepStrictEqual(Model.checkedInverse(DOC, "tasks"), own);
+      });
+
+      it("has permission checks read it again once later rules reverse the same", () => {
+        replace({tasks: {...own, forward: "old_docs"}});
+        replace({tasks: own});
+
+        assert.deepStrictEqual(Model.checkedInverse(DOC, "tasks"), own);
+      });
+
+      it("has permission checks read it again once later rules leave the type out", () => {
+        replace({tasks: {...own, forward: "old_docs"}});
+        Model.replaceRules({});
+
+        assert.deepStrictEqual(Model.checkedInverse(DOC, "tasks"), own);
+      });
+    });
+
     it("answers from the replaced entries from then on", () => {
       Model.entry(DOC);
 
-      const relabel = {
-        definition: {value: "b"},
-        kind: "scalar",
-        type: "string",
-      };
+      const shout = {definition: {value: "c"}, kind: "scalar", type: "string"};
 
       Model.replaceRules({
         [DOC]: {
-          derived: {label: relabel},
+          derived: {shout},
           inverses: {},
           operations: [],
           policy: {},
         },
       });
 
-      assert.deepStrictEqual(Model.entry(DOC).derived.label, relabel);
+      assert.deepStrictEqual(Model.entry(DOC).derived.shout, shout);
     });
   });
 
@@ -2896,6 +3295,27 @@ describe("Model", () => {
       Model.reset();
 
       assert.equal(Model.pathTarget(TASK, ["project", "tasks"]), TASK);
+    });
+
+    it("follows a redefined inverse to the type the rules read, for a permission check alone", () => {
+      const inverse = {
+        forward: "project",
+        reference: true,
+        sort: [],
+        toMany: true,
+        type: TASK,
+      };
+
+      const model = globalThis.Hologram.sync.model[PROJECT];
+      model.inverses = {tasks: inverse};
+      model.redefinedInverses = {tasks: {...inverse, type: "MyApp.Tag"}};
+
+      Model.reset();
+
+      const names = ["project", "tasks"];
+
+      assert.equal(Model.pathTarget(TASK, names), TASK);
+      assert.equal(Model.pathTarget(TASK, names, {isCheck: true}), "MyApp.Tag");
     });
 
     // A name every object inherits is no relationship, so the inverse of that name is the one read.

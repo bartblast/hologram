@@ -8,6 +8,7 @@ defmodule Hologram.ControllerCommandActorTest do
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.Realtime.InstanceToken
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
   alias Hologram.Runtime.CSRFProtection
@@ -95,6 +96,10 @@ defmodule Hologram.ControllerCommandActorTest do
 
     serialized_map_data = [
       ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+      [
+        "b0#{binary_to_hex("instance_token")}",
+        "b0#{binary_to_hex(InstanceToken.issue("test-instance-id"))}"
+      ],
       ["amodule", "a#{Module49}"],
       ["aname", "a#{name}"],
       ["aparams", %{"t" => "m", "d" => serialized_params}],

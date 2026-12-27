@@ -376,6 +376,131 @@ describe("QueryCheck", () => {
     });
   });
 
+  describe("filterTypes()", () => {
+    const AUTHOR = "MyApp.Author";
+    const CHANNEL = "MyApp.Channel";
+    const MEMBER = "MyApp.Member";
+    const MESSAGE = "MyApp.Message";
+    const NOTE = "MyApp.Note";
+    const POST = "MyApp.Post";
+    const ROOM = "MyApp.Room";
+    const TAG = "MyApp.Tag";
+    const TEAM = "MyApp.Team";
+
+    // The types a derived field of the given owner, holding rows of the given entity, reaches with
+    // the given filter.
+    const types = (owner, entity, filter) =>
+      QueryCheck.filterTypes({
+        ...term(entity, {filter}),
+        source: {chain: ["messages"], owner},
+      }).sort();
+
+    beforeEach(() => {
+      globalThis.Hologram.sync = {model: derivedModel};
+      Model.reset();
+    });
+
+    it("lists nothing for a filter on attributes of the row and of the owner", () => {
+      const filter = [
+        ["pinned", "==", true],
+        ["created_at", ">", {attribute: {name: "last_read_at", outer: 1}}],
+      ];
+
+      assert.deepStrictEqual(types(ROOM, POST, filter), []);
+    });
+
+    it("lists the types a path goes through, on either side and inside alternatives", () => {
+      const left = [
+        {or: [[["pinned", "==", true]], [[["author", "id"], "==", "u1"]]]},
+      ];
+
+      const right = [["nickname", "==", {attribute: ["channel", "name"]}]];
+
+      assert.deepStrictEqual(types(ROOM, POST, left), [AUTHOR]);
+      assert.deepStrictEqual(types(CHANNEL, MEMBER, right), [CHANNEL]);
+    });
+
+    it("lists the types a path of the owner goes through", () => {
+      const filter = [
+        ["body", "==", {attribute: {name: ["channel", "name"], outer: 1}}],
+      ];
+
+      assert.deepStrictEqual(types(MEMBER, MESSAGE, filter), [CHANNEL]);
+    });
+
+    it("lists the types of a quantifier's set, a nested one's and one read on a row above", () => {
+      const quantifier = (source, filter = []) => ({
+        filter,
+        quantifier: "any",
+        source,
+      });
+
+      assert.deepStrictEqual(
+        types(TEAM, NOTE, [
+          quantifier(["tags"], [["c", "==", {attribute: "c"}]]),
+        ]),
+        [TAG],
+      );
+
+      assert.deepStrictEqual(
+        types(ROOM, POST, [
+          quantifier(
+            ["channel"],
+            [quantifier(["members"]), quantifier({name: ["author"], outer: 1})],
+          ),
+        ]),
+        [AUTHOR, ROOM, TAG],
+      );
+    });
+
+    it("lists what a derived field the filter reads is computed from", () => {
+      assert.deepStrictEqual(
+        types(CHANNEL, MEMBER, [["active", "==", true]]),
+        [],
+      );
+
+      assert.deepStrictEqual(
+        types(CHANNEL, MEMBER, [["level", "==", "busy"]]),
+        [CHANNEL, MESSAGE],
+      );
+    });
+
+    it("lists the types a path of a row two levels up goes through", () => {
+      const filter = [
+        {
+          filter: [
+            ["c", "==", {attribute: {name: ["channel", "name"], outer: 2}}],
+          ],
+          quantifier: "any",
+          source: ["tags"],
+        },
+      ];
+
+      assert.deepStrictEqual(types(MEMBER, NOTE, filter), [CHANNEL, TAG]);
+    });
+
+    it("leaves out the types a derived field the filter reads only embeds", () => {
+      const filter = [
+        {
+          filter: [],
+          quantifier: "any",
+          source: ["channel", "authored_messages"],
+        },
+      ];
+
+      assert.deepStrictEqual(types(ROOM, POST, filter), [POST, ROOM]);
+    });
+
+    it("lists the type of the filtered rows when a path or a set leads back to it", () => {
+      const filter = [["later_count", ">", 1]];
+
+      assert.deepStrictEqual(types(CHANNEL, MESSAGE, filter), [
+        CHANNEL,
+        MESSAGE,
+      ]);
+    });
+  });
+
   describe("includeTypes()", () => {
     it("lists nothing for a query with no includes", () => {
       assert.deepStrictEqual(QueryCheck.includeTypes(term(OWNER)), []);

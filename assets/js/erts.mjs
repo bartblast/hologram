@@ -80,8 +80,9 @@ export default class ERTS {
   // Entries are released once no ref for them is in memory (see RefTable).
   static matchSpecRegistry = MatchSpecRegistry;
 
-  // Entries are released once no ref for them is in memory (see RefTable), so an object survives page
-  // navigation as long as a term that is kept, like the state of a page, holds its ref.
+  // An object's entry is released once neither the object nor a ref for it is in memory, a symbol's
+  // once no ref for it is (see RefTable). So an object survives page navigation as long as a term that
+  // is kept, like the state of a page, holds its ref.
   static nativeObjectRegistry = NativeObjectRegistry;
 
   // The dictionary of the current process. Ported Erlang functions reach it through this facade for
@@ -278,7 +279,14 @@ export default class ERTS {
     Object.assign($.moduleMetadata, entries);
   }
 
+  // Returns the ref the object already has, if any, so that native values for the same object are equal.
   static registerNativeObject(object) {
+    const existingRef = $.nativeObjectRegistry.getRef(object);
+
+    if (existingRef !== null) {
+      return existingRef;
+    }
+
     const ref = $.uniqueReference();
     $.nativeObjectRegistry.put(ref, object);
 

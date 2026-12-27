@@ -65,9 +65,9 @@ defmodule Hologram.Compiler do
     {Hologram.Auth, :revoke_role, 4}
   ]
 
-  # The calls an app spells an entity operation at, each with the position of the argument the
-  # operation is read from.
-  @operation_asks %{{Hologram.Auth, :can?, 3} => 1, {Hologram.Auth, :can?, 4} => 1}
+  # The position of the operation among the arguments of the calls an app spells one at (see
+  # Hologram.Reflection.operation_ask_mfas/0).
+  @operation_position 1
 
   # The modules the runtime entry file always imports, by class and file under the js dir.
   @runtime_imports [
@@ -329,12 +329,13 @@ defmodule Hologram.Compiler do
 
   @doc """
   Whether the application versions `build_app_versions/1` computes can differ from the ones an earlier
-  compile computed, given that compile's module digests diff and the project's OTP application.
+  compile computed from the same call graph, given that compile's module digests diff and the project's
+  OTP application. When the graph changed they can differ whatever the diff holds, since an edited
+  function can start or stop calling another application.
 
-  They change in two ways. A module of an application appears in or disappears from the call graph,
-  which takes an added or a removed module. Or an application's version changes, which for a
-  dependency comes with its modules being recompiled, so they show up as edited. An edit to the
-  project's own modules does neither, which is what an ordinary save is, so the kept versions stand.
+  With the graph the same, only an application's version can change, which for a dependency comes with
+  its modules being recompiled, so they show up in the diff. An edit to the project's own modules
+  doesn't change one, so the kept versions stand.
 
   A module of no application, or of a sibling application in an umbrella, counts as not the
   project's: recomputing then is safe, and cheap next to being wrong.
@@ -359,11 +360,14 @@ defmodule Hologram.Compiler do
   """
   @spec build_app_versions(CallGraph.t()) :: keyword(String.t())
   def build_app_versions(call_graph) do
+    # Application.get_application/1 walks the module lists of every loaded application on each call.
+    module_apps = Reflection.list_module_applications()
+
     call_graph
     |> CallGraph.vertices()
     |> Enum.map(&CallGraph.vertex_module/1)
     |> Enum.uniq()
-    |> Enum.map(&Application.get_application/1)
+    |> Enum.map(&module_apps[&1])
     |> Enum.reject(&is_nil/1)
     |> Enum.uniq()
     |> Enum.map(fn app -> {app, Application.spec(app, :vsn)} end)
@@ -378,11 +382,19 @@ defmodule Hologram.Compiler do
   BEAM file, as the compile task grows its graph. The IR of the Elixir ones is built into the given
   IR PLT when it doesn't hold it.
 
+  The given pages are the only ones the graph knows as pages: any other page counts as a plain module,
+  so a link to it doesn't bring its route and params functions.
+
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_bundle_call_graph!_2/README.md
   """
   @spec build_bundle_call_graph!(PLT.t(), [module]) :: CallGraph.t()
   def build_bundle_call_graph!(ir_plt, page_modules \\ []) do
     module_info_plt = build_module_info_plt!(PLT.start(), nil)
+
+    # The walk starts from every page the PLT flags, so only the given ones keep the flag.
+    for page <- PLT.keys(module_info_plt, %{page?: true}) -- page_modules do
+      PLT.put(module_info_plt, page, %{PLT.get!(module_info_plt, page) | page?: false})
+    end
 
     call_graph =
       [
@@ -399,11 +411,7 @@ defmodule Hologram.Compiler do
     # Built before the walk, which reads the edges of a broadcast caller to know where to start.
     build_graph_modules!(call_graph, ir_plt, entry_modules)
 
-    build_reach!(call_graph, ir_plt, %{
-      added_modules: entry_modules,
-      edited_modules: [],
-      removed_modules: []
-    })
+    build_reach!(call_graph, ir_plt)
 
     call_graph
   end
@@ -506,49 +514,36 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Returns every place the build spells an entity operation at, sorted by the calling function:
-  each call of `Hologram.Auth.can?/3` or `can?/4` found in the IR of the functions the call graph names as
-  its callers, which are only the ones in modules the graph holds (see `CallGraph.build_reach/3`),
-  with the line of the call and the operation it names - a literal atom, a literal `{name, role}`
-  tuple of atoms, a literal `{:update, field}` or `{:update, fields}` tuple, or `{:dynamic}` when
-  the operation is computed and the build cannot read it - a tuple rather than an atom, so a name an
-  allow line carries, `:dynamic` included, is never mistaken for it.
+  Returns every place the project spells an entity operation at, sorted by the asking function: each
+  call of `Hologram.Auth.can?/3` or `can?/4` with the line of the call and the operation it names - a
+  literal atom, a literal `{name, role}` tuple of atoms, a literal `{:update, field}` or
+  `{:update, fields}` tuple, or `{:dynamic}` when the operation is computed and the build cannot read
+  it - a tuple rather than an atom, so a name an allow line carries, `:dynamic` included, is never
+  mistaken for it.
 
-  Takes the UNSPLIT call graph - `can?/3` and `can?/4` are hand-ported, so the runtime graph no longer holds the
-  vertices whose callers this reads. The IR of a caller whose module the call graph's module info
-  PLT holds is built into the IR PLT when it is missing (the compile task builds IR as it is read,
-  see `build_missing_ir!/2`); a caller the IR PLT does not hold after that is skipped, as
-  `validate_prop_usages/2` skips one.
-
-  Every function of a caller's module is read, since the graph can name an anonymous function, or a
-  function the asking one was inlined into, as the caller.
+  Reads every function of each module the given module info PLT marks as an operation asker (see
+  `Hologram.Reflection.beam_info/1`), whether or not anything calls it. A module whose every ask
+  the Erlang compiler dropped as code that can't run isn't marked. The IR the IR PLT lacks is
+  built into it (see `build_missing_ir!/2`), which raises `Hologram.CompileError` for a module
+  without debug info.
 
   ## Options
 
-    * `:modules` - the modules whose callers are read, for a compile that validated the rest
-      already; every caller is read without it (default: none).
+    * `:modules` - the modules whose asks are read, for a compile that validated the rest already;
+      every module's are read without it (default: none).
   """
-  @spec operation_asks(CallGraph.t(), PLT.t(), T.opts()) ::
+  @spec operation_asks(PLT.t(), PLT.t(), T.opts()) ::
           list(%{mfa: mfa, line: integer | nil, operation: Entity.operation() | {:dynamic}})
-  def operation_asks(call_graph, ir_plt, opts \\ []) do
-    callers =
-      @operation_asks
-      |> Map.keys()
-      |> Enum.map(fn {module, _function, _arity} -> module end)
-      |> Enum.uniq()
-      |> Enum.flat_map(&CallGraph.remote_incoming_edges(call_graph, &1))
-      |> Enum.filter(fn {_from, to} -> Map.has_key?(@operation_asks, to) end)
-      |> Enum.map(fn {from, _to} -> from end)
-      |> Enum.filter(&match?({_module, _function, _arity}, &1))
-      |> Enum.uniq()
+  def operation_asks(module_info_plt, ir_plt, opts \\ []) do
+    modules =
+      module_info_plt
+      |> PLT.keys(%{operation_asker?: true})
+      |> scope_modules(opts[:modules])
       |> Enum.sort()
-      |> scope_callers(opts[:modules])
 
-    build_caller_ir!(callers, CallGraph.module_info_plt(call_graph), ir_plt)
+    build_missing_ir!(ir_plt, modules)
 
-    callers
-    |> list_module_functions(ir_plt)
-    |> Enum.flat_map(&caller_operation_asks(&1, ir_plt))
+    Enum.flat_map(modules, &module_operation_asks(&1, ir_plt))
   end
 
   @doc """
@@ -700,15 +695,13 @@ defmodule Hologram.Compiler do
   @doc """
   Grows the call graph until it holds the code of every chunk (see `CallGraph.build_chunk_reach/4`),
   building the IR of each Elixir module the walk asks for into the IR PLT first, and returns what
-  that walk returns: the chunks' entry vertices by type, the client protocols and the modules built.
+  that walk returns: the chunks' entry vertices by type, the client protocols, the modules built and
+  what it reached.
   Those modules are ones the graph's module info PLT holds, so each has a beam to build IR from.
-  Erlang modules are built as in `build_reach!/3`.
+  Erlang modules are built as in `build_reach!/2`.
   """
-  @spec build_chunk_reach!(CallGraph.t(), PLT.t(), [module], [module]) :: %{
-          built_modules: [module],
-          client_protocols: MapSet.t(module),
-          entries_by_type: %{module => [CallGraph.vertex()]}
-        }
+  @spec build_chunk_reach!(CallGraph.t(), PLT.t(), [module], [module]) ::
+          CallGraph.chunk_reach()
   def build_chunk_reach!(call_graph, ir_plt, pages, components) do
     CallGraph.build_chunk_reach(
       call_graph,
@@ -838,7 +831,7 @@ defmodule Hologram.Compiler do
 
   @doc """
   Builds the given modules into the call graph from their BEAM files and returns it. It builds only
-  them, not the modules they reach (see `build_reach!/3`), and needs an Erlang info PLT on the call
+  them, not the modules they reach (see `build_reach!/2`), and needs an Erlang info PLT on the call
   graph, where their infos go.
 
   The IR of every given Elixir module is built into the IR PLT when it doesn't hold it, since the
@@ -932,7 +925,8 @@ defmodule Hologram.Compiler do
   Neither an entity type's struct, its derived `Inspect` implementation, nor a struct literal of it in
   any module holds a default of a server-only attribute in the IR, and nor does a pattern of the whole
   struct. The type's attribute list and the copies of it in module attributes hold neither the default nor
-  the attribute's validation options. See `hide_server_only_defaults/2`.
+  the attribute's validation options. A policy rule, or a copy of one, doesn't hold the values it
+  compares attributes with. See `hide_server_only_defaults/2`.
   Raises `Hologram.CompileError` naming the module when a module has no debug info, which its IR is read from.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_ir_plt_0/README.md
@@ -1364,7 +1358,7 @@ defmodule Hologram.Compiler do
 
   @doc """
   Grows the call graph until it holds every module the pages, the runtime and the broadcast callers
-  reach (see `CallGraph.build_reach/3`), building the IR of each Elixir module the walk asks for into
+  reach (see `CallGraph.build_reach/2`), building the IR of each Elixir module the walk asks for into
   the IR PLT first, and returns the modules built. Those modules are ones the graph's module info PLT
   holds, so each has a beam to build IR from.
 
@@ -1372,9 +1366,9 @@ defmodule Hologram.Compiler do
   (see `CompiledErlang.info/3`) is put into that PLT, and the edges of its compiled functions into the
   call graph.
   """
-  @spec build_reach!(CallGraph.t(), PLT.t(), map) :: [module]
-  def build_reach!(call_graph, ir_plt, graph_diff) do
-    CallGraph.build_reach(call_graph, graph_diff, &build_graph_modules!(call_graph, ir_plt, &1))
+  @spec build_reach!(CallGraph.t(), PLT.t()) :: [module]
+  def build_reach!(call_graph, ir_plt) do
+    CallGraph.build_reach(call_graph, &build_graph_modules!(call_graph, ir_plt, &1))
   end
 
   @doc """
@@ -2399,6 +2393,12 @@ defmodule Hologram.Compiler do
       can hold calls. Options that hold a variable, a pin or `_` are no copy, so they stay as they are, in
       code and in patterns. So do options that hold an anonymous function, a comprehension, a `with`, a
       `try` or `__STACKTRACE__`, since a copied value can't hold any of them.
+    * a literal policy rule, like the ones in an entity type's `__policies__/0` or a copy of one in a
+      module attribute, holds `%ServerOnly{}` in place of each value it compares an attribute with,
+      server-only or not. The names, the operators and the search options stay. The same goes for the
+      `:when` of a literal allow declaration, like the ones in a policy module's `__declarations__/0`. An
+      app's own tuple of the same shape is changed too, and a rule that holds a variable, a pin or `_`
+      stays as it is, in code and in patterns.
     * a function clause changed in its head or its guards loses its blame, whose texts spell the
       defaults.
 
@@ -3695,17 +3695,15 @@ defmodule Hologram.Compiler do
   build does declare - so a typo or a renamed operation fails the build at the line that asks,
   rather than answering no forever as if the rules had been consulted.
 
-  The opts go to `operation_asks/3`: with `:modules`, only the asks of those modules' callers are
-  judged.
+  The opts go to `operation_asks/3`: with `:modules`, only the asks in those modules are judged.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/validate_operations!_4/README.md
   """
-  @spec validate_operations!(list(module), CallGraph.t(), PLT.t(), T.opts()) :: :ok
-  def validate_operations!(entity_types, call_graph, ir_plt, opts \\ []) do
+  @spec validate_operations!(list(module), PLT.t(), PLT.t(), T.opts()) :: :ok
+  def validate_operations!(entity_types, module_info_plt, ir_plt, opts \\ []) do
     # Seeded with the framework's own rather than left to the types to carry: every type's
     # operations include them, but an app with NO entity type contributes nothing at all, and the
-    # framework's own asks (Diff.carried/2 asks :read) are judged whenever the call graph holds the
-    # modules that make them.
+    # framework's own asks (Hologram.WriteBatch asks :read) are judged in every project.
     vocabulary =
       entity_types
       |> Enum.flat_map(&Policy.operations/1)
@@ -3738,7 +3736,7 @@ defmodule Hologram.Compiler do
       vocabulary: vocabulary
     }
 
-    call_graph
+    module_info_plt
     |> operation_asks(ir_plt, opts)
     |> Enum.each(&validate_operation_ask!(&1, declared))
   end
@@ -3847,19 +3845,6 @@ defmodule Hologram.Compiler do
     "#{ask_location(%{ask | line: nil})} (line #{line})"
   end
 
-  defp caller_operation_asks({module, function, arity} = mfa, ir_plt) do
-    case PLT.get(ir_plt, module) do
-      {:ok, %IR.ModuleDefinition{body: %IR.Block{expressions: expressions}}} ->
-        expressions
-        |> Enum.filter(&match?(%IR.FunctionDefinition{name: ^function, arity: ^arity}, &1))
-        |> Enum.flat_map(&collect_operation_asks(&1.clause.body, mfa, []))
-        |> Enum.reverse()
-
-      _fallback ->
-        []
-    end
-  end
-
   # A call of one of the asks records the operation it names and is walked into as well - the
   # args of one call can hold another. Everything else is walked the way collect_component_usages
   # walks: lists, maps (structs included), tuples, and nothing else.
@@ -3873,17 +3858,15 @@ defmodule Hologram.Compiler do
          mfa,
          acc
        ) do
-    case Map.fetch(@operation_asks, {module, function, length(args)}) do
-      {:ok, position} ->
-        operation =
-          args
-          |> Enum.at(position)
-          |> literal_operation()
+    if {module, function, length(args)} in Reflection.operation_ask_mfas() do
+      operation =
+        args
+        |> Enum.at(@operation_position)
+        |> literal_operation()
 
-        collect_operation_asks(args, mfa, [%{line: line, mfa: mfa, operation: operation} | acc])
-
-      :error ->
-        collect_operation_asks(Map.from_struct(call), mfa, acc)
+      collect_operation_asks(args, mfa, [%{line: line, mfa: mfa, operation: operation} | acc])
+    else
+      collect_operation_asks(Map.from_struct(call), mfa, acc)
     end
   end
 
@@ -4013,6 +3996,19 @@ defmodule Hologram.Compiler do
       :error ->
         []
     end
+  end
+
+  # The asks in the module's functions, sorted by function. The sort is stable, so a function's
+  # clauses keep their order.
+  defp module_operation_asks(module, ir_plt) do
+    ir_plt
+    |> module_function_defs(module)
+    |> Enum.sort_by(&{&1.name, &1.arity})
+    |> Enum.flat_map(fn function_def ->
+      function_def.clause.body
+      |> collect_operation_asks({module, function_def.name, function_def.arity}, [])
+      |> Enum.reverse()
+    end)
   end
 
   # The given functions with every function they call, directly or through another.
@@ -4199,18 +4195,6 @@ defmodule Hologram.Compiler do
     kept_walks ++ new_walks
   end
 
-  # The IR of the callers the module info PLT holds, built into the IR PLT when it lacks it. A graph
-  # without a module info PLT (a test's) has nothing to build from, and the IR PLT is read as it is.
-  defp build_caller_ir!(_callers, nil, _ir_plt), do: :ok
-
-  defp build_caller_ir!(callers, module_info_plt, ir_plt) do
-    callers
-    |> Enum.map(fn {module, _function, _arity} -> module end)
-    |> Enum.uniq()
-    |> Enum.filter(&PLT.member?(module_info_plt, &1))
-    |> then(&build_missing_ir!(ir_plt, &1))
-  end
-
   # The type of each row a chain of relationships from a row of the given type passes through, its
   # end included.
   defp chain_types(entity_type, chain) do
@@ -4260,12 +4244,12 @@ defmodule Hologram.Compiler do
     end
   end
 
-  # The callers among the given modules, or every caller when no modules are given.
-  defp scope_callers(callers, nil), do: callers
+  # The modules that are among the given ones, or every one when none are given.
+  defp scope_modules(modules, nil), do: modules
 
-  defp scope_callers(callers, modules) do
-    module_set = MapSet.new(modules)
-    Enum.filter(callers, fn {module, _function, _arity} -> MapSet.member?(module_set, module) end)
+  defp scope_modules(modules, scope) do
+    scope_set = MapSet.new(scope)
+    Enum.filter(modules, &MapSet.member?(scope_set, &1))
   end
 
   # A literal atom, a literal {name, role} tuple of atoms, or a literal {:update, fields} tuple
@@ -4814,9 +4798,10 @@ defmodule Hologram.Compiler do
   # The functions among the given ones to render as a hand port or a stub: those that aren't compiled,
   # given the compiled ones. An Elixir module gets a stub only for a function it defines that the
   # bytecode compiler can't compile. A manually ported one is already defined in the runtime, where a
-  # stub would overwrite it, and one the module doesn't define renders nothing, so a call to it raises
-  # undef. Neither does a function of a module with no Erlang info.
-  defp filter_not_compiled_mfas(erlang_mfas, compiled_mfas, erlang_info_plt) do
+  # stub would overwrite it, so it gets none, and neither does a function of a module with no Erlang
+  # info. One the module doesn't define renders nothing, so a call to it raises undef. An Erlang module
+  # can have a hand port of such a function, like a helper of other ports, which is rendered.
+  defp filter_not_compiled_mfas(erlang_mfas, compiled_mfas, erlang_info_plt, erlang_js_dir) do
     {elixir_mfas, other_mfas} =
       erlang_mfas
       |> Enum.reject(
@@ -4836,7 +4821,13 @@ defmodule Hologram.Compiler do
         filter_skipped_mfas(module_mfas, PLT.get(erlang_info_plt, module))
       end)
 
-    other_mfas ++ stubbed_elixir_mfas
+    rendered_other_mfas =
+      Enum.filter(other_mfas, fn {module, function, arity} = mfa ->
+        maybe_defined_by_erlang_module?(mfa, erlang_info_plt) or
+          get_erlang_function_js(module, function, arity, erlang_js_dir) != nil
+      end)
+
+    rendered_other_mfas ++ stubbed_elixir_mfas
   end
 
   # The given MFAs of a module that the bytecode compiler can't compile, going by the module's Erlang
@@ -4993,6 +4984,27 @@ defmodule Hologram.Compiler do
     end
   end
 
+  # The given options of a literal {name, operation, options} tuple as the client may have them. An allow
+  # declaration, as a policy module's __declarations__/0 lists it, loses the values its :when compares
+  # attributes with. Any other options stay as they are, like an attribute's own, and so do the ones of
+  # a declaration that holds a variable, a pin or a placeholder: a copied one never does, so the
+  # developer wrote it.
+  defp hide_allow_opts(opts, :allow, operation) do
+    if policy_operation?(operation) and literal?([operation, opts]) do
+      Enum.map(opts, fn
+        %IR.TupleType{data: [%IR.AtomType{value: :when} = key, %IR.ListType{} = predicates]} ->
+          %IR.TupleType{data: [key, hide_predicates_values(predicates)]}
+
+        opt ->
+          opt
+      end)
+    else
+      opts
+    end
+  end
+
+  defp hide_allow_opts(opts, _name, _operation), do: opts
+
   # The given items of a literal list, or a map literal's pairs as such items (see
   # hide_attribute_opts_map/1), as the client may have them. The options of a server-only attribute
   # get the sentinel with the given meta as their default, when they declare one, and lose the
@@ -5031,6 +5043,23 @@ defmodule Hologram.Compiler do
     end
   end
 
+  # The given value a predicate compares an attribute with, as the client may have it: an attribute
+  # operand and the actor hold no value, so they stay, and so do an operator and a search's options.
+  # Anything else, like a bare value or a list of operator tuples, gives way to the placeholder whole.
+  defp hide_compared_value(%IR.TupleType{data: [%IR.AtomType{value: name} = operator, operand]})
+       when name != :attribute do
+    %IR.TupleType{data: [operator, hide_operand(operand)]}
+  end
+
+  defp hide_compared_value(%IR.TupleType{
+         data: [%IR.AtomType{value: name} = operator, operand, opts]
+       })
+       when name in [:contains, :starts_with] do
+    %IR.TupleType{data: [operator, hide_operand(operand), opts]}
+  end
+
+  defp hide_compared_value(value), do: hide_operand(value)
+
   # Nothing tells a derived implementation from a hand-written one but the shape of the code, see
   # put_inspect_defaults/2.
   defp hide_derived_inspect_defaults(%IR.ModuleDefinition{} = module_def, hidden_values_plt) do
@@ -5061,8 +5090,87 @@ defmodule Hologram.Compiler do
     %{module_def | body: %{module_def.body | expressions: expressions}}
   end
 
+  # The given operand of an operator as the client may have it, see hide_compared_value/1.
+  defp hide_operand(%IR.TupleType{data: [%IR.AtomType{value: :actor}]} = operand), do: operand
+
+  defp hide_operand(%IR.TupleType{data: [%IR.AtomType{value: :attribute}, _name]} = operand),
+    do: operand
+
+  defp hide_operand(_operand), do: IR.for_term!(%ServerOnly{})
+
+  # The given items of a literal 6-tuple as the client may have them. A policy rule, as
+  # __policies__/0 lists it, loses the values its predicates compare attributes with. Any other items
+  # stay as they are, and so does a rule that holds a variable, a pin or a placeholder: a copied one
+  # never does, so the developer wrote it.
+  defp hide_policy_values([operation, to, via, predicates, name, fields] = items) do
+    if policy_items?(items) and literal?(items) do
+      [operation, to, via, hide_predicates_values(predicates), name, fields]
+    else
+      items
+    end
+  end
+
+  # The given entry of a rule's predicates as the client may have it. An alternative and a quantifier
+  # are told by their shape, as the stages tell them (see scoped_triples!/3 in Hologram.Query.Stage),
+  # since an attribute can have the same name. An entry of no known shape is hidden whole.
+  defp hide_predicate_values(%IR.TupleType{data: [%IR.AtomType{value: :logged_in}]} = entry),
+    do: entry
+
+  defp hide_predicate_values(%IR.TupleType{
+         data: [%IR.AtomType{value: :or} = name, %IR.ListType{data: alternatives} = value]
+       }) do
+    new_value =
+      if Enum.all?(alternatives, &is_struct(&1, IR.ListType)) do
+        %IR.ListType{data: Enum.map(alternatives, &hide_predicates_values/1)}
+      else
+        hide_compared_value(value)
+      end
+
+    %IR.TupleType{data: [name, new_value]}
+  end
+
+  defp hide_predicate_values(%IR.TupleType{
+         data: [
+           %IR.AtomType{value: quantifier} = name,
+           %IR.TupleType{data: [source, %IR.ListType{} = predicates]} = value
+         ]
+       })
+       when quantifier in [:all, :any, :none] do
+    new_value =
+      if quantifier_source?(source) do
+        %IR.TupleType{data: [source, hide_predicates_values(predicates)]}
+      else
+        hide_compared_value(value)
+      end
+
+    %IR.TupleType{data: [name, new_value]}
+  end
+
+  # A role or an operation asked of the row after the change, along a chain of relationship names.
+  defp hide_predicate_values(
+         %IR.TupleType{
+           data: [
+             %IR.TupleType{data: [%IR.AtomType{value: check}, _asked]},
+             %IR.ListType{}
+           ]
+         } = entry
+       )
+       when check in [:can, :has_role],
+       do: entry
+
+  defp hide_predicate_values(%IR.TupleType{data: [name, value]}) do
+    %IR.TupleType{data: [name, hide_compared_value(value)]}
+  end
+
+  defp hide_predicate_values(_entry), do: IR.for_term!(%ServerOnly{})
+
+  defp hide_predicates_values(%IR.ListType{data: entries}) do
+    %IR.ListType{data: Enum.map(entries, &hide_predicate_values/1)}
+  end
+
   # Hides the server-only defaults in the struct literals and the attribute options of the given IR, and
-  # in its patterns that spell a whole struct or all the options.
+  # in its patterns that spell a whole struct or all the options. Hides the values its policy rules
+  # compare attributes with too, see hide_policy_values/1 and hide_allow_opts/3.
   defp hide_struct_literal_defaults(%leaf{} = ir, _plt)
        when leaf in [IR.AtomType, IR.IntegerType, IR.StringType, IR.Variable] do
     ir
@@ -5173,6 +5281,7 @@ defmodule Hologram.Compiler do
        ) do
     new_items =
       items
+      |> hide_allow_opts(name, type_ir)
       |> hide_attribute_opts(%{field: name})
       |> hide_struct_literal_defaults(plt)
 
@@ -5183,6 +5292,18 @@ defmodule Hologram.Compiler do
         %IR.ListType{data: new_items}
       ]
     }
+  end
+
+  defp hide_struct_literal_defaults(
+         %IR.TupleType{data: [_operation, _to, _via, _predicates, _name, _fields] = items},
+         plt
+       ) do
+    new_items =
+      items
+      |> hide_policy_values()
+      |> hide_struct_literal_defaults(plt)
+
+    %IR.TupleType{data: new_items}
   end
 
   defp hide_struct_literal_defaults(%IR.ListType{data: items}, plt) do
@@ -5213,7 +5334,8 @@ defmodule Hologram.Compiler do
 
   # A pattern can't hold a call, and the browser's structs hold the sentinels, so a pattern of a whole
   # struct gets them. One that spells some of the fields is what the developer wrote. A pattern of an
-  # attribute's options is changed like the options themselves, see hide_attribute_opts/2.
+  # attribute's options is changed like the options themselves, see hide_attribute_opts/2, and so is one
+  # of a policy rule, see hide_policy_values/1 and hide_allow_opts/3.
   defp hide_struct_pattern_defaults(%IR.MapType{data: data} = map_type, plt) do
     {module, hidden_values} = struct_hidden_values(data, plt)
     new_data = put_hidden_values(data, hidden_values)
@@ -5237,6 +5359,7 @@ defmodule Hologram.Compiler do
        ) do
     new_items =
       items
+      |> hide_allow_opts(name, type_ir)
       |> hide_attribute_opts(%{field: name})
       |> hide_struct_pattern_defaults(plt)
 
@@ -5247,6 +5370,18 @@ defmodule Hologram.Compiler do
         %IR.ListType{data: new_items}
       ]
     }
+  end
+
+  defp hide_struct_pattern_defaults(
+         %IR.TupleType{data: [_operation, _to, _via, _predicates, _name, _fields] = items},
+         plt
+       ) do
+    new_items =
+      items
+      |> hide_policy_values()
+      |> hide_struct_pattern_defaults(plt)
+
+    %IR.TupleType{data: new_items}
   end
 
   defp hide_struct_pattern_defaults(%IR.ListType{data: items}, plt) do
@@ -5498,21 +5633,6 @@ defmodule Hologram.Compiler do
     |> Enum.sort()
   end
 
-  # Every function of the given callers' modules, sorted, as {module, name, arity}. A module the IR
-  # PLT doesn't hold has none.
-  defp list_module_functions(callers, ir_plt) do
-    modules = MapSet.new(callers, fn {module, _function, _arity} -> module end)
-
-    functions =
-      for module <- modules,
-          function_def <- module_function_defs(ir_plt, module),
-          uniq: true do
-        {module, function_def.name, function_def.arity}
-      end
-
-    Enum.sort(functions)
-  end
-
   # Filtered in the table, so no info is copied out of it.
   defp list_modules_where(module_info_plt, flag) do
     module_info_plt
@@ -5603,6 +5723,16 @@ defmodule Hologram.Compiler do
     Enum.reject(CallGraph.manually_ported_elixir_mfas(), fn {module, _function, _arity} ->
       module in @modules_without_clause_heads
     end)
+  end
+
+  # Whether the Erlang module of the given function, which isn't compiled, defines it. Also true when
+  # that isn't known: for a module with no BEAM file or no entry in the PLT.
+  defp maybe_defined_by_erlang_module?({module, function, arity}, erlang_info_plt) do
+    case PLT.get(erlang_info_plt, module) do
+      {:ok, %{digest: :missing}} -> true
+      {:ok, %{skipped: skipped}} -> MapSet.member?(skipped, {function, arity})
+      :error -> true
+    end
   end
 
   defp maybe_ensure_bundle_within_size_limit!("chunk", _entry_name, _bundle_path), do: :ok
@@ -6007,6 +6137,39 @@ defmodule Hologram.Compiler do
 
   defp policy_digest(entity_types), do: Policy.digest(entity_types)
 
+  defp policy_fields?(%IR.AtomType{value: nil}), do: true
+
+  defp policy_fields?(%IR.TupleType{data: [%IR.AtomType{value: option}, %IR.ListType{}]})
+       when option in [:except, :only],
+       do: true
+
+  defp policy_fields?(_fields), do: false
+
+  # Whether the given items of a literal 6-tuple have the shape of a policy rule, as __policies__/0 lists
+  # it.
+  defp policy_items?([
+         operation,
+         _to,
+         _via,
+         %IR.ListType{},
+         %IR.AtomType{},
+         fields
+       ]) do
+    policy_operation?(operation) and policy_fields?(fields)
+  end
+
+  defp policy_items?(_items), do: false
+
+  # Whether the given IR is an operation an allow line can grant, bare or with the roles it is about.
+  defp policy_operation?(%IR.AtomType{value: name}) do
+    name in Policy.framework_operations() or name in Policy.job_operations()
+  end
+
+  defp policy_operation?(%IR.TupleType{data: [%IR.AtomType{} = name, _roles]}),
+    do: policy_operation?(name)
+
+  defp policy_operation?(_operation), do: false
+
   # The grant store, when the given entity types of a data model hold it - which they do exactly
   # when it designates a user entity type.
   defp put_grant_type(entity_types, all_entity_types) do
@@ -6114,6 +6277,14 @@ defmodule Hologram.Compiler do
   end
 
   defp put_struct_values(ir, _module, _values), do: ir
+
+  # Whether the given IR is a quantifier's source: a list of relationships, or one read on a row above.
+  defp quantifier_source?(%IR.ListType{}), do: true
+
+  defp quantifier_source?(%IR.TupleType{data: [%IR.AtomType{value: :outer}, _levels, _hops]}),
+    do: true
+
+  defp quantifier_source?(_source), do: false
 
   defp ref_loop_text({:for, module}),
     do: "for each item of a {%for} in the template of #{inspect(module)}"
@@ -7942,7 +8113,7 @@ defmodule Hologram.Compiler do
 
     other_defs =
       erlang_mfas
-      |> filter_not_compiled_mfas(compiled_mfas, opts[:erlang_info_plt])
+      |> filter_not_compiled_mfas(compiled_mfas, opts[:erlang_info_plt], erlang_js_dir)
       |> render_not_compiled_erlang_functions(erlang_js_dir)
 
     copy_mfas_by_module =

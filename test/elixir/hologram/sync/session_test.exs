@@ -55,6 +55,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Entity.Module28
   alias Hologram.Test.Fixtures.Entity.Module29
   alias Hologram.Test.Fixtures.Entity.Module3
+  alias Hologram.Test.Fixtures.Entity.Module30, as: EntityModule30
   alias Hologram.Test.Fixtures.Entity.Module39
   alias Hologram.Test.Fixtures.Entity.Module40
   alias Hologram.Test.Fixtures.Entity.Module60, as: LazyHolder
@@ -1890,6 +1891,48 @@ defmodule Hologram.Sync.SessionTest do
 
       assert %{data: data} = Enum.find(deltas, &(&1.id == parent.id))
       assert data.children == [kept.id]
+    end
+
+    # The client works out a set it can hold wrong from the rows at both ends of the pair. No policy
+    # reads this pair, so its ends come from the pair alone.
+    for {op, title} <- [add_relationship: "added", delete_relationship: "removed"] do
+      test "states the sets at both ends of a pair #{title} while away" do
+        [source, target, other_source, other_target] =
+          Enum.map(1..4, fn _index ->
+            [body: "note"]
+            |> EntityModule30.new()
+            |> DB.create!()
+          end)
+
+        :ok =
+          EntityOperations.add_relationship(EntityModule30, other_source.id, :follows, target.id)
+
+        :ok =
+          EntityOperations.add_relationship(EntityModule30, source.id, :follows, other_target.id)
+
+        if unquote(op) == :add_relationship do
+          :ok = EntityOperations.add_relationship(EntityModule30, source.id, :follows, target.id)
+        end
+
+        data = %{"relationship" => "follows", "target_id" => target.id}
+
+        start_session!(
+          gap: [logged(unquote(op), EntityModule30, source.id, data, 301)],
+          synced_types: [EntityModule30]
+        )
+
+        rows =
+          for %{op: :put_entity} = delta <- await_fill(), into: %{}, do: {delta.id, delta.data}
+
+        {target_ids, source_ids} =
+          if unquote(op) == :add_relationship,
+            do: {[other_target.id, target.id], [other_source.id, source.id]},
+            else: {[other_target.id], [other_source.id]}
+
+        assert MapSet.new(rows, &elem(&1, 0)) == MapSet.new([source.id, target.id])
+        assert Enum.sort(rows[source.id].follows) == Enum.sort(target_ids)
+        assert Enum.sort(rows[target.id].followers) == Enum.sort(source_ids)
+      end
     end
 
     # A frame carries at most one row here, and the pair hands over both of its ends.
@@ -5499,6 +5542,63 @@ defmodule Hologram.Sync.SessionTest do
 
       assert held == %{old_label => [row.id]}
       assert [%{op: :put_entity, type: ^old_label}] = deltas
+    end
+
+    # What the chunks answering the holder and the item presented say the inverses reverse: the one
+    # saying they're held, and the one patching them with their sets, since their numbers are the
+    # client's.
+    defp presented_inverses(opts) do
+      holder = DB.create!(LazyHolder.new())
+      item = DB.create!(LazyItem.new())
+      :ok = EntityOperations.add_relationship(LazyHolder, holder.id, :items, item.id)
+
+      session =
+        start_session!([outbox: [], synced_types: [LazyHolder, LazyItem]] ++ opts)
+
+      await_chunk(~s("scope":"all"))
+
+      ask(session, [
+        {:hold,
+         %{
+           LazyHolder => [{holder.id, presented_seq(stored(holder))}],
+           LazyItem => [{item.id, presented_seq(stored(item))}]
+         }}
+      ])
+
+      held = chunk_payload(await_chunk(~s("scope":"held")))
+      patched = chunk_payload(await_chunk("patch_entity"))
+
+      # The request is over, so the session no longer reads the database when the test ends.
+      :sys.get_state(session)
+
+      {held["inverses"], patched["inverses"]}
+    end
+
+    test "says what the inverse sets of presented rows reverse" do
+      inverses = %{
+        Codec.encode_enum_value(LazyItem) => %{
+          "holders" => [Codec.encode_enum_value(LazyHolder), "items"]
+        }
+      }
+
+      assert presented_inverses([]) == {inverses, inverses}
+    end
+
+    test "says what they reverse in the names of the lens a client is served through" do
+      {:ok, lens} =
+        Lens.build(Model.empty(), [
+          %{op: :rename_relationship, entity_type: LazyHolder, from: :things, to: :items}
+        ])
+
+      resolved = %{Lens.resolve(lens, [LazyHolder, LazyItem]) | data_model_digest: Model.digest()}
+
+      inverses = %{
+        Codec.encode_enum_value(LazyItem) => %{
+          "holders" => [Codec.encode_enum_value(LazyHolder), "things"]
+        }
+      }
+
+      assert presented_inverses(lens: resolved) == {inverses, inverses}
     end
   end
 

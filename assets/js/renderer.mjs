@@ -5,6 +5,7 @@
 import ActionLock from "./action_lock.mjs";
 import ActionScheduler from "./action_scheduler.mjs";
 import Bitstring from "./bitstring.mjs";
+import ClickHold from "./click_hold.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Debouncer from "./debouncer.mjs";
 import Dispatch from "./dispatch.mjs";
@@ -23,6 +24,7 @@ import PageEpochs from "./page_epochs.mjs";
 import StringOrder from "./string_order.mjs";
 import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
+import UiEvents from "./ui_events.mjs";
 import Vdom, {
   TRUSTED_HTML_RANGE_END,
   TRUSTED_HTML_RANGE_START,
@@ -1370,7 +1372,7 @@ export default class Renderer {
   }
 
   // Builds the handler an event binding fans an event into: it matches the event against any filter
-  // modifiers, dispatches through handleUiEvent, and runs the dispatch under the binding's
+  // modifiers, dispatches through UiEvents.handle, and runs the dispatch under the binding's
   // debounce/throttle window. slotKey scopes that window within getThrottleTarget(event) - the
   // object whose timers the window lives on. A DOM event reads its currentTarget there (the default);
   // a ResizeObserverEntry has none, so the observer path passes a getter reading the entry's target.
@@ -1394,11 +1396,11 @@ export default class Renderer {
         return;
       }
 
-      // Process the event synchronously: handleUiEvent runs preventDefault and reads the event
+      // Process the event synchronously: UiEvents.handle runs preventDefault and reads the event
       // payload now, while the event is live, then returns the dispatch (or null when ignored).
       // Only the dispatch is debounced - deferring preventDefault would let the browser's native
       // default fire before it could be blocked.
-      const dispatch = Hologram.handleUiEvent(
+      const dispatch = UiEvents.handle(
         event,
         effectiveDomEventName,
         Type.tupleGet(attrDom, 1),
@@ -1555,7 +1557,7 @@ export default class Renderer {
           return;
         }
 
-        const dispatch = Hologram.handleUiEvent(
+        const dispatch = UiEvents.handle(
           event,
           "click_outside",
           dispatchSpecDom,
@@ -1578,8 +1580,8 @@ export default class Renderer {
 
         // The click hasn't reached its target yet, and the action's render can remove the target, so
         // the dispatch waits until the click is over, and is made once by then (see
-        // Hologram.holdForClick).
-        if (Hologram.holdForClick(event, elementVnode.elm, attrIndex)) {
+        // ClickHold.hold).
+        if (ClickHold.hold(event, elementVnode.elm, attrIndex)) {
           dispatch();
         }
       };
@@ -5631,8 +5633,8 @@ export default class Renderer {
       );
     }
 
-    // A template can only put text and expressions in a comment, so the children are strings, or
-    // false for a value that isn't valid UTF-8, which has no text.
+    // A template can only put text, expressions and blocks in a comment, so the children are
+    // strings, or false for a value that isn't valid UTF-8, which has no text.
     const commentText = childrenVdom
       .filter((child) => typeof child === "string")
       .join("");

@@ -51,6 +51,8 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
       <button $click="catch_function_clause"> Catch function_clause </button>
       <button $click="catch_elixir_function_clause"> Catch Elixir function_clause </button>
       <button $click="catch_anonymous_function_clause"> Catch anonymous function_clause </button>
+      <button $click="catch_raising_guard"> Catch raising guard </button>
+      <button $click="catch_raising_guard_unmatched"> Catch unmatched after raising guard </button>
     </p>
     <p>
       <strong>Function clause errors</strong>
@@ -69,6 +71,7 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
       <button $click="else_with_match"> Else with a match </button>
       <button $click="else_without_match"> Else without a match </button>
       <button $click="else_with_struct_pattern"> Else with a struct pattern </button>
+      <button $click="else_with_raising_guard"> Else with a raising guard </button>
     </p>
     <p>
       <strong>After block</strong>
@@ -231,6 +234,33 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
     put_state(component, :result, result)
   end
 
+  def action(:catch_raising_guard, _params, component) do
+    result =
+      try do
+        throw([])
+      catch
+        x when hd(x) === 1 -> :first
+        _x -> :second
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:catch_raising_guard_unmatched, _params, component) do
+    result =
+      try do
+        try do
+          throw([])
+        catch
+          x when hd(x) === 1 -> :first
+        end
+      catch
+        value -> {:rethrown, value}
+      end
+
+    put_state(component, :result, result)
+  end
+
   def action(:catch_struct_throw, _params, component) do
     result =
       try do
@@ -313,6 +343,22 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
       else
         1 -> :else_one
         2 -> :else_two
+      after
+        nil
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:else_with_raising_guard, _params, component) do
+    value = wrap_term([])
+
+    result =
+      try do
+        value
+      else
+        x when hd(x) === 1 -> :first
+        _x -> :second
       after
         nil
       end

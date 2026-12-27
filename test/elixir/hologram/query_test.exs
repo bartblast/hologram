@@ -5,6 +5,9 @@ defmodule Hologram.QueryTest do
 
   alias Hologram.Query
   alias Hologram.Query.Stage
+  alias Hologram.Runtime.Cookie
+  alias Hologram.Runtime.Deserializer
+  alias Hologram.Sync.Request
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module24
   alias Hologram.Test.Fixtures.Entity.Module26
@@ -125,12 +128,58 @@ defmodule Hologram.QueryTest do
     end
 
     test "raises on a pinned actor" do
-      actor = {:actor}
+      actor = wrap_term({:actor})
 
       expected_msg =
-        "a filter can't name the acting user - only a policy condition can, got: [c_id: {:==, {:actor}}] - to filter by a user's id, pin a variable holding it: ^user_id"
+        "a pinned value can't be a tuple, got: {:actor} - to compare with another attribute, write its name without the pin"
 
       assert_error Hologram.MisuseError, expected_msg, fn -> filter(Module3, c_id == ^actor) end
+    end
+
+    test "raises on a pinned tuple that was encoded and decoded" do
+      wire = %{"t" => "t", "d" => ["aattribute", "aa"]}
+
+      {:ok, request} =
+        Request.encode(1, [], [["subscribe", "k", "m", "f", [4, %{"t" => "l", "d" => [wire]}]]])
+
+      [subscribe] = Request.decode(request)
+      last_index = tuple_size(subscribe) - 1
+
+      [query_arg] =
+        subscribe
+        |> elem(last_index)
+        |> Request.decode_args()
+
+      cookie =
+        {:attribute, :a}
+        |> Cookie.encode()
+        |> Cookie.decode()
+
+      param = Deserializer.deserialize(4, wire)
+
+      expected_msg =
+        "a pinned value can't be a tuple, got: {:attribute, :a} - to compare with another attribute, write its name without the pin"
+
+      for value <- [cookie, param, query_arg] do
+        assert_error Hologram.MisuseError, expected_msg, fn -> filter(Module2, c == ^value) end
+      end
+    end
+
+    test "raises on a tuple pinned as a range bound" do
+      reference = wrap_term({:attribute, :a})
+
+      assert catch_error(filter(Module2, b in ^reference..5))
+      assert catch_error(filter(Module2, b in 1..^reference))
+    end
+
+    test "raises on a pinned attribute reference" do
+      reference = wrap_term({:attribute, :a})
+
+      expected_msg =
+        "a pinned value can't be a tuple, got: {:attribute, :a} - to compare with another attribute, write its name without the pin"
+
+      assert_error Hologram.MisuseError, expected_msg, fn -> filter(Module2, c == ^reference) end
+      assert_error Hologram.MisuseError, expected_msg, fn -> filter(Module2, c: ^reference) end
     end
 
     test "names the pin a variable's name forgot when the query is built" do
