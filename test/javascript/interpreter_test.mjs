@@ -77,6 +77,41 @@ function orderingTermsFixture() {
   ];
 }
 
+// A boxed query struct of the MyApp.Task entity type, with the given fields in place of the defaults.
+function queryFixture(fields = {}) {
+  const values = {
+    cardinality: Type.atom("set"),
+    entity: Type.alias("MyApp.Task"),
+    filter: Type.list(),
+    include: Type.map(),
+    skip: Type.nil(),
+    sort: Type.list(),
+    source: Type.nil(),
+    take: Type.nil(),
+    trust: Type.boolean(false),
+    ...fields,
+  };
+
+  return Type.struct(
+    "Hologram.Query",
+    Object.entries(values).map(([name, value]) => [Type.atom(name), value]),
+  );
+}
+
+// A query with a filter on a list of integers and a take.
+function filteredQueryFixture() {
+  return queryFixture({
+    filter: Type.list([
+      Type.tuple([
+        Type.atom("priority"),
+        Type.atom("in"),
+        Type.list([Type.integer(255)]),
+      ]),
+    ]),
+    take: Type.integer(20),
+  });
+}
+
 // A compiled fun of arity 1 whose lambda returns its arg and env values in a tuple.
 function compiledFunFixture(env = [Type.atom("a"), Type.atom("b")]) {
   return Type.compiledFunction(
@@ -7227,6 +7262,103 @@ describe("Interpreter", () => {
             );
           });
         });
+
+        describe("query", () => {
+          // The keys are sorted, as their order on the server depends on the VM
+          const sortedMaps = Type.keywordList([
+            [
+              Type.atom("custom_options"),
+              Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+            ],
+          ]);
+
+          it("only the entity", () => {
+            assert.equal(
+              Interpreter.inspect(queryFixture()),
+              "%Hologram.Query{entity: MyApp.Task}",
+            );
+          });
+
+          it("every field set", () => {
+            const term = queryFixture({
+              cardinality: Type.atom("count"),
+              filter: Type.list([
+                Type.tuple([
+                  Type.atom("priority"),
+                  Type.atom("in"),
+                  Type.list([Type.integer(255)]),
+                ]),
+              ]),
+              include: Type.map([[Type.atom("comments"), Type.nil()]]),
+              skip: Type.integer(10),
+              sort: Type.keywordList([[Type.atom("title"), Type.atom("asc")]]),
+              source: Type.atom("my_source"),
+              take: Type.integer(20),
+              trust: Type.boolean(true),
+            });
+
+            assert.equal(
+              Interpreter.inspect(term),
+              "%Hologram.Query{cardinality: :count, entity: MyApp.Task, filter: [{:priority, :in, [255]}], include: %{comments: nil}, skip: 10, sort: [title: :asc], source: :my_source, take: 20, trust: true}",
+            );
+          });
+
+          it("skip 0", () => {
+            assert.equal(
+              Interpreter.inspect(queryFixture({skip: Type.integer(0)})),
+              "%Hologram.Query{entity: MyApp.Task, skip: 0}",
+            );
+          });
+
+          it("nested query in include", () => {
+            const comments = queryFixture({
+              entity: Type.alias("MyApp.Comment"),
+              take: Type.integer(3),
+            });
+
+            const term = queryFixture({
+              include: Type.map([[Type.atom("comments"), comments]]),
+            });
+
+            assert.equal(
+              Interpreter.inspect(term),
+              "%Hologram.Query{entity: MyApp.Task, include: %{comments: %Hologram.Query{entity: MyApp.Comment, take: 3}}}",
+            );
+          });
+
+          it("nil in include", () => {
+            const term = queryFixture({
+              include: Type.map([[Type.atom("project"), Type.nil()]]),
+            });
+
+            assert.equal(
+              Interpreter.inspect(term),
+              "%Hologram.Query{entity: MyApp.Task, include: %{project: nil}}",
+            );
+          });
+
+          it("missing key", () => {
+            const term = Type.mapDelete(queryFixture(), Type.atom("trust"));
+
+            assert.equal(
+              Interpreter.inspect(term, sortedMaps),
+              "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, filter: [], include: %{}, skip: nil, sort: [], source: nil, take: nil}",
+            );
+          });
+
+          it("extra key", () => {
+            const term = Type.mapPut(
+              queryFixture(),
+              Type.atom("extra"),
+              Type.integer(1),
+            );
+
+            assert.equal(
+              Interpreter.inspect(term, sortedMaps),
+              "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, extra: 1, filter: [], include: %{}, skip: nil, sort: [], source: nil, take: nil, trust: false}",
+            );
+          });
+        });
       });
     });
 
@@ -7669,6 +7801,37 @@ describe("Interpreter", () => {
         );
       });
 
+      it("counts each field of a query as one item", () => {
+        const term = filteredQueryFixture();
+
+        for (const [limit, expected] of [
+          [0, "%Hologram.Query{...}"],
+          [1, "%Hologram.Query{entity: MyApp.Task, ...}"],
+          [2, "%Hologram.Query{entity: MyApp.Task, filter: [...], ...}"],
+          [3, "%Hologram.Query{entity: MyApp.Task, filter: [{...}], take: 20}"],
+          [
+            4,
+            "%Hologram.Query{entity: MyApp.Task, filter: [{:priority, ...}], take: 20}",
+          ],
+        ]) {
+          assert.equal(inspectWithLimit(term, Type.integer(limit)), expected);
+        }
+      });
+
+      it("counts a query as one item", () => {
+        const term = Type.list([filteredQueryFixture(), ...integers(1, 2)]);
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(2)),
+          "[%Hologram.Query{entity: MyApp.Task, ...}, 1, ...]",
+        );
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(3)),
+          "[%Hologram.Query{entity: MyApp.Task, filter: [...], ...}, 1, 2]",
+        );
+      });
+
       it("counts the bytes of a non-printable bitstring", () => {
         const term = Bitstring.fromBytes([200, 1, 2]);
 
@@ -7889,6 +8052,32 @@ describe("Interpreter", () => {
         ]);
 
         assert.equal(inspectPretty(term, 12), "[1..2, 3..4,\n 5..6//2]");
+      });
+
+      it("query with a nested container, which prints a field per line", () => {
+        const term = filteredQueryFixture();
+
+        assert.equal(
+          inspectPretty(term, 80),
+          "%Hologram.Query{entity: MyApp.Task, filter: [{:priority, :in, [255]}], take: 20}",
+        );
+
+        assert.equal(
+          inspectPretty(term, 60),
+          "%Hologram.Query{\n  entity: MyApp.Task,\n  filter: [{:priority, :in, [255]}],\n  take: 20\n}",
+        );
+      });
+
+      it("query with texts only, which fills the lines", () => {
+        const term = queryFixture({
+          skip: Type.integer(0),
+          take: Type.integer(20),
+        });
+
+        assert.equal(
+          inspectPretty(term, 30),
+          "%Hologram.Query{entity: MyApp.Task,\n skip: 0, take: 20}",
+        );
       });
 
       it("list with a nested container, which prints an item per line", () => {
@@ -8124,6 +8313,13 @@ describe("Interpreter", () => {
         assert.equal(
           inspectInBase(Type.range(255, -1, -16), "hex"),
           "0xFF..-0x1//-0x10",
+        );
+      });
+
+      it("prints the integers of a query", () => {
+        assert.equal(
+          inspectInBase(filteredQueryFixture(), "hex"),
+          "%Hologram.Query{entity: MyApp.Task, filter: [{:priority, :in, [0xFF]}], take: 0x14}",
         );
       });
 
@@ -9150,6 +9346,13 @@ describe("Interpreter", () => {
             width: Type.integer(20),
           }),
           "%{\n  __struct__: Range,\n  first: 1,\n  last: 2,\n  step: 1\n}",
+        );
+      });
+
+      it("false, prints a query as a map", () => {
+        assert.equal(
+          inspectWithStructs(filteredQueryFixture(), false),
+          "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, filter: [{:priority, :in, [255]}], include: %{}, skip: nil, sort: [], source: nil, take: 20, trust: false}",
         );
       });
 

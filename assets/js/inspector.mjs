@@ -536,6 +536,18 @@ export default class Inspector {
     return true;
   }
 
+  // A map that names Hologram.Query as its struct but has other keys than a query's prints as a map.
+  static #isPrintedAsQuery(term) {
+    if (!Type.isStruct(term, "Hologram.Query")) return false;
+
+    const fields = Inspector.#queryFields();
+
+    return (
+      Type.mapSize(term) === fields.length + 1 &&
+      fields.every(([name]) => Type.mapHas(term, Type.atom(name)))
+    );
+  }
+
   // A map that names Range as its struct but has other keys than a range's prints as a map.
   static #isPrintedAsRange(term) {
     return (
@@ -705,11 +717,14 @@ export default class Inspector {
 
   // TODO: inspect structs
   static #mapDoc(term, limit, options) {
-    if (
-      Inspector.#isFormattedStruct(term, options) &&
-      Inspector.#isPrintedAsRange(term)
-    ) {
-      return Inspector.#rangeDoc(term, limit);
+    if (Inspector.#isFormattedStruct(term, options)) {
+      if (Inspector.#isPrintedAsRange(term)) {
+        return Inspector.#rangeDoc(term, limit);
+      }
+
+      if (Inspector.#isPrintedAsQuery(term)) {
+        return Inspector.#queryDoc(term, limit);
+      }
     }
 
     const pairs = Inspector.#mapPairs(term, options);
@@ -869,6 +884,55 @@ export default class Inspector {
           ? values.width
           : Type.atom("infinity"),
     };
+  }
+
+  // Mirrors Inspect.Hologram.Query: only the fields that differ from their default are printed, and
+  // they take nothing of the limit of what follows the query.
+  static *#queryDoc(term, limit) {
+    const shownFields = Inspector.#queryFields()
+      .map(([name, defaultValue]) => [
+        name,
+        Type.mapGet(term, Type.atom(name)),
+        defaultValue,
+      ])
+      .filter(
+        ([_name, value, defaultValue]) =>
+          !Interpreter.isStrictlyEqual(value, defaultValue),
+      );
+
+    const {doc} = yield* Inspector.#containerDoc(shownFields, limit, {
+      left: "%Hologram.Query{",
+      right: "}",
+      breakMode: "maybe",
+      itemDoc: Inspector.#queryFieldItemDoc,
+    });
+
+    return {doc, limit};
+  }
+
+  // What the value takes of the limit isn't passed on to the next field, as on the server.
+  static *#queryFieldItemDoc([name, value], limit) {
+    const result = yield {term: value, limit};
+
+    return {
+      doc: InspectAlgebra.concat(Type.bitstring(`${name}: `), result.doc),
+      limit,
+    };
+  }
+
+  // The fields of the Hologram.Query struct with their defaults, in the order they are printed in.
+  static #queryFields() {
+    return [
+      ["cardinality", Type.atom("set")],
+      ["entity", Type.nil()],
+      ["filter", Type.list()],
+      ["include", Type.map()],
+      ["skip", Type.nil()],
+      ["sort", Type.list()],
+      ["source", Type.nil()],
+      ["take", Type.nil()],
+      ["trust", Type.boolean(false)],
+    ];
   }
 
   // Mirrors Inspect.Range: the step is left out only when a range without it would get the same one,
