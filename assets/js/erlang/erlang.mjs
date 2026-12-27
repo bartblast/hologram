@@ -8285,40 +8285,48 @@ const Erlang = {
       return Type.atom("badarg");
     }
 
-    // A stacktrace entry is either {module, function, arity_or_args, location}
-    // with atom module and function, or {fun, arity_or_args, location}. Only
-    // these shapes are validated - the arity_or_args slot and the location's
-    // content are accepted as given, mirroring the BEAM.
-    const isValidEntry = (entry) => {
+    // A stacktrace entry is {module, function, arity_or_args, location} with
+    // atom module and function, or {fun, arity_or_args, location}. The location
+    // can be left out, and is then an empty list. Only these shapes are
+    // validated - the arity_or_args slot and the location's content are accepted
+    // as given, mirroring the BEAM. Returns null for an entry that isn't valid.
+    const completeEntry = (entry) => {
       if (!Type.isTuple(entry)) {
-        return false;
+        return null;
       }
 
       const elems = Type.tupleToArray(entry);
 
-      if (elems.length === 4) {
-        return (
-          Type.isAtom(elems[0]) &&
-          Type.isAtom(elems[1]) &&
-          Type.isList(elems[3])
-        );
+      if (elems.length < 2) {
+        return null;
       }
 
-      if (elems.length === 3) {
-        return Type.isAnonymousFunction(elems[0]) && Type.isList(elems[2]);
+      const isFunEntry = Type.isAnonymousFunction(elems[0]);
+
+      if (!isFunEntry && !(Type.isAtom(elems[0]) && Type.isAtom(elems[1]))) {
+        return null;
       }
 
-      return false;
+      const completeSize = isFunEntry ? 3 : 4;
+
+      if (elems.length === completeSize) {
+        return Type.isList(elems.at(-1)) ? entry : null;
+      }
+
+      return elems.length === completeSize - 1
+        ? Type.tuple([...elems, Type.list()])
+        : null;
     };
 
     if (!Type.isProperList(stacktrace)) {
       return Type.atom("badarg");
     }
 
-    for (const entry of Type.listItems(stacktrace)) {
-      if (!isValidEntry(entry)) {
-        return Type.atom("badarg");
-      }
+    const givenEntries = Type.listToArray(stacktrace);
+    const entries = givenEntries.map(completeEntry);
+
+    if (entries.includes(null)) {
+      return Type.atom("badarg");
     }
 
     const error = HologramBoxedError.underived(reason, kind);
@@ -8330,8 +8338,9 @@ const Erlang = {
     const maxDepth = ERTS.callStack.MAX_TRACE_DEPTH;
 
     error.stacktrace =
-      Type.listLength(stacktrace) > maxDepth
-        ? Type.list(Type.listToArray(stacktrace).slice(0, maxDepth))
+      entries.length > maxDepth ||
+      entries.some((entry, index) => entry !== givenEntries[index])
+        ? Type.list(entries.slice(0, maxDepth))
         : stacktrace;
 
     error.rederive();

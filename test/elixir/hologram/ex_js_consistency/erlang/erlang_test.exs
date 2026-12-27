@@ -18979,8 +18979,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "raise/3" do
-    # The client-only test has no counterpart here:
-    # "cuts the given stacktrace to 8 entries, keeping equal ones" (ExUnit raises the limit)
+    # The client-only tests have no counterpart here (ExUnit raises the limit):
+    # "cuts the given stacktrace to 8 entries, keeping equal ones"
+    # "completes and cuts to 8 entries a stacktrace of entries with no location"
 
     test "raises with the given kind and reason" do
       reason = :my_reason
@@ -19057,6 +19058,73 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result == stacktrace
     end
 
+    test "adds an empty location to an entry with an arity and no location" do
+      stacktrace = [{:my_mod, :my_fun, 2}]
+
+      result =
+        try do
+          :erlang.raise(:error, :my_reason, stacktrace)
+        rescue
+          _error -> __STACKTRACE__
+        end
+
+      assert result == [{:my_mod, :my_fun, 2, []}]
+    end
+
+    test "adds an empty location to an entry with args and no location" do
+      stacktrace = [{:my_mod, :my_fun, [1, 2]}]
+
+      result =
+        try do
+          :erlang.raise(:error, :my_reason, stacktrace)
+        rescue
+          _error -> __STACKTRACE__
+        end
+
+      assert result == [{:my_mod, :my_fun, [1, 2], []}]
+    end
+
+    test "adds an empty location to a fun entry with no location" do
+      fun = fn -> :ok end
+      stacktrace = [{fun, 0}]
+
+      result =
+        try do
+          :erlang.raise(:error, :my_reason, stacktrace)
+        rescue
+          _error -> __STACKTRACE__
+        end
+
+      assert result == [{fun, 0, []}]
+    end
+
+    test "completes only the entries with no location in a mixed stacktrace" do
+      fun = fn -> :ok end
+      entry_with_location = {:my_mod, :my_fun, 2, [line: 7]}
+      fun_entry_with_location = {fun, 0, [line: 7]}
+
+      stacktrace = [
+        entry_with_location,
+        {:my_mod, :my_fun, 1},
+        fun_entry_with_location,
+        {fun, 0}
+      ]
+
+      result =
+        try do
+          :erlang.raise(:error, :my_reason, stacktrace)
+        rescue
+          _error -> __STACKTRACE__
+        end
+
+      assert result == [
+               entry_with_location,
+               {:my_mod, :my_fun, 1, []},
+               fun_entry_with_location,
+               {fun, 0, []}
+             ]
+    end
+
     test "preserves an empty stacktrace" do
       stacktrace = []
 
@@ -19131,7 +19199,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result == :badarg
     end
 
-    test "returns :badarg when a stacktrace entry has an invalid size" do
+    test "returns :badarg when a stacktrace entry is an empty tuple" do
+      stacktrace = [{}]
+
+      result = apply(:erlang, :raise, wrap_term([:error, :my_reason, stacktrace]))
+
+      assert result == :badarg
+    end
+
+    test "returns :badarg when a stacktrace entry is a 1-element tuple" do
+      stacktrace = [{:my_mod}]
+
+      result = apply(:erlang, :raise, wrap_term([:error, :my_reason, stacktrace]))
+
+      assert result == :badarg
+    end
+
+    test "returns :badarg when a 2-element stacktrace entry's first element is not a fun" do
       stacktrace = [{:my_mod, :my_fun}]
 
       result = apply(:erlang, :raise, wrap_term([:error, :my_reason, stacktrace]))
@@ -19139,7 +19223,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result == :badarg
     end
 
-    test "returns :badarg when a 3-element stacktrace entry's first element is not a fun" do
+    test "returns :badarg when a 3-element stacktrace entry has neither a fun nor a module and a function" do
       stacktrace = [{:my_mod, 0, []}]
 
       result = apply(:erlang, :raise, wrap_term([:error, :my_reason, stacktrace]))

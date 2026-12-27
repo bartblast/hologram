@@ -33683,6 +33683,167 @@ describe("Erlang", () => {
       assert.equal(caught.stacktrace, stacktrace);
     });
 
+    it("adds an empty location to an entry with an arity and no location", () => {
+      const stacktrace = Type.list([
+        Type.tuple([Type.atom("my_mod"), Type.atom("my_fun"), Type.integer(2)]),
+      ]);
+
+      let caught;
+
+      try {
+        raise(Type.atom("error"), Type.atom("my_reason"), stacktrace);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace,
+        Type.list([
+          Type.tuple([
+            Type.atom("my_mod"),
+            Type.atom("my_fun"),
+            Type.integer(2),
+            Type.list(),
+          ]),
+        ]),
+      );
+    });
+
+    it("adds an empty location to an entry with args and no location", () => {
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.atom("my_mod"),
+          Type.atom("my_fun"),
+          Type.list([Type.integer(1), Type.integer(2)]),
+        ]),
+      ]);
+
+      let caught;
+
+      try {
+        raise(Type.atom("error"), Type.atom("my_reason"), stacktrace);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace,
+        Type.list([
+          Type.tuple([
+            Type.atom("my_mod"),
+            Type.atom("my_fun"),
+            Type.list([Type.integer(1), Type.integer(2)]),
+            Type.list(),
+          ]),
+        ]),
+      );
+    });
+
+    it("adds an empty location to a fun entry with no location", () => {
+      const fun = clauseFunFixture(0, [], contextFixture());
+
+      const stacktrace = Type.list([Type.tuple([fun, Type.integer(0)])]);
+
+      let caught;
+
+      try {
+        raise(Type.atom("error"), Type.atom("my_reason"), stacktrace);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace,
+        Type.list([Type.tuple([fun, Type.integer(0), Type.list()])]),
+      );
+    });
+
+    it("completes only the entries with no location in a mixed stacktrace", () => {
+      const fun = clauseFunFixture(0, [], contextFixture());
+
+      const entryWithLocation = Type.tuple([
+        Type.atom("my_mod"),
+        Type.atom("my_fun"),
+        Type.integer(2),
+        Type.list([Type.tuple([Type.atom("line"), Type.integer(7)])]),
+      ]);
+
+      const funEntryWithLocation = Type.tuple([
+        fun,
+        Type.integer(0),
+        Type.list([Type.tuple([Type.atom("line"), Type.integer(7)])]),
+      ]);
+
+      const stacktrace = Type.list([
+        entryWithLocation,
+        Type.tuple([Type.atom("my_mod"), Type.atom("my_fun"), Type.integer(1)]),
+        funEntryWithLocation,
+        Type.tuple([fun, Type.integer(0)]),
+      ]);
+
+      let caught;
+
+      try {
+        raise(Type.atom("error"), Type.atom("my_reason"), stacktrace);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace,
+        Type.list([
+          entryWithLocation,
+          Type.tuple([
+            Type.atom("my_mod"),
+            Type.atom("my_fun"),
+            Type.integer(1),
+            Type.list(),
+          ]),
+          funEntryWithLocation,
+          Type.tuple([fun, Type.integer(0), Type.list()]),
+        ]),
+      );
+    });
+
+    // Client-only
+    it("completes and cuts to 8 entries a stacktrace of entries with no location", () => {
+      const arities = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+      const stacktrace = Type.list(
+        arities.map((arity) =>
+          Type.tuple([
+            Type.atom("my_mod"),
+            Type.atom("my_fun"),
+            Type.integer(arity),
+          ]),
+        ),
+      );
+
+      let caught;
+
+      try {
+        raise(Type.atom("error"), Type.atom("my_reason"), stacktrace);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace,
+        Type.list(
+          arities
+            .slice(0, 8)
+            .map((arity) =>
+              Type.tuple([
+                Type.atom("my_mod"),
+                Type.atom("my_fun"),
+                Type.integer(arity),
+                Type.list(),
+              ]),
+            ),
+        ),
+      );
+    });
+
     it("preserves an empty stacktrace", () => {
       const stacktrace = Type.list();
 
@@ -33806,7 +33967,31 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.atom("badarg"));
     });
 
-    it("returns :badarg when a stacktrace entry has an invalid size", () => {
+    it("returns :badarg when a stacktrace entry is an empty tuple", () => {
+      const stacktrace = Type.list([Type.tuple([])]);
+
+      const result = raise(
+        Type.atom("error"),
+        Type.atom("my_reason"),
+        stacktrace,
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("returns :badarg when a stacktrace entry is a 1-element tuple", () => {
+      const stacktrace = Type.list([Type.tuple([Type.atom("my_mod")])]);
+
+      const result = raise(
+        Type.atom("error"),
+        Type.atom("my_reason"),
+        stacktrace,
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("returns :badarg when a 2-element stacktrace entry's first element is not a fun", () => {
       const stacktrace = Type.list([
         Type.tuple([Type.atom("my_mod"), Type.atom("my_fun")]),
       ]);
@@ -33820,7 +34005,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.atom("badarg"));
     });
 
-    it("returns :badarg when a 3-element stacktrace entry's first element is not a fun", () => {
+    it("returns :badarg when a 3-element stacktrace entry has neither a fun nor a module and a function", () => {
       const stacktrace = Type.list([
         Type.tuple([Type.atom("my_mod"), Type.integer(0), Type.list()]),
       ]);
