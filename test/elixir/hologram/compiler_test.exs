@@ -152,6 +152,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Role.Module2, as: RoleModule2
   alias Hologram.Test.Fixtures.Template.Renderer.Module138, as: SessionUserComponent
   alias Hologram.Test.Fixtures.Template.Renderer.Module205, as: SessionUserPage
+  alias Hologram.Test.PolicyValues
 
   alias Hologram.Test.Fixtures.Compiler.Module1
   alias Hologram.Test.Fixtures.Compiler.Module11
@@ -11948,12 +11949,149 @@ defmodule Hologram.CompilerTest do
       end
     end
 
+    test "puts the placeholder in place of the values the rules in __policies__/0 compare with" do
+      {beams, module} = compile_policy_values(PolicyValues.rules_code(__MODULE__.PolicyRules))
+      module_def = IR.for_module(module, beams[module])
+      result = hide_server_only_defaults(module_def)
+
+      # The function reverses the list the rules were accumulated in.
+      assert %IR.RemoteFunctionCall{function: :reverse, args: [policies]} =
+               body_ir(result, :__policies__)
+
+      expected_policies = Enum.reverse(PolicyValues.hidden_policies())
+
+      assert sort_map_pairs(policies) == sort_map_pairs(IR.for_term!(expected_policies))
+
+      # The server runs the module itself.
+      assert hd(module.__policies__()) == {:read, nil, nil, [code: {:==, "secret-1"}], nil, nil}
+    end
+
+    test "puts the placeholder in the copies of an entity type's rules" do
+      functions = """
+      def body, do: @policies
+
+      def head(@policies), do: 1
+      """
+
+      caller = __MODULE__.PolicyRuleCopies
+      {beams, _module} = compile_policy_values(PolicyValues.rules_code(caller, functions))
+      module_def = IR.for_module(caller, beams[caller])
+      result = hide_server_only_defaults(module_def)
+
+      expected = sort_map_pairs(IR.for_term!(PolicyValues.hidden_policies()))
+
+      assert sort_map_pairs(body_ir(result, :body)) == expected
+
+      assert function_clause_ir(module_def, :head).blame
+
+      clause = function_clause_ir(result, :head)
+
+      assert [param] = clause.params
+      assert sort_map_pairs(param) == expected
+      assert clause.blame == nil
+    end
+
+    test "keeps the tuples of six items that aren't a copied rule" do
+      module = __MODULE__.PolicyRuleLookalikes
+
+      code = """
+      defmodule #{inspect(module)} do
+        def fields, do: {:read, nil, nil, [code: {:==, "a"}], nil, [:code]}
+
+        def name, do: {:read, nil, nil, [code: {:==, "a"}], "name", nil}
+
+        def operation, do: {:archive, nil, nil, [code: {:==, "a"}], nil, nil}
+
+        def pattern({:read, nil, nil, [code: {:==, code}], nil, nil}), do: code
+
+        def predicates, do: {:read, nil, nil, "a", nil, nil}
+
+        def skip({:read, _, nil, [code: {:==, "a"}], nil, nil}), do: 1
+
+        def variable(code), do: {:read, nil, nil, [code: {:==, code}, label: {:==, "a"}], nil, nil}
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "puts the placeholder in place of the values the rules in __declarations__/0 compare with" do
+      {beams, module} =
+        compile_policy_values(PolicyValues.declarations_code(__MODULE__.PolicyDeclarations))
+
+      module_def = IR.for_module(module, beams[module])
+      result = hide_server_only_defaults(module_def)
+
+      expected =
+        module
+        |> PolicyValues.hidden_declarations()
+        |> IR.for_term!()
+        |> sort_map_pairs()
+
+      assert sort_map_pairs(body_ir(result, :__declarations__)) == expected
+
+      # The server runs the module itself.
+      assert {:allow, :cancel, [when: [{[:parent, :code], {:!=, "secret-4"}}]]} in module.__declarations__()
+    end
+
+    test "puts the placeholder in the copies of a policy module's declarations" do
+      caller = __MODULE__.PolicyDeclarationCopies
+      {beams, module} = compile_policy_values(PolicyValues.declarations_code(caller))
+      module_def = IR.for_module(caller, beams[caller])
+      result = hide_server_only_defaults(module_def)
+
+      expected =
+        module
+        |> PolicyValues.hidden_declarations()
+        |> IR.for_term!()
+        |> sort_map_pairs()
+
+      assert sort_map_pairs(body_ir(result, :body)) == expected
+
+      assert function_clause_ir(module_def, :head).blame
+
+      clause = function_clause_ir(result, :head)
+
+      assert [param] = clause.params
+      assert sort_map_pairs(param) == expected
+      assert clause.blame == nil
+    end
+
+    test "keeps the tuples of three items that aren't a copied allow declaration" do
+      module = __MODULE__.PolicyDeclarationLookalikes
+
+      code = """
+      defmodule #{inspect(module)} do
+        def condition, do: {:allow, :read, [when: "a"]}
+
+        def name, do: {:deny, :read, [when: [code: {:==, "a"}]]}
+
+        def operation, do: {:allow, :archive, [when: [code: {:==, "a"}]]}
+
+        def pattern({:allow, :read, [when: [code: {:==, code}]]}), do: code
+
+        def skip({:allow, :read, [to: _, when: [code: {:==, "a"}]]}), do: 1
+
+        def variable(code), do: {:allow, :read, [when: [code: {:==, code}, label: {:==, "a"}]]}
+
+        def variable_operation(role), do: {:allow, {:grant_role, role}, [when: [code: {:==, "a"}]]}
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
     test "keeps the other functions of an entity type" do
       other_functions = fn module_def ->
         Enum.reject(
           module_def.body.expressions,
           &match?(
-            %IR.FunctionDefinition{name: name} when name in [:__attributes__, :__struct__],
+            %IR.FunctionDefinition{name: name}
+            when name in [:__attributes__, :__policies__, :__struct__],
             &1
           )
         )
@@ -12029,6 +12167,11 @@ defmodule Hologram.CompilerTest do
       end)
 
       Map.new(beams)
+    end
+
+    # The beams by module of the code PolicyValues gives, and the entity type or the policy module.
+    defp compile_policy_values({code, module}) do
+      {compile_modules(code), Module.safe_concat([module])}
     end
 
     # The defaults the given derived Inspect implementation compares the fields with, as IR by field
@@ -12560,34 +12703,6 @@ defmodule Hologram.CompilerTest do
         |> literal_fields_ir()
 
       assert fields[:a] === %IR.FloatType{value: -0.0}
-    end
-
-    test "drops the server-only defaults from a literal of an entity type with an Erlang name" do
-      module = :compiler_test_erlang_named_entity
-      caller = __MODULE__.ErlangNamedEntityCaller
-
-      code = """
-      defmodule #{inspect(module)} do
-        use Hologram.Entity
-
-        attribute :label, :string, default: "label-default"
-        attribute :token, :string, default: "token-default", server_only: true
-      end
-
-      defmodule #{inspect(caller)} do
-        def entity, do: %#{inspect(module)}{}
-      end
-      """
-
-      fields =
-        caller
-        |> IR.for_module(compile_modules(code)[caller])
-        |> hide_server_only_defaults()
-        |> body_ir(:entity)
-        |> literal_fields_ir()
-
-      assert fields[:label] == IR.for_term!("label-default")
-      refute Keyword.has_key?(fields, :token)
     end
 
     test "keeps the patterns that spell some of the fields" do

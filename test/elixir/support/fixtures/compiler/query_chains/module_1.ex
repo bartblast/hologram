@@ -12,6 +12,10 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module1 do
   # rollback_sorted_secret/0 never returns, as a rollback doesn't.
   @dialyzer {:nowarn_function, rollback_sorted_secret: 0, string_sort: 0}
 
+  @range_first 1
+
+  @range_last 5
+
   def valid(min_b) do
     Entity2
     |> filter(a == true and b >= ^min_b)
@@ -106,6 +110,16 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module1 do
   end
 
   def mistyped_range, do: filter(Entity2, c in 1..5)
+
+  def mistyped_pinned_range, do: filter(Entity2, c in ^@range_first..^@range_last)
+
+  def mistyped_pinned_stepped_range, do: filter(Entity2, c in ^@range_first..^@range_last//1)
+
+  def pinned_constant_range, do: filter(Entity2, b in ^@range_first..^@range_last)
+
+  def pinned_variable_range(first), do: filter(Entity2, b in ^first..^@range_last)
+
+  def pinned_list_of_values(value), do: filter(Entity2, b == ^[value, 1])
 
   def pinned_operator_list(max), do: Stage.filter(Entity2, b: [{:>, 1}, {:<, max}])
 

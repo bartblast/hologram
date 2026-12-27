@@ -29,8 +29,14 @@ defmodule Hologram.Sync.Outbox do
   # The frames carrying rows also say how far the log went when the rows were read. The session has
   # the outbox note it after each read it tells of and before it tells it (see `note_log_seq/2`), and
   # it's stamped as a frame is encoded, so it covers every read told by then.
+  #
+  # The frames stating inverse sets say what those reverse too (see `Hologram.Sync.Inverses`), in the
+  # names of the client's data model, so the outbox holds the lens the client is served through. The
+  # messages it's given are already translated.
 
   alias Hologram.Sync.Frame
+  alias Hologram.Sync.Inverses
+  alias Hologram.Sync.Lens
 
   @max_unwritten 4
   @stall_ms 60_000
@@ -38,6 +44,7 @@ defmodule Hologram.Sync.Outbox do
   defstruct [
     :client,
     :client_ref,
+    :lens,
     :log_seq,
     :max_unwritten,
     :raw,
@@ -49,6 +56,7 @@ defmodule Hologram.Sync.Outbox do
   @type t :: %__MODULE__{
           client: pid,
           client_ref: reference,
+          lens: Lens.t() | nil,
           log_seq: non_neg_integer | nil,
           max_unwritten: pos_integer,
           raw: boolean,
@@ -71,6 +79,8 @@ defmodule Hologram.Sync.Outbox do
 
   ## Options
 
+    * `:lens` - the lens the client is served through, or nil for a client of the current data
+      model. Defaults to `nil`.
     * `:max_unwritten` - how many chunks go out before the stream has answered that it wrote
       them. Defaults to `4`.
     * `:raw` - sends each message as the term it is, unencoded, and never waits for an answer.
@@ -84,6 +94,7 @@ defmodule Hologram.Sync.Outbox do
     %__MODULE__{
       client: client,
       client_ref: Process.monitor(client),
+      lens: Keyword.get(opts, :lens),
       max_unwritten: Keyword.get(opts, :max_unwritten, @max_unwritten),
       raw: Keyword.get(opts, :raw, false),
       stall_ms: Keyword.get(opts, :stall_ms, @stall_ms)
@@ -163,8 +174,16 @@ defmodule Hologram.Sync.Outbox do
       applied_seq,
       final_seq,
       outbox.sync_tokens_digest,
-      outbox.log_seq
+      outbox.log_seq,
+      Inverses.meanings(outbox.lens)
     )
+  end
+
+  # Of the scopes, only this one states sets.
+  defp encode({:sync_query, {:held, _ids_by_label, _links} = scope}, outbox) do
+    inverses = Inverses.meanings(outbox.lens)
+
+    Frame.encode_query_envelope(event_id(), scope, outbox.log_seq, inverses)
   end
 
   defp encode({:sync_query, scope}, outbox) do

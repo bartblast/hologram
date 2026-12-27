@@ -34,6 +34,7 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Reflection
   alias Hologram.Server
   alias Hologram.Sync.Catchup
+  alias Hologram.Sync.Inverses
   alias Hologram.Sync.Rules
   alias Hologram.Template.Parser
   alias Hologram.Template.Renderer
@@ -653,6 +654,7 @@ defmodule Hologram.Test.Helpers do
     Policy.reset_model_facts_cache()
     Edges.reset_index_cache()
     Rules.reset_cache()
+    Inverses.reset_cache()
   end
 
   @doc """

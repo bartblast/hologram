@@ -149,7 +149,8 @@ defmodule Hologram.Policy.ExpressionTest do
     test "keeps a pinned call of new as the surrounding code's own" do
       quoted = Code.string_to_quoted!("[when: priority == ^new(1)]", line: 12)
 
-      assert [when: [priority: {:==, {:new, _meta, [1]}}]] = spec(:update, quoted, env())
+      assert [when: [priority: {:==, {_function, _call_meta, [{:new, _meta, [1]}]}}]] =
+               spec(:update, quoted, env())
     end
 
     test "raises on new() around a value as a source with an unbound condition" do

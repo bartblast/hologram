@@ -36,9 +36,11 @@ defmodule HologramFeatureTestsWeb.Endpoint do
   plug Plug.RequestId
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
 
+  # The JSON limit is the default of Plug 1.21. It's set here, so that the tests of big commands and
+  # lazy queries prove that Hologram's requests don't depend on it, whichever Plug is locked.
   plug Plug.Parsers,
     json_decoder: Phoenix.json_library(),
-    parsers: [:urlencoded, :multipart, :json],
+    parsers: [:urlencoded, :multipart, {:json, length: 1_000_000}],
     pass: ["*/*"]
 
   plug Plug.MethodOverride

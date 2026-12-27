@@ -25,6 +25,16 @@ defmodule HologramFeatureTests.WriteQueueTest do
     :ok
   end
 
+  # What changed before this is on the screen after the next animation frame. Without the wait, the
+  # page's HTML, or what was shown before, could pass for it.
+  defp await_next_render(session) do
+    await_script(session, """
+    return new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+    });
+    """)
+  end
+
   # The create and the rename are two batches, so the row exists before the rename lands, and
   # waiting for one row can read it between them.
   defp await_server_title(title) do
@@ -100,6 +110,21 @@ defmodule HologramFeatureTests.WriteQueueTest do
       warn(...args);
     };
     """)
+  end
+
+  # Reloads the page while the browser's store holds the vote's batch and no row, and blocks until
+  # the new page shows what it made of the two.
+  defp reload_with_vote_only_queued(session) do
+    session
+    |> await_pending_writes(1)
+    |> await_stored_rows(Todo, [])
+    |> mark_document()
+    |> reload()
+    |> wait_for_unmarked_document()
+    |> assert_page(WriteQueuePage)
+    |> await_write_on_hold()
+    |> await_pending_writes(1)
+    |> await_next_render()
   end
 
   defp replica_id(session) do
@@ -309,6 +334,57 @@ defmodule HologramFeatureTests.WriteQueueTest do
     |> reload()
     |> await_resent(first_replica_id)
     |> assert_voted_once(first_replica_id)
+  end
+
+  # The page of the reload is rendered with the vote in it, and nothing but that page says so: no
+  # frame ever reached the browser, so its store holds the batch and no row.
+  feature "counts a vote once when the page of a reload includes it", %{session: session} do
+    create_alpha()
+
+    session =
+      session
+      |> hold_traffic_on_load(:answers)
+      |> visit(WriteQueuePage)
+      |> assert_text(css("#todos"), "alpha 0")
+      |> click(button("Vote"))
+      |> assert_text(css("#todos"), "alpha 1")
+
+    await_server_votes(1)
+
+    session
+    |> reload_with_vote_only_queued()
+    |> assert_text(css("#todos"), "alpha 1")
+    |> release_writes()
+    |> await_pending_writes(0)
+    |> await_next_render()
+    |> assert_text(css("#todos"), "alpha 1")
+
+    assert [%Todo{votes: 1}] = DB.read(Todo)
+  end
+
+  # The other side of the one above: the server never got the vote, so the page is rendered without
+  # it, and it has to stay on top of the page's value.
+  feature "shows a vote the page of a reload doesn't include", %{session: session} do
+    create_alpha()
+
+    session
+    |> hold_traffic_on_load(:requests)
+    |> visit(WriteQueuePage)
+    |> assert_text(css("#todos"), "alpha 0")
+    |> click(button("Vote"))
+    |> assert_text(css("#todos"), "alpha 1")
+    |> reload_with_vote_only_queued()
+    |> assert_text(css("#todos"), "alpha 1")
+
+    assert [%Todo{votes: 0}] = DB.read(Todo)
+
+    session
+    |> release_writes()
+    |> await_pending_writes(0)
+    |> await_next_render()
+    |> assert_text(css("#todos"), "alpha 1")
+
+    assert [%Todo{votes: 1}] = DB.read(Todo)
   end
 
   # The answer to the resend must not put the write into rows that hold it already, when nothing

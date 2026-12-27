@@ -121,13 +121,13 @@ import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
+import ClickHold from "../../assets/js/click_hold.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DragEvent from "../../assets/js/events/drag_event.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
 import FocusEvent from "../../assets/js/events/focus_event.mjs";
-import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
@@ -135,6 +135,7 @@ import Once from "../../assets/js/once.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import Type from "../../assets/js/type.mjs";
+import UiEvents from "../../assets/js/ui_events.mjs";
 import Vdom, {TRUSTED_HTML_SEL} from "../../assets/js/vdom.mjs";
 
 import {
@@ -1011,7 +1012,7 @@ describe("Renderer", () => {
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["click"]);
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -1029,7 +1030,7 @@ describe("Renderer", () => {
             defaultTarget,
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         it("$ref binds no listener", () => {
@@ -1107,7 +1108,7 @@ describe("Renderer", () => {
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["click", "focus"]);
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -1143,7 +1144,7 @@ describe("Renderer", () => {
             defaultTarget,
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         it("multiple handlers for the same event name", () => {
@@ -1186,7 +1187,7 @@ describe("Renderer", () => {
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["keydown"]);
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -1216,7 +1217,7 @@ describe("Renderer", () => {
             defaultTarget,
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         describe("event name mapping", () => {
@@ -1286,7 +1287,7 @@ describe("Renderer", () => {
             assert.deepStrictEqual(Object.keys(vdom.data.on), ["input"]);
 
             const stub = sinon
-              .stub(Hologram, "handleUiEvent")
+              .stub(UiEvents, "handle")
               .callsFake((..._args) => null);
 
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
@@ -1302,7 +1303,7 @@ describe("Renderer", () => {
               defaultTarget,
             );
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("keeps $change event for checkbox element", () => {
@@ -1341,7 +1342,7 @@ describe("Renderer", () => {
             assert.deepStrictEqual(Object.keys(vdom.data.on), ["change"]);
 
             const stub = sinon
-              .stub(Hologram, "handleUiEvent")
+              .stub(UiEvents, "handle")
               .callsFake((..._args) => null);
 
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
@@ -1357,7 +1358,7 @@ describe("Renderer", () => {
               defaultTarget,
             );
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           // The browser reads a type value in any case.
@@ -1427,7 +1428,7 @@ describe("Renderer", () => {
             assert.deepStrictEqual(Object.keys(vdom.data.on), ["input"]);
 
             const stub = sinon
-              .stub(Hologram, "handleUiEvent")
+              .stub(UiEvents, "handle")
               .callsFake((..._args) => null);
 
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
@@ -1443,7 +1444,7 @@ describe("Renderer", () => {
               defaultTarget,
             );
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("maps $change event to $input event for input element without type attribute", () => {
@@ -1476,7 +1477,7 @@ describe("Renderer", () => {
             assert.deepStrictEqual(Object.keys(vdom.data.on), ["input"]);
 
             const stub = sinon
-              .stub(Hologram, "handleUiEvent")
+              .stub(UiEvents, "handle")
               .callsFake((..._args) => null);
 
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
@@ -1492,7 +1493,7 @@ describe("Renderer", () => {
               defaultTarget,
             );
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
 
@@ -1527,16 +1528,14 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click("dummyEvent");
 
             assert.isTrue(stub.getCall(0).args[4]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("passes allowDefault false when the modifier is absent", () => {
@@ -1548,16 +1547,14 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click("dummyEvent");
 
             assert.isFalse(stub.getCall(0).args[4]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("composes with a key filter", () => {
@@ -1596,22 +1593,20 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
-            // The key filter gates - a non-matching key never reaches handleUiEvent.
+            // The key filter gates - a non-matching key never reaches UiEvents.handle.
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Escape", currentTarget: {}});
             sinon.assert.notCalled(stub);
 
-            // A matching key reaches handleUiEvent synchronously with allowDefault set.
+            // A matching key reaches UiEvents.handle synchronously with allowDefault set.
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Enter", currentTarget: {}});
             sinon.assert.calledOnce(stub);
             assert.isTrue(stub.getCall(0).args[4]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
 
@@ -1656,7 +1651,7 @@ describe("Renderer", () => {
 
             // Each event returns its own dispatch so the trailing edge can be identified.
             const dispatches = [];
-            const stub = sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => {
               const dispatch = sinon.spy();
               dispatches.push(dispatch);
               return dispatch;
@@ -1671,7 +1666,7 @@ describe("Renderer", () => {
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click(lastEvent);
 
-            // handleUiEvent runs synchronously on every event (so preventDefault is never
+            // UiEvents.handle runs synchronously on every event (so preventDefault is never
             // deferred), but no dispatch has fired yet - only the timer is pending.
             sinon.assert.calledTwice(stub);
             assert.strictEqual(stub.getCall(0).args[0], firstEvent);
@@ -1685,7 +1680,7 @@ describe("Renderer", () => {
             sinon.assert.notCalled(dispatches[0]);
             sinon.assert.calledOnce(dispatches[1]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("composes a key filter with a debounce window", () => {
@@ -1723,7 +1718,7 @@ describe("Renderer", () => {
             );
 
             let dispatch;
-            sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            sinon.stub(UiEvents, "handle").callsFake(() => {
               dispatch = sinon.spy();
               return dispatch;
             });
@@ -1731,7 +1726,7 @@ describe("Renderer", () => {
             // A non-matching key is gated out before anything is scheduled.
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Escape", currentTarget: {}});
-            sinon.assert.notCalled(Hologram.handleUiEvent);
+            sinon.assert.notCalled(UiEvents.handle);
 
             // A matching key schedules a debounced dispatch.
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
@@ -1741,7 +1736,7 @@ describe("Renderer", () => {
             clock.tick(200);
             sinon.assert.calledOnce(dispatch);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("keeps a stable slot across re-renders when action params change", () => {
@@ -1772,7 +1767,7 @@ describe("Renderer", () => {
               ]);
 
             const dispatches = [];
-            sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            sinon.stub(UiEvents, "handle").callsFake(() => {
               const dispatch = sinon.spy();
               dispatches.push(dispatch);
               return dispatch;
@@ -1812,7 +1807,7 @@ describe("Renderer", () => {
             sinon.assert.notCalled(dispatches[0]);
             sinon.assert.calledOnce(dispatches[1]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
 
@@ -1851,7 +1846,7 @@ describe("Renderer", () => {
             );
 
             const stub = sinon
-              .stub(Hologram, "handleUiEvent")
+              .stub(UiEvents, "handle")
               .callsFake(
                 (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
               );
@@ -1875,7 +1870,7 @@ describe("Renderer", () => {
               defaultTarget,
             );
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("grouped bindings each fire only on their own key", () => {
@@ -1927,7 +1922,7 @@ describe("Renderer", () => {
             );
 
             const stub = sinon
-              .stub(Hologram, "handleUiEvent")
+              .stub(UiEvents, "handle")
               .callsFake(
                 (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
               );
@@ -1968,7 +1963,7 @@ describe("Renderer", () => {
               defaultTarget,
             );
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
 
@@ -2012,7 +2007,7 @@ describe("Renderer", () => {
             );
 
             const dispatches = [];
-            const stub = sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => {
               const dispatch = sinon.spy();
               dispatches.push(dispatch);
               return dispatch;
@@ -2025,13 +2020,13 @@ describe("Renderer", () => {
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click({currentTarget: element});
 
-            // handleUiEvent runs on both events, so a spent binding still applies preventDefault /
+            // UiEvents.handle runs on both events, so a spent binding still applies preventDefault /
             // stop_propagation - only the re-dispatch is suppressed.
             sinon.assert.calledTwice(stub);
             sinon.assert.calledOnce(dispatches[0]);
             sinon.assert.notCalled(dispatches[1]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("stays armed when the first event's dispatch is ignored", () => {
@@ -2044,7 +2039,7 @@ describe("Renderer", () => {
             );
 
             const dispatch = sinon.spy();
-            const stub = sinon.stub(Hologram, "handleUiEvent");
+            const stub = sinon.stub(UiEvents, "handle");
             stub.onCall(0).returns(null);
             stub.onCall(1).returns(dispatch);
 
@@ -2059,7 +2054,7 @@ describe("Renderer", () => {
 
             sinon.assert.calledOnce(dispatch);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("fires once on the trailing edge when composed with debounce", () => {
@@ -2077,7 +2072,7 @@ describe("Renderer", () => {
             );
 
             const dispatches = [];
-            sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            sinon.stub(UiEvents, "handle").callsFake(() => {
               const dispatch = sinon.spy();
               dispatches.push(dispatch);
               return dispatch;
@@ -2102,7 +2097,7 @@ describe("Renderer", () => {
             assert.strictEqual(dispatches.length, 3);
             sinon.assert.notCalled(dispatches[2]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("fires once on the leading edge when composed with throttle", () => {
@@ -2120,7 +2115,7 @@ describe("Renderer", () => {
             );
 
             const dispatches = [];
-            sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            sinon.stub(UiEvents, "handle").callsFake(() => {
               const dispatch = sinon.spy();
               dispatches.push(dispatch);
               return dispatch;
@@ -2143,7 +2138,7 @@ describe("Renderer", () => {
             sinon.assert.calledOnce(dispatches[0]);
             sinon.assert.notCalled(dispatches[1]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
 
@@ -2178,16 +2173,14 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click("dummyEvent");
 
             assert.isTrue(stub.getCall(0).args[6]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("passes forcePreventDefault false when the modifier is absent", () => {
@@ -2199,16 +2192,14 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click("dummyEvent");
 
             assert.isFalse(stub.getCall(0).args[6]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("composes with a key filter", () => {
@@ -2247,22 +2238,20 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
-            // The key filter gates - a non-matching key never reaches handleUiEvent.
+            // The key filter gates - a non-matching key never reaches UiEvents.handle.
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Escape", currentTarget: {}});
             sinon.assert.notCalled(stub);
 
-            // A matching key reaches handleUiEvent synchronously with forcePreventDefault set.
+            // A matching key reaches UiEvents.handle synchronously with forcePreventDefault set.
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Enter", currentTarget: {}});
             sinon.assert.calledOnce(stub);
             assert.isTrue(stub.getCall(0).args[6]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
 
@@ -2297,16 +2286,14 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click("dummyEvent");
 
             assert.isTrue(stub.getCall(0).args[5]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("passes stopPropagation false when the modifier is absent", () => {
@@ -2318,16 +2305,14 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click("dummyEvent");
 
             assert.isFalse(stub.getCall(0).args[5]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("composes with a key filter and allow_default", () => {
@@ -2367,23 +2352,21 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
-            // The key filter gates - a non-matching key never reaches handleUiEvent.
+            // The key filter gates - a non-matching key never reaches UiEvents.handle.
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Escape", currentTarget: {}});
             sinon.assert.notCalled(stub);
 
-            // A matching key reaches handleUiEvent synchronously with both flags set.
+            // A matching key reaches UiEvents.handle synchronously with both flags set.
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Enter", currentTarget: {}});
             sinon.assert.calledOnce(stub);
             assert.isTrue(stub.getCall(0).args[4]);
             assert.isTrue(stub.getCall(0).args[5]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
 
@@ -2427,7 +2410,7 @@ describe("Renderer", () => {
             );
 
             const dispatches = [];
-            const stub = sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => {
               const dispatch = sinon.spy();
               dispatches.push(dispatch);
               return dispatch;
@@ -2442,7 +2425,7 @@ describe("Renderer", () => {
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.click(lastEvent);
 
-            // handleUiEvent runs synchronously on every event. The first dispatches immediately
+            // UiEvents.handle runs synchronously on every event. The first dispatches immediately
             // (leading edge); the second is held.
             sinon.assert.calledTwice(stub);
             sinon.assert.calledOnce(dispatches[0]);
@@ -2454,7 +2437,7 @@ describe("Renderer", () => {
             sinon.assert.calledOnce(dispatches[0]);
             sinon.assert.calledOnce(dispatches[1]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("composes a key filter with a throttle window", () => {
@@ -2492,7 +2475,7 @@ describe("Renderer", () => {
             );
 
             const dispatches = [];
-            sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            sinon.stub(UiEvents, "handle").callsFake(() => {
               const dispatch = sinon.spy();
               dispatches.push(dispatch);
               return dispatch;
@@ -2503,7 +2486,7 @@ describe("Renderer", () => {
             // A non-matching key is gated out before anything is scheduled.
             // eslint-disable-next-line hologram/no-term-field-access -- not a term
             vdom.data.on.keydown({key: "Escape", currentTarget: element});
-            sinon.assert.notCalled(Hologram.handleUiEvent);
+            sinon.assert.notCalled(UiEvents.handle);
 
             // Matching keys are throttled: the first dispatches on the leading edge, a second is
             // held and dispatches on the trailing edge.
@@ -2517,7 +2500,7 @@ describe("Renderer", () => {
             clock.tick(100);
             sinon.assert.calledOnce(dispatches[1]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
       });
@@ -2552,7 +2535,7 @@ describe("Renderer", () => {
           );
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -2570,7 +2553,7 @@ describe("Renderer", () => {
             cid,
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         it("parent stateful component", () => {
@@ -2592,7 +2575,7 @@ describe("Renderer", () => {
           );
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -2610,7 +2593,7 @@ describe("Renderer", () => {
             defaultTarget,
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         it("page", () => {
@@ -2629,7 +2612,7 @@ describe("Renderer", () => {
           );
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -2647,7 +2630,7 @@ describe("Renderer", () => {
             Type.bitstring("page"),
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         it("layout", () => {
@@ -2666,7 +2649,7 @@ describe("Renderer", () => {
           );
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -2700,7 +2683,7 @@ describe("Renderer", () => {
             Interpreter.isStrictlyEqual(call.args[3], Type.bitstring("layout")),
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         it("slot of a stateful component nested in another stateful component", () => {
@@ -2745,7 +2728,7 @@ describe("Renderer", () => {
           );
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -2782,7 +2765,7 @@ describe("Renderer", () => {
             ),
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
       });
 
@@ -5428,7 +5411,7 @@ describe("Renderer", () => {
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["change"]);
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake((..._args) => null);
 
           // eslint-disable-next-line hologram/no-term-field-access -- not a term
@@ -5444,7 +5427,7 @@ describe("Renderer", () => {
             defaultTarget,
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
       });
 
@@ -5717,7 +5700,7 @@ describe("Renderer", () => {
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["change"]);
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake((..._args) => null);
 
           // eslint-disable-next-line hologram/no-term-field-access -- not a term
@@ -5733,7 +5716,7 @@ describe("Renderer", () => {
             defaultTarget,
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         describe("select value handling across patches", () => {
@@ -9162,7 +9145,7 @@ describe("Renderer", () => {
       assert.deepStrictEqual(Object.keys(result.data.on), ["click"]);
 
       const stub = sinon
-        .stub(Hologram, "handleUiEvent")
+        .stub(UiEvents, "handle")
         .callsFake(
           (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
@@ -9178,7 +9161,7 @@ describe("Renderer", () => {
         defaultTarget,
       );
 
-      Hologram.handleUiEvent.restore();
+      UiEvents.handle.restore();
     });
 
     it("with spread", () => {
@@ -9968,7 +9951,7 @@ describe("Renderer", () => {
       assert.equal(Renderer.listenerBindings[0].target, window);
 
       const stub = sinon
-        .stub(Hologram, "handleUiEvent")
+        .stub(UiEvents, "handle")
         .callsFake(
           (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
@@ -9983,7 +9966,7 @@ describe("Renderer", () => {
         defaultTarget,
       );
 
-      Hologram.handleUiEvent.restore();
+      UiEvents.handle.restore();
     });
 
     it("collects a binding per window event", () => {
@@ -10185,7 +10168,7 @@ describe("Renderer", () => {
       vdom.elm = {contains: (target) => target === insideTarget};
 
       const stub = sinon
-        .stub(Hologram, "handleUiEvent")
+        .stub(UiEvents, "handle")
         .callsFake(
           (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
@@ -10206,7 +10189,7 @@ describe("Renderer", () => {
         defaultTarget,
       );
 
-      Hologram.handleUiEvent.restore();
+      UiEvents.handle.restore();
     });
 
     it("nested bindings each gate on their own subtree", () => {
@@ -10237,7 +10220,7 @@ describe("Renderer", () => {
       innerVdom.elm = {contains: () => false};
 
       const stub = sinon
-        .stub(Hologram, "handleUiEvent")
+        .stub(UiEvents, "handle")
         .callsFake(
           (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
@@ -10254,7 +10237,7 @@ describe("Renderer", () => {
         defaultTarget,
       );
 
-      Hologram.handleUiEvent.restore();
+      UiEvents.handle.restore();
     });
 
     it("with a once modifier fires once across repeated outside clicks, then re-arms on a re-created element", () => {
@@ -10284,10 +10267,8 @@ describe("Renderer", () => {
       vdom.elm = {contains: () => false};
 
       const dispatch = sinon.spy();
-      sinon.stub(Hologram, "handleUiEvent").returns(dispatch);
-      const holdForClickStub = sinon
-        .stub(Hologram, "holdForClick")
-        .returns(true);
+      sinon.stub(UiEvents, "handle").returns(dispatch);
+      const holdStub = sinon.stub(ClickHold, "hold").returns(true);
 
       const handler = Renderer.listenerBindings[0].handler;
 
@@ -10297,7 +10278,7 @@ describe("Renderer", () => {
 
       // Spent after the first outside click; later ones are no-ops, which hold nothing.
       sinon.assert.calledOnce(dispatch);
-      sinon.assert.calledOnce(holdForClickStub);
+      sinon.assert.calledOnce(holdStub);
 
       // A re-created element is a new node with no fired-state, so the binding re-arms.
       vdom.elm = {contains: () => false};
@@ -10307,12 +10288,7 @@ describe("Renderer", () => {
     });
 
     describe("hold on the dispatches of the click", () => {
-      let dispatch,
-        handleUiEventStub,
-        handler,
-        holdForClickStub,
-        insideTarget,
-        vdom;
+      let dispatch, handleStub, handler, holdStub, insideTarget, vdom;
 
       beforeEach(() => {
         vdom = Renderer.renderDom(
@@ -10328,11 +10304,9 @@ describe("Renderer", () => {
 
         dispatch = sinon.spy();
 
-        handleUiEventStub = sinon
-          .stub(Hologram, "handleUiEvent")
-          .returns(dispatch);
+        handleStub = sinon.stub(UiEvents, "handle").returns(dispatch);
 
-        holdForClickStub = sinon.stub(Hologram, "holdForClick").returns(true);
+        holdStub = sinon.stub(ClickHold, "hold").returns(true);
         handler = Renderer.listenerBindings[0].handler;
       });
 
@@ -10340,18 +10314,13 @@ describe("Renderer", () => {
         const event = {target: {}};
         handler(event);
 
-        sinon.assert.calledOnceWithExactly(
-          holdForClickStub,
-          event,
-          vdom.elm,
-          0,
-        );
+        sinon.assert.calledOnceWithExactly(holdStub, event, vdom.elm, 0);
         sinon.assert.calledOnce(dispatch);
-        sinon.assert.callOrder(holdForClickStub, dispatch);
+        sinon.assert.callOrder(holdStub, dispatch);
       });
 
       it("keeps a binding that dispatched in it from dispatching again", () => {
-        holdForClickStub.returns(false);
+        holdStub.returns(false);
         handler({target: {}});
 
         sinon.assert.notCalled(dispatch);
@@ -10360,14 +10329,14 @@ describe("Renderer", () => {
       it("isn't made by an inside click", () => {
         handler({target: insideTarget});
 
-        sinon.assert.notCalled(holdForClickStub);
+        sinon.assert.notCalled(holdStub);
       });
 
       it("isn't made by a disabled binding", () => {
-        handleUiEventStub.returns(null);
+        handleStub.returns(null);
         handler({target: {}});
 
-        sinon.assert.notCalled(holdForClickStub);
+        sinon.assert.notCalled(holdStub);
       });
     });
 
@@ -10416,7 +10385,7 @@ describe("Renderer", () => {
       });
 
       afterEach(() => {
-        Hologram.releaseClickHold();
+        ClickHold.release();
         EventListenerRegistry.reconcile([]);
         container.remove();
         ActionQueue.entries = [];
@@ -10595,7 +10564,7 @@ describe("Renderer", () => {
       );
 
       const stub = sinon
-        .stub(Hologram, "handleUiEvent")
+        .stub(UiEvents, "handle")
         .callsFake(
           (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
@@ -10615,7 +10584,7 @@ describe("Renderer", () => {
         false,
       );
 
-      Hologram.handleUiEvent.restore();
+      UiEvents.handle.restore();
     });
 
     it("resolves into a registry binding targeting the container", () => {
@@ -10766,7 +10735,7 @@ describe("Renderer", () => {
       );
 
       const stub = sinon
-        .stub(Hologram, "handleUiEvent")
+        .stub(UiEvents, "handle")
         .callsFake(
           (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
@@ -10789,7 +10758,7 @@ describe("Renderer", () => {
         false,
       );
 
-      Hologram.handleUiEvent.restore();
+      UiEvents.handle.restore();
     });
 
     it("resolves deferred bindings into observer registry bindings after patch", () => {
