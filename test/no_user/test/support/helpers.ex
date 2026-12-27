@@ -126,8 +126,11 @@ defmodule HologramNoUserTests.Helpers do
     globalThis.EventSource = class extends globalThis.EventSource {
       addEventListener(type, listener, ...rest) {
         if (type === "synced") {
-          super.addEventListener(type, () => {
-            globalThis.__droppedFill = true;
+          // A fill sends a marker for each entity type too, only the last one covers them all.
+          super.addEventListener(type, (event) => {
+            if (JSON.parse(event.data).scope === "all") {
+              globalThis.__droppedFill = true;
+            }
           });
         } else if (type !== "sync_deltas") {
           super.addEventListener(type, listener, ...rest);
