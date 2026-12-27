@@ -988,6 +988,15 @@ defmodule Hologram.WriteBatch.TranslationTest do
              {:rejected, 0, %{tally: [{:not_incrementable, :float}]}}
   end
 
+  test "refuses a counter moved on an attribute retyped twice, naming the first type" do
+    model = Model.fold_op(@old_model, add(:tally, :integer, []))
+    write = update(%{}, attribute_ops: %{"tally" => %{"increment" => 1}})
+    steps = steps([retype(:tally, :float), retype(:tally, :string)], model)
+
+    assert translate(batch([write]), steps) ==
+             {:rejected, 0, %{tally: [{:not_incrementable, :float}]}}
+  end
+
   test "refuses the first write the batch sent that a cast refuses, under the place its call starts at" do
     call_entry =
       %{"stage" => "x"}
@@ -2094,6 +2103,16 @@ defmodule Hologram.WriteBatch.TranslationTest do
            }
   end
 
+  test "takes nothing from an old write when a field added since under its field's old name is deleted" do
+    ops = [@rename_stage, add(:stage, :string, backfill: "x"), delete(:stage)]
+
+    assert {:ok, %{"writes" => [created]}, info} =
+             translate(batch([create(%{"stage" => "Hello"})]), steps(ops))
+
+    assert created["new_data"] == %{"phase" => "Hello"}
+    assert info.untranslated_values == %{}
+  end
+
   test "says a field of an old write holds nothing a link of the write holds" do
     linked = computed({:function, Path, :join, [:stage, :board_id]})
     ops = [add(:note, :string, backfill: linked), delete(:stage), widen(:board)]
@@ -2157,6 +2176,137 @@ defmodule Hologram.WriteBatch.TranslationTest do
       assert total.(backfill: backfill) == 1
       assert total.(backfill: backfill, server_only: true) == nil
     end
+  end
+
+  # An optional `peer` task, whose fields the fills below read.
+  defp peer_model do
+    Model.fold_op(@old_model, %{
+      op: :add_relationship,
+      entity_type: Task,
+      name: :peer,
+      opts: [optional: true],
+      type: Task
+    })
+  end
+
+  # The values the writes of a batch have after the steps, by the ids of their rows.
+  defp values_by_id(writes, steps) do
+    assert {:ok, %{"writes" => written}, _info} = translate(batch(writes), steps)
+
+    for %{"new_data" => new_data} = write <- written,
+        into: %{},
+        do: {write["entity_id"], new_data}
+  end
+
+  # Adds a task's `code`, which no other row's fill may read when it's server-only.
+  defp code(opts), do: add(:code, :string, [{:backfill, computed({:name, [:stage]})} | opts])
+
+  # Makes the attribute required, its nils filled.
+  defp fill_nils(name, term) do
+    %{
+      op: :update_attribute,
+      entity_type: Task,
+      line: 1,
+      name: name,
+      changes: [optional: false, backfill: computed(term)]
+    }
+  end
+
+  test "reads no value of another row of an old batch made from links that came of a hidden reference" do
+    ops = fn code_opts ->
+      [
+        code(code_opts),
+        %{
+          op: :add_relationship,
+          entity_type: Task,
+          line: 1,
+          name: :owner,
+          opts: [
+            optional: true,
+            backfill: computed({:function, Function, :identity, [:code]})
+          ],
+          type: Label
+        },
+        widen(:owner),
+        add(:total, :integer,
+          optional: true,
+          backfill: computed({:count, {:relationship, [:owner]}})
+        ),
+        add(:peer_total, :integer, optional: true, backfill: computed({:name, [:peer, :total]}))
+      ]
+    end
+
+    writes = [
+      create(%{"stage" => "9"}, id: "1"),
+      create(%{"peer_id" => "1"}, id: "2"),
+      create_label(%{}, "9")
+    ]
+
+    for {code_opts, peer_total} <- [{[], 1}, {[server_only: true], nil}] do
+      values = values_by_id(writes, steps(ops.(code_opts), peer_model()))
+
+      assert values["1"]["total"] == 1
+      assert values["2"]["peer_total"] == peer_total
+    end
+  end
+
+  test "reads a field of another row of an old batch added again since a hidden one of its name was deleted" do
+    ops = [
+      code(server_only: true),
+      add(:note, :string, optional: true, backfill: computed({:name, [:code]})),
+      delete(:note),
+      add(:note, :string, optional: true),
+      add(:peer_note, :string,
+        optional: true,
+        backfill: computed({:coalesce, [name: [:peer, :note], value: "none"]})
+      )
+    ]
+
+    writes = [create(%{"stage" => "a"}, id: "1"), create(%{"peer_id" => "1"}, id: "2")]
+
+    assert values_by_id(writes, steps(ops, peer_model()))["2"]["peer_note"] == "none"
+  end
+
+  test "reads a field of another row of an old batch filled from a hidden one and then from what any row may read" do
+    ops = fn source ->
+      [
+        server_only(:code, :string, optional: true, backfill: computed({:name, [:signed_by]})),
+        add(:note, :string, optional: true, backfill: computed({:name, [:code]})),
+        fill_nils(:note, source),
+        add(:peer_note, :string, optional: true, backfill: computed({:name, [:peer, :note]}))
+      ]
+    end
+
+    writes = [create(%{"stage" => "a"}, id: "1"), create(%{"peer_id" => "1"}, id: "2")]
+
+    for {source, peer_note} <- [
+          {{:coalesce, [name: [:stage], value: "none"]}, "a"},
+          {{:coalesce, [name: [:code], value: "none"]}, nil}
+        ] do
+      values = values_by_id(writes, steps(ops.(source), peer_model()))
+
+      assert values["1"]["note"] != nil
+      assert values["2"]["peer_note"] == peer_note
+    end
+  end
+
+  test "reads a field of another row of an old batch as it was before the op that fills it from a hidden one" do
+    model = Model.fold_op(peer_model(), add(:note, :string, optional: true))
+
+    ops = [
+      code(server_only: true),
+      fill_nils(:note, {:coalesce, [name: [:peer, :note], name: [:code]]})
+    ]
+
+    writes = [
+      create(%{"stage" => "a"}, id: "1"),
+      create(%{"peer_id" => "1", "stage" => "b"}, id: "2")
+    ]
+
+    values = values_by_id(writes, steps(ops, model))
+
+    assert values["1"]["note"] == "a"
+    assert values["2"]["note"] == "b"
   end
 
   test "leaves a sender's own value of a server-only field for the parse" do

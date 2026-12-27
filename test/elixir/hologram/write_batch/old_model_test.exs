@@ -5751,6 +5751,76 @@ defmodule Hologram.WriteBatch.OldModelTest do
              translated(writes, user.id)
   end
 
+  # The user's `alias` made from `login` is hidden, as with no `login` it's made from the password hash, which
+  # is server-only. The `alias` that was `nick` isn't.
+  test "fills another row from what an old update sends back under the name of a hidden field deleted since" do
+    text = fn name, opts ->
+      %{op: :add_attribute, entity_type: Module14, line: 1, name: name, type: :string, opts: opts}
+    end
+
+    made_alias = [
+      backfill: %Value{term: {:coalesce, [name: [:login], name: [:password_hash]]}},
+      optional: true
+    ]
+
+    delete_alias = %{op: :delete_attribute, entity_type: Module14, name: :alias}
+
+    user = create_secret_user()
+
+    writes = [
+      typed_write("update", Module14, user.id, %{"login" => "Eve", "nick" => "Ada"},
+        stamp: stamp_above(user)
+      ),
+      old_note_create(%{"user_id" => user.id})
+    ]
+
+    renamed = [
+      delete_alias,
+      %{op: :rename_attribute, entity_type: Module14, from: :nick, to: :alias}
+    ]
+
+    for {ops, title} <- [{[], nil}, {renamed, "Ada"}] do
+      Lens.reset_cache()
+
+      stand_history(
+        %{@old_version => @old_digest, @current_version => Model.digest()},
+        {[
+           %{op: :create_entity_type, entity_type: Module14},
+           text.(:login, optional: true),
+           text.(:nick, optional: true),
+           text.(:password_hash, optional: true, server_only: true),
+           %{
+             op: :add_relationship,
+             entity_type: @old_note,
+             name: :user,
+             type: Module14,
+             opts: [optional: true]
+           }
+         ],
+         [
+           text.(:alias, made_alias),
+           %{op: :delete_attribute, entity_type: Module14, name: :login}
+         ] ++
+           ops ++
+           [
+             add_note_text(:title, {:name, [:user, :alias]}),
+             delete_alias,
+             %{op: :delete_relationship, entity_type: Note, name: :user}
+           ]}
+      )
+
+      {:ok, steps} = History.steps_since(@old_client_digest)
+
+      assert {:ok, %{"writes" => translated}, _info} =
+               writes
+               |> envelope()
+               |> Translation.translate(steps, user.id, %{"0" => ["login", "nick"]})
+
+      assert %{"new_data" => new_data} = List.last(translated)
+      assert new_data["title"] == title
+    end
+  end
+
   test "fills from a value sent back as it was renamed, relabeled and cast since, if the casts take it" do
     Lens.reset_cache()
 
