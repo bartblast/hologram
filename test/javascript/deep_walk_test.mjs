@@ -96,8 +96,11 @@ describe("DeepWalk", () => {
       assert.deepStrictEqual([...DeepWalk.childrenOf(fun)], env);
     });
 
-    it("other fun", () => {
-      const fun = Type.anonymousFunction(1, [], {module: "MyModule", vars: {}});
+    it("capture", () => {
+      const fun = Type.functionCapture("MyModule", "my_fun", 1, {
+        module: "MyModule",
+      });
+
       assert.isNull(DeepWalk.childrenOf(fun));
     });
 

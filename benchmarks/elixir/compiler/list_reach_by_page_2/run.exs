@@ -20,7 +20,7 @@ Benchee.run(
   },
   before_scenario: fn _input ->
     ir_plt = Compiler.build_ir_plt()
-    call_graph = Compiler.build_call_graph(ir_plt)
+    call_graph = Compiler.build_bundle_call_graph!(ir_plt, Reflection.list_pages())
 
     # The runtime's copy of the graph: the manually ported MFAs out, which is what the bundles
     # are derived from, and the runtime's MFAs still in, so that a component reached through a

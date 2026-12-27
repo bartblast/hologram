@@ -317,8 +317,8 @@ describe("PersistentMap", () => {
     });
 
     it("finds a map key by one keyed with a separately built capture of the same function", () => {
-      const capture1 = Type.functionCapture("Enum", "reverse", 1, [], context);
-      const capture2 = Type.functionCapture("Enum", "reverse", 1, [], context);
+      const capture1 = Type.functionCapture("Enum", "reverse", 1, context);
+      const capture2 = Type.functionCapture("Enum", "reverse", 1, context);
 
       const key1 = Type.map([[capture1, integer(1)]]);
       const key2 = Type.map([[capture2, integer(1)]]);

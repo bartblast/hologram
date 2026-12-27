@@ -1,5 +1,6 @@
 alias Hologram.Compiler
 alias Hologram.Compiler.CallGraph
+alias Hologram.Reflection
 
 Benchee.run(
   %{
@@ -12,7 +13,7 @@ Benchee.run(
        end}
   },
   before_scenario: fn _input ->
-    Compiler.build_call_graph()
+    Compiler.build_bundle_call_graph!(Compiler.build_ir_plt(), Reflection.list_pages())
   end,
   formatters: [
     Benchee.Formatters.Console,

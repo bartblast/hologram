@@ -66,8 +66,6 @@ defmodule Hologram.Test.StdlibPageTest do
                :assert,
                2
              )
-
-      refute functions_js =~ "defineElixirFunction("
     end
 
     test "defines all the functions the called modules export", %{tmp_dir: tmp_dir} do

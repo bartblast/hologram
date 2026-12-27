@@ -68,12 +68,6 @@ export default class ActionRunner {
 
     const startTime = performance.now();
 
-    // Profiling logs a line per call of an IR-encoded function and none for a compiled one, so a
-    // benchmark that records timings would measure the logging. See PerformanceTimer.record().
-    globalThis.Hologram.isProfilingEnabled = !Array.isArray(
-      globalThis.Hologram.timings,
-    );
-
     const name = Erlang_Maps["get/2"](Type.atom("name"), action);
     const params = Erlang_Maps["get/2"](Type.atom("params"), action);
     const target = Erlang_Maps["get/2"](Type.atom("target"), action);
@@ -352,8 +346,6 @@ export default class ActionRunner {
       // sets it aside, and the flush sends only the acting user's writes.
       Hologram.dataLayer?.flush();
 
-      globalThis.Hologram.isProfilingEnabled = false;
-
       console.warn(
         "Hologram: dropped the result of an action whose page has been left:",
         Interpreter.inspect(name),
@@ -434,8 +426,6 @@ export default class ActionRunner {
       }
 
       $.#saveStruct(target, resultComponentStruct, startedComponentStruct);
-
-      globalThis.Hologram.isProfilingEnabled = false;
 
       PerformanceTimer.record({
         kind: "action",

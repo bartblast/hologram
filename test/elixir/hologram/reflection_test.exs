@@ -2278,59 +2278,6 @@ defmodule Hologram.ReflectionTest do
     assert Application.fetch_env!(:hologram, key) == :during
   end
 
-  describe "relative_source_path/1" do
-    test "project module" do
-      assert relative_source_path(Hologram.Reflection) == "lib/hologram/reflection.ex"
-    end
-
-    test "dep module" do
-      assert relative_source_path(BeamFile) == "lib/beam_file.ex"
-    end
-
-    test "Elixir standard library module" do
-      assert relative_source_path(Enum) == "lib/enum.ex"
-    end
-
-    test "module with an unrecognized source root" do
-      code = "defmodule Hologram.Test.Fixtures.Reflection.ForeignSourceModule do end"
-
-      [{module, _bytecode}] =
-        Code.compile_string(code, "/foreign/build/machine/lib/foreign_source.ex")
-
-      on_exit(fn ->
-        :code.purge(module)
-        :code.delete(module)
-      end)
-
-      assert relative_source_path(module) == "foreign_source.ex"
-    end
-  end
-
-  describe "relative_source_path/2" do
-    test "dep module" do
-      assert relative_source_path("/proj/deps/my_dep/lib/my_dep/a.ex", "/proj") ==
-               "lib/my_dep/a.ex"
-    end
-
-    test "project module" do
-      assert relative_source_path("/proj/lib/my_app/a.ex", "/proj") == "lib/my_app/a.ex"
-    end
-
-    test "Elixir standard library module" do
-      path = "/home/runner/work/elixir/elixir/lib/elixir/lib/enum.ex"
-
-      assert relative_source_path(path, "/proj") == "lib/enum.ex"
-    end
-
-    test "unrecognized source root" do
-      assert relative_source_path("/foreign/build/machine/lib/a.ex", "/proj") == "a.ex"
-    end
-
-    test "a sibling directory whose name starts with the root's name is not the root" do
-      assert relative_source_path("/proj_other/lib/a.ex", "/proj") == "a.ex"
-    end
-  end
-
   describe "root_dir/0" do
     test "single-app project" do
       assert root_dir() == File.cwd!()

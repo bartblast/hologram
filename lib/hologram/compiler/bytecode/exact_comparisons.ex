@@ -12,7 +12,7 @@ defmodule Hologram.Compiler.Bytecode.ExactComparisons do
   # The client's node name, NodeTable.CLIENT_NODE in assets/js/erts/node_table.mjs. OTP code compares
   # the node name with nonode@nohost to find out that the node has no distribution, which is true for
   # the client too, so in an Erlang module a comparison with that atom matches both names. In an
-  # Elixir module it matches only itself, as in one compiled from its IR.
+  # Elixir module it matches only itself.
   @client_node :hologram_client
 
   # The checks of a longer tuple are much longer than the general call.

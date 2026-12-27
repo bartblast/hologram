@@ -1350,48 +1350,6 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
-  Returns the given module's source file path in the form stacktraces render:
-  relative to the root of the code that compiled it. Project modules are
-  relative to the project root, dep modules to their dep's root, and Elixir
-  standard library modules to Elixir's own source root. When no source root
-  is recognized, the file name alone is returned, so absolute build-machine
-  paths are never exposed.
-  """
-  @spec relative_source_path(module) :: String.t()
-  def relative_source_path(module) do
-    relative_source_path(source_path(module), root_dir())
-  end
-
-  @doc """
-  The path form of relative_source_path/1, for callers that have the source path and the project
-  root already and need the relative path of many modules.
-  """
-  @spec relative_source_path(String.t(), String.t()) :: String.t()
-  def relative_source_path(source_path, root_dir) do
-    root_prefix = root_dir <> "/"
-    deps_prefix = root_prefix <> "deps/"
-
-    cond do
-      String.starts_with?(source_path, deps_prefix) ->
-        source_path
-        |> String.replace_prefix(deps_prefix, "")
-        |> String.split("/", parts: 2)
-        |> List.last()
-
-      String.starts_with?(source_path, root_prefix) ->
-        String.replace_prefix(source_path, root_prefix, "")
-
-      String.contains?(source_path, "/lib/elixir/") ->
-        source_path
-        |> String.split("/lib/elixir/", parts: 2)
-        |> List.last()
-
-      true ->
-        Path.basename(source_path)
-    end
-  end
-
-  @doc """
   Returns the absolute path of the workspace root - the top of the codebase
   checkout: the umbrella root in an umbrella project, the project root in a
   single-app project.

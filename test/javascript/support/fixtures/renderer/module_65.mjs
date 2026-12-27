@@ -1,10 +1,12 @@
 "use strict";
 
+import {clauseFunFixture, defineFunctionFixture} from "../../helpers.mjs";
+
 import Interpreter from "../../../../../assets/js/interpreter.mjs";
 import Type from "../../../../../assets/js/type.mjs";
 
 export function defineModule65Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.Module65",
     "__props__",
     0,
@@ -42,7 +44,7 @@ export function defineModule65Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.Module65",
     "template",
     0,
@@ -52,7 +54,7 @@ export function defineModule65Fixture() {
         params: (_context) => [],
         guards: [],
         body: (context) => {
-          globalThis.Hologram.return = Type.anonymousFunction(
+          globalThis.Hologram.return = clauseFunFixture(
             1,
             [
               {

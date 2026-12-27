@@ -18,7 +18,9 @@ Benchee.run(
     end
   },
   before_scenario: fn _input ->
-    call_graph = Compiler.build_call_graph()
+    call_graph =
+      Compiler.build_bundle_call_graph!(Compiler.build_ir_plt(), Reflection.list_pages())
+
     leaf_module = hd(Reflection.list_pages())
 
     {call_graph, leaf_module, Hologram.Component}

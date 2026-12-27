@@ -2,6 +2,7 @@
 
 import {
   assert,
+  clauseFunFixture,
   contextFixture,
   DEEP_NESTING,
   DEEP_TERM_SHAPES,
@@ -71,97 +72,6 @@ describe("Type", () => {
     const expected = Type.atom("Elixir.Aaa.Bbb");
 
     assert.deepStrictEqual(result, expected);
-  });
-
-  describe("anonymousFunction()", () => {
-    it("without name and waiting body", () => {
-      ERTS.funSequence.reset();
-
-      const arity = 3;
-      const clauses = ["clause_dummy_1", "clause_dummy_2"];
-
-      const context = contextFixture({
-        vars: {a: Type.integer(1), b: Type.integer(2)},
-      });
-
-      const result = Type.anonymousFunction(arity, clauses, context);
-
-      const expected = {
-        type: "anonymous_function",
-        arity: arity,
-        asyncClauses: null,
-        capturedFunction: null,
-        capturedModule: null,
-        clauses: clauses,
-        context: context,
-        frameArity: arity,
-        name: null,
-        uniq: 1,
-        env: null,
-        index: null,
-        lambda: null,
-        newUniq: null,
-        oldIndex: null,
-        oldUniq: null,
-      };
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("with name and waiting body", () => {
-      ERTS.funSequence.reset();
-
-      const arity = 3;
-      const clauses = ["clause_dummy_1", "clause_dummy_2"];
-      const asyncClauses = ["async_clause_dummy_1", "async_clause_dummy_2"];
-
-      const context = contextFixture({
-        vars: {a: Type.integer(1), b: Type.integer(2)},
-      });
-
-      const result = Type.anonymousFunction(
-        arity,
-        clauses,
-        context,
-        "-my_fun/2-fun-0-",
-        asyncClauses,
-      );
-
-      const expected = {
-        type: "anonymous_function",
-        arity: arity,
-        asyncClauses: asyncClauses,
-        capturedFunction: null,
-        capturedModule: null,
-        clauses: clauses,
-        context: context,
-        frameArity: arity,
-        name: "-my_fun/2-fun-0-",
-        uniq: 1,
-        env: null,
-        index: null,
-        lambda: null,
-        newUniq: null,
-        oldIndex: null,
-        oldUniq: null,
-      };
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("with frame arity", () => {
-      const result = Type.anonymousFunction(
-        1,
-        ["clause_dummy"],
-        contextFixture(),
-        "-my_fun/2-fun-0-",
-        null,
-        3,
-      );
-
-      assert.strictEqual(result.arity, 1);
-      assert.strictEqual(result.frameArity, 3);
-    });
   });
 
   describe("atom()", () => {
@@ -521,8 +431,6 @@ describe("Type", () => {
     const lambda = (x, y, z) => Type.tuple([x, y, z]);
 
     it("without new uniq", () => {
-      ERTS.funSequence.reset();
-
       const result = Type.compiledFunction(
         module,
         "-my_fun/1-fun-0-",
@@ -536,14 +444,10 @@ describe("Type", () => {
       const expected = {
         type: "anonymous_function",
         arity: 1,
-        asyncClauses: null,
         capturedFunction: null,
         capturedModule: null,
-        clauses: null,
-        context: {module: module, stacktrace: null, vars: {}},
-        frameArity: null,
+        context: {module: module, vars: {}},
         name: "-my_fun/1-fun-0-",
-        uniq: 1,
         asyncLambda: null,
         env: env,
         index: 2,
@@ -628,12 +532,8 @@ describe("Type", () => {
         ...newUniqArg,
       );
 
-    // Both funs get the same uniq from the sequence, so they can be compared as a whole.
     const assertSameFun = (definition, args, arity, compiledFunctionArgs) => {
-      ERTS.funSequence.reset();
       const result = Type.compiledFunctionOf(definition, ...args);
-
-      ERTS.funSequence.reset();
 
       const expected = Type.compiledFunction(
         Type.atom("compiled_function_of_test"),
@@ -963,44 +863,11 @@ describe("Type", () => {
   });
 
   describe("encodeMapKey()", () => {
-    it("encodes boxed anonymous function value as map key", () => {
-      ERTS.funSequence.reset();
-
-      const anonymousFunction = Type.anonymousFunction(
-        "dummyArity",
-        "dummyClauses",
-        "dummyContext",
-      );
-
-      const result = Type.encodeMapKey(anonymousFunction);
-
-      assert.equal(result, "anonymous_function(1)");
-    });
-
-    it("encodes different boxed anonymous function values as different map keys", () => {
-      const fun1 = Type.anonymousFunction(1, [], contextFixture());
-      const fun2 = Type.anonymousFunction(1, [], contextFixture());
-
-      assert.notEqual(Type.encodeMapKey(fun1), Type.encodeMapKey(fun2));
-    });
-
     it("encodes boxed captures of the same function as the same map key", () => {
       const context = contextFixture();
-      const capture1 = Type.functionCapture(
-        "MyModule",
-        "my_fun",
-        2,
-        [],
-        context,
-      );
+      const capture1 = Type.functionCapture("MyModule", "my_fun", 2, context);
 
-      const capture2 = Type.functionCapture(
-        "MyModule",
-        "my_fun",
-        2,
-        [],
-        context,
-      );
+      const capture2 = Type.functionCapture("MyModule", "my_fun", 2, context);
 
       const expected = 'function_capture(["MyModule","my_fun",2])';
 
@@ -1012,10 +879,10 @@ describe("Type", () => {
       const context = contextFixture();
 
       const encodedKeys = [
-        Type.functionCapture("MyModule", "my_fun", 2, [], context),
-        Type.functionCapture("OtherModule", "my_fun", 2, [], context),
-        Type.functionCapture("MyModule", "other_fun", 2, [], context),
-        Type.functionCapture("MyModule", "my_fun", 3, [], context),
+        Type.functionCapture("MyModule", "my_fun", 2, context),
+        Type.functionCapture("OtherModule", "my_fun", 2, context),
+        Type.functionCapture("MyModule", "other_fun", 2, context),
+        Type.functionCapture("MyModule", "my_fun", 3, context),
       ].map((capture) => Type.encodeMapKey(capture));
 
       assert.equal(new Set(encodedKeys).size, 4);
@@ -1588,7 +1455,7 @@ describe("Type", () => {
         );
 
       const buildCapture = (module, fun) =>
-        Type.functionCapture(module, fun, 2, "dummyClauses", {
+        Type.functionCapture(module, fun, 2, {
           module: Type.alias("MyModule"),
         });
 
@@ -1688,15 +1555,6 @@ describe("Type", () => {
           Type.encodeMapKey(buildCapture("a", 'b","c')),
         );
       });
-
-      it("encodes a closure the same way each time", () => {
-        const closure = Type.anonymousFunction(1, "dummyClauses", {
-          module: Type.alias("MyModule"),
-          vars: {},
-        });
-
-        assert.equal(Type.encodeMapKey(closure), Type.encodeMapKey(closure));
-      });
     });
   });
 
@@ -1762,12 +1620,9 @@ describe("Type", () => {
   });
 
   it("functionCapture()", () => {
-    ERTS.funSequence.reset();
-
     const capturedModule = "MyModule";
     const capturedFunction = "my_fun";
     const arity = 2;
-    const clauses = ["clause_dummy_1", "clause_dummy_2"];
 
     const context = contextFixture({
       module: "Aaa.Bbb",
@@ -1778,21 +1633,16 @@ describe("Type", () => {
       capturedModule,
       capturedFunction,
       arity,
-      clauses,
       context,
     );
 
     const expected = {
       type: "anonymous_function",
       arity: arity,
-      asyncClauses: null,
       capturedFunction: capturedFunction,
       capturedModule: capturedModule,
-      clauses: clauses,
       context: contextFixture({module: "Aaa.Bbb", vars: {}}),
-      frameArity: null,
       name: null,
-      uniq: 1,
       env: null,
       index: null,
       lambda: null,
@@ -2814,11 +2664,7 @@ describe("Type", () => {
 
   describe("isAnonymousFunction()", () => {
     it("returns true if the term is an anonymous function", () => {
-      const term = Type.anonymousFunction(
-        "dummyArity",
-        "dummyClauses",
-        "dummyContext",
-      );
+      const term = clauseFunFixture(1, [], contextFixture());
 
       assert.isTrue(Type.isAnonymousFunction(term));
     });
@@ -5270,11 +5116,7 @@ describe("Type", () => {
 
   describe("typeOf()", () => {
     it("anonymous function", () => {
-      const term = Type.anonymousFunction(
-        "dummyArity",
-        "dummyClauses",
-        "dummyContext",
-      );
+      const term = clauseFunFixture(1, [], contextFixture());
 
       assert.equal(Type.typeOf(term), "anonymous_function");
     });

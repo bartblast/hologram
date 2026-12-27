@@ -5,8 +5,10 @@ import {
   assert,
   assertBoxedError,
   buildCantWaitErrorMsg,
+  clauseFunFixture,
   contextFixture,
   deepTermFixture,
+  defineFunctionFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
   setDataLayer,
@@ -96,7 +98,7 @@ describe("Renderer derived fields", () => {
 
   // A function as transpiled app code, boxed the way a capture in __derived__/0 is.
   const fun = (arity, body) =>
-    Type.anonymousFunction(
+    clauseFunFixture(
       arity,
       [
         {
@@ -130,7 +132,7 @@ describe("Renderer derived fields", () => {
     Type.tuple([Type.atom(name), Type.atom("any"), Type.keywordList(opts)]);
 
   const defineFunction = (moduleName, name, arity, body) =>
-    Interpreter.defineElixirFunction(moduleName, name, arity, "public", [
+    defineFunctionFixture(moduleName, name, arity, "public", [
       {
         params: (_context) =>
           Array.from({length: arity}, (_item, index) =>
@@ -161,12 +163,12 @@ describe("Renderer derived fields", () => {
       return init ? init(initProps, component) : component;
     });
 
-    Interpreter.defineElixirFunction(moduleName, "template", 0, "public", [
+    defineFunctionFixture(moduleName, "template", 0, "public", [
       {
         params: (_context) => [],
         guards: [],
         body: (moduleContext) =>
-          Type.anonymousFunction(
+          clauseFunFixture(
             1,
             [
               {
@@ -3806,7 +3808,7 @@ describe("Renderer derived fields", () => {
       defineComponent("MyApp.WaitingTemplateFunction", {});
 
       // The template/0 of a template that awaits is itself a function that waits.
-      Interpreter.defineElixirFunction(
+      defineFunctionFixture(
         "MyApp.WaitingTemplateFunction",
         "template",
         0,
@@ -3816,7 +3818,7 @@ describe("Renderer derived fields", () => {
             params: (_context) => [],
             guards: [],
             body: async (moduleContext) =>
-              Type.anonymousFunction(
+              clauseFunFixture(
                 1,
                 [
                   {
