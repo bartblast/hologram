@@ -85,6 +85,10 @@ export default class Bitstring {
     return $.#decoderValue;
   }
 
+  // Gives U+FFFD for each invalid sequence, as the browser does when it reads a page. Keeps a leading
+  // byte order mark, which is data in a binary.
+  static #displayDecoder = new TextDecoder("utf-8", {ignoreBOM: true});
+
   static #encoder = new TextEncoder("utf-8");
 
   // Set while buildInGuard() runs build().
@@ -212,6 +216,20 @@ export default class Bitstring {
 
   static calculateTextByteCount(text) {
     return $.#encoder.encode(text).length;
+  }
+
+  // Turns text joined from toJoinableText() results into the text to show: the bytes the lone
+  // surrogates of each run stand for are decoded together, with U+FFFD for each invalid sequence.
+  static decodeJoinedText(text) {
+    if (text.isWellFormed()) {
+      return text;
+    }
+
+    return text.replace(/[\u{DC80}-\u{DCFF}]+/gu, (placeholders) =>
+      $.#displayDecoder.decode(
+        Uint8Array.from(placeholders, (char) => char.charCodeAt(0) - 0xdc00),
+      ),
+    );
   }
 
   // Performs structural comparison of two bitstrings consistent with Elixir's behavior.
@@ -1453,6 +1471,15 @@ export default class Bitstring {
     return Type.charlist(bitstring.text);
   }
 
+  // The text to show for a binary: its text, with U+FFFD for each invalid sequence of a binary that
+  // isn't valid UTF-8, as the browser shows the same bytes in a page. It isn't kept on the term, whose
+  // text has to agree with its bytes.
+  static toDisplayText(binary) {
+    const text = $.toText(binary);
+
+    return text === false ? $.#displayDecoder.decode($.toBytes(binary)) : text;
+  }
+
   static toFloat(bitstring, endianness) {
     const bytes = $.toBytes(bitstring);
 
@@ -1503,6 +1530,28 @@ export default class Bitstring {
       isSigned,
       isLittleEndian,
     );
+  }
+
+  // The text of a binary that is going to be joined with the text of others. A character can be split
+  // between two binaries, so each byte that isn't a part of a valid sequence is kept as a lone
+  // surrogate, U+DC00 plus the byte, which no valid text holds. The joined text has to go through
+  // decodeJoinedText() before it's shown.
+  static toJoinableText(binary) {
+    const text = $.toText(binary);
+
+    if (text !== false) {
+      return text;
+    }
+
+    return $.toUtf8Runs(binary)
+      .map((run) =>
+        typeof run === "string"
+          ? run
+          : Array.from(run, (byte) => String.fromCharCode(0xdc00 + byte)).join(
+              "",
+            ),
+      )
+      .join("");
   }
 
   static toText(bitstring) {

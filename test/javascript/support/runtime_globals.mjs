@@ -630,7 +630,7 @@ function defineElixirStringCharsModule() {
   return {
     "to_string/1": (term) => {
       if (Type.isAtom(term) || Type.isBinary(term) || Type.isNumber(term)) {
-        return Type.bitstring(Renderer.toText(term));
+        return Renderer.toBitstring(term);
       }
 
       return Type.bitstring("Dummy String.Chars protocol result");
