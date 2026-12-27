@@ -18500,6 +18500,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # "current_function, heap_size, initial_call, reductions and stack_size: the root process while
     #   another process runs"
     # "current_stacktrace: a process that hasn't run yet"
+    # "current_stacktrace: a standard output device"
     # "current_stacktrace: gives at most 8 entries, the innermost ones" (ExUnit raises the limit)
     # "current_stacktrace: leaves out the frame of process_info/2 itself"
     # "current_stacktrace: the root process while another process runs"

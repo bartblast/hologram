@@ -32917,6 +32917,11 @@ describe("Erlang", () => {
         assertInfo(process.pid, "current_stacktrace", Type.list());
       });
 
+      // Client-only
+      it("a standard output device", () => {
+        assertInfo(StandardDevices.userPid, "current_stacktrace", Type.list());
+      });
+
       it("gives one entry for the equal frames in a row of a recursive call", () => {
         ["outer", "inner", "inner", "inner"].forEach((functionName) =>
           ERTS.callStack.push(buildFrame(functionName)),

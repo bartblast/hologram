@@ -8179,9 +8179,10 @@ const Erlang = {
           ERTS.callStack.hideErlangFrame("process_info");
         }
 
+        // A standard output device never has frames, since no Erlang code runs in it.
         const frames = isCurrent(process)
           ? ERTS.callStack.frames()
-          : process.frames;
+          : (process.frames ?? []);
 
         return ERTS.callStack.boxFrames(ERTS.callStack.snapshot(frames));
       },
