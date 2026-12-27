@@ -1,5 +1,5 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-defmodule Hologram.Test.Fixtures.Query.Shape.Module3 do
+defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module8 do
   # Queries only known at runtime: one held in a variable, a pinned predicate list and a pinned
   # include spec.
 

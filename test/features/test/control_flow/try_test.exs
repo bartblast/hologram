@@ -27,14 +27,16 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
     end
 
     feature "unmatched module re-raises", %{session: session} do
-      assert_client_error session,
-                          RuntimeError,
-                          "my message",
-                          fn ->
-                            session
-                            |> visit(TryPage)
-                            |> click(button("Rescue unmatched module"))
-                          end
+      assert_client_error(
+        session,
+        RuntimeError,
+        "my message",
+        fn ->
+          session
+          |> visit(TryPage)
+          |> click(button("Rescue unmatched module"))
+        end
+      )
     end
 
     feature "bare reason is normalized into an exception struct", %{session: session} do
@@ -59,14 +61,16 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
     end
 
     feature "reraise re-raises the rescued exception", %{session: session} do
-      assert_client_error session,
-                          ArgumentError,
-                          "my message",
-                          fn ->
-                            session
-                            |> visit(TryPage)
-                            |> click(button("Rescue reraise"))
-                          end
+      assert_client_error(
+        session,
+        ArgumentError,
+        "my message",
+        fn ->
+          session
+          |> visit(TryPage)
+          |> click(button("Rescue reraise"))
+        end
+      )
     end
   end
 
@@ -93,14 +97,16 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
     end
 
     feature "unmatched kind re-raises", %{session: session} do
-      assert_client_error session,
-                          RuntimeError,
-                          "my message",
-                          fn ->
-                            session
-                            |> visit(TryPage)
-                            |> click(button("Catch unmatched kind"))
-                          end
+      assert_client_error(
+        session,
+        RuntimeError,
+        "my message",
+        fn ->
+          session
+          |> visit(TryPage)
+          |> click(button("Catch unmatched kind"))
+        end
+      )
     end
 
     feature "matches a struct pattern value", %{session: session} do
@@ -203,28 +209,30 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
     feature "uncaught one from a ported function lists the args and attempted clauses", %{
       session: session
     } do
-      assert_client_error session,
-                          FunctionClauseError,
-                          build_function_clause_error_msg(
-                            "String.trim/1",
-                            [:not_a_string],
-                            ["def trim(string) when -is_binary(string)-"]
-                          ),
-                          fn ->
-                            session
-                            |> visit(TryPage)
-                            |> click(button("Raise function_clause"))
-                          end
+      assert_client_error(
+        session,
+        FunctionClauseError,
+        build_function_clause_error_msg(
+          "String.trim/1",
+          [:not_a_string],
+          ["def trim(string) when -is_binary(string)-"]
+        ),
+        fn ->
+          session
+          |> visit(TryPage)
+          |> click(button("Raise function_clause"))
+        end
+      )
     end
   end
 
   describe "__STACKTRACE__" do
     # The line `raise "boom"` sits on in app/pages/control_flow/try_page.ex.
-    @raise_line 525
+    @raise_line 530
 
     # The line `raise "bang"` sits on in app/pages/control_flow/try_page.ex -
     # the raise site reraise has to preserve, not the clause re-raising it.
-    @reraise_line 409
+    @reraise_line 412
 
     feature "holds the frame the error was raised in", %{session: session} do
       expected =
@@ -278,14 +286,16 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
     end
 
     feature "raises TryClauseError when no clause matches", %{session: session} do
-      assert_client_error session,
-                          TryClauseError,
-                          "no try clause matching:\n\n    :no_match\n",
-                          fn ->
-                            session
-                            |> visit(TryPage)
-                            |> click(button("Else without a match"))
-                          end
+      assert_client_error(
+        session,
+        TryClauseError,
+        "no try clause matching:\n\n    :no_match\n",
+        fn ->
+          session
+          |> visit(TryPage)
+          |> click(button("Else without a match"))
+        end
+      )
     end
 
     feature "matches a struct pattern", %{session: session} do
@@ -305,25 +315,29 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
     end
 
     feature "runs on the success path", %{session: session} do
-      assert_client_error session,
-                          RuntimeError,
-                          "after ran",
-                          fn ->
-                            session
-                            |> visit(TryPage)
-                            |> click(button("After runs on success"))
-                          end
+      assert_client_error(
+        session,
+        RuntimeError,
+        "after ran",
+        fn ->
+          session
+          |> visit(TryPage)
+          |> click(button("After runs on success"))
+        end
+      )
     end
 
     feature "runs on the failure path", %{session: session} do
-      assert_client_error session,
-                          RuntimeError,
-                          "after ran",
-                          fn ->
-                            session
-                            |> visit(TryPage)
-                            |> click(button("After runs on failure"))
-                          end
+      assert_client_error(
+        session,
+        RuntimeError,
+        "after ran",
+        fn ->
+          session
+          |> visit(TryPage)
+          |> click(button("After runs on failure"))
+        end
+      )
     end
   end
 

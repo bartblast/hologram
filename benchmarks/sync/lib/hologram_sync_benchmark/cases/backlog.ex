@@ -3,27 +3,21 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
 
   # credo:disable-for-this-file Credo.Check.Refactor.IoPuts
 
-  # A long writing transaction holding up the dispatcher while many clients keep writing.
+  # A backlog of committed writes the dispatcher delivers in one window, while many clients wait.
   #
-  # The dispatcher reads the log up to the oldest transaction still open, so one left open stops
-  # it, and everything committed meanwhile waits. For each batch it delivers, it also reads which
-  # replicas have batches committed after that batch's transaction, and sends that list to every
-  # session (`Hologram.DB.Oplog.replica_seqs_after/1`). Normally the list is empty. This case makes
-  # it as long as it gets:
+  # Each round, the dispatcher reads every committed effect it hasn't sent yet, with no limit on how
+  # many (`Hologram.DB.Oplog.read_unsent/2`), and hands them to the sessions together. A save still
+  # running builds no backlog: the ones committed above it are sent without waiting for it. A window
+  # grows when the dispatcher itself falls behind or restarts, or when one save is huge.
   #
-  # 1. Transaction A writes one marked card and stays open.
-  # 2. Transaction H takes a transaction id above A's and stays open.
-  # 3. Writers commit batches for many replicas, all above H, so they pile up in the log.
-  # 4. A commits. The log's edge moves up to H, so the dispatcher delivers A's batch alone, with the
-  #    whole backlog above it. That's the read the case is after.
-  # 5. H ends, and the whole backlog is delivered as one window.
+  # This case builds one by pausing the dispatcher:
   #
-  # An open transaction holds the edge back for every database on the Postgres server, so this
-  # needs a server of its own (see `check_server!/1`).
+  # 1. The dispatcher is suspended.
+  # 2. Writers commit batches for many replicas, then one marked write, which pile up in the log.
+  # 3. The dispatcher is resumed. The commits' announcements wait in its mailbox, so it reads at
+  #    once, and takes the whole backlog in one round.
 
   alias Hologram.DB
-  alias Hologram.DB.Config
-  alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
   alias Hologram.DB.Oplog
   alias Hologram.Sync.Dispatcher
@@ -47,12 +41,8 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
 
   @default_sizes [30_000, 300_000]
 
-  @direct_reads 5
-
   # How long a delivery may take before the step stops waiting and reports it as unfinished.
   @delivery_limit_ms 120_000
-
-  @hold_wait_ms 30_000
 
   @ordinary_writes 3
 
@@ -74,7 +64,6 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
 
     :ok = check_cards!(opts)
     :ok = check_replicas!(opts)
-    :ok = check_server!(conn)
     :ok = Clients.check_limits!(clients, Step.connect_concurrency())
     :ok = Report.check_readme!()
     run_line = Report.run_line(conn)
@@ -94,37 +83,13 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
 
     Report.write_case!(
       "backlog",
-      "A long transaction holding up the dispatcher",
+      "A backlog delivered in one window",
       run_line,
       options(clients, opts),
       figure,
       [{"Per backlog size", columns(), Enum.map(results, &row/1)}],
-      figure_label: "Read of the batches above a delivered one"
+      figure_label: "Whole backlog delivered"
     )
-  end
-
-  @doc """
-  Writes one marked card and holds the transaction open until told to commit, telling the given
-  process its transaction id. Runs on the server node, in a process of its own.
-  """
-  @spec hold_write(pid, module, term, String.t()) :: term
-  def hold_write(owner, entity_type, id, value) do
-    {:ok, {from, ref}} =
-      DB.transaction(
-        fn ->
-          _written_at = Writer.update(entity_type, id, :title, value)
-          {:ok, %{rows: [[xid]]}} = Connection.query("SELECT pg_current_xact_id()::text", [])
-
-          send(owner, {:write_held, self(), String.to_integer(xid)})
-
-          receive do
-            {:commit, from, ref} -> {:ok, {from, ref}}
-          end
-        end,
-        timeout: :infinity
-      )
-
-    send(from, {ref, :os.system_time(:microsecond)})
   end
 
   @doc """
@@ -135,7 +100,7 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
   @spec write_backlog(tuple, pos_integer, pos_integer) :: :ok
   def write_backlog(ids, effects, replicas) do
     slice = div(tuple_size(ids) - @reserved_cards, @writers)
-    batches = div(effects + @writers * @batch_size - 1, @writers * @batch_size)
+    batches = batches_per_writer(effects)
 
     0..(@writers - 1)
     |> Task.async_stream(&write_batches(ids, &1, slice, batches, replicas),
@@ -143,29 +108,6 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
       timeout: :infinity
     )
     |> Stream.run()
-  end
-
-  @doc """
-  Times the read of the replicas' batches above the given transaction, and returns the median in
-  milliseconds with how many replicas it named and the size of what it returned. Runs on the
-  server node.
-  """
-  @spec read_figures(non_neg_integer) :: map
-  def read_figures(tx) do
-    reads = for _read <- 1..@direct_reads, do: :timer.tc(Oplog, :replica_seqs_after, [tx])
-
-    {_micros, seqs} = hd(reads)
-
-    read_ms =
-      reads
-      |> Enum.map(fn {micros, _seqs} -> micros / 1_000 end)
-      |> Measure.percentile(50)
-
-    %{
-      read_ms: read_ms,
-      replicas: map_size(seqs),
-      size_bytes: :erts_debug.flat_size(seqs) * :erlang.system_info(:wordsize)
-    }
   end
 
   @doc """
@@ -179,6 +121,15 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
       |> List.keyfind(Dispatcher, 0)
 
     pid
+  end
+
+  defp batches_per_writer(effects) do
+    div(effects + @writers * @batch_size - 1, @writers * @batch_size)
+  end
+
+  # How many replicas wrote: the batches go round them, so with fewer batches some never do.
+  defp replicas_written(effects, replicas) do
+    min(replicas, @writers * batches_per_writer(effects))
   end
 
   # Each writer on cards of its own, in ascending order within a batch, so row locks can't
@@ -198,9 +149,14 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
     :ok
   end
 
-  # As long as a real one, a UUID, since the list's size is one of the figures.
+  # A UUID, as a browser's is.
   defp replica_id(replica) do
-    "00000000-0000-4000-8000-" <> String.pad_leading(Integer.to_string(replica), 12, "0")
+    suffix =
+      replica
+      |> Integer.to_string()
+      |> String.pad_leading(12, "0")
+
+    "00000000-0000-4000-8000-" <> suffix
   end
 
   defp write_batch(ids, positions, batch) do
@@ -225,29 +181,6 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
     if rem(opts[:replicas], @writers) != 0 do
       raise ArgumentError,
             "--replicas must be a multiple of #{@writers}, so each replica has one writer"
-    end
-
-    :ok
-  end
-
-  # An open transaction holds back every sync dispatcher on the Postgres server, whatever database
-  # it reads, so a run sharing one would stall everything else using it.
-  defp check_server!(conn) do
-    %{rows: rows} =
-      Postgrex.query!(
-        conn,
-        """
-        SELECT DISTINCT datname FROM pg_stat_activity
-        WHERE usesysid IS NOT NULL AND datname IS NOT NULL
-          AND datname <> current_database() AND pid <> pg_backend_pid()
-        """,
-        []
-      )
-
-    if rows != [] do
-      raise "the backlog case holds a transaction open, which stalls sync in every database on " <>
-              "the server, and these have connections: #{Enum.map_join(rows, ", ", &hd/1)}. " <>
-              "Run it on a server of its own, with BENCH_PG_PORT, see README.md"
     end
 
     :ok
@@ -289,15 +222,15 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
       :ok = Clients.fill!(clients, Step.connect_concurrency(), opts[:fill_timeout] * 1_000)
 
       ordinary_ms = ordinary_write_ms(peer, clients, ids, first_marker)
-      held = hold(peer, conn, {ids, clients}, {size, first_marker}, opts)
+      backlog = deliver_backlog(peer, conn, {ids, clients}, {size, first_marker}, opts)
 
-      Map.merge(held, %{clients: count, ordinary_ms: ordinary_ms, size: size})
+      Map.merge(backlog, %{clients: count, ordinary_ms: ordinary_ms})
     after
       Clients.close_all(clients)
     end
   end
 
-  # What a write costs to reach everyone with nothing held up, to set the held one against.
+  # What a write costs to reach everyone with no backlog, to set the backlog's delivery against.
   defp ordinary_write_ms(peer, clients, ids, first_marker) do
     0..(@ordinary_writes - 1)
     |> Enum.map(fn offset ->
@@ -311,81 +244,70 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
     |> Measure.percentile(50)
   end
 
-  # The two markers set while the dispatcher is held up go past the ordinary writes', on cards of
-  # their own.
-  defp hold(peer, conn, {ids, clients}, {size, first_marker}, opts) do
-    held_card = @ordinary_writes
-    last_card = @ordinary_writes + 1
-    held_number = first_marker + held_card
+  # The last write's marker goes past the ordinary writes', on a card of its own.
+  defp deliver_backlog(peer, conn, {ids, clients}, {size, first_marker}, opts) do
+    last_card = @ordinary_writes
     last_number = first_marker + last_card
     dispatcher = Peer.rpc(peer, __MODULE__, :dispatcher, [])
 
-    held_write = start_held_write(peer, elem(ids, held_card), Client.marker(held_number))
-    blocker = start_blocker()
-
+    # Suspended inside the try, since a suspend that timed out can still take effect after it.
     try do
+      :ok = :sys.suspend(dispatcher)
+
+      seq_before = Peer.rpc(peer, Oplog, :last_seq, [])
+
       :ok = Peer.rpc(peer, __MODULE__, :write_backlog, [ids, size, opts[:replicas]])
 
       args = [Card, elem(ids, last_card), :title, Client.marker(last_number)]
       _committed_at = Peer.rpc(peer, Writer, :update, args)
 
       # The planner's figures for the log are from when it was empty, and a long-lived log has
-      # recent ones, so the read below runs with the plan a real one would.
+      # recent ones, so the backlog is read with the plan a real one would be.
       :ok = analyze_log(conn)
 
-      log_rows = log_rows_above(conn, blocker.xid)
-      direct = Peer.rpc(peer, __MODULE__, :read_figures, [held_write.xid])
+      log_rows = log_rows_above(conn, seq_before)
 
-      :ok = check_blocking!(conn, blocker)
+      :ok = check_held!(clients, last_number)
 
-      held_rise = Measure.start_memory_peak(peer)
-      held_committed_at = commit_held_write(held_write)
-      held_ms = Clients.delivery_ms(clients, held_number, held_committed_at, @delivery_limit_ms)
-      held_rise_bytes = Measure.stop_memory_peak(held_rise)
+      rise = Measure.start_memory_peak(peer)
+      resumed_at = :os.system_time(:microsecond)
+      :ok = :sys.resume(dispatcher)
 
-      # Had it ended by now, the delivery above could have carried the backlog too.
-      :ok = check_blocking!(conn, blocker)
-
-      drain_rise = Measure.start_memory_peak(peer)
-      released_at = release_blocker(blocker)
-
-      drain_ms =
-        released_at && Clients.delivery_ms(clients, last_number, released_at, @delivery_limit_ms)
-
-      drain_rise_bytes = Measure.stop_memory_peak(drain_rise)
+      backlog_ms = Clients.delivery_ms(clients, last_number, resumed_at, @delivery_limit_ms)
+      rise_bytes = Measure.stop_memory_peak(rise)
 
       :ok = Peer.sync_log(peer)
 
       %{
-        direct: direct,
+        backlog_ms: backlog_ms,
         dispatcher_restarted: Peer.rpc(peer, __MODULE__, :dispatcher, []) != dispatcher,
-        drain_ms: drain_ms,
-        drain_rise_bytes: drain_rise_bytes,
         heap_kills: Measure.heap_kills(peer.log_path),
-        held_ms: held_ms,
-        held_rise_bytes: held_rise_bytes,
         log_rows: log_rows,
+        replicas: replicas_written(size, opts[:replicas]),
+        rise_bytes: rise_bytes,
         session_cuts: Measure.session_cuts(peer.log_path),
         streams_lost: Enum.count(clients, &Client.failed?/1)
       }
     after
-      # Released whatever happened: left open, it would hold back every database on the server.
-      release_blocker(blocker)
+      # Resumed whatever happened, so it isn't left suspended while the clients close.
+      ensure_resumed(dispatcher)
     end
   end
 
-  # With the blocking transaction gone, the held write would be delivered with the whole backlog,
-  # which has nothing above it, and the row would look fine. Asked of Postgres, since a backend
-  # that ended leaves the process waiting on it none the wiser.
-  defp check_blocking!(conn, blocker) do
-    %{rows: [[status]]} =
-      Postgrex.query!(conn, "SELECT pg_xact_status($1::text::xid8)", [
-        Integer.to_string(blocker.xid)
-      ])
+  # Resuming a dispatcher that already runs changes nothing. One that's gone has nothing to resume,
+  # and mustn't hide the failure that brought the step here.
+  defp ensure_resumed(dispatcher) do
+    :sys.resume(dispatcher)
+  catch
+    :exit, _reason -> :ok
+  end
 
-    if status != "in progress" do
-      raise "the blocking transaction ended before the held write's delivery was " <>
-              "confirmed: #{status}"
+  # A client that has the last write already was sent it by a dispatcher that wasn't suspended, like
+  # one started in its place, so the time measured wouldn't be the backlog's. One started too late to
+  # have sent it by now is caught by the resume, which exits when the suspended one is gone.
+  defp check_held!(clients, last_number) do
+    if Enum.any?(clients, &Client.has_marker?(&1, last_number)) do
+      raise "a client got the backlog's last write before the dispatcher was resumed"
     end
 
     :ok
@@ -397,113 +319,16 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
     :ok
   end
 
-  defp log_rows_above(conn, xid) do
+  defp log_rows_above(conn, seq) do
     %{rows: [[count]]} =
       Postgrex.query!(
         conn,
-        ~s|SELECT count(*) FROM "#{Mapper.system_schema()}"."oplog" | <>
-          ~s|WHERE "transaction_id" > $1|,
-        [xid],
+        ~s|SELECT count(*) FROM "#{Mapper.system_schema()}"."oplog" WHERE "seq" > $1|,
+        [seq],
         timeout: :infinity
       )
 
     count
-  end
-
-  defp start_held_write(peer, id, marker) do
-    pid = Node.spawn(peer.node, __MODULE__, :hold_write, [self(), Card, id, marker])
-    ref = Process.monitor(pid)
-
-    receive do
-      {:write_held, ^pid, xid} ->
-        %{pid: pid, ref: ref, xid: xid}
-
-      {:DOWN, ^ref, :process, ^pid, reason} ->
-        raise "the held write went down: #{inspect(reason)}"
-    after
-      @hold_wait_ms -> raise "the held write never started"
-    end
-  end
-
-  defp commit_held_write(%{pid: pid, ref: monitor}) do
-    ref = make_ref()
-    send(pid, {:commit, self(), ref})
-
-    receive do
-      {^ref, committed_at} ->
-        Process.demonitor(monitor, [:flush])
-        committed_at
-
-      {:DOWN, ^monitor, :process, ^pid, reason} ->
-        raise "the held write went down: #{inspect(reason)}"
-    after
-      @hold_wait_ms -> raise "the held write never committed"
-    end
-  end
-
-  # On a connection of its own, since the driver's reads the counters meanwhile. Goes with the
-  # caller, so a driver that dies can't leave the server's edge held back.
-  defp start_blocker do
-    owner = self()
-
-    pid =
-      spawn(fn ->
-        owner_ref = Process.monitor(owner)
-
-        {:ok, connection} =
-          Config.connection_opts()
-          |> Keyword.merge(backoff_type: :stop, sync_connect: true)
-          |> Postgrex.start_link()
-
-        Postgrex.transaction(connection, &hold_blocker(&1, owner, owner_ref), timeout: :infinity)
-        send(owner, {:released, self(), :os.system_time(:microsecond)})
-        GenServer.stop(connection)
-      end)
-
-    ref = Process.monitor(pid)
-
-    receive do
-      {:blocking, ^pid, xid} ->
-        Process.demonitor(ref, [:flush])
-        %{pid: pid, xid: xid}
-
-      {:DOWN, ^ref, :process, ^pid, reason} ->
-        raise "the blocking transaction went down: #{inspect(reason)}"
-    after
-      @hold_wait_ms -> raise "the blocking transaction never started"
-    end
-  end
-
-  defp hold_blocker(connection, owner, owner_ref) do
-    %{rows: [[xid]]} = Postgrex.query!(connection, "SELECT pg_current_xact_id()::text", [])
-
-    send(owner, {:blocking, self(), String.to_integer(xid)})
-
-    receive do
-      # A real writer's commit announces itself, which is what wakes the dispatcher. Without this,
-      # the time to the whole backlog would hold a wait for the dispatcher's next poll, up to 5 s.
-      :release -> Postgrex.query!(connection, "SELECT pg_notify($1, '')", [Oplog.channel()])
-      {:DOWN, ^owner_ref, :process, _owner, _reason} -> :ok
-    end
-  end
-
-  # Returns when the transaction ended, read right after its commit, or nil for one already gone.
-  defp release_blocker(%{pid: pid}) do
-    ref = Process.monitor(pid)
-    send(pid, :release)
-
-    receive do
-      {:released, ^pid, released_at} ->
-        Process.demonitor(ref, [:flush])
-        released_at
-
-      {:DOWN, ^ref, :process, ^pid, _reason} ->
-        nil
-    after
-      @hold_wait_ms ->
-        Process.demonitor(ref, [:flush])
-        nil
-    end
   end
 
   defp options(clients, opts) do
@@ -511,8 +336,8 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
       "#{opts[:cards]} cards read with a bare `allow :read`, #{clients} anonymous clients " <>
         "connected",
       "#{@writers} writers commit batches of #{@batch_size} effects for up to " <>
-        "#{opts[:replicas]} replicas while one transaction holds the dispatcher up",
-      "each size runs on a fresh log and a fresh server node, on a Postgres server of its own",
+        "#{opts[:replicas]} replicas while the dispatcher is suspended, then it's resumed",
+      "each size runs on a fresh log and a fresh server node",
       "a delivery is waited on for at most #{div(@delivery_limit_ms, 1_000)} s, and a dash means " <>
         "it didn't reach every client in that time, or a client lost its stream first",
       "a run stops when the server node's memory passes #{opts[:memory_limit]} GB"
@@ -523,9 +348,8 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
     last = List.last(results)
 
     text =
-      "#{Report.cell(last.direct.read_ms)} ms with #{last.log_rows} log rows above it, naming " <>
-        "#{last.direct.replicas} replicas, " <>
-        "#{Report.cell(last.direct.size_bytes / 1_024)} KB copied to each session"
+      "#{Report.cell(last.backlog_ms)} ms to the last client with #{last.log_rows} log rows, " <>
+        "the server node's memory rising by #{Report.cell(last.rise_bytes / 1_048_576)} MB"
 
     case stopped do
       nil ->
@@ -540,27 +364,21 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
   end
 
   defp summary(result) do
-    "  #{result.log_rows} log rows above, direct read #{Report.cell(result.direct.read_ms)} ms, " <>
-      "#{result.direct.replicas} replicas, #{Report.cell(result.direct.size_bytes / 1_024)} KB, " <>
-      "ordinary write #{Report.cell(result.ordinary_ms)} ms, held write " <>
-      "#{Report.cell(result.held_ms)} ms, drain #{Report.cell(result.drain_ms)} ms, " <>
+    "  #{result.log_rows} log rows from #{result.replicas} replicas, ordinary write " <>
+      "#{Report.cell(result.ordinary_ms)} ms, whole backlog #{Report.cell(result.backlog_ms)} ms, " <>
+      "memory rise #{Report.cell(result.rise_bytes / 1_048_576)} MB, " <>
       "#{result.streams_lost} streams lost, #{result.heap_kills} heap kills, " <>
       "#{result.session_cuts} sessions cut, dispatcher restarted: #{result.dispatcher_restarted}"
   end
 
   defp columns do
     [
-      "Log rows above",
-      "Replicas named",
+      "Log rows",
+      "Replicas",
       "Clients",
-      "Read ms, direct",
-      "List KB",
-      "List MB across sessions",
       "Ordinary write ms",
-      "Held-up write ms",
-      "Memory rise MB",
       "Whole backlog ms",
-      "Backlog memory rise MB",
+      "Memory rise MB",
       "Streams lost",
       "Heap kills",
       "Sessions cut",
@@ -571,16 +389,11 @@ defmodule HologramSyncBenchmark.Cases.Backlog do
   defp row(result) do
     [
       result.log_rows,
-      result.direct.replicas,
+      result.replicas,
       result.clients,
-      result.direct.read_ms,
-      result.direct.size_bytes / 1_024,
-      result.direct.size_bytes * result.clients / 1_048_576,
       result.ordinary_ms,
-      result.held_ms,
-      result.held_rise_bytes / 1_048_576,
-      result.drain_ms,
-      result.drain_rise_bytes / 1_048_576,
+      result.backlog_ms,
+      result.rise_bytes / 1_048_576,
       result.streams_lost,
       result.heap_kills,
       result.session_cuts,

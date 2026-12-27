@@ -18,6 +18,7 @@ defmodule HologramFeatureTests.CallGraph.UnnamedModulePage do
     # The module is loaded by hand, since the BEAM loads a module on first use and nothing has
     # used this one. String.to_atom/1 and not String.to_existing_atom/1 for the same reason: the
     # atom exists only once the module is loaded.
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
     module = String.to_atom("Elixir.HologramFeatureTests.UnnamedStructFixture")
     Code.ensure_loaded!(module)
 

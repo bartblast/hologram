@@ -14,6 +14,7 @@ defmodule HologramSyncTests.Consistency.Checks do
   # once the writes stop, every batch a client sent was either applied exactly once or refused, the
   # client was told which, and the server's record of it says the same.
 
+  alias Hologram.Auth.RoleGrant
   alias HologramSyncTests.Consistency.Client
   alias HologramSyncTests.Consistency.Model
   alias HologramSyncTests.Entities.Board
@@ -380,7 +381,7 @@ defmodule HologramSyncTests.Consistency.Checks do
             readable_throughout?(window, user_id, type, id),
             problem = row_problem(view, window, type, id, created_seq, final_seq),
             problem != nil,
-            wrong_created?(problem, created_seq) or
+            wrong_created?(type, problem, final_seq, latest_created_seq(window, type, id)) or
               not touched_above?(indexed, view.at, final_seq, user_id, type, id),
             do:
               Map.merge(problem, %{
@@ -400,7 +401,7 @@ defmodule HologramSyncTests.Consistency.Checks do
   # until its own effect does. Every such commit that matters locked before the frame arrived, the
   # floor's among them. When one names the row or what its access went through by then, the client
   # may rightly not hold the row yet. A type-wide grant or revoke names only the user, and changes
-  # only who reads boards and the cards on them.
+  # only who reads boards, the cards on them and the grants on them.
   defp touched_above?(indexed, at, final_seq, user_id, type, id) do
     above =
       for {entry, _index} <- indexed,
@@ -415,7 +416,7 @@ defmodule HologramSyncTests.Consistency.Checks do
         names =
           related_ids(id, for({entry, _index} <- indexed, entry.after_lock_at < at, do: entry))
 
-        wide? = type in [Board, Card]
+        wide? = type in [Board, Card, RoleGrant]
 
         Enum.any?(above, &(names_any?(&1, names) or (wide? and names_wide?(&1, user_id))))
     end
@@ -454,11 +455,30 @@ defmodule HologramSyncTests.Consistency.Checks do
   end
 
   # A row's created number never changes once it's at or below the limit, so no commit still on its
-  # way excuses one shown with another.
-  defp wrong_created?(%{problem: :numbers, shown: {shown_seq, _updated_seq}}, created_seq),
-    do: shown_seq != nil and shown_seq != created_seq
+  # way excuses one shown with another. A grant's can: revoked and granted again, it's a new row with
+  # the same id. Such a row's number is above the limit, and at or below the latest one the grant had.
+  defp wrong_created?(
+         type,
+         %{
+           problem: :numbers,
+           shown: {shown_seq, _updated_seq},
+           wanted: {created_seq, _wanted_seq}
+         },
+         final_seq,
+         latest_seq
+       )
+       when shown_seq != nil and shown_seq != created_seq,
+       do: type != RoleGrant or shown_seq <= final_seq or shown_seq > latest_seq
 
-  defp wrong_created?(_problem, _created_seq), do: false
+  defp wrong_created?(_type, _problem, _final_seq, _latest_seq), do: false
+
+  # The highest created number the row had in the window, whose every state holds it.
+  defp latest_created_seq(window, type, id) do
+    window
+    |> Enum.map(fn {entry, _index} -> created_seq(entry.state, type, id) end)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max()
+  end
 
   defp row_problem(view, window, type, id, created_seq, final_seq) do
     shown = get_in(view.rows, [type, id])
@@ -492,6 +512,15 @@ defmodule HologramSyncTests.Consistency.Checks do
       [seq] when seq <= final_seq -> seq
       _moved_or_held -> nil
     end
+  end
+
+  defp created_seq(state, type, id) do
+    {created_seq, _updated_seq} =
+      state
+      |> seqs_of(type)
+      |> Map.get(id, {nil, nil})
+
+    created_seq
   end
 
   defp updated_seq(state, type, id) do
