@@ -8101,7 +8101,7 @@ const Erlang = {
   // link table.
   // Start process_info/2
   "process_info/2": (pid, itemOrItems) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     const raiseBadarg = () =>
       Interpreter.raiseBifError("badarg", "erlang", "process_info", [
@@ -8140,7 +8140,30 @@ const Erlang = {
       "trace",
     ];
 
-    const isCurrent = (process) => process === scheduler.current();
+    const lookupProcess = () => {
+      if (scheduler !== null) {
+        return scheduler.lookup(pid);
+      }
+
+      if (!Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)) {
+        return null;
+      }
+
+      // Without a scheduler the function answers only for the root process, since the standard
+      // output devices have a PID but aren't in a process table then. Nothing can link to the root
+      // process, register it, send it a message or set its flags.
+      return {
+        links: null,
+        mailbox: [],
+        mailboxHead: 0,
+        registeredName: null,
+        status: "running",
+        trapExit: false,
+      };
+    };
+
+    const isCurrent = (process) =>
+      scheduler === null || process === scheduler.current();
 
     const dictionaryOf = (process) =>
       isCurrent(process)
@@ -8227,7 +8250,7 @@ const Erlang = {
     }
 
     // A PID of the client's node from another creation has no process, as on the BEAM.
-    const process = scheduler.lookup(pid);
+    const process = lookupProcess();
 
     if (process === null) {
       return Type.atom("undefined");

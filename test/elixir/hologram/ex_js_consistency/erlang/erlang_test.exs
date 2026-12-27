@@ -18506,7 +18506,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # "dictionary and {dictionary, Key}: the root process while another process runs"
     # "status: the root process while another process runs"
     # "throws the error of a function that isn't ported for the other valid items"
-    # "throws when the build doesn't ship the scheduler, also for an invalid item"
+    # "when the build doesn't ship the scheduler", with all its tests
 
     @invalid_item_msg build_argument_error_msg(2, "invalid item or item list")
 
