@@ -131,7 +131,8 @@ const Erlang_File = {
 
   // Writes a term the way ~w does in io_lib:format/2: as a charlist that nests other lists the way
   // io_lib:write/1 nests them.
-  // A map with more than 32 keys is written in the client's key order, not in the BEAM's hash order.
+  // A map with atom keys, like a struct, or with more than 32 keys can be written in another order
+  // than on the BEAM, since it's written in the client's key order.
   // Start _write_term/1
   "_write_term/1": (term) => {
     const comma = Type.integer(44);
