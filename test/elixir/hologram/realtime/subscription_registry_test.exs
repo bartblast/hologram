@@ -2700,6 +2700,19 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
+  describe "watched_bindings_of/1" do
+    test "leaves out the withheld and the unheard bindings" do
+      supersede("user-1", nil, [{{:room_a, "page"}, "user-1"}, {{:room_b, "page"}, nil}])
+      apply_deltas("test-instance-id", [{:room_c, "page"}], [], "user-2")
+
+      assert watched_bindings_of("test-instance-id") == %{{:room_b, "page"} => nil}
+    end
+
+    test "returns an empty map when there is no entry" do
+      assert watched_bindings_of("test-instance-id") == %{}
+    end
+  end
+
   describe "withheld_bindings_of/1" do
     test "returns the withheld bindings of the entry" do
       supersede("old-user", nil, [{{:room_a, "page"}, "old-user"}, {{:room_b, "page"}, nil}])

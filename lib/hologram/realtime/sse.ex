@@ -1665,14 +1665,9 @@ defmodule Hologram.Realtime.SSE do
 
     # Without the ones of users this stream isn't told the kicks of: one may have been missed, and a
     # receipt signed after it would pass the handshake.
-    unwatched_keys =
-      instance_id
-      |> SubscriptionRegistry.unwatched_bindings_of()
-      |> Map.keys()
+    bindings = SubscriptionRegistry.watched_bindings_of(instance_id)
 
-    bindings = Map.drop(SubscriptionRegistry.bindings_of(instance_id) || %{}, unwatched_keys)
-
-    # Checked after the reads, as a stream of another session can take the entry over between them.
+    # Checked after the read, as a stream of another session can take the entry over before it.
     if map_size(bindings) == 0 or entry_taken?(conn, session_id) do
       {:cont, conn}
     else

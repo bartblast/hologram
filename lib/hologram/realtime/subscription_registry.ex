@@ -672,6 +672,20 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   end
 
   @doc """
+  Returns the bindings of the entry for `instance_id` without the withheld and the unheard
+  ones (see `unwatched_bindings/1`), all from one read, so that a stream attaching meanwhile
+  can't make one of them count as watched. Empty when no entry exists. Reads ETS directly to
+  bypass the registry's GenServer mailbox.
+  """
+  @spec watched_bindings_of(String.t()) :: %{{any, String.t()} => term | nil}
+  def watched_bindings_of(instance_id) do
+    case :ets.lookup(@table_name, instance_id) do
+      [{^instance_id, entry}] -> Map.drop(entry.bindings, Map.keys(unwatched_times(entry)))
+      [] -> %{}
+    end
+  end
+
+  @doc """
   Returns the withheld bindings of the entry for `instance_id`, each key with the user who
   authorized it and the system time in milliseconds it went silent. Empty when no entry
   exists. Reads ETS directly to bypass the registry's GenServer mailbox.
