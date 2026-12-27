@@ -260,7 +260,8 @@ defmodule HologramSyncTests.Consistency.Client do
 
   @doc """
   Returns what the client holds of the model's types, in the shape `Model.expected/2` answers: the
-  rows of each type by id, with their declared fields and their sets as sorted ids.
+  rows of each type by id, with their declared fields, their sets as sorted ids, and the server's
+  verdicts, under `"$verdicts"`, for a row holding any - whether or not the build should send them.
   """
   @spec store(pid) :: %{module => %{String.t() => map}}
   def store(client), do: GenServer.call(client, :store)
@@ -826,9 +827,16 @@ defmodule HologramSyncTests.Consistency.Client do
         true -> begin_refill(state)
       end
 
+    # The held verdicts can come from rules the server no longer enforces, or be what a rebuild
+    # repairs - `SyncStream.receiveFrame`.
+    judged =
+      if reason in ["policy_digest", "cursor", "rebuild"],
+        do: forget_verdicts(refilled),
+        else: refilled
+
     # The store goes with the place, so nothing written down names a final limit until a frame
     # names a place again - `SyncStream.listen`.
-    event(%{refilled | complete?: false, cursor: nil, stored_final: nil}, :frame, %{
+    event(%{judged | complete?: false, cursor: nil, stored_final: nil}, :frame, %{
       frame: "sync_resync",
       reason: reason
     })
@@ -1171,6 +1179,16 @@ defmodule HologramSyncTests.Consistency.Client do
     end)
   end
 
+  # `LocalDatabase.forgetVerdicts`.
+  defp forget_verdicts(state) do
+    tables =
+      Map.new(state.tables, fn {type, rows} ->
+        {type, Map.new(rows, fn {id, row} -> {id, Map.delete(row, "$verdicts")} end)}
+      end)
+
+    %{state | tables: tables}
+  end
+
   # Every held row goes back to awaiting the server's word, and the completeness marks go, so the
   # marker ending the fill sweeps whatever it never delivered - `LocalDatabase.beginRefill`. The
   # type limits go too, but not the numbers they filed.
@@ -1444,7 +1462,7 @@ defmodule HologramSyncTests.Consistency.Client do
       |> Map.new(fn {name, _target} -> {name, filed_ids(state, type, name, id)} end)
 
     attributes
-    |> Map.take(Model.fields(module))
+    |> Map.take(["$verdicts" | Model.fields(module)])
     |> Map.merge(sets)
   end
 
