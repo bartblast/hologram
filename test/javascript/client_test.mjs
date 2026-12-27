@@ -266,7 +266,7 @@ describe("Client", () => {
       await run;
 
       sinon.assert.calledTwice(fetchStub);
-      sinon.assert.calledOnce(reconnectStub);
+      sinon.assert.calledOnceWithExactly(reconnectStub, {closeFirst: true});
     });
 
     describe("when the identity changes while the request is out", () => {
@@ -326,7 +326,7 @@ describe("Client", () => {
         await run;
 
         sinon.assert.calledTwice(fetchStub);
-        sinon.assert.calledOnce(reconnectStub);
+        sinon.assert.calledOnceWithExactly(reconnectStub, {closeFirst: true});
       });
     });
 
