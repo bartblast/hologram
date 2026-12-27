@@ -589,6 +589,53 @@ defmodule HologramSyncTests.Consistency.ChecksTest do
       assert Checks.below_final([view], [granted, granted_again], @member, 21) == []
     end
 
+    # The grant is revoked and granted again below the limit, so its first number is stale. The commit
+    # above the limit names its user, but grants them another board.
+    test "flags a grant shown with a stale number though a commit on its way names its user" do
+      grant = %{"entity_id" => "b-1", "user_id" => @member}
+      state = put_in(state(%{"name" => "space"}, []), [:rows, RoleGrant], %{"g-1" => grant})
+
+      granted = %{
+        after_lock_at: 0,
+        committed_at: 1,
+        max_seq: 3,
+        min_seq: 3,
+        ops: ["grant_viewer #{@member} b-1"],
+        state: Map.put(state, :seqs, %{RoleGrant => %{"g-1" => {3, 3}}})
+      }
+
+      granted_again = %{
+        after_lock_at: 2,
+        committed_at: 3,
+        max_seq: 5,
+        min_seq: 4,
+        ops: ["revoke_viewer #{@member} b-1", "grant_viewer #{@member} b-1"],
+        state: Map.put(state, :seqs, %{RoleGrant => %{"g-1" => {5, 5}}})
+      }
+
+      granted_other = %{
+        granted_again
+        | after_lock_at: 10,
+          committed_at: 11,
+          max_seq: 20,
+          min_seq: 20,
+          ops: ["grant_viewer #{@member} b-2"]
+      }
+
+      entries = [granted, granted_again, granted_other]
+      view = %{at: 20, finals: %{RoleGrant => 10}, rows: %{RoleGrant => %{"g-1" => {3, 3}}}}
+
+      assert [%{id: "g-1", problem: :numbers, shown: {3, 3}, type: RoleGrant}] =
+               Checks.below_final([view], entries, @member, 20)
+
+      # Nor does it explain a number above the limit that the grant never had.
+      proven = %{RoleGrant => 20}
+      unknown = Map.merge(view, %{proven: proven, rows: %{RoleGrant => %{"g-1" => {20, 20}}}})
+
+      assert [%{id: "g-1", problem: :numbers, shown: {20, 20}, type: RoleGrant}] =
+               Checks.below_final([unknown], entries, @member, 20)
+    end
+
     # A row's created number is set once it's at or below the limit, so no commit on its way changes
     # what it should show.
     test "flags a row shown with another created number though a commit on its way names it" do
