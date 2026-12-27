@@ -29,6 +29,8 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "send_term_SUITE"
      ]},
     {"tests the BEAM's crash dumps", ["dump_SUITE"]},
+    {"tests the BEAM's heap fragments in calls to a process's own error handler",
+     ["nofrag_SUITE"]},
     {"tests the BEAM's lock counting", ["lcnt_SUITE"]},
     {"tests the BEAM's LTTng events", ["lttng_SUITE"]},
     {"tests the BEAM's memory allocators", ["alloc_SUITE"]},
@@ -58,22 +60,6 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "trace_port_SUITE",
        "trace_session_SUITE",
        "tracer_SUITE"
-     ]},
-    {"#2816, general built-in functions",
-     [
-       "beam_SUITE",
-       "beam_literals_SUITE",
-       "bif_SUITE",
-       "evil_SUITE",
-       "exception_SUITE",
-       "fun_SUITE",
-       "guard_SUITE",
-       "list_bif_SUITE",
-       "module_info_SUITE",
-       "nested_SUITE",
-       "nofrag_SUITE",
-       "pseudoknot_SUITE",
-       "ref_SUITE"
      ]},
     {"#2818, atomics, counters, checksums and packets",
      [
@@ -106,9 +92,6 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
     {"#2842, property tests", ["hash_property_test_SUITE"]}
   ]
 
-  # The suites of @to_add that OTP has since release 29.
-  @to_add_from_otp_29 [{"#2816, general built-in functions", ["native_record_SUITE"]}]
-
   test "every emulator suite has a test file or is on one of the lists" do
     suites =
       :otp
@@ -119,7 +102,7 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
 
     refute suites == []
 
-    listed = names(@left_out) ++ names(to_add())
+    listed = names(@left_out) ++ names(@to_add)
     tested = Enum.filter(suites, &test_file?/1)
     accounted_for = listed ++ tested
 
@@ -139,13 +122,5 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
     __DIR__
     |> Path.join(String.downcase(suite) <> "_test.exs")
     |> File.exists?()
-  end
-
-  defp to_add do
-    if String.to_integer(System.otp_release()) >= 29 do
-      @to_add ++ @to_add_from_otp_29
-    else
-      @to_add
-    end
   end
 end
