@@ -961,12 +961,11 @@ defmodule Hologram.Migration.Generator do
   # applies apart from the ops around it, so the ops above it have to stand without the ones
   # below: the blocks asking for a fill come after the others, and the changes that can end a
   # cycle of required to-ones go to blocks of their own above all of them, since another block's
-  # fill can need one. The lines that can end one but have to stay, and the rename answers, get
-  # a note in the fill questions of the blocks below another block's fill. A block a suggested
-  # backfill reads an attribute of comes below the one asking, with the fill blocks. When it asks
-  # no fill of its own, what can end a cycle and can't close one goes above them, as nothing in it is
-  # read: a path goes through the asking type's own to-ones. Its deletes go with the relaxations, and
-  # its to-ones turning into to-manies below the creations, since one can target a created type.
+  # fill can need one. A block a suggested backfill reads an attribute of comes below the one asking,
+  # with the fill blocks. When it asks no fill of its own, what can end a cycle and can't close one
+  # goes above them, as nothing in it is read: a path goes through the asking type's own to-ones. Its
+  # deletes go with the relaxations, and its to-ones turning into to-manies below the creations, since
+  # one can target a created type.
   # What the global roles extend changes above all of it when a question asks about those roles.
   defp group_sections(plan) do
     {entity_ops, flat_ops} = Enum.split_with(plan.ops, &block_op?/1)
@@ -1004,27 +1003,10 @@ defmodule Hologram.Migration.Generator do
         created?(ops)
       end)
 
-    # A created entity type's own to-ones can't close a cycle: the edge into it would have to be a
-    # retarget, or another created type's, which the current model would hold too.
-    edge_added_above? =
-      Enum.any?(updated_blocks, fn {:block, _entity_type, ops, questions} ->
-        Enum.any?(
-          ops ++ Enum.flat_map(questions, &Map.get(&1, :withheld_ops, [])),
-          &may_add_required_edge?/1
-        )
-      end)
-
-    # Each block above a fill block's own can close a cycle: an earlier fill block with its
-    # backfill, another one with a required to-one it adds.
     answered_blocks =
       fill_blocks
       |> order_blocks()
       |> note_order()
-      |> note_retargets()
-      |> Enum.with_index()
-      |> Enum.map(fn {block, index} ->
-        if index > 0 or edge_added_above?, do: note_cycle_lines(block), else: block
-      end)
 
     # The relaxations and deletes go above the other blocks too, where a retarget can close a cycle
     # one ends. They take away from types that exist, so they need nothing those blocks write.
@@ -1141,12 +1123,6 @@ defmodule Hologram.Migration.Generator do
     end)
   end
 
-  defp retargets?(%{op: :update_relationship, changes: changes}) do
-    Keyword.has_key?(changes, :type) and not is_list(changes[:type])
-  end
-
-  defp retargets?(_op), do: false
-
   defp touched_types(%{kind: :entity_types} = question), do: question.deleted ++ question.added
 
   defp touched_types(op_or_question) do
@@ -1158,74 +1134,6 @@ defmodule Hologram.Migration.Generator do
   defp widens?(%{op: :update_relationship, changes: changes}), do: is_list(changes[:type])
 
   defp widens?(_op), do: false
-
-  # A to-one of a type that's only read pointed at another target stays in its block, since it can
-  # close a cycle as well as end one. The questions above say to move it up in the second case.
-  defp note_retargets([]), do: []
-
-  defp note_retargets([{:block, entity_type, ops, questions} | later_blocks]) do
-    lines =
-      for {:block, later_type, later_ops, later_questions} <- later_blocks,
-          not asks_fill?(later_questions),
-          op <- later_ops,
-          retargets?(op),
-          do: "#{render_op(op)}  - on #{inspect(later_type)}"
-
-    questions =
-      Enum.map(questions, fn question ->
-        if lines != [] and asks_fill?([question]),
-          do: Map.put(question, :retarget_lines, lines),
-          else: question
-      end)
-
-    [{:block, entity_type, ops, questions} | note_retargets(later_blocks)]
-  end
-
-  # The block's lines that can still end a required to-one, written in the fill question as a note
-  # to move one above the line closing a cycle with it. In the block of a type that's only read, the
-  # rename questions hold the note.
-  defp note_cycle_lines({:block, entity_type, ops, questions}) do
-    cycle_lines =
-      ops
-      |> Enum.filter(&may_end_required_edge?/1)
-      |> Enum.map(&render_op/1)
-
-    rename_lines =
-      if Enum.any?(questions, &(&1.kind == :relationships)),
-        do: ["your answer to the relationships question"],
-        else: []
-
-    only_read? = not asks_fill?(questions)
-
-    questions =
-      Enum.map(questions, fn
-        %{kind: kind} = question when kind in [:fill, :move] ->
-          Map.put(question, :cycle_lines, cycle_lines ++ rename_lines)
-
-        %{kind: kind} = question when kind in [:attributes, :relationships] ->
-          lines = cycle_lines ++ rename_cycle_lines(question, rename_lines)
-
-          if only_read? or Map.has_key?(question, :moves),
-            do: Map.put(question, :cycle_lines, lines),
-            else: question
-
-        question ->
-          question
-      end)
-
-    {:block, entity_type, ops, questions}
-  end
-
-  defp rename_cycle_lines(%{kind: :relationships} = question, _rename_lines) do
-    if Enum.any?(question.withheld_ops, &may_end_required_edge?/1),
-      do: ["your answer to this question"],
-      else: []
-  end
-
-  # The relationships question of a block that's only read holds the note itself.
-  defp rename_cycle_lines(%{moves: _moves}, rename_lines), do: rename_lines
-
-  defp rename_cycle_lines(_question, _rename_lines), do: []
 
   # Blocks that need each other both ways can't all stand in place, so the questions say what to
   # move.
@@ -1436,25 +1344,6 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp note_reads(question, _read_types), do: question
-
-  defp may_end_required_edge?(%{op: :delete_relationship}), do: true
-
-  defp may_end_required_edge?(%{op: :update_relationship, changes: changes}),
-    do: Keyword.has_key?(changes, :type)
-
-  defp may_end_required_edge?(_op), do: false
-
-  defp may_add_required_edge?(%{op: :add_relationship, type: type, opts: opts}),
-    do: not is_list(type) and Keyword.get(opts, :optional) != true
-
-  # A tightening of a to-one always asks a fill, so outside the fill blocks only a retarget adds one.
-  defp may_add_required_edge?(%{op: :update_relationship, changes: changes}) do
-    type = Keyword.get(changes, :type)
-
-    type != nil and not is_list(type) and Keyword.get(changes, :optional) != true
-  end
-
-  defp may_add_required_edge?(_op), do: false
 
   defp indent(text) do
     text
@@ -2298,8 +2187,6 @@ defmodule Hologram.Migration.Generator do
         old_tab_note(question) ++
         freeing_note(question) ++
         answers_note(question) ++
-        cycle_note(question) ++
-        retarget_note(question) ++
         order_note(question),
       question
     )
@@ -2316,8 +2203,6 @@ defmodule Hologram.Migration.Generator do
         api_lines ++
         freeing_note(question) ++
         answers_note(question) ++
-        cycle_note(question) ++
-        retarget_note(question) ++
         order_note(question),
       question
     )
@@ -2407,8 +2292,6 @@ defmodule Hologram.Migration.Generator do
         move_lines ++
         place_note(question) ++
         key_lines(question, ops) ++
-        cycle_note(question) ++
-        retarget_note(question) ++
         order_note(question),
       question
     )
@@ -2526,29 +2409,6 @@ defmodule Hologram.Migration.Generator do
       run -> "#{List.first(run)}-#{List.last(run)}"
     end)
   end
-
-  defp cycle_note(%{cycle_lines: [_line | _lines] = lines}) do
-    [
-      "If one of these ends a cycle of required to-ones that a line above closes, write it " <>
-        "in an update_entity_type block of its own above that line, with the delete_unique lines " <>
-        "naming it - unless this block's backfill reads what it takes away:"
-      | Enum.map(lines, &"  #{&1}")
-    ]
-  end
-
-  defp cycle_note(_question), do: []
-
-  defp retarget_note(%{retarget_lines: lines}) do
-    [
-      "If one of these, in a block below, ends a cycle of required to-ones that this block's " <>
-        "backfill or a line above closes, write it in an update_entity_type block of its own above " <>
-        "that line, with the delete_unique lines naming it - unless a backfill reads what it " <>
-        "takes away:"
-      | Enum.map(lines, &"  #{&1}")
-    ]
-  end
-
-  defp retarget_note(_question), do: []
 
   defp freeing_note(%{freeing_ops: []}), do: []
 

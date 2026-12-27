@@ -665,10 +665,10 @@ defmodule Hologram.Migration.GeneratorTest do
       end
     end
 
-    # A delete can't go above the fills, since the block's own backfill can read what it takes
-    # away, so the note says where to write it when another block's backfill needs it.
+    # A delete stays in its fill block, since the block's own backfill can read what it takes away.
+    # The cycle it ends is there while the fill above it runs, and the file applies all the same.
     @tag :database
-    test "notes a delete ending a required cycle that another block's fill a backfill answers needs" do
+    test "applies a delete ending a required cycle written below another block's fill a backfill answers" do
       opts = opts!("backfilled_cross_block_cycle_delete")
 
       migrations =
@@ -705,21 +705,11 @@ defmodule Hologram.Migration.GeneratorTest do
         |> answer_deletes()
 
       assert written =~
-               "    # If one of these ends a cycle of required to-ones that a line above closes, " <>
-                 "write it in an\n    # update_entity_type block of its own above that line, " <>
-                 "with the delete_unique lines naming\n    # it - unless this block's backfill " <>
-                 "reads what it takes away:\n" <>
-                 "    #   delete_relationship :a\n"
+               ~r/update_entity_type MyApp.Alpha do.*update_entity_type MyApp.Beta do.*\n    delete_relationship :a\n/s
 
-      # Following the note: the delete moves to a block of its own above Alpha's.
       answered =
-        written
-        |> String.replace(~r/^    delete_relationship :a\n/m, "")
-        |> String.replace(
-          "  update_entity_type MyApp.Alpha do",
-          "  update_entity_type MyApp.Beta do\n    delete_relationship :a\n  end\n\n  update_entity_type MyApp.Alpha do"
-        )
-        |> String.replace(
+        String.replace(
+          written,
           ~r/^( *)resolve! :fill, attributes: \[:(b|place)\]$/m,
           "\\1update_relationship :\\2, optional: false, backfill: ^\"02wndAAHBC95f4Al8rNFlA\""
         )
@@ -732,9 +722,9 @@ defmodule Hologram.Migration.GeneratorTest do
     end
 
     # The blocks asking for a fill come after the others, so a retarget in another block can close
-    # a cycle a delete in the first of them ends.
+    # a cycle a delete in the first of them ends. The file applies with the cycle there in between.
     @tag :database
-    test "notes a delete ending a required cycle that a retarget above closes" do
+    test "applies a delete ending a required cycle written below a retarget closing it" do
       opts = opts!("retargeted_cycle_delete")
 
       migrations =
@@ -775,21 +765,11 @@ defmodule Hologram.Migration.GeneratorTest do
                "update_entity_type MyApp.Gamma do\n    update_relationship :g, type: MyApp.Alpha\n  end"
 
       assert written =~
-               "    # If one of these ends a cycle of required to-ones that a line above closes, " <>
-                 "write it in an\n    # update_entity_type block of its own above that line, " <>
-                 "with the delete_unique lines naming\n    # it - unless this block's backfill " <>
-                 "reads what it takes away:\n" <>
-                 "    #   delete_relationship :e\n"
+               ~r/update_entity_type MyApp.Gamma do.*update_entity_type MyApp.Alpha do.*\n    delete_relationship :e\n/s
 
-      # Following the note: the delete moves to a block of its own above Gamma's.
       answered =
-        written
-        |> String.replace(~r/^    delete_relationship :e\n/m, "")
-        |> String.replace(
-          "  update_entity_type MyApp.Gamma do",
-          "  update_entity_type MyApp.Alpha do\n    delete_relationship :e\n  end\n\n  update_entity_type MyApp.Gamma do"
-        )
-        |> String.replace(
+        String.replace(
+          written,
           ~r/^( *)resolve! :fill, attributes: \[:title\]$/m,
           "\\1update_attribute :title, optional: false, backfill: \"untitled\""
         )
@@ -1204,7 +1184,7 @@ defmodule Hologram.Migration.GeneratorTest do
            [
              "create_entity_type MyApp.Zone do\n  end\n\n  update_entity_type MyApp.Address do\n    update_relationship"
            ], [merged_street]},
-          {"a merge from a target whose change of target would close a cycle above",
+          {"a merge from a target whose to-one is pointed at the type losing its link to it",
            "merge_retarget_late",
            [
              """
@@ -1227,15 +1207,8 @@ defmodule Hologram.Migration.GeneratorTest do
              },
              MyApp.Order => %{},
              MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
-           },
-           [
-             "# If one of these, in a block below, ends a cycle of required to-ones that this " <>
-               "block's\n    # backfill or a line above closes, write it in an update_entity_type " <>
-               "block of its own above\n    # that line, with the delete_unique lines naming it " <>
-               "- unless a backfill reads what it takes\n    # away:\n" <>
-               "    #   update_relationship :order, type: MyApp.Trip  - on MyApp.Address\n"
-           ], [merged_street]},
-          {"a merge from a target whose change of target, moved up, ends a cycle",
+           }, [], [merged_street]},
+          {"a merge from a target whose change of target ends a cycle another fill closes",
            "merge_retarget_moved",
            [
              """
@@ -1267,14 +1240,12 @@ defmodule Hologram.Migration.GeneratorTest do
                ]
              },
              MyApp.Trip => %{attributes: [{:street, :string, [optional: true]}]}
-           }, ["#   update_relationship :order, type: MyApp.Depot  - on MyApp.Address\n"],
+           },
            [
-             {"\n\n  update_entity_type MyApp.Address do\n" <>
-                "    update_relationship :order, type: MyApp.Depot\n  end", ""},
-             {"  update_entity_type MyApp.Order do\n",
-              "  update_entity_type MyApp.Address do\n" <>
-                "    update_relationship :order, type: MyApp.Depot\n  end\n\n" <>
-                "  update_entity_type MyApp.Order do\n"},
+             "\n\n  update_entity_type MyApp.Address do\n" <>
+               "    update_relationship :order, type: MyApp.Depot\n  end\nend\n"
+           ],
+           [
              {"resolve! :fill, attributes: [:address]",
               "add_relationship :address, MyApp.Address, backfill: place.id"},
              merged_street
@@ -3195,7 +3166,7 @@ defmodule Hologram.Migration.GeneratorTest do
                  "  update_entity_type MyApp.Alpha do"
 
       # A retarget can add a required edge, and it, optional or not, a to-many and a delete change
-      # what Beta's own backfill can still read. The cycle note lists them too, as comments.
+      # what Beta's own backfill can still read.
       beta_lines = String.split(beta_question, "\n")
 
       for line <- [
@@ -3206,132 +3177,6 @@ defmodule Hologram.Migration.GeneratorTest do
             "delete_relationship :f"
           ] do
         assert ("    " <> line) in beta_lines
-      end
-    end
-
-    test "notes the lines that can end a required to-one in the fill questions below another block's fill" do
-      fill = fn entity, name ->
-        %{
-          kind: :fill,
-          entity_type: entity,
-          attributes: [name],
-          members: [{:update_attribute, name, [optional: false]}],
-          withheld_ops: [],
-          freeing_ops: []
-        }
-      end
-
-      plan = %{
-        ops: [
-          %{op: :delete_relationship, entity_type: MyApp.Alpha, name: :z},
-          %{op: :delete_relationship, entity_type: MyApp.Beta, name: :a},
-          %{
-            op: :update_relationship,
-            entity_type: MyApp.Beta,
-            name: :d,
-            changes: [type: [MyApp.Alpha]]
-          },
-          %{op: :update_relationship, entity_type: MyApp.Beta, name: :e, changes: [unique: true]},
-          %{
-            op: :update_relationship,
-            entity_type: MyApp.Beta,
-            name: :g,
-            changes: [type: MyApp.Gamma]
-          },
-          %{op: :delete_attribute, entity_type: MyApp.Beta, name: :note}
-        ],
-        questions: [
-          fill.(MyApp.Alpha, :title),
-          fill.(MyApp.Beta, :rank),
-          %{
-            kind: :relationships,
-            entity_type: MyApp.Beta,
-            deleted: [:owner],
-            added: [:author],
-            hints: [],
-            withheld_ops: []
-          }
-        ]
-      }
-
-      [_before_questions, alpha_question, _rename_question, beta_question] =
-        plan
-        |> render(@module)
-        |> String.split("# RESOLVE:")
-
-      refute alpha_question =~ "If one of these"
-
-      assert beta_question =~
-               "    # If one of these ends a cycle of required to-ones that a line above closes, " <>
-                 "write it in an\n    # update_entity_type block of its own above that line, " <>
-                 "with the delete_unique lines naming\n    # it - unless this block's backfill " <>
-                 "reads what it takes away:\n" <>
-                 "    #   delete_relationship :a\n" <>
-                 "    #   update_relationship :d, type: [MyApp.Alpha]\n" <>
-                 "    #   update_relationship :g, type: MyApp.Gamma\n" <>
-                 "    #   your answer to the relationships question\n" <>
-                 "    resolve! :fill, attributes: [:rank]\n"
-    end
-
-    # Gamma's block asks no fill, so it's written above Alpha's, the first block asking one.
-    for {label, gamma_ops, gamma_questions, noted?} <- [
-          {"a retarget", [%{op: :update_relationship, name: :g, changes: [type: MyApp.Alpha]}],
-           [], true},
-          {"a relationships question adding a required to-one", [],
-           [
-             %{
-               kind: :relationships,
-               deleted: [:old],
-               added: [:g],
-               hints: [],
-               withheld_ops: [
-                 %{op: :add_relationship, name: :g, type: MyApp.Alpha, opts: []},
-                 %{op: :delete_relationship, name: :old}
-               ]
-             }
-           ], true},
-          {"an optional retarget",
-           [%{op: :update_relationship, name: :g, changes: [optional: true, type: MyApp.Alpha]}],
-           [], false},
-          {"an optional to-one",
-           [%{op: :add_relationship, name: :g, type: MyApp.Alpha, opts: [optional: true]}], [],
-           false},
-          {"a to-many", [%{op: :add_relationship, name: :g, type: [MyApp.Alpha], opts: []}], [],
-           false},
-          {"a created entity type's required to-one",
-           [
-             %{op: :create_entity_type},
-             %{op: :add_relationship, name: :g, type: MyApp.Alpha, opts: []}
-           ], [], false}
-        ] do
-      test "#{if noted?, do: "notes", else: "doesn't note"} the lines that can end a required to-one in the first fill question below #{label}" do
-        in_gamma = fn item ->
-          item
-          |> Map.put(:entity_type, MyApp.Gamma)
-          |> Map.update(:withheld_ops, [], fn ops ->
-            Enum.map(ops, &Map.put(&1, :entity_type, MyApp.Gamma))
-          end)
-        end
-
-        plan = %{
-          ops: [
-            %{op: :delete_relationship, entity_type: MyApp.Alpha, name: :e}
-            | Enum.map(unquote(Macro.escape(gamma_ops)), in_gamma)
-          ],
-          questions: [
-            %{
-              kind: :fill,
-              entity_type: MyApp.Alpha,
-              attributes: [:title],
-              members: [{:update_attribute, :title, [optional: false]}],
-              withheld_ops: [],
-              freeing_ops: []
-            }
-            | Enum.map(unquote(Macro.escape(gamma_questions)), in_gamma)
-          ]
-        }
-
-        assert render(plan, @module) =~ "#   delete_relationship :e\n" == unquote(noted?)
       end
     end
 
@@ -3403,10 +3248,6 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert place_question =~ notes
       assert rank_question =~ notes
-
-      # Above the fills it can still end a cycle a line in an earlier block closes.
-      assert place_question =~
-               ~r/ends a cycle of required to-ones.*\n(?:    # \S.*\n)*    #   update_relationship :place, type: /
 
       assert rank_question =~
                "resolve! :fill, attributes: [:rank]\n    delete_attribute :note\n  end\nend"
@@ -3939,7 +3780,8 @@ defmodule Hologram.Migration.GeneratorTest do
       assert Enum.map(blocks, &List.last/1) == ["MyApp.C", "MyApp.D", "MyApp.A", "MyApp.B"]
     end
 
-    test "says in a rename question that its answer can end a cycle a line above closes" do
+    # The key waits for the answer, so the delete of what it names does too.
+    test "keeps a delete a withheld key names in the block of a type that's only read" do
       path = %{
         op: %{op: :add_attribute, entity_type: MyApp.Trip, name: :street, type: :string, opts: []},
         value: {:path, [:address, :street]},
@@ -3949,56 +3791,40 @@ defmodule Hologram.Migration.GeneratorTest do
         notes: []
       }
 
-      relationships = fn entity_type ->
-        %{
-          kind: :relationships,
-          entity_type: entity_type,
-          deleted: [:order],
-          added: [:depot],
-          hints: [],
-          withheld_ops: [
-            %{op: :delete_unique, entity_type: entity_type, fields: [:boss, :order]},
-            %{op: :delete_relationship, entity_type: entity_type, name: :order}
-          ]
-        }
-      end
-
       plan = %{
         ops: [%{op: :delete_relationship, entity_type: MyApp.Address, name: :boss}],
         questions: [
-          relationships.(MyApp.Address),
+          %{
+            kind: :relationships,
+            entity_type: MyApp.Address,
+            deleted: [:order],
+            added: [:depot],
+            hints: [],
+            withheld_ops: [
+              %{op: :delete_unique, entity_type: MyApp.Address, fields: [:boss, :order]},
+              %{op: :delete_relationship, entity_type: MyApp.Address, name: :order}
+            ]
+          },
           %{
             kind: :fill,
-            entity_type: MyApp.Order,
-            attributes: [:code],
-            members: [{:add_attribute, :code, :string, []}],
+            entity_type: MyApp.Trip,
+            attributes: [:street],
+            members: [{:add_attribute, :street, :string, []}],
+            moves: [path],
             withheld_ops: [],
             freeing_ops: []
-          },
-          %{
-            kind: :attributes,
-            entity_type: MyApp.Trip,
-            deleted: [:code],
-            added: [:street],
-            hints: [],
-            moves: [path],
-            withheld_ops: []
-          },
-          relationships.(MyApp.Trip)
+          }
         ]
       }
 
       rendered = render(plan, @module)
 
-      assert [_before, _order, trip, address] =
+      assert [_before, trip, address] =
                String.split(rendered, ~r/(?=update_entity_type MyApp)/)
 
-      # The key waits for the answer, so the delete of what it names does too.
-      assert address =~ "#   delete_relationship :boss\n    #   your answer to this question\n"
+      assert trip =~ "update_entity_type MyApp.Trip do"
+      assert address =~ "update_entity_type MyApp.Address do"
       assert address =~ "\n    delete_relationship :boss\n"
-
-      assert trip =~ "#   your answer to the relationships question\n    resolve! :attributes"
-      assert [_one, _two] = String.split(trip, "your answer to")
     end
 
     test "says where a delete of an entity type a suggested backfill reads goes" do
