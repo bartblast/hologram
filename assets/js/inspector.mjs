@@ -182,9 +182,10 @@ export default class Inspector {
   // the tail of an improper list counts only when it is reached. An unknown value of the charlists
   // option acts as :as_lists, as in Elixir.
   // Based on Inspect.List.inspect/2, List.ascii_printable?/2 and Enum.split/2
+  // Deps: [IO.warn/1]
   static #charlistText(term, options) {
-    const {charlists, printableLimit, printableLimitTerm} = options;
-    const mode = Type.atomText(charlists);
+    const {printableLimit, printableLimitTerm} = options;
+    const mode = Type.atomText(Inspector.#charlistsValue(options));
 
     if (mode !== "infer" && mode !== "as_charlists") return null;
 
@@ -232,6 +233,33 @@ export default class Inspector {
     const text = Inspector.#escapeText(shownChars.join(""));
 
     return `~c"${text}"${isCut ? " ++ ..." : ""}`;
+  }
+
+  // Returns the value of the charlists option, or, with a warning, of the deprecated char_lists option
+  // when charlists is :infer and char_lists isn't. As in Elixir, each nonempty list printed warns.
+  // Based on Inspect.List.inspect/2
+  // Deps: [IO.warn/1]
+  static #charlistsValue({charLists, charlists}) {
+    if (
+      Type.atomText(charlists) !== "infer" ||
+      Type.atomText(charLists) === "infer"
+    ) {
+      return charlists;
+    }
+
+    const isOldValue = Type.atomText(charLists) === "as_char_lists";
+
+    // Called through the global, since importing the port would make an import cycle, and the port
+    // leaves its own frame, which only the global's function has, out of the stacktrace.
+    Elixir_IO["warn/1"](
+      Type.bitstring(
+        isOldValue
+          ? "the :char_lists inspect option and its :as_char_lists value are deprecated, use the :charlists option and its :as_charlists value instead"
+          : "the :char_lists inspect option is deprecated, use :charlists instead",
+      ),
+    );
+
+    return isOldValue ? Type.atom("as_charlists") : charLists;
   }
 
   // Prints the items until the limit runs out, each with what the ones before it left of the limit.
@@ -751,6 +779,7 @@ export default class Inspector {
     const values = {
       base: Type.atom("decimal"),
       binaries: Type.atom("infer"),
+      char_lists: Type.atom("infer"),
       charlists: Type.atom("infer"),
       custom_options: Type.list(),
       limit: Type.integer(Config.inspectLimit()),
@@ -806,6 +835,7 @@ export default class Inspector {
     return {
       base: values.base,
       binaries: values.binaries,
+      charLists: values.char_lists,
       charlists: values.charlists,
       customOptions: values.custom_options,
       limit,

@@ -5,6 +5,8 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
   Always update both together.
   """
   use Hologram.Test.BasicCase, async: true
+  import ExUnit.CaptureIO
+
   alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module1
   alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module2
 
@@ -18,6 +20,30 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
   # points, also past the printable limit, or when :as_charlists gets a negative or float printable
   # limit, and they count an interpolation opener as one character.
   @skip_with_older_charlists System.version() in ~w(1.19.0 1.19.1 1.19.2 1.19.3 1.19.4 1.19.5 1.20.0 1.20.1 1.20.2 1.20.3)
+
+  @as_char_lists_warning "the :char_lists inspect option and its :as_char_lists value are deprecated, use the :charlists option and its :as_charlists value instead"
+
+  @char_lists_warning "the :char_lists inspect option is deprecated, use :charlists instead"
+
+  # Gives the text of the term and the text of each char_lists warning. Other tests can write to the
+  # same device in the meantime.
+  defp inspect_with_char_lists(term, char_lists, opts \\ []) do
+    {text, output} =
+      with_io(:stderr, fn -> Kernel.inspect(term, [char_lists: wrap_term(char_lists)] ++ opts) end)
+
+    warnings =
+      ~r/the :char_lists inspect option .*/
+      |> Regex.scan(output)
+      |> List.flatten()
+
+    {text, warnings}
+  end
+
+  # The call is put in a list, so that it isn't a tail call.
+  @char_lists_line __ENV__.line + 2
+  defp inspect_with_char_lists_from_caller do
+    [Kernel.inspect(~c"abc", char_lists: wrap_term(:as_lists))]
+  end
 
   @spec my_local_fun(integer, integer) :: integer
   def my_local_fun(x, y) do
@@ -1008,6 +1034,61 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
 
       assert Kernel.inspect(term, binaries: :as_binaries) == "[<<97>>, %{b: <<255>>}, {<<99>>}]"
       assert Kernel.inspect(term, binaries: :as_strings) == ~S'["a", %{b: "\xFF"}, {"c"}]'
+    end
+
+    test "char_lists option, :as_char_lists, acts as :as_charlists of the charlists option" do
+      assert inspect_with_char_lists([1, 233], :as_char_lists) ==
+               {~S'~c"\x01é"', [@as_char_lists_warning]}
+    end
+
+    test "char_lists option, :as_lists" do
+      assert inspect_with_char_lists(~c"abc", :as_lists) ==
+               {"[97, 98, 99]", [@char_lists_warning]}
+    end
+
+    test "char_lists option, :as_charlists" do
+      assert inspect_with_char_lists([1, 233], :as_charlists) ==
+               {~S'~c"\x01é"', [@char_lists_warning]}
+    end
+
+    test "char_lists option, an unknown value, prints a charlist as a list" do
+      for char_lists <- [:abc, 1] do
+        assert inspect_with_char_lists(~c"abc", char_lists) ==
+                 {"[97, 98, 99]", [@char_lists_warning]}
+      end
+    end
+
+    test "char_lists option, :infer, doesn't warn" do
+      assert inspect_with_char_lists(~c"abc", :infer) == {~s'~c"abc"', []}
+    end
+
+    test "char_lists option, is ignored without a warning when the charlists option is given" do
+      assert inspect_with_char_lists(~c"abc", :as_char_lists, charlists: :as_lists) ==
+               {"[97, 98, 99]", []}
+    end
+
+    test "char_lists option, counts when the charlists option is :infer" do
+      assert inspect_with_char_lists(~c"abc", :as_lists, charlists: :infer) ==
+               {"[97, 98, 99]", [@char_lists_warning]}
+    end
+
+    test "char_lists option, doesn't warn when no nonempty list is printed" do
+      assert inspect_with_char_lists({[], 1}, :as_char_lists) == {"{[], 1}", []}
+    end
+
+    test "char_lists option, warns for each nonempty list of a nested term" do
+      term = [[97], %{a: [1]}, {[98], []}]
+
+      assert inspect_with_char_lists(term, :as_lists) ==
+               {"[[97], %{a: [1]}, {[98], []}]", List.duplicate(@char_lists_warning, 4)}
+    end
+
+    # On the server the frames inside Inspect come before the one of the caller
+    test "char_lists option, warns with a stacktrace that starts at the caller" do
+      output = capture_io(:stderr, &inspect_with_char_lists_from_caller/0)
+
+      assert output =~
+               "#{Path.relative_to_cwd(__ENV__.file)}:#{@char_lists_line}: #{inspect(__MODULE__)}.inspect_with_char_lists_from_caller/0"
     end
 
     test "charlists option, :as_lists, prints a charlist as a list" do

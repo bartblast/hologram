@@ -34,6 +34,7 @@ import {defineModule1Fixture as defineMatchOperatorModule1Fixture} from "./suppo
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../assets/js/erts.mjs";
+import Elixir_IO from "../../assets/js/elixir/io.mjs";
 import Erlang from "../../assets/js/erlang/erlang.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
@@ -8353,6 +8354,188 @@ describe("Interpreter", () => {
           inspectWithBinaries(term, "as_strings"),
           '["a", %{b: "\\xFF"}, {"c"}]',
         );
+      });
+    });
+
+    describe("char_lists option", () => {
+      const asCharListsWarning =
+        "the :char_lists inspect option and its :as_char_lists value are deprecated, use the :charlists option and its :as_charlists value instead";
+
+      const otherValueWarning =
+        "the :char_lists inspect option is deprecated, use :charlists instead";
+
+      let consoleWarnStub;
+
+      const inspectWithCharLists = (term, charLists, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries({char_lists: charLists, ...opts}).map(
+              ([name, value]) => [Type.atom(name), value],
+            ),
+          ),
+        );
+
+      const assertWarnings = (expected) =>
+        assert.deepStrictEqual(
+          consoleWarnStub.args,
+          expected.map((text) => [text]),
+        );
+
+      beforeEach(() => {
+        Interpreter.defineManuallyPortedFunction(
+          "IO",
+          "warn/1",
+          "public",
+          Elixir_IO["warn/1"],
+        );
+
+        consoleWarnStub = sinon.stub(console, "warn");
+      });
+
+      afterEach(() => {
+        console.warn.restore();
+        delete globalThis.Elixir_IO;
+      });
+
+      it(":as_char_lists, acts as :as_charlists of the charlists option", () => {
+        assert.equal(
+          inspectWithCharLists(
+            Type.list([Type.integer(1), Type.integer(233)]),
+            Type.atom("as_char_lists"),
+          ),
+          '~c"\\x01é"',
+        );
+
+        assertWarnings([asCharListsWarning]);
+      });
+
+      it(":as_lists", () => {
+        assert.equal(
+          inspectWithCharLists(Type.charlist("abc"), Type.atom("as_lists")),
+          "[97, 98, 99]",
+        );
+
+        assertWarnings([otherValueWarning]);
+      });
+
+      it(":as_charlists", () => {
+        assert.equal(
+          inspectWithCharLists(
+            Type.list([Type.integer(1), Type.integer(233)]),
+            Type.atom("as_charlists"),
+          ),
+          '~c"\\x01é"',
+        );
+
+        assertWarnings([otherValueWarning]);
+      });
+
+      it("an unknown value, prints a charlist as a list", () => {
+        for (const charLists of [Type.atom("abc"), Type.integer(1)]) {
+          assert.equal(
+            inspectWithCharLists(Type.charlist("abc"), charLists),
+            "[97, 98, 99]",
+          );
+        }
+
+        assertWarnings([otherValueWarning, otherValueWarning]);
+      });
+
+      it(":infer, doesn't warn", () => {
+        assert.equal(
+          inspectWithCharLists(Type.charlist("abc"), Type.atom("infer")),
+          '~c"abc"',
+        );
+
+        assertWarnings([]);
+      });
+
+      it("is ignored without a warning when the charlists option is given", () => {
+        assert.equal(
+          inspectWithCharLists(
+            Type.charlist("abc"),
+            Type.atom("as_char_lists"),
+            {charlists: Type.atom("as_lists")},
+          ),
+          "[97, 98, 99]",
+        );
+
+        assertWarnings([]);
+      });
+
+      it("counts when the charlists option is :infer", () => {
+        assert.equal(
+          inspectWithCharLists(Type.charlist("abc"), Type.atom("as_lists"), {
+            charlists: Type.atom("infer"),
+          }),
+          "[97, 98, 99]",
+        );
+
+        assertWarnings([otherValueWarning]);
+      });
+
+      it("doesn't warn when no nonempty list is printed", () => {
+        const term = Type.tuple([Type.list(), Type.integer(1)]);
+
+        assert.equal(
+          inspectWithCharLists(term, Type.atom("as_char_lists")),
+          "{[], 1}",
+        );
+
+        assertWarnings([]);
+      });
+
+      it("warns for each nonempty list of a nested term", () => {
+        const term = Type.list([
+          Type.charlist("a"),
+          Type.map([[Type.atom("a"), Type.list([Type.integer(1)])]]),
+          Type.tuple([Type.charlist("b"), Type.list()]),
+        ]);
+
+        assert.equal(
+          inspectWithCharLists(term, Type.atom("as_lists")),
+          "[[97], %{a: [1]}, {[98], []}]",
+        );
+
+        assertWarnings(Array(4).fill(otherValueWarning));
+      });
+
+      it("warns with a stacktrace that starts at the caller", () => {
+        ERTS.callStack.reset();
+        globalThis.Hologram.config.stacktraces = true;
+
+        try {
+          for (const [functionName, line] of [
+            ["outer", 3],
+            ["inner", 7],
+          ]) {
+            ERTS.callStack.push({
+              module: "MyModule",
+              moduleIsAtom: false,
+              function: functionName,
+              arityOrArgs: 1,
+              file: "lib/my_module.ex",
+              line,
+              errorInfo: null,
+              hidden: false,
+              site: 0,
+            });
+          }
+
+          inspectWithCharLists(Type.charlist("abc"), Type.atom("as_lists"));
+        } finally {
+          globalThis.Hologram.config.stacktraces = false;
+          ERTS.callStack.reset();
+        }
+
+        assertWarnings([
+          [
+            otherValueWarning,
+            "lib/my_module.ex:7: MyModule.inner/1",
+            "lib/my_module.ex:3: MyModule.outer/1",
+          ].join("\n  "),
+        ]);
       });
     });
 
