@@ -4,14 +4,30 @@ defmodule HologramNoUserTests.Helpers do
   alias Hologram.DB
   alias Hologram.DB.Connection
   alias Hologram.Router
+  alias HologramNoUserTests.Entities.Album
+  alias HologramNoUserTests.Entities.Milestone
+  alias HologramNoUserTests.Entities.Project
   alias HologramNoUserTests.Entities.Report
+  alias HologramNoUserTests.Entities.Track
   alias HologramNoUserTestsWeb.Endpoint
   alias Wallaby.Browser
   alias Wallaby.Element
+  alias Wallaby.HTTPClient
 
   @max_wait_time Application.compile_env(:wallaby, :max_wait_time, 3_000)
 
   @place_script "return globalThis.Hologram.durability.cursor();"
+
+  @doc """
+  Asserts the browser holds no place to resume its stream from, and returns the `session` - no fill
+  has landed in its local database.
+  """
+  @spec assert_no_place(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def assert_no_place(session) do
+    assert script_result(session, @place_script) == nil
+
+    session
+  end
 
   @doc """
   Asserts the browser still holds the page load a marker was set on, and returns the `session` - a
@@ -67,28 +83,68 @@ defmodule HologramNoUserTests.Helpers do
   end
 
   @doc """
+  Blocks until `drop_sync_frames_on_load/1` has dropped the frame ending the fill of the document
+  shown, then returns the `session`. Raises if it doesn't within `@max_wait_time`.
+
+  Past it, a browser that holds no place is one the fill was kept from, not one still waiting for it.
+  """
+  @spec await_dropped_fill(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_dropped_fill(session) do
+    await_script_result(
+      session,
+      "return globalThis.__droppedFill;",
+      "Timed out waiting for a fill to be dropped"
+    )
+  end
+
+  @doc """
   Blocks until this browser's local database holds a whole fill, then returns the `session`.
 
   The place the client greets a stream with is held once a fill has declared the local database
   complete, so polling for it is how a test waits for a whole fill to have landed. Raises if no
   place is held after `@max_wait_time`.
   """
-  @spec await_local_fill(Wallaby.Session.t(), integer | nil) :: Wallaby.Session.t()
-  def await_local_fill(session, start_time \\ nil) do
-    start_time = start_time || current_time()
+  @spec await_local_fill(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_local_fill(session) do
+    await_script_result(
+      session,
+      @place_script,
+      "Timed out waiting for the local database to fill, the client holds no place"
+    )
+  end
 
-    cond do
-      script_result(session, @place_script) ->
-        session
+  @doc """
+  Drops, for every document this tab loads from now on, every frame its stream brings rows in, and
+  returns the `session`.
 
-      current_time() - start_time > @max_wait_time ->
-        raise Wallaby.ExpectationNotMetError,
-              "Timed out waiting for the local database to fill, the client holds no place"
+  What it buys a test: a browser whose local database stays empty, so every row it reads is its
+  page's.
+  """
+  @spec drop_sync_frames_on_load(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def drop_sync_frames_on_load(session) do
+    script = """
+    globalThis.EventSource = class extends globalThis.EventSource {
+      addEventListener(type, listener, ...rest) {
+        if (type === "synced") {
+          super.addEventListener(type, () => {
+            globalThis.__droppedFill = true;
+          });
+        } else if (type !== "sync_deltas") {
+          super.addEventListener(type, listener, ...rest);
+        }
+      }
+    };
+    """
 
-      true ->
-        :timer.sleep(50)
-        await_local_fill(session, start_time)
-    end
+    # Only a new document's own scripts run before what it loads, so this goes through the browser's
+    # DevTools rather than the page.
+    {:ok, _response} =
+      HTTPClient.request(:post, session.session_url <> "/goog/cdp/execute", %{
+        cmd: "Page.addScriptToEvaluateOnNewDocument",
+        params: %{source: script}
+      })
+
+    session
   end
 
   @doc """
@@ -107,11 +163,30 @@ defmodule HologramNoUserTests.Helpers do
   """
   @spec truncate_every_entity_table() :: :ok
   def truncate_every_entity_table do
-    tables = Enum.map_join([Report], ", ", &~s("hologram_data"."#{DB.table_name(&1)}"))
+    tables =
+      Enum.map_join(
+        [Album, Milestone, Project, Report, Track],
+        ", ",
+        &~s("hologram_data"."#{DB.table_name(&1)}")
+      )
 
     {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
 
     :ok
+  end
+
+  defp await_script_result(session, script, timeout_message, start_time \\ current_time()) do
+    cond do
+      script_result(session, script) ->
+        session
+
+      current_time() - start_time > @max_wait_time ->
+        raise Wallaby.ExpectationNotMetError, timeout_message
+
+      true ->
+        :timer.sleep(50)
+        await_script_result(session, script, timeout_message, start_time)
+    end
   end
 
   defp current_time do
