@@ -10284,6 +10284,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
         Enum.each(incremental_sources(), fn {module, _code} -> unload(module) end)
         Enum.each(incremental_late_modules(), &unload/1)
         Cache.reset()
+        RoleGrant.reset_resolution_cache()
+        Model.reset_caches()
+        Policy.reset_model_facts_cache()
+        Edges.reset_index_cache()
       end)
 
       # The compiler reads a module's IR from the debug info, which mix test turns off.
