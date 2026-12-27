@@ -898,6 +898,18 @@ describe("LiveReload", () => {
         });
       });
 
+      it("reads a path of a copy with no extension", () => {
+        useDocument(
+          '<link rel="stylesheet" href="/assets/theme-0f5f13cf0b14c88bd431ef163b63d68d">',
+        );
+
+        LiveReload.swapStylesheets({"assets/theme": "/assets/theme"});
+
+        const [, copy] = links();
+
+        assert.equal(copyPath(copy), "/assets/theme");
+      });
+
       it("reads a path with encoded characters", () => {
         useDocument(
           '<link rel="stylesheet" href="/assets/my%20app-0f5f13cf0b14c88bd431ef163b63d68d.css">',

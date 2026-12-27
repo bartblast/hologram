@@ -129,7 +129,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - `asset_path/1` raises `Hologram.AssetNotFoundError` for a file that isn't in `priv/static`.
 - Outside `dev`, `asset_path/1` knows only the files present at boot. Link files written at runtime, like user uploads, with a plain path.
 - Link stylesheets in the layout's `<head>`: `<link rel="stylesheet" href={asset_path("assets/css/app.css")} />`.
-- Root-level files like `/favicon.ico` and `/robots.txt` take a plain path, not `asset_path/1`.
+- Link files at the root of `priv/static` with `asset_path/1` too, like `asset_path("favicon.ico")`. **Never** put a private file there, since in a release anyone can download a root file, even one `static_paths/0` doesn't list.
 
 ## Events
 
