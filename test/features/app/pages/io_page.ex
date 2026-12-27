@@ -1,6 +1,8 @@
 defmodule HologramFeatureTests.IOPage do
   use Hologram.Page
 
+  import Hologram.Commons.TestUtils, only: [wrap_term: 1]
+
   route "/io"
 
   layout HologramFeatureTests.Components.DefaultLayout
@@ -150,8 +152,9 @@ defmodule HologramFeatureTests.IOPage do
   end
 
   def action(:inspect_with_deprecated_option, _params, component) do
+    # The spec of inspect leaves this option out, so without wrap_term/1 Dialyzer reports the call.
     # credo:disable-for-next-line Credo.Check.Warning.IoInspect
-    IO.inspect(~c"abc", char_lists: :as_lists)
+    IO.inspect(~c"abc", wrap_term(char_lists: :as_lists))
 
     component
   end

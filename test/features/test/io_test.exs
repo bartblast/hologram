@@ -222,7 +222,7 @@ defmodule HologramFeatureTests.IOTest do
     end
 
     feature "warns about the deprecated char_lists option", %{session: session} do
-      line = line_of(~s'IO.inspect(~c"abc", char_lists: :as_lists)')
+      line = line_of(~s'IO.inspect(~c"abc", wrap_term(char_lists: :as_lists))')
 
       expected_warning =
         String.trim_trailing("""
