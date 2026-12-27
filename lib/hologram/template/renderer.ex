@@ -1393,7 +1393,7 @@ defmodule Hologram.Template.Renderer do
     :ok
   end
 
-  # WARNING: must match the client renderer's #valueDomToText: parts evaluate raw and concatenate,
+  # WARNING: must match the client renderer's valueDomToBitstring: parts evaluate raw and concatenate,
   # with no escaping. An attribute value lands in the DOM through setAttribute on the client, a
   # prop is a value a component receives rather than markup, and the HTML projection escapes
   # either one at print time.

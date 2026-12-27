@@ -6538,6 +6538,26 @@ describe("Renderer", () => {
         `event bindings can't be set through a spread, got the "$click" key`,
       );
     });
+
+    it("raises for a '$'-prefixed key with a quote in it", () => {
+      assertRaises(
+        [spread(Type.map([[Type.bitstring('$a"b'), Type.bitstring("x")]]))],
+        "ArgumentError",
+        String.raw`event bindings can't be set through a spread, got the "$a\"b" key`,
+      );
+    });
+
+    it("raises for a '$'-prefixed key that isn't valid UTF-8", () => {
+      assertRaises(
+        [
+          spread(
+            Type.map([[Bitstring.fromBytes([36, 255]), Type.bitstring("x")]]),
+          ),
+        ],
+        "ArgumentError",
+        "event bindings can't be set through a spread, got the <<36, 255>> key",
+      );
+    });
   });
 
   // Some client tests are different than server tests.
@@ -7567,6 +7587,26 @@ describe("Renderer", () => {
         ],
         "ArgumentError",
         `event bindings can't be set through a spread, got the "$click" key`,
+      );
+    });
+
+    it("raises for a '$'-prefixed key with a quote in it", () => {
+      assertRaises(
+        [spread(Type.map([[Type.bitstring('$a"b'), Type.bitstring("x")]]))],
+        "ArgumentError",
+        String.raw`event bindings can't be set through a spread, got the "$a\"b" key`,
+      );
+    });
+
+    it("raises for a '$'-prefixed key that isn't valid UTF-8", () => {
+      assertRaises(
+        [
+          spread(
+            Type.map([[Bitstring.fromBytes([36, 255]), Type.bitstring("x")]]),
+          ),
+        ],
+        "ArgumentError",
+        "event bindings can't be set through a spread, got the <<36, 255>> key",
       );
     });
 
@@ -9494,6 +9534,15 @@ describe("Renderer", () => {
         renderedTexts("pre", [text("\n"), expression("\nx")]),
         ["\nx"],
       );
+    });
+
+    it("dropped before characters of several bytes", () => {
+      // <{"pre"}>\né€😀</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [text("\né€😀")]), ["é€😀"]);
+    });
+
+    it("empty text leaves no node", () => {
+      assert.deepStrictEqual(renderedTexts("pre", [text("")]), []);
     });
 
     it("no children", () => {
@@ -16109,6 +16158,20 @@ describe("Renderer", () => {
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.equal(children[0].text, "é");
       }
+    });
+
+    it("invalid text node with no line break to drop", () => {
+      // <{"textarea"}><<0xC3>>{<<0xA9>>}</{"textarea"}>
+      const {children} = render(
+        dynamicTag(Type.bitstring("textarea"), [
+          textNode(bytes(0xc3)),
+          expressionNode(bytes(0xa9)),
+        ]),
+      );
+
+      assert.equal(children.length, 1);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.equal(children[0].text, "é");
     });
 
     it("script", () => {

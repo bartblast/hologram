@@ -1123,6 +1123,8 @@ export default class Renderer {
     );
   }
 
+  // WARNING: must match value_dom_to_text/1 on the server: parts evaluate raw and
+  // concatenate, with no escaping.
   static valueDomToBitstring(valueDom) {
     // Early exit for empty case
     if (Type.isEmptyList(valueDom)) {
@@ -1859,7 +1861,8 @@ export default class Renderer {
   // name segment converts to the convention of the namespace it lands in. Nesting composes the
   // segments with hyphens, e.g. %{data: %{user_id: 1}} becomes "data-user-id".
   static #composeAttributeName(key, namePrefix) {
-    const segment = $.#validateSpreadKey($.toText(key)).replaceAll("_", "-");
+    const name = $.#validateSpreadKey($.toBitstring(key));
+    const segment = Bitstring.toDisplayText(name).replaceAll("_", "-");
 
     return namePrefix === null ? segment : `${namePrefix}-${segment}`;
   }
@@ -2280,26 +2283,32 @@ export default class Renderer {
       return childrenDom;
     }
 
-    // Cut from the bytes, since a character the text ends in the middle of can go on in the next node.
     const binary = Type.tupleGet(firstChild, 1);
-    const lineBreak = /^(\r\n|\n|\r)?/.exec(Bitstring.toDisplayText(binary))[0];
-    const keptByteCount = Bitstring.byteCount(binary) - lineBreak.length;
+    const text = Bitstring.toDisplayText(binary);
+    const lineBreakLength = /^(\r\n|\n|\r)?/.exec(text)[0].length;
 
-    return Type.list(
-      keptByteCount === 0
-        ? rest
-        : [
-            Type.tuple([
-              Type.tupleGet(firstChild, 0),
-              Bitstring.takeChunk(
-                binary,
-                8 * lineBreak.length,
-                8 * keptByteCount,
-              ),
-            ]),
-            ...rest,
-          ],
-    );
+    if (text.length === lineBreakLength) {
+      return Type.list(rest);
+    }
+
+    if (lineBreakLength === 0) {
+      return childrenDom;
+    }
+
+    // A binary that isn't valid UTF-8 is cut from its bytes, since a character it ends in the middle of
+    // can go on in the next node.
+    const keptBinary = Bitstring.isText(binary)
+      ? Type.bitstring(text.slice(lineBreakLength))
+      : Bitstring.takeChunk(
+          binary,
+          8 * lineBreakLength,
+          8 * (Bitstring.byteCount(binary) - lineBreakLength),
+        );
+
+    return Type.list([
+      Type.tuple([Type.tupleGet(firstChild, 0), keptBinary]),
+      ...rest,
+    ]);
   }
 
   // Based on duplicate_ref_message/3
@@ -2721,9 +2730,7 @@ export default class Renderer {
   // or keyword list entry value is simply a raw prop value, and doesn't compose a nested name.
   static #expandSpreadProps(value) {
     return $.#spreadEntries(value).map(([key, entryValue]) => {
-      const name = $.toBitstring(key);
-
-      $.#validateSpreadKey(Bitstring.toDisplayText(name));
+      const name = $.#validateSpreadKey($.toBitstring(key));
 
       return Type.tuple([
         name,
@@ -6476,9 +6483,9 @@ export default class Renderer {
   // written only as literal attributes. Silently not binding an intended event would be worse than
   // erroring here.
   static #validateSpreadKey(key) {
-    if (key.startsWith("$")) {
+    if (Bitstring.toDisplayText(key).startsWith("$")) {
       Interpreter.raiseArgumentError(
-        `event bindings can't be set through a spread, got the "${key}" key`,
+        `event bindings can't be set through a spread, got the ${Interpreter.inspect(key)} key`,
       );
     }
 
@@ -6784,8 +6791,8 @@ export default class Renderer {
     );
   }
 
-  // WARNING: must match value_dom_to_text/1 on the server: parts evaluate raw and
-  // concatenate, with no escaping.
+  // The text to show for what valueDomToBitstring() gives, with U+FFFD for each sequence that isn't
+  // valid UTF-8.
   static #valueDomToText(valueDom) {
     return Bitstring.toDisplayText(Renderer.valueDomToBitstring(valueDom));
   }
