@@ -3415,6 +3415,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         line: 1,
         mfa: {PageModule18, :template, 0},
         root: Hologram.Test.Fixtures.Entity.Module1,
+        start: Hologram.Test.Fixtures.Entity.Module1,
         steps: []
       }
 
@@ -3556,6 +3557,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         line: 1,
         mfa: {page_module, :template, 0},
         root: Entity1,
+        start: Entity1,
         steps: []
       }
 

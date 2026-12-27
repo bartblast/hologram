@@ -2751,6 +2751,7 @@ defmodule Hologram.CompilerTest do
         line: 1,
         mfa: {PageModule18, :template, 0},
         root: Entity1,
+        start: Entity1,
         steps: []
       }
 

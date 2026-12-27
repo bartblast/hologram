@@ -142,16 +142,17 @@ defmodule Hologram.Query.Stage do
   # A Hologram.Query.Placeholder struct exists only for the build's chain check
   # (Hologram.Compiler.QueryChains), which replays the queries browser code writes through these
   # stages with one wherever a value is pinned, since the value only exists at run time. In a value
-  # position - bare, as an operator-tuple operand, or as a membership list element - the triple
-  # stores a {:placeholder, name} leaf instead of a concrete value, and value validation is skipped
-  # (the concrete value is validated when the query is built with it at run time). An ordering
-  # comparison with a placeholder operand still requires an orderable attribute. A placeholder also
-  # stands where a filtered attribute's name goes ([{placeholder, value}]), an ordering key or
-  # direction goes, or a view bound goes, storing a leaf in its place and skipping the checks that
-  # would need a concrete one. A placeholder-keyed predicate leaves its operand unchecked too - the
-  # attribute's type is unknown, so nothing about the operand can be judged against it. The check
-  # never runs such a term, and the database executor and the reference interpreter refuse one
-  # (see assert_no_placeholders!/1).
+  # position - bare, as an operator-tuple operand, as a membership list element, or as an end of a
+  # range - the triple stores a {:placeholder, name} leaf instead of a concrete value, and value
+  # validation is skipped (the concrete value is validated when the query is built with it at run
+  # time). An ordering comparison with a placeholder operand still requires an orderable attribute,
+  # and a range with a placeholder end an integer one. A placeholder also stands where a filtered
+  # attribute's name goes ([{placeholder, value}]), an ordering key or direction goes, or a view
+  # bound goes, storing a leaf in its place and skipping the checks that would need a concrete one. A
+  # placeholder-keyed predicate leaves its operand unchecked too - the attribute's type is unknown,
+  # so nothing about the operand can be judged against it, and a range there keeps its ends as they
+  # are. The check never runs such a term, and the database executor and the reference interpreter
+  # refuse one (see assert_no_placeholders!/1).
   #
   # Every concrete value an attribute is compared with - by equality, by an ordering operator, as a
   # membership list element or a range bound - fits the type of what the name reads, as
@@ -1105,6 +1106,21 @@ defmodule Hologram.Query.Stage do
     end
   end
 
+  # A range as it was written, an end only the run knows as its pin.
+  defp inspect_range(%Range{first: first, last: last} = range) do
+    if is_struct(first, Placeholder) or is_struct(last, Placeholder) do
+      "#{inspect_range_end(first)}..#{inspect_range_end(last)}"
+    else
+      inspect(range)
+    end
+  end
+
+  defp inspect_range_end(%Placeholder{name: :pinned}), do: "^(...)"
+
+  defp inspect_range_end(%Placeholder{name: name}), do: "^#{name}"
+
+  defp inspect_range_end(value), do: inspect(value)
+
   defp integer_names(definitions) do
     definitions
     |> Enum.filter(fn {_name, type, _opts} -> type == :integer end)
@@ -1460,7 +1476,10 @@ defmodule Hologram.Query.Stage do
   defp predicate_triples!(name, %Range{} = range, entity_type, _scope) do
     validate_membership_range!(range, name, entity_type)
 
-    [{name, :>=, range.first}, {name, :<=, range.last}]
+    [
+      {name, :>=, placeholder_operand(range.first)},
+      {name, :<=, placeholder_operand(range.last)}
+    ]
   end
 
   defp predicate_triples!(name, %Placeholder{name: placeholder_name}, _entity_type, _scope) do
@@ -2503,7 +2522,7 @@ defmodule Hologram.Query.Stage do
     if type != :integer do
       raise MisuseError,
         message:
-          "range #{inspect(range)} requires an integer attribute - attribute #{inspect_name(name)} in #{inspect(entity_type)} has type #{inspect(type)}"
+          "range #{inspect_range(range)} requires an integer attribute - attribute #{inspect_name(name)} in #{inspect(entity_type)} has type #{inspect(type)}"
     end
 
     if range.step != 1 do
@@ -2512,7 +2531,8 @@ defmodule Hologram.Query.Stage do
           "stepped range #{inspect(range)} for attribute #{inspect_name(name)} is not supported - membership ranges use step 1"
     end
 
-    if Range.size(range) == 0 do
+    # An end only the run knows says nothing about the size.
+    if is_integer(range.first) and is_integer(range.last) and Range.size(range) == 0 do
       raise MisuseError,
         message:
           "range #{inspect(range)} for attribute #{inspect_name(name)} is empty - it would match nothing"

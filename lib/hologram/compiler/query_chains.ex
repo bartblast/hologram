@@ -11,11 +11,19 @@ defmodule Hologram.Compiler.QueryChains do
   # whole query as literals, but for the values pinned in it, which only exist at run time. A pinned
   # value stands in as a `Hologram.Query.Placeholder` wherever the stages take one - a compared value
   # or an operand, a membership list element, a filtered attribute's name, a sort key or direction,
-  # a take, skip or page bound - and the stages check everything around it. Anything else that only
-  # exists at run time, like a whole predicate list or include spec, ends the chain at that step:
-  # the steps before it are checked, the rest is left to the check the query meets when it runs
-  # (see `Hologram.Component.Derived.QueryCheck`). So whatever a stage refuses here is a real
-  # mistake, never a stand-in in a place it can't be, and is shown in the stage's own words.
+  # an end of a range, a take, skip or page bound, pagination options as a whole - and the stages
+  # check everything around it. Anything else that only exists at run time, like a whole predicate
+  # list, ends the chain at that step: the steps before it are checked, the rest is left to the check
+  # the query meets when it runs (see `Hologram.Component.Derived.QueryCheck`). So whatever a stage
+  # refuses here is a real mistake, never a stand-in in a place it can't be, and is shown in the
+  # stage's own words.
+  #
+  # An include is the exception. What it names changes nothing the other stages check, so a pinned
+  # one is left out and the chain goes on after it, and a list keeps the entries that are known.
+  #
+  # A query a module attribute holds is built when its module compiles, so the code holds it as a
+  # struct literal wherever the attribute is read. It is a chain's start as an entity module is, with
+  # the attribute's own stages already in it, and a chain with no steps where no stage is called on it.
   #
   # A query assembled across variables, helpers or a reduce has no chain with a literal root, and is
   # left to the run-time check.
@@ -26,6 +34,7 @@ defmodule Hologram.Compiler.QueryChains do
   alias Hologram.Commons.PLT
   alias Hologram.Compiler.IR
   alias Hologram.Component.Derived.QueryCheck
+  alias Hologram.Query
   alias Hologram.Query.Placeholder
   alias Hologram.Query.Stage
   alias Hologram.Reflection
@@ -61,18 +70,23 @@ defmodule Hologram.Compiler.QueryChains do
     trust: [1]
   }
 
-  @stage_modules [Hologram.Query, Stage]
+  @stage_modules [Query, Stage]
 
-  # What becomes of a value nothing is known to read.
-  @unread %{as_is?: false, db_read: nil}
+  # The field telling that a map literal is a query.
+  @struct_field {%IR.AtomType{value: :__struct__}, %IR.AtomType{value: Query}}
+
+  # What becomes of a value nothing is known to read. The line is that of the call it is handed to.
+  @unread %{as_is?: false, db_read: nil, line: nil}
 
   @typedoc """
   One query written as a chain of stage calls: the function of the browser code it is written in,
-  the entity module it starts from, each stage up to the first that holds something only known at
-  run time other than a pinned value, with its arguments after the query and its line, whether its
-  order is the one it is read in, the line of its first call, which a chain cut before any step
-  is told at, and the database read it is handed to, if any, with that call's line. A bare one is an
-  entity module handed to a database read with no stage.
+  what it starts from - an entity module, or the query a module attribute holds - and the entity
+  module it reads, each stage up to the first that holds something only known at run time other than
+  a pinned value, with its arguments after the query and its line, whether its order is the one it is
+  read in, the line of its first call, which a chain cut before any step is told at, and the database
+  read it is handed to, if any, with that call's line. A pinned include is no stage of it. A chain
+  with no stage call has the line of the call its start is handed to, if any. A bare one is an entity
+  module handed to a database read with no stage.
   """
   @type t :: %{
           bare?: boolean,
@@ -81,6 +95,7 @@ defmodule Hologram.Compiler.QueryChains do
           line: non_neg_integer | nil,
           mfa: mfa,
           root: module,
+          start: module | Query.t(),
           steps: [{atom, list, non_neg_integer | nil}]
         }
 
@@ -145,17 +160,17 @@ defmodule Hologram.Compiler.QueryChains do
   end
 
   # The query each stage of the chain has built so far, normalized, with the line of that stage -
-  # the root alone, at the chain's line, first. A stage's refusal raises here, at its line.
-  defp built_prefixes(%{line: chain_line, mfa: mfa, root: root, steps: steps}) do
-    root_term = apply_stage!(:normalize, [root], mfa, chain_line)
+  # the start alone, at the chain's line, first. A stage's refusal raises here, at its line.
+  defp built_prefixes(%{line: chain_line, mfa: mfa, start: start, steps: steps}) do
+    start_term = apply_stage!(:normalize, [start], mfa, chain_line)
 
     {prefixes, _query} =
-      Enum.map_reduce(steps, root, fn {function, args, line}, query ->
+      Enum.map_reduce(steps, start, fn {function, args, line}, query ->
         built = apply_stage!(function, [query | args], mfa, line)
         {{apply_stage!(:normalize, [built], mfa, line), line}, built}
       end)
 
-    [{root_term, chain_line} | prefixes]
+    [{start_term, chain_line} | prefixes]
   end
 
   defp refusal_line(prefixes, refusal, final_sort?, last_line) do
@@ -168,20 +183,35 @@ defmodule Hologram.Compiler.QueryChains do
 
   defp refusal(term, false = _final_sort?), do: QueryCheck.refusal(%{term | sort: []})
 
+  # The chain a query's start and the steps called on it make, for the given reader of its value.
+  defp chain(start, steps, mfa, reader) do
+    %{
+      bare?: false,
+      db_read: reader.db_read,
+      final_sort?: reader.as_is?,
+      line: reader.line,
+      mfa: mfa,
+      root: root(start),
+      start: start,
+      steps: steps
+    }
+  end
+
   # The steps of a chain, innermost first: each stage call's arguments after the query, as terms,
-  # up to the first call holding something a stand-in can't take.
-  defp chain_steps(calls) do
-    steps =
-      Enum.reduce_while(calls, [], fn call, steps ->
-        [_query | args] = call.args
+  # up to the first call holding something a stand-in can't take, without the pinned includes - and
+  # the calls from that one on, which are left unread.
+  defp chain_steps(calls, steps \\ [])
 
-        case step_args(call.function, args) do
-          {:ok, terms} -> {:cont, [{call.function, terms, call.line} | steps]}
-          :cut -> {:halt, steps}
-        end
-      end)
+  defp chain_steps([], steps), do: {Enum.reverse(steps), []}
 
-    {Enum.reverse(steps), Enum.drop(calls, length(steps))}
+  defp chain_steps([call | rest] = calls, steps) do
+    [_query | args] = call.args
+
+    case step_args(call.function, args) do
+      {:ok, terms} -> chain_steps(rest, [{call.function, terms, call.line} | steps])
+      :left_out -> chain_steps(rest, steps)
+      :cut -> {Enum.reverse(steps), calls}
+    end
   end
 
   # Alternatives are told by their shape, as the stages tell them: a list of lists. Any other list
@@ -229,7 +259,7 @@ defmodule Hologram.Compiler.QueryChains do
         :error -> placeholder(name)
       end
 
-    {name_term, value(value)}
+    {name_term, membership_value(value)}
   end
 
   defp entry(_ir), do: throw(:cut)
@@ -241,6 +271,21 @@ defmodule Hologram.Compiler.QueryChains do
       {name, value(value)}
     end
   end
+
+  # The entries of a pinned include spec that are known, if any.
+  defp known_includes!(%IR.ListType{data: entries}) do
+    known_terms =
+      Enum.flat_map(entries, fn entry ->
+        case literal(entry) do
+          {:ok, term} -> [term]
+          :error -> []
+        end
+      end)
+
+    if known_terms == [], do: throw(:left_out), else: known_terms
+  end
+
+  defp known_includes!(_spec), do: throw(:left_out)
 
   # A literal IR node as the term it spells, or :error for one only known at run time.
   defp literal(%IR.AtomType{value: value}), do: {:ok, value}
@@ -332,13 +377,67 @@ defmodule Hologram.Compiler.QueryChains do
 
   defp placeholder(_ir), do: %Placeholder{name: :pinned}
 
+  # What a membership is written in, bare or under its operator: a range with an end only the run
+  # knows as one holding a stand-in there, and any other value as value/1 reads it.
+  defp membership_value(ir) do
+    case pinned_range(ir) do
+      {:ok, range} -> range
+      :error -> value(ir)
+    end
+  end
+
   defp module_ir?(%IR.AtomType{value: value}), do: value not in [nil, true, false]
 
   defp module_ir?(_ir), do: false
 
+  # A range with an end only the run knows. Built as the struct, since Range.new/2 takes integers
+  # alone. One with a step other than 1 or an end that is a literal of another type is no range the
+  # stages could check, so it is an :error, and left to the run like any other pinned value.
+  defp pinned_range(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{value: Range},
+         function: :new,
+         args: [first, last | step]
+       })
+       when step in [[], [%IR.IntegerType{value: 1}]] do
+    ends = [value_or_placeholder(first), value_or_placeholder(last)]
+
+    if Enum.any?(ends, &is_struct(&1, Placeholder)) and
+         Enum.all?(ends, &(is_integer(&1) or is_struct(&1, Placeholder))) do
+      [first_term, last_term] = ends
+      {:ok, %Range{first: first_term, last: last_term, step: 1}}
+    else
+      :error
+    end
+  end
+
+  defp pinned_range(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{value: Stage},
+         function: :pinned_value,
+         args: [value]
+       }) do
+    pinned_range(value)
+  end
+
+  defp pinned_range(_ir), do: :error
+
   defp predicates!(%IR.ListType{data: entries}), do: Enum.map(entries, &entry/1)
 
   defp predicates!(_ir), do: throw(:cut)
+
+  # The query a module attribute expands to: a struct literal spelling every field. A struct written
+  # in place is a call of its module's __struct__/1 instead (see literal/1), and is no such query.
+  defp query_literal(%IR.MapType{data: fields} = ir) do
+    with true <- @struct_field in fields,
+         {:ok, %Query{entity: entity} = query} <- literal(ir),
+         true <- is_atom(entity) and entity not in [nil, true, false],
+         true <- Map.keys(query) == Map.keys(%Query{entity: entity}) do
+      {:ok, query}
+    else
+      _no_query -> :error
+    end
+  end
+
+  defp query_literal(_ir), do: :error
 
   defp raise_compile_error!({module, _function, _arity}, line, message) do
     raise Hologram.CompileError,
@@ -348,6 +447,10 @@ defmodule Hologram.Compiler.QueryChains do
   end
 
   defp reorders?(calls), do: Enum.any?(calls, &(&1.function in [:count, :sort]))
+
+  defp root(%Query{entity: entity}), do: entity
+
+  defp root(module), do: module
 
   # The calls of a chain from its innermost outwards, and its root - what the innermost call's query
   # is.
@@ -374,13 +477,29 @@ defmodule Hologram.Compiler.QueryChains do
 
   defp stage_call?(_ir), do: false
 
+  # What a chain with the given root starts from, or :error for one only known at run time.
+  defp start(ir) do
+    if module_ir?(ir), do: {:ok, ir.value}, else: query_literal(ir)
+  end
+
   defp step_args(function, args) do
     {:ok, step_terms(function, args)}
   catch
-    :cut -> :cut
+    result when result in [:cut, :left_out] -> result
   end
 
   defp step_terms(:filter, [predicates | hints]), do: [predicates!(predicates) | literals!(hints)]
+
+  # An include written empty stays, so that the stage refuses it.
+  defp step_terms(:include, [spec | hints]) do
+    spec_term =
+      case literal(spec) do
+        {:ok, term} -> term
+        :error -> known_includes!(spec)
+      end
+
+    [spec_term | literals!(hints)]
+  end
 
   defp step_terms(:sort, [%IR.AtomType{value: key} | hints]), do: [key | literals!(hints)]
 
@@ -402,6 +521,18 @@ defmodule Hologram.Compiler.QueryChains do
     ]
   end
 
+  # Options only the run knows as a whole are a page and a size only it knows.
+  defp step_terms(:paginate, [options]) do
+    case literal(options) do
+      {:ok, term} ->
+        [term]
+
+      :error ->
+        placeholder = placeholder(options)
+        [[page: placeholder, size: placeholder]]
+    end
+  end
+
   defp step_terms(function, [bound]) when function in [:skip, :take] do
     [value_or_placeholder(bound)]
   end
@@ -414,6 +545,10 @@ defmodule Hologram.Compiler.QueryChains do
   # stand-ins, or a stand-in for one only the run knows.
   # Any pair starting with an atom is an operator tuple to the stages, which refuse an unknown one,
   # except an attribute reference.
+  defp value(%IR.TupleType{data: [%IR.AtomType{value: :in}, operand]}) do
+    {:in, membership_value(operand)}
+  end
+
   defp value(%IR.TupleType{data: [%IR.AtomType{value: operator}, operand]})
        when operator != :attribute do
     {operator, value(operand)}
@@ -513,7 +648,7 @@ defmodule Hologram.Compiler.QueryChains do
          mfa,
          acc
        ) do
-    walk_value(query, mfa, acc, %{as_is?: true, db_read: {:line, call.line}})
+    walk_value(query, mfa, acc, %{as_is?: true, db_read: {:line, call.line}, line: call.line})
   end
 
   defp walk(
@@ -527,19 +662,40 @@ defmodule Hologram.Compiler.QueryChains do
        ) do
     id_acc = walk(id, mfa, acc)
 
-    walk_value(entity_type, mfa, id_acc, %{@unread | db_read: {:line, call.line}})
+    walk_value(entity_type, mfa, id_acc, %{
+      @unread
+      | db_read: {:line, call.line},
+        line: call.line
+    })
   end
 
   defp walk(%IR.RemoteFunctionCall{} = call, mfa, acc) do
     if stage_call?(call) do
       walk_query(call, mfa, acc, @unread)
     else
-      call
-      |> Map.from_struct()
-      |> Map.values()
-      |> walk(mfa, acc)
+      walk_args(call, mfa, walk(call.module, mfa, acc))
     end
   end
+
+  defp walk(%IR.LocalFunctionCall{} = call, mfa, acc), do: walk_args(call, mfa, acc)
+
+  defp walk(%IR.AnonymousFunctionCall{} = call, mfa, acc) do
+    walk_args(call, mfa, walk(call.function, mfa, acc))
+  end
+
+  # A pattern builds no query: a module attribute's query in one is only matched against.
+  defp walk(%clause_type{} = clause, mfa, acc)
+       when clause_type in [IR.Clause, IR.FunctionClause, IR.TryCatchClause] do
+    walk([clause.guards, clause.body], mfa, acc)
+  end
+
+  defp walk(%IR.MatchOperator{right: right}, mfa, acc), do: walk(right, mfa, acc)
+
+  defp walk(%IR.WithMatchClause{} = clause, mfa, acc) do
+    walk([clause.guards, clause.expression], mfa, acc)
+  end
+
+  defp walk(%IR.MapType{} = ir, mfa, acc), do: walk_unstaged(ir, mfa, acc, @unread)
 
   defp walk(list, mfa, acc) when is_list(list), do: Enum.reduce(list, acc, &walk(&1, mfa, &2))
 
@@ -557,6 +713,10 @@ defmodule Hologram.Compiler.QueryChains do
 
   defp walk(_ir, _mfa, acc), do: acc
 
+  defp walk_args(call, mfa, acc) do
+    Enum.reduce(call.args, acc, &walk_value(&1, mfa, &2, %{@unread | line: call.line}))
+  end
+
   # A derived field's body is the query the field reads, so the chain it ends with is read as is.
   defp walk_clause(
          %IR.FunctionClause{body: %IR.Block{expressions: expressions}} = clause,
@@ -564,9 +724,9 @@ defmodule Hologram.Compiler.QueryChains do
          acc
        )
        when expressions != [] do
-    acc = walk([clause.params, clause.guards], mfa, acc)
+    guards_acc = walk(clause.guards, mfa, acc)
 
-    walk_tail(expressions, mfa, acc, %{@unread | as_is?: derived_body?(mfa)})
+    walk_tail(expressions, mfa, guards_acc, %{@unread | as_is?: derived_body?(mfa)})
   end
 
   defp walk_clause(clause, mfa, acc), do: walk(clause, mfa, acc)
@@ -624,24 +784,16 @@ defmodule Hologram.Compiler.QueryChains do
   end
 
   # A match's value is its right-hand side's.
-  defp walk_value(%IR.MatchOperator{left: left, right: right}, mfa, acc, reader) do
-    walk_value(right, mfa, walk(left, mfa, acc), reader)
+  defp walk_value(%IR.MatchOperator{right: right}, mfa, acc, reader) do
+    walk_value(right, mfa, acc, reader)
   end
 
   defp walk_value(ir, mfa, acc, reader), do: walk_query(ir, mfa, acc, reader)
 
-  # The clauses of a case, a with's or a try's else or a try's catch: what each matches against is
-  # a value like any other, and its body is the value.
+  # The clauses of a case, a with's or a try's else or a try's catch: the body of each is the value.
   defp walk_clauses(clauses, mfa, acc, reader) do
     Enum.reduce(clauses, acc, fn clause, clause_acc ->
-      clause_acc =
-        clause
-        |> Map.from_struct()
-        |> Map.delete(:body)
-        |> Map.values()
-        |> walk(mfa, clause_acc)
-
-      walk_value(clause.body, mfa, clause_acc, reader)
+      walk_value(clause.body, mfa, walk(clause.guards, mfa, clause_acc), reader)
     end)
   end
 
@@ -657,27 +809,20 @@ defmodule Hologram.Compiler.QueryChains do
   defp walk_query(ir, mfa, acc, reader) do
     if stage_call?(ir) do
       {root, calls} = unwind(ir, [])
+      root_reader = %{reader | line: hd(calls).line}
 
       acc =
-        if module_ir?(root) do
-          {steps, unread_calls} = chain_steps(calls)
+        case start(root) do
+          {:ok, start} ->
+            {steps, unread_calls} = chain_steps(calls)
+            as_is? = reader.as_is? and not reorders?(unread_calls)
+            [chain(start, steps, mfa, %{root_reader | as_is?: as_is?}) | acc]
 
-          chain = %{
-            bare?: false,
-            db_read: reader.db_read,
-            final_sort?: reader.as_is? and not reorders?(unread_calls),
-            line: hd(calls).line,
-            mfa: mfa,
-            root: root.value,
-            steps: steps
-          }
-
-          [chain | acc]
-        else
-          # A chain built on a case's or a block's value reads that value as the chain does, unless
-          # a stage of the chain can sort it again.
-          root_reader = %{reader | as_is?: reader.as_is? and not reorders?(calls)}
-          walk_value(root, mfa, acc, root_reader)
+          :error ->
+            # A chain built on a case's or a block's value reads that value as the chain does, unless
+            # a stage of the chain can sort it again.
+            as_is? = reader.as_is? and not reorders?(calls)
+            walk_value(root, mfa, acc, %{root_reader | as_is?: as_is?})
         end
 
       Enum.reduce(calls, acc, fn %{args: [_query | args]}, inner_acc ->
@@ -688,23 +833,20 @@ defmodule Hologram.Compiler.QueryChains do
     end
   end
 
-  defp walk_unstaged(ir, mfa, acc, %{db_read: {:line, line}} = reader) do
-    if module_ir?(ir) do
-      chain = %{
-        bare?: true,
-        db_read: reader.db_read,
-        final_sort?: reader.as_is?,
-        line: line,
-        mfa: mfa,
-        root: ir.value,
-        steps: []
-      }
+  # A module attribute's query is a chain wherever it stands, and an entity module only where the
+  # database reads it.
+  defp walk_unstaged(%IR.MapType{data: fields} = ir, mfa, acc, reader) do
+    case query_literal(ir) do
+      {:ok, query} -> [chain(query, [], mfa, reader) | acc]
+      :error -> walk(fields, mfa, acc)
+    end
+  end
 
-      [chain | acc]
+  defp walk_unstaged(ir, mfa, acc, reader) do
+    if reader.db_read != nil and module_ir?(ir) do
+      [%{chain(ir.value, [], mfa, reader) | bare?: true} | acc]
     else
       walk(ir, mfa, acc)
     end
   end
-
-  defp walk_unstaged(ir, mfa, acc, _reader), do: walk(ir, mfa, acc)
 end
