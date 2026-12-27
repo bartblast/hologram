@@ -7860,10 +7860,11 @@ defmodule Hologram.Compiler do
   # stacktraces off the errors report none, so nothing is rendered. A protocol's dispatcher heads name
   # none of the given dropped implementations, like its compiled code.
   #
-  # A function with a pattern the client can't match gets none (see unmatchable_segment?/1): trying to
-  # match it would fail, and the error report would lose the message and the arguments too.
-  # TODO: in #2484 (sizes) and #866 (computed sizes, UTF-16 and UTF-32), render these heads too, and give
-  # their functions edges to what the sizes call (see CallGraph.build_beam_module/4).
+  # A function with a pattern the clause head matcher of the error reports can't match gets none (see
+  # unmatchable_segment?/1): trying to match it would fail, and the error report would lose the message
+  # and the arguments too. The compiled code itself matches these patterns.
+  # TODO: in #3020, render these heads too, and give their functions edges to what the sizes call (see
+  # CallGraph.build_beam_module/4).
   defp render_compiled_clause_heads(module, functions, dropped_impls, ir_plt) do
     with true <- Reflection.alias?(module) and Hologram.client_stacktraces?(),
          {:ok, module_def} <- PLT.get(ir_plt, module) do
@@ -8421,8 +8422,9 @@ defmodule Hologram.Compiler do
   defp template_ref_components({_kind, parts}),
     do: Enum.flat_map(parts, &template_ref_components/1)
 
-  # Whether a bitstring pattern anywhere in the given IR has a segment the client can't match yet: one
-  # with a size that isn't a literal, or a UTF-16 or UTF-32 one.
+  # Whether a bitstring pattern anywhere in the given IR has a segment the clause head matcher of the
+  # error reports can't match yet: one with a size that isn't a literal, or a UTF-16 or UTF-32 one. The
+  # compiled code itself matches them.
   defp unmatchable_segment?(%IR.BitstringSegment{value: value, modifiers: modifiers}) do
     size = modifiers[:size]
 
