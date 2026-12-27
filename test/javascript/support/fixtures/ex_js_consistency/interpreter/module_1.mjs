@@ -1,10 +1,11 @@
 "use strict";
 
-import Interpreter from "../../../../../../assets/js/interpreter.mjs";
+import {defineFunctionFixture} from "../../../helpers.mjs";
+
 import Type from "../../../../../../assets/js/type.mjs";
 
 export function defineModule1Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module1",
     "my_public_fun",
     1,
@@ -20,7 +21,7 @@ export function defineModule1Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module1",
     "my_public_fun",
     2,
@@ -36,7 +37,7 @@ export function defineModule1Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module1",
     "my_private_fun",
     2,

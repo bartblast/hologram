@@ -24,7 +24,7 @@ defineRuntimeGlobals();
 
 describe("Erlang_Erts_Debug", () => {
   const buildCapture = (name, {module = ":lists", arity = 2} = {}) =>
-    Type.functionCapture(module, name, arity, [], contextFixture());
+    Type.functionCapture(module, name, arity, contextFixture());
 
   const buildFun = (env) =>
     Type.compiledFunction(
@@ -212,7 +212,7 @@ describe("Erlang_Erts_Debug", () => {
 
     it("external fun", () => {
       assertFlatSize(
-        Type.functionCapture(":lists", "map", 2, [], contextFixture()),
+        Type.functionCapture(":lists", "map", 2, contextFixture()),
         2,
       );
     });
@@ -226,22 +226,6 @@ describe("Erlang_Erts_Debug", () => {
         buildFun([Type.integer(42), Type.list([Type.integer(1)])]),
         6,
       );
-    });
-
-    it("interpreted fun", () => {
-      const context = contextFixture({
-        vars: {x: Type.integer(42), y: Type.list([Type.integer(1)])},
-      });
-
-      assertFlatSize(Type.anonymousFunction(0, [], context), 6);
-    });
-
-    it("interpreted fun made in the same expression as a match", () => {
-      const context = contextFixture({
-        vars: {x: Type.integer(42), __matched__: {x: Type.integer(42)}},
-      });
-
-      assertFlatSize(Type.anonymousFunction(0, [], context), 3);
     });
 
     it("local pid", () => {

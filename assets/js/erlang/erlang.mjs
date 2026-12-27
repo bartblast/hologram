@@ -623,7 +623,7 @@ const Erlang = {
       writeUint32(env.length);
       encodeAtom(module);
 
-      // The BEAM reads both only as 32-bit integers, and an interpreted fun's can be larger.
+      // The BEAM reads both only as signed 32-bit integers, and oldUniq is an unsigned one.
       encodeInteger(Type.integer(oldIndex | 0));
       encodeInteger(Type.integer(oldUniq | 0));
 
@@ -959,51 +959,27 @@ const Erlang = {
   // newUniq and env may be the fun's own storage, so callers must not mutate them.
   // Start _fun_identity/1
   "_fun_identity/1": (fun) => {
-    const isCompiled = fun.lambda !== null;
-
-    // An interpreted fun has no index and uniq of its own, so both are derived from fun.uniq, a
-    // unique integer for this fun (from ERTS.funSequence). In Erlang, index is a per-module index
-    // into the fun table, and uniq is calculated from compiled code.
-    // TODO: When hot code reloading is implemented, index should be a per-module index, and
-    // uniq should be based on compiled code hash.
-    const index = isCompiled ? fun.index : fun.uniq;
-    const oldIndex = isCompiled ? (fun.oldIndex ?? fun.index) : fun.uniq;
-    const oldUniq = isCompiled ? fun.oldUniq : fun.uniq;
-
     // The BEAM's new_uniq is the MD5 of the module, which a compiled fun carries. A fun without one
-    // (an interpreted fun or a compiled fun built by hand) gets one derived from its identity.
+    // (built by hand) gets one derived from its identity.
     let newUniq;
 
-    if (isCompiled && fun.newUniq !== null) {
+    if (fun.newUniq !== null) {
       newUniq = Bitstring.toBytes(fun.newUniq);
     } else {
       newUniq = new Uint8Array(16);
+
       const dataView = new DataView(newUniq.buffer);
-
-      if (isCompiled) {
-        dataView.setBigInt64(0, BigInt(index));
-      }
-
-      dataView.setBigInt64(8, BigInt(oldUniq));
-    }
-
-    let env = fun.env;
-
-    if (!isCompiled) {
-      // A fun made in the same expression as a match, like {x = 1, fn -> 2 end}, also holds the
-      // runtime's own record of the variables matched so far, which isn't a term.
-      const {__matched__: _matched, ...vars} = fun.context.vars;
-      env = Object.values(vars);
+      dataView.setBigInt64(0, BigInt(fun.index));
+      dataView.setBigInt64(8, BigInt(fun.oldUniq));
     }
 
     return {
-      // A fun defined outside of any module has none.
-      module: fun.context.module ?? Type.nil(),
-      index,
-      oldIndex,
+      module: fun.context.module,
+      index: fun.index,
+      oldIndex: fun.oldIndex ?? fun.index,
       newUniq,
-      oldUniq,
-      env,
+      oldUniq: fun.oldUniq,
+      env: fun.env,
     };
   },
   // End _fun_identity/1
@@ -1358,17 +1334,11 @@ const Erlang = {
         return;
       }
 
-      // TODO: remove the fallbacks with the old compiler in #2300. Its funs have no index, old uniq
-      // or ordered env, so they hash by their module and uniq.
-      const env = fun.env ?? [];
-      const index = fun.index ?? fun.uniq;
-      const oldUniq = fun.oldUniq ?? fun.uniq;
-
-      mix(10, env.length);
+      mix(10, fun.env.length);
       mixAtom(fun.context.module);
-      mix(2, index);
-      mix(2, oldUniq);
-      pushReversed(env);
+      mix(2, fun.index);
+      mix(2, fun.oldUniq);
+      pushReversed(fun.env);
     };
 
     const walkList = (list) => {
@@ -1647,17 +1617,11 @@ const Erlang = {
         return;
       }
 
-      // TODO: remove the fallbacks with the old compiler in #2300. Its funs have no index, old uniq
-      // or ordered env, so they hash by their module and uniq.
-      const env = fun.env ?? [];
-      const index = fun.index ?? fun.uniq;
-      const oldUniq = fun.oldUniq ?? fun.uniq;
-
       const moduleHash = Erlang["_atom_hash/1"](fun.context.module);
 
-      hash = mixWords(hash, env.length, moduleHash, 1);
-      hash = mixWords(hash, index, oldUniq, 1);
-      pushReversed(env);
+      hash = mixWords(hash, fun.env.length, moduleHash, 1);
+      hash = mixWords(hash, fun.index, fun.oldUniq, 1);
+      pushReversed(fun.env);
     };
 
     const walkList = (list) => {
@@ -3454,8 +3418,7 @@ const Erlang = {
   },
   // End async apply/2
 
-  // :erlang.apply/3 calls are encoded as Interpreter.callNamedFuntion() calls.
-  // See: https://github.com/bartblast/hologram/blob/4e832c722af7b0c1a0cca1c8c08287b999ecae78/lib/hologram/compiler/encoder.ex#L559
+  // Compiled code calls it through Interpreter.applySync(), or Interpreter.asyncApply() when it waits.
   // Start apply/3
   "apply/3": (module, fun, args) => {
     Interpreter.prepareApply(module, fun, args);
@@ -5873,17 +5836,8 @@ const Erlang = {
 
     const identity = Erlang["_fun_identity/1"](fun);
 
-    let name;
-
-    if (fun.name !== null) {
-      name = Type.atom(fun.name);
-    } else if (fun.lambda !== null) {
-      // A compiled fun whose code the page doesn't hold, as on the BEAM with its module unloaded.
-      name = Type.list();
-    } else {
-      // A fun defined outside of any function definition carries no name.
-      name = Type.atom("");
-    }
+    // A fun whose code the page doesn't hold has no name, as on the BEAM with its module unloaded.
+    const name = fun.name === null ? Type.list() : Type.atom(fun.name);
 
     const info = {
       pid: ERTS.INIT_PID,

@@ -8,9 +8,9 @@ import Type from "../type.mjs";
 // Renders a stacktrace as Elixir renders it. Ported rather than transpiled
 // because the transpiled form costs milliseconds per frame - a frame is a
 // handful of interpolations, and each one is a String.Chars dispatch several
-// interpreted calls deep - and because the branch reading the calling process's
-// own stacktrace pulls Process.info/2 and the whole Enumerable.slice family
-// into every bundle for a call the client can't make.
+// calls deep - and because the branch reading the calling process's own
+// stacktrace pulls Process.info/2 and the whole Enumerable.slice family into
+// every bundle for a call the client can't make.
 //
 // What each frame reads as is worked out in Stacktrace. Putting each on a line
 // of its own is all this adds.

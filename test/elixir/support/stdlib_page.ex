@@ -99,7 +99,6 @@ defmodule Hologram.Test.StdlibPage do
 
     call_graph =
       CallGraph.start(
-        beam_elixir_modules: :all,
         erlang_info_plt: erlang_info_plt,
         erlang_js_dir: Path.join(@js_dir, "erlang"),
         module_info_plt: module_info_plt,
@@ -160,7 +159,7 @@ defmodule Hologram.Test.StdlibPage do
     Compiler.build_missing_ir!(ir_plt, ir_modules)
 
     functions_js =
-      Compiler.build_page_js(mfas, ir_plt, PLT.start(supervisor: sup), mfa_sets,
+      Compiler.build_page_js(mfas, ir_plt, mfa_sets,
         erlang_info_plt: erlang_info_plt,
         js_dir: @js_dir,
         module_info_plt: module_info_plt

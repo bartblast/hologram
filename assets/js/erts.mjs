@@ -128,12 +128,6 @@ export default class ERTS {
   // Entries are released once no ref for them is in memory (see RefTable).
   static regexPatternRegistry = RegexPatternRegistry;
 
-  // Sequence for anonymous function `uniq` field.
-  // Used to derive fun_info/1 fields: index, new_index, uniq, new_uniq.
-  // In Erlang, index/new_index are per-module indices, and uniq/new_uniq are
-  // calculated from compiled code; here we use a global sequence for all.
-  static funSequence = new Sequence();
-
   static graphemeSegmenter = new Intl.Segmenter(undefined, {
     granularity: "grapheme",
   });
@@ -157,10 +151,10 @@ export default class ERTS {
   // :erlang._local_term_hash/1.
   static localTermHashSeed = Utils.randomUint32();
 
-  // Where each module's code lives, keyed by module name - the application that
-  // owns it and its source file, which stacktrace frames render. Filled per
-  // bundle, so the runtime and each page contribute their own modules, and left
-  // empty when client stacktraces are disabled.
+  // The application that owns each module, keyed by module name, which
+  // stacktrace frames render. Filled per bundle, so the runtime and each page
+  // contribute their own modules, and left empty when client stacktraces are
+  // disabled.
   static moduleMetadata = {};
 
   static nodeTable = NodeTable;

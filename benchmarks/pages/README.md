@@ -53,7 +53,7 @@ Each load gets a window 800 by 600 pixels, narrow enough that a page's drawer me
 
 Sizes count the Hologram bundles a page loads, the files under `/hologram/`: the runtime, the page bundle and any chunk bundles. Other scripts and styles don't count.
 
-Timings are taken on the pages whose scenario entry has steps or a nav link. Before each such load, the browser puts an array at `globalThis.Hologram.timings`, where the runtime then records how long each action and render took. The runtime records nothing without that array, and it turns its per-function profiling off while it records, so the logging never counts. Each load runs the page's steps, then clicks its nav link when it has one. The measurements of a load:
+Timings are taken on the pages whose scenario entry has steps or a nav link. Before each such load, the browser puts an array at `globalThis.Hologram.timings`, where the runtime then records how long each action and render took. The runtime records nothing without that array. Each load runs the page's steps, then clicks its nav link when it has one. The measurements of a load:
 
 1. `first load`: from the start of the navigation to the end of the boot render.
 2. `boot render`: the boot render.

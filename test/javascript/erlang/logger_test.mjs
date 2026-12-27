@@ -3,6 +3,7 @@
 import {
   assert,
   assertConsoleErrorReported,
+  clauseFunFixture,
   defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
@@ -23,7 +24,7 @@ const tuple = Type.tuple;
 const emptyMap = Type.map();
 
 function buildFun(arity, callback) {
-  return Type.anonymousFunction(
+  return clauseFunFixture(
     arity,
     [
       {

@@ -1892,13 +1892,11 @@ const Erlang_Ets = {
       }
 
       // The same module and numbers as :erlang._fun_identity/1 gives.
-      const isCompiled = fun.lambda !== null;
-      const module = fun.context.module ?? Type.nil();
-      const oldIndex = isCompiled ? (fun.oldIndex ?? fun.index) : fun.uniq;
-      const oldUniq = isCompiled ? fun.oldUniq : fun.uniq;
+      const moduleName = Type.atomToString(fun.context.module);
+      const oldIndex = fun.oldIndex ?? fun.index;
 
       // The module name is never quoted here.
-      return `#Fun<${Type.atomToString(module)}.${oldIndex}.${oldUniq}>`;
+      return `#Fun<${moduleName}.${oldIndex}.${fun.oldUniq}>`;
     };
 
     // Mirrors is_printable_string(). A list prints as a string when all its items, the ones past
