@@ -1022,8 +1022,15 @@ describe("RegexInterpreter", () => {
         });
       });
 
-      // The lowest limits that PCRE2 matches with
-      for (const [source, subject, matchLimit, matchLimitRecursion] of [
+      // The lowest limits that PCRE2 matches with, and the matched text when it isn't the
+      // whole subject
+      for (const [
+        source,
+        subject,
+        matchLimit,
+        matchLimitRecursion,
+        matched = subject,
+      ] of [
         ["a{3}b", "aaab", 2, 2],
         ["a++b", "aaab", 2, 2],
         ["a+b", "aaab", 3, 3],
@@ -1044,12 +1051,12 @@ describe("RegexInterpreter", () => {
         ["(?>a+)b", "aaab", 4, 4],
         ["x|y|ab", "ab", 4, 2],
         ["(*UTF)x|y|ab", "ab", 4, 2],
-        ["(?=ab)a", "ab", 3, 3],
-        ["(?!b)a", "ab", 3, 3],
-        ["(?<=a)b", "ab", 3, 3],
-        ["(?<=a?)b", "ab", 5, 5],
+        ["(?=ab)a", "ab", 3, 3, "a"],
+        ["(?!b)a", "ab", 3, 3, "a"],
+        ["(?<=a)b", "ab", 3, 3, "b"],
+        ["(?<=a?)b", "ab", 5, 5, "b"],
         ["(a)(?1)b", "aab", 4, 4],
-        ["(?(?=a)a|b)", "ab", 3, 3],
+        ["(?(?=a)a|b)", "ab", 3, 3, "a"],
         ["a(*PRUNE)(*MARK:x)b", "ab", 4, 4],
       ]) {
         it(`needs the same limits as PCRE2 for ${source}`, () => {
@@ -1057,7 +1064,12 @@ describe("RegexInterpreter", () => {
             matchFull(source, subject, {...opts, reportErrors: true})
               ?.limitError;
 
-          assert.isUndefined(limitError({matchLimit, matchLimitRecursion}));
+          const {start, end} = match(source, subject, {
+            matchLimit,
+            matchLimitRecursion,
+          });
+
+          assert.equal(subject.slice(start, end), matched);
 
           assert.equal(limitError({matchLimit: matchLimit - 1}), "match_limit");
 
