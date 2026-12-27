@@ -164,7 +164,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.OtpTargets
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
-  alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.JsCode
 
   @families [
     Instructions.Moves,
@@ -196,7 +196,7 @@ defmodule Hologram.Compiler.Bytecode do
     * `:async_mfas` - the build's async set, the functions that wait for what they call (default:
       none). A function of the module in it is compiled in waiting mode as its only version: an
       async JS function that awaits the functions of the set it calls, the waiting versions of
-      other functions (see `Hologram.Compiler.Encoder.encode_waiting_remote_call/4`), funs and
+      other functions (see `Hologram.Compiler.JsCode.encode_waiting_remote_call/4`), funs and
       apply. Outside waiting mode, apply raises when the function it calls returns a promise.
     * `:copy_mfas` - the functions the bundle holds a waiting version of besides their plain one,
       from the build's copy set (default: none). Each function of the output in it and not in the
@@ -278,9 +278,9 @@ defmodule Hologram.Compiler.Bytecode do
   code only some option values need has a sign of it among its calls (see
   `Hologram.Compiler.Bytecode.OptionCalls`). With pausable execution on, a function that names a
   server the client starts on demand, like `kernel_sup`, also calls the function that starts it (see
-  `Hologram.Compiler.Bytecode.OnDemandServers`), and one that starts a server or holds child specs
-  also calls what OTP then runs, when the instructions show it (see
-  `Hologram.Compiler.Bytecode.OtpTargets`).
+  `Hologram.Compiler.Bytecode.OnDemandServers`), and one that starts a server, makes a running one
+  switch to another module or holds child specs also calls what OTP then runs, when the instructions
+  show it (see `Hologram.Compiler.Bytecode.OtpTargets`).
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
   than `Hologram.Compiler.Bytecode.UnsupportedError` is a bug in the compiler and is raised.
@@ -1057,6 +1057,6 @@ defmodule Hologram.Compiler.Bytecode do
   defp encode_atom(atom) do
     atom
     |> Atom.to_string()
-    |> Encoder.encode_as_string()
+    |> JsCode.encode_as_string()
   end
 end

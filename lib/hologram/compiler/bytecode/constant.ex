@@ -5,7 +5,7 @@ defmodule Hologram.Compiler.Bytecode.Constant do
 
   alias Hologram.Compiler.Bytecode.SmallIntegers
   alias Hologram.Compiler.Bytecode.UnsupportedError
-  alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.JsCode
   alias Hologram.NativeRecord
   alias Hologram.Regex, as: HologramRegex
 
@@ -32,12 +32,12 @@ defmodule Hologram.Compiler.Bytecode.Constant do
   end
 
   def encode(term) when is_atom(term) do
-    "Type.atom(#{Encoder.encode_as_string(Atom.to_string(term))})"
+    "Type.atom(#{JsCode.encode_as_string(Atom.to_string(term))})"
   end
 
   def encode(term) when is_binary(term) do
     if String.valid?(term) do
-      "Type.bitstring(#{Encoder.encode_as_string(term)})"
+      "Type.bitstring(#{JsCode.encode_as_string(term)})"
     else
       encode_hex(term)
     end

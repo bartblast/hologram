@@ -106,7 +106,6 @@ describe("Elixir_Protocol_UndefinedError", () => {
         "String",
         "contains?",
         2,
-        [],
         contextFixture(),
       );
 

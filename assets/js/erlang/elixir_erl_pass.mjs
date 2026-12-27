@@ -10,8 +10,7 @@ import Type from "../type.mjs";
 // What the Elixir compiler makes of the dot operator when it can't tell a map from a module. These are
 // ported for the bundle size: compiled, they bring in :io_lib.format/2, which added 58 KB (Brotli) to
 // the runtime of the pages benchmark. They only need it to warn about a map.field call on a module and
-// a module.function() call on a map. The client doesn't warn, like the dot operator of code encoded
-// from IR.
+// a module.function() call on a map. The client doesn't warn.
 
 const Erlang_Elixir_Erl_Pass = {
   // Start no_parens_remote/2

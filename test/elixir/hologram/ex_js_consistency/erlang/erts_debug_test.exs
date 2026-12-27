@@ -243,8 +243,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsDebugTest do
       assert_flat_size(remote_ref(3, node()), 5)
     end
 
-    # The client-only tests of tries with a known shape and of interpreted funs have no counterpart
-    # here.
+    # The client-only tests of tries with a known shape have no counterpart here.
 
     # OTP 28 has no native records.
     if String.to_integer(System.otp_release()) >= 29 do

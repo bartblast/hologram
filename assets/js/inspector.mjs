@@ -255,22 +255,10 @@ export default class Inspector {
       return `&${Inspector.inspectAtom(module)}.${functionName}/${term.arity}`;
     }
 
-    if (term.lambda !== null) {
-      Interpreter.resolveCompiledFun(term);
+    Interpreter.resolveCompiledFun(term);
 
-      const place = Interpreter.compiledFunctionPlace(term);
-      return `#Function<${term.index}.${term.oldUniq}/${term.arity} in ${place}>`;
-    }
-
-    const moduleName = Interpreter.moduleExName(term.context.module);
-
-    // The two numbers are the fun's index and the uniq of the code it was
-    // defined in, taken from the same source :erlang.fun_info/1 reports them.
-    const id = `${term.uniq}.${term.uniq}`;
-
-    const definition = Interpreter.anonymousFunctionDefinition(term);
-
-    return `#Function<${id}/${term.arity} in ${moduleName}${definition}>`;
+    const place = Interpreter.compiledFunctionPlace(term);
+    return `#Function<${term.index}.${term.oldUniq}/${term.arity} in ${place}>`;
   }
 
   // Mirrors Elixir's Inspect.Float: whole floats from 1.0 up to (not including)

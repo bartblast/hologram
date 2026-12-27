@@ -4,6 +4,7 @@ import {
   assertCallbackCantWaitError,
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
+  clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
   sinon,
@@ -780,7 +781,7 @@ describe("Elixir_IO", () => {
       // Unit tests run with client stacktraces off, where the bundle has no apps of modules, so no
       // entry has one. On the server MyModule has none either.
       it("stacktrace", () => {
-        const fun = Type.functionCapture("String", "length", 1, [], {});
+        const fun = Type.functionCapture("String", "length", 1, {});
 
         const stacktrace = list([
           frame,
@@ -1376,7 +1377,7 @@ describe("Elixir_IO", () => {
 
       messageBody = sinon.stub().returns(message);
 
-      messageFun = Type.anonymousFunction(
+      messageFun = clauseFunFixture(
         0,
         [{params: () => [], guards: [], body: messageBody}],
         contextFixture(),

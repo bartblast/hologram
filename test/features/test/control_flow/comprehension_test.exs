@@ -3,17 +3,7 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
 
   alias HologramFeatureTests.ControlFlow.ComprehensionPage
 
-  # IMPORTANT!
-  # Each feature test has a related JavaScript test in test/javascript/interpreter_test.mjs
-  # (comprehension() and comprehensionReduce() sections)
-  # and a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/comprehension_test.exs.
-  # Always update all three together.
-  #
-  # The mirroring is not complete yet - this file covers only the dependent-generator,
-  # position-sensitive-filter, bitstring generator, and reducer tests.
-
-  # TODO: mirror the remaining behavioral tests from the comprehension()
-  # and comprehensionReduce() sections of test/javascript/interpreter_test.mjs:
+  # TODO: cover the remaining behaviors:
   # - enumerable generator: generates combinations of enumerables items
   # - enumerable generator: ignores enumerable items that don't match the pattern
   # - bitstring generator: matches segments narrower than a byte

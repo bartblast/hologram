@@ -5,6 +5,7 @@ import {
   assertBatchLimit,
   assertBoxedError,
   buildCantWaitErrorMsg,
+  clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
   sinon,
@@ -3538,7 +3539,7 @@ describe("Elixir_Hologram_DB", () => {
 
     // A zero-arity function as transpiled app code hands one over.
     const fun = (body) =>
-      Type.anonymousFunction(
+      clauseFunFixture(
         0,
         [{params: (_context) => [], guards: [], body}],
         contextFixture(),
@@ -3883,7 +3884,7 @@ describe("Elixir_Hologram_DB", () => {
     const held = () => Model.box(TASK, LocalDatabase.getRow(TASK, ID_2));
 
     const fun = (body) =>
-      Type.anonymousFunction(
+      clauseFunFixture(
         0,
         [{params: (_context) => [], guards: [], body}],
         contextFixture(),
@@ -4138,7 +4139,7 @@ describe("Elixir_Hologram_DB", () => {
       );
 
     const fun = (body) =>
-      Type.anonymousFunction(
+      clauseFunFixture(
         0,
         [{params: (_context) => [], guards: [], body}],
         contextFixture(),

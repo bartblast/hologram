@@ -9,6 +9,7 @@ import Interpreter from "./interpreter.mjs";
 // The import cycle type -> persistent_map -> key_order/key_hash -> type is safe because no
 // top-level code in persistent_map/ calls Type. Keep it that way: no module this file imports,
 // directly or not, may call Type.map() while loading.
+import KeyHash from "./persistent_map/key_hash.mjs";
 import PersistentMap from "./persistent_map/persistent_map.mjs";
 
 const TERM_TYPES = new Set([
@@ -131,43 +132,6 @@ export default class Type {
 
   static alias(aliasStr) {
     return Type.atom(`Elixir.${aliasStr}`);
-  }
-
-  // name is the identity the BEAM gives a function defined inside another one,
-  // e.g. "-my_fun/1-fun-0-". The compiler emits it, so a function built by the
-  // client runtime rather than by transpiled code carries none.
-  // asyncClauses is the waiting body a closure built in waiting code carries, which
-  // Interpreter.asyncCallAnonymousFunction() runs, while JavaScript and the ports run clauses.
-  // frameArity is the arity in the function's stacktrace frame, where the BEAM also counts the
-  // outer variables the function uses. It is null for a function whose body runs without a frame of
-  // its own: one called right where it's written with only simple args, or with any args when it's
-  // a capture whose module is in a variable.
-  static anonymousFunction(
-    arity,
-    clauses,
-    context,
-    name = null,
-    asyncClauses = null,
-    frameArity = arity,
-  ) {
-    return {
-      type: "anonymous_function",
-      arity: arity,
-      asyncClauses: asyncClauses,
-      capturedFunction: null,
-      capturedModule: null,
-      clauses: clauses,
-      context: Interpreter.cloneContext(context),
-      frameArity: frameArity,
-      name: name,
-      uniq: ERTS.funSequence.next(),
-      env: null,
-      index: null,
-      lambda: null,
-      newUniq: null,
-      oldIndex: null,
-      oldUniq: null,
-    };
   }
 
   // Returns the one atom term for the given name. It's frozen, since every holder shares it.
@@ -302,16 +266,10 @@ export default class Type {
     return {
       type: "anonymous_function",
       arity: arity,
-      asyncClauses: null,
       capturedFunction: null,
       capturedModule: null,
-      clauses: null,
-      context: {module: module, stacktrace: null, vars: {}},
-      // The lambda pushes its own frame.
-      frameArity: null,
+      context: {module: module, vars: {}},
       name: name,
-      // Kept so code that doesn't know compiled funs yet keeps working.
-      uniq: ERTS.funSequence.next(),
       asyncLambda: asyncLambda,
       env: env,
       index: index,
@@ -423,8 +381,22 @@ export default class Type {
     return {type: "cons_pattern", head: head, tail: tail};
   }
 
+  // Returns an empty map term to put the given number of pairs in, one mapPut at a time. All of the
+  // pairs must have different keys (see PersistentMap.emptyFor).
+  static emptyMapFor(pairCount) {
+    return {type: "map", data: PersistentMap.emptyFor(pairCount)};
+  }
+
+  // The string a term keys by where the BEAM hashes its keys whatever their number, as
+  // :persistent_term does. It's the encoded map key with the term's hash, which tells apart two equal
+  // references with different numbers of ID words (see KeyHash.#feedReference).
+  static encodeHashedKey(term) {
+    return `${Type.encodeMapKey(term)}#${KeyHash.hash(term)}`;
+  }
+
   // The string a term keys by in JS objects, Maps and Sets: two terms get the same string exactly
-  // when they are the same map key on the BEAM.
+  // when they are the same key of a small map on the BEAM. A big map can tell two such keys apart
+  // (see KeyHash.#feedReference).
   static encodeMapKey(term) {
     return DeepWalk.fold(term, Type._encodeMapKeyStep);
   }
@@ -453,27 +425,18 @@ export default class Type {
     return float.value;
   }
 
-  static functionCapture(
-    capturedModule,
-    capturedFunction,
-    arity,
-    clauses,
-    context,
-  ) {
+  // A capture of a named function. A call runs the function itself, or its waiting version in
+  // waiting code (see Interpreter.asyncCallAnonymousFunction()), so the capture has no body. When
+  // the context has a module, the capture can call that module's private functions.
+  static functionCapture(capturedModule, capturedFunction, arity, context) {
     return {
       type: "anonymous_function",
       arity: arity,
-      // A capture's waiting version is the named function's, so it has no waiting body.
-      asyncClauses: null,
       capturedFunction: capturedFunction,
       capturedModule: capturedModule,
-      clauses: clauses,
       context: Interpreter.buildContext({module: context.module, vars: {}}),
-      // A capture pushes no frame of its own.
-      frameArity: null,
       // A capture is named by what it captures, so it needs no fun name.
       name: null,
-      uniq: ERTS.funSequence.next(),
       env: null,
       index: null,
       lambda: null,
@@ -1027,15 +990,10 @@ export default class Type {
     return result;
   }
 
-  // A later duplicate key wins. Always returns a new map term.
+  // Takes an array of [key, value] pairs. For a duplicate key, the later value wins and the first
+  // key object stays. Always returns a new map term.
   static map(data = []) {
-    let persistentMap = PersistentMap.empty();
-
-    for (const [key, value] of data) {
-      persistentMap = PersistentMap.put(persistentMap, key, value);
-    }
-
-    return {type: "map", data: persistentMap};
+    return {type: "map", data: PersistentMap.fromPairs(data)};
   }
 
   // Returns a new map without the key, leaving the given map unchanged.
@@ -1326,6 +1284,19 @@ export default class Type {
     return definition;
   }
 
+  // Returns the ID words of the reference without the zeros at the end, which are the most significant
+  // words. The BEAM counts a missing high word as zero, so two references of the same node and
+  // creation are equal exactly when these words are. Returns the reference's own array when there's
+  // nothing to cut, so don't change the result.
+  static significantIdWords(reference) {
+    const idWords = reference.idWords;
+    let count = idWords.length;
+
+    while (count > 0 && idWords[count - 1] === 0) --count;
+
+    return count === idWords.length ? idWords : idWords.slice(0, count);
+  }
+
   static string(value) {
     return {type: "string", value: value};
   }
@@ -1442,8 +1413,8 @@ export default class Type {
   }
 
   // A fun's key follows its identity: a compiled fun's is its module, index, oldUniq, arity, newUniq
-  // and env, a capture's what it captures, and any other fun's is its own. The JSON parts keep
-  // whatever characters the names hold from shifting one part into another.
+  // and env, and a capture's what it captures. The JSON parts keep whatever characters the names hold
+  // from shifting one part into another.
   static #encodeAnonymousFunctionTypeMapKey(anonymousFunction, depth, results) {
     if (anonymousFunction.lambda !== null) {
       if (depth === MAX_DEPTH) return DeepWalk.cut(anonymousFunction, results);
@@ -1463,17 +1434,13 @@ export default class Type {
       return "compiled_function(" + definitionStr + "," + envStr + ")";
     }
 
-    if (anonymousFunction.capturedModule !== null) {
-      const captureStr = JSON.stringify([
-        anonymousFunction.capturedModule,
-        anonymousFunction.capturedFunction,
-        anonymousFunction.arity,
-      ]);
+    const captureStr = JSON.stringify([
+      anonymousFunction.capturedModule,
+      anonymousFunction.capturedFunction,
+      anonymousFunction.arity,
+    ]);
 
-      return "function_capture(" + captureStr + ")";
-    }
-
-    return "anonymous_function(" + anonymousFunction.uniq + ")";
+    return "function_capture(" + captureStr + ")";
   }
 
   // The name carries its length, like a bitstring's text (see Bitstring.encodeMapKey()), so a name
@@ -1562,7 +1529,8 @@ export default class Type {
       }
     }
 
-    // Different keys have different texts, so no two compare equal.
+    // Different keys have different texts, apart from the rare equal references a map can hold (see
+    // KeyHash.#feedReference), which stay in the map's order.
     if (leafKeyEntries.length > 1) {
       leafKeyEntries.sort((entry1, entry2) => (entry1[0] < entry2[0] ? -1 : 1));
     }
@@ -1604,7 +1572,7 @@ export default class Type {
       term.creation,
     );
 
-    return `r${localIncarnationId}.${term.idWords.toReversed().join(".")}`;
+    return `r${localIncarnationId}.${Type.significantIdWords(term).toReversed().join(".")}`;
   }
 
   static #getOption(options, key) {

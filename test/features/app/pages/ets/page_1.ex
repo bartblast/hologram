@@ -8,6 +8,7 @@ defmodule HologramFeatureTests.Ets.Page1 do
   alias HologramFeatureTests.Ets.Page2
 
   # Calls ETS functions with args that their specs don't allow, to test the errors.
+  @dialyzer {:nowarn_function, test_batch_errors: 0}
   @dialyzer {:nowarn_function, test_match_errors: 0}
 
   # OTP's spec of :ets.setopts/2 leaves out the :protection option.
@@ -41,6 +42,8 @@ defmodule HologramFeatureTests.Ets.Page1 do
       <button $click="test_select_errors"> Test select errors </button>
       <button $click="match_objects"> Match objects </button>
       <button $click="test_match_errors"> Test match errors </button>
+      <button $click="select_in_batches"> Select in batches </button>
+      <button $click="test_batch_errors"> Test batch errors </button>
       <button $click="delete_and_replace_objects"> Delete and replace objects </button>
       <button $click="test_delete_and_replace_errors"> Test delete and replace errors </button>
       <Link to={Page2}>Page 2 link</Link>
@@ -70,8 +73,16 @@ defmodule HologramFeatureTests.Ets.Page1 do
     put_state(component, :result, match_objects())
   end
 
+  def action(:select_in_batches, _params, component) do
+    put_state(component, :result, select_in_batches())
+  end
+
   def action(:select_objects, _params, component) do
     put_state(component, :result, select_objects())
+  end
+
+  def action(:test_batch_errors, _params, component) do
+    put_state(component, :result, test_batch_errors())
   end
 
   def action(:test_delete_and_replace_errors, _params, component) do
@@ -153,8 +164,66 @@ defmodule HologramFeatureTests.Ets.Page1 do
   end
 
   # Public, so that the tests can run it on the server, too.
+  def select_in_batches do
+    [
+      ordered_set: select_ordered_batches(),
+      set: select_set_batches(),
+      bag: select_key_batches(:bag),
+      duplicate_bag: select_key_batches(:duplicate_bag),
+      repaired: select_repaired_batches()
+    ]
+  end
+
+  # Public, so that the tests can run it on the server, too.
   def select_objects do
     Enum.map([:set, :ordered_set, :bag, :duplicate_bag], &select_objects/1)
+  end
+
+  # Public, so that the tests can run it on the server, too.
+  def test_batch_errors do
+    table = :ets.new(:my_table, [:ordered_set])
+    :ets.insert(table, [{1, :a}, {2, :b}, {3, :c}])
+
+    match_spec = [{{:"$1", :_}, [], [:"$1"]}]
+    bad_spec = [{{:"$1", :_}, [], [{:my_fun, :"$1"}]}]
+
+    # A variable can't be a map key.
+    bad_pattern = {:_, %{:"$1" => 1}}
+
+    # Captures, so that the compiler can see which functions the page needs.
+    funs = [
+      {&:ets.select/3, &:ets.select/1, match_spec, bad_spec},
+      {&:ets.select_reverse/3, &:ets.select_reverse/1, match_spec, bad_spec},
+      {&:ets.match/3, &:ets.match/1, {:"$1", :_}, bad_pattern},
+      {&:ets.match_object/3, &:ets.match_object/1, {:"$1", :_}, bad_pattern}
+    ]
+
+    {_batch, continuation} = :ets.select(table, match_spec, 1)
+
+    messages =
+      Enum.map(funs, fn {start, continue, spec, bad_spec} ->
+        [
+          error_message(fn -> start.(:missing_table, spec, 1) end),
+          error_message(fn -> start.(table, spec, 0) end),
+          error_message(fn -> start.(table, spec, 1.5) end),
+          error_message(fn -> start.(table, bad_spec, 1) end),
+          # Two bad args at once
+          error_message(fn -> start.(table, bad_spec, 0) end),
+          error_message(fn -> start.(:missing_table, spec, :a) end),
+          error_message(fn -> continue.(:a) end),
+          error_message(fn -> continue.({}) end)
+        ]
+      end)
+
+    :ets.delete(table)
+
+    # The table is gone between two calls.
+    deleted_table_messages =
+      Enum.map(funs, fn {_start, continue, _spec, _bad_spec} ->
+        error_message(fn -> continue.(continuation) end)
+      end)
+
+    {messages, deleted_table_messages}
   end
 
   # Public, so that the tests can run it on the server, too.
@@ -367,6 +436,12 @@ defmodule HologramFeatureTests.Ets.Page1 do
     {result, maybe_sort(objects, type), size, user_objects}
   end
 
+  defp collect_batches(:"$end_of_table", _continue), do: []
+
+  defp collect_batches({batch, continuation}, continue) do
+    [batch | collect_batches(continue.(continuation), continue)]
+  end
+
   defp delete_and_replace_objects(type) do
     deleted = [
       # A guard
@@ -483,6 +558,23 @@ defmodule HologramFeatureTests.Ets.Page1 do
     end)
   end
 
+  # The objects under one key come in the same order on the client and the server.
+  defp select_key_batches(type) do
+    table = :ets.new(:my_table, [type])
+    :ets.insert(table, for(value <- 1..7, do: {:k, value}))
+
+    result =
+      for key <- [:k, :_], limit <- [1, 2, 3, 7] do
+        table
+        |> :ets.select([{{key, :"$1"}, [], [:"$1"]}], limit)
+        |> collect_batches(&:ets.select/1)
+      end
+
+    :ets.delete(table)
+
+    result
+  end
+
   defp select_message(fun, table, match_spec) do
     fun.(table, match_spec)
   rescue
@@ -540,6 +632,105 @@ defmodule HologramFeatureTests.Ets.Page1 do
     :ets.delete(table)
 
     {type, results}
+  end
+
+  defp select_ordered_batches do
+    table = :ets.new(:my_table, [:ordered_set])
+    :ets.insert(table, for(type <- [:post, :user], id <- 1..5, do: {{type, id}, id * 10}))
+
+    match_specs = [
+      # All objects
+      [{:_, [], [:"$_"]}],
+      # A partly bound key and a guard
+      [{{{:user, :"$1"}, :"$2"}, [{:"/=", :"$1", 3}], [{{:"$1", :"$2"}}]}],
+      # A whole key
+      [{{{:user, 1}, :"$1"}, [], [:"$1"]}],
+      # No match
+      [{{{:comment, :_}, :_}, [], [:"$_"]}]
+    ]
+
+    selects =
+      for match_spec <- match_specs, limit <- 1..3 do
+        {
+          collect_batches(:ets.select(table, match_spec, limit), &:ets.select/1),
+          collect_batches(:ets.select_reverse(table, match_spec, limit), &:ets.select_reverse/1)
+        }
+      end
+
+    pattern = {{:user, :"$2"}, :"$1"}
+
+    result = [
+      selects,
+      collect_batches(:ets.match(table, pattern, 2), &:ets.match/1),
+      collect_batches(:ets.match_object(table, pattern, 2), &:ets.match_object/1)
+    ]
+
+    :ets.delete(table)
+
+    result
+  end
+
+  # A continuation whose compiled match spec is gone, as after a trip to another node.
+  defp select_repaired_batches do
+    ordered_set = :ets.new(:my_table, [:ordered_set])
+    set = :ets.new(:my_table, [:set])
+    objects = for key <- 1..5, do: {key, key * 10}
+    :ets.insert(ordered_set, objects)
+    :ets.insert(set, objects)
+
+    match_spec = [{{:"$1", :_}, [], [:"$1"]}]
+    other_spec = [{{:_, :"$1"}, [], [:"$1"]}]
+
+    {ordered_batch, ordered_continuation} = :ets.select(ordered_set, match_spec, 2)
+
+    ordered_rest =
+      ordered_continuation
+      |> with_dead_spec(4)
+      |> :ets.repair_continuation(other_spec)
+      |> :ets.select()
+      |> collect_batches(&:ets.select/1)
+
+    {set_batch, set_continuation} = :ets.select(set, match_spec, 2)
+
+    set_rest =
+      set_continuation
+      |> with_dead_spec(3)
+      |> :ets.repair_continuation(match_spec)
+      |> :ets.select()
+      |> collect_batches(&:ets.select/1)
+
+    :ets.delete(ordered_set)
+    :ets.delete(set)
+
+    set_keys =
+      [set_batch | set_rest]
+      |> Enum.concat()
+      |> Enum.sort()
+
+    {[ordered_batch | ordered_rest], set_keys}
+  end
+
+  # Which keys share a batch differs between the client and the server, but not how many.
+  defp select_set_batches do
+    table = :ets.new(:my_table, [:set])
+    :ets.insert(table, for(key <- 1..20, do: {key, key * key}))
+
+    result =
+      for limit <- [1, 3, 20, 30] do
+        batch_lists = [
+          collect_batches(:ets.select(table, [{:_, [], [:"$_"]}], limit), &:ets.select/1),
+          collect_batches(:ets.match(table, {:"$1", :_}, limit), &:ets.match/1),
+          collect_batches(:ets.match_object(table, :_, limit), &:ets.match_object/1)
+        ]
+
+        Enum.map(batch_lists, fn batches ->
+          {Enum.map(batches, &length/1), Enum.sort(Enum.concat(batches))}
+        end)
+      end
+
+    :ets.delete(table)
+
+    result
   end
 
   defp take_keys(_table, :"$end_of_table"), do: []
@@ -679,5 +870,13 @@ defmodule HologramFeatureTests.Ets.Page1 do
     :ets.delete(table)
 
     result
+  end
+
+  # Goes through a binary, because Dialyzer doesn't let a continuation be taken apart.
+  defp with_dead_spec(continuation, spec_index) do
+    continuation
+    |> :erlang.term_to_binary()
+    |> :erlang.binary_to_term()
+    |> put_elem(spec_index, make_ref())
   end
 end
