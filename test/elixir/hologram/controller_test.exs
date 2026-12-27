@@ -718,7 +718,9 @@ defmodule Hologram.ControllerTest do
   # target to :room_b and broadcasts there. The test process gets the broadcast.
   defp execute_ended_command_request_broadcasting(response) do
     :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-    :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+    :ok =
+      SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
     Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.channel_topic(:room_b))
 
@@ -729,7 +731,9 @@ defmodule Hologram.ControllerTest do
   # target to :room_b and unsubscribes it from :room_a, which the connection holds.
   defp execute_ended_command_request_changing_subscriptions(response) do
     :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-    :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+    :ok =
+      SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
     SubscriptionRegistry.apply_deltas("my-instance-id", [{:room_a, "my_target_1"}], [], nil)
 
@@ -771,7 +775,7 @@ defmodule Hologram.ControllerTest do
              ])
 
     assert_receive {:broadcast_action, :room_b, :my_broadcast_action, %{text: "hi"},
-                    [{:instance, "my-instance-id"}]}
+                    [{:broadcast, _id}, {:instance, "my-instance-id"}]}
   end
 
   defp assert_subscription_changes_applied(conn) do
@@ -2562,7 +2566,9 @@ defmodule Hologram.ControllerTest do
 
     test "drives SubscriptionRegistry.apply_deltas after a command calls put_subscription" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       execute_command_request(%{
         instance_id: "my-instance-id",
@@ -2579,7 +2585,9 @@ defmodule Hologram.ControllerTest do
 
     test "drives SubscriptionRegistry.apply_deltas after a command calls delete_subscription" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.apply_deltas(
         "my-instance-id",
@@ -2601,7 +2609,9 @@ defmodule Hologram.ControllerTest do
 
     test "applies adds and drops together when a command calls put_subscription and delete_subscription" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.apply_deltas(
         "my-instance-id",
@@ -2625,7 +2635,9 @@ defmodule Hologram.ControllerTest do
 
     test "writes an instance-level binding-shape tombstone for each dropped key" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.apply_deltas(
         "my-instance-id",
@@ -2655,7 +2667,9 @@ defmodule Hologram.ControllerTest do
       Instance.put_current(instance)
 
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.apply_deltas(
         "my-instance-id",
@@ -2679,7 +2693,9 @@ defmodule Hologram.ControllerTest do
 
     test "writes no tombstones when the command handler raises before subscription_ops flushes" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.apply_deltas(
         "my-instance-id",
@@ -2703,7 +2719,9 @@ defmodule Hologram.ControllerTest do
 
     test "leaves SubscriptionRegistry bindings unchanged when subscription_ops is empty" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.apply_deltas(
         "my-instance-id",
@@ -2744,7 +2762,9 @@ defmodule Hologram.ControllerTest do
 
     test "does not flush subscription_ops when the command raises" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       payload = %{
         instance_id: "my-instance-id",
@@ -2761,7 +2781,9 @@ defmodule Hologram.ControllerTest do
 
     test "embeds a receipt entry in the response for each newly-added subscription" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       conn =
         execute_command_request(%{
@@ -2786,7 +2808,9 @@ defmodule Hologram.ControllerTest do
     # user could fail to restore it.
     test "embeds no receipt entry in the response for a subscription another command already added" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.apply_deltas("my-instance-id", [{:room_a, "my_target_1"}], [], nil)
 
@@ -2806,7 +2830,9 @@ defmodule Hologram.ControllerTest do
 
     test "embeds a drop entry in the response for each newly-dropped subscription" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.apply_deltas(
         "my-instance-id",
@@ -2831,7 +2857,9 @@ defmodule Hologram.ControllerTest do
 
     test "embeds adds and drops together when a command both puts and deletes subscriptions" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.apply_deltas(
         "my-instance-id",
@@ -2866,7 +2894,9 @@ defmodule Hologram.ControllerTest do
 
     test "keeps a command's subscription changes off the bindings once the tab's page moved on" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
@@ -2889,7 +2919,9 @@ defmodule Hologram.ControllerTest do
 
     test "writes no tombstone for a drop refused because the tab's page moved on" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
@@ -2912,7 +2944,9 @@ defmodule Hologram.ControllerTest do
 
     test "still answers a command refused because the tab's page moved on with receipts for its adds and its drops" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
@@ -2946,7 +2980,9 @@ defmodule Hologram.ControllerTest do
 
     test "keeps the self echo for a drop refused because the tab's page moved on" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
@@ -2977,7 +3013,9 @@ defmodule Hologram.ControllerTest do
 
     test "marks the drops refused when the tab's page moved on" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
@@ -3005,7 +3043,9 @@ defmodule Hologram.ControllerTest do
 
     test "marks the drops applied when the registry applies them" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.apply_deltas("my-instance-id", [{:room_a, "my_target_1"}], [], nil)
 
@@ -3023,7 +3063,10 @@ defmodule Hologram.ControllerTest do
 
     test "keeps the self echo for an add refused because the tab's page moved on" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
+
       SubscriptionRegistry.replace_bindings("my-instance-id", [], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
@@ -3054,7 +3097,10 @@ defmodule Hologram.ControllerTest do
     # would replace.
     test "embeds no receipt entry for an add the page already held when the tab's page moved on" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
+
       SubscriptionRegistry.replace_bindings("my-instance-id", [], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
@@ -3078,7 +3124,9 @@ defmodule Hologram.ControllerTest do
 
     test "applies a command's subscription changes when the tab's page moved on before the command started" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
@@ -3652,7 +3700,7 @@ defmodule Hologram.ControllerTest do
       execute_command_request(payload)
 
       assert_receive {:broadcast_action, _channel, :my_broadcast_action, %{text: "hi"},
-                      [{:instance, ^instance_id}]}
+                      [{:broadcast, _id}, {:instance, ^instance_id}]}
     end
 
     test "does not fire broadcasts when command raises" do
@@ -3698,7 +3746,7 @@ defmodule Hologram.ControllerTest do
       assert conn.status == 403
 
       assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
-                      %{text: "hi"}, []}
+                      %{text: "hi"}, [{:broadcast, _id}]}
     end
 
     test "fires broadcasts queued by middleware that redirects the command, with no self-echoes" do
@@ -3712,7 +3760,7 @@ defmodule Hologram.ControllerTest do
       assert Jason.decode!(conn.resp_body)["selfEchoes"] == serialized_term([])
 
       assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
-                      %{text: "hi"}, []}
+                      %{text: "hi"}, [{:broadcast, _id}]}
     end
 
     test "fires a broadcast on a channel subscribed by the middleware that redirects the command, with no self-echoes" do
@@ -3723,7 +3771,8 @@ defmodule Hologram.ControllerTest do
       assert response["selfEchoChannels"] == serialized_term([])
       assert response["selfEchoes"] == serialized_term([])
 
-      assert_receive {:broadcast_action, :room_b, :my_broadcast_action, %{text: "hi"}, []}
+      assert_receive {:broadcast_action, :room_b, :my_broadcast_action, %{text: "hi"},
+                      [{:broadcast, _id}]}
     end
 
     test "echoes a broadcast of middleware that ends the command with a 204, and skips the sender" do
@@ -3792,7 +3841,9 @@ defmodule Hologram.ControllerTest do
     test "names the chunks the struct types in the self-echoes need" do
       # The command subscribes, so the instance has a connection to apply the subscription to.
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       payload = %{
         instance_id: "my-instance-id",
@@ -4326,7 +4377,9 @@ defmodule Hologram.ControllerTest do
 
     test "passes through when the SubscriptionRegistry's identity matches the caller" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, nil)
 
       conn =
         execute_command_request(%{
@@ -4342,7 +4395,9 @@ defmodule Hologram.ControllerTest do
 
     test "returns 403 when the SubscriptionRegistry's session_id does not match the caller" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", "other-session-id", nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), "other-session-id", nil)
 
       conn =
         execute_command_request(%{
@@ -4364,6 +4419,7 @@ defmodule Hologram.ControllerTest do
       :ok =
         SubscriptionRegistry.update_identity(
           "my-instance-id",
+          self(),
           @hologram_session_id,
           "some-user-id"
         )
@@ -4407,6 +4463,7 @@ defmodule Hologram.ControllerTest do
       :ok =
         SubscriptionRegistry.update_identity(
           "my-instance-id",
+          self(),
           @hologram_session_id,
           "some-user-id"
         )
@@ -4517,7 +4574,9 @@ defmodule Hologram.ControllerTest do
 
     test "gives an instance ownership rejection neither a token nor a user change" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", "other-session-id", nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), "other-session-id", nil)
 
       parsed_json =
         %{
@@ -4814,7 +4873,9 @@ defmodule Hologram.ControllerTest do
   describe "handle_command_request/1 removed subscriptions" do
     setup do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, 7)
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, 7)
 
       :ok =
         Phoenix.PubSub.subscribe(
@@ -6694,7 +6755,7 @@ defmodule Hologram.ControllerTest do
       |> handle_initial_page_request(Module12)
 
       assert_receive {:broadcast_action, _channel, :page_init_broadcast, %{text: "hi"},
-                      [{:instance, _instance_id}]}
+                      [{:broadcast, _id}, {:instance, _instance_id}]}
     end
 
     test "keeps a content type a plug ahead of Hologram set" do
@@ -8379,7 +8440,7 @@ defmodule Hologram.ControllerTest do
       assert conn.status == 403
 
       assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
-                      %{text: "hi"}, []}
+                      %{text: "hi"}, [{:broadcast, _id}]}
     end
 
     test "fires broadcasts queued by page middleware that ends the request" do
@@ -8390,7 +8451,7 @@ defmodule Hologram.ControllerTest do
       assert conn.status == 403
 
       assert_receive {:broadcast_action, {:instance, ^instance_id}, :terminal_action,
-                      %{text: "terminal"}, []}
+                      %{text: "terminal"}, [{:broadcast, _id}]}
     end
 
     test "fires broadcasts queued by earlier page middleware when a later one ends the request" do
@@ -8401,7 +8462,7 @@ defmodule Hologram.ControllerTest do
       assert conn.status == 403
 
       assert_receive {:broadcast_action, {:instance, ^instance_id}, :earlier_action,
-                      %{text: "earlier"}, []}
+                      %{text: "earlier"}, [{:broadcast, _id}]}
     end
 
     test "does not fire broadcasts when init/3 raises" do
@@ -8648,11 +8709,14 @@ defmodule Hologram.ControllerTest do
 
       channel = {:instance, instance_id}
 
-      assert broadcasts == [
-               {:broadcast_action, channel, :middleware_action, %{text: "middleware"}, [channel]},
-               {:broadcast_action, channel, :init_action, %{text: "init"}, [channel]},
-               {:broadcast_action, channel, :error_page_action, %{text: "error page"}, [channel]}
-             ]
+      assert [
+               {:broadcast_action, ^channel, :middleware_action, %{text: "middleware"},
+                [{:broadcast, _id_1}, ^channel]},
+               {:broadcast_action, ^channel, :init_action, %{text: "init"},
+                [{:broadcast, _id_2}, ^channel]},
+               {:broadcast_action, ^channel, :error_page_action, %{text: "error page"},
+                [{:broadcast, _id_3}, ^channel]}
+             ] = broadcasts
     end
 
     test "carries self-echoes of the requested page's broadcasts for the error page's subscriptions" do
@@ -11443,7 +11507,7 @@ defmodule Hologram.ControllerTest do
 
     defp register_bound_connection(session_id, user_id) do
       :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("test-instance-id", session_id, user_id)
+      :ok = SubscriptionRegistry.update_identity("test-instance-id", self(), session_id, user_id)
 
       SubscriptionRegistry.replace_bindings("test-instance-id", [{:room_left, "page"}], user_id)
     end
@@ -11818,6 +11882,7 @@ defmodule Hologram.ControllerTest do
       :ok =
         SubscriptionRegistry.update_identity(
           "test-instance-id",
+          self(),
           @session[:hologram_session_id],
           nil
         )
@@ -11912,7 +11977,9 @@ defmodule Hologram.ControllerTest do
 
     test "gives an instance ownership rejection neither a token nor a user change" do
       :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("test-instance-id", "other-session-id", nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("test-instance-id", self(), "other-session-id", nil)
 
       {conn, _log} = with_log(fn -> post_sync(sync_body(), seal: seal_of(@session)) end)
 
@@ -11923,7 +11990,9 @@ defmodule Hologram.ControllerTest do
 
     test "returns 403 when another session established the instance" do
       :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
-      :ok = SubscriptionRegistry.update_identity("test-instance-id", "other-session-id", nil)
+
+      :ok =
+        SubscriptionRegistry.update_identity("test-instance-id", self(), "other-session-id", nil)
 
       {conn, log} = with_log(fn -> post_sync(sync_body()) end)
 
@@ -11940,6 +12009,7 @@ defmodule Hologram.ControllerTest do
       :ok =
         SubscriptionRegistry.update_identity(
           "test-instance-id",
+          self(),
           @session[:hologram_session_id],
           "other-user-id"
         )
@@ -12268,6 +12338,30 @@ defmodule Hologram.ControllerTest do
 
       assert bindings == []
       assert refreshed == []
+    end
+
+    test "tells apart users whose ids differ only in type" do
+      token = Receipt.issue(:room_a, "page", "test-instance-id", 7)
+
+      verify = fn ->
+        {_bindings, refreshed} =
+          verify_and_refresh_receipts([token], "test-instance-id", "test-session-id", 7)
+
+        refreshed
+      end
+
+      for remove <- [
+            fn user_id -> Realtime.unsubscribe({:user, user_id}, :room_a, "page") end,
+            fn user_id -> Realtime.unsubscribe_all({:user, user_id}, :room_a) end
+          ] do
+        remove.("7")
+        assert [{:room_a, "page", _fresh_token}] = verify.()
+
+        remove.(7)
+        assert verify.() == []
+
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
     end
 
     test "checks the tombstones of the request's instance only" do

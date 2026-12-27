@@ -123,16 +123,36 @@ export default class SubscriptionReceiptRegistry {
   // Merges what the live connection sends into the entries and into every claim. The connection
   // speaks for the tab whatever page is mounted, so the page a claim is mounted with keeps it -
   // unlike a command's reply, which speaks for the page that sent the command. The adds are
-  // subscriptions granted from outside a handler, and come with the id of the grant.
-  static mergeStreamed(adds, drops, grantId = null) {
-    $.merge(adds, drops);
+  // subscriptions granted from outside a handler, and come with the id of the grant and the handshake
+  // id of the stream that told of it. A stream being replaced can still tell of one once the new
+  // stream has opened, and its receipts are kept, but the server no longer knows the grant (see
+  // `startStream/1`). With `isRetired` the adds come from a stream being replaced, which can sign
+  // them for the previous user, so they don't replace a receipt there is.
+  static mergeStreamed(
+    adds,
+    drops,
+    grantId = null,
+    handshakeId = $.streamHandshakeId,
+    isRetired = false,
+  ) {
+    const isCurrentStream = handshakeId === $.streamHandshakeId;
 
-    if (grantId !== null) {
+    const mergeInto = (entries) => {
+      const mergedAdds = isRetired
+        ? adds.data.filter((triple) => !entries.has($.#encodeKey(triple)))
+        : adds.data;
+
+      $.#mergeInto(entries, Type.list(mergedAdds), drops);
+    };
+
+    mergeInto($.entries);
+
+    if (isCurrentStream && grantId !== null) {
       $.lastGrantId = grantId;
     }
 
     for (const claim of $.claims) {
-      $.#mergeInto(claim, adds, drops);
+      mergeInto(claim);
       $.#forgetGrants(claim, drops);
 
       const {droppedKeys, grantedKeys} = $.#claimStates.get(claim);
@@ -140,6 +160,9 @@ export default class SubscriptionReceiptRegistry {
       for (const drop of drops.data) {
         droppedKeys.add(Type.encodeMapKey(drop));
       }
+
+      // Only the current stream's grants are ones the server still knows.
+      if (!isCurrentStream) continue;
 
       for (const triple of adds.data) {
         const encodedKey = $.#encodeKey(triple);

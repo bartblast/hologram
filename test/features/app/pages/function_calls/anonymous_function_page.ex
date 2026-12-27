@@ -124,6 +124,7 @@ defmodule HologramFeatureTests.FunctionCalls.AnonymousFunctionPage do
   end
 
   def action(:passed_next_to_match, _params, component) do
+    # credo:disable-for-next-line Credo.Check.Readability.NestedFunctionCalls
     result = Enum.map(items = wrap_term([5, 6]), fn item -> item + 1 end)
 
     put_state(component, :result, {result, items})

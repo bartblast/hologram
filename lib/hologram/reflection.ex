@@ -3,7 +3,6 @@ defmodule Hologram.Reflection do
 
   alias Hologram.Commons.PLT
   alias Hologram.Commons.TaskUtils
-  alias Hologram.Query.Shape
 
   @beam_info_keys [
     :digest,
@@ -31,7 +30,7 @@ defmodule Hologram.Reflection do
     :protocol_functions,
     :implementation_for,
     :implemented_protocol,
-    :query_shapes
+    :query_stages?
   ]
 
   # Functions that broadcast action params from arbitrary server code to connected clients.
@@ -81,6 +80,8 @@ defmodule Hologram.Reflection do
 
   @queries_plt_dump_file_name "queries.plt"
 
+  @query_stages_attribute :__hologram_query_stages__
+
   @doc """
   Determines whether the given term is an alias.
 
@@ -120,8 +121,9 @@ defmodule Hologram.Reflection do
   when the function is missing or returns something that is not a literal. An error page has no route.
   `broadcast_caller?` says whether the module calls one of the broadcast functions (see
   `broadcast_mfas/0`), read from the BEAM's import table, which lists every remote function it calls.
-  `query_shapes` holds the shapes of the queries the module writes on an entity type, which the query
-  stages record into a persisted attribute (see `Hologram.Query.Shape`).
+  `query_stages?` says whether the module calls a query stage macro, in a function or in a module
+  attribute, and has the code to read its queries from: the macros mark the module with a persisted
+  attribute (see `query_stages_attribute/0`), and a module compiled without debug info has no code.
   The route is recorded as written: a route built at runtime (with interpolation, say) is nil here, and
   `Hologram.Compiler.validate_page_modules/2` checks that every page other than an error page has a route,
   that it is a string and that it has no empty segment (a leading slash and one trailing slash are fine).
@@ -158,7 +160,7 @@ defmodule Hologram.Reflection do
         protocol_functions: nil,
         implementation_for: nil,
         implemented_protocol: nil,
-        query_shapes: []
+        query_stages?: false
       }
   """
   # WARNING: a change in what this records about a module needs a bump of the call graph's
@@ -196,7 +198,7 @@ defmodule Hologram.Reflection do
             protocol_functions: list({atom, arity}) | nil,
             implementation_for: module | nil,
             implemented_protocol: module | nil,
-            query_shapes: list(Shape.t())
+            query_stages?: boolean
           }
           | nil
   def beam_info(beam_source) do
@@ -221,14 +223,14 @@ defmodule Hologram.Reflection do
       page? = {:__is_hologram_page__, 0} in exports
       protocol? = {:__protocol__, 1} in exports
       protocol_implementation? = {:__impl__, 1} in exports
+      query_stages_marked? = Keyword.has_key?(attributes, @query_stages_attribute)
 
-      # Only the kinds of module that have literals to read get their debug info decoded; a plain
-      # module's chunk is hashed as bytes and never decoded.
+      # Only the kinds of module that have literals to read, and the ones marked as calling a query
+      # stage, get their debug info decoded; a plain module's chunk is hashed as bytes and never
+      # decoded.
       definitions =
-        if page? or protocol? or protocol_implementation? do
+        if Enum.any?([page?, protocol?, protocol_implementation?, query_stages_marked?]) do
           debug_info_definitions(dbgi_chunk)
-        else
-          []
         end
 
       %{
@@ -257,7 +259,7 @@ defmodule Hologram.Reflection do
         protocol_functions: literal_return(definitions, :__protocol__, [:functions]),
         implementation_for: literal_return(definitions, :__impl__, [:for]),
         implemented_protocol: literal_return(definitions, :__impl__, [:protocol]),
-        query_shapes: Keyword.get(attributes, Shape.attribute(), [])
+        query_stages?: query_stages_marked? and definitions != nil
       }
     end
   end
@@ -622,7 +624,7 @@ defmodule Hologram.Reflection do
 
   @doc """
   Returns the file name of the index needs PLT dump: the access needs of the statements the server
-  runs that the build derived (see `Hologram.Compiler.build_index_needs/5`), which the database
+  runs that the build derived (see `Hologram.Compiler.build_index_needs/3`), which the database
   converges its indexes to.
   """
   @spec index_needs_plt_dump_file_name() :: String.t()
@@ -1327,6 +1329,13 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Returns the name of the persisted attribute that the query stage macros mark a module calling one
+  with, so that the build knows which modules to read queries from.
+  """
+  @spec query_stages_attribute() :: atom
+  def query_stages_attribute, do: @query_stages_attribute
+
+  @doc """
   Returns the given module's source file path in the form stacktraces render:
   relative to the root of the code that compiled it. Project modules are
   relative to the project root, dep modules to their dep's root, and Elixir
@@ -1583,14 +1592,15 @@ defmodule Hologram.Reflection do
   end
 
   # The function definitions from an Elixir debug info chunk, each {{name, arity}, kind, meta,
-  # clauses} with clauses as {meta, args, guards, body} in expanded quoted form.
+  # clauses} with clauses as {meta, args, guards, body} in expanded quoted form, or nil for a module
+  # compiled without debug info, whose chunk holds no code.
   # The chunk is bytes of a compiled BEAM on the code path, the same code the VM loads and runs,
   # so decoding its term is as trusted as loading the module.
   # sobelow_skip ["Misc.BinToTerm"]
   defp debug_info_definitions(dbgi_chunk) do
     case :erlang.binary_to_term(dbgi_chunk) do
       {:debug_info_v1, _backend, {:elixir_v1, %{definitions: definitions}, _specs}} -> definitions
-      _other -> []
+      _other -> nil
     end
   end
 
@@ -1754,7 +1764,7 @@ defmodule Hologram.Reflection do
   # expression that builds it, so the body is evaluated to get the value. Macro.quoted_literal?/1
   # has ruled out calls and variables, so evaluating it runs nothing but the construction.
   # sobelow_skip ["RCE.CodeModule"]
-  defp literal_return(definitions, name, args) do
+  defp literal_return(definitions, name, args) when is_list(definitions) do
     with {_name_arity, _kind, _meta, clauses} <-
            List.keyfind(definitions, {name, length(args)}, 0),
          {_meta, _args, [], body} <- Enum.find(clauses, &match?({_meta, ^args, [], _body}, &1)),
@@ -1765,6 +1775,8 @@ defmodule Hologram.Reflection do
       _no_literal -> nil
     end
   end
+
+  defp literal_return(nil, _name, _args), do: nil
 
   # The module of the beam at the given path when its export table has the function, else nil. A
   # beam that cannot be read (removed after it was found, or not a beam) exports nothing.

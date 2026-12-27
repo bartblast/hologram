@@ -4,8 +4,8 @@ defmodule Hologram.Query do
   alias Hologram.Entity
   alias Hologram.Query.Expression
   alias Hologram.Query.Placeholder
-  alias Hologram.Query.Shape
   alias Hologram.Query.Stage
+  alias Hologram.Reflection
 
   # A query term - what the stages build and the executors run. Each field is named for the stage
   # that sets it, with one exception: one/1 and count/1 set cardinality, since a term cannot be
@@ -18,8 +18,8 @@ defmodule Hologram.Query do
   # entity type through the relationships its chain names, rather than a table, and its conditions
   # may read that row as the row one level out. It exists only inside a derived field's definition.
   #
-  # Each stage macro also records the shape of the chain it ends into the module it is written in,
-  # so the build knows the queries server code reads (see Hologram.Query.Shape).
+  # Each stage macro also marks the module it is called in, so the build knows which modules to read
+  # queries from (see Hologram.Compiler.QueryChains).
   @enforce_keys [:entity]
 
   defstruct cardinality: :set,
@@ -174,7 +174,7 @@ defmodule Hologram.Query do
   term, or when a cardinality is already marked.
   """
   defmacro count(query) do
-    Shape.record(:count, [query], __CALLER__)
+    mark_query_stages(__CALLER__)
 
     quote do
       Stage.count(unquote(query))
@@ -407,7 +407,7 @@ defmodule Hologram.Query do
   """
   defmacro filter(query, predicates) do
     lowered = Expression.predicates(predicates, __CALLER__)
-    Shape.record(:filter, [query, predicates], __CALLER__)
+    mark_query_stages(__CALLER__)
 
     case Expression.predicate_hints(predicates, __CALLER__) do
       [] ->
@@ -466,7 +466,7 @@ defmodule Hologram.Query do
   """
   defmacro include(query, spec) do
     lowered = Expression.inclusion(spec, __CALLER__)
-    Shape.record(:include, [query, spec], __CALLER__)
+    mark_query_stages(__CALLER__)
 
     case Expression.inclusion_hints(spec, __CALLER__) do
       [] ->
@@ -547,7 +547,7 @@ defmodule Hologram.Query do
   term, or when a cardinality is already marked.
   """
   defmacro one(query) do
-    Shape.record(:one, [query], __CALLER__)
+    mark_query_stages(__CALLER__)
 
     quote do
       Stage.one(unquote(query))
@@ -574,7 +574,7 @@ defmodule Hologram.Query do
   """
   defmacro paginate(query, opts) do
     lowered = Expression.pagination(opts, __CALLER__)
-    Shape.record(:paginate, [query, opts], __CALLER__)
+    mark_query_stages(__CALLER__)
 
     quote do
       Stage.paginate(unquote(query), unquote(lowered))
@@ -630,7 +630,7 @@ defmodule Hologram.Query do
   """
   defmacro skip(query, value) do
     lowered = Expression.bound(value, :skip, __CALLER__)
-    Shape.record(:skip, [query, value], __CALLER__)
+    mark_query_stages(__CALLER__)
 
     quote do
       Stage.skip(unquote(query), unquote(lowered))
@@ -683,7 +683,7 @@ defmodule Hologram.Query do
   """
   defmacro sort(query, spec) do
     lowered = Expression.ordering(spec, __CALLER__)
-    Shape.record(:sort, [query, spec], __CALLER__)
+    mark_query_stages(__CALLER__)
 
     case Expression.ordering_hints(spec, __CALLER__) do
       [] ->
@@ -724,7 +724,7 @@ defmodule Hologram.Query do
   """
   defmacro take(query, value) do
     lowered = Expression.bound(value, :take, __CALLER__)
-    Shape.record(:take, [query, value], __CALLER__)
+    mark_query_stages(__CALLER__)
 
     quote do
       Stage.take(unquote(query), unquote(lowered))
@@ -793,6 +793,22 @@ defmodule Hologram.Query do
     defp field_doc({name, value}, opts) do
       concat([Atom.to_string(name), ": ", to_doc(value, opts)])
     end
+  end
+
+  # Marks the module being compiled as one calling a query stage, which the build reads from its beam
+  # (see Hologram.Reflection.beam_info/1). Never raises, so that marking changes neither whether a
+  # module compiles nor what its compile reports.
+  defp mark_query_stages(%{module: module}) do
+    attribute = Reflection.query_stages_attribute()
+
+    if module != nil and Module.open?(module) and not Module.has_attribute?(module, attribute) do
+      Module.register_attribute(module, attribute, persist: true)
+      Module.put_attribute(module, attribute, true)
+    end
+
+    :ok
+  rescue
+    _error -> :ok
   end
 
   @spec reserved_error!(String.t(), Macro.Env.t()) :: no_return

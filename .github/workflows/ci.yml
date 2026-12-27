@@ -15,7 +15,6 @@ on:
   push:
     branches:
       - dev
-      - f-940/local-first
       - master
   workflow_dispatch:
 
@@ -62,7 +61,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 45
-    name: Lib Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Lib Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
     strategy:
       fail-fast: false
       # Each supported Elixir version is tested against every Erlang/OTP major it supports
@@ -81,10 +80,11 @@ jobs:
       # - Elixir is pinned to its exact latest patch release. Erlang/OTP is written as the
       #   major.minor of its latest minor release, and setup-beam installs that minor's latest
       #   patch package, so CI can run a newer OTP patch release than .tool-versions.
-      # - Hologram builds without Node.js. Only the JavaScript tests and the apps that import npm
-      #   packages still use it, so we pin the latest LTS only, matching .tool-versions for
-      #   dev/prod/CI parity. Floor rationale: the Web Crypto API requires Node 19+, and a few JS
-      #   libs used by the JavaScript tests require Node 20+.
+      # - Node.js isn't in the matrix: the jobs that need it install the version in .tool-versions,
+      #   the latest LTS, for dev/prod/CI parity. Hologram builds without Node.js, and only the
+      #   JavaScript tests and the apps that import npm packages still use it. Floor rationale:
+      #   the Web Crypto API requires Node 19+, and a few JS libs used by the JavaScript tests
+      #   require Node 20+.
       # - Windows only smoke-tests the newest Elixir on the newest OTP: Windows failures are
       #   OS-specific (paths, shell), not Elixir- or OTP-version-specific, so Ubuntu carries full
       #   coverage.
@@ -94,19 +94,15 @@ jobs:
           - os: ubuntu-latest
             elixir: "1.19.7"
             otp: "28.5"
-            node: "24.13.0"
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "28.5"
-            node: "24.13.0"
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "29.2"
-            node: "24.13.0"
           - os: windows-2022
             elixir: "1.20.5"
             otp: "29.2"
-            node: "24.13.0"
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
@@ -128,7 +124,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version-file: .tool-versions
 
       ### LIB CHECKS ###
 
@@ -775,7 +771,7 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 25
-    name: Lib Checks on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Lib Checks on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
     strategy:
       fail-fast: false
       # Everything that inspects the codebase rather than running it gives the same answer on
@@ -790,9 +786,6 @@ jobs:
           - "1.20.5"
         otp:
           - "29.2"
-        node:
-          # Must match .tool-versions for dev/prod/CI parity.
-          - "24.13.0"
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
@@ -815,7 +808,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version-file: .tool-versions
 
       ### LIB CHECKS ###
 
@@ -954,7 +947,7 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 35
-    name: Feature Tests (partition ${{ matrix.partition }}) on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Feature Tests (partition ${{ matrix.partition }}) on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
         working-directory: test/features
@@ -969,10 +962,6 @@ jobs:
         otp:
           # Run feature tests on latest pinned stable OTP version only
           - "29.2"
-        node:
-          # Run feature tests on latest LTS version only.
-          # Must match .tool-versions for dev/prod/CI parity.
-          - "24.13.0"
         # The suite is split across runners rather than run concurrently within one,
         # because a browser-driven suite is what exhausted a single runner before -
         # see the max_cases note in test/features/test/test_helper.exs. Each partition
@@ -1018,7 +1007,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version-file: .tool-versions
 
       # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
       # Sets HOLOGRAM_GIT for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
@@ -1195,7 +1184,7 @@ jobs:
         if: ${{ !cancelled() && steps.postgres-diagnostics.outputs.upload == 'true' }}
         uses: actions/upload-artifact@v7
         with:
-          name: database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
+          name: database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/diagnostics
 
       # Step: Archive the browser screenshots of tests that failed.
@@ -1204,7 +1193,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
-          name: fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}-partition-${{ matrix.partition }}
+          name: fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}-partition-${{ matrix.partition }}
           path: test/features/tmp/screenshots
 
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
@@ -1213,7 +1202,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || hashFiles('test/features/tmp/chromedriver/**/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
-          name: chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}-partition-${{ matrix.partition }}
+          name: chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-partition-${{ matrix.partition }}
           path: test/features/tmp/chromedriver
 
   feature_tests_https:
@@ -1224,7 +1213,7 @@ jobs:
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     timeout-minutes: 20
-    name: Feature Tests over HTTPS on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Feature Tests over HTTPS on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
         working-directory: test/features
@@ -1239,10 +1228,6 @@ jobs:
         otp:
           # Run feature tests on latest pinned stable OTP version only
           - "29.2"
-        node:
-          # Run feature tests on latest LTS version only.
-          # Must match .tool-versions for dev/prod/CI parity.
-          - "24.13.0"
     env:
       # Serves the app over TLS, where Chrome negotiates HTTP/2 - see config/test.exs.
       HOLOGRAM_FEATURE_TESTS_HTTPS: "1"
@@ -1267,7 +1252,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version-file: .tool-versions
 
       # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
       # Sets HOLOGRAM_GIT for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
@@ -1366,7 +1351,7 @@ jobs:
         if: ${{ !cancelled() && steps.postgres-diagnostics.outputs.upload == 'true' }}
         uses: actions/upload-artifact@v7
         with:
-          name: https-database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}-attempt-${{ github.run_attempt }}
+          name: https-database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/diagnostics
 
       # Step: Archive the browser screenshots of tests that failed.
@@ -1375,7 +1360,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
-          name: https-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: https-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/features/tmp/screenshots
 
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
@@ -1384,7 +1369,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || hashFiles('test/features/tmp/chromedriver/**/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
-          name: https-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: https-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/features/tmp/chromedriver
 
   cluster_tests:
@@ -2105,6 +2090,215 @@ jobs:
       - name: Run minimal tests app Elixir tests
         timeout-minutes: 10
         run: mix test --warnings-as-errors
+  no_user_tests:
+    runs-on: ubuntu-latest
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
+    needs: lib_checks
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
+    name: No-User Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
+    defaults:
+      run:
+        working-directory: test/no_user
+    strategy:
+      fail-fast: false
+      # Specify the Elixir and OTP versions to use when building
+      # and running the workflow steps.
+      matrix:
+        elixir:
+          # Run no-user tests on latest pinned stable Elixir version only
+          - "1.20.5"
+        otp:
+          # Run no-user tests on latest pinned stable OTP version only
+          - "29.2"
+    env:
+      IS_HIGHEST_MATRIX_COMBINATION: "true"
+    steps:
+      # Step: Setup Elixir + Erlang/OTP image as the base.
+      - name: Set up Elixir
+        id: setup-beam
+        uses: erlef/setup-beam@v1
+        with:
+          hexpm-mirrors: |
+            https://builds.hex.pm
+            https://cdn.jsdelivr.net/hex
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+
+      # Step: Checkout the code.
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
+      # Sets HOLOGRAM_GIT for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
+      - name: Build Hologram package
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/hologram_package.sh"
+
+      ### NO-USER TESTS APP CHECKS ###
+
+      # Step: Define how to cache the no-user tests app Elixir dependencies.
+      - name: Cache no-user tests app Elixir deps
+        id: cache-no-user-tests-app-elixir-deps
+        uses: actions/cache@v6
+        env:
+          cache-name: cache-no-user-tests-app-elixir-deps
+        with:
+          path: test/no_user/deps
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/no_user/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
+
+      # Step: Define how to cache the no-user tests app Elixir build.
+      # The Hologram package hash is in the key and there are no restore-keys, because the build holds
+      # the Hologram compiler's kept state, which another Hologram could read back stale.
+      - name: Cache no-user tests app Elixir build
+        id: cache-no-user-tests-app-elixir-build
+        uses: actions/cache@v6
+        env:
+          cache-name: cache-no-user-tests-app-elixir-build
+        with:
+          path: test/no_user/_build
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('test/no_user/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
+
+      # Step: Download no-user tests app Elixir dependencies.
+      # If unchanged, uses the cached version.
+      - name: Download no-user tests app Elixir deps
+        uses: nick-fields/retry@v4
+        with:
+          # TODO: set working directory with action input when https://github.com/nick-fields/retry/issues/89 is implemented
+          command: cd test/no_user && mix deps.get
+          shell: bash
+          timeout_minutes: 3
+          max_attempts: 10
+
+      # Step: Compile the no-user tests app project treating any warnings as errors.
+      - name: Check no-user tests app project compiles without warnings
+        run: mix compile --all-warnings --warnings-as-errors
+
+      # Step: Check if no-user tests app mix.lock has any unused dependencies.
+      - name: Check no-user tests app unused Elixir deps
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix deps.unlock --check-unused
+
+      # Step: Check that the no-user tests app Elixir code has already been formatted.
+      - name: Check no-user tests app Elixir code formatted
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix format --check-formatted
+
+      # Step: Run no-user tests app Elixir static code analysis with Credo.
+      - name: Run no-user tests app Elixir static code analysis with Credo
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix credo --strict
+
+      # Step: Restore no-user tests app Dialyzer PLT cache.
+      # Cache key is based on Erlang/Elixir version, the mix.lock hash and the Hologram package hash.
+      # The Erlang version is the installed one, since Dialyxir puts it in the PLT file names
+      # and the matrix one doesn't change with an OTP patch release.
+      # When mix.lock or Hologram changed, the newest PLTs for the same versions are restored instead,
+      # and the next step updates them, which is faster than a build from scratch.
+      - name: Restore no-user tests app Dialyzer PLT cache
+        id: restore-no-user-tests-app-dialyzer-plt-cache
+        uses: actions/cache/restore@v6
+        with:
+          key: |
+            dialyzer-plt-no-user-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-${{ hashFiles('test/no_user/mix.lock') }}-${{ env.HOLOGRAM_PACKAGE_HASH }}
+          path: |
+            test/no_user/priv/plts
+          restore-keys: |
+            dialyzer-plt-no-user-tests-app-${{ runner.os }}-${{ matrix.elixir }}-${{ steps.setup-beam.outputs.otp-version }}-
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+
+      # Step: Create or update no-user tests app Dialyzer PLTs if no cache with the exact key was found.
+      - name: Create or update no-user tests app Dialyzer PLTs
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-no-user-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
+        run: mix dialyzer --plt
+
+      # Step: Save no-user tests app Dialyzer PLT cache.
+      # By default, the GitHub Cache action will only save the cache if all steps in the job succeed,
+      # so we separate the cache restore and save steps in case running dialyzer fails.
+      - name: Save no-user tests app Dialyzer PLT cache
+        id: save-no-user-tests-app-dialyzer-plt-cache
+        uses: actions/cache/save@v6
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' && steps.restore-no-user-tests-app-dialyzer-plt-cache.outputs.cache-hit != 'true' }}
+        with:
+          key: ${{ steps.restore-no-user-tests-app-dialyzer-plt-cache.outputs.cache-primary-key }}
+          path: |
+            test/no_user/priv/plts
+
+      # Step: Run no-user tests app Elixir static code analysis with Dialyzer.
+      - name: Run no-user tests app Elixir static code analysis with Dialyzer
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix dialyzer --format github
+
+      # Step: Check that all no-user tests app test scripts have valid file names.
+      - name: Check no-user tests app test file names
+        if: ${{ env.IS_HIGHEST_MATRIX_COMBINATION == 'true' }}
+        run: mix holo.check.test_file_names test
+
+      # Step: Start the runner image's preinstalled Postgres server, aligned with the
+      # zero-config test defaults (localhost:5432, postgres/postgres) - the no-user app
+      # declares entities, which activates the Hologram database.
+      # JIT is turned off: queries on freshly created tables, which have no row counts yet,
+      # cost more than the JIT threshold, and the first JIT compile in a job loads LLVM
+      # from a cold disk, which took over 5 seconds and timed out a test's page request.
+      # Then turn on the server's stall logging and start sampling the machine and the
+      # server's sessions, for the "Collect Postgres diagnostics" step below.
+      - name: Start Postgres
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" prepare
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          sudo -u postgres psql -c "ALTER SYSTEM SET jit = off;"
+          sudo -u postgres psql -c "SELECT pg_reload_conf();"
+          sudo -u postgres psql -c "SHOW jit;"
+          bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" start
+
+      # Step: Execute no-user tests app Elixir tests.
+      - name: Run no-user tests app Elixir tests
+        timeout-minutes: 10
+        run: mix test --warnings-as-errors
+
+      # Step: Put the Postgres server's log next to the samples "Start Postgres" began, and
+      # decide whether to upload them: when the job failed, or in a passing job when the log
+      # shows a lock wait or a statement of 5 s or more, or a lock wait the client cancelled or
+      # that was still going on. A query that got no answer was seen to be cancelled after 15 s
+      # and tried again on another connection, so a stall can pass unnoticed. A statement
+      # cancelled while not waiting on a lock logs nothing the trigger reads. Prints a summary
+      # either way.
+      - name: Collect Postgres diagnostics
+        id: postgres-diagnostics
+        if: ${{ !cancelled() }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/postgres_diagnostics.sh" collect "${{ job.status }}"
+
+      # Step: Archive what the server and the machine were doing - a stalled query is
+      # diagnosable only from this side, because the client's timeout destroys the evidence
+      # when it fires.
+      - name: Archive Postgres diagnostics
+        if: ${{ !cancelled() && steps.postgres-diagnostics.outputs.upload == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: no-user-database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostics
+
+      # Step: Archive the browser screenshots of tests that failed.
+      - name: Archive fail screenshots
+        # Execute the step even if the job has already failed, but don't execute it if the job has been canceled.
+        if: success() || failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: no-user-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}
+          path: test/no_user/tmp/screenshots
+
+      # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
+      - name: Archive ChromeDriver logs
+        # Execute the step if the job has failed or a browser hang was reported, but don't execute it if the job has been canceled.
+        if: ${{ !cancelled() && (failure() || hashFiles('test/no_user/tmp/chromedriver/**/hangs.txt') != '') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: no-user-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}
+          path: test/no_user/tmp/chromedriver
   sync_tests:
     runs-on: ubuntu-latest
     # Started once the lib checks have ended, so that fewer jobs start together, since the
@@ -2313,7 +2507,7 @@ jobs:
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     timeout-minutes: 25
-    name: Umbrella Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Umbrella Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
         working-directory: test/umbrella
@@ -2328,10 +2522,6 @@ jobs:
         otp:
           # Run umbrella tests on latest pinned stable OTP version only
           - "29.2"
-        node:
-          # Run umbrella tests on latest LTS version only.
-          # Must match .tool-versions for dev/prod/CI parity.
-          - "24.13.0"
     env:
       IS_HIGHEST_MATRIX_COMBINATION: "true"
     steps:
@@ -2356,7 +2546,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version-file: .tool-versions
 
       # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
       # Sets HOLOGRAM_GIT for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
@@ -2482,7 +2672,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
-          name: umbrella-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: umbrella-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/umbrella/apps/app_1/tmp/screenshots
 
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
@@ -2491,5 +2681,5 @@ jobs:
         if: ${{ !cancelled() && (failure() || hashFiles('test/umbrella/apps/app_1/tmp/chromedriver/**/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
-          name: umbrella-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: umbrella-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/umbrella/apps/app_1/tmp/chromedriver

@@ -199,7 +199,7 @@ defmodule HologramSyncBenchmark.Cases.Reconnect do
     div(count + opts[:members] - 1, opts[:members]) * opts[:tasks]
   end
 
-  # On the first node: a write so the log has something below every client's place, the clients
+  # On the first node: a write so every client's place is an entry of the log, the clients
   # filled, then gone, then the writes they'll have missed. Returns what the step needs.
   defp prepare(conn, peer, count, first_marker, cookie_paths, opts, source) do
     spec = source.spec.(conn, count, first_marker, cookie_paths)
