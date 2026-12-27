@@ -82,22 +82,20 @@ test_locals_without_parens = [
   use_module_stub: 1
 ]
 
+# The inputs are patterns, not a list of files expanded here, because this file is also evaluated
+# by a test and by the apps that import its rules, and listing the files is slow.
 [
+  excludes: [
+    "test/elixir/support/fixtures/compiler/transformer/module_96.ex",
+    "test/elixir/support/fixtures/compiler/transformer/module_101.ex"
+  ],
   export: [locals_without_parens: exported_locals_without_parens],
   import_deps: [:phoenix],
-  inputs:
-    Enum.flat_map(
-      [
-        "*.{ex,exs}",
-        "benchmarks/elixir/**/*.{ex,exs}",
-        "{config,lib,scripts}/**/*.{ex,exs}",
-        "test/elixir/**/*.{ex,exs}"
-      ],
-      &Path.wildcard(&1, match_dot: true)
-    ) --
-      [
-        "test/elixir/support/fixtures/compiler/transformer/module_96.ex",
-        "test/elixir/support/fixtures/compiler/transformer/module_101.ex"
-      ],
+  inputs: [
+    "*.{ex,exs}",
+    "benchmarks/elixir/**/*.{ex,exs}",
+    "{config,lib,scripts}/**/*.{ex,exs}",
+    "test/elixir/**/*.{ex,exs}"
+  ],
   locals_without_parens: exported_locals_without_parens ++ test_locals_without_parens
 ]
