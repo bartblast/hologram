@@ -28,6 +28,7 @@ defmodule HologramSyncTests.Consistency.ClientTest do
   alias HologramSyncTests.Entities.SpaceMember
   alias HologramSyncTests.Entities.Tag
   alias HologramSyncTests.Entities.User
+  alias HologramSyncTests.QueryCacheWithoutChecks
 
   setup do
     truncate_tables()
@@ -37,6 +38,14 @@ defmodule HologramSyncTests.Consistency.ClientTest do
 
   test "the build syncs every type the model holds" do
     assert QueryCache.synced_types() == Model.types()
+  end
+
+  test "a build without permission checks syncs every type the model holds but role grants" do
+    checking_types = Model.types()
+    QueryCacheWithoutChecks.install()
+
+    assert QueryCache.synced_types() == Model.types()
+    assert Model.types() == List.delete(checking_types, RoleGrant)
   end
 
   test "a client filled from nothing holds what its user may read", %{users: users} do
@@ -930,6 +939,35 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     for type <- [Card, NoticeBlock, SpaceMember, Tag, User], {_id, row} <- store[type] do
       refute Map.has_key?(row, "$verdicts")
     end
+  end
+
+  # The grant given while the client is connected covers the live path, the held one the fill.
+  test "a client of a build without permission checks receives neither grants nor verdicts", %{
+    users: [_member, viewer | _users]
+  } do
+    QueryCacheWithoutChecks.install()
+
+    client = start_client(viewer.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, viewer.id, 5_000) == :ok
+
+    [board] = read_where(Board, :name, "open")
+    Auth.grant_role(viewer, :viewer, board)
+
+    assert Checks.await_converged(client, viewer.id, 5_000) == :ok
+
+    store = Client.store(client)
+
+    # Every board, the one just granted among them.
+    assert map_size(store[Board]) == 3
+    assert store == without_verdicts(store)
+
+    received_types = for {_op, type} <- received_ops(client), do: type
+
+    assert wire_type(Board) in received_types
+    refute wire_type(RoleGrant) in received_types
+    assert Client.failures(client) == []
   end
 
   test "a patch moves the verdicts a lost membership takes", %{
