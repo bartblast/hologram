@@ -131,16 +131,23 @@ describe("Hologram", () => {
       AwaitedReplies.markFailed(entry);
     };
 
-    it("only loads the page afresh when leaving it failed a command", () => {
+    // A leave prompt of the app's can stop the reload, and the page then stays.
+    it("resumes the page before it loads it afresh when leaving it failed a command", () => {
       failFromLeaving(PageEpochs.componentsEpoch);
 
       Hologram.handlePageshowEvent({persisted: true});
 
       sinon.assert.calledOnce(calls.reload);
-      sinon.assert.notCalled(calls.resumeBroadcast);
-      sinon.assert.notCalled(calls.check);
-      sinon.assert.notCalled(calls.resumeStream);
-      sinon.assert.notCalled(calls.connect);
+
+      for (const name of [
+        "resumeBroadcast",
+        "check",
+        "resumeStream",
+        "connect",
+      ]) {
+        sinon.assert.calledOnce(calls[name]);
+        sinon.assert.callOrder(calls[name], calls.reload);
+      }
     });
 
     it("loads the page afresh when a command failed long after the beforeunload of the leaving", () => {
@@ -156,7 +163,6 @@ describe("Hologram", () => {
       Hologram.handlePageshowEvent({persisted: true});
 
       sinon.assert.calledOnce(calls.reload);
-      sinon.assert.notCalled(calls.check);
     });
 
     it("loads the page afresh when a command failed and beforeunload never fired", () => {
@@ -169,7 +175,6 @@ describe("Hologram", () => {
       Hologram.handlePageshowEvent({persisted: true});
 
       sinon.assert.calledOnce(calls.reload);
-      sinon.assert.notCalled(calls.check);
     });
 
     for (const [state, prepare] of [

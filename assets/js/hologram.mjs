@@ -69,18 +69,6 @@ export default class Hologram {
       // BackForward.#refusalOf).
       AwaitedReplies.markFailuresOfLeaving();
 
-      const awaitedReplies = AwaitedReplies.list(PageEpochs.componentsEpoch);
-
-      // Some browsers, like Safari, keep a page left before a command's reply and fail the request,
-      // so the page would wait for the reply for good. It's loaded afresh instead. A reload isn't a
-      // Back or Forward load, so the next document doesn't look for the page's snapshot (see
-      // BackForward.findDocumentSnapshot). Nothing is resumed in this one, which is going away.
-      if (AwaitedReplies.hasFailureFromLeaving(awaitedReplies)) {
-        BrowserLocation.reload();
-
-        return;
-      }
-
       // Before the check and the stream's handshake go out: a login whose tag was posted with its
       // cookie in before the channel opened has that cookie in their requests, and a post that comes
       // later is heard.
@@ -93,6 +81,20 @@ export default class Hologram {
     // Reconnect when page is restored from bfcache OR when navigating back from external page
     if (event.persisted || !Client.isConnected()) {
       Client.connect(true);
+    }
+
+    // Some browsers, like Safari, keep a page left before a command's reply and fail the request, so
+    // the page would wait for the reply for good. It's loaded afresh instead. A reload isn't a Back or
+    // Forward load, so the next document doesn't look for the page's snapshot (see
+    // BackForward.findDocumentSnapshot). Last, since a leave prompt of the app's can stop the reload,
+    // and the page then goes on with everything above resumed.
+    if (
+      event.persisted &&
+      AwaitedReplies.hasFailureFromLeaving(
+        AwaitedReplies.list(PageEpochs.componentsEpoch),
+      )
+    ) {
+      BrowserLocation.reload();
     }
   }
 
