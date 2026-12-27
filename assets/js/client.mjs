@@ -506,10 +506,11 @@ export default class Client {
   // they get.
   //
   // Until its reply is taken in, the command is on the list of what its page waits for, so that
-  // another document doesn't restore the page without what the reply brings (see AwaitedReplies). A
-  // reply's action takes over from it once its chunks are in, and it stays on the list when one can't
-  // be had. It stays there also when no whole answer came, since leaving the page can be what failed
-  // the request. Anything else that ends the command takes it off.
+  // another document, or this one once leaving it failed the request, doesn't restore the page
+  // without what the reply brings (see AwaitedReplies). A reply's action takes over from it once its
+  // chunks are in, and it stays on the list when one can't be had. It stays there also when no whole
+  // answer came, since leaving the page can be what failed the request. Anything else that ends the
+  // command takes it off.
   // Deps: [:maps.get/2]
   static async sendCommand(command, epoch = PageEpochs.registryEpoch) {
     // Read once, so that the reply is compared with the identity its own payload named.

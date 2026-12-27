@@ -3840,6 +3840,58 @@ describe("PageMount", () => {
         sinon.assert.notCalled(fetchPageStub);
       });
 
+      // The browser can bring the document back from its back/forward cache after that.
+      it("have the same document ask for the page when leaving for another document failed one", async () => {
+        const historyId = await mountPage("PageA");
+        const entry = awaitReply();
+        await mountPage("PageB");
+
+        Hologram.handleBeforeunloadEvent();
+        clock.tick(10);
+        AwaitedReplies.markFailed(entry);
+
+        await goTo(historyId);
+
+        assert.equal(pageName(), "PageB");
+        sinon.assert.calledOnce(fetchPageStub);
+      });
+
+      // As in Safari on iPhone.
+      it("have the same document ask for the page when it comes back from the browser's cache with one failed and beforeunload never fired", async () => {
+        const stubs = [
+          sinon.stub(Client, "connect"),
+          sinon.stub(PageUser, "checkIdentity").resolves(),
+          sinon.stub(Sse, "resume"),
+        ];
+
+        try {
+          const historyId = await mountPage("PageA");
+          const entry = awaitReply();
+          await mountPage("PageB");
+
+          AwaitedReplies.markFailed(entry);
+          Hologram.handlePageshowEvent({persisted: true});
+
+          await goTo(historyId);
+
+          assert.equal(pageName(), "PageB");
+          sinon.assert.calledOnce(fetchPageStub);
+        } finally {
+          stubs.forEach((stub) => stub.restore());
+        }
+      });
+
+      it("don't keep the same document from restoring the page when one failed for another reason", async () => {
+        const historyId = await mountPage("PageA");
+        AwaitedReplies.markFailed(awaitReply());
+        await mountPage("PageB");
+
+        await goToAndRender(historyId);
+
+        assert.equal(pageName(), "PageA");
+        sinon.assert.notCalled(fetchPageStub);
+      });
+
       it("don't keep another document from restoring the page when they come between its save and a navigation's frame", async () => {
         const historyId = await mountPage("PageA");
         const entry = awaitReply();

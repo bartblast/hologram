@@ -7,8 +7,9 @@
 // awaits holds back its other actions, and a command holds back none.
 //
 // An entry holds the name of the command, as text, and, once its request failed with no whole
-// answer, when that was and whether leaving the page is taken to have caused it (see markFailed).
-// It's told apart by identity, and it's plain data, since a snapshot of its page gets serialized.
+// answer, when that was and whether leaving the page is taken to have caused it (see markFailed and
+// markFailuresOfLeaving). It's told apart by identity, and it's plain data, since a snapshot of its
+// page gets serialized.
 export default class AwaitedReplies {
   // How long, in milliseconds, a failure counts as recent. A command whose request failed recently
   // when its page is saved still counts as waiting for its reply, since leaving the page can be what
@@ -43,7 +44,8 @@ export default class AwaitedReplies {
 
   // Takes the commands whose failure is taken for the network's off the list of the given epoch. It
   // is when it isn't recent, came before the last beforeunload, if any fired, and isn't one that the
-  // leaving caused (see markFailed). In place, since the page's snapshots in memory share the list.
+  // leaving caused (see markFailed and markFailuresOfLeaving). In place, since the page's snapshots
+  // in memory share the list.
   static dropOldFailures(epoch) {
     const now = performance.now();
 
@@ -61,8 +63,16 @@ export default class AwaitedReplies {
     }
   }
 
-  // Whether the list is one of this document's, so that the replies can still come here. One read
-  // back from storage isn't, unless a restore took it.
+  // Whether a command on the list is taken to have lost its request to the leaving of a page (see
+  // markFailed and markFailuresOfLeaving), so that its reply can't come any more, not even in the
+  // document that sent it. One still in flight doesn't count: a document the browser keeps in its
+  // back/forward cache can get its reply yet.
+  static hasFailureFromLeaving(list) {
+    return list.some((entry) => entry.isFromLeaving);
+  }
+
+  // Whether the list is one of this document's, so that the replies can still come here, but for
+  // the commands whose request failed. One read back from storage isn't, unless a restore took it.
   static isLive(list) {
     return [...$.lists.values()].includes(list);
   }
@@ -86,7 +96,9 @@ export default class AwaitedReplies {
   // A failure shortly after a beforeunload is taken for one the leaving caused, for good: Firefox
   // fails the requests right after beforeunload, and the visitor can click the link any number of
   // times until the next document's response arrives, each click firing beforeunload again. One that
-  // comes later than that is kept only until the save after the next beforeunload.
+  // comes later than that is kept only until the save after the next beforeunload, unless the
+  // document comes back from the browser's back/forward cache before that beforeunload (see
+  // markFailuresOfLeaving).
   static markFailed(entry) {
     const now = performance.now();
 
@@ -95,6 +107,22 @@ export default class AwaitedReplies {
     entry.isFromLeaving =
       $.beforeunloadAt !== null &&
       now - $.beforeunloadAt <= $.#RECENT_FAILURE_AGE;
+  }
+
+  // Notes that leaving the document is taken to have failed the commands, of any page, that failed
+  // since the last beforeunload. Called when the browser brings the document back from its
+  // back/forward cache: that beforeunload is then the leaving's own, so it doesn't matter how long
+  // after it a command failed. Where beforeunload never fires, as in Safari on iPhone, nothing tells
+  // when the visitor started to leave, so every failure counts, the network's earlier ones too.
+  static markFailuresOfLeaving() {
+    for (const entry of [...$.lists.values()].flat()) {
+      if (
+        entry.failedAt !== undefined &&
+        ($.beforeunloadAt === null || entry.failedAt >= $.beforeunloadAt)
+      ) {
+        entry.isFromLeaving = true;
+      }
+    }
   }
 
   // Notes that beforeunload fired. Called after the save it makes, which goes by the beforeunload

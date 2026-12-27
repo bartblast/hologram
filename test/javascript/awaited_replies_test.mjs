@@ -105,6 +105,33 @@ describe("AwaitedReplies", () => {
     });
   });
 
+  describe("hasFailureFromLeaving()", () => {
+    it("is true for a list with a command the leaving failed", () => {
+      AwaitedReplies.add(3, "in_flight");
+      const entry = AwaitedReplies.add(3, "failed");
+
+      AwaitedReplies.noteBeforeunload();
+      AwaitedReplies.markFailed(entry);
+
+      assert.isTrue(
+        AwaitedReplies.hasFailureFromLeaving(AwaitedReplies.list(3)),
+      );
+    });
+
+    it("is false for a list with a command in flight and one that failed with no leaving", () => {
+      AwaitedReplies.add(3, "in_flight");
+      AwaitedReplies.markFailed(AwaitedReplies.add(3, "failed"));
+
+      assert.isFalse(
+        AwaitedReplies.hasFailureFromLeaving(AwaitedReplies.list(3)),
+      );
+    });
+
+    it("is false for an empty list", () => {
+      assert.isFalse(AwaitedReplies.hasFailureFromLeaving([]));
+    });
+  });
+
   describe("isLive()", () => {
     it("is true for the list of an epoch", () => {
       assert.isTrue(AwaitedReplies.isLive(AwaitedReplies.list(3)));
@@ -171,6 +198,64 @@ describe("AwaitedReplies", () => {
 
       assert.isTrue(entry1.isFromLeaving);
       assert.isFalse(entry2.isFromLeaving);
+    });
+  });
+
+  describe("markFailuresOfLeaving()", () => {
+    let clock;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({toFake: ["performance"]});
+    });
+
+    afterEach(() => {
+      clock.restore();
+    });
+
+    it("counts a failure since the last beforeunload, however long after it, and none from before it", () => {
+      const before = AwaitedReplies.add(3, "before");
+      const after = AwaitedReplies.add(3, "after");
+
+      AwaitedReplies.markFailed(before);
+      clock.tick(1);
+      AwaitedReplies.noteBeforeunload();
+      clock.tick(5_001);
+      AwaitedReplies.markFailed(after);
+
+      AwaitedReplies.markFailuresOfLeaving();
+
+      assert.isFalse(before.isFromLeaving);
+      assert.isTrue(after.isFromLeaving);
+    });
+
+    it("counts every failure when beforeunload never fired", () => {
+      const entry = AwaitedReplies.add(3, "command_1");
+
+      AwaitedReplies.markFailed(entry);
+      clock.tick(60_000);
+      AwaitedReplies.markFailuresOfLeaving();
+
+      assert.isTrue(entry.isFromLeaving);
+    });
+
+    it("counts the failures of every page", () => {
+      const entry1 = AwaitedReplies.add(3, "command_1");
+      const entry2 = AwaitedReplies.add(4, "command_2");
+
+      AwaitedReplies.markFailed(entry1);
+      AwaitedReplies.markFailed(entry2);
+      AwaitedReplies.markFailuresOfLeaving();
+
+      assert.isTrue(entry1.isFromLeaving);
+      assert.isTrue(entry2.isFromLeaving);
+    });
+
+    it("leaves a command in flight as it is", () => {
+      const entry = AwaitedReplies.add(3, "command_1");
+
+      AwaitedReplies.markFailuresOfLeaving();
+
+      assert.deepStrictEqual(entry, {command: "command_1"});
     });
   });
 

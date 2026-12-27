@@ -6,6 +6,7 @@ import AwaitedReplies from "./awaited_replies.mjs";
 import BackForward from "./back_forward.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
+import BrowserLocation from "./browser_location.mjs";
 import ClickHold from "./click_hold.mjs";
 import Client from "./client.mjs";
 import Debouncer from "./debouncer.mjs";
@@ -16,6 +17,7 @@ import Interpreter from "./interpreter.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageCode from "./page_code.mjs";
+import PageEpochs from "./page_epochs.mjs";
 import PageMount from "./page_mount.mjs";
 import PageUser from "./page_user.mjs";
 import PortedFunctions from "./ported_functions.mjs";
@@ -63,6 +65,22 @@ export default class Hologram {
   static handlePageshowEvent(event) {
     // A page the browser brings back from its back/forward cache.
     if (event.persisted) {
+      // Also for the pages left inside the app before, which a Back can go to later (see
+      // BackForward.#refusalOf).
+      AwaitedReplies.markFailuresOfLeaving();
+
+      const awaitedReplies = AwaitedReplies.list(PageEpochs.componentsEpoch);
+
+      // Some browsers, like Safari, keep a page left before a command's reply and fail the request,
+      // so the page would wait for the reply for good. It's loaded afresh instead. A reload isn't a
+      // Back or Forward load, so the next document doesn't look for the page's snapshot (see
+      // BackForward.findDocumentSnapshot). Nothing is resumed in this one, which is going away.
+      if (AwaitedReplies.hasFailureFromLeaving(awaitedReplies)) {
+        BrowserLocation.reload();
+
+        return;
+      }
+
       // Before the check and the stream's handshake go out: a login whose tag was posted with its
       // cookie in before the channel opened has that cookie in their requests, and a post that comes
       // later is heard.

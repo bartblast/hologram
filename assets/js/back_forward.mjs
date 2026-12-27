@@ -1554,7 +1554,9 @@ export default class BackForward {
   //   command again would repeat its side effects. Before the reply nothing tells whether it will
   //   carry an action, so every command counts. So does one whose request leaving the page can have
   //   failed (see AwaitedReplies.dropOldFailures), and one whose reply came, while the chunks of its
-  //   action hadn't loaded.
+  //   action hadn't loaded. In the document that sent the command the reply can still come, so there
+  //   only a request that a leaving is taken to have failed counts, as in a document the browser
+  //   brought back from its back/forward cache (see AwaitedReplies.hasFailureFromLeaving).
   static #refusalOf(pageSnapshot, {isDocumentLoad, pageDigest, url}) {
     const isAddressSettled = !isDocumentLoad || BootState.waiters.length === 0;
 
@@ -1600,9 +1602,11 @@ export default class BackForward {
     // The same for one taken before snapshots saved the awaited replies.
     const awaitedReplies = pageSnapshot.awaitedReplies ?? [];
 
-    return awaitedReplies.length > 0 && !AwaitedReplies.isLive(awaitedReplies)
-      ? "reply"
-      : null;
+    const isReplyLost =
+      !AwaitedReplies.isLive(awaitedReplies) ||
+      AwaitedReplies.hasFailureFromLeaving(awaitedReplies);
+
+    return awaitedReplies.length > 0 && isReplyLost ? "reply" : null;
   }
 
   // Why the snapshot a Back or Forward in a document found under the given URL can't be restored,
