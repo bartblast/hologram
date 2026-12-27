@@ -41,7 +41,7 @@ defmodule Hologram.Compiler.Cache do
   # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
   # it's also bumped when the new code can't use the bundles that the old one built, like when a list
   # moves from one bundle to another.
-  @dump_version 4
+  @dump_version 5
 
   # What the chunk bundles were built from: the bundle info of each chunk on disk and the MFAs of
   # each chunk as bundled, folded (see Hologram.Compiler.fold_chunks/4), by signature, the modules
@@ -56,7 +56,9 @@ defmodule Hologram.Compiler.Cache do
   # Hologram.Compiler.CallGraph.list_chunk_mfas_with_off_rules/5), since both are listed again
   # exactly when the chunks are. A chunk with MFAs and no bundle info is one still to build. The
   # regex engine's chunk and the regex compiler's are among them, with the signatures :regex_engine
-  # and :regex_compiler and no MFAs (see Hologram.Compiler.put_regex_chunks/1).
+  # and :regex_compiler and no MFAs (see Hologram.Compiler.put_regex_chunks/1), and so is the chunk
+  # with the runtime's atoms, with the signature :runtime_atoms, unless the runtime looks up atoms
+  # (see Hologram.Compiler.put_runtime_atoms_chunk/2).
   @type chunks_state :: %{
           bundle_infos: %{MapSet.t(module) => map},
           gate_held_types: MapSet.t(module),
@@ -107,18 +109,18 @@ defmodule Hologram.Compiler.Cache do
         }
 
   # The chunk types are the struct types the page's client code names, with :regex_engine when that
-  # code makes regex patterns, and :regex_compiler when it compiles one from a string. The waiting
-  # MFAs are the page's async MFAs, and the reached copies the copy MFAs of the page's modules that
-  # they reached in the waiting graph the page was built with (see
-  # Hologram.Compiler.list_reached_copy_mfas/4). The impl modules are the ones the dynamic call gate
-  # read for the page beyond its own reach (see
+  # code makes regex patterns, :regex_compiler when it compiles one from a string, and
+  # :runtime_atoms when it looks up atoms. The waiting MFAs are the page's async MFAs, and the
+  # reached copies the copy MFAs of the page's modules that they reached in the waiting graph the
+  # page was built with (see Hologram.Compiler.list_reached_copy_mfas/4). The impl modules are the
+  # ones the dynamic call gate read for the page beyond its own reach (see
   # Hologram.Compiler.CallGraph.list_page_reach/5), the impl inputs digest tells what else that
-  # reading starts from (see Hologram.Compiler.impl_inputs_digest/1), and the reflection MFAs are the
-  # reflection functions among the page's MFAs, which an edit of those modules can change. The page
-  # looks up atoms when its own MFAs hold the port that does it (see
+  # reading starts from (see Hologram.Compiler.impl_inputs_digest/1), and the reflection MFAs are
+  # the reflection functions among the page's MFAs, which an edit of those modules can change. The
+  # page looks up atoms when its own MFAs hold the port that does it (see
   # Hologram.Compiler.looks_up_atoms?/1), and lists atoms when its bundle has the list that the port
-  # needs, which every page's has when the runtime or a chunk holds the port. All these are kept here
-  # because the page's MFA list isn't dumped: the first edit in a new VM checks them too.
+  # needs, which every page's has when the runtime or a chunk holds the port. All these are kept
+  # here because the page's MFA list isn't dumped: the first edit in a new VM checks them too.
   @type page_state :: %{
           bundle_info: map,
           chunk_types: [module],
@@ -133,8 +135,8 @@ defmodule Hologram.Compiler.Cache do
         }
 
   # The body atoms are the names of the runtime's atoms (see
-  # Hologram.Compiler.list_runtime_body_atoms/2), for a page or a chunk that looks up atoms and is
-  # rebuilt while the runtime is kept.
+  # Hologram.Compiler.list_runtime_body_atoms/2). They say whether the chunk with those names still
+  # holds the right ones, and what it registers when it's rebuilt while the runtime is kept.
   @type runtime_state :: %{
           app_versions: keyword(String.t()),
           body_atoms: [String.t()],

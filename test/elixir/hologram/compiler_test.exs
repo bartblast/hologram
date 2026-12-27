@@ -1244,14 +1244,13 @@ defmodule Hologram.CompilerTest do
       result =
         build_page_js(mfas, ir_plt, @mfa_sets,
           erlang_info_plt: erlang_info_plt,
-          js_dir: @js_dir,
-          shared_body_atoms: ["shared"]
+          js_dir: @js_dir
         )
 
       refute String.contains?(result, "registerAtoms")
     end
 
-    test "registers its atoms without the runtime's when only another script looks up atoms", %{
+    test "registers its atoms when only another script looks up atoms", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
     } do
@@ -1261,42 +1260,10 @@ defmodule Hologram.CompilerTest do
         build_page_js(mfas, ir_plt, @mfa_sets,
           erlang_info_plt: erlang_info_plt,
           js_dir: @js_dir,
-          list_atoms?: true,
-          shared_body_atoms: ["shared"]
+          list_atoms?: true
         )
 
-      names = registered_atoms(result)
-
-      assert "put_state" in names
-      refute "shared" in names
-    end
-
-    test "registers its atoms and the runtime's, each once and in order, when it looks up atoms",
-         %{
-           erlang_info_plt: erlang_info_plt,
-           ir_plt: ir_plt
-         } do
-      mfas = [{Module24, :action, 3}, {:erlang, :_existing_atom, 1}]
-
-      result =
-        build_page_js(mfas, ir_plt, @mfa_sets,
-          erlang_info_plt: erlang_info_plt,
-          js_dir: @js_dir,
-          shared_body_atoms: ["zzz", "put_state", "a \"quoted\" one"]
-        )
-
-      names = registered_atoms(result)
-
-      for name <- ["a \"quoted\" one", "put_state", "zzz"] do
-        assert name in names
-      end
-
-      sorted_names =
-        names
-        |> Enum.uniq()
-        |> Enum.sort()
-
-      assert names == sorted_names
+      assert "put_state" in registered_atoms(result)
     end
 
     test "hands the runtime the refs its page renders, inside its define", %{
@@ -5199,29 +5166,20 @@ defmodule Hologram.CompilerTest do
       refute "action_24a" in names
     end
 
-    test "registers the runtime's atoms too only when it looks up atoms", %{
+    test "registers the same atoms when it looks up atoms", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
     } do
       mfas = [{Module24, :action, 3}]
-
-      opts = [
-        erlang_info_plt: erlang_info_plt,
-        js_dir: @js_dir,
-        shared_body_atoms: ["put_state", "shared"]
-      ]
+      opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir]
 
       without_lookup = build_chunk_js(mfas, ir_plt, @mfa_sets, opts)
 
       with_lookup =
         build_chunk_js([{:erlang, :_existing_atom, 1} | mfas], ir_plt, @mfa_sets, opts)
 
-      refute "shared" in registered_atoms(without_lookup)
-
-      names = registered_atoms(with_lookup)
-
-      assert "shared" in names
-      assert Enum.count(names, &(&1 == "put_state")) == 1
+      # Which atoms the runtime names is no concern of the chunk's: those are in a chunk of their own.
+      assert registered_atoms(with_lookup) == registered_atoms(without_lookup)
     end
 
     test "registers nothing when its function bodies name no atom", %{
@@ -6736,12 +6694,20 @@ defmodule Hologram.CompilerTest do
           MapSet.new([:regex_engine]) => engine_bundle_info
         })
 
+      bundle_infos_with_runtime_atoms =
+        Map.put(bundle_infos_by_signature, MapSet.new([:runtime_atoms]), %{
+          bundle_name: "chunk",
+          digest: "FFFFFFFF",
+          entry_name: "f0f0f0f0"
+        })
+
       build_dir = Path.join("/", "my_build_dir")
 
       [
         build_dir: build_dir,
         bundle_infos_by_signature: bundle_infos_by_signature,
         bundle_infos_with_regex: bundle_infos_with_regex,
+        bundle_infos_with_runtime_atoms: bundle_infos_with_runtime_atoms,
         opts: [build_dir: build_dir]
       ]
     end
@@ -6924,6 +6890,69 @@ defmodule Hologram.CompilerTest do
       assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC"]}
       assert PLT.get(plt, {:type, Time}) == {:ok, ["CCCCCCCC"]}
       assert PLT.get(plt, {:type, Regex}) == :error
+      assert PLT.get(plt, {:type, Version}) == :error
+    end
+
+    test "gives a page the chunk with the runtime's atoms only when its code looks up atoms", %{
+      bundle_infos_with_runtime_atoms: bundle_infos_with_runtime_atoms,
+      opts: opts
+    } do
+      chunk_types_by_page = %{MyPage1 => [:runtime_atoms, Time], MyPage2 => [Time]}
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos_with_runtime_atoms, chunk_types_by_page, [], opts)
+
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC", "FFFFFFFF"]}
+      assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["CCCCCCCC"]}
+    end
+
+    test "gives a type whose chunk looks up atoms, and a page naming it, the chunk with the runtime's atoms",
+         %{
+           bundle_infos_with_runtime_atoms: bundle_infos_with_runtime_atoms,
+           opts: opts
+         } do
+      opts = Keyword.put(opts, :atom_lookup_types, [Time])
+      chunk_types_by_page = %{MyPage1 => [Time], MyPage2 => [DateTime]}
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos_with_runtime_atoms, chunk_types_by_page, [], opts)
+
+      assert PLT.get(plt, {:type, Time}) == {:ok, ["CCCCCCCC", "FFFFFFFF"]}
+      assert PLT.get(plt, {:type, DateTime}) == {:ok, ["BBBBBBBB"]}
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC", "FFFFFFFF"]}
+      assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["BBBBBBBB"]}
+    end
+
+    test "gives a type whose chunk makes regex patterns and looks up atoms both scripts", %{
+      bundle_infos_with_regex: bundle_infos_with_regex,
+      bundle_infos_with_runtime_atoms: bundle_infos_with_runtime_atoms,
+      opts: opts
+    } do
+      bundle_infos = Map.merge(bundle_infos_with_regex, bundle_infos_with_runtime_atoms)
+
+      opts =
+        opts
+        |> Keyword.put(:atom_lookup_types, [Time])
+        |> Keyword.put(:pattern_making_types, %{Time => [:regex_engine]})
+
+      {plt, _dump_path} = build_chunk_registry_plt(bundle_infos, %{}, [], opts)
+
+      assert PLT.get(plt, {:type, Time}) == {:ok, ["CCCCCCCC", "EEEEEEEE", "FFFFFFFF"]}
+    end
+
+    test "adds no item when there is no chunk with the runtime's atoms", %{
+      bundle_infos_by_signature: bundle_infos_by_signature,
+      opts: opts
+    } do
+      opts = Keyword.put(opts, :atom_lookup_types, [Time, Version])
+      chunk_types_by_page = %{MyPage1 => [:runtime_atoms, Time]}
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos_by_signature, chunk_types_by_page, [], opts)
+
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC"]}
+      assert PLT.get(plt, {:type, Time}) == {:ok, ["CCCCCCCC"]}
+      assert PLT.get(plt, {:type, :runtime_atoms}) == :error
       assert PLT.get(plt, {:type, Version}) == :error
     end
 
@@ -8167,6 +8196,30 @@ defmodule Hologram.CompilerTest do
 
       assert "regex_engine.mjs" in sources
       refute "regex_parser.mjs" in sources
+    end
+  end
+
+  describe "build_runtime_atoms_js/1" do
+    test "registers the given names, each once and in order, and nothing else" do
+      result = build_runtime_atoms_js(["zzz", "put_state", "a \"quoted\" one", "zzz"])
+
+      assert registered_atoms(result) == ["a \"quoted\" one", "put_state", "zzz"]
+
+      refute result =~ "import "
+      refute result =~ "defineElixirFunction"
+      refute result =~ "defineErlangFunction"
+    end
+
+    test "leaves its code for the runtime to define, under its own digest" do
+      result = build_runtime_atoms_js(["put_state"])
+
+      assert String.contains?(result, "globalThis.Hologram.pendingScripts.push({")
+      assert String.contains?(result, "define: ((deps) => {")
+
+      assert String.ends_with?(
+               result,
+               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+             )
     end
   end
 
@@ -10394,6 +10447,22 @@ defmodule Hologram.CompilerTest do
              }
     end
 
+    test "renders the chunk with the runtime's atoms", %{ir_plt: ir_plt, opts: opts} do
+      tmp_dir =
+        Path.join([@tmp_dir, "tests", "compiler", "create_chunk_entry_files_4_runtime_atoms"])
+
+      clean_dir(tmp_dir)
+
+      signature = MapSet.new([:runtime_atoms])
+      names = ["put_state", "zzz"]
+      chunk_opts = Keyword.merge(opts, runtime_body_atoms: names, tmp_dir: tmp_dir)
+
+      assert [{^signature, _signature_digest, entry_file_path}] =
+               create_chunk_entry_files(%{signature => []}, ir_plt, @mfa_sets, chunk_opts)
+
+      assert File.read!(entry_file_path) == build_runtime_atoms_js(names)
+    end
+
     test "skips the JS imports of the modules the runtime script registers", %{
       ir_plt: ir_plt,
       mfas_by_signature: mfas_by_signature,
@@ -10531,38 +10600,6 @@ defmodule Hologram.CompilerTest do
       # Without a waiting graph a page holds every copy of its functions.
       every_copy_js = page_js.(not_waiting_sets, [])
       assert compiled_module_js(every_copy_js, Module24) =~ copy_js
-    end
-
-    test "gives the shared names only to the page that looks up atoms", %{
-      ir_plt: ir_plt,
-      mfas_by_page: mfas_by_page,
-      opts: opts
-    } do
-      tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "create_page_entry_files_5_atoms"])
-      clean_dir(tmp_dir)
-
-      [{looking_up_page, mfas} | other_mfas_by_page] =
-        Enum.map(mfas_by_page, fn {page_module, mfas} ->
-          {page_module, List.delete(mfas, {:erlang, :_existing_atom, 1})}
-        end)
-
-      result =
-        create_page_entry_files(
-          [{looking_up_page, [{:erlang, :_existing_atom, 1} | mfas]} | other_mfas_by_page],
-          ir_plt,
-          @mfa_sets,
-          MapSet.new(),
-          Keyword.merge(opts, list_atoms?: true, shared_body_atoms: ["shared"], tmp_dir: tmp_dir)
-        )
-
-      pages_with_shared_names =
-        for {page_module, entry_file_path} <- result,
-            js = File.read!(entry_file_path),
-            "shared" in registered_atoms(js),
-            do: page_module
-
-      assert length(result) > 1
-      assert pages_with_shared_names == [looking_up_page]
     end
 
     test "renders the module metadata from the given map", %{
@@ -11343,6 +11380,33 @@ defmodule Hologram.CompilerTest do
                pattern_makers
              ) == %{
                MapSet.new([Date, Time]) => [{Module18, :my_fun, 0}, {Module22, :my_fun, 0}]
+             }
+    end
+
+    test "folds no chunk that looks up atoms into one that does not" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{:erlang, :_existing_atom, 1}],
+        MapSet.new([Date, Time]) => [{Calendar.ISO, :zero_pad, 2}]
+      }
+
+      size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
+
+      assert fold_small_chunks(mfas_by_signature, size_by_signature) == mfas_by_signature
+    end
+
+    test "folds a chunk that looks up no atoms into one that does" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{String.Chars.Date, :to_string, 1}],
+        MapSet.new([Date, Time]) => [{:erlang, :_existing_atom, 1}]
+      }
+
+      size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
+
+      assert fold_small_chunks(mfas_by_signature, size_by_signature) == %{
+               MapSet.new([Date, Time]) => [
+                 {String.Chars.Date, :to_string, 1},
+                 {:erlang, :_existing_atom, 1}
+               ]
              }
     end
   end
@@ -13329,6 +13393,24 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "list_atom_lookup_types/1" do
+    test "lists every type of each signature whose chunk looks up atoms" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{Module18, :my_fun, 0}],
+        MapSet.new([Date, Version]) => [{Module18, :my_fun, 0}, {:erlang, :_existing_atom, 1}],
+        MapSet.new([Time, Version]) => [{:erlang, :_existing_atom, 1}],
+        MapSet.new([DateTime]) => [{Module18, :my_fun, 0}],
+        MapSet.new([:runtime_atoms]) => []
+      }
+
+      assert list_atom_lookup_types(mfas_by_signature) == [Date, Time, Version]
+    end
+
+    test "lists none when no chunk looks up atoms" do
+      assert list_atom_lookup_types(%{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}) == []
+    end
+  end
+
   describe "list_bundle_reach_by_page/3" do
     setup %{call_graph: call_graph, runtime_mfas: runtime_mfas} do
       call_graph_without_runtime_mfas =
@@ -14902,8 +14984,7 @@ defmodule Hologram.CompilerTest do
       assert length(kept) == length(page_modules)
     end
 
-    test "rebuilds only the pages that look up atoms when the runtime bundle isn't kept",
-         context do
+    test "rebuilds the pages with an atom list they shouldn't have", context do
       [own_page, listed_page | _rest] = context.page_modules
 
       update_page_state(context.pages_plt, own_page, %{
@@ -14911,32 +14992,21 @@ defmodule Hologram.CompilerTest do
         looks_up_atoms?: true
       })
 
-      opts = [
-        pages_plt: context.pages_plt,
-        reaching_modules: MapSet.new(),
-        static_dir: context.static_dir
-      ]
-
-      partition = fn more_opts ->
-        {rebuilt, kept} =
-          partition_pages_to_rebuild(
-            context.page_modules,
-            context.call_graph_without_runtime_mfas,
-            more_opts ++ opts
-          )
-
-        assert length(rebuilt) + length(kept) == length(context.page_modules)
-
-        rebuilt
-      end
-
-      assert partition.(runtime_bundle_kept?: true) == []
-      assert partition.(runtime_bundle_kept?: false) == [own_page]
-
-      # A page that has the list only because the runtime or a chunk looks up atoms.
+      # A page that has the list only because the runtime or a chunk looked up atoms.
       update_page_state(context.pages_plt, listed_page, %{lists_atoms?: true})
 
-      assert partition.(list_atoms?: false) == [listed_page]
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(
+          context.page_modules,
+          context.call_graph_without_runtime_mfas,
+          list_atoms?: false,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [listed_page]
+      assert length(kept) == length(context.page_modules) - 1
     end
 
     test "rebuilds the pages without an atom list once every page must have one", context do
@@ -14955,28 +15025,6 @@ defmodule Hologram.CompilerTest do
 
       assert Enum.sort(rebuilt) == Enum.sort(other_pages)
       assert Enum.map(kept, &elem(&1, 0)) == [listed_page]
-    end
-
-    test "keeps the pages that list only their own atoms when the runtime bundle isn't kept",
-         context do
-      [own_page | other_pages] = context.page_modules
-
-      update_page_state(context.pages_plt, own_page, %{lists_atoms?: true, looks_up_atoms?: true})
-      Enum.each(other_pages, &update_page_state(context.pages_plt, &1, %{lists_atoms?: true}))
-
-      {rebuilt, kept} =
-        partition_pages_to_rebuild(
-          context.page_modules,
-          context.call_graph_without_runtime_mfas,
-          list_atoms?: true,
-          pages_plt: context.pages_plt,
-          reaching_modules: MapSet.new(),
-          runtime_bundle_kept?: false,
-          static_dir: context.static_dir
-        )
-
-      assert rebuilt == [own_page]
-      assert length(kept) == length(other_pages)
     end
 
     test "rebuilds the pending pages although nothing reaches them", %{
@@ -15898,6 +15946,24 @@ defmodule Hologram.CompilerTest do
       mfas_by_signature = put_regex_chunks(%{MapSet.new([Date]) => []})
 
       assert put_regex_chunks(mfas_by_signature) == mfas_by_signature
+    end
+  end
+
+  describe "put_runtime_atoms_chunk/2" do
+    test "puts the chunk with no MFAs among the others" do
+      mfas_by_signature = %{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}
+
+      assert put_runtime_atoms_chunk(mfas_by_signature, [{Module22, :my_fun, 0}]) == %{
+               MapSet.new([Date]) => [{Module18, :my_fun, 0}],
+               MapSet.new([:runtime_atoms]) => []
+             }
+    end
+
+    test "puts no chunk when the runtime looks up atoms" do
+      mfas_by_signature = %{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}
+      runtime_mfas = [{Module22, :my_fun, 0}, {:erlang, :_existing_atom, 1}]
+
+      assert put_runtime_atoms_chunk(mfas_by_signature, runtime_mfas) == mfas_by_signature
     end
   end
 
