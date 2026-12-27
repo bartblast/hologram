@@ -607,6 +607,20 @@ const Erlang_Erl_Erts_Errors = {
         ];
       }
 
+      case "decode_packet": {
+        if (args?.length !== 3) {
+          return [];
+        }
+
+        const binaryError = mustBeBinary(args[1]);
+
+        return [
+          isCause("badopt") ? "invalid packet type" : "",
+          binaryError,
+          maybeOptionListError(args[2], binaryError),
+        ];
+      }
+
       case "delete_element":
       case "element": {
         if (args?.length !== 2) {
