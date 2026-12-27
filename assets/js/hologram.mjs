@@ -2,6 +2,7 @@
 
 import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
+import AwaitedReplies from "./awaited_replies.mjs";
 import BackForward from "./back_forward.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
@@ -50,6 +51,7 @@ export default class Hologram {
       ClickHold.release();
     } finally {
       BackForward.savePageSnapshot(true);
+      AwaitedReplies.noteBeforeunload();
 
       if (EtsStorage.isRestored) {
         EtsStorage.save();

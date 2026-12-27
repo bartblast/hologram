@@ -31,6 +31,7 @@ import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
+import AwaitedReplies from "../../assets/js/awaited_replies.mjs";
 import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import BootData from "../../assets/js/boot_data.mjs";
@@ -3783,6 +3784,269 @@ describe("PageMount", () => {
         await startAwaiting();
 
         assert.equal(snapshot.awaitingActions.length, 1);
+      });
+    });
+
+    describe("from the replies to commands it sent", () => {
+      const awaitReply = () =>
+        AwaitedReplies.add(PageEpochs.registryEpoch, "my_command");
+
+      const storedReplies = (historyId) =>
+        storedSnapshot(historyId).awaitedReplies;
+
+      let performanceNowStub;
+
+      beforeEach(() => {
+        performanceNowStub = sinon
+          .stub(performance, "now")
+          .callsFake(() => clock.now);
+      });
+
+      afterEach(() => {
+        performanceNowStub.restore();
+        BackForward.untaggedEntriesMayBeStale = false;
+      });
+
+      it("have another document ask for the page instead of restoring it", async () => {
+        const historyId = await mountPage("PageA");
+        awaitReply();
+        await mountPage("PageB");
+
+        await startAnotherDocument(historyId);
+        await goTo(historyId);
+
+        assert.equal(pageName(), "PageB");
+        sinon.assert.calledOnce(fetchPageStub);
+
+        assert.deepStrictEqual(
+          fetchPageStub.firstCall.args[0].data[0],
+          storedSnapshot(historyId).pageModule,
+        );
+      });
+
+      it("don't keep the same document from restoring the page, which takes over their list", async () => {
+        const historyId = await mountPage("PageA");
+        const entry = awaitReply();
+        const list = AwaitedReplies.list(PageEpochs.registryEpoch);
+        await mountPage("PageB");
+
+        await goToAndRender(historyId);
+
+        assert.equal(pageName(), "PageA");
+        assert.strictEqual(AwaitedReplies.list(PageEpochs.registryEpoch), list);
+        assert.strictEqual(list[0], entry);
+        sinon.assert.notCalled(fetchPageStub);
+      });
+
+      it("don't keep another document from restoring the page when they come between its save and a navigation's frame", async () => {
+        const historyId = await mountPage("PageA");
+        const entry = awaitReply();
+
+        await mountPage("PageB", {
+          beforeFrame: () => {
+            assert.equal(storedReplies(historyId).length, 1);
+            AwaitedReplies.remove(PageEpochs.componentsEpoch, entry);
+          },
+        });
+
+        await clock.tickAsync(0);
+        assert.deepStrictEqual(storedReplies(historyId), []);
+
+        await startAnotherDocument(historyId);
+        await goToAndRender(historyId);
+
+        assert.equal(pageName(), "PageA");
+        sinon.assert.notCalled(fetchPageStub);
+      });
+
+      it("have another document ask for the page when a command is sent between its save and a navigation's frame", async () => {
+        const historyId = await mountPage("PageA");
+        await mountPage("PageB", {beforeFrame: awaitReply});
+        await clock.tickAsync(0);
+
+        assert.equal(storedReplies(historyId).length, 1);
+
+        await startAnotherDocument(historyId);
+        await goTo(historyId);
+
+        assert.equal(pageName(), "PageB");
+        sinon.assert.calledOnce(fetchPageStub);
+      });
+
+      it("are stored as they are when one comes between the page's save and pagehide", async () => {
+        const historyId = await mountPage("PageA");
+        const entry = awaitReply();
+
+        BackForward.savePageSnapshot(true);
+        assert.deepStrictEqual(storedReplies(historyId), [entry]);
+
+        AwaitedReplies.remove(PageEpochs.registryEpoch, entry);
+        hidePage();
+
+        assert.deepStrictEqual(storedReplies(historyId), []);
+      });
+
+      it("are stored as they are when a command is sent between the page's save and pagehide", async () => {
+        const historyId = await mountPage("PageA");
+
+        BackForward.savePageSnapshot(true);
+        assert.deepStrictEqual(storedReplies(historyId), []);
+
+        const entry = awaitReply();
+        hidePage();
+
+        assert.deepStrictEqual(storedReplies(historyId), [entry]);
+      });
+
+      it("are stored as they are when one comes on a restored page left with no save before", async () => {
+        const historyId = await mountPage("PageA");
+        const entry = awaitReply();
+        await mountPage("PageB");
+        await goToAndRender(historyId);
+
+        AwaitedReplies.remove(PageEpochs.registryEpoch, entry);
+        assert.equal(storedReplies(historyId).length, 1);
+
+        hidePage();
+
+        assert.deepStrictEqual(storedReplies(historyId), []);
+      });
+
+      // Firefox fails the requests right after beforeunload, and pagehide comes only once the next
+      // document's response arrives. The page is saved again then when anything else changed.
+      it("still name a command the leaving failed, when pagehide comes long after it", async () => {
+        const historyId = await mountPage("PageA");
+        const entry = awaitReply();
+
+        Hologram.handleBeforeunloadEvent();
+        clock.tick(10);
+        AwaitedReplies.markFailed(entry);
+        clock.tick(8_000);
+
+        const laterEntry = awaitReply();
+        hidePage();
+
+        assert.deepStrictEqual(storedReplies(historyId), [entry, laterEntry]);
+      });
+
+      it("still name a command the leaving failed, when the visitor clicks the link again and again", async () => {
+        const historyId = await mountPage("PageA");
+        const entry = awaitReply();
+
+        Hologram.handleBeforeunloadEvent();
+        clock.tick(10);
+        AwaitedReplies.markFailed(entry);
+
+        for (let count = 0; count < 2; count++) {
+          clock.tick(6_000);
+          Hologram.handleBeforeunloadEvent();
+          assert.deepStrictEqual(storedReplies(historyId), [entry]);
+        }
+
+        clock.tick(6_000);
+
+        const laterEntry = awaitReply();
+        hidePage();
+
+        assert.deepStrictEqual(storedReplies(historyId), [entry, laterEntry]);
+      });
+
+      // The network's failure, long after a leaving that was cancelled, can't be told from one of a
+      // leaving that goes on.
+      it("still name a command that failed after the beforeunload before the one that saves the page", async () => {
+        const historyId = await mountPage("PageA");
+        const entry = awaitReply();
+
+        Hologram.handleBeforeunloadEvent();
+        clock.tick(6_000);
+        AwaitedReplies.markFailed(entry);
+        clock.tick(6_000);
+        Hologram.handleBeforeunloadEvent();
+
+        assert.deepStrictEqual(storedReplies(historyId), [entry]);
+      });
+
+      it("still name a command that failed long ago at pagehide when beforeunload never fired", async () => {
+        const historyId = await mountPage("PageA");
+        const entry = awaitReply();
+
+        AwaitedReplies.markFailed(entry);
+        clock.tick(8_000);
+        hidePage();
+
+        assert.deepStrictEqual(storedReplies(historyId), [entry]);
+      });
+
+      it("no longer name a command that failed before the leaving, when pagehide comes long after it", async () => {
+        const historyId = await mountPage("PageA");
+        const entry = awaitReply();
+
+        AwaitedReplies.markFailed(entry);
+        clock.tick(3_000);
+        Hologram.handleBeforeunloadEvent();
+        assert.deepStrictEqual(storedReplies(historyId), [entry]);
+
+        clock.tick(3_000);
+
+        const laterEntry = awaitReply();
+        hidePage();
+
+        assert.deepStrictEqual(storedReplies(historyId), [laterEntry]);
+      });
+
+      it("don't keep another document from restoring the page when a command failed long before the leaving", async () => {
+        const historyId = await mountPage("PageA");
+        const entry = awaitReply();
+
+        AwaitedReplies.markFailed(entry);
+        clock.tick(5_001);
+        Hologram.handleBeforeunloadEvent();
+        hidePage();
+
+        assert.deepStrictEqual(storedReplies(historyId), []);
+
+        await mountPage("PageB");
+        await startAnotherDocument(historyId);
+        await goToAndRender(historyId);
+
+        assert.equal(pageName(), "PageA");
+        sinon.assert.notCalled(fetchPageStub);
+      });
+
+      it("aren't saved again at pagehide when none changed", async () => {
+        const historyId = await mountPage("PageA");
+        awaitReply();
+        await mountPage("PageB");
+        await goToAndRender(historyId);
+
+        const saveSpy = sinon.spy(BackForward, "savePageSnapshot");
+
+        try {
+          hidePage();
+          sinon.assert.notCalled(saveSpy);
+        } finally {
+          saveSpy.restore();
+        }
+      });
+
+      it("share their list with the snapshot another document stored", async () => {
+        const historyId = await mountPage("PageA");
+        await mountPage("PageB");
+
+        let snapshot;
+        const putSpy = sinon.spy(PageSnapshots, "put");
+
+        try {
+          await startAnotherDocument(historyId);
+          snapshot = putSpy.lastCall.args[2];
+        } finally {
+          putSpy.restore();
+        }
+
+        await goToAndRender(historyId);
+        const entry = awaitReply();
+
+        assert.deepStrictEqual(snapshot.awaitedReplies, [entry]);
       });
     });
   });

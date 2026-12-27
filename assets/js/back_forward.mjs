@@ -2,6 +2,7 @@
 
 import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
+import AwaitedReplies from "./awaited_replies.mjs";
 import AwaitingActions from "./awaiting_actions.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
@@ -118,10 +119,10 @@ export default class BackForward {
   static #popstatesDeciding = 0;
 
   // What the stored copy of the page last saved or restored has of the actions the page waits for:
-  // the entries of its scheduled ones (see PendingActions) and of the ones it awaits (see
-  // AwaitingActions). With the page's list of scheduled actions, which tells the page, and the scroll
-  // position the copy was saved with, null for a restored page. Null until a page is saved or
-  // restored.
+  // the entries of its scheduled ones (see PendingActions), of the ones it awaits (see
+  // AwaitingActions) and of the commands whose reply can still bring one (see AwaitedReplies). With
+  // the page's list of scheduled actions, which tells the page, and the scroll position the copy was
+  // saved with, null for a restored page. Null until a page is saved or restored.
   static #savedActions = null;
 
   // For each snapshot restore in flight, the chunks it waits for (see #loadSnapshotChunks).
@@ -649,11 +650,14 @@ export default class BackForward {
   // Notes that the list of entries the tab left untagged can go stale (see
   // untaggedEntriesMayBeStale) when the page is left, for good or into the browser's back/forward
   // cache, where other documents of the tab can change the list. The page is also saved again when
-  // the actions it waits for changed since it was last saved or restored, as it goes on running after
-  // beforeunload until the next document's response arrives. Some browsers don't fire beforeunload,
-  // so a page this document has neither saved nor restored is saved here too: a copy stored before a
-  // reload could otherwise run its actions again. The ETS tables are saved along with it, as on
-  // beforeunload, since the actions that ran can have changed them too.
+  // the actions or replies it waits for changed since it was last saved or restored, as it goes on
+  // running after beforeunload until the next document's response arrives. Some browsers don't fire
+  // beforeunload, so a page this document has neither saved nor restored is saved here too: a copy
+  // stored before a reload could otherwise run its actions again. The ETS tables are saved along with
+  // it, as on beforeunload, since the actions that ran can have changed them too.
+  //
+  // Where beforeunload hasn't fired, nothing tells when the visitor started to leave, so a command
+  // that failed long ago can have failed because of that, and none is dropped.
   static listenForPagehide() {
     window.addEventListener("pagehide", () => {
       $.untaggedEntriesMayBeStale = true;
@@ -663,7 +667,7 @@ export default class BackForward {
         PendingActions.list(PageEpochs.componentsEpoch);
 
       if (!isPageRecorded || $.#haveActionsChanged()) {
-        $.savePageSnapshot(true);
+        $.savePageSnapshot(true, null, AwaitedReplies.beforeunloadAt === null);
 
         if (EtsStorage.isRestored) {
           EtsStorage.save();
@@ -878,13 +882,14 @@ export default class BackForward {
   }
 
   // Saves the page on screen again when the actions it waits for, the scheduled ones or the ones it
-  // awaits, changed since it was saved, as it goes on running until it is left. The snapshot in
-  // memory shares the page's lists, but the stored copy doesn't: one that still names a scheduled
-  // action that has run would have another document run it again, and one that lacks an action
-  // scheduled since would lose it. One that still names an awaited action that has finished would be
-  // refused there for nothing, and one that lacks an action awaited since would be restored without
-  // its result (see #refusalOf). The scroll position stays the one saved before, since on Back or
-  // Forward the browser can have scrolled to the position of the entry it went to by now.
+  // awaits, or the replies it waits for changed since it was saved, as it goes on running until it is
+  // left. The snapshot in memory shares the page's lists, but the stored copy doesn't: one that still
+  // names a scheduled action that has run would have another document run it again, and one that
+  // lacks an action scheduled since would lose it. One that still names an awaited action that has
+  // finished would be refused there for nothing, and one that lacks an action awaited since would be
+  // restored without its result (see #refusalOf). The same goes for a reply. The scroll position
+  // stays the one saved before, since on Back or Forward the browser can have scrolled to the
+  // position of the entry it went to by now.
   static async savePageAgainIfActionsChanged() {
     if ($.#haveActionsChanged()) {
       await $.savePageSnapshot(false, $.#savedActions.scrollPosition);
@@ -895,8 +900,13 @@ export default class BackForward {
   // address bar's URL while the page is at it, which app code can have changed without a popstate.
   // Otherwise the address bar shows the URL of the entry the browser went to, which is another
   // page's, and the page is saved under its own (see pageUrl). The scroll position is the given one,
-  // or the document's of now when none is given.
-  static async savePageSnapshot(forceSync = false, savedScrollPosition = null) {
+  // or the document's of now when none is given. The commands that failed too long ago to count as
+  // waiting for their reply (see AwaitedReplies.dropOldFailures) are dropped, unless told not to.
+  static async savePageSnapshot(
+    forceSync = false,
+    savedScrollPosition = null,
+    keepsOldFailures = false,
+  ) {
     const {
       pageModule,
       pageParams,
@@ -930,6 +940,11 @@ export default class BackForward {
 
     ActionScheduler.refreshPendingActions(PageEpochs.componentsEpoch);
 
+    if (!keepsOldFailures) {
+      AwaitedReplies.dropOldFailures(PageEpochs.componentsEpoch);
+    }
+
+    const awaitedReplies = AwaitedReplies.list(PageEpochs.componentsEpoch);
     const awaitingActions = AwaitingActions.list(PageEpochs.componentsEpoch);
     const pendingActions = PendingActions.list(PageEpochs.componentsEpoch);
 
@@ -942,10 +957,14 @@ export default class BackForward {
       awaitingEntries: [...awaitingActions],
       list: pendingActions,
       pendingEntries: [...pendingActions],
+      replyEntries: [...awaitedReplies],
       scrollPosition: scrollPosition,
     };
 
     const pageSnapshot = {
+      // The commands whose reply the page still waits for, by reference like the scheduled actions
+      // below.
+      awaitedReplies: awaitedReplies,
       // The asynchronous actions the page still awaits, by reference like the scheduled ones below.
       awaitingActions: awaitingActions,
       // The server's numbers the page is showing, which a document loaded later has no other way
@@ -1264,9 +1283,11 @@ export default class BackForward {
     );
   }
 
-  // Whether the actions the page on screen waits for, the scheduled ones or the ones it awaits, are
-  // other ones than its stored copy has. False when the last save or restore was of another page.
+  // Whether the actions the page on screen waits for, the scheduled ones or the ones it awaits, or
+  // the replies it waits for are other ones than its stored copy has. False when the last save or
+  // restore was of another page.
   static #haveActionsChanged() {
+    const awaitedReplies = AwaitedReplies.list(PageEpochs.componentsEpoch);
     const awaitingActions = AwaitingActions.list(PageEpochs.componentsEpoch);
     const pendingActions = PendingActions.list(PageEpochs.componentsEpoch);
     const saved = $.#savedActions;
@@ -1278,7 +1299,8 @@ export default class BackForward {
     return (
       saved?.list === pendingActions &&
       (areOthers(saved.awaitingEntries, awaitingActions) ||
-        areOthers(saved.pendingEntries, pendingActions))
+        areOthers(saved.pendingEntries, pendingActions) ||
+        areOthers(saved.replyEntries, awaitedReplies))
     );
   }
 
@@ -1503,10 +1525,10 @@ export default class BackForward {
   }
 
   // Why the snapshot can't be restored right now, or null when it can: "address", "identity",
-  // "page", "code" or "awaiting", the first that holds. The target is what it would be restored
-  // into: whether the document was loaded for the snapshot's entry (isDocumentLoad), the digest of
-  // the page's bundle there (pageDigest), and the URL the snapshot was found under, or null when it
-  // isn't asked about yet (url).
+  // "page", "code", "awaiting" or "reply", the first that holds. The target is what it would be
+  // restored into: whether the document was loaded for the snapshot's entry (isDocumentLoad), the
+  // digest of the page's bundle there (pageDigest), and the URL the snapshot was found under, or null
+  // when it isn't asked about yet (url).
   //
   // - "address": app code has changed the entry's URL since the snapshot was found, and it is of the
   //   page under the old one. On a document load the URL doesn't count while a Back or Forward
@@ -1526,6 +1548,11 @@ export default class BackForward {
   // - "awaiting": the page was left during an asynchronous action, in another document. The action's
   //   promise went with that document, so its result can never come, and running the action again
   //   would repeat its side effects.
+  // - "reply": the page was left before the reply to one of its commands came, in another document.
+  //   The reply went with that document, so an action it carried can never run, and sending the
+  //   command again would repeat its side effects. Before the reply nothing tells whether it will
+  //   carry an action, so every command counts. So does one whose request leaving the page can have
+  //   failed (see AwaitedReplies.dropOldFailures).
   static #refusalOf(pageSnapshot, {isDocumentLoad, pageDigest, url}) {
     const isAddressSettled = !isDocumentLoad || BootState.waiters.length === 0;
 
@@ -1561,9 +1588,18 @@ export default class BackForward {
     // A snapshot taken before snapshots saved the awaited actions has none.
     const awaitingActions = pageSnapshot.awaitingActions ?? [];
 
-    return awaitingActions.length > 0 &&
+    if (
+      awaitingActions.length > 0 &&
       !AwaitingActions.isLive(awaitingActions)
-      ? "awaiting"
+    ) {
+      return "awaiting";
+    }
+
+    // The same for one taken before snapshots saved the awaited replies.
+    const awaitedReplies = pageSnapshot.awaitedReplies ?? [];
+
+    return awaitedReplies.length > 0 && !AwaitedReplies.isLive(awaitedReplies)
+      ? "reply"
       : null;
   }
 
@@ -1651,6 +1687,7 @@ export default class BackForward {
     // Before the mount, which can drop some of them.
     const awaitingEntries = [...(pageSnapshot.awaitingActions ?? [])];
     const pendingEntries = [...(pageSnapshot.pendingActions ?? [])];
+    const replyEntries = [...(pageSnapshot.awaitedReplies ?? [])];
 
     // The snapshot is of the identity that lasts now, so the page belongs to the period that lasts
     // now, whichever document took it.
@@ -1660,6 +1697,7 @@ export default class BackForward {
       awaitingEntries: awaitingEntries,
       list: PendingActions.list(PageEpochs.componentsEpoch),
       pendingEntries: pendingEntries,
+      replyEntries: replyEntries,
       scrollPosition: null,
     };
 
