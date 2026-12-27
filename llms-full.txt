@@ -10269,7 +10269,7 @@ The answers are the server's, with these differences:
 
 A persisted attribute can hold a copy of an entity struct, of an entity attribute's options or of an access rule. Hologram hides the server-only values in it, and the values the rule compares with, as it does in the module's functions. It doesn't recognize a value on its own, like a server-only default copied out of its struct or options, so that one reaches the browser. The data model bundle still has the access rules, so don't write a secret into one.
 
-A call on a module the code does not name, like `mod.module_info(:exports)`, doesn't bring the info to the browser. It works only when other client code on the page calls the same function on that module by name, like `MyApp.Math.module_info(:exports)`. Otherwise it raises an `UndefinedFunctionError`. If the browser has the module and nothing rescues the error, the error report in the browser says how to write the call. A rescued error has only the server's message, which says that the function is undefined or private.
+A call on a module the code does not name, like `mod.module_info(:exports)`, doesn't bring the info to the browser. It works only when other client code on the page calls the same function on that module by name, like `MyApp.Math.module_info(:exports)`. For `module_info/1`, a named `__info__/1` call with one of the three keys above counts too. Otherwise it raises an `UndefinedFunctionError`. If the browser has the module and nothing rescues the error, the error report in the browser says how to write the call. A rescued error has only the server's message, which says that the function is undefined or private.
 
 #### Dynamic Components
 
