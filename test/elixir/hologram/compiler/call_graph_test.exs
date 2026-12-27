@@ -1468,6 +1468,12 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   describe "add_non_discoverable_edges/1" do
+    test "adds the runtime's entry functions as vertices", %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      assert Enum.reject(list_runtime_entry_mfas(), &has_vertex?(call_graph, &1)) == []
+    end
+
     test "adds @erlang_mfa_edges to the call graph", %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)
 
@@ -8556,6 +8562,15 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {:lists, :reverse, 1} in result
     end
 
+    # A walk skips an entry the graph has no vertex for, and the client's hand-written code then calls
+    # a function the runtime doesn't have.
+    test "includes every entry except the manually ported Elixir functions", %{
+      bundle_runtime_mfas: result
+    } do
+      assert list_runtime_entry_mfas() -- result == [{Kernel, :inspect, 2}]
+      assert {Kernel, :inspect, 2} in manually_ported_elixir_mfas()
+    end
+
     # A port or the interpreter raises these by name, so no edge reaches the error modules and the
     # app's own code may never name them.
     test "includes the message functions of the errors raised by name", %{
@@ -10418,6 +10433,22 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_vertex?(call_graph, ReachTest.Late)
       refute has_vertex?(call_graph, {ReachTest.Late, :gone, 0})
       assert has_vertex?(call_graph, {ReachTest.Late, :unused, 0})
+    end
+
+    test "keeps the vertex of a runtime entry without edges" do
+      modules = reach_modules()
+      call_graph = reach_full(modules)
+
+      entry = {:maps, :get, 2}
+      assert entry in list_runtime_entry_mfas()
+
+      add_vertex(call_graph, entry)
+      reach_prune(call_graph, modules)
+
+      edges = edges(call_graph)
+
+      refute Enum.any?(edges, fn {from, to} -> entry in [from, to] end)
+      assert has_vertex?(call_graph, entry)
     end
 
     test "changes nothing on a second run" do
