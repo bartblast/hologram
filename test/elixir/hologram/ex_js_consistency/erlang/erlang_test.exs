@@ -7448,6 +7448,444 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "reads an HTTP line only when it's whole" do
+      rows = [
+        # No input
+        {:http, "", [], {:more, :undefined}},
+        {:httph, "", [], {:more, :undefined}},
+        {:http_bin, "", [], {:more, :undefined}},
+        {:httph_bin, "", [], {:more, :undefined}},
+        {:http, "", [packet_size: 1], {:more, :undefined}},
+        # No newline
+        {:http, "GET / HTTP/1.1", [], {:more, :undefined}},
+        {:http, "GET / HTTP/1.1\r", [], {:more, :undefined}},
+        {:httph, "Host: a", [], {:more, :undefined}},
+        # A header line may go on in the next one
+        {:httph, "Host: a\r\n", [], {:more, :undefined}},
+        {:httph, "Host: a\r\n b\r\n", [], {:more, :undefined}},
+        {:httph, "Host: a\r\n b", [], {:more, :undefined}},
+        # packet_size, which counts the newline
+        {:http, "GET /\nab", [packet_size: 6],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/"}, {0, 9}}, "ab"}},
+        {:http, "GET /\nab", [packet_size: 5], {:error, :invalid}},
+        {:httph, "A: b\r\n\r\n", [packet_size: 6],
+         {:ok, {:http_header, 0, ~c"A", ~c"A", ~c"b"}, "\r\n"}},
+        {:httph, "A: b\r\n\r\n", [packet_size: 5], {:error, :invalid}},
+        {:http, "GET /", [packet_size: 6], {:more, :undefined}},
+        {:http, "GET /", [packet_size: 5], {:error, :invalid}},
+        {:http, "GET /ab", [packet_size: 5], {:error, :invalid}},
+        {:httph, "A: b\n", [packet_size: 5], {:error, :invalid}},
+        {:httph, "A: b\n", [packet_size: 6], {:more, :undefined}},
+        # line_length limits the line when there's no packet_size
+        {:http, "GET /\nab", [line_length: 6],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/"}, {0, 9}}, "ab"}},
+        {:http, "GET /\nab", [line_length: 5], {:error, :invalid}},
+        {:http, "GET /", [line_length: 6], {:more, :undefined}},
+        {:http, "GET /", [line_length: 5], {:error, :invalid}},
+        {:http, "GET /\nab", [packet_size: 6, line_length: 5],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/"}, {0, 9}}, "ab"}},
+        {:http, "GET /\nab", [packet_size: 5, line_length: 6], {:error, :invalid}},
+        # Only packet_size limits an empty line
+        {:httph, "\r\n", [line_length: 1], {:ok, :http_eoh, ""}},
+        {:httph, "\r\n", [packet_size: 1], {:error, :invalid}},
+        {:httph, "\r\n", [packet_size: 2], {:ok, :http_eoh, ""}},
+        {:httph, "\n", [packet_size: 1], {:ok, :http_eoh, ""}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "reads an HTTP request line" do
+      rows = [
+        {:http, "GET / HTTP/1.1\r\nHost: a\r\n", [],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/"}, {1, 1}}, "Host: a\r\n"}},
+        {:http, "GET / HTTP/1.1\nab", [],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/"}, {1, 1}}, "ab"}},
+        {:http, "GET / HTTP/1.1\n b\n", [],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/"}, {1, 1}}, " b\n"}},
+        {:http, "GET\t /a \t HTTP/1.0\r\n", [],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/a"}, {1, 0}}, ""}},
+        {:http, "GET / HTTP/12.345\r\n", [],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/"}, {12, 345}}, ""}},
+        # No version
+        {:http, "GET /\r\n", [], {:ok, {:http_request, :GET, {:abs_path, ~c"/"}, {0, 9}}, ""}},
+        {:http, "GET / \r\n", [], {:ok, {:http_request, :GET, {:abs_path, ~c"/"}, {0, 9}}, ""}},
+        # Bytes after the version
+        {:http, "GET / HTTP/1.1 abc\r\n", [],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/"}, {1, 1}}, ""}},
+        {:http, "GET / HTTP/1.1abc\r\n", [],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/"}, {1, 1}}, ""}},
+        # Numbers wrap at 32 bits
+        {:http, "GET / HTTP/4294967297.2147483648\r\n", [],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/"}, {1, -2_147_483_648}}, ""}},
+        # Unknown methods
+        {:http, "PATCH / HTTP/1.1\r\n", [],
+         {:ok, {:http_request, ~c"PATCH", {:abs_path, ~c"/"}, {1, 1}}, ""}},
+        {:http, "get / HTTP/1.1\r\n", [],
+         {:ok, {:http_request, ~c"get", {:abs_path, ~c"/"}, {1, 1}}, ""}},
+        {:http, "OPTIONSX / HTTP/1.1\r\n", [],
+         {:ok, {:http_request, ~c"OPTIONSX", {:abs_path, ~c"/"}, {1, 1}}, ""}},
+        {:http, <<"A", 127, " / HTTP/1.1\r\n">>, [],
+         {:ok, {:http_request, [65, 127], {:abs_path, ~c"/"}, {1, 1}}, ""}},
+        # An empty line after the request line
+        {:http, "GET /\n\r\n", [],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/"}, {0, 9}}, "\r\n"}},
+        # Only one CR is dropped
+        {:http, "GET /a\r\r\n", [],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/a\r"}, {0, 9}}, ""}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "reads the URI of an HTTP request line" do
+      rows = [
+        {:http, "GET * HTTP/1.1\r\n", [], {:ok, {:http_request, :GET, :*, {1, 1}}, ""}},
+        {:http, "GET / HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/"}, {1, 1}}, ""}},
+        {:http, "GET /a/b?c=d HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"/a/b?c=d"}, {1, 1}}, ""}},
+        {:http, "GET a HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"a"}, {1, 1}}, ""}},
+        {:http, "GET //a/b HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:abs_path, ~c"//a/b"}, {1, 1}}, ""}},
+        {:http, "GET ** HTTP/1.1\r\n", [], {:ok, {:http_request, :GET, ~c"**", {1, 1}}, ""}},
+        {:http, "GET http://a.b/c HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"a.b", :undefined, ~c"/c"}, {1, 1}},
+          ""}},
+        {:http, "GET https://a.b/c HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :https, ~c"a.b", :undefined, ~c"/c"}, {1, 1}},
+          ""}},
+        {:http, "GET HtTp://a.b/C HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"a.b", :undefined, ~c"/C"}, {1, 1}},
+          ""}},
+        {:http, "GET HTTPS://a.b/c HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :https, ~c"a.b", :undefined, ~c"/c"}, {1, 1}},
+          ""}},
+        {:http, "GET http://a.b HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"a.b", :undefined, ~c"/"}, {1, 1}},
+          ""}},
+        {:http, "GET http:// HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"", :undefined, ~c"/"}, {1, 1}}, ""}},
+        {:http, "GET https:// HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :https, ~c"", :undefined, ~c"/"}, {1, 1}}, ""}},
+        {:http, "GET http:///a HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"", :undefined, ~c"/a"}, {1, 1}}, ""}},
+        {:http, "GET http://a:80/b HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"a", 80, ~c"/b"}, {1, 1}}, ""}},
+        {:http, "GET http://a:80 HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"a", 80, ~c"/"}, {1, 1}}, ""}},
+        {:http, "GET http://a:/b HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"a", :undefined, ~c"/b"}, {1, 1}},
+          ""}},
+        {:http, "GET http://a:0/b HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"a", :undefined, ~c"/b"}, {1, 1}},
+          ""}},
+        {:http, "GET http://a:8x/b HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"a", :undefined, ~c"/b"}, {1, 1}},
+          ""}},
+        {:http, "GET http://a:1:2/b HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"a", :undefined, ~c"/b"}, {1, 1}},
+          ""}},
+        {:http, "GET http://a:4294967296/b HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"a", :undefined, ~c"/b"}, {1, 1}},
+          ""}},
+        {:http, "GET http://a:4294967297/b HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"a", 1, ~c"/b"}, {1, 1}}, ""}},
+        {:http, "GET http://a:2147483648/b HTTP/1.1\r\n", [],
+         {:ok,
+          {:http_request, :GET, {:absoluteURI, :http, ~c"a", -2_147_483_648, ~c"/b"}, {1, 1}}, ""}},
+        {:http, "GET http://a/b:80 HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"a", :undefined, ~c"/b:80"}, {1, 1}},
+          ""}},
+        {:http, "GET http://[::1]/a HTTP/1.1\r\n", [],
+         {:ok,
+          {:http_request, :GET, {:absoluteURI, :http, ~c"[::1]", :undefined, ~c"/a"}, {1, 1}}, ""}},
+        {:http, "GET http://[::1]:4000/a HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"[::1]", 4000, ~c"/a"}, {1, 1}}, ""}},
+        {:http, "GET http://[::1]:4000 HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"[::1]", 4000, ~c"/"}, {1, 1}}, ""}},
+        {:http, "GET http://[::1]:/a HTTP/1.1\r\n", [],
+         {:ok,
+          {:http_request, :GET, {:absoluteURI, :http, ~c"[::1]", :undefined, ~c"/a"}, {1, 1}}, ""}},
+        {:http, "GET http://[::1]:0/a HTTP/1.1\r\n", [],
+         {:ok,
+          {:http_request, :GET, {:absoluteURI, :http, ~c"[::1]", :undefined, ~c"/a"}, {1, 1}}, ""}},
+        {:http, "GET http://[::1]:4x/a HTTP/1.1\r\n", [],
+         {:ok,
+          {:http_request, :GET, {:absoluteURI, :http, ~c"[::1]", :undefined, ~c"/a"}, {1, 1}}, ""}},
+        {:http, "GET http://[::1]b:4/a HTTP/1.1\r\n", [],
+         {:ok,
+          {:http_request, :GET, {:absoluteURI, :http, ~c"[::1]", :undefined, ~c"/a"}, {1, 1}}, ""}},
+        {:http, "GET http://[::1]:4:5/a HTTP/1.1\r\n", [],
+         {:ok,
+          {:http_request, :GET, {:absoluteURI, :http, ~c"[::1]", :undefined, ~c"/a"}, {1, 1}}, ""}},
+        {:http, "GET http://[::1/a HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"[", :undefined, ~c"/a"}, {1, 1}},
+          ""}},
+        {:http, "GET http://[a]/b HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"[a]", :undefined, ~c"/b"}, {1, 1}},
+          ""}},
+        {:http, "GET http://a[::1]:4/b HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, ~c"a[", :undefined, ~c"/b"}, {1, 1}},
+          ""}},
+        {:http, "GET mailto:a@b HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:scheme, ~c"mailto", ~c"a@b"}, {1, 1}}, ""}},
+        {:http, "GET a:80 HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:scheme, ~c"a", ~c"80"}, {1, 1}}, ""}},
+        {:http, "GET :a HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:scheme, ~c"", ~c"a"}, {1, 1}}, ""}},
+        {:http, "GET a: HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:scheme, ~c"a", ~c""}, {1, 1}}, ""}},
+        {:http, "GET http:/a HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:scheme, ~c"http", ~c"/a"}, {1, 1}}, ""}},
+        {:http, "GET https: HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:scheme, ~c"https", ~c""}, {1, 1}}, ""}},
+        {:http, "GET abc HTTP/1.1\r\n", [], {:ok, {:http_request, :GET, ~c"abc", {1, 1}}, ""}},
+        {:http, "GET a/b HTTP/1.1\r\n", [], {:ok, {:http_request, :GET, ~c"a/b", {1, 1}}, ""}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "reads an HTTP response line" do
+      rows = [
+        {:http, "HTTP/1.1 200 OK\r\nHost: a\r\n", [],
+         {:ok, {:http_response, {1, 1}, 200, ~c"OK"}, "Host: a\r\n"}},
+        {:http, "HTTP/1.0 404 Not Found\nab", [],
+         {:ok, {:http_response, {1, 0}, 404, ~c"Not Found"}, "ab"}},
+        {:http, "HTTP/1.1\t 200 \t OK \r\n", [],
+         {:ok, {:http_response, {1, 1}, 200, ~c"OK "}, ""}},
+        # An empty phrase
+        {:http, "HTTP/1.1 200\r\n", [], {:ok, {:http_response, {1, 1}, 200, ~c""}, ""}},
+        {:http, "HTTP/1.1 200 \r\n", [], {:ok, {:http_response, {1, 1}, 200, ~c""}, ""}},
+        {:http, "HTTP/1.1 \r\n", [], {:ok, {:http_response, {1, 1}, 0, ~c""}, ""}},
+        {:http, <<"HTTP/1.1 200 ", 233, "\r\n">>, [],
+         {:ok, {:http_response, {1, 1}, 200, [233]}, ""}},
+        # Numbers wrap at 32 bits
+        {:http, "HTTP/4294967297.2147483648 4294967496 OK\r\n", [],
+         {:ok, {:http_response, {1, -2_147_483_648}, 200, ~c"OK"}, ""}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "gives an error term for a bad HTTP request or response line" do
+      rows = [
+        {:http, "\nab", [], {:ok, {:http_error, ~c"\n"}, "ab"}},
+        {:http, "\r\nab", [], {:ok, {:http_error, ~c"\r\n"}, "ab"}},
+        {:http, " \r\n", [], {:ok, {:http_error, ~c" \r\n"}, ""}},
+        {:http, "GET\r\n", [], {:ok, {:http_error, ~c"GET\r\n"}, ""}},
+        {:http, "GET \r\nab", [], {:ok, {:http_error, ~c"GET \r\n"}, "ab"}},
+        {:http, " GET / HTTP/1.1\r\n", [], {:ok, {:http_error, ~c" GET / HTTP/1.1\r\n"}, ""}},
+        {:http, "G@T / HTTP/1.1\r\n", [], {:ok, {:http_error, ~c"G@T / HTTP/1.1\r\n"}, ""}},
+        {:http, <<"G", 233, "T / HTTP/1.1\r\n">>, [],
+         {:ok, {:http_error, [71, 233, 84, 32, 47, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10]},
+          ""}},
+        {:http, "GET / abc\n", [], {:ok, {:http_error, ~c"GET / abc\n"}, ""}},
+        {:http, "GET / http/1.1\r\n", [], {:ok, {:http_error, ~c"GET / http/1.1\r\n"}, ""}},
+        {:http, "GET / HTTP\r\n", [], {:ok, {:http_error, ~c"GET / HTTP\r\n"}, ""}},
+        {:http, "GET / HTTP/\r\n", [], {:ok, {:http_error, ~c"GET / HTTP/\r\n"}, ""}},
+        {:http, "GET / HTTP/1\r\n", [], {:ok, {:http_error, ~c"GET / HTTP/1\r\n"}, ""}},
+        {:http, "GET / HTTP/1.\r\n", [], {:ok, {:http_error, ~c"GET / HTTP/1.\r\n"}, ""}},
+        {:http, "GET / HTTP/.1\r\n", [], {:ok, {:http_error, ~c"GET / HTTP/.1\r\n"}, ""}},
+        {:http, "GET / HTTP/1,1\r\n", [], {:ok, {:http_error, ~c"GET / HTTP/1,1\r\n"}, ""}},
+        {:http, "GET / a HTTP/1.1\r\n", [], {:ok, {:http_error, ~c"GET / a HTTP/1.1\r\n"}, ""}},
+        {:http, "HTTP/\r\n", [], {:ok, {:http_error, ~c"HTTP/\r\n"}, ""}},
+        {:http, "HTTP/1 200 OK\r\n", [], {:ok, {:http_error, ~c"HTTP/1 200 OK\r\n"}, ""}},
+        {:http, "HTTP/1\r\n", [], {:ok, {:http_error, ~c"HTTP/1\r\n"}, ""}},
+        {:http, "HTTP/.1 200 OK\r\n", [], {:ok, {:http_error, ~c"HTTP/.1 200 OK\r\n"}, ""}},
+        {:http, "HTTP/1. 200 OK\r\n", [], {:ok, {:http_error, ~c"HTTP/1. 200 OK\r\n"}, ""}},
+        {:http, "HTTP/1.1\r\n", [], {:ok, {:http_error, ~c"HTTP/1.1\r\n"}, ""}},
+        {:http, "HTTP/1.1a 200 OK\r\n", [], {:ok, {:http_error, ~c"HTTP/1.1a 200 OK\r\n"}, ""}},
+        {:http, "HTTP/1.1 OK\r\n", [], {:ok, {:http_error, ~c"HTTP/1.1 OK\r\n"}, ""}},
+        {:http, "HTTP/1.1 200OK\r\n", [], {:ok, {:http_error, ~c"HTTP/1.1 200OK\r\n"}, ""}},
+        {:http, "HTTP 200 OK\r\n", [], {:ok, {:http_error, ~c"HTTP 200 OK\r\n"}, ""}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "reads an HTTP header line" do
+      rows = [
+        {:httph, "Host: a.b\r\nab", [],
+         {:ok, {:http_header, 14, :Host, ~c"Host", ~c"a.b"}, "ab"}},
+        {:httph, "hOST:a.b\nab", [], {:ok, {:http_header, 14, :Host, ~c"hOST", ~c"a.b"}, "ab"}},
+        {:httph, "CONTENT-type: \t a b \r\n\r\n", [],
+         {:ok, {:http_header, 42, :"Content-Type", ~c"CONTENT-type", ~c"a b "}, "\r\n"}},
+        # Unknown names
+        {:httph, "x-aBC-dE: 1\r\n\r\n", [],
+         {:ok, {:http_header, 0, ~c"X-Abc-De", ~c"x-aBC-dE", ~c"1"}, "\r\n"}},
+        {:httph, "a--b: 1\r\n\r\n", [],
+         {:ok, {:http_header, 0, ~c"A--b", ~c"a--b", ~c"1"}, "\r\n"}},
+        {:httph, "-a-: 1\r\n\r\n", [], {:ok, {:http_header, 0, ~c"-a-", ~c"-a-", ~c"1"}, "\r\n"}},
+        {:httph, "aB1.c_D: 1\r\n\r\n", [],
+         {:ok, {:http_header, 0, ~c"Ab1.c_d", ~c"aB1.c_D", ~c"1"}, "\r\n"}},
+        {:httph, ": a\r\n\r\n", [], {:ok, {:http_header, 0, ~c"", ~c"", ~c"a"}, "\r\n"}},
+        {:httph, <<"a", 127, "B: 1\r\n\r\n">>, [],
+         {:ok, {:http_header, 0, [65, 127, 98], [97, 127, 66], ~c"1"}, "\r\n"}},
+        # Names of 50 and 51 bytes
+        {:httph, "xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-c: 1\r\n\r\n", [],
+         {:ok,
+          {:http_header, 0, ~c"Xab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-C",
+           ~c"xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-c", ~c"1"}, "\r\n"}},
+        {:httph, "xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-cD: 1\r\n\r\n", [],
+         {:ok,
+          {:http_header, 0, ~c"xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-cD",
+           ~c"xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-cD", ~c"1"}, "\r\n"}},
+        # Continuation lines
+        {:httph, "Host: a\r\n b\r\n\tc\r\nab", [],
+         {:ok, {:http_header, 14, :Host, ~c"Host", ~c"a\r\n b\r\n\tc"}, "ab"}},
+        {:httph, "Host: a\n b\nab", [],
+         {:ok, {:http_header, 14, :Host, ~c"Host", ~c"a\n b"}, "ab"}},
+        {:httph, "a\n b\n", [], {:ok, {:http_error, ~c"a\n"}, " b\n"}},
+        # Values
+        {:httph, "Host:\r\n\r\n", [], {:ok, {:http_header, 14, :Host, ~c"Host", ~c""}, "\r\n"}},
+        {:httph, "Host: \r\n\r\n", [], {:ok, {:http_header, 14, :Host, ~c"Host", ~c""}, "\r\n"}},
+        {:httph, <<"Host: ", 233, "\r\n\r\n">>, [],
+         {:ok, {:http_header, 14, :Host, ~c"Host", [233]}, "\r\n"}},
+        {:httph, "Host: a:b\r\n\r\n", [],
+         {:ok, {:http_header, 14, :Host, ~c"Host", ~c"a:b"}, "\r\n"}},
+        # The end of the headers
+        {:httph, "\r\nab", [], {:ok, :http_eoh, "ab"}},
+        {:httph, "\r\n", [], {:ok, :http_eoh, ""}},
+        {:httph, "\n", [], {:ok, :http_eoh, ""}},
+        {:httph, "\nab", [], {:ok, :http_eoh, "ab"}},
+        # Bad lines
+        {:httph, "Host\r\nab", [], {:ok, {:http_error, ~c"Host\r\n"}, "ab"}},
+        {:httph, "Host : a\r\nab", [], {:ok, {:http_error, ~c"Host : a\r\n"}, "ab"}},
+        {:httph, " Host: a\r\nab", [], {:ok, {:http_error, ~c" Host: a\r\n"}, "ab"}},
+        {:httph, "Ho@st: a\r\nab", [], {:ok, {:http_error, ~c"Ho@st: a\r\n"}, "ab"}},
+        {:httph, <<"H", 233, "st: a\r\nab">>, [],
+         {:ok, {:http_error, [72, 233, 115, 116, 58, 32, 97, 13, 10]}, "ab"}},
+        {:httph, "GET / HTTP/1.1\r\nab", [], {:ok, {:http_error, ~c"GET / HTTP/1.1\r\n"}, "ab"}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "gives binaries for http_bin and httph_bin" do
+      rows = [
+        {:http_bin, "GET /a HTTP/1.1\r\nab", [],
+         {:ok, {:http_request, :GET, {:abs_path, "/a"}, {1, 1}}, "ab"}},
+        {:http_bin, "PATCH * HTTP/1.1\r\n", [], {:ok, {:http_request, "PATCH", :*, {1, 1}}, ""}},
+        {:http_bin, "GET http://a HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, "a", :undefined, "/"}, {1, 1}}, ""}},
+        {:http_bin, "GET https://a:80/b HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :https, "a", 80, "/b"}, {1, 1}}, ""}},
+        {:http_bin, "GET a:b HTTP/1.1\r\n", [],
+         {:ok, {:http_request, :GET, {:scheme, "a", "b"}, {1, 1}}, ""}},
+        {:http_bin, "GET ab HTTP/1.1\r\n", [], {:ok, {:http_request, :GET, "ab", {1, 1}}, ""}},
+        {:http_bin, "HTTP/1.1 200 OK\r\n", [], {:ok, {:http_response, {1, 1}, 200, "OK"}, ""}},
+        {:http_bin, "HTTP/1.1 200\r\n", [], {:ok, {:http_response, {1, 1}, 200, ""}, ""}},
+        {:http_bin, "GET\r\nab", [], {:ok, {:http_error, "GET\r\n"}, "ab"}},
+        {:http_bin, "GET\r\n", [], {:ok, {:http_error, "GET\r\n"}, ""}},
+        {:httph_bin, "hOST: a\r\nab", [], {:ok, {:http_header, 14, :Host, "hOST", "a"}, "ab"}},
+        {:httph_bin, "x-aBC: a\r\nab", [], {:ok, {:http_header, 0, "X-Abc", "x-aBC", "a"}, "ab"}},
+        {:httph_bin, "xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-cD:\r\nab", [],
+         {:ok,
+          {:http_header, 0, "xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-cD",
+           "xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-cD", ""}, "ab"}},
+        {:httph_bin, "Host: a\r\n b\r\n\r\n", [],
+         {:ok, {:http_header, 14, :Host, "Host", "a\r\n b"}, "\r\n"}},
+        {:httph_bin, <<"Host: ", 233, "\r\n\r\n">>, [],
+         {:ok, {:http_header, 14, :Host, "Host", <<233>>}, "\r\n"}},
+        {:httph_bin, "\r\nab", [], {:ok, :http_eoh, "ab"}},
+        {:httph_bin, "Host\r\nab", [], {:ok, {:http_error, "Host\r\n"}, "ab"}}
+      ]
+
+      for {type, input, options, expected} <- rows do
+        assert :erlang.decode_packet(type, input, options) == expected
+      end
+    end
+
+    test "knows the HTTP header names and methods of OTP" do
+      names = [
+        {:"Cache-Control", 1},
+        {:Connection, 2},
+        {:Date, 3},
+        {:Pragma, 4},
+        {:"Transfer-Encoding", 5},
+        {:Upgrade, 6},
+        {:Via, 7},
+        {:Accept, 8},
+        {:"Accept-Charset", 9},
+        {:"Accept-Encoding", 10},
+        {:"Accept-Language", 11},
+        {:Authorization, 12},
+        {:From, 13},
+        {:Host, 14},
+        {:"If-Modified-Since", 15},
+        {:"If-Match", 16},
+        {:"If-None-Match", 17},
+        {:"If-Range", 18},
+        {:"If-Unmodified-Since", 19},
+        {:"Max-Forwards", 20},
+        {:"Proxy-Authorization", 21},
+        {:Range, 22},
+        {:Referer, 23},
+        {:"User-Agent", 24},
+        {:Age, 25},
+        {:Location, 26},
+        {:"Proxy-Authenticate", 27},
+        {:Public, 28},
+        {:"Retry-After", 29},
+        {:Server, 30},
+        {:Vary, 31},
+        {:Warning, 32},
+        {:"Www-Authenticate", 33},
+        {:Allow, 34},
+        {:"Content-Base", 35},
+        {:"Content-Encoding", 36},
+        {:"Content-Language", 37},
+        {:"Content-Length", 38},
+        {:"Content-Location", 39},
+        {:"Content-Md5", 40},
+        {:"Content-Range", 41},
+        {:"Content-Type", 42},
+        {:Etag, 43},
+        {:Expires, 44},
+        {:"Last-Modified", 45},
+        {:"Accept-Ranges", 46},
+        {:"Set-Cookie", 47},
+        {:"Set-Cookie2", 48},
+        {:"X-Forwarded-For", 49},
+        {:Cookie, 50},
+        {:"Keep-Alive", 51},
+        {:"Proxy-Connection", 52}
+      ]
+
+      for {name, number} <- names do
+        original_name =
+          name
+          |> Atom.to_string()
+          |> String.downcase()
+
+        packet = {:http_header, number, name, original_name, "a"}
+
+        assert :erlang.decode_packet(:httph_bin, original_name <> ": a\n\n", []) ==
+                 {:ok, packet, "\n"}
+      end
+
+      for method <- [:OPTIONS, :GET, :HEAD, :POST, :PUT, :DELETE, :TRACE] do
+        packet = {:http_request, method, {:abs_path, "/"}, {1, 1}}
+
+        assert :erlang.decode_packet(:http_bin, "#{method} / HTTP/1.1\n", []) == {:ok, packet, ""}
+      end
+    end
+
     test "takes the options up to their limits, and the last one of a repeated option" do
       rows = [
         {:raw, "abc", [packet_size: 2, packet_size: 3], {:ok, "abc", ""}},
@@ -7476,7 +7914,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         {:ssl_tls, <<23, 3, 1, 0, 3, "abcde">>, [],
          {:ok, {:ssl_tls, [], 23, {3, 1}, "abc"}, "de"}},
         {:ssl_tls, <<0x80, 6, 1, 3, 2, "abcde">>, [],
-         {:ok, {:ssl_tls, [], 22, {3, 2}, <<1, 0, 0, 5, 3, 2, "abc">>}, "de"}}
+         {:ok, {:ssl_tls, [], 22, {3, 2}, <<1, 0, 0, 5, 3, 2, "abc">>}, "de"}},
+        {:http_bin, "GET http://a:80/b HTTP/1.1\nab", [],
+         {:ok, {:http_request, :GET, {:absoluteURI, :http, "a", 80, "/b"}, {1, 1}}, "ab"}},
+        {:httph, "x-a: b\r\nab", [], {:ok, {:http_header, 0, ~c"X-A", ~c"x-a", ~c"b"}, "ab"}},
+        {:httph_bin, "x-a: b\r\nab", [], {:ok, {:http_header, 0, "X-A", "x-a", "b"}, "ab"}}
       ]
 
       for {type, input, options, expected} <- rows do
@@ -7545,7 +7987,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         {:line, {:line_delimiter, -1}},
         {:line, {:line_delimiter, 256}},
         {:line, {:line_delimiter, "\n"}},
-        {:raw, {:line_delimiter, 10}}
+        {:raw, {:line_delimiter, 10}},
+        {:http, {:line_delimiter, 10}}
       ]
 
       for {type, option} <- rows do

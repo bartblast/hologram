@@ -565,6 +565,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :cancel_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :date, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :decode_packet, 3}, {:erlang, :_packet_get_length, 5}},
+    {{:erlang, :decode_packet, 3}, {:erlang, :_packet_parse_http, 3}},
     {{:erlang, :decode_packet, 3}, {:erlang, :_packet_parse_ssl, 2}},
     {{:erlang, :demonitor, 1}, {:erlang, :_demonitor, 2}},
     {{:erlang, :demonitor, 2}, {:erlang, :_demonitor, 2}},

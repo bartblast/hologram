@@ -13796,6 +13796,11 @@ describe("Erlang", () => {
         ? Type.bitstring(data)
         : Bitstring.fromBytes(data);
 
+    const chars = (data) =>
+      typeof data === "string"
+        ? Type.charlist(data)
+        : Type.list(data.map((byte) => Type.integer(byte)));
+
     const decode = (type, binary, options) =>
       decode_packet(
         typeof type === "string" ? Type.atom(type) : Type.integer(type),
@@ -13807,6 +13812,47 @@ describe("Erlang", () => {
         ),
       );
 
+    const absPath = (path) => Type.tuple([Type.atom("abs_path"), path]);
+
+    const absoluteUri = (scheme, host, port, path) =>
+      Type.tuple([
+        Type.atom("absoluteURI"),
+        Type.atom(scheme),
+        host,
+        port === null ? Type.atom("undefined") : Type.integer(port),
+        path,
+      ]);
+
+    const schemeUri = (scheme, rest) =>
+      Type.tuple([Type.atom("scheme"), scheme, rest]);
+
+    const httpError = (line) => Type.tuple([Type.atom("http_error"), line]);
+
+    const httpHeader = (number, name, originalName, value) =>
+      Type.tuple([
+        Type.atom("http_header"),
+        Type.integer(number),
+        name,
+        originalName,
+        value,
+      ]);
+
+    const httpRequest = (method, uri, major, minor) =>
+      Type.tuple([
+        Type.atom("http_request"),
+        method,
+        uri,
+        Type.tuple([Type.integer(major), Type.integer(minor)]),
+      ]);
+
+    const httpResponse = (major, minor, status, phrase) =>
+      Type.tuple([
+        Type.atom("http_response"),
+        Type.tuple([Type.integer(major), Type.integer(minor)]),
+        Type.integer(status),
+        phrase,
+      ]);
+
     const more = (size = null) =>
       Type.tuple([
         Type.atom("more"),
@@ -13815,6 +13861,9 @@ describe("Erlang", () => {
 
     const ok = (packet, rest) =>
       Type.tuple([Type.atom("ok"), bytes(packet), bytes(rest)]);
+
+    const okTerm = (packet, rest) =>
+      Type.tuple([Type.atom("ok"), packet, bytes(rest)]);
 
     const okSslTls = (contentType, major, minor, data, rest) =>
       Type.tuple([
@@ -14352,6 +14401,1448 @@ describe("Erlang", () => {
       assertRows(rows);
     });
 
+    it("reads an HTTP line only when it's whole", () => {
+      const rows = [
+        // No input
+        ["http", "", [], more()],
+        ["httph", "", [], more()],
+        ["http_bin", "", [], more()],
+        ["httph_bin", "", [], more()],
+        ["http", "", [["packet_size", 1]], more()],
+        // No newline
+        ["http", "GET / HTTP/1.1", [], more()],
+        ["http", "GET / HTTP/1.1\r", [], more()],
+        ["httph", "Host: a", [], more()],
+        // A header line may go on in the next one
+        ["httph", "Host: a\r\n", [], more()],
+        ["httph", "Host: a\r\n b\r\n", [], more()],
+        ["httph", "Host: a\r\n b", [], more()],
+        // packet_size, which counts the newline
+        [
+          "http",
+          "GET /\nab",
+          [["packet_size", 6]],
+          okTerm(
+            httpRequest(Type.atom("GET"), absPath(chars("/")), 0, 9),
+            "ab",
+          ),
+        ],
+        ["http", "GET /\nab", [["packet_size", 5]], invalid],
+        [
+          "httph",
+          "A: b\r\n\r\n",
+          [["packet_size", 6]],
+          okTerm(httpHeader(0, chars("A"), chars("A"), chars("b")), "\r\n"),
+        ],
+        ["httph", "A: b\r\n\r\n", [["packet_size", 5]], invalid],
+        ["http", "GET /", [["packet_size", 6]], more()],
+        ["http", "GET /", [["packet_size", 5]], invalid],
+        ["http", "GET /ab", [["packet_size", 5]], invalid],
+        ["httph", "A: b\n", [["packet_size", 5]], invalid],
+        ["httph", "A: b\n", [["packet_size", 6]], more()],
+        // line_length limits the line when there's no packet_size
+        [
+          "http",
+          "GET /\nab",
+          [["line_length", 6]],
+          okTerm(
+            httpRequest(Type.atom("GET"), absPath(chars("/")), 0, 9),
+            "ab",
+          ),
+        ],
+        ["http", "GET /\nab", [["line_length", 5]], invalid],
+        ["http", "GET /", [["line_length", 6]], more()],
+        ["http", "GET /", [["line_length", 5]], invalid],
+        [
+          "http",
+          "GET /\nab",
+          [
+            ["packet_size", 6],
+            ["line_length", 5],
+          ],
+          okTerm(
+            httpRequest(Type.atom("GET"), absPath(chars("/")), 0, 9),
+            "ab",
+          ),
+        ],
+        [
+          "http",
+          "GET /\nab",
+          [
+            ["packet_size", 5],
+            ["line_length", 6],
+          ],
+          invalid,
+        ],
+        // Only packet_size limits an empty line
+        [
+          "httph",
+          "\r\n",
+          [["line_length", 1]],
+          okTerm(Type.atom("http_eoh"), ""),
+        ],
+        ["httph", "\r\n", [["packet_size", 1]], invalid],
+        [
+          "httph",
+          "\r\n",
+          [["packet_size", 2]],
+          okTerm(Type.atom("http_eoh"), ""),
+        ],
+        [
+          "httph",
+          "\n",
+          [["packet_size", 1]],
+          okTerm(Type.atom("http_eoh"), ""),
+        ],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("reads an HTTP request line", () => {
+      const rows = [
+        [
+          "http",
+          "GET / HTTP/1.1\r\nHost: a\r\n",
+          [],
+          okTerm(
+            httpRequest(Type.atom("GET"), absPath(chars("/")), 1, 1),
+            "Host: a\r\n",
+          ),
+        ],
+        [
+          "http",
+          "GET / HTTP/1.1\nab",
+          [],
+          okTerm(
+            httpRequest(Type.atom("GET"), absPath(chars("/")), 1, 1),
+            "ab",
+          ),
+        ],
+        [
+          "http",
+          "GET / HTTP/1.1\n b\n",
+          [],
+          okTerm(
+            httpRequest(Type.atom("GET"), absPath(chars("/")), 1, 1),
+            " b\n",
+          ),
+        ],
+        [
+          "http",
+          "GET\t /a \t HTTP/1.0\r\n",
+          [],
+          okTerm(httpRequest(Type.atom("GET"), absPath(chars("/a")), 1, 0), ""),
+        ],
+        [
+          "http",
+          "GET / HTTP/12.345\r\n",
+          [],
+          okTerm(
+            httpRequest(Type.atom("GET"), absPath(chars("/")), 12, 345),
+            "",
+          ),
+        ],
+        // No version
+        [
+          "http",
+          "GET /\r\n",
+          [],
+          okTerm(httpRequest(Type.atom("GET"), absPath(chars("/")), 0, 9), ""),
+        ],
+        [
+          "http",
+          "GET / \r\n",
+          [],
+          okTerm(httpRequest(Type.atom("GET"), absPath(chars("/")), 0, 9), ""),
+        ],
+        // Bytes after the version
+        [
+          "http",
+          "GET / HTTP/1.1 abc\r\n",
+          [],
+          okTerm(httpRequest(Type.atom("GET"), absPath(chars("/")), 1, 1), ""),
+        ],
+        [
+          "http",
+          "GET / HTTP/1.1abc\r\n",
+          [],
+          okTerm(httpRequest(Type.atom("GET"), absPath(chars("/")), 1, 1), ""),
+        ],
+        // Numbers wrap at 32 bits
+        [
+          "http",
+          "GET / HTTP/4294967297.2147483648\r\n",
+          [],
+          okTerm(
+            httpRequest(Type.atom("GET"), absPath(chars("/")), 1, -2147483648),
+            "",
+          ),
+        ],
+        // Unknown methods
+        [
+          "http",
+          "PATCH / HTTP/1.1\r\n",
+          [],
+          okTerm(httpRequest(chars("PATCH"), absPath(chars("/")), 1, 1), ""),
+        ],
+        [
+          "http",
+          "get / HTTP/1.1\r\n",
+          [],
+          okTerm(httpRequest(chars("get"), absPath(chars("/")), 1, 1), ""),
+        ],
+        [
+          "http",
+          "OPTIONSX / HTTP/1.1\r\n",
+          [],
+          okTerm(httpRequest(chars("OPTIONSX"), absPath(chars("/")), 1, 1), ""),
+        ],
+        [
+          "http",
+          [65, 127, 32, 47, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10],
+          [],
+          okTerm(httpRequest(chars([65, 127]), absPath(chars("/")), 1, 1), ""),
+        ],
+        // An empty line after the request line
+        [
+          "http",
+          "GET /\n\r\n",
+          [],
+          okTerm(
+            httpRequest(Type.atom("GET"), absPath(chars("/")), 0, 9),
+            "\r\n",
+          ),
+        ],
+        // Only one CR is dropped
+        [
+          "http",
+          "GET /a\r\r\n",
+          [],
+          okTerm(
+            httpRequest(Type.atom("GET"), absPath(chars("/a\r")), 0, 9),
+            "",
+          ),
+        ],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("reads the URI of an HTTP request line", () => {
+      const rows = [
+        [
+          "http",
+          "GET * HTTP/1.1\r\n",
+          [],
+          okTerm(httpRequest(Type.atom("GET"), Type.atom("*"), 1, 1), ""),
+        ],
+        [
+          "http",
+          "GET / HTTP/1.1\r\n",
+          [],
+          okTerm(httpRequest(Type.atom("GET"), absPath(chars("/")), 1, 1), ""),
+        ],
+        [
+          "http",
+          "GET /a/b?c=d HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(Type.atom("GET"), absPath(chars("/a/b?c=d")), 1, 1),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET a HTTP/1.1\r\n",
+          [],
+          okTerm(httpRequest(Type.atom("GET"), absPath(chars("a")), 1, 1), ""),
+        ],
+        [
+          "http",
+          "GET //a/b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(Type.atom("GET"), absPath(chars("//a/b")), 1, 1),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET ** HTTP/1.1\r\n",
+          [],
+          okTerm(httpRequest(Type.atom("GET"), chars("**"), 1, 1), ""),
+        ],
+        [
+          "http",
+          "GET http://a.b/c HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("a.b"), null, chars("/c")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET https://a.b/c HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("https", chars("a.b"), null, chars("/c")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET HtTp://a.b/C HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("a.b"), null, chars("/C")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET HTTPS://a.b/c HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("https", chars("a.b"), null, chars("/c")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://a.b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("a.b"), null, chars("/")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http:// HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars(""), null, chars("/")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET https:// HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("https", chars(""), null, chars("/")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http:///a HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars(""), null, chars("/a")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://a:80/b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("a"), 80, chars("/b")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://a:80 HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("a"), 80, chars("/")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://a:/b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("a"), null, chars("/b")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://a:0/b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("a"), null, chars("/b")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://a:8x/b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("a"), null, chars("/b")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://a:1:2/b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("a"), null, chars("/b")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://a:4294967296/b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("a"), null, chars("/b")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://a:4294967297/b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("a"), 1, chars("/b")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://a:2147483648/b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("a"), -2147483648, chars("/b")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://a/b:80 HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("a"), null, chars("/b:80")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://[::1]/a HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("[::1]"), null, chars("/a")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://[::1]:4000/a HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("[::1]"), 4000, chars("/a")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://[::1]:4000 HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("[::1]"), 4000, chars("/")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://[::1]:/a HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("[::1]"), null, chars("/a")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://[::1]:0/a HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("[::1]"), null, chars("/a")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://[::1]:4x/a HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("[::1]"), null, chars("/a")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://[::1]b:4/a HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("[::1]"), null, chars("/a")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://[::1]:4:5/a HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("[::1]"), null, chars("/a")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://[::1/a HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("["), null, chars("/a")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://[a]/b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("[a]"), null, chars("/b")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http://a[::1]:4/b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", chars("a["), null, chars("/b")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET mailto:a@b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              schemeUri(chars("mailto"), chars("a@b")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET a:80 HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              schemeUri(chars("a"), chars("80")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET :a HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              schemeUri(chars(""), chars("a")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET a: HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              schemeUri(chars("a"), chars("")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET http:/a HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              schemeUri(chars("http"), chars("/a")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET https: HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              schemeUri(chars("https"), chars("")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET abc HTTP/1.1\r\n",
+          [],
+          okTerm(httpRequest(Type.atom("GET"), chars("abc"), 1, 1), ""),
+        ],
+        [
+          "http",
+          "GET a/b HTTP/1.1\r\n",
+          [],
+          okTerm(httpRequest(Type.atom("GET"), chars("a/b"), 1, 1), ""),
+        ],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("reads an HTTP response line", () => {
+      const rows = [
+        [
+          "http",
+          "HTTP/1.1 200 OK\r\nHost: a\r\n",
+          [],
+          okTerm(httpResponse(1, 1, 200, chars("OK")), "Host: a\r\n"),
+        ],
+        [
+          "http",
+          "HTTP/1.0 404 Not Found\nab",
+          [],
+          okTerm(httpResponse(1, 0, 404, chars("Not Found")), "ab"),
+        ],
+        [
+          "http",
+          "HTTP/1.1\t 200 \t OK \r\n",
+          [],
+          okTerm(httpResponse(1, 1, 200, chars("OK ")), ""),
+        ],
+        // An empty phrase
+        [
+          "http",
+          "HTTP/1.1 200\r\n",
+          [],
+          okTerm(httpResponse(1, 1, 200, chars("")), ""),
+        ],
+        [
+          "http",
+          "HTTP/1.1 200 \r\n",
+          [],
+          okTerm(httpResponse(1, 1, 200, chars("")), ""),
+        ],
+        [
+          "http",
+          "HTTP/1.1 \r\n",
+          [],
+          okTerm(httpResponse(1, 1, 0, chars("")), ""),
+        ],
+        [
+          "http",
+          [72, 84, 84, 80, 47, 49, 46, 49, 32, 50, 48, 48, 32, 233, 13, 10],
+          [],
+          okTerm(httpResponse(1, 1, 200, chars([233])), ""),
+        ],
+        // Numbers wrap at 32 bits
+        [
+          "http",
+          "HTTP/4294967297.2147483648 4294967496 OK\r\n",
+          [],
+          okTerm(httpResponse(1, -2147483648, 200, chars("OK")), ""),
+        ],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("gives an error term for a bad HTTP request or response line", () => {
+      const rows = [
+        ["http", "\nab", [], okTerm(httpError(chars("\n")), "ab")],
+        ["http", "\r\nab", [], okTerm(httpError(chars("\r\n")), "ab")],
+        ["http", " \r\n", [], okTerm(httpError(chars(" \r\n")), "")],
+        ["http", "GET\r\n", [], okTerm(httpError(chars("GET\r\n")), "")],
+        ["http", "GET \r\nab", [], okTerm(httpError(chars("GET \r\n")), "ab")],
+        [
+          "http",
+          " GET / HTTP/1.1\r\n",
+          [],
+          okTerm(httpError(chars(" GET / HTTP/1.1\r\n")), ""),
+        ],
+        [
+          "http",
+          "G@T / HTTP/1.1\r\n",
+          [],
+          okTerm(httpError(chars("G@T / HTTP/1.1\r\n")), ""),
+        ],
+        [
+          "http",
+          [71, 233, 84, 32, 47, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10],
+          [],
+          okTerm(
+            httpError(
+              chars([
+                71, 233, 84, 32, 47, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10,
+              ]),
+            ),
+            "",
+          ),
+        ],
+        [
+          "http",
+          "GET / abc\n",
+          [],
+          okTerm(httpError(chars("GET / abc\n")), ""),
+        ],
+        [
+          "http",
+          "GET / http/1.1\r\n",
+          [],
+          okTerm(httpError(chars("GET / http/1.1\r\n")), ""),
+        ],
+        [
+          "http",
+          "GET / HTTP\r\n",
+          [],
+          okTerm(httpError(chars("GET / HTTP\r\n")), ""),
+        ],
+        [
+          "http",
+          "GET / HTTP/\r\n",
+          [],
+          okTerm(httpError(chars("GET / HTTP/\r\n")), ""),
+        ],
+        [
+          "http",
+          "GET / HTTP/1\r\n",
+          [],
+          okTerm(httpError(chars("GET / HTTP/1\r\n")), ""),
+        ],
+        [
+          "http",
+          "GET / HTTP/1.\r\n",
+          [],
+          okTerm(httpError(chars("GET / HTTP/1.\r\n")), ""),
+        ],
+        [
+          "http",
+          "GET / HTTP/.1\r\n",
+          [],
+          okTerm(httpError(chars("GET / HTTP/.1\r\n")), ""),
+        ],
+        [
+          "http",
+          "GET / HTTP/1,1\r\n",
+          [],
+          okTerm(httpError(chars("GET / HTTP/1,1\r\n")), ""),
+        ],
+        [
+          "http",
+          "GET / a HTTP/1.1\r\n",
+          [],
+          okTerm(httpError(chars("GET / a HTTP/1.1\r\n")), ""),
+        ],
+        ["http", "HTTP/\r\n", [], okTerm(httpError(chars("HTTP/\r\n")), "")],
+        [
+          "http",
+          "HTTP/1 200 OK\r\n",
+          [],
+          okTerm(httpError(chars("HTTP/1 200 OK\r\n")), ""),
+        ],
+        ["http", "HTTP/1\r\n", [], okTerm(httpError(chars("HTTP/1\r\n")), "")],
+        [
+          "http",
+          "HTTP/.1 200 OK\r\n",
+          [],
+          okTerm(httpError(chars("HTTP/.1 200 OK\r\n")), ""),
+        ],
+        [
+          "http",
+          "HTTP/1. 200 OK\r\n",
+          [],
+          okTerm(httpError(chars("HTTP/1. 200 OK\r\n")), ""),
+        ],
+        [
+          "http",
+          "HTTP/1.1\r\n",
+          [],
+          okTerm(httpError(chars("HTTP/1.1\r\n")), ""),
+        ],
+        [
+          "http",
+          "HTTP/1.1a 200 OK\r\n",
+          [],
+          okTerm(httpError(chars("HTTP/1.1a 200 OK\r\n")), ""),
+        ],
+        [
+          "http",
+          "HTTP/1.1 OK\r\n",
+          [],
+          okTerm(httpError(chars("HTTP/1.1 OK\r\n")), ""),
+        ],
+        [
+          "http",
+          "HTTP/1.1 200OK\r\n",
+          [],
+          okTerm(httpError(chars("HTTP/1.1 200OK\r\n")), ""),
+        ],
+        [
+          "http",
+          "HTTP 200 OK\r\n",
+          [],
+          okTerm(httpError(chars("HTTP 200 OK\r\n")), ""),
+        ],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("reads an HTTP header line", () => {
+      const rows = [
+        [
+          "httph",
+          "Host: a.b\r\nab",
+          [],
+          okTerm(
+            httpHeader(14, Type.atom("Host"), chars("Host"), chars("a.b")),
+            "ab",
+          ),
+        ],
+        [
+          "httph",
+          "hOST:a.b\nab",
+          [],
+          okTerm(
+            httpHeader(14, Type.atom("Host"), chars("hOST"), chars("a.b")),
+            "ab",
+          ),
+        ],
+        [
+          "httph",
+          "CONTENT-type: \t a b \r\n\r\n",
+          [],
+          okTerm(
+            httpHeader(
+              42,
+              Type.atom("Content-Type"),
+              chars("CONTENT-type"),
+              chars("a b "),
+            ),
+            "\r\n",
+          ),
+        ],
+        // Unknown names
+        [
+          "httph",
+          "x-aBC-dE: 1\r\n\r\n",
+          [],
+          okTerm(
+            httpHeader(0, chars("X-Abc-De"), chars("x-aBC-dE"), chars("1")),
+            "\r\n",
+          ),
+        ],
+        [
+          "httph",
+          "a--b: 1\r\n\r\n",
+          [],
+          okTerm(
+            httpHeader(0, chars("A--b"), chars("a--b"), chars("1")),
+            "\r\n",
+          ),
+        ],
+        [
+          "httph",
+          "-a-: 1\r\n\r\n",
+          [],
+          okTerm(httpHeader(0, chars("-a-"), chars("-a-"), chars("1")), "\r\n"),
+        ],
+        [
+          "httph",
+          "aB1.c_D: 1\r\n\r\n",
+          [],
+          okTerm(
+            httpHeader(0, chars("Ab1.c_d"), chars("aB1.c_D"), chars("1")),
+            "\r\n",
+          ),
+        ],
+        [
+          "httph",
+          ": a\r\n\r\n",
+          [],
+          okTerm(httpHeader(0, chars(""), chars(""), chars("a")), "\r\n"),
+        ],
+        [
+          "httph",
+          [97, 127, 66, 58, 32, 49, 13, 10, 13, 10],
+          [],
+          okTerm(
+            httpHeader(
+              0,
+              chars([65, 127, 98]),
+              chars([97, 127, 66]),
+              chars("1"),
+            ),
+            "\r\n",
+          ),
+        ],
+        // Names of 50 and 51 bytes
+        [
+          "httph",
+          "xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-c: 1\r\n\r\n",
+          [],
+          okTerm(
+            httpHeader(
+              0,
+              chars("Xab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-Ab-C"),
+              chars("xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-c"),
+              chars("1"),
+            ),
+            "\r\n",
+          ),
+        ],
+        [
+          "httph",
+          "xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-cD: 1\r\n\r\n",
+          [],
+          okTerm(
+            httpHeader(
+              0,
+              chars("xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-cD"),
+              chars("xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-cD"),
+              chars("1"),
+            ),
+            "\r\n",
+          ),
+        ],
+        // Continuation lines
+        [
+          "httph",
+          "Host: a\r\n b\r\n\tc\r\nab",
+          [],
+          okTerm(
+            httpHeader(
+              14,
+              Type.atom("Host"),
+              chars("Host"),
+              chars("a\r\n b\r\n\tc"),
+            ),
+            "ab",
+          ),
+        ],
+        [
+          "httph",
+          "Host: a\n b\nab",
+          [],
+          okTerm(
+            httpHeader(14, Type.atom("Host"), chars("Host"), chars("a\n b")),
+            "ab",
+          ),
+        ],
+        ["httph", "a\n b\n", [], okTerm(httpError(chars("a\n")), " b\n")],
+        // Values
+        [
+          "httph",
+          "Host:\r\n\r\n",
+          [],
+          okTerm(
+            httpHeader(14, Type.atom("Host"), chars("Host"), chars("")),
+            "\r\n",
+          ),
+        ],
+        [
+          "httph",
+          "Host: \r\n\r\n",
+          [],
+          okTerm(
+            httpHeader(14, Type.atom("Host"), chars("Host"), chars("")),
+            "\r\n",
+          ),
+        ],
+        [
+          "httph",
+          [72, 111, 115, 116, 58, 32, 233, 13, 10, 13, 10],
+          [],
+          okTerm(
+            httpHeader(14, Type.atom("Host"), chars("Host"), chars([233])),
+            "\r\n",
+          ),
+        ],
+        [
+          "httph",
+          "Host: a:b\r\n\r\n",
+          [],
+          okTerm(
+            httpHeader(14, Type.atom("Host"), chars("Host"), chars("a:b")),
+            "\r\n",
+          ),
+        ],
+        // The end of the headers
+        ["httph", "\r\nab", [], okTerm(Type.atom("http_eoh"), "ab")],
+        ["httph", "\r\n", [], okTerm(Type.atom("http_eoh"), "")],
+        ["httph", "\n", [], okTerm(Type.atom("http_eoh"), "")],
+        ["httph", "\nab", [], okTerm(Type.atom("http_eoh"), "ab")],
+        // Bad lines
+        ["httph", "Host\r\nab", [], okTerm(httpError(chars("Host\r\n")), "ab")],
+        [
+          "httph",
+          "Host : a\r\nab",
+          [],
+          okTerm(httpError(chars("Host : a\r\n")), "ab"),
+        ],
+        [
+          "httph",
+          " Host: a\r\nab",
+          [],
+          okTerm(httpError(chars(" Host: a\r\n")), "ab"),
+        ],
+        [
+          "httph",
+          "Ho@st: a\r\nab",
+          [],
+          okTerm(httpError(chars("Ho@st: a\r\n")), "ab"),
+        ],
+        [
+          "httph",
+          [72, 233, 115, 116, 58, 32, 97, 13, 10, 97, 98],
+          [],
+          okTerm(
+            httpError(chars([72, 233, 115, 116, 58, 32, 97, 13, 10])),
+            "ab",
+          ),
+        ],
+        [
+          "httph",
+          "GET / HTTP/1.1\r\nab",
+          [],
+          okTerm(httpError(chars("GET / HTTP/1.1\r\n")), "ab"),
+        ],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("gives binaries for http_bin and httph_bin", () => {
+      const rows = [
+        [
+          "http_bin",
+          "GET /a HTTP/1.1\r\nab",
+          [],
+          okTerm(
+            httpRequest(Type.atom("GET"), absPath(bytes("/a")), 1, 1),
+            "ab",
+          ),
+        ],
+        [
+          "http_bin",
+          "PATCH * HTTP/1.1\r\n",
+          [],
+          okTerm(httpRequest(bytes("PATCH"), Type.atom("*"), 1, 1), ""),
+        ],
+        [
+          "http_bin",
+          "GET http://a HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", bytes("a"), null, bytes("/")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http_bin",
+          "GET https://a:80/b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("https", bytes("a"), 80, bytes("/b")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http_bin",
+          "GET a:b HTTP/1.1\r\n",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              schemeUri(bytes("a"), bytes("b")),
+              1,
+              1,
+            ),
+            "",
+          ),
+        ],
+        [
+          "http_bin",
+          "GET ab HTTP/1.1\r\n",
+          [],
+          okTerm(httpRequest(Type.atom("GET"), bytes("ab"), 1, 1), ""),
+        ],
+        [
+          "http_bin",
+          "HTTP/1.1 200 OK\r\n",
+          [],
+          okTerm(httpResponse(1, 1, 200, bytes("OK")), ""),
+        ],
+        [
+          "http_bin",
+          "HTTP/1.1 200\r\n",
+          [],
+          okTerm(httpResponse(1, 1, 200, bytes("")), ""),
+        ],
+        [
+          "http_bin",
+          "GET\r\nab",
+          [],
+          okTerm(httpError(bytes("GET\r\n")), "ab"),
+        ],
+        ["http_bin", "GET\r\n", [], okTerm(httpError(bytes("GET\r\n")), "")],
+        [
+          "httph_bin",
+          "hOST: a\r\nab",
+          [],
+          okTerm(
+            httpHeader(14, Type.atom("Host"), bytes("hOST"), bytes("a")),
+            "ab",
+          ),
+        ],
+        [
+          "httph_bin",
+          "x-aBC: a\r\nab",
+          [],
+          okTerm(
+            httpHeader(0, bytes("X-Abc"), bytes("x-aBC"), bytes("a")),
+            "ab",
+          ),
+        ],
+        [
+          "httph_bin",
+          "xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-cD:\r\nab",
+          [],
+          okTerm(
+            httpHeader(
+              0,
+              bytes("xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-cD"),
+              bytes("xaB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-aB-cD"),
+              bytes(""),
+            ),
+            "ab",
+          ),
+        ],
+        [
+          "httph_bin",
+          "Host: a\r\n b\r\n\r\n",
+          [],
+          okTerm(
+            httpHeader(14, Type.atom("Host"), bytes("Host"), bytes("a\r\n b")),
+            "\r\n",
+          ),
+        ],
+        [
+          "httph_bin",
+          [72, 111, 115, 116, 58, 32, 233, 13, 10, 13, 10],
+          [],
+          okTerm(
+            httpHeader(14, Type.atom("Host"), bytes("Host"), bytes([233])),
+            "\r\n",
+          ),
+        ],
+        ["httph_bin", "\r\nab", [], okTerm(Type.atom("http_eoh"), "ab")],
+        [
+          "httph_bin",
+          "Host\r\nab",
+          [],
+          okTerm(httpError(bytes("Host\r\n")), "ab"),
+        ],
+      ];
+
+      assertRows(rows);
+    });
+
+    it("knows the HTTP header names and methods of OTP", () => {
+      const names = [
+        ["Cache-Control", 1],
+        ["Connection", 2],
+        ["Date", 3],
+        ["Pragma", 4],
+        ["Transfer-Encoding", 5],
+        ["Upgrade", 6],
+        ["Via", 7],
+        ["Accept", 8],
+        ["Accept-Charset", 9],
+        ["Accept-Encoding", 10],
+        ["Accept-Language", 11],
+        ["Authorization", 12],
+        ["From", 13],
+        ["Host", 14],
+        ["If-Modified-Since", 15],
+        ["If-Match", 16],
+        ["If-None-Match", 17],
+        ["If-Range", 18],
+        ["If-Unmodified-Since", 19],
+        ["Max-Forwards", 20],
+        ["Proxy-Authorization", 21],
+        ["Range", 22],
+        ["Referer", 23],
+        ["User-Agent", 24],
+        ["Age", 25],
+        ["Location", 26],
+        ["Proxy-Authenticate", 27],
+        ["Public", 28],
+        ["Retry-After", 29],
+        ["Server", 30],
+        ["Vary", 31],
+        ["Warning", 32],
+        ["Www-Authenticate", 33],
+        ["Allow", 34],
+        ["Content-Base", 35],
+        ["Content-Encoding", 36],
+        ["Content-Language", 37],
+        ["Content-Length", 38],
+        ["Content-Location", 39],
+        ["Content-Md5", 40],
+        ["Content-Range", 41],
+        ["Content-Type", 42],
+        ["Etag", 43],
+        ["Expires", 44],
+        ["Last-Modified", 45],
+        ["Accept-Ranges", 46],
+        ["Set-Cookie", 47],
+        ["Set-Cookie2", 48],
+        ["X-Forwarded-For", 49],
+        ["Cookie", 50],
+        ["Keep-Alive", 51],
+        ["Proxy-Connection", 52],
+      ];
+
+      for (const [name, number] of names) {
+        const originalName = name.toLowerCase();
+
+        const packet = httpHeader(
+          number,
+          Type.atom(name),
+          bytes(originalName),
+          bytes("a"),
+        );
+
+        assertBoxedStrictEqual(
+          decode("httph_bin", bytes(`${originalName}: a\n\n`), []),
+          okTerm(packet, "\n"),
+        );
+      }
+
+      for (const method of [
+        "OPTIONS",
+        "GET",
+        "HEAD",
+        "POST",
+        "PUT",
+        "DELETE",
+        "TRACE",
+      ]) {
+        const packet = httpRequest(
+          Type.atom(method),
+          absPath(bytes("/")),
+          1,
+          1,
+        );
+
+        assertBoxedStrictEqual(
+          decode("http_bin", bytes(`${method} / HTTP/1.1\n`), []),
+          okTerm(packet, ""),
+        );
+      }
+    });
+
     it("takes the options up to their limits, and the last one of a repeated option", () => {
       const rows = [
         [
@@ -14446,6 +15937,32 @@ describe("Erlang", () => {
           [128, 6, 1, 3, 2, 97, 98, 99, 100, 101],
           [],
           okSslTls(22, 3, 2, [1, 0, 0, 5, 3, 2, 97, 98, 99], "de"),
+        ],
+        [
+          "http_bin",
+          "GET http://a:80/b HTTP/1.1\nab",
+          [],
+          okTerm(
+            httpRequest(
+              Type.atom("GET"),
+              absoluteUri("http", bytes("a"), 80, bytes("/b")),
+              1,
+              1,
+            ),
+            "ab",
+          ),
+        ],
+        [
+          "httph",
+          "x-a: b\r\nab",
+          [],
+          okTerm(httpHeader(0, chars("X-A"), chars("x-a"), chars("b")), "ab"),
+        ],
+        [
+          "httph_bin",
+          "x-a: b\r\nab",
+          [],
+          okTerm(httpHeader(0, bytes("X-A"), bytes("x-a"), bytes("b")), "ab"),
         ],
       ];
 
@@ -14563,6 +16080,7 @@ describe("Erlang", () => {
         [line, Type.tuple([lineDelimiter, Type.integer(256)])],
         [line, Type.tuple([lineDelimiter, Type.bitstring("\n")])],
         [raw, Type.tuple([lineDelimiter, Type.integer(10)])],
+        [Type.atom("http"), Type.tuple([lineDelimiter, Type.integer(10)])],
       ];
 
       for (const [type, option] of rows) {

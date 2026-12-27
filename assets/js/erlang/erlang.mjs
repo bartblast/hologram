@@ -2254,6 +2254,56 @@ const Erlang = {
 
         return bytes[0] === 1 ? remain(8, view.getUint16(4) + bytes[6]) : -1;
 
+      // The length is the one of the first line, with its newline. A header line goes on when the next
+      // line starts with a space or a tab.
+      case "http":
+      case "http_bin":
+      case "httph":
+      case "httph_bin": {
+        if (byteCount === 0) {
+          return more();
+        }
+
+        // An empty line
+        if (
+          (byteCount === 1 && bytes[0] === 10) ||
+          (byteCount === 2 && bytes[0] === 13 && bytes[1] === 10)
+        ) {
+          return done(byteCount);
+        }
+
+        // OTP keeps this for old code that limits the lines with line_length.
+        if (maxLength === 0) {
+          maxLength = truncateLength;
+        }
+
+        const isHeader = type.startsWith("httph");
+        let length = 0;
+
+        while (true) {
+          const newlineIndex = bytes.indexOf(10, length);
+
+          if (newlineIndex === -1) {
+            return more();
+          }
+
+          length = newlineIndex + 1;
+
+          if (!isHeader) {
+            return done(length);
+          }
+
+          // The next byte tells whether the header goes on.
+          if (length === byteCount) {
+            return more();
+          }
+
+          if (length <= 2 || (bytes[length] !== 32 && bytes[length] !== 9)) {
+            return done(length);
+          }
+        }
+      }
+
       // The length in the header includes the header.
       case "tpkt": {
         if (byteCount < 4) {
@@ -2282,6 +2332,316 @@ const Erlang = {
     }
   },
   // End _packet_get_length/5
+  // Deps: []
+
+  // Ports packet_parse_http in OTP's packet_parser.c, along with the functions that build its terms in
+  // erl_bif_port.c. Returns the packet term for the HTTP line in the first size bytes of the binary.
+  // The type is a JS string.
+  // Start _packet_parse_http/3
+  "_packet_parse_http/3": (type, bitstring, size) => {
+    const MAX_NAME_LENGTH = 50;
+
+    // A header's number in the packet term is its place in the list, starting at 1.
+    const HEADER_NAMES = (
+      "Cache-Control Connection Date Pragma Transfer-Encoding Upgrade Via Accept Accept-Charset " +
+      "Accept-Encoding Accept-Language Authorization From Host If-Modified-Since If-Match " +
+      "If-None-Match If-Range If-Unmodified-Since Max-Forwards Proxy-Authorization Range Referer " +
+      "User-Agent Age Location Proxy-Authenticate Public Retry-After Server Vary Warning " +
+      "Www-Authenticate Allow Content-Base Content-Encoding Content-Language Content-Length " +
+      "Content-Location Content-Md5 Content-Range Content-Type Etag Expires Last-Modified " +
+      "Accept-Ranges Set-Cookie Set-Cookie2 X-Forwarded-For Cookie Keep-Alive Proxy-Connection"
+    ).split(" ");
+
+    const METHODS = "OPTIONS GET HEAD POST PUT DELETE TRACE".split(" ");
+
+    const bytes = Bitstring.toBytes(bitstring);
+    const isBinaryType = type.endsWith("_bin");
+
+    let end = size;
+    let position = 0;
+
+    // Drop the newline and one CR before it.
+    if (size >= 2 && bytes[size - 2] === 13) {
+      end -= 2;
+    } else if (bytes[size - 1] === 10) {
+      --end;
+    }
+
+    const isDigit = (byte) => byte >= 48 && byte <= 57;
+
+    const isSpace = (byte) => byte === 32 || byte === 9;
+
+    const isNotSpace = (byte) => !isSpace(byte);
+
+    const isNameByte = (byte) =>
+      byte > 32 &&
+      byte < 128 &&
+      !'()<>@,;:\\"/[]?={}'.includes(String.fromCharCode(byte));
+
+    // Reads the bytes as a number that wraps at 32 bits, like a C int.
+    const toInt = (digits) =>
+      digits.reduce((value, byte) => (10 * value + byte - 48) | 0, 0);
+
+    // Returns JS text, for short parts only.
+    const textAt = (start, length) =>
+      String.fromCharCode(
+        ...bytes.subarray(start, Math.min(start + length, end)),
+      );
+
+    const skipWhile = (predicate) => {
+      const start = position;
+
+      while (position < end && predicate(bytes[position])) {
+        ++position;
+      }
+
+      return position - start;
+    };
+
+    // The strings in the packet term are binaries for the _bin types and charlists for the others.
+    const buildString = (start, stringEnd) =>
+      isBinaryType
+        ? Bitstring.takeChunk(bitstring, start * 8, (stringEnd - start) * 8)
+        : Type.list(
+            Array.from(bytes.subarray(start, stringEnd), (byte) =>
+              Type.integer(byte),
+            ),
+          );
+
+    const buildStringFromText = (text) =>
+      isBinaryType ? Type.bitstring(text) : Type.charlist(text);
+
+    // Returns the version term for the version after "HTTP/", or null when there's none.
+    const parseVersion = () => {
+      const majorStart = position;
+
+      if (skipWhile(isDigit) === 0 || position === end) {
+        return null;
+      }
+
+      const major = toInt(bytes.subarray(majorStart, position));
+
+      if (bytes[position++] !== 46) {
+        return null;
+      }
+
+      const minorStart = position;
+
+      if (skipWhile(isDigit) === 0) {
+        return null;
+      }
+
+      const minor = toInt(bytes.subarray(minorStart, position));
+
+      return Type.tuple([Type.integer(major), Type.integer(minor)]);
+    };
+
+    // Ports http_parse_absoluteURI. The start is the one of the host.
+    const parseAbsoluteUri = (scheme, start, uriEnd) => {
+      const slashIndex = bytes.subarray(start, uriEnd).indexOf(47);
+      const hostEnd = slashIndex === -1 ? uriEnd : start + slashIndex;
+
+      const path =
+        slashIndex === -1
+          ? buildStringFromText("/")
+          : buildString(hostEnd, uriEnd);
+
+      const hostBytes = bytes.subarray(start, hostEnd);
+      const colonIndex = hostBytes.indexOf(58);
+      const bracketIndex = hostBytes[0] === 91 ? hostBytes.indexOf(93) : -1;
+
+      let hostLength = hostBytes.length;
+      let portBytes = null;
+
+      if (colonIndex !== -1 && bracketIndex !== -1) {
+        // IPv6
+        hostLength = bracketIndex + 1;
+
+        if (hostBytes.lastIndexOf(58) === hostLength) {
+          portBytes = hostBytes.subarray(hostLength + 1);
+        }
+      } else if (colonIndex !== -1) {
+        hostLength = colonIndex;
+        portBytes = hostBytes.subarray(hostLength + 1);
+      }
+
+      const port = portBytes?.every(isDigit) ? toInt(portBytes) : 0;
+
+      return Type.tuple([
+        Type.atom("absoluteURI"),
+        Type.atom(scheme),
+        buildString(start, start + hostLength),
+        port === 0 ? Type.atom("undefined") : Type.integer(port),
+        path,
+      ]);
+    };
+
+    // Ports http_parse_uri.
+    const parseUri = (start, uriEnd) => {
+      const length = uriEnd - start;
+
+      if (length === 1 && bytes[start] === 42) {
+        return Type.atom("*");
+      }
+
+      if (length === 1 || bytes[start] === 47) {
+        return Type.tuple([Type.atom("abs_path"), buildString(start, uriEnd)]);
+      }
+
+      // A URI has no space, so the text can't match past its end.
+      if (textAt(start, 7).toLowerCase() === "http://") {
+        return parseAbsoluteUri("http", start + 7, uriEnd);
+      }
+
+      if (textAt(start, 8).toLowerCase() === "https://") {
+        return parseAbsoluteUri("https", start + 8, uriEnd);
+      }
+
+      const colonIndex = bytes.subarray(start, uriEnd).indexOf(58);
+
+      if (colonIndex === -1) {
+        return buildString(start, uriEnd);
+      }
+
+      return Type.tuple([
+        Type.atom("scheme"),
+        buildString(start, start + colonIndex),
+        buildString(start + colonIndex + 1, uriEnd),
+      ]);
+    };
+
+    // The parsers below return null when the line is invalid.
+
+    const parseResponse = () => {
+      position = 5;
+
+      const version = parseVersion();
+
+      if (version === null || skipWhile(isSpace) === 0) {
+        return null;
+      }
+
+      const statusStart = position;
+      skipWhile(isDigit);
+      const status = toInt(bytes.subarray(statusStart, position));
+
+      // The phrase may be empty.
+      if (skipWhile(isSpace) === 0 && position < end) {
+        return null;
+      }
+
+      return Type.tuple([
+        Type.atom("http_response"),
+        version,
+        Type.integer(status),
+        buildString(position, end),
+      ]);
+    };
+
+    const parseRequest = () => {
+      const methodLength = skipWhile(isNameByte);
+
+      if (methodLength === 0 || skipWhile(isSpace) === 0) {
+        return null;
+      }
+
+      const uriStart = position;
+
+      if (skipWhile(isNotSpace) === 0) {
+        return null;
+      }
+
+      const uriEnd = position;
+      skipWhile(isSpace);
+
+      let version;
+
+      if (position === end) {
+        version = Type.tuple([Type.integer(0), Type.integer(9)]);
+      } else {
+        if (textAt(position, 5) !== "HTTP/") {
+          return null;
+        }
+
+        position += 5;
+        version = parseVersion();
+
+        if (version === null) {
+          return null;
+        }
+      }
+
+      // No known method has 8 bytes.
+      const methodText = textAt(0, Math.min(methodLength, 8));
+
+      return Type.tuple([
+        Type.atom("http_request"),
+        METHODS.includes(methodText)
+          ? Type.atom(methodText)
+          : buildString(0, methodLength),
+        parseUri(uriStart, uriEnd),
+        version,
+      ]);
+    };
+
+    const parseHeader = () => {
+      if (end === 0) {
+        return Type.atom("http_eoh");
+      }
+
+      const nameLength = skipWhile(isNameByte);
+
+      if (position === end || bytes[position] !== 58) {
+        return null;
+      }
+
+      ++position;
+      skipWhile(isSpace);
+
+      const originalName = buildString(0, nameLength);
+
+      let headerNumber = 0;
+      let name = originalName;
+
+      // OTP leaves a longer name as it is.
+      if (nameLength <= MAX_NAME_LENGTH) {
+        // A dash right after another one, or at the start, doesn't change the letter that follows.
+        const nameText = textAt(0, nameLength)
+          .toLowerCase()
+          .replace(/(^|-)./g, (match) => match.toUpperCase());
+
+        headerNumber = HEADER_NAMES.indexOf(nameText) + 1;
+
+        name =
+          headerNumber === 0
+            ? buildStringFromText(nameText)
+            : Type.atom(nameText);
+      }
+
+      return Type.tuple([
+        Type.atom("http_header"),
+        Type.integer(headerNumber),
+        name,
+        originalName,
+        buildString(position, end),
+      ]);
+    };
+
+    let packet;
+
+    if (type.startsWith("httph")) {
+      packet = parseHeader();
+    } else if (textAt(0, 5) === "HTTP/") {
+      packet = parseResponse();
+    } else {
+      packet = parseRequest();
+    }
+
+    return (
+      packet ?? Type.tuple([Type.atom("http_error"), buildString(0, size)])
+    );
+  },
+  // End _packet_parse_http/3
   // Deps: []
 
   // Ports packet_parse_ssl in OTP's packet_parser.c. Returns the packet term for the SSL/TLS record in
@@ -5251,6 +5611,10 @@ const Erlang = {
         "line",
         "tpkt",
         "ssl_tls",
+        "http",
+        "httph",
+        "http_bin",
+        "httph_bin",
       ].includes(Type.atomToString(type))
     ) {
       typeName = Type.atomToString(type);
@@ -5326,6 +5690,8 @@ const Erlang = {
 
     if (typeName === "ssl_tls") {
       packet = Erlang["_packet_parse_ssl/2"](bitstring, size);
+    } else if (typeName.startsWith("http")) {
+      packet = Erlang["_packet_parse_http/3"](typeName, bitstring, size);
     } else {
       // The body as packet_get_body in OTP's packet_parser.h picks it. The other types keep
       // their header.
@@ -5348,7 +5714,7 @@ const Erlang = {
     return Type.tuple([Type.atom("ok"), packet, rest]);
   },
   // End decode_packet/3
-  // Deps: [:erlang._packet_get_length/5, :erlang._packet_parse_ssl/2]
+  // Deps: [:erlang._packet_get_length/5, :erlang._packet_parse_http/3, :erlang._packet_parse_ssl/2]
 
   // Start delete_element/2
   "delete_element/2": (index, tuple) => {
