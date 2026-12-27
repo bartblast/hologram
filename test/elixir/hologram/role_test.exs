@@ -50,5 +50,18 @@ defmodule Hologram.RoleTest do
         end
       end
     end
+
+    test "raises for a module name that isn't an Elixir alias" do
+      expected_msg =
+        "invalid global role module name :role_test_admin - Hologram finds global roles by their Elixir module names, so give it a name like MyApp.Admin"
+
+      code = """
+      defmodule :role_test_admin do
+        use Hologram.Role
+      end
+      """
+
+      assert_error Hologram.CompileError, expected_msg, fn -> Code.eval_string(code) end
+    end
   end
 end

@@ -282,6 +282,15 @@ defmodule Hologram.Compiler.QueryChains do
     _error -> :error
   end
 
+  # A pinned literal.
+  defp literal(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{value: Stage},
+         function: :pinned_value,
+         args: [value]
+       }) do
+    literal(value)
+  end
+
   defp literal(_ir), do: :error
 
   defp literal!(ir) do
@@ -311,6 +320,14 @@ defmodule Hologram.Compiler.QueryChains do
   end
 
   # A stand-in for what only the run knows, named after the variable it reads when it is one.
+  defp placeholder(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{value: Stage},
+         function: :pinned_value,
+         args: [value]
+       }) do
+    placeholder(value)
+  end
+
   defp placeholder(%IR.Variable{name: name}), do: %Placeholder{name: name}
 
   defp placeholder(_ir), do: %Placeholder{name: :pinned}
@@ -419,6 +436,15 @@ defmodule Hologram.Compiler.QueryChains do
       {:ok, term} -> term
       :error -> list_value(Enum.map(elements, &value/1), ir)
     end
+  end
+
+  # A list or a tuple written under a pin is judged by what it holds, as one written without it is.
+  defp value(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{value: Stage},
+         function: :pinned_value,
+         args: [value]
+       }) do
+    value(value)
   end
 
   defp value(ir), do: value_or_placeholder(ir)

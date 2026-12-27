@@ -35,6 +35,17 @@ defmodule Hologram.Runtime.PlugConnUtilsTest do
       refute Map.has_key?(result, "hologram_session")
     end
 
+    test "excludes hologram_replica cookie" do
+      conn = %Plug.Conn{
+        cookies: %{
+          "theme" => "dark",
+          "hologram_replica" => "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f"
+        }
+      }
+
+      assert extract_cookies(conn) == %{"theme" => "dark"}
+    end
+
     test "decodes cookie values using Cookie.decode/1" do
       encoded_map = Cookie.encode(%{key: "value"})
 
@@ -71,6 +82,16 @@ defmodule Hologram.Runtime.PlugConnUtilsTest do
           "__hologram_unknown_atom_for_plug_conn_utils_test__",
           "__hologram_unknown_atom_for_plug_conn_utils_test_x"
         )
+        |> Base.encode64(padding: false)
+
+      assert_cookie_left_out("%H" <> value)
+    end
+
+    test "leaves out a cookie holding a compressed term and logs a warning" do
+      value =
+        "s3cr3t"
+        |> String.duplicate(100)
+        |> :erlang.term_to_binary(compressed: 9)
         |> Base.encode64(padding: false)
 
       assert_cookie_left_out("%H" <> value)

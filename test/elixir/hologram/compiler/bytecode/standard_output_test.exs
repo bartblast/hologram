@@ -6,11 +6,6 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
   import ExUnit.CaptureIO
   import Hologram.Test.BytecodeRunner
 
-  alias Hologram.Compiler.CompiledErlang
-  alias Hologram.Reflection
-
-  @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
-
   # The OTP modules the calls reach, compiled from their BEAM files.
   @otp_modules [
     :epp,
@@ -46,25 +41,7 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
 
   @moduletag :tmp_dir
 
-  # The hand ports of the OTP modules run, as in a build with pausable execution on, which compiles
-  # io:execute_request/3 instead of using its port.
-  defp otp_opts do
-    other_modules =
-      for module <- @otp_modules do
-        {^module, binary, _file} = :code.get_object_code(module)
-        binary
-      end
-
-    ported =
-      for module <- @otp_modules,
-          {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir),
-          mfa = {module, name, arity},
-          mfa != {:io, :execute_request, 3} do
-        mfa
-      end
-
-    [other_modules: other_modules, ported: ported, setup_js: @printed_js]
-  end
+  defp otp_opts, do: [{:setup_js, @printed_js} | otp_module_opts(@otp_modules)]
 
   # Each call has to give the same result and print the same text as on the BEAM, as plain and as
   # pausable code. On the BEAM the calls print to the group leader that capture_io/1 sets.

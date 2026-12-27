@@ -152,6 +152,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Role.Module2, as: RoleModule2
   alias Hologram.Test.Fixtures.Template.Renderer.Module138, as: SessionUserComponent
   alias Hologram.Test.Fixtures.Template.Renderer.Module205, as: SessionUserPage
+  alias Hologram.Test.PolicyValues
 
   alias Hologram.Test.Fixtures.Compiler.Module1
   alias Hologram.Test.Fixtures.Compiler.Module11
@@ -406,13 +407,13 @@ defmodule Hologram.CompilerTest do
     PLT.start(items: items)
   end
 
-  # The graph build_reach!/3 grows from the page, whose template calls the given function.
+  # The graph build_reach!/2 grows from the page, whose template calls the given function.
   defp grow_page_graph(page, callee, module_info_plt) do
     call_graph =
       CallGraph.start(
         erlang_info_plt: PLT.start(),
         erlang_js_dir: @erlang_js_dir,
-        module_info_plt: module_info_plt
+        module_info_plt: page_module_info_plt(module_info_plt, page)
       )
 
     ir_plt = build_missing_ir!(PLT.start(), [page])
@@ -421,10 +422,17 @@ defmodule Hologram.CompilerTest do
     CallGraph.build_beam_module(call_graph, page, page_info, PLT.get!(ir_plt, page))
     CallGraph.add_edge(call_graph, {page, :template, 0}, callee)
 
-    diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
-    build_reach!(call_graph, ir_plt, diff)
+    build_reach!(call_graph, ir_plt)
 
     call_graph
+  end
+
+  # A copy of the module info PLT in which the page is the only one a walk of the graph starts from,
+  # and no module is a broadcast caller.
+  defp page_module_info_plt(module_info_plt, page) do
+    module_info_plt
+    |> PLT.clone()
+    |> keep_walk_entries([page])
   end
 
   # What every page of the test build reaches on the given graph, as the compile task lists it for
@@ -1107,6 +1115,17 @@ defmodule Hologram.CompilerTest do
     test "names the application of the function a dynamic call was found in" do
       site = {:dynamic_call, {Enum, :map, 2}, :__struct__, 0, :open}
       call_graph = CallGraph.add_vertex(CallGraph.start(), site)
+
+      assert build_app_versions(call_graph) == [
+               elixir: to_string(Application.spec(:elixir, :vsn))
+             ]
+    end
+
+    test "leaves out a module of no loaded application" do
+      call_graph =
+        CallGraph.start()
+        |> CallGraph.add_vertex(Aaa.Bbb)
+        |> CallGraph.add_vertex(Enum)
 
       assert build_app_versions(call_graph) == [
                elixir: to_string(Application.spec(:elixir, :vsn))
@@ -1978,63 +1997,62 @@ defmodule Hologram.CompilerTest do
       PLT.put(PLT.start(), @asker, IR.for_code(code, %Context{}))
     end
 
-    defp asker_graph(edges) do
-      graph = CallGraph.start()
-
-      Enum.each(edges, fn {function, arity, target} ->
-        CallGraph.add_edge(graph, {@asker, function, arity}, target)
-      end)
-
-      graph
+    # A module info PLT that marks the asker as a module asking about an operation.
+    defp asker_info_plt do
+      PLT.put(PLT.start(), @asker, %{operation_asker?: true})
     end
 
-    test "reads every ask of every caller, sorted by the calling function" do
-      plt =
+    test "reads every ask of a module, sorted by the asking function" do
+      ir_plt =
         asker_plt(~S"""
         defmodule Hologram.Test.Fixtures.Compiler.OperationAsker do
           def h(user, operation, entity), do: Hologram.Auth.can?(user, operation, entity)
           def f(user, entity), do: Hologram.Auth.can?(user, :nope, entity)
-          def g(user, entity), do: Hologram.Auth.can?(user, {:grant_role, :editr}, entity)
+          def g(user, entity), do: Hologram.Auth.can?(user, {:grant_role, :editr}, entity, [])
         end
         """)
 
-      graph =
-        asker_graph([
-          {:f, 2, {Hologram.Auth, :can?, 3}},
-          {:g, 2, {Hologram.Auth, :can?, 3}},
-          {:h, 3, {Hologram.Auth, :can?, 3}}
-        ])
-
-      assert operation_asks(graph, plt) == [
+      assert operation_asks(asker_info_plt(), ir_plt) == [
                %{line: 3, mfa: {@asker, :f, 2}, operation: :nope},
                %{line: 4, mfa: {@asker, :g, 2}, operation: {:grant_role, :editr}},
                %{line: 2, mfa: {@asker, :h, 3}, operation: {:dynamic}}
              ]
     end
 
+    test "keeps the order of a function's clauses and of the expressions in them" do
+      ir_plt =
+        asker_plt(~S"""
+        defmodule Hologram.Test.Fixtures.Compiler.OperationAsker do
+          def f(user, :a, entity) do
+            Hologram.Auth.can?(user, :first, entity)
+            Hologram.Auth.can?(user, :second, entity)
+          end
+
+          def f(user, :b, entity), do: Hologram.Auth.can?(user, :third, entity)
+        end
+        """)
+
+      operations =
+        asker_info_plt()
+        |> operation_asks(ir_plt)
+        |> Enum.map(& &1.operation)
+
+      assert operations == [:first, :second, :third]
+    end
+
     test "no longer reads the options of a job enqueue" do
-      plt =
+      ir_plt =
         asker_plt(~S"""
         defmodule Hologram.Test.Fixtures.Compiler.OperationAsker do
           def f(values), do: Hologram.Job.create(Hologram.Test.Fixtures.Job.Module1, values, authorize: :genrate)
         end
         """)
 
-      graph = asker_graph([{:f, 1, {Hologram.Job, :create, 3}}])
-
-      assert operation_asks(graph, plt) == []
+      assert operation_asks(asker_info_plt(), ir_plt) == []
     end
 
-    test "skips a caller absent from the IR PLT" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
-      assert operation_asks(graph, PLT.start()) == []
-    end
-
-    # The graph names the anonymous function f/2 calls can?/3 in, and g/2 as the caller when erlc
-    # inlined ask/2 into it.
-    test "reads every function of a module that has a caller" do
-      plt =
+    test "reads a private function and an anonymous one" do
+      ir_plt =
         asker_plt(~S"""
         defmodule Hologram.Test.Fixtures.Compiler.OperationAsker do
           def g(user, entity), do: ask(user, entity)
@@ -2043,27 +2061,36 @@ defmodule Hologram.CompilerTest do
         end
         """)
 
-      edges = [
-        {:"-f/2-fun-0-", 2, {Hologram.Auth, :can?, 3}},
-        {:g, 2, {Hologram.Auth, :can?, 3}}
-      ]
-
-      graph = asker_graph(edges)
-
-      assert operation_asks(graph, plt) == [
+      assert operation_asks(asker_info_plt(), ir_plt) == [
                %{line: 4, mfa: {@asker, :ask, 2}, operation: :editr},
                %{line: 3, mfa: {@asker, :f, 2}, operation: :nope}
              ]
     end
 
-    test "reads a fixture page's template through the project's own graph", %{
-      call_graph: call_graph,
-      ir_plt: ir_plt
+    test "reads the asks of fixture pages, building the IR the IR PLT lacks", %{
+      module_info_plt: module_info_plt
     } do
-      asks = operation_asks(call_graph, ir_plt)
+      asks = operation_asks(module_info_plt, PLT.start())
 
       assert Enum.any?(asks, &match?(%{mfa: {PageModule10, :template, 0}, operation: :read}, &1))
       assert Enum.any?(asks, &match?(%{mfa: {PageModule11, :command, 3}, operation: :read}, &1))
+    end
+
+    test "reads the given modules alone, and builds no IR for the others", %{
+      module_info_plt: module_info_plt
+    } do
+      ir_plt = PLT.start()
+
+      # Module1 asks nothing.
+      asks = operation_asks(module_info_plt, ir_plt, modules: [Module1, PageModule11])
+
+      modules =
+        asks
+        |> Enum.map(fn %{mfa: {module, _function, _arity}} -> module end)
+        |> Enum.uniq()
+
+      assert modules == [PageModule11]
+      assert PLT.keys(ir_plt) == [PageModule11]
     end
   end
 
@@ -2292,7 +2319,7 @@ defmodule Hologram.CompilerTest do
 
     # The walk that grows the graph stops at the function, so the module of what it calls isn't
     # built, but the page still reaches the function itself.
-    test "raises for a page on a graph build_reach!/3 grew", %{module_info_plt: module_info_plt} do
+    test "raises for a page on a graph build_reach!/2 grew", %{module_info_plt: module_info_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
       call_graph = grow_page_graph(page, {Hologram.DB, :sql, 3}, module_info_plt)
 
@@ -5974,14 +6001,13 @@ defmodule Hologram.CompilerTest do
         CallGraph.start(
           erlang_info_plt: PLT.start(),
           erlang_js_dir: @erlang_js_dir,
-          module_info_plt: module_info_plt
+          module_info_plt: page_module_info_plt(module_info_plt, page)
         )
 
       build_graph_modules!(call_graph, ir_plt, [page])
       CallGraph.add_edge(call_graph, {page, :template, 0}, {module, :run, 1})
 
-      diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
-      build_reach!(call_graph, ir_plt, diff)
+      build_reach!(call_graph, ir_plt)
 
       assert CallGraph.has_edge?(call_graph, {module, :run, 1}, {:queue, :peek, 1})
 
@@ -7634,7 +7660,7 @@ defmodule Hologram.CompilerTest do
     assert PLT.get_all(plt) == %{MyPage1 => "my-digest-1", MyPage2 => "my-digest-3"}
   end
 
-  describe "build_reach!/3" do
+  describe "build_reach!/2" do
     setup %{module_info_plt: module_info_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
 
@@ -7642,16 +7668,14 @@ defmodule Hologram.CompilerTest do
         CallGraph.start(
           erlang_info_plt: PLT.start(),
           erlang_js_dir: @erlang_js_dir,
-          module_info_plt: module_info_plt
+          module_info_plt: page_module_info_plt(module_info_plt, page)
         )
 
       ir_plt = build_missing_ir!(PLT.start(), [page])
       build_graph_modules!(call_graph, ir_plt, [page])
 
-      diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
-
       [
-        built_modules: build_reach!(call_graph, ir_plt, diff),
+        built_modules: build_reach!(call_graph, ir_plt),
         call_graph: call_graph,
         ir_plt: ir_plt
       ]
@@ -7713,14 +7737,15 @@ defmodule Hologram.CompilerTest do
       refute Hologram.Migrator in modules
     end
 
-    test "builds nothing on a walk with an empty diff", %{call_graph: call_graph, ir_plt: ir_plt} do
-      diff = %{added_modules: [], edited_modules: [], removed_modules: []}
-
-      assert build_reach!(call_graph, ir_plt, diff) == []
+    test "builds nothing on a second walk over the same graph", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt
+    } do
+      assert build_reach!(call_graph, ir_plt) == []
     end
   end
 
-  describe "build_reach!/3, Elixir modules" do
+  describe "build_reach!/2, Elixir modules" do
     setup %{module_info_plt: module_info_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
 
@@ -7730,15 +7755,14 @@ defmodule Hologram.CompilerTest do
           CallGraph.start(
             erlang_info_plt: PLT.start(),
             erlang_js_dir: @erlang_js_dir,
-            module_info_plt: module_info_plt
+            module_info_plt: page_module_info_plt(module_info_plt, page)
           )
 
         ir_plt = build_missing_ir!(PLT.start(), [page])
         build_graph_modules!(call_graph, ir_plt, [page])
 
         Enum.each(callees, &CallGraph.add_edge(call_graph, {page, :template, 0}, &1))
-        diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
-        build_reach!(call_graph, ir_plt, diff)
+        build_reach!(call_graph, ir_plt)
 
         {call_graph, ir_plt}
       end
@@ -7812,7 +7836,7 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "build_reach!/3, Erlang modules" do
+  describe "build_reach!/2, Erlang modules" do
     setup %{module_info_plt: module_info_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
 
@@ -7820,7 +7844,7 @@ defmodule Hologram.CompilerTest do
         CallGraph.start(
           erlang_info_plt: PLT.start(),
           erlang_js_dir: @erlang_js_dir,
-          module_info_plt: module_info_plt
+          module_info_plt: page_module_info_plt(module_info_plt, page)
         )
 
       ir_plt = build_missing_ir!(PLT.start(), [page])
@@ -7829,9 +7853,8 @@ defmodule Hologram.CompilerTest do
       # Grows the graph with the page's template calling the given functions.
       build_reach = fn callees ->
         Enum.each(callees, &CallGraph.add_edge(call_graph, {page, :template, 0}, &1))
-        diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
 
-        build_reach!(call_graph, ir_plt, diff)
+        build_reach!(call_graph, ir_plt)
       end
 
       [
@@ -7996,8 +8019,7 @@ defmodule Hologram.CompilerTest do
       assert module in build_reach.([{module, :run, 0}])
       assert PLT.get!(erlang_info_plt, module).digest == :missing
 
-      diff = %{added_modules: [], edited_modules: [], removed_modules: []}
-      assert build_reach!(call_graph, ir_plt, diff) == []
+      assert build_reach!(call_graph, ir_plt) == []
     end
   end
 
@@ -12041,12 +12063,149 @@ defmodule Hologram.CompilerTest do
       end
     end
 
+    test "puts the placeholder in place of the values the rules in __policies__/0 compare with" do
+      {beams, module} = compile_policy_values(PolicyValues.rules_code(__MODULE__.PolicyRules))
+      module_def = IR.for_module(module, beams[module])
+      result = hide_server_only_defaults(module_def)
+
+      # The function reverses the list the rules were accumulated in.
+      assert %IR.RemoteFunctionCall{function: :reverse, args: [policies]} =
+               body_ir(result, :__policies__)
+
+      expected_policies = Enum.reverse(PolicyValues.hidden_policies())
+
+      assert sort_map_pairs(policies) == sort_map_pairs(IR.for_term!(expected_policies))
+
+      # The server runs the module itself.
+      assert hd(module.__policies__()) == {:read, nil, nil, [code: {:==, "secret-1"}], nil, nil}
+    end
+
+    test "puts the placeholder in the copies of an entity type's rules" do
+      functions = """
+      def body, do: @policies
+
+      def head(@policies), do: 1
+      """
+
+      caller = __MODULE__.PolicyRuleCopies
+      {beams, _module} = compile_policy_values(PolicyValues.rules_code(caller, functions))
+      module_def = IR.for_module(caller, beams[caller])
+      result = hide_server_only_defaults(module_def)
+
+      expected = sort_map_pairs(IR.for_term!(PolicyValues.hidden_policies()))
+
+      assert sort_map_pairs(body_ir(result, :body)) == expected
+
+      assert function_clause_ir(module_def, :head).blame
+
+      clause = function_clause_ir(result, :head)
+
+      assert [param] = clause.params
+      assert sort_map_pairs(param) == expected
+      assert clause.blame == nil
+    end
+
+    test "keeps the tuples of six items that aren't a copied rule" do
+      module = __MODULE__.PolicyRuleLookalikes
+
+      code = """
+      defmodule #{inspect(module)} do
+        def fields, do: {:read, nil, nil, [code: {:==, "a"}], nil, [:code]}
+
+        def name, do: {:read, nil, nil, [code: {:==, "a"}], "name", nil}
+
+        def operation, do: {:archive, nil, nil, [code: {:==, "a"}], nil, nil}
+
+        def pattern({:read, nil, nil, [code: {:==, code}], nil, nil}), do: code
+
+        def predicates, do: {:read, nil, nil, "a", nil, nil}
+
+        def skip({:read, _, nil, [code: {:==, "a"}], nil, nil}), do: 1
+
+        def variable(code), do: {:read, nil, nil, [code: {:==, code}, label: {:==, "a"}], nil, nil}
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    test "puts the placeholder in place of the values the rules in __declarations__/0 compare with" do
+      {beams, module} =
+        compile_policy_values(PolicyValues.declarations_code(__MODULE__.PolicyDeclarations))
+
+      module_def = IR.for_module(module, beams[module])
+      result = hide_server_only_defaults(module_def)
+
+      expected =
+        module
+        |> PolicyValues.hidden_declarations()
+        |> IR.for_term!()
+        |> sort_map_pairs()
+
+      assert sort_map_pairs(body_ir(result, :__declarations__)) == expected
+
+      # The server runs the module itself.
+      assert {:allow, :cancel, [when: [{[:parent, :code], {:!=, "secret-4"}}]]} in module.__declarations__()
+    end
+
+    test "puts the placeholder in the copies of a policy module's declarations" do
+      caller = __MODULE__.PolicyDeclarationCopies
+      {beams, module} = compile_policy_values(PolicyValues.declarations_code(caller))
+      module_def = IR.for_module(caller, beams[caller])
+      result = hide_server_only_defaults(module_def)
+
+      expected =
+        module
+        |> PolicyValues.hidden_declarations()
+        |> IR.for_term!()
+        |> sort_map_pairs()
+
+      assert sort_map_pairs(body_ir(result, :body)) == expected
+
+      assert function_clause_ir(module_def, :head).blame
+
+      clause = function_clause_ir(result, :head)
+
+      assert [param] = clause.params
+      assert sort_map_pairs(param) == expected
+      assert clause.blame == nil
+    end
+
+    test "keeps the tuples of three items that aren't a copied allow declaration" do
+      module = __MODULE__.PolicyDeclarationLookalikes
+
+      code = """
+      defmodule #{inspect(module)} do
+        def condition, do: {:allow, :read, [when: "a"]}
+
+        def name, do: {:deny, :read, [when: [code: {:==, "a"}]]}
+
+        def operation, do: {:allow, :archive, [when: [code: {:==, "a"}]]}
+
+        def pattern({:allow, :read, [when: [code: {:==, code}]]}), do: code
+
+        def skip({:allow, :read, [to: _, when: [code: {:==, "a"}]]}), do: 1
+
+        def variable(code), do: {:allow, :read, [when: [code: {:==, code}, label: {:==, "a"}]]}
+
+        def variable_operation(role), do: {:allow, {:grant_role, role}, [when: [code: {:==, "a"}]]}
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
     test "keeps the other functions of an entity type" do
       other_functions = fn module_def ->
         Enum.reject(
           module_def.body.expressions,
           &match?(
-            %IR.FunctionDefinition{name: name} when name in [:__attributes__, :__struct__],
+            %IR.FunctionDefinition{name: name}
+            when name in [:__attributes__, :__policies__, :__struct__],
             &1
           )
         )
@@ -12122,6 +12281,11 @@ defmodule Hologram.CompilerTest do
       end)
 
       Map.new(beams)
+    end
+
+    # The beams by module of the code PolicyValues gives, and the entity type or the policy module.
+    defp compile_policy_values({code, module}) do
+      {compile_modules(code), Module.safe_concat([module])}
     end
 
     # The defaults the given derived Inspect implementation compares the fields with, as IR by field
@@ -12653,34 +12817,6 @@ defmodule Hologram.CompilerTest do
         |> literal_fields_ir()
 
       assert fields[:a] === %IR.FloatType{value: -0.0}
-    end
-
-    test "drops the server-only defaults from a literal of an entity type with an Erlang name" do
-      module = :compiler_test_erlang_named_entity
-      caller = __MODULE__.ErlangNamedEntityCaller
-
-      code = """
-      defmodule #{inspect(module)} do
-        use Hologram.Entity
-
-        attribute :label, :string, default: "label-default"
-        attribute :token, :string, default: "token-default", server_only: true
-      end
-
-      defmodule #{inspect(caller)} do
-        def entity, do: %#{inspect(module)}{}
-      end
-      """
-
-      fields =
-        caller
-        |> IR.for_module(compile_modules(code)[caller])
-        |> hide_server_only_defaults()
-        |> body_ir(:entity)
-        |> literal_fields_ir()
-
-      assert fields[:label] == IR.for_term!("label-default")
-      refute Keyword.has_key?(fields, :token)
     end
 
     test "keeps the patterns that spell some of the fields" do
@@ -16083,35 +16219,33 @@ defmodule Hologram.CompilerTest do
       """)
     end
 
-    test "doesn't raise for a framework operation on a model declaring nothing" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+    # Without the ask found first, a check that reads nothing would pass too.
+    defp assert_operation_accepted(entity_types, ir_plt) do
+      info_plt = asker_info_plt()
 
-      assert validate_operations!([Entity1], graph, single_ask_plt(":read")) == :ok
+      assert [%{mfa: {@asker, :f, _arity}}] = operation_asks(info_plt, ir_plt)
+      assert validate_operations!(entity_types, info_plt, ir_plt) == :ok
     end
 
-    # An app with no entity type at all - the umbrella test app's shape - can still
-    # ask about a framework operation.
-    test "doesn't raise for a framework operation when the build has no entity type" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
+    test "doesn't raise for a framework operation on a model declaring nothing" do
+      assert_operation_accepted([Entity1], single_ask_plt(":read"))
+    end
 
-      assert validate_operations!([], graph, single_ask_plt(":read")) == :ok
+    # An app with no entity type at all - the umbrella test app's shape - still has the framework's
+    # own asks judged, Hologram.WriteBatch asking :read among them.
+    test "doesn't raise for a framework operation when the build has no entity type" do
+      assert_operation_accepted([], single_ask_plt(":read"))
     end
 
     test "doesn't raise for an operation some entity type declares" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
-      assert validate_operations!(@declaring_model, graph, single_ask_plt(":triage")) == :ok
+      assert_operation_accepted(@declaring_model, single_ask_plt(":triage"))
     end
 
     test "doesn't raise for a role tuple naming a role some entity type declares" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
-      assert validate_operations!(
-               @declaring_model,
-               graph,
-               single_ask_plt("{:grant_role, :viewer}")
-             ) ==
-               :ok
+      assert_operation_accepted(
+        @declaring_model,
+        single_ask_plt("{:grant_role, :viewer}")
+      )
     end
 
     test "doesn't raise for a computed operation" do
@@ -16122,27 +16256,18 @@ defmodule Hologram.CompilerTest do
         end
         """)
 
-      graph = asker_graph([{:f, 3, {Hologram.Auth, :can?, 3}}])
-
-      assert validate_operations!([Entity1], graph, plt) == :ok
+      assert_operation_accepted([Entity1], plt)
     end
 
     test "doesn't raise for an update tuple naming a field some entity type's update sets" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
-      assert validate_operations!(@declaring_model, graph, single_ask_plt("{:update, :title}")) ==
-               :ok
+      assert_operation_accepted(@declaring_model, single_ask_plt("{:update, :title}"))
     end
 
     test "doesn't raise for an update list naming fields some entity types' updates set" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
-      assert validate_operations!(
-               @declaring_model,
-               graph,
-               single_ask_plt("{:update, [:title, :author]}")
-             ) ==
-               :ok
+      assert_operation_accepted(
+        @declaring_model,
+        single_ask_plt("{:update, [:title, :author]}")
+      )
     end
 
     test "doesn't raise for an update list holding a computed field" do
@@ -16153,93 +16278,77 @@ defmodule Hologram.CompilerTest do
         end
         """)
 
-      graph = asker_graph([{:f, 3, {Hologram.Auth, :can?, 3}}])
-
-      assert validate_operations!(@declaring_model, graph, plt) == :ok
+      assert_operation_accepted(@declaring_model, plt)
     end
 
     test "doesn't raise for an update list holding a literal that is not an atom" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
-      assert validate_operations!(
-               @declaring_model,
-               graph,
-               single_ask_plt(~s({:update, [:title, "x"]}))
-             ) ==
-               :ok
+      assert_operation_accepted(
+        @declaring_model,
+        single_ask_plt(~s({:update, [:title, "x"]}))
+      )
     end
 
     test "doesn't raise for a grant lifecycle tuple naming a list of roles" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
-      assert validate_operations!(
-               @declaring_model,
-               graph,
-               single_ask_plt("{:grant_role, [:editr]}")
-             ) ==
-               :ok
+      assert_operation_accepted(
+        @declaring_model,
+        single_ask_plt("{:grant_role, [:editr]}")
+      )
     end
 
     test "raises on an update tuple naming a field no entity type's update sets" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown field :titel in {:update, :titel} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - no entity type has a field an update sets by that name"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
-        validate_operations!(@declaring_model, graph, single_ask_plt("{:update, :titel}"))
+        validate_operations!(
+          @declaring_model,
+          asker_info_plt(),
+          single_ask_plt("{:update, :titel}")
+        )
       end
     end
 
     test "raises on an update tuple naming nil as its field" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown field nil in {:update, nil} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - no entity type has a field an update sets by that name"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
-        validate_operations!(@declaring_model, graph, single_ask_plt("{:update, nil}"))
+        validate_operations!(@declaring_model, asker_info_plt(), single_ask_plt("{:update, nil}"))
       end
     end
 
     test "raises on an update list naming nil among its fields" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown field nil in {:update, [:title, nil, :titel]} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - no entity type has a field an update sets by that name"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
         validate_operations!(
           @declaring_model,
-          graph,
+          asker_info_plt(),
           single_ask_plt("{:update, [:title, nil, :titel]}")
         )
       end
     end
 
     test "raises on an update list naming a field no entity type's update sets" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown field :parent_id in {:update, [:title, :parent_id]} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - no entity type has a field an update sets by that name"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
         validate_operations!(
           @declaring_model,
-          graph,
+          asker_info_plt(),
           single_ask_plt("{:update, [:title, :parent_id]}")
         )
       end
     end
 
     test "raises on an update list naming no field" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown operation {:update, []} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - {:update, fields} names at least one field"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
-        validate_operations!(@declaring_model, graph, single_ask_plt("{:update, []}"))
+        validate_operations!(@declaring_model, asker_info_plt(), single_ask_plt("{:update, []}"))
       end
     end
 
@@ -16250,84 +16359,68 @@ defmodule Hologram.CompilerTest do
         allow :delete, as: :dynamic
       end
 
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
-      assert validate_operations!([DynamicNameFixture], graph, single_ask_plt(":dynamic")) == :ok
+      assert_operation_accepted([DynamicNameFixture], single_ask_plt(":dynamic"))
     end
 
     test "raises on a literal :dynamic no allow line carries" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown operation :dynamic in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; the names this build's allow lines carry are :archive, :publish, :triage and :unlink"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
-        validate_operations!(@declaring_model, graph, single_ask_plt(":dynamic"))
+        validate_operations!(@declaring_model, asker_info_plt(), single_ask_plt(":dynamic"))
       end
     end
 
     test "raises on an atom that is neither a framework operation nor a name" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown operation :publsh in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; the names this build's allow lines carry are :archive, :publish, :triage and :unlink"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
-        validate_operations!(@declaring_model, graph, single_ask_plt(":publsh"))
+        validate_operations!(@declaring_model, asker_info_plt(), single_ask_plt(":publsh"))
       end
     end
 
     test "raises on an operation when no allow line in the model carries a name" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown operation :publsh in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; no allow line in this build carries a name"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
-        validate_operations!([Entity1], graph, single_ask_plt(":publsh"))
+        validate_operations!([Entity1], asker_info_plt(), single_ask_plt(":publsh"))
       end
     end
 
     test "raises on an operation when the allow lines in the model carry one name" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown operation :publsh in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; the name this build's allow lines carry is :archive"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
         validate_operations!(
           [Hologram.Test.Fixtures.Policy.Module4],
-          graph,
+          asker_info_plt(),
           single_ask_plt(":publsh")
         )
       end
     end
 
     test "doesn't raise for a job operation when the model has a job type" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
-      assert validate_operations!([Entity1, JobModule1], graph, single_ask_plt(":cancel")) == :ok
+      assert_operation_accepted([Entity1, JobModule1], single_ask_plt(":cancel"))
     end
 
     test "raises on a job operation when the model has no job type" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown operation :cancel in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; no allow line in this build carries a name"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
-        validate_operations!([Entity1], graph, single_ask_plt(":cancel"))
+        validate_operations!([Entity1], asker_info_plt(), single_ask_plt(":cancel"))
       end
     end
 
     test "leaves a job operation out of the names when only job types bring it" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown operation :publsh in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; no allow line in this build carries a name"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
-        validate_operations!([JobModule1], graph, single_ask_plt(":publsh"))
+        validate_operations!([JobModule1], asker_info_plt(), single_ask_plt(":publsh"))
       end
     end
 
@@ -16338,46 +16431,54 @@ defmodule Hologram.CompilerTest do
         allow :update, as: :cancel
       end
 
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown operation :publsh in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - it is neither a framework operation nor a name an allow line carries; the name this build's allow lines carry is :cancel"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
-        validate_operations!([CancelNameFixture, JobModule1], graph, single_ask_plt(":publsh"))
+        validate_operations!(
+          [CancelNameFixture, JobModule1],
+          asker_info_plt(),
+          single_ask_plt(":publsh")
+        )
       end
     end
 
     test "raises on a tuple whose name is not a grant lifecycle operation" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown operation {:publish, :editor} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - the operation tuples are {:grant_role, role}, {:revoke_role, role}, {:update, field} and {:update, fields}"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
-        validate_operations!(@declaring_model, graph, single_ask_plt("{:publish, :editor}"))
+        validate_operations!(
+          @declaring_model,
+          asker_info_plt(),
+          single_ask_plt("{:publish, :editor}")
+        )
       end
     end
 
     test "raises on a role tuple naming a role no entity type declares" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown role :editr in {:grant_role, :editr} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - declared roles are: :editor, :maintainer, :owner, :viewer"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
-        validate_operations!(@declaring_model, graph, single_ask_plt("{:grant_role, :editr}"))
+        validate_operations!(
+          @declaring_model,
+          asker_info_plt(),
+          single_ask_plt("{:grant_role, :editr}")
+        )
       end
     end
 
     test "raises on a role tuple when no entity type declares a role" do
-      graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
-
       expected_msg =
         "unknown role :editor in {:revoke_role, :editor} in Hologram.Test.Fixtures.Compiler.OperationAsker.f/2 (line 2) - no entity type declares a role"
 
       assert_raise Hologram.CompileError, expected_msg, fn ->
-        validate_operations!([Entity1], graph, single_ask_plt("{:revoke_role, :editor}"))
+        validate_operations!(
+          [Entity1],
+          asker_info_plt(),
+          single_ask_plt("{:revoke_role, :editor}")
+        )
       end
     end
   end
