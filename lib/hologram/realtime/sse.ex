@@ -685,8 +685,12 @@ defmodule Hologram.Realtime.SSE do
         conn = Plug.Conn.fetch_query_params(conn)
         instance_id = conn.query_params["instance_id"]
 
-        identities = own_identities(instance_id, session_id, user_id)
         bindings = SubscriptionRegistry.deliverable_bindings_of(instance_id)
+
+        # The entry can be the tab's new stream's already, with the message that says so further back in
+        # the mailbox. So its identities are excluded too, as in the drain.
+        identities =
+          own_identities(instance_id, session_id, user_id) ++ entry_identities(instance_id)
 
         # Checked again after the read, as the entry can be taken over between the two.
         if entry_taken?(conn, session_id) do

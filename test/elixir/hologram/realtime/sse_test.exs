@@ -2021,6 +2021,24 @@ defmodule Hologram.Realtime.SSETest do
       assert updated_conn.resp_body =~ "event: broadcast\n"
     end
 
+    test "excludes the user of the stream that took the entry over" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      SubscriptionRegistry.attach_connection(
+        instance_id,
+        "my-session",
+        "new-user",
+        idle_process(),
+        [{{{:room, 1}, "chat"}, nil}]
+      )
+
+      send(self(), {:broadcast_action, {:room, 1}, :my_action, %{}, [{:user, "new-user"}]})
+
+      assert {:cont, updated_conn} = process_message(conn, "my-session", nil)
+      assert updated_conn.resp_body == ""
+    end
+
     test "dispatches when excluded_identities contains identities that don't match the conn" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       conn = prepared_test_conn_with_identities(instance_id: instance_id)
