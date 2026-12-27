@@ -6246,7 +6246,9 @@ Task |> filter(^available)
 
 #### Build-Time Checks
 
-A query written in browser code in one piece, starting from an entity type module and piped through its stages, is checked when the app builds. An unknown field, a value that doesn't fit its type or a path through a to-many relationship fails the build at the line it's on. Pinned values don't stop the check, since it only needs their place in the query, not their value.
+A query written in browser code in one piece, starting from an entity type module and piped through its stages, is checked when the app builds. An unknown field, a value that doesn't fit its type or a path through a to-many relationship fails the build at the line it's on. Pinned values don't stop the check, since it only needs their place in the query, not their value. A range with pinned ends, like `estimate in ^low..^high`, still fails the build on an attribute that isn't an integer. What an include pins is checked when the query runs, and the build checks the rest of the query.
+
+The build also checks a query that browser code reads from a module attribute, along with any stages called on it.
 
 Server code, and queries assembled from variables, helper functions or data, are checked when they run, and a mistake raises `Hologram.MisuseError`. A wrong form, like an atom where a field name goes, fails the build wherever the query is.
 
@@ -6263,7 +6265,7 @@ Task
 
 The index covers the sort only when the query limits its rows, like `take` does here. Queries share an index when one can serve them all.
 
-A query is found when it's written in one piece, as one call or one pipe, starting from an entity type module, an alias of one, `__MODULE__` or a module attribute holding one. A query only the browser reads counts too, since the server reads the same entities to send them. Indexes are built in the background after a deploy, so they never hold up a start, and an index no query needs any more is dropped.
+A query is found when it's written in one piece, as one call or one pipe, starting from an entity type module, an alias of one, `__MODULE__` or a module attribute holding one. It's also found when your code reads it from a module attribute, with or without more stages called on it. A query only the browser reads counts too, since the server reads the same entities to send them. Indexes are built in the background after a deploy, so they never hold up a start, and an index no query needs any more is dropped.
 
 A query assembled from variables and functions, or filtered by a pinned predicate list, isn't found yet, so it gets only the indexes its entity type needs anyway. Write the queries an app runs often in one piece.
 
