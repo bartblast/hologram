@@ -11,6 +11,7 @@ import {
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Erl_Erts_Errors from "../../../assets/js/erlang/erl_erts_errors.mjs";
+import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -30,6 +31,24 @@ const localPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [
 ]);
 const remotePid = Type.pid("a@host", [5, 0, 7]);
 const remotePort = Type.port("a@host", [5, 7]);
+
+function atomicsArray(size, opts) {
+  return Erlang_Erts_Internal["atomics_new/2"](
+    Type.integer(size),
+    Type.integer(opts),
+  );
+}
+
+function atomicsStacktrace(functionName, argsOrArity, cause = null) {
+  return Type.list([
+    Type.tuple([
+      Type.atom("atomics"),
+      Type.atom(functionName),
+      argsOrArity,
+      buildErrorInfo(cause),
+    ]),
+  ]);
+}
 
 function buildErrorInfo(cause = null) {
   const data = [[Type.atom("module"), Type.atom("erl_erts_errors")]];
@@ -2318,6 +2337,157 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    describe("atomics", () => {
+      // The texts are given by the argument number.
+      const assertTexts = (stacktrace, texts, reason = "badarg") => {
+        const expected = Object.entries(texts).map(([number, text]) => [
+          Type.integer(Number(number)),
+          Type.bitstring(text),
+        ]);
+
+        assert.deepStrictEqual(
+          format_error(Type.atom(reason), stacktrace),
+          Type.map(expected),
+        );
+      };
+
+      it("compare_exchange: args out of range, signed array", () => {
+        const args = Type.list([
+          atomicsArray(3, 1),
+          Type.integer(4),
+          Type.integer(-(2n ** 63n) - 1n),
+          Type.integer(2n ** 63n),
+        ]);
+
+        assertTexts(atomicsStacktrace("compare_exchange", args), {
+          2: "out of range",
+          3: "out of range",
+          4: "out of range",
+        });
+      });
+
+      it("compare_exchange: args out of range, unsigned array", () => {
+        const args = Type.list([
+          atomicsArray(3, 0),
+          Type.integer(0),
+          Type.integer(-1),
+          Type.integer(2n ** 64n),
+        ]);
+
+        assertTexts(atomicsStacktrace("compare_exchange", args), {
+          2: "out of range",
+          3: "out of range",
+          4: "out of range",
+        });
+      });
+
+      it("compare_exchange: highest index and values", () => {
+        const args = Type.list([
+          atomicsArray(3, 1),
+          Type.integer(3),
+          Type.integer(-(2n ** 63n)),
+          Type.integer(2n ** 63n - 1n),
+        ]);
+
+        assertTexts(atomicsStacktrace("compare_exchange", args), {});
+      });
+
+      it("compare_exchange: wrong reference", () => {
+        const args = Type.list([
+          Erlang["make_ref/0"](),
+          Type.integer(0),
+          Type.integer(2n ** 64n),
+          Type.atom("a"),
+        ]);
+
+        // Without an array there is no range to check the values against.
+        assertTexts(atomicsStacktrace("compare_exchange", args), {
+          1: "invalid atomics reference",
+          2: "out of range",
+          4: "not an integer",
+        });
+      });
+
+      it("get: index out of range", () => {
+        const args = Type.list([atomicsArray(3, 1), Type.integer(4)]);
+
+        assertTexts(atomicsStacktrace("get", args), {2: "out of range"});
+      });
+
+      it("info: wrong reference", () => {
+        const args = Type.list([Type.atom("a")]);
+
+        assertTexts(atomicsStacktrace("info", args), {
+          1: "invalid atomics reference",
+        });
+      });
+
+      it("new: bad size", () => {
+        for (const [size, text] of [
+          [Type.integer(0), "out of range"],
+          [Type.float(1.0), "not an integer"],
+        ]) {
+          const args = Type.list([size, Type.list()]);
+
+          assertTexts(atomicsStacktrace("new", args), {1: text});
+        }
+      });
+
+      it("new: bad options", () => {
+        const signed = Type.tuple([Type.atom("signed"), Type.boolean(true)]);
+
+        for (const [options, text] of [
+          [Type.list([Type.atom("a")]), "invalid option in list"],
+          [Type.atom("a"), "not a list"],
+          [Type.improperList([signed, Type.atom("a")]), "not a proper list"],
+        ]) {
+          const args = Type.list([Type.integer(0), options]);
+
+          assertTexts(atomicsStacktrace("new", args, "badopt"), {
+            1: "out of range",
+            2: text,
+          });
+        }
+      });
+
+      it("new: size over the limit", () => {
+        const args = Type.list([Type.integer(2n ** 64n), Type.list()]);
+
+        assertTexts(
+          atomicsStacktrace("new", args),
+          {1: "atomics array size reached a system limit"},
+          "system_limit",
+        );
+      });
+
+      it("functions with a value: not integers", () => {
+        const args = Type.list([
+          atomicsArray(3, 1),
+          Type.float(1.0),
+          Type.atom("a"),
+        ]);
+
+        for (const functionName of [
+          "add",
+          "add_get",
+          "exchange",
+          "put",
+          "sub",
+          "sub_get",
+        ]) {
+          assertTexts(atomicsStacktrace(functionName, args), {
+            2: "not an integer",
+            3: "not an integer",
+          });
+        }
+      });
+
+      // Client-only, with no Elixir consistency twin - OTP raises a FunctionClauseError here.
+      it("add: arity instead of args", () => {
+        assertTexts(atomicsStacktrace("add", Type.integer(3)), {});
+      });
+    });
+
     it("erlang abs: not a number", () => {
       const stacktrace = erlangStacktrace("abs", Type.list([Type.atom("a")]));
 
@@ -2538,6 +2708,163 @@ describe("Erlang_Erl_Erts_Errors", () => {
         Type.map([
           [Type.integer(1), Type.bitstring("not an integer")],
           [Type.integer(3), Type.bitstring("invalid time unit")],
+        ]),
+      );
+    });
+
+    it("erlang decode_packet: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("decode_packet", Type.integer(3));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map([]));
+    });
+
+    it("erlang decode_packet: bad type", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([Type.atom("a"), Type.bitstring("abc"), Type.list()]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("invalid packet type")],
+          [Type.integer(3), Type.bitstring("invalid option in list")],
+        ]),
+      );
+    });
+
+    it("erlang decode_packet: bad type and not a binary", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([Type.atom("a"), Type.atom("a"), Type.list()]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("invalid packet type")],
+          [Type.integer(2), Type.bitstring("not a binary")],
+        ]),
+      );
+    });
+
+    it("erlang decode_packet: not a binary", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([Type.atom("raw"), Type.atom("a"), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("erlang decode_packet: bitstring instead of a binary", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([Type.atom("raw"), Type.bitstring([1, 0, 1]), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("erlang decode_packet: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([Type.atom("raw"), Type.bitstring("abc"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang decode_packet: options not a proper list", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([
+          Type.atom("raw"),
+          Type.bitstring("abc"),
+          Type.improperList([Type.atom("a"), Type.atom("b")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang decode_packet: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([
+          Type.atom("raw"),
+          Type.bitstring("abc"),
+          Type.list([Type.atom("a")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang decode_packet: bad option not blamed next to a bad binary", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([
+          Type.atom("raw"),
+          Type.atom("a"),
+          Type.list([Type.atom("a")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("erlang decode_packet: not a binary and options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "decode_packet",
+        Type.list([Type.atom("raw"), Type.atom("a"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not a binary")],
+          [Type.integer(3), Type.bitstring("not a list")],
         ]),
       );
     });

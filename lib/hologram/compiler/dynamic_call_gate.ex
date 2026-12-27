@@ -483,12 +483,16 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # The runtime's reached set holds its MFAs only, so there a module vertex or an OTP vertex among the
   # callers is taken whether or not the runtime reaches it: the runtime calls a component's or an
   # exception's functions through the first, and OTP calls child_spec/1 and the server callbacks
-  # through the second, with arguments the walk cannot see. One that only a page reaches, or that
-  # nothing does, then opens the call for every page, which ships more than the page needs but never
-  # less.
+  # through the second, with arguments the walk cannot see. One that only a page reaches then opens the
+  # call for every page, which ships more than the page needs but never less. An OTP vertex that nothing
+  # leads to doesn't count. A module that only has a function named like a callback, like a plug's
+  # init/1, has such a server vertex (see Hologram.Compiler.CallGraph.server_vertex/1).
   defp reached_caller?(caller, context) do
     MapSet.member?(context.reached, caller) or
-      (context.module_callers? and (is_atom(caller) or CallGraph.otp_vertex?(caller)))
+      (context.module_callers? and
+         (is_atom(caller) or
+            (CallGraph.otp_vertex?(caller) and
+               Digraph.incoming_edges(context.graph, caller) != [])))
   end
 
   defp resolve_argument(:literal, _caller, _context, state), do: {:closed, state}

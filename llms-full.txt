@@ -10325,6 +10325,8 @@ ETS tables work in the browser. A table created in an action stays when the user
 
 An `:ordered_set` table has its keys and objects in the same order in the browser as on the server. In a table of any other type the order can differ, so don't rely on the order `:ets.select/2` or `:ets.first/1` gives you.
 
+`:atomics` arrays work in the browser. Browser and server arrays are separate, so a reference made on one side can't be used on the other.
+
 A match spec with a guard or body nested too deep gives an error in the browser, as it does on the server, but the limits differ. The browser's limit is always 8,000 levels. The server's depends on its stack size, platform and OTP version. With the default settings, it starts at about 1,300 levels on macOS and is estimated to stay under 5,000 on Linux. Each list element counts as one level, and what's inside `{:const, term}` doesn't count. A match spec nested deeper than the server's limit but within the browser's works in the browser and fails on the server.
 
 In the browser, `:crypto` hashes with SHA-224, SHA-256, SHA-384 and SHA-512, and encrypts and decrypts with AES in CTR and ECB mode, with keys of 128, 192 or 256 bits. ECB mode can't pad data there yet, so give it whole blocks of 16 bytes, and leave out the `:padding` option or set it to `:none`. Other hashes and ciphers, like `:sha` or `:aes_256_gcm`, raise an error that says they aren't ported yet. JavaScript can't guarantee that encryption takes the same time for every key, and that time can give away parts of a key. For real secrets, the browser's own Web Crypto API is the safer choice.
@@ -10361,7 +10363,7 @@ Under its message, `IO.warn` shows the location or stacktrace you give it, or wi
 
 Each line you finish with a newline shows up right away. An unfinished one, like the text of `IO.write("Loading")`, waits a moment for the rest, so several `IO.write` calls in a row can make up one line. Colors from `IO.ANSI` and `dbg` show as console styles in every browser.
 
-There's no input to read in the browser, so `IO.gets` and `IO.read` return `:eof`. `IO.inspect` and `dbg` ignore options like `width` and `limit` there. Printing to a process your app wrote doesn't work yet.
+There's no input to read in the browser, so `IO.gets` and `IO.read` return `:eof`. `inspect`, `IO.inspect` and `dbg` follow the `limit`, `pretty` and `width` options there, as on the server, but ignore some others, like `base` and `charlists`.
 
 ### Features
 

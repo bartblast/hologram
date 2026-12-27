@@ -535,10 +535,13 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       end)
     end
 
-    defp server_source(module) do
+    # The :behaviour? option says whether the module declares its behaviour, which it does by default.
+    defp server_source(module, opts \\ []) do
+      behaviour = if Keyword.get(opts, :behaviour?, true), do: "-behaviour(gen_server).", else: ""
+
       """
       -module(#{module}).
-      -behaviour(gen_server).
+      #{behaviour}
       -export([handle_call/3, handle_cast/2, init/1, start_link/0, start_link/1]).
       start_link() -> start_link(0).
       start_link(X) -> gen_server:start_link({local, #{module}}, #{module}, X, []).
@@ -845,8 +848,285 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
              ]
     end
 
+    test "gen_server with no behaviour attribute", %{tmp_dir: tmp_dir} do
+      server = :otp_bundles_test_erlang_undeclared_server
+
+      server_source = """
+      -module(#{server}).
+      -export([handle_call/3, handle_cast/2, handle_continue/2, handle_info/2, init/1, start_link/1,
+        terminate/2]).
+      start_link(Parent) -> gen_server:start_link(#{server}, Parent, []).
+      init(Parent) -> {ok, {Parent, []}, {continue, a}}.
+      handle_continue(X, {Parent, Xs}) -> {noreply, {Parent, [{continue, X} | Xs]}}.
+      handle_call(get, _, {Parent, Xs}) -> {reply, Xs, {Parent, Xs}}.
+      handle_cast(X, {Parent, Xs}) -> {noreply, {Parent, [{cast, X} | Xs]}}.
+      handle_info(X, {Parent, Xs}) -> {noreply, {Parent, [{info, X} | Xs]}}.
+      terminate(Reason, {Parent, Xs}) -> Parent ! {terminated, Reason, length(Xs)}.
+      """
+
+      write_beams([{server, server_source}], tmp_dir)
+
+      source = """
+      -module(otp_bundles_test_erlang_undeclared_server_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = #{server}:start_link(self()),
+        ok = gen_server:cast(Pid, b),
+        Pid ! c,
+        Reply = gen_server:call(Pid, get),
+        ok = gen_server:stop(Pid),
+        {Reply, receive {terminated, _, _} = Msg -> Msg after 20000 -> none end}.
+      """
+
+      mfas = [
+        {server, :start_link, 1},
+        {:gen_server, :call, 2},
+        {:gen_server, :cast, 2},
+        {:gen_server, :stop, 1}
+      ]
+
+      assert_all_reached(mfas, [
+        {server, :handle_call, 3},
+        {server, :handle_cast, 2},
+        {server, :handle_continue, 2},
+        {server, :handle_info, 2},
+        {server, :init, 1},
+        {server, :terminate, 2}
+      ])
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok: {[info: :c, cast: :b, continue: :a], {:terminated, :normal, 3}}
+             ]
+    end
+
+    # Its name and __info__/1 make the server an Elixir module for the call graph.
+    test "gen_server of an Elixir module with no behaviour attribute", %{tmp_dir: tmp_dir} do
+      server = Hologram.OtpBundlesTest.UndeclaredServer
+      starter = :otp_bundles_test_elixir_undeclared_server_starter
+
+      server_source = """
+      -module('#{server}').
+      -export(['__info__'/1, handle_call/3, handle_info/2, init/1, terminate/2]).
+      '__info__'(module) -> '#{server}'.
+      init(Parent) -> {ok, {Parent, []}}.
+      handle_call(get, _, {Parent, Xs}) -> {reply, Xs, {Parent, Xs}}.
+      handle_info(X, {Parent, Xs}) -> {noreply, {Parent, [{info, X} | Xs]}}.
+      terminate(Reason, {Parent, Xs}) -> Parent ! {terminated, Reason, length(Xs)}.
+      """
+
+      starter_source = """
+      -module(#{starter}).
+      -export([start_link/1]).
+      start_link(Parent) -> gen_server:start_link('#{server}', Parent, []).
+      """
+
+      write_beams([{server, server_source}, {starter, starter_source}], tmp_dir)
+
+      source = """
+      -module(otp_bundles_test_elixir_undeclared_server_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = #{starter}:start_link(self()),
+        Pid ! a,
+        Reply = gen_server:call(Pid, get),
+        ok = gen_server:stop(Pid),
+        {Reply, receive {terminated, _, _} = Msg -> Msg after 20000 -> none end}.
+      """
+
+      mfas = [{starter, :start_link, 1}, {:gen_server, :call, 2}, {:gen_server, :stop, 1}]
+      opts = [elixir_modules: [server]]
+
+      callbacks = [
+        {server, :handle_call, 3},
+        {server, :handle_info, 2},
+        {server, :init, 1},
+        {server, :terminate, 2}
+      ]
+
+      assert callbacks -- reached_mfas(mfas, opts) == []
+
+      js_results = run_js_on_reached(source, mfas, tmp_dir, opts)
+      binary = compile_erlang(source)
+
+      assert js_results == [ok: {[info: :a], {:terminated, :normal, 1}}]
+      assert js_results == run_beam(binary, f: [])
+    end
+
+    test "supervisor with no behaviour attribute", %{tmp_dir: tmp_dir} do
+      supervisor = :otp_bundles_test_erlang_undeclared_supervisor
+      child = :otp_bundles_test_erlang_undeclared_child
+
+      supervisor_source = """
+      -module(#{supervisor}).
+      -export([init/1, start_link/1]).
+      start_link(X) -> supervisor:start_link(#{supervisor}, X).
+      init(X) ->
+        {ok, {{one_for_one, 1, 5}, [\#{id => a, start => {#{child}, start_link, [X]}}]}}.
+      """
+
+      write_beams(
+        [{supervisor, supervisor_source}, {child, server_source(child, behaviour?: false)}],
+        tmp_dir
+      )
+
+      source = """
+      -module(otp_bundles_test_erlang_undeclared_supervisor_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = #{supervisor}:start_link(5),
+        {gen_server:call(#{child}, add), gen_server:stop(Pid)}.
+      """
+
+      mfas = [{supervisor, :start_link, 1}, {:gen_server, :call, 2}, {:gen_server, :stop, 1}]
+
+      assert_all_reached(mfas, [
+        {supervisor, :init, 1},
+        {child, :handle_call, 3},
+        {child, :handle_cast, 2},
+        {child, :init, 1}
+      ])
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [ok: {6, :ok}]
+    end
+
+    test "supervisor_bridge with no behaviour attribute", %{tmp_dir: tmp_dir} do
+      bridge = :otp_bundles_test_erlang_undeclared_bridge
+
+      bridge_source = """
+      -module(#{bridge}).
+      -export([init/1, start_link/1, terminate/2]).
+      start_link(Parent) -> supervisor_bridge:start_link(#{bridge}, Parent).
+      init(Parent) ->
+        Child = spawn_link(fun() -> receive stop -> ok end end),
+        {ok, Child, {Parent, Child}}.
+      terminate(Reason, {Parent, Child}) ->
+        Child ! stop,
+        Parent ! {terminated, Reason}.
+      """
+
+      write_beams([{bridge, bridge_source}], tmp_dir)
+
+      source = """
+      -module(otp_bundles_test_erlang_undeclared_bridge_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = #{bridge}:start_link(self()),
+        ok = gen_server:stop(Pid),
+        receive {terminated, _} = Msg -> Msg after 20000 -> none end.
+      """
+
+      mfas = [{bridge, :start_link, 1}, {:gen_server, :stop, 1}]
+
+      assert_all_reached(mfas, [{bridge, :init, 1}, {bridge, :terminate, 2}])
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok: {:terminated, :normal}
+             ]
+    end
+
+    test "gen_event handlers with no behaviour attribute", %{tmp_dir: tmp_dir} do
+      handler_1 = :otp_bundles_test_erlang_undeclared_handler_1
+      handler_2 = :otp_bundles_test_erlang_undeclared_handler_2
+      handler_3 = :otp_bundles_test_erlang_undeclared_handler_3
+
+      handler_1_source = """
+      -module(#{handler_1}).
+      -export([add/1, handle_call/2, handle_event/2, init/1, swap/1, terminate/2]).
+      add(Pid) -> gen_event:add_handler(Pid, #{handler_1}, first).
+      swap(Pid) -> gen_event:swap_handler(Pid, {#{handler_1}, args_1}, {#{handler_2}, second}).
+      init(X) -> {ok, [X]}.
+      handle_event(Event, State) -> {ok, [Event | State]}.
+      handle_call(_, State) -> {ok, State, State}.
+      terminate(Args, State) -> [{terminated, Args} | State].
+      """
+
+      handler_2_source = """
+      -module(#{handler_2}).
+      -export([handle_call/2, handle_event/2, init/1, terminate/2]).
+      init({X, State}) -> {ok, [X | State]}.
+      handle_event(swap, State) -> {swap_handler, args_2, State, #{handler_3}, third};
+      handle_event(Event, State) -> {ok, [Event | State]}.
+      handle_call(_, State) -> {ok, State, State}.
+      terminate(Args, State) -> [{terminated, Args} | State].
+      """
+
+      handler_3_source = """
+      -module(#{handler_3}).
+      -export([handle_call/2, handle_event/2, handle_info/2, init/1, terminate/2]).
+      init({X, State}) -> {ok, [X | State]}.
+      handle_event(Event, State) -> {ok, [Event | State]}.
+      handle_info(Msg, State) -> {ok, [{info, Msg} | State]}.
+      handle_call(state, State) -> {ok, State, State}.
+      terminate(_, _) -> ok.
+      """
+
+      write_beams(
+        [
+          {handler_1, handler_1_source},
+          {handler_2, handler_2_source},
+          {handler_3, handler_3_source}
+        ],
+        tmp_dir
+      )
+
+      source = """
+      -module(otp_bundles_test_erlang_undeclared_handler_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = gen_event:start_link(),
+        ok = #{handler_1}:add(Pid),
+        ok = gen_event:sync_notify(Pid, a),
+        ok = #{handler_1}:swap(Pid),
+        ok = gen_event:sync_notify(Pid, b),
+        ok = gen_event:sync_notify(Pid, swap),
+        ok = gen_event:sync_notify(Pid, c),
+        Pid ! d,
+        {gen_event:call(Pid, #{handler_3}, state), gen_event:stop(Pid)}.
+      """
+
+      mfas = [
+        {handler_1, :add, 1},
+        {handler_1, :swap, 1},
+        {:gen_event, :call, 3},
+        {:gen_event, :start_link, 0},
+        {:gen_event, :stop, 1},
+        {:gen_event, :sync_notify, 2}
+      ]
+
+      assert_all_reached(mfas, [
+        {handler_1, :handle_call, 2},
+        {handler_1, :handle_event, 2},
+        {handler_1, :init, 1},
+        {handler_1, :terminate, 2},
+        {handler_2, :handle_call, 2},
+        {handler_2, :handle_event, 2},
+        {handler_2, :init, 1},
+        {handler_2, :terminate, 2},
+        {handler_3, :handle_call, 2},
+        {handler_3, :handle_event, 2},
+        {handler_3, :handle_info, 2},
+        {handler_3, :init, 1},
+        {handler_3, :terminate, 2}
+      ])
+
+      state = [
+        {:info, :d},
+        :c,
+        :third,
+        {:terminated, :args_2},
+        :b,
+        :second,
+        {:terminated, :args_1},
+        :a,
+        :first
+      ]
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [ok: {state, :ok}]
+    end
+
     test "server module that a server only names in its data is not reached", %{tmp_dir: tmp_dir} do
-      server = :otp_bundles_test_erlang_data_server
+      server_1 = :otp_bundles_test_erlang_data_server_1
+      server_2 = :otp_bundles_test_erlang_data_server_2
       statem = :otp_bundles_test_erlang_data_statem
 
       statem_source = """
@@ -855,34 +1135,50 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       -export([callback_mode/0, init/1, ready/3, start_link/0]).
       start_link() -> gen_statem:start_link(#{statem}, [], []).
       callback_mode() -> state_functions.
-      init([]) -> {ok, ready, #{server}}.
-      ready({call, From}, _, _) -> {keep_state_and_data, [{reply, From, {module, #{server}}}]}.
+      init([]) -> {ok, ready, [#{server_1}, #{server_2}]}.
+      ready({call, From}, _, _) ->
+        {keep_state_and_data, [{reply, From, [{module, #{server_1}}, {module, #{server_2}}]}]}.
       """
 
-      write_beams([{server, server_source(server)}, {statem, statem_source}], tmp_dir)
+      write_beams(
+        [
+          {server_1, server_source(server_1)},
+          {server_2, server_source(server_2, behaviour?: false)},
+          {statem, statem_source}
+        ],
+        tmp_dir
+      )
 
       reached_mfas = reached_mfas([{statem, :start_link, 0}])
 
       assert {statem, :ready, 3} in reached_mfas
-      refute Enum.any?(reached_mfas, &(elem(&1, 0) == server))
+      refute Enum.any?(reached_mfas, &(elem(&1, 0) in [server_1, server_2]))
     end
 
     test "module that only an atom names is not reached", %{tmp_dir: tmp_dir} do
-      server = :otp_bundles_test_erlang_named_server
+      server_1 = :otp_bundles_test_erlang_named_server_1
+      server_2 = :otp_bundles_test_erlang_named_server_2
       caller = :otp_bundles_test_erlang_naming
 
       caller_source = """
       -module(#{caller}).
       -export([f/0]).
-      f() -> gen_server:call(#{server}, add).
+      f() -> {gen_server:call(#{server_1}, add), gen_server:call(#{server_2}, add)}.
       """
 
-      write_beams([{server, server_source(server)}, {caller, caller_source}], tmp_dir)
+      write_beams(
+        [
+          {server_1, server_source(server_1)},
+          {server_2, server_source(server_2, behaviour?: false)},
+          {caller, caller_source}
+        ],
+        tmp_dir
+      )
 
       reached_mfas = reached_mfas([{caller, :f, 0}])
 
       assert {:gen_server, :call, 2} in reached_mfas
-      refute Enum.any?(reached_mfas, &(elem(&1, 0) == server))
+      refute Enum.any?(reached_mfas, &(elem(&1, 0) in [server_1, server_2]))
     end
 
     test "kernel_sup leads to no other server" do
@@ -917,6 +1213,17 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     defp assert_runs_on_reached_like_beam(source, calls, timer_functions, tmp_dir) do
       mfas = for {name, arity} <- timer_functions, do: {:timer, name, arity}
       assert_reached_like_beam(source <> @timer_helpers, calls, mfas, tmp_dir)
+    end
+
+    # timer declares no behaviour. A run doesn't show a missing handle_info/2 or terminate/2.
+    test "the callbacks of timer_server are reached" do
+      assert_all_reached([{:timer, :send_interval, 2}], [
+        {:timer, :handle_call, 3},
+        {:timer, :handle_cast, 2},
+        {:timer, :handle_info, 2},
+        {:timer, :init, 1},
+        {:timer, :terminate, 2}
+      ])
     end
 
     test "send_interval/2 and cancel/1", %{tmp_dir: tmp_dir} do
