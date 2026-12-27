@@ -1515,6 +1515,23 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # The BEAM's number of schedulers depends on the machine, while the client has one.
+  test "System.schedulers/0 and System.schedulers_online/0", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(scheduler_counts).
+    -export([valid/1]).
+
+    valid(Function) ->
+      Count = apply('Elixir.System', Function, []),
+      is_integer(Count) andalso Count >= 1.
+    """
+
+    calls = [valid: [:schedulers], valid: [:schedulers_online]]
+    {System, system_binary, _path} = :code.get_object_code(System)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, other_modules: [system_binary])
+  end
+
   test "Tuple", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(Tuple, tmp_dir, other_modules: [:erlang])
   end

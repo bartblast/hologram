@@ -8795,6 +8795,11 @@ const Erlang = {
         case "otp_release":
           return Type.charlist("29");
 
+        // All Elixir code runs on the main thread.
+        case "schedulers":
+        case "schedulers_online":
+          return Type.integer(1);
+
         // In bytes. The client emulates a 64-bit BEAM.
         case "wordsize":
           return Type.integer(8);
