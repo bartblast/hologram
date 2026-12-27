@@ -228,64 +228,27 @@ const Erlang_Binary = {
   // End _parse_search_opts/1
   // Deps: []
 
-  // Start at/2
-  "at/2": (subject, pos) => {
-    if (
-      !Type.isBinary(subject) ||
-      !Type.isInteger(pos) ||
-      Type.integerToBigInt(pos) < 0n
-    ) {
-      Interpreter.raiseBifError("badarg", "binary", "at", [subject, pos]);
-    }
+  // Builds the search data of a pattern that isn't compiled, returning JS null
+  // when the pattern is invalid. Signaling instead of raising lets each public
+  // function raise with its own identity. The data isn't put in the registry,
+  // since match/3 uses it only once and registering a short pattern costs more
+  // than building its data.
+  // Start _pattern_data/1
+  "_pattern_data/1": (pattern) => {
+    const buildBoyerMooreData = (patternBytes) => {
+      const maxIndex = patternBytes.length - 1;
 
-    const bytes = Bitstring.toBytes(subject);
-    const index = Type.integerToNumber(pos);
+      // -1 marks the bytes that aren't in the pattern
+      const badShift = new Int32Array(256).fill(-1);
 
-    if (index >= bytes.length) {
-      Interpreter.raiseBifError("badarg", "binary", "at", [subject, pos]);
-    }
-
-    return Type.integer(bytes[index]);
-  },
-  // End at/2
-  // Deps: []
-
-  // Start compile_pattern/1
-  "compile_pattern/1": (pattern) => {
-    const raiseInvalidPattern = () => {
-      Interpreter.raiseBifError("badarg", "binary", "compile_pattern", [
-        pattern,
-      ]);
-    };
-
-    const compileBoyerMoorePattern = (singlePattern) => {
-      const patternBytes = Bitstring.toBytes(singlePattern);
-
-      if (patternBytes.length == 0) {
-        raiseInvalidPattern();
-      }
-
-      const badShift = {};
-      const length = patternBytes.length - 1;
-
-      // Seed the badShift object with an initial value of -1 for each byte
-      for (let i = 0; i < 256; i++) {
-        badShift[i] = -1;
-      }
-
-      // Overwrite with the actual value for each byte in the pattern
       patternBytes.forEach((byte, index) => {
-        badShift[byte] = length - index;
+        badShift[byte] = maxIndex - index;
       });
 
-      const ref = Erlang["make_ref/0"]();
-      const compiledPatternData = {type: "bm", badShift, patternBytes};
-      ERTS.binaryPatternRegistry.put(ref, compiledPatternData);
-
-      return Type.tuple([Type.atom("bm"), ref]);
+      return {type: "bm", badShift, patternBytes};
     };
 
-    const compileAhoCorasickPattern = (patterns) => {
+    const buildAhoCorasickData = (patternsBytes) => {
       const rootNode = {
         children: new Map(),
         output: [],
@@ -293,13 +256,7 @@ const Erlang_Binary = {
       };
 
       // Build tries for each pattern
-      for (const p of Type.listItems(patterns)) {
-        const bytes = Bitstring.toBytes(p);
-
-        if (bytes.length === 0) {
-          raiseInvalidPattern();
-        }
-
+      for (const bytes of patternsBytes) {
         let node = rootNode;
 
         bytes.forEach((byte) => {
@@ -344,31 +301,76 @@ const Erlang_Binary = {
         }
       }
 
-      const ref = Erlang["make_ref/0"]();
-      const compiledPatternData = {type: "ac", rootNode};
-      ERTS.binaryPatternRegistry.put(ref, compiledPatternData);
-
-      return Type.tuple([Type.atom("ac"), ref]);
+      return {type: "ac", rootNode};
     };
 
-    if (Type.isBinary(pattern)) {
-      return compileBoyerMoorePattern(pattern);
-    } else if (Type.isProperList(pattern) && !Type.isEmptyList(pattern)) {
-      for (const item of Type.listItems(pattern)) {
-        if (!Type.isBinary(item)) {
-          raiseInvalidPattern();
-        }
-      }
+    let patterns;
 
-      return Type.listLength(pattern) === 1
-        ? compileBoyerMoorePattern(Type.listHead(pattern))
-        : compileAhoCorasickPattern(pattern);
+    if (Type.isBinary(pattern)) {
+      patterns = [pattern];
+    } else if (Type.isProperList(pattern) && !Type.isEmptyList(pattern)) {
+      patterns = Type.listToArray(pattern);
+    } else {
+      return null;
     }
 
-    raiseInvalidPattern();
+    const patternsBytes = [];
+
+    for (const item of patterns) {
+      if (!Type.isBinary(item) || Bitstring.isEmpty(item)) {
+        return null;
+      }
+
+      patternsBytes.push(Bitstring.toBytes(item));
+    }
+
+    return patternsBytes.length === 1
+      ? buildBoyerMooreData(patternsBytes[0])
+      : buildAhoCorasickData(patternsBytes);
+  },
+  // End _pattern_data/1
+  // Deps: []
+
+  // Start at/2
+  "at/2": (subject, pos) => {
+    if (
+      !Type.isBinary(subject) ||
+      !Type.isInteger(pos) ||
+      Type.integerToBigInt(pos) < 0n
+    ) {
+      Interpreter.raiseBifError("badarg", "binary", "at", [subject, pos]);
+    }
+
+    const bytes = Bitstring.toBytes(subject);
+    const index = Type.integerToNumber(pos);
+
+    if (index >= bytes.length) {
+      Interpreter.raiseBifError("badarg", "binary", "at", [subject, pos]);
+    }
+
+    return Type.integer(bytes[index]);
+  },
+  // End at/2
+  // Deps: []
+
+  // Start compile_pattern/1
+  "compile_pattern/1": (pattern) => {
+    const data = Erlang_Binary["_pattern_data/1"](pattern);
+
+    if (data === null) {
+      Interpreter.raiseBifError("badarg", "binary", "compile_pattern", [
+        pattern,
+      ]);
+    }
+
+    const ref = Erlang["make_ref/0"]();
+    ERTS.binaryPatternRegistry.put(ref, data);
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    return Type.tuple([Type.atom(data.type), ref]);
   },
   // End compile_pattern/1
-  // Deps: [:erlang.make_ref/0]
+  // Deps: [:binary._pattern_data/1, :erlang.make_ref/0]
 
   // Start copy/1
   "copy/1": (subject) => {
@@ -716,29 +718,22 @@ const Erlang_Binary = {
     const actualEnd = Math.max(scopeStart, scopeEnd);
 
     // Validate pattern before checking scope length - pattern errors take priority
-    const isCompiledPattern = Type.isCompiledPattern(pattern);
+    let patternData;
 
-    let compiledPattern;
+    if (Type.isCompiledPattern(pattern)) {
+      const patternType = Type.atomToString(Type.tupleGet(pattern, 0));
 
-    try {
-      compiledPattern = isCompiledPattern
-        ? pattern
-        : Erlang_Binary["compile_pattern/1"](pattern);
-    } catch (error) {
-      // Re-raise pattern compilation errors with this function's identity
-      if (HologramBoxedError.isError(error)) {
+      patternData = ERTS.binaryPatternRegistry.get(Type.tupleGet(pattern, 1));
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      if (patternData && patternData.type !== patternType) {
         raiseBadarg();
       }
-
-      throw error;
+    } else {
+      patternData = Erlang_Binary["_pattern_data/1"](pattern);
     }
 
-    const patternType = Type.atomToString(Type.tupleGet(compiledPattern, 0));
-    const patternRef = Type.tupleGet(compiledPattern, 1);
-    const compiledData = ERTS.binaryPatternRegistry.get(patternRef);
-
-    // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    if (!compiledData || compiledData.type !== patternType) {
+    if (!patternData) {
       raiseBadarg();
     }
 
@@ -754,8 +749,9 @@ const Erlang_Binary = {
     // Find first pattern match based on algorithm type
     let match = null;
 
-    if (patternType === "bm") {
-      const patternBytes = compiledData.patternBytes;
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    if (patternData.type === "bm") {
+      const patternBytes = patternData.patternBytes;
 
       if (!patternBytes) {
         raiseBadarg();
@@ -764,13 +760,13 @@ const Erlang_Binary = {
       match = Erlang_Binary["_boyer_moore_search/4"](
         scopedSubject,
         patternBytes,
-        compiledData.badShift,
+        patternData.badShift,
         0,
       );
     } else {
       match = Erlang_Binary["_aho_corasick_search/3"](
         scopedSubject,
-        compiledData.rootNode,
+        patternData.rootNode,
         0,
       );
     }
@@ -785,7 +781,7 @@ const Erlang_Binary = {
     return Type.tuple([Type.integer(absolutePos), Type.integer(match.length)]);
   },
   // End match/3
-  // Deps: [:binary._aho_corasick_search/3, :binary._boyer_moore_search/4, :binary._parse_search_opts/1, :binary.compile_pattern/1]
+  // Deps: [:binary._aho_corasick_search/3, :binary._boyer_moore_search/4, :binary._parse_search_opts/1, :binary._pattern_data/1]
 
   // Start matches/2
   "matches/2": (subject, pattern) => {

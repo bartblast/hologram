@@ -1294,7 +1294,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   # Character data nested deeper than JS recursion goes, which the BEAM reads. The module builds the
   # data itself, since node can't parse a literal this deep, and walks the result with the same
-  # function, since a result this deep can't come back from node.
+  # function, since a result this deep can't come back from node. Node's timeout is below the test's, so
+  # a hang doesn't leave node running.
+  @tag timeout: 180_000
   test "deeply nested character data", %{tmp_dir: tmp_dir} do
     source = """
     -module(deep_char_data).
@@ -1339,13 +1341,15 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
       other_modules: other_modules,
-      timeout: 300_000
+      timeout: 120_000
     )
   end
 
   # String is compiled, and the functions of String.Unicode with the tables are hand ports, as in a
   # build. The characters from U+20000 up have no case. contexts/2 puts each character between a letter
-  # and a sigma, then between a sigma and a letter.
+  # and a sigma, then between a sigma and a letter. Takes several seconds, and much longer on a slow CI
+  # machine. Node's timeout is below the test's, so a hang doesn't leave node running.
+  @tag timeout: 180_000
   test "string case modes", %{tmp_dir: tmp_dir} do
     source = """
     -module(string_case_modes).
@@ -1440,7 +1444,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       other_modules: other_modules,
       ported: ported,
       setup_js: setup_js,
-      timeout: 300_000
+      timeout: 120_000
     )
   end
 

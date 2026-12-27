@@ -1349,6 +1349,12 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
                    {:binary, :match, ["test", {:bm, invalid_ref}, []]}
     end
 
+    test "raises ArgumentError when pattern is invalid and scope length is zero" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a valid pattern"),
+                   {:binary, :match, ["test", "", [scope: {0, 0}]]}
+    end
+
     # Options validation
 
     test "raises ArgumentError if options is not a list" do
