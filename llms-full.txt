@@ -10117,11 +10117,28 @@ schema = component.state.schema
 schema.__changeset__()
 ```
 
-So a type's reflection functions ship with a page when two things hold. The type can reach the page: the page's client code names it, or `init/3`, a command or code that broadcasts an action creates it. And the page's client code, or the runtime every page loads, calls the function on a module it does not name, like `schema.__changeset__()` above or `apply(schema, :__schema__, [:fields])`. A call on a function's parameter counts only when some caller can pass that parameter something other than a module written in the code. A caller that holds the function's module in a variable, like `helper.build(schema)`, counts too. A caller that knows the function's name only at runtime, like `apply(helper, name, [schema])`, does not.
+Such a call works on any schema that reaches the page, whether it comes in the state `init/3` sets, in an action a command returns or in an action the server broadcasts. The functions are in the schema's chunks, which the browser loads first. When any client code in the app calls a reflection function on a module it does not name, like `schema.__changeset__()` above or `apply(schema, :__schema__, [:fields])`, the compiler puts that function in the chunks of every Ecto schema. It doesn't matter which page makes the call, or whether any code names the schema. A function that no client code calls this way is not added.
 
-A call in a struct type's protocol implementation counts too, on a page that can hold the struct, when the page's client code or the runtime calls the protocol. For example, a page whose `init/3` creates a struct can print it, so a `schema.__changeset__()` in the struct's `String.Chars` implementation counts there. When an Ecto schema's own client code makes such a call, the function it calls ships with the schema's code.
+Calls in library code count too. `Ecto.Changeset.cast/4` calls `__changeset__/0` on the schema it is given, so when one page casts a changeset in the browser, every schema's chunks hold `__changeset__/0`. For a schema with 10 fields and two associations, all three functions add about 2 KB gzipped.
 
-A call in an exception's `message/1` counts on a page that can hold the exception and whose own client code calls `Exception.message/1`, directly or through a function like `Exception.format_banner/3`. It does not count when the page only re-raises the exception, or when only a struct's protocol implementation calls `Exception.message/1`. If nothing else ships the reflection function, `Exception.message/1` then returns a fallback text that starts with "got UndefinedFunctionError" instead of the message.
+A page's own bundle also holds these functions for the schemas that its client code, `init/3` or commands name, when the page's client code, or the runtime every page loads, can make the call. So the call also works on such a schema when the client builds its module from a string, which loads no chunks. For the page's bundle, a call on a function's parameter counts only when some caller can pass that parameter something other than a module written in the code. A caller that holds the function's module in a variable, like `helper.build(schema)`, counts too. A caller that knows the function's name only at runtime, like `apply(helper, name, [schema])`, does not.
+
+A call in a struct type's protocol implementation counts when client code or the runtime calls the protocol. For example, a page can print a struct it gets, so a `schema.__changeset__()` in the struct's `String.Chars` implementation counts. A call in an exception's `message/1` counts when the client code of some page calls `Exception.message/1`, directly or through a function like `Exception.format_banner/3`. It does not count when pages only re-raise the exception, or when only a struct's protocol implementation calls `Exception.message/1`.
+
+For the schemas' chunks, this covers every struct type and exception that your app defines, the other apps of an umbrella included, whether or not any code names it. All the code that the implementation or `message/1` reaches counts, Ecto's included: if your exception's `message/1` calls `Ecto.Changeset.cast/4`, that counts as a call of `__changeset__/0`.
+
+A struct type or exception of a dependency, path dependencies included, counts when a page's client code, `init/3` or a command names it, or when the code that broadcasts an action, or code it calls, does. Hologram misses one that you pass to a function that broadcasts whatever it is given:
+
+```elixir
+def notify(error) do
+  Hologram.Realtime.broadcast_action(:jobs, :job_failed, error: error)
+end
+
+# Hologram misses SomeLib.Error: only the caller of notify/1 names it.
+notify(%SomeLib.Error{schema: User})
+```
+
+If nothing else ships the reflection function, a call in the struct's protocol implementation then raises an `UndefinedFunctionError` on the client. For an exception, `Exception.message/1` returns a fallback text that starts with "got UndefinedFunctionError" instead of the message. To fix it, name the type in the function that broadcasts, or call the reflection function on a module held in a variable somewhere in client code.
 
 A call through `apply/3` with a function name known only at runtime is not detected, as for any other function, so a reflection function reached only that way is not bundled and the call raises an `UndefinedFunctionError` on the client, whose message says why. Name the function in the call, or reference it anywhere in client-reachable code.
 
@@ -10180,6 +10197,28 @@ ETS tables work in the browser. A table created in an action stays when the user
 An `:ordered_set` table has its keys and objects in the same order in the browser as on the server. In a table of any other type the order can differ, so don't rely on the order `:ets.select/2` or `:ets.first/1` gives you.
 
 A match spec with a guard or body nested too deep gives an error in the browser, as it does on the server, but the limits differ. The browser's limit is always 8,000 levels. The server's depends on its stack size, platform and OTP version. With the default settings, it starts at about 1,300 levels on macOS and is estimated to stay under 5,000 on Linux. Each list element counts as one level, and what's inside `{:const, term}` doesn't count. A match spec nested deeper than the server's limit but within the browser's works in the browser and fails on the server.
+
+In the browser, `:crypto` hashes with SHA-224, SHA-256, SHA-384 and SHA-512, and encrypts and decrypts with AES in CTR and ECB mode, with keys of 128, 192 or 256 bits. ECB mode can't pad data there yet, so give it whole blocks of 16 bytes, and leave out the `:padding` option or set it to `:none`. Other hashes and ciphers, like `:sha` or `:aes_256_gcm`, raise an error that says they aren't ported yet. JavaScript can't guarantee that encryption takes the same time for every key, and that time can give away parts of a key. For real secrets, the browser's own Web Crypto API is the safer choice.
+
+#### Existing Atoms
+
+These functions accept only the name of an atom that already exists, and raise an `ArgumentError` for any other name:
+
+- `String.to_existing_atom/1`
+- `Module.safe_concat/1` and `Module.safe_concat/2`
+- `:erlang.binary_to_existing_atom/2` and `:erlang.list_to_existing_atom/1`
+- `:erlang.binary_to_term/2` with the `:safe` option, for the atoms in the term
+
+The browser has its own atoms, separate from the server's. An atom exists there when one of these is true:
+
+- The code the browser has loaded names it. The names of the modules and functions in that code count too
+- The server sent it, for example in the state or in an action's params
+- Client code made it, for example with `String.to_atom/1`
+- It's a value of an `:enum` attribute in the data model the browser has
+
+A name that only server code uses raises in the browser, even though the same call works on the server. To accept such a name, write the atom in the client code of the page that looks it up.
+
+Atoms stay when the user navigates to another page of the app, and are gone after a full page load. There's one exception to what an earlier page leaves behind. An atom that its code only matches on, like `:archived` in a `case` clause or a function head, may not exist on the next page. The browser gets such names only from chunks and from pages whose client code can call one of the functions above. So a page that looks up `"archived"` finds it when its own code matches on `:archived`, but can refuse it when only a page visited earlier does.
 
 #### Printing
 

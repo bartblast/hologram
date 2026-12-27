@@ -9,6 +9,7 @@ defmodule Hologram.Test.BytecodeRunner do
   require Hologram.NativeRecord
 
   alias Hologram.Commons.PLT
+  alias Hologram.Compiler.BodyAtoms
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
@@ -16,9 +17,7 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.Bytecode.PauseTargets
   alias Hologram.Compiler.Bytecode.SharedNames
   alias Hologram.Compiler.Bytecode.UnicodeTables
-  alias Hologram.Compiler.Context
-  alias Hologram.Compiler.Encoder
-  alias Hologram.Compiler.IR
+  alias Hologram.Compiler.JsCode
   alias Hologram.Compiler.PausableFunctions
   alias Hologram.NativeRecord
   alias Hologram.Test.Differential
@@ -68,8 +67,10 @@ defmodule Hologram.Test.BytecodeRunner do
   @type call :: {atom, [term | {:js, String.t()}]}
 
   # Compiled other modules: each one's JS with short names for what it uses from the runtime, those
-  # names, and the functions the modules import or call without defining them.
+  # names, the atoms that only its function bodies name, and the functions the modules import or call
+  # without defining them.
   @type prepared_other_modules :: %{
+          body_atoms: [String.t()],
           imports: [mfa],
           js: [String.t()],
           names: MapSet.t(SharedNames.name())
@@ -227,9 +228,6 @@ defmodule Hologram.Test.BytecodeRunner do
       `{:"f@async", [1]}`, calls the waiting copy of f. The result of a call to a function of the
       async set or to a copy is awaited, so it gives the value the function waits for. Any other
       function returning a promise crashes its call
-    * `:main_js` - JS used for the main module in place of compiling it, like the one `ir_js/2` gives
-      (default: compile it). The options for the main module's compile don't change it, so it's the
-      same in every run, but `:async_mfas` still decides which calls are awaited
     * `:stacktraces?` - the option of `Hologram.Compiler.Bytecode.compile/3`, for the main module
       and the other modules (default: `true`). `:stacktraces` turns on the runtime's own
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
@@ -380,27 +378,43 @@ defmodule Hologram.Test.BytecodeRunner do
         &Bytecode.compile(&1, @families, other_opts)
       )
 
-    main_js = opts[:main_js] || Bytecode.compile(beam_file, families, main_opts)
+    main_js = Bytecode.compile(beam_file, families, main_opts)
 
     {own_js, own_names} =
       made_fun_js
       |> Enum.concat([main_js])
       |> extract_shared_names()
 
-    {other_js, other_names} =
+    {other_js, other_names, other_body_atoms} =
       case opts[:prepared_other_modules] do
         nil ->
-          other_beam_files
-          |> compile_other_modules(families, Keyword.get(opts, :ported, []), other_opts)
-          |> extract_shared_names()
+          {js, names} =
+            other_beam_files
+            |> compile_other_modules(families, Keyword.get(opts, :ported, []), other_opts)
+            |> extract_shared_names()
+
+          {js, names, body_atoms(js, names)}
 
         prepared ->
-          {prepared.js, prepared.names}
+          {prepared.js, prepared.names, prepared.body_atoms}
       end
 
     js = declare_shared_names(own_js ++ other_js, MapSet.union(own_names, other_names))
 
-    "{\n#{js}\n}"
+    "{\n#{register_atoms_js(body_atoms(own_js, own_names) ++ other_body_atoms)}\n#{js}\n}"
+  end
+
+  # The atoms that the function bodies of the modules name (see Hologram.Compiler.BodyAtoms). The
+  # declarations of the shared names hold the names of the modules they call.
+  defp body_atoms(extracted_js, names) do
+    extracted_js
+    |> declare_shared_names(names)
+    |> BodyAtoms.list()
+  end
+
+  # A run has no page bundle, which would register the atoms.
+  defp register_atoms_js(names) do
+    "Type.registerAtoms([#{Enum.map_join(names, ", ", &JsCode.encode_as_string/1)}]);"
   end
 
   defp compile_other_modules(beam_files, families, ported, opts) do
@@ -425,7 +439,7 @@ defmodule Hologram.Test.BytecodeRunner do
       |> compile_other_modules(families, [], pausable_mfas: MapSet.new())
       |> extract_shared_names()
 
-    %{imports: imports(own_beam_files), js: js, names: names}
+    %{body_atoms: body_atoms(js, names), imports: imports(own_beam_files), js: js, names: names}
   end
 
   defp pausable_mfas(nil, _beam_files, _opts), do: MapSet.new()
@@ -471,33 +485,6 @@ defmodule Hologram.Test.BytecodeRunner do
         not MapSet.member?(async_mfas, mfa),
         into: MapSet.new(),
         do: mfa
-  end
-
-  @doc """
-  Returns the JS the IR compiler gives for the Elixir modules, one after another, for the
-  `:setup_js` option of `run_js/4`, so the compiled code can call them, or so they can be run
-  through a main module that calls them, or for its `:main_js` option, so a module itself is the
-  main one. A module is read from its BEAM file on the code path, and
-  a `{module, binary}` pair from the BEAM binary, which needs debug info. Options:
-
-    * `:transform` - a function each module's `Hologram.Compiler.IR.ModuleDefinition` goes through
-      before it's encoded, like `Hologram.Compiler.hide_server_only_defaults/2` (default: none)
-  """
-  @spec ir_js([module | {module, binary}], keyword) :: String.t()
-  def ir_js(modules, opts \\ []) do
-    transform = Keyword.get(opts, :transform, &Function.identity/1)
-
-    Enum.map_join(modules, "\n", fn
-      {module, binary} -> module_ir_js(module, binary, transform)
-      module -> module_ir_js(module, nil, transform)
-    end)
-  end
-
-  defp module_ir_js(module, beam_source, transform) do
-    module
-    |> IR.for_module(beam_source)
-    |> transform.()
-    |> Encoder.encode_ir(%Context{module: module})
   end
 
   @doc """
@@ -929,13 +916,27 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp local_refs(_term, _module, acc), do: acc
 
+  @doc """
+  Whether the function is the Erlang stub of a NIF, whose body the BEAM replaces with C code.
+  """
+  @spec nif?(map) :: boolean
+  def nif?(function), do: :nif_start in function.body
+
   defp beam_has_function?({module, name, arity}) do
     cond do
-      :erlang.is_builtin(module, name, arity) -> true
-      :code.is_loaded(module) -> function_exported?(module, name, arity)
-      true -> {name, arity} in unloaded_exports(module)
+      :erlang.is_builtin(module, name, arity) ->
+        true
+
+      :code.is_loaded(module) ->
+        function_exported?(module, name, arity) or nif_loaded?(module, name, arity)
+
+      true ->
+        {name, arity} in unloaded_exports(module)
     end
   end
+
+  # A NIF is often not exported, and then only its own module calls it.
+  defp nif_loaded?(module, name, arity), do: {name, arity} in module.module_info(:nifs)
 
   # Read from the module's BEAM file, so checking an import loads no module into the VM.
   defp unloaded_exports(module) do
@@ -1035,6 +1036,7 @@ defmodule Hologram.Test.BytecodeRunner do
     globalThis.Hologram.config.stacktraces = #{stacktraces?};
 
     #{first_modules_js}
+    #{register_atoms_js(BodyAtoms.list(setup_js))}
     #{setup_js}
     installMissingImportStubs(
       #{Jason.encode!(Enum.map(stubbed_imports, &mfa_json/1))},
@@ -1070,7 +1072,7 @@ defmodule Hologram.Test.BytecodeRunner do
     {:arity, arity} = Function.info(fun, :arity)
     outcomes_js = term_js(MadeFun.outcomes(fun))
 
-    ~s/#{Encoder.encode_as_class_name(MadeFun)}["build\/2"](#{Constant.encode(arity)}, #{outcomes_js})/
+    ~s/#{JsCode.encode_as_class_name(MadeFun)}["build\/2"](#{Constant.encode(arity)}, #{outcomes_js})/
   end
 
   defp container_js(term) when is_tuple(term) do

@@ -969,6 +969,25 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Lists the OTP applications that are the project's own code: the project's application, and in an
+  umbrella every child application, or the ones the child at hand depends on when only that child is
+  compiled. A path dependency isn't one, and neither is Hologram, which a project can have as a path
+  dependency. Requires a Mix project context.
+  """
+  @spec list_own_apps() :: list(atom)
+  def list_own_apps do
+    umbrella_apps =
+      case Mix.Project.apps_paths() do
+        nil -> for dep <- Mix.Dep.cached(), dep.opts[:in_umbrella], do: dep.app
+        apps_paths -> Map.keys(apps_paths)
+      end
+
+    [otp_app() | umbrella_apps]
+    |> Enum.uniq()
+    |> List.delete(:hologram)
+  end
+
+  @doc """
   Lists the Hologram page modules of the loaded OTP applications used by the project (except :hex),
   sorted by name: the modules whose beam in an application's ebin directory exports
   `__is_hologram_page__/0`. The beams are read, not loaded, and the code server is not asked about any
@@ -1346,48 +1365,6 @@ defmodule Hologram.Reflection do
   @spec queries_plt_dump_file_name() :: String.t()
   def queries_plt_dump_file_name do
     @queries_plt_dump_file_name
-  end
-
-  @doc """
-  Returns the given module's source file path in the form stacktraces render:
-  relative to the root of the code that compiled it. Project modules are
-  relative to the project root, dep modules to their dep's root, and Elixir
-  standard library modules to Elixir's own source root. When no source root
-  is recognized, the file name alone is returned, so absolute build-machine
-  paths are never exposed.
-  """
-  @spec relative_source_path(module) :: String.t()
-  def relative_source_path(module) do
-    relative_source_path(source_path(module), root_dir())
-  end
-
-  @doc """
-  The path form of relative_source_path/1, for callers that have the source path and the project
-  root already and need the relative path of many modules.
-  """
-  @spec relative_source_path(String.t(), String.t()) :: String.t()
-  def relative_source_path(source_path, root_dir) do
-    root_prefix = root_dir <> "/"
-    deps_prefix = root_prefix <> "deps/"
-
-    cond do
-      String.starts_with?(source_path, deps_prefix) ->
-        source_path
-        |> String.replace_prefix(deps_prefix, "")
-        |> String.split("/", parts: 2)
-        |> List.last()
-
-      String.starts_with?(source_path, root_prefix) ->
-        String.replace_prefix(source_path, root_prefix, "")
-
-      String.contains?(source_path, "/lib/elixir/") ->
-        source_path
-        |> String.split("/lib/elixir/", parts: 2)
-        |> List.last()
-
-      true ->
-        Path.basename(source_path)
-    end
   end
 
   @doc """

@@ -34,6 +34,7 @@ import Erlang_Os from "../../../assets/js/erlang/os.mjs";
 import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mjs";
 import Erlang_Rand from "../../../assets/js/erlang/rand.mjs";
 import Erlang_Re from "../../../assets/js/erlang/re.mjs";
+import Erlang_Records from "../../../assets/js/erlang/records.mjs";
 import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
 import Erlang_String from "../../../assets/js/erlang/string.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
@@ -653,6 +654,19 @@ function defineElixirTermErrorModule(messageLabel) {
   };
 }
 
+// The atom text of a module given by the name of its global, e.g. "erl_eval" for "Erlang_Erl_Eval".
+function atomTextOfModule(moduleJsName) {
+  if (moduleJsName === "Erlang") {
+    return "erlang";
+  }
+
+  if (moduleJsName.startsWith("Erlang_")) {
+    return moduleJsName.slice("Erlang_".length).toLowerCase();
+  }
+
+  return moduleJsName.replaceAll("_", ".");
+}
+
 function defineGlobalModule(moduleJsName, moduleObj) {
   globalThis[moduleJsName] = moduleObj;
 
@@ -664,6 +678,14 @@ function defineGlobalModule(moduleJsName, moduleObj) {
   );
 
   moduleObj.__exports__ = new Set(exportedKeys);
+
+  // The define functions of the interpreter, which a bundle uses, register these names as atoms.
+  Type.registerAtoms([
+    atomTextOfModule(moduleJsName),
+    ...exportedKeys.map((key) =>
+      key.slice(0, key.lastIndexOf("/")).replace(/@async$/, ""),
+    ),
+  ]);
 }
 
 export function defineRuntimeGlobals() {
@@ -718,6 +740,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Persistent_Term", Erlang_Persistent_Term);
   defineGlobalModule("Erlang_Rand", Erlang_Rand);
   defineGlobalModule("Erlang_Re", Erlang_Re);
+  defineGlobalModule("Erlang_Records", Erlang_Records);
   defineGlobalModule("Erlang_Sets", Erlang_Sets);
   defineGlobalModule("Erlang_String", Erlang_String);
   defineGlobalModule("Erlang_Unicode", Erlang_Unicode);

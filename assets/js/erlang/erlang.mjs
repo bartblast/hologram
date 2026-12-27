@@ -66,6 +66,65 @@ const Erlang = {
   // End _atom_hash/1
   // Deps: []
 
+  // Reads the name of the atom that the binary holds. Returns {name}, a JS string, or {error}, the
+  // reason to raise: "badarg" or "system_limit". The callers raise, since the error holds their own
+  // name.
+  // Start _binary_atom_text/2
+  "_binary_atom_text/2": (binary, encoding) => {
+    if (!Type.isBinary(binary)) {
+      return {error: "badarg"};
+    }
+
+    switch (Type.atomText(encoding)) {
+      case "latin1": {
+        // Each byte is one character
+        if (Bitstring.byteCount(binary) > 255) {
+          return {error: "system_limit"};
+        }
+
+        // TextDecoder("latin1") is windows-1252, which remaps 0x80-0x9F.
+        const chars = Array.from(Bitstring.toBytes(binary), (byte) =>
+          String.fromCharCode(byte),
+        );
+
+        return {name: chars.join("")};
+      }
+
+      case "unicode":
+      case "utf8": {
+        const text = Bitstring.toText(binary);
+
+        if (text === false) {
+          // The BEAM refuses a binary over 1020 bytes (255 characters of 4 bytes) without reading
+          // it, and stops reading a shorter one after 255 characters when any byte follows them.
+          if (Bitstring.byteCount(binary) > 1020) {
+            return {error: "system_limit"};
+          }
+
+          const firstRun = Bitstring.toUtf8Runs(binary)[0];
+
+          if (
+            typeof firstRun === "string" &&
+            Array.from(firstRun).length >= 255
+          ) {
+            return {error: "system_limit"};
+          }
+
+          return {error: "badarg"};
+        }
+
+        return Type.isAtomTextTooLong(text)
+          ? {error: "system_limit"}
+          : {name: text};
+      }
+
+      default:
+        return {error: "badarg"};
+    }
+  },
+  // End _binary_atom_text/2
+  // Deps: []
+
   // Returns the given part of the binary, or null when the arguments are invalid. The callers raise,
   // since the error holds their own arguments.
   // Start _binary_part/3
@@ -564,7 +623,7 @@ const Erlang = {
       writeUint32(env.length);
       encodeAtom(module);
 
-      // The BEAM reads both only as 32-bit integers, and an interpreted fun's can be larger.
+      // The BEAM reads both only as signed 32-bit integers, and oldUniq is an unsigned one.
       encodeInteger(Type.integer(oldIndex | 0));
       encodeInteger(Type.integer(oldUniq | 0));
 
@@ -710,6 +769,52 @@ const Erlang = {
   // End _encode_external_term/2
   // Deps: [:erlang._fun_identity/1, :erlang._local_term_hash/1, :erlang.float_to_binary/2]
 
+  // Returns the atom with the given name, a JS string, or JS null when the client has none. An atom
+  // exists on the client once it's in the atom table, when it's the node of a PID, port or reference
+  // seen so far, which holds it as text, or when it's an enum value of the data model the client has,
+  // which holds only the types it can use.
+  // Start _existing_atom/1
+  "_existing_atom/1": (name) => {
+    const atom = Type.existingAtom(name);
+
+    if (atom !== null) {
+      return atom;
+    }
+
+    if (
+      name === ERTS.nodeTable.CLIENT_NODE ||
+      ERTS.nodeTable.knownNodes.has(name)
+    ) {
+      return Type.atom(name);
+    }
+
+    // The model has a module's name without the prefix, which a label starting with an uppercase
+    // letter always stands for (see Model.boxEnumValue()).
+    const isAlias = name.startsWith("Elixir.");
+    const label = isAlias ? name.slice(7) : name;
+
+    if (/^[A-Z]/.test(label) !== isAlias) {
+      return null;
+    }
+
+    const isEnumValue = Object.values(
+      globalThis.Hologram.sync?.model ?? {},
+    ).some(
+      ({derived, enumValues}) =>
+        Object.values(enumValues ?? {}).some((values) =>
+          values.includes(label),
+        ) ||
+        // Only a derived field of the enum type has values.
+        Object.values(derived ?? {}).some(({values}) =>
+          values?.includes(label),
+        ),
+    );
+
+    return isEnumValue ? Type.atom(name) : null;
+  },
+  // End _existing_atom/1
+  // Deps: []
+
   // Sends an exit signal for the public function with the given name (a JS string). options is a boxed
   // list, or JS null for exit/2 and exit_signal/2. The client has no distribution and no live ports,
   // so a signal to a PID of another node or to a port goes nowhere, as one to a process that has ended
@@ -854,51 +959,27 @@ const Erlang = {
   // newUniq and env may be the fun's own storage, so callers must not mutate them.
   // Start _fun_identity/1
   "_fun_identity/1": (fun) => {
-    const isCompiled = fun.lambda !== null;
-
-    // An interpreted fun has no index and uniq of its own, so both are derived from fun.uniq, a
-    // unique integer for this fun (from ERTS.funSequence). In Erlang, index is a per-module index
-    // into the fun table, and uniq is calculated from compiled code.
-    // TODO: When hot code reloading is implemented, index should be a per-module index, and
-    // uniq should be based on compiled code hash.
-    const index = isCompiled ? fun.index : fun.uniq;
-    const oldIndex = isCompiled ? (fun.oldIndex ?? fun.index) : fun.uniq;
-    const oldUniq = isCompiled ? fun.oldUniq : fun.uniq;
-
     // The BEAM's new_uniq is the MD5 of the module, which a compiled fun carries. A fun without one
-    // (an interpreted fun or a compiled fun built by hand) gets one derived from its identity.
+    // (built by hand) gets one derived from its identity.
     let newUniq;
 
-    if (isCompiled && fun.newUniq !== null) {
+    if (fun.newUniq !== null) {
       newUniq = Bitstring.toBytes(fun.newUniq);
     } else {
       newUniq = new Uint8Array(16);
+
       const dataView = new DataView(newUniq.buffer);
-
-      if (isCompiled) {
-        dataView.setBigInt64(0, BigInt(index));
-      }
-
-      dataView.setBigInt64(8, BigInt(oldUniq));
-    }
-
-    let env = fun.env;
-
-    if (!isCompiled) {
-      // A fun made in the same expression as a match, like {x = 1, fn -> 2 end}, also holds the
-      // runtime's own record of the variables matched so far, which isn't a term.
-      const {__matched__: _matched, ...vars} = fun.context.vars;
-      env = Object.values(vars);
+      dataView.setBigInt64(0, BigInt(fun.index));
+      dataView.setBigInt64(8, BigInt(fun.oldUniq));
     }
 
     return {
-      // A fun defined outside of any module has none.
-      module: fun.context.module ?? Type.nil(),
-      index,
-      oldIndex,
+      module: fun.context.module,
+      index: fun.index,
+      oldIndex: fun.oldIndex ?? fun.index,
       newUniq,
-      oldUniq,
-      env,
+      oldUniq: fun.oldUniq,
+      env: fun.env,
     };
   },
   // End _fun_identity/1
@@ -1083,6 +1164,47 @@ const Erlang = {
   // End _link/2
   // Deps: []
 
+  // Reads the name of the atom that the list of code points holds. Returns {name}, a JS string, or
+  // {error}, the reason to raise: "badarg" or "system_limit". The callers raise, since the error holds
+  // their own name.
+  // Start _list_atom_text/1
+  "_list_atom_text/1": (codePoints) => {
+    if (!Type.isList(codePoints)) {
+      return {error: "badarg"};
+    }
+
+    const isProper = Type.isProperList(codePoints);
+    const headCount = Type.listLength(codePoints) - (isProper ? 0 : 1);
+    const codePointNumbers = [];
+
+    for (const item of Type.listItems(codePoints)) {
+      // What's left is the tail of an improper list
+      if (codePointNumbers.length === headCount) {
+        break;
+      }
+
+      // The BEAM raises at the 256th item, whatever it is
+      if (codePointNumbers.length === 255) {
+        return {error: "system_limit"};
+      }
+
+      if (
+        !Type.isInteger(item) ||
+        !Bitstring.isUnicodeScalarValue(Type.integerToBigInt(item))
+      ) {
+        return {error: "badarg"};
+      }
+
+      codePointNumbers.push(Type.integerToNumber(item));
+    }
+
+    return isProper
+      ? {name: String.fromCodePoint(...codePointNumbers)}
+      : {error: "badarg"};
+  },
+  // End _list_atom_text/1
+  // Deps: []
+
   // Returns the 32-bit hash, as a number, that the local external term format stores in front of
   // the given bytes of a term. It's seeded per page load, so the bytes another page or a BEAM node
   // made don't match it, as with another node on the BEAM.
@@ -1212,17 +1334,11 @@ const Erlang = {
         return;
       }
 
-      // TODO: remove the fallbacks with the old compiler in #2300. Its funs have no index, old uniq
-      // or ordered env, so they hash by their module and uniq.
-      const env = fun.env ?? [];
-      const index = fun.index ?? fun.uniq;
-      const oldUniq = fun.oldUniq ?? fun.uniq;
-
-      mix(10, env.length);
+      mix(10, fun.env.length);
       mixAtom(fun.context.module);
-      mix(2, index);
-      mix(2, oldUniq);
-      pushReversed(env);
+      mix(2, fun.index);
+      mix(2, fun.oldUniq);
+      pushReversed(fun.env);
     };
 
     const walkList = (list) => {
@@ -1501,17 +1617,11 @@ const Erlang = {
         return;
       }
 
-      // TODO: remove the fallbacks with the old compiler in #2300. Its funs have no index, old uniq
-      // or ordered env, so they hash by their module and uniq.
-      const env = fun.env ?? [];
-      const index = fun.index ?? fun.uniq;
-      const oldUniq = fun.oldUniq ?? fun.uniq;
-
       const moduleHash = Erlang["_atom_hash/1"](fun.context.module);
 
-      hash = mixWords(hash, env.length, moduleHash, 1);
-      hash = mixWords(hash, index, oldUniq, 1);
-      pushReversed(env);
+      hash = mixWords(hash, fun.env.length, moduleHash, 1);
+      hash = mixWords(hash, fun.index, fun.oldUniq, 1);
+      pushReversed(fun.env);
     };
 
     const walkList = (list) => {
@@ -3308,8 +3418,7 @@ const Erlang = {
   },
   // End async apply/2
 
-  // :erlang.apply/3 calls are encoded as Interpreter.callNamedFuntion() calls.
-  // See: https://github.com/bartblast/hologram/blob/4e832c722af7b0c1a0cca1c8c08287b999ecae78/lib/hologram/compiler/encoder.ex#L559
+  // Compiled code calls it through Interpreter.applySync(), or Interpreter.asyncApply() when it waits.
   // Start apply/3
   "apply/3": (module, fun, args) => {
     Interpreter.prepareApply(module, fun, args);
@@ -3456,99 +3565,38 @@ const Erlang = {
 
   // Start binary_to_atom/2
   "binary_to_atom/2": (binary, encoding) => {
-    const raiseBadarg = () => {
-      Interpreter.raiseBifError("badarg", "erlang", "binary_to_atom", [
+    const {name, error} = Erlang["_binary_atom_text/2"](binary, encoding);
+
+    if (error !== undefined) {
+      Interpreter.raiseBifError(error, "erlang", "binary_to_atom", [
         binary,
         encoding,
       ]);
-    };
-
-    const raiseSystemLimit = () => {
-      Interpreter.raiseBifError("system_limit", "erlang", "binary_to_atom", [
-        binary,
-        encoding,
-      ]);
-    };
-
-    if (!Type.isBinary(binary)) {
-      raiseBadarg();
     }
 
-    switch (Type.atomText(encoding)) {
-      case "latin1": {
-        // Each byte is one character
-        if (Bitstring.byteCount(binary) > 255) {
-          raiseSystemLimit();
-        }
-
-        // TextDecoder("latin1") is windows-1252, which remaps 0x80-0x9F.
-        const chars = Array.from(Bitstring.toBytes(binary), (byte) =>
-          String.fromCharCode(byte),
-        );
-
-        return Type.atom(chars.join(""));
-      }
-
-      case "unicode":
-      case "utf8": {
-        const text = Bitstring.toText(binary);
-
-        if (text === false) {
-          // The BEAM refuses a binary over 1020 bytes (255 characters of 4 bytes) without reading
-          // it, and stops reading a shorter one after 255 characters when any byte follows them.
-          if (Bitstring.byteCount(binary) > 1020) {
-            raiseSystemLimit();
-          }
-
-          const firstRun = Bitstring.toUtf8Runs(binary)[0];
-
-          if (
-            typeof firstRun === "string" &&
-            Array.from(firstRun).length >= 255
-          ) {
-            raiseSystemLimit();
-          }
-
-          raiseBadarg();
-        }
-
-        if (Type.isAtomTextTooLong(text)) {
-          raiseSystemLimit();
-        }
-
-        return Type.atom(text);
-      }
-
-      default:
-        raiseBadarg();
-    }
+    return Type.atom(name);
   },
   // End binary_to_atom/2
-  // Deps: []
+  // Deps: [:erlang._binary_atom_text/2]
 
-  // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  // The client version works exactly the same as binary_to_atom/2.
   // Start binary_to_existing_atom/2
   "binary_to_existing_atom/2": (binary, encoding) => {
-    try {
-      return Erlang["binary_to_atom/2"](binary, encoding);
-    } catch (error) {
-      if (HologramBoxedError.isError(error)) {
-        // Re-raise with this function's own identity - the BEAM reports the
-        // called function's frame, not the delegate's.
-        Interpreter.raiseBifError(
-          "badarg",
-          "erlang",
-          "binary_to_existing_atom",
-          [binary, encoding],
-        );
-      }
+    const {name, error} = Erlang["_binary_atom_text/2"](binary, encoding);
 
-      throw error;
+    const atom = error === undefined ? Erlang["_existing_atom/1"](name) : null;
+
+    if (atom === null) {
+      // The BEAM raises badarg for a name over the limit too, since no atom can have it.
+      Interpreter.raiseBifError("badarg", "erlang", "binary_to_existing_atom", [
+        binary,
+        encoding,
+      ]);
     }
+
+    return atom;
   },
   // End binary_to_existing_atom/2
-  // Deps: [:erlang.binary_to_atom/2]
+  // Deps: [:erlang._binary_atom_text/2, :erlang._existing_atom/1]
 
   // Start binary_to_float/1
   "binary_to_float/1": (binary) => {
@@ -3628,26 +3676,16 @@ const Erlang = {
 
   // Start binary_to_term/1
   "binary_to_term/1": (binary) => {
-    try {
-      return Erlang["binary_to_term/2"](binary, Type.list());
-    } catch (error) {
-      if (error.struct) {
-        // Re-raise with this function's own identity - the BEAM reports the
-        // called function's frame, not the delegate's.
-        Interpreter.raiseBifError("badarg", "erlang", "binary_to_term", [
-          binary,
-        ]);
-      }
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "binary_to_term", [binary]);
+    };
 
-      throw error;
-    }
+    return Erlang["_decode_external_term/3"](binary, Type.atom, raiseBadarg)
+      .term;
   },
   // End binary_to_term/1
-  // Deps: [:erlang.binary_to_term/2]
+  // Deps: [:erlang._decode_external_term/3]
 
-  // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  // The client version accepts the safe option, but it doesn't refuse atoms that don't exist yet, or external funs
-  // whose function doesn't exist.
   // Start binary_to_term/2
   "binary_to_term/2": (binary, opts) => {
     const raiseBadarg = (cause = null) => {
@@ -3665,16 +3703,35 @@ const Erlang = {
       raiseBadarg("badopt");
     }
 
+    let isSafe = false;
     let returnsUsed = false;
 
     for (const opt of Type.listItems(opts)) {
       if (Interpreter.isStrictlyEqual(opt, Type.atom("used"))) {
         returnsUsed = true;
-      } else if (!Interpreter.isStrictlyEqual(opt, Type.atom("safe"))) {
+      } else if (Interpreter.isStrictlyEqual(opt, Type.atom("safe"))) {
+        isSafe = true;
+      } else {
         raiseBadarg("badopt");
       }
     }
 
+    const {term, usedBytes} = Erlang["_decode_external_term/3"](
+      binary,
+      isSafe ? Erlang["_existing_atom/1"] : Type.atom,
+      raiseBadarg,
+    );
+
+    return returnsUsed ? Type.tuple([term, Type.integer(usedBytes)]) : term;
+  },
+  // End binary_to_term/2
+  // Deps: [:erlang._decode_external_term/3, :erlang._existing_atom/1]
+
+  // Decodes the term that the binary holds. Returns {term, usedBytes}, with the number of the bytes
+  // read as a JS number. buildAtom takes an atom's name, a JS string, and returns the atom, or JS null
+  // to refuse it. raiseBadarg raises, since the error holds the caller's own arguments.
+  // Start _decode_external_term/3
+  "_decode_external_term/3": (binary, buildAtom, raiseBadarg) => {
     if (!Type.isBinary(binary)) {
       raiseBadarg();
     }
@@ -3716,6 +3773,13 @@ const Erlang = {
     const LOCAL_EXT = 121;
 
     const raiseInvalid = raiseBadarg;
+
+    const buildAtomOrRaise = (name) => {
+      const atom = buildAtom(name);
+      if (atom === null) raiseInvalid();
+
+      return atom;
+    };
 
     // Where the hash of the local form being decoded is, or null outside one.
     let localHashOffset = null;
@@ -3775,7 +3839,7 @@ const Erlang = {
       kind,
       items: [],
       itemsLeft: itemCount,
-      map: kind === "map" ? Type.map() : null,
+      map: kind === "map" ? Type.emptyMapFor(itemCount / 2) : null,
       // A record's definition, set by the record decoder
       definition: null,
       // A fun's fields other than its free vars, set by the fun decoder
@@ -4086,7 +4150,7 @@ const Erlang = {
       }
 
       return {
-        term: Type.atom(atomString),
+        term: buildAtomOrRaise(atomString),
         newOffset: offset + 2 + length,
       };
     };
@@ -4099,7 +4163,7 @@ const Erlang = {
       const atomString = decodeAtomBytes(atomBytes, isUtf8);
 
       return {
-        term: Type.atom(atomString),
+        term: buildAtomOrRaise(atomString),
         newOffset: offset + 1 + length,
       };
     };
@@ -4704,9 +4768,6 @@ const Erlang = {
       return container;
     };
 
-    const buildResult = (term, usedBytes) =>
-      returnsUsed ? Type.tuple([term, Type.integer(usedBytes)]) : term;
-
     try {
       const bytes = Bitstring.toBytes(binary);
 
@@ -4742,14 +4803,14 @@ const Erlang = {
 
         // Bytes past the first term are ignored here too, as in OTP, and the
         // used size counts the whole compressed payload.
-        return buildResult(term, 6 + bytesRead);
+        return {term, usedBytes: 6 + bytesRead};
       }
 
       // OTP silently ignores any bytes past the first term:
       // term_to_binary(42) <> "garbage" decodes to 42.
       const {term, newOffset} = decodeTerm(dataView, bytes, 1);
 
-      return buildResult(term, newOffset);
+      return {term, usedBytes: newOffset};
     } catch (err) {
       // RangeError is the only generic signal for malformed input we accept
       // here: DataView.getXxx throws it when reading past the end of the
@@ -4763,7 +4824,7 @@ const Erlang = {
       throw err;
     }
   },
-  // End binary_to_term/2
+  // End _decode_external_term/3
   // Deps: [:erlang._local_term_hash/1, :erlang._text_to_float/1, :zlib._inflate/2]
 
   // Start bit_size/1
@@ -5231,20 +5292,22 @@ const Erlang = {
   // the case with stacktraces off.
   // Start error/3
   "error/3": (reason, args, options, raiser = null) => {
-    // Options that are not a list and options other than {:error_info, map}
-    // are ignored, mirroring the BEAM.
+    // The options count only when they are a proper list of {:error_info, map}
+    // tuples, and the last one wins. Otherwise all of them are ignored,
+    // mirroring the BEAM.
     let errorInfo = null;
 
-    if (Type.isList(options)) {
+    if (Type.isProperList(options)) {
       for (const option of Type.listItems(options)) {
         if (
-          Type.isTuple(option) &&
-          Type.tupleSize(option) === 2 &&
-          Type.isAtom(Type.tupleGet(option, 0)) &&
-          Type.atomToString(Type.tupleGet(option, 0)) === "error_info"
+          !Type.isRecordTuple(option, "error_info", 2) ||
+          !Type.isMap(Type.tupleGet(option, 1))
         ) {
-          errorInfo = Type.tupleGet(option, 1);
+          errorInfo = null;
+          break;
         }
+
+        errorInfo = Type.tupleGet(option, 1);
       }
     }
 
@@ -5736,6 +5799,7 @@ const Erlang = {
       "new_index",
       "new_uniq",
       "pid",
+      "refc",
       "type",
       "uniq",
     ]);
@@ -5775,17 +5839,8 @@ const Erlang = {
 
     const identity = Erlang["_fun_identity/1"](fun);
 
-    let name;
-
-    if (fun.name !== null) {
-      name = Type.atom(fun.name);
-    } else if (fun.lambda !== null) {
-      // A compiled fun whose code the page doesn't hold, as on the BEAM with its module unloaded.
-      name = Type.list();
-    } else {
-      // A fun defined outside of any function definition carries no name.
-      name = Type.atom("");
-    }
+    // A fun whose code the page doesn't hold has no name, as on the BEAM with its module unloaded.
+    const name = fun.name === null ? Type.list() : Type.atom(fun.name);
 
     const info = {
       pid: ERTS.INIT_PID,
@@ -5797,6 +5852,8 @@ const Erlang = {
       name,
       arity,
       env: Type.list(identity.env),
+      // References to a fun aren't counted, so it's always the count of a fun just made.
+      refc: Type.integer(1),
       type: Type.atom("local"),
     };
 
@@ -6463,53 +6520,16 @@ const Erlang = {
 
   // Start list_to_atom/1
   "list_to_atom/1": (codePoints) => {
-    const raiseBadarg = () => {
-      Interpreter.raiseBifError("badarg", "erlang", "list_to_atom", [
-        codePoints,
-      ]);
-    };
+    const {name, error} = Erlang["_list_atom_text/1"](codePoints);
 
-    if (!Type.isList(codePoints)) {
-      raiseBadarg();
+    if (error !== undefined) {
+      Interpreter.raiseBifError(error, "erlang", "list_to_atom", [codePoints]);
     }
 
-    const isProper = Type.isProperList(codePoints);
-    const headCount = Type.listLength(codePoints) - (isProper ? 0 : 1);
-    const codePointNumbers = [];
-
-    for (const item of Type.listItems(codePoints)) {
-      // What's left is the tail of an improper list
-      if (codePointNumbers.length === headCount) {
-        break;
-      }
-
-      // The BEAM raises at the 256th item, whatever it is
-      if (codePointNumbers.length === 255) {
-        Interpreter.raiseBifError("system_limit", "erlang", "list_to_atom", [
-          codePoints,
-        ]);
-      }
-
-      if (
-        !Type.isInteger(item) ||
-        !Bitstring.isUnicodeScalarValue(Type.integerToBigInt(item))
-      ) {
-        raiseBadarg();
-      }
-
-      codePointNumbers.push(Type.integerToNumber(item));
-    }
-
-    if (!isProper) {
-      raiseBadarg();
-    }
-
-    const text = String.fromCodePoint(...codePointNumbers);
-
-    return Type.atom(text);
+    return Type.atom(name);
   },
   // End list_to_atom/1
-  // Deps: []
+  // Deps: [:erlang._list_atom_text/1]
 
   // Start list_to_binary/1
   "list_to_binary/1": (ioList) => {
@@ -6539,26 +6559,23 @@ const Erlang = {
   // End list_to_bitstring/1
   // Deps: [:erlang._iolist_chunks/2]
 
-  // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  // The client version works exactly the same as list_to_atom/1.
   // Start list_to_existing_atom/1
   "list_to_existing_atom/1": (codePoints) => {
-    try {
-      return Erlang["list_to_atom/1"](codePoints);
-    } catch (error) {
-      if (HologramBoxedError.isError(error)) {
-        // Re-raise with this function's own identity - the BEAM reports the
-        // called function's frame, not the delegate's.
-        Interpreter.raiseBifError("badarg", "erlang", "list_to_existing_atom", [
-          codePoints,
-        ]);
-      }
+    const {name, error} = Erlang["_list_atom_text/1"](codePoints);
 
-      throw error;
+    const atom = error === undefined ? Erlang["_existing_atom/1"](name) : null;
+
+    if (atom === null) {
+      // The BEAM raises badarg for a name over the limit too, since no atom can have it.
+      Interpreter.raiseBifError("badarg", "erlang", "list_to_existing_atom", [
+        codePoints,
+      ]);
     }
+
+    return atom;
   },
   // End list_to_existing_atom/1
-  // Deps: [:erlang.list_to_atom/1]
+  // Deps: [:erlang._existing_atom/1, :erlang._list_atom_text/1]
 
   // Start list_to_float/1
   "list_to_float/1": (list) => {
@@ -8760,6 +8777,9 @@ const Erlang = {
         case "endian":
           return Type.atom("little");
 
+        case "max_integer":
+          return Type.maxInteger();
+
         // The runtime is sandboxed from the underlying OS. Web conventions are closest to :unix
         // (paths, etc.), and :web identifies the browser or webview.
         case "os_type":
@@ -8785,6 +8805,18 @@ const Erlang = {
       throw new HologramInterpreterError(
         `the ${Interpreter.inspect(item)} system info item is not yet implemented in Hologram`,
       );
+    }
+
+    // In bytes, like the wordsize item. Both sizes are the same on a 64-bit BEAM.
+    if (Type.isRecordTuple(item, "wordsize", 2)) {
+      const kind = Type.tupleGet(item, 1);
+
+      if (
+        Interpreter.isStrictlyEqual(kind, Type.atom("internal")) ||
+        Interpreter.isStrictlyEqual(kind, Type.atom("external"))
+      ) {
+        return Type.integer(8);
+      }
     }
 
     Interpreter.raiseBifError("badarg", "erlang", "system_info", [item]);

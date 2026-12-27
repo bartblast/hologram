@@ -2,21 +2,33 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
   @moduledoc false
 
   # Finds what a compiled function gives OTP to run: the module in a call that starts a server, like
-  # gen_server:start_link(my_server, Args, []) (see Hologram.Compiler.OtpBehaviours.start_functions/0),
-  # and the start functions of child specs, along with the module when the start function is one that
-  # starts a server itself, and with the function its args name when it takes the function to run, like
-  # proc_lib:start_link/3 (see Hologram.Compiler.MFARunners). No code calls the callbacks of the
-  # module, the start function or the function it runs. A function that a call names, rather than a
-  # child spec, is found by Hologram.Compiler.Bytecode.NamedTargets.
+  # gen_server:start_link(my_server, Args, []) (see
+  # Hologram.Compiler.OtpBehaviours.start_functions/0), the module in a tuple that makes a running
+  # server switch to it, like {change_callback_module, my_server} (see
+  # Hologram.Compiler.OtpBehaviours.switch_tuples/0), and the start functions of child specs, along
+  # with the module when the start function is one that starts a server itself, and with the function
+  # its args name when it takes the function to run, like proc_lib:start_link/3 (see
+  # Hologram.Compiler.MFARunners). No code calls the callbacks of the module, the start function or
+  # the function it runs. A function that a call names, rather than a child spec, is found by
+  # Hologram.Compiler.Bytecode.NamedTargets.
   #
-  # The module of a call comes in a register, and a child spec can be built from registers, so the
-  # scan goes through the instructions in order, keeping what each register is known to hold (see
-  # Hologram.Compiler.Bytecode.RegisterValues). A module, a start function or a restart type that
-  # comes from a variable isn't found. The arity of a start function is the one of the args in the
-  # spec: args that the supervisor adds, like a simple_one_for_one one does, aren't counted. In a
-  # literal, a child spec is found wherever it is, also in data that only looks like one, as in
-  # Hologram.Compiler.OtpChildren. One in the default value of a native record's field isn't found, since
-  # the instructions that create the record don't hold it.
+  # The module of a call comes in a register, and a child spec or a switch tuple can be built from
+  # registers, so the scan goes through the instructions in order, keeping what each register is known
+  # to hold (see Hologram.Compiler.Bytecode.RegisterValues). A module, a start function or a restart
+  # type that comes from a variable isn't found. Nor is one in a value that is built before a call or
+  # a branch and used after it, since both make the scan forget what the registers hold:
+  #
+  #     Handler = {my_handler, Id}, foo:a(), {swap_handler, [], S, Handler, []}
+  #
+  # Unlike in Hologram.Compiler.OtpChildren, the arity of a start function is the one of the args in
+  # the spec: args that the supervisor adds, like a simple_one_for_one one does, aren't counted, and a
+  # start function whose args list comes from a variable isn't found. What a start function runs is
+  # followed one level deep: the function that erlang:apply/3 runs as a start function isn't found,
+  # nor the one that a function run by a start function runs in turn. Nor is a start function written
+  # outside a child spec. A switch tuple is found wherever it is, since a helper can build it, and so
+  # is a child spec in a literal, also in data that only looks like one, as in
+  # Hologram.Compiler.OtpChildren. Either one in the default value of a native record's field isn't
+  # found, since the instructions that create the record don't hold it.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
@@ -29,6 +41,8 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
   @restarts OtpBehaviours.restarts()
 
   @start_functions OtpBehaviours.start_functions()
+
+  @switch_tuples OtpBehaviours.switch_tuples()
 
   # The BIFs that return one of their arguments or a value held in one, which can be a literal.
   @selecting_bifs [:element, :map_get, :max, :min]
@@ -47,8 +61,9 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
   ]
 
   @doc """
-  Returns the modules that the given instructions start servers with, as `{:otp, module}`, and the
-  start functions of the child specs they hold, along with the functions those run, as MFAs.
+  Returns the modules that the given instructions start servers with or make running servers switch
+  to, as `{:otp, module}`, and the start functions of the child specs they hold, along with the
+  functions those run, as MFAs.
   """
   @spec list([BeamFile.instruction()]) :: [Context.call()]
   def list(instructions) do
@@ -82,12 +97,21 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
 
   defp built_child_spec(_instruction, _known), do: []
 
-  defp literal_child_specs({:literal, term}), do: term_child_specs(term)
+  defp built_switch({:put_tuple2, _dst, {:list, [tag | _rest] = elements}}, known) do
+    case RegisterValues.value(tag, known) do
+      {:atom, tag} -> switched_module(tag, elements, known)
+      _other -> []
+    end
+  end
 
-  defp literal_child_specs({:list, operands}) when is_list(operands),
-    do: Enum.flat_map(operands, &literal_child_specs/1)
+  defp built_switch(_instruction, _known), do: []
 
-  defp literal_child_specs(_operand), do: []
+  defp literal_targets({:literal, term}), do: term_targets(term)
+
+  defp literal_targets({:list, operands}) when is_list(operands),
+    do: Enum.flat_map(operands, &literal_targets/1)
+
+  defp literal_targets(_operand), do: []
 
   # The handler of a gen_event is a module or a tuple of a module and an id.
   defp module(operand, :handler, known) do
@@ -151,6 +175,21 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
     end
   end
 
+  # The elements are operands, the tag's one included.
+  defp switched_module(tag, elements, known) do
+    key = {tag, length(elements)}
+
+    case @switch_tuples do
+      %{^key => {index, kind}} ->
+        elements
+        |> Enum.at(index)
+        |> module(kind, known)
+
+      _other_tuples ->
+        []
+    end
+  end
+
   defp targets(instruction, known)
        when elem(instruction, 0) in @call_opcodes do
     case elem(instruction, 2) do
@@ -164,47 +203,56 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
   end
 
   defp targets({:bif, name, _fail, args, _dst}, _known) when name in @selecting_bifs,
-    do: Enum.flat_map(args, &literal_child_specs/1)
+    do: Enum.flat_map(args, &literal_targets/1)
 
   defp targets(instruction, known) when elem(instruction, 0) in @value_opcodes do
     literal_targets =
       instruction
       |> Tuple.to_list()
-      |> Enum.flat_map(&literal_child_specs/1)
+      |> Enum.flat_map(&literal_targets/1)
 
-    literal_targets ++ built_child_spec(instruction, known)
+    literal_targets ++ built_child_spec(instruction, known) ++ built_switch(instruction, known)
   end
 
   defp targets(_instruction, _known), do: []
 
-  # A literal can be an improper list.
-  defp term_child_specs([head | tail]), do: term_child_specs(head) ++ term_child_specs(tail)
+  defp term_child_spec(%{start: start}), do: start_function({:literal, start}, %{})
 
-  defp term_child_specs({_id, start, restart, _shutdown, _type, _modules} = term)
-       when restart in @restarts do
-    start_function({:literal, start}, %{}) ++ term_child_specs(Tuple.to_list(term))
-  end
+  defp term_child_spec({_id, start, restart, _shutdown, _type, _modules})
+       when restart in @restarts,
+       do: start_function({:literal, start}, %{})
 
-  defp term_child_specs(term) when is_tuple(term) do
+  defp term_child_spec(_term), do: []
+
+  defp term_switch(term) when tuple_size(term) > 0 do
+    elements =
+      term
+      |> Tuple.to_list()
+      |> Enum.map(&{:literal, &1})
+
     term
-    |> Tuple.to_list()
-    |> term_child_specs()
+    |> elem(0)
+    |> switched_module(elements, %{})
   end
 
-  defp term_child_specs(term) when is_map(term) do
-    start_functions =
-      case term do
-        %{start: start} -> start_function({:literal, start}, %{})
-        _other_map -> []
-      end
+  defp term_switch(_term), do: []
 
+  # A literal can be an improper list.
+  defp term_targets([head | tail]), do: term_targets(head) ++ term_targets(tail)
+
+  defp term_targets(term) when is_tuple(term) do
     nested =
       term
-      |> Map.to_list()
-      |> term_child_specs()
+      |> Tuple.to_list()
+      |> term_targets()
 
-    start_functions ++ nested
+    term_child_spec(term) ++ term_switch(term) ++ nested
   end
 
-  defp term_child_specs(_term), do: []
+  # The keys and the values are walked on their own, since a pair of them isn't a tuple of the code.
+  defp term_targets(term) when is_map(term) do
+    term_child_spec(term) ++ term_targets(Map.keys(term)) ++ term_targets(Map.values(term))
+  end
+
+  defp term_targets(_term), do: []
 end

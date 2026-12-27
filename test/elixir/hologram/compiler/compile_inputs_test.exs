@@ -126,6 +126,16 @@ defmodule Hologram.Compiler.CompileInputsTest do
     test "names the client config", %{opts: opts} do
       assert build(opts).client_config == Compiler.client_config()
     end
+
+    test "names the given own applications in name order", %{opts: opts} do
+      own_apps_opts = Keyword.put(opts, :own_apps, [:my_app_2, :my_app_1])
+
+      assert build(own_apps_opts).own_apps == [:my_app_1, :my_app_2]
+    end
+
+    test "names the project's own applications when none are given", %{opts: opts} do
+      assert build(opts).own_apps == Enum.sort(Reflection.list_own_apps())
+    end
   end
 
   describe "dump/2 and load/1" do
@@ -311,6 +321,10 @@ defmodule Hologram.Compiler.CompileInputsTest do
       Application.put_env(:hologram, :client_stacktraces, not Hologram.client_stacktraces?())
 
       refute unchanged?(record, opts)
+    end
+
+    test "the project's own applications changed", %{opts: opts, record: record} do
+      refute unchanged?(record, Keyword.put(opts, :own_apps, [:my_app]))
     end
   end
 end

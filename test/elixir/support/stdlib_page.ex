@@ -22,6 +22,9 @@ defmodule Hologram.Test.StdlibPage do
   # other entry would become async, with its callers, when a case reaches Task.await/1.
   @case_entry {:maps, :get, 2}
 
+  # What the page itself calls before each ExUnit test, to seed the random numbers and set test_pid.
+  @ex_unit_mfas [{:erlang, :phash2, 1}, {:erlang, :self, 0}, {:rand, :seed, 2}]
+
   @page_js_path Path.join(@root, "test/javascript/support/stdlib_page.mjs")
 
   @doc """
@@ -29,9 +32,11 @@ defmodule Hologram.Test.StdlibPage do
   take names as strings and return a promise of the results as JSON (see stdlib_page.mjs):
 
     * `openScope(module, group)` - calls the init callback of the group, or of the suite when the
-      group is null. The groups and cases run until the scope is closed get the config it returns
-    * `runCase(module, name)` - runs a case with the case callbacks around it
-    * `closeScope(module, group)` - calls the end callback of the scope opened last
+      group is null. The groups and cases run until the scope is closed get the config it returns.
+      For an ExUnit module it calls the setup_all callbacks, which return the context
+    * `runCase(module, name)` - runs a case with the case callbacks around it, or an ExUnit test
+      after its setup callbacks
+    * `closeScope(module, group)` - calls the end callback of the scope opened last, if it has one
   """
   @spec build!(StdlibSuite.t(), Path.t()) :: String.t()
   def build!(suite, static_dir) do
@@ -95,7 +100,6 @@ defmodule Hologram.Test.StdlibPage do
 
     call_graph =
       CallGraph.start(
-        beam_elixir_modules: :all,
         erlang_info_plt: erlang_info_plt,
         erlang_js_dir: Path.join(@js_dir, "erlang"),
         module_info_plt: module_info_plt,
@@ -113,13 +117,25 @@ defmodule Hologram.Test.StdlibPage do
           {name, arity} <- suite.callbacks,
           do: {@case_entry, {module, name, arity}}
 
+    # What the page builds the contexts from and runs the setup callbacks with. Only the modules of an
+    # ExUnit suite have them.
+    ex_unit_edges =
+      for module <- suite.modules,
+          {:__ex_unit__, arity} <- module.module_info(:exports),
+          do: {@case_entry, {module, :__ex_unit__, arity}}
+
+    page_edges =
+      if suite.kind == :elixir, do: Enum.map(@ex_unit_mfas, &{@case_entry, &1}), else: []
+
     called_edges =
       for module <- suite.called,
           {name, arity} <- module.module_info(:exports),
           do: {@case_entry, {module, name, arity}}
 
     call_graph
-    |> CallGraph.add_edges(case_edges ++ callback_edges ++ called_edges)
+    |> CallGraph.add_edges(
+      case_edges ++ callback_edges ++ ex_unit_edges ++ page_edges ++ called_edges
+    )
     |> CallGraph.add_non_discoverable_edges()
 
     Compiler.build_reach!(call_graph, ir_plt)
@@ -143,7 +159,7 @@ defmodule Hologram.Test.StdlibPage do
     Compiler.build_missing_ir!(ir_plt, ir_modules)
 
     functions_js =
-      Compiler.build_page_js(mfas, ir_plt, PLT.start(supervisor: sup), mfa_sets,
+      Compiler.build_page_js(mfas, ir_plt, mfa_sets,
         erlang_info_plt: erlang_info_plt,
         js_dir: @js_dir,
         module_info_plt: module_info_plt
@@ -212,7 +228,8 @@ defmodule Hologram.Test.StdlibPage do
 
     const run = {
       callbacks: #{Jason.encode!(callbacks)},
-      configs: [#{case_arg_js(suite.kind)}],
+      configs: #{initial_configs_js(suite.kind)},
+      kind: #{Jason.encode!(suite.kind)},
     };
 
     globalThis.closeScope = (module, group) => closeScope(run, module, group);
@@ -221,7 +238,8 @@ defmodule Hologram.Test.StdlibPage do
     """
   end
 
-  # What a case needs at least: a Common Test config or an ExUnit context.
-  defp case_arg_js(:elixir), do: "Type.map([])"
-  defp case_arg_js(:otp), do: "Type.list([])"
+  # A Common Test suite starts with an empty config. An ExUnit module's context is built when its scope
+  # is opened.
+  defp initial_configs_js(:elixir), do: "[]"
+  defp initial_configs_js(:otp), do: "[Type.list([])]"
 end

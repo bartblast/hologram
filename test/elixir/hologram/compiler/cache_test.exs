@@ -69,7 +69,7 @@ defmodule Hologram.Compiler.CacheTest do
 
     put_data_layer(data_layer_state())
     put_encoding_inputs(%{async_mfas: MapSet.new(), client_stacktraces?: true})
-    put_module_metadata(%{Module1 => %{app: :hologram, file: "lib/module_1.ex"}})
+    put_module_metadata(%{Module1 => %{app: :hologram}})
 
     put_page(
       Module1,
@@ -104,7 +104,7 @@ defmodule Hologram.Compiler.CacheTest do
       fn -> put_chunks(chunks_state_reading(%{})) end,
       fn -> put_data_layer(data_layer_state()) end,
       fn -> put_encoding_inputs(%{async_mfas: MapSet.new(), client_stacktraces?: true}) end,
-      fn -> put_module_metadata(%{Module1 => %{app: :hologram, file: "lib/module_1.ex"}}) end,
+      fn -> put_module_metadata(%{Module1 => %{app: :hologram}}) end,
       fn -> put_pending_pages([Module1]) end,
       fn ->
         put_runtime(%{
@@ -177,20 +177,17 @@ defmodule Hologram.Compiler.CacheTest do
       assert PLT.get(ir_plt, Module1) == {:ok, :ir_1}
     end
 
-    test "keeps the encode PLT and the encoding inputs" do
-      %{encode_plt: encode_plt} = get()
-      PLT.put(encode_plt, {Module1, :fun_1, 0}, "js")
+    test "keeps the encoding inputs" do
       encoding_inputs = %{async_mfas: MapSet.new(), client_stacktraces?: true}
       put_encoding_inputs(encoding_inputs)
 
       clear_module_infos()
 
-      assert %{encode_plt: ^encode_plt, encoding_inputs: ^encoding_inputs} = get()
-      assert PLT.get(encode_plt, {Module1, :fun_1, 0}) == {:ok, "js"}
+      assert %{encoding_inputs: ^encoding_inputs} = get()
     end
 
     test "keeps the module metadata" do
-      module_metadata = %{Module1 => %{app: :hologram, file: "lib/module_1.ex"}}
+      module_metadata = %{Module1 => %{app: :hologram}}
       put_module_metadata(module_metadata)
 
       clear_module_infos()
@@ -397,7 +394,7 @@ defmodule Hologram.Compiler.CacheTest do
       assert dump_compile_state(path, false) == :written
 
       assert read_compile_state_dump(path) ==
-               {1,
+               {3,
                 %{
                   app_versions: [hologram: "1.0.0"],
                   bundle_inputs: %{client_stacktraces?: true},
@@ -421,7 +418,7 @@ defmodule Hologram.Compiler.CacheTest do
                       "/app/assets/js/page.mjs",
                       "/app/assets/js/runtime.mjs"
                     ]),
-                  module_metadata: %{Module1 => %{app: :hologram, file: "lib/module_1.ex"}},
+                  module_metadata: %{Module1 => %{app: :hologram}},
                   pages: %{
                     Module1 => %{
                       bundle_info: %{
@@ -452,7 +449,7 @@ defmodule Hologram.Compiler.CacheTest do
 
       dump_compile_state(path, false)
 
-      {1, compile_state} = read_compile_state_dump(path)
+      {3, compile_state} = read_compile_state_dump(path)
       refute Map.has_key?(compile_state, :page_mfas)
     end
 
@@ -480,7 +477,7 @@ defmodule Hologram.Compiler.CacheTest do
 
       assert dump_compile_state(path, false) == :written
 
-      {1, compile_state} = read_compile_state_dump(path)
+      {3, compile_state} = read_compile_state_dump(path)
       assert compile_state.pending_pages == MapSet.new([Module3])
     end
 
@@ -490,7 +487,7 @@ defmodule Hologram.Compiler.CacheTest do
       File.write!(path, "stale")
 
       assert dump_compile_state(path, true) == :written
-      assert {1, _compile_state} = read_compile_state_dump(path)
+      assert {3, _compile_state} = read_compile_state_dump(path)
     end
 
     test "creates the path's directory", %{path: path} do
@@ -510,25 +507,21 @@ defmodule Hologram.Compiler.CacheTest do
              |> Path.dirname()
              |> File.ls!() == ["compile_state.bin"]
 
-      assert {1, _compile_state} = read_compile_state_dump(path)
+      assert {3, _compile_state} = read_compile_state_dump(path)
     end
   end
 
   describe "forget_bundles/0" do
-    test "empties the page states, the MFA lists and the encode PLT, and keeps their processes" do
-      %{encode_plt: encode_plt, page_mfas_plt: page_mfas_plt, pages_plt: pages_plt} = get()
+    test "empties the page states and the MFA lists, and keeps their processes" do
+      %{page_mfas_plt: page_mfas_plt, pages_plt: pages_plt} = get()
       put_page(Module1, %{bundle_info: %{digest: "a", js_inputs: %{}}, modules: MapSet.new()}, [])
-      PLT.put(encode_plt, {Module1, :fun_1, 0}, "js")
 
       assert forget_bundles() == :ok
 
-      assert %{encode_plt: ^encode_plt, page_mfas_plt: ^page_mfas_plt, pages_plt: ^pages_plt} =
-               get()
+      assert %{page_mfas_plt: ^page_mfas_plt, pages_plt: ^pages_plt} = get()
 
-      assert Process.alive?(encode_plt.pid)
       assert Process.alive?(page_mfas_plt.pid)
       assert Process.alive?(pages_plt.pid)
-      assert PLT.keys(encode_plt) == []
       assert PLT.keys(page_mfas_plt) == []
       assert PLT.keys(pages_plt) == []
     end
@@ -578,7 +571,7 @@ defmodule Hologram.Compiler.CacheTest do
       put_app_versions(hologram: "1.0.0")
       bundle_inputs = %{client_stacktraces?: true}
       put_bundle_inputs(bundle_inputs)
-      module_metadata = %{Module1 => %{app: :hologram, file: "lib/module_1.ex"}}
+      module_metadata = %{Module1 => %{app: :hologram}}
       put_module_metadata(module_metadata)
 
       forget_bundles()
@@ -631,7 +624,6 @@ defmodule Hologram.Compiler.CacheTest do
                data_layer: nil,
                dumped_at: nil,
                editable_modules: nil,
-               encode_plt: %PLT{} = encode_plt,
                encoding_inputs: nil,
                erlang_info_plt: %PLT{} = erlang_info_plt,
                ir_plt: %PLT{} = ir_plt,
@@ -649,7 +641,6 @@ defmodule Hologram.Compiler.CacheTest do
 
       assert CallGraph.vertices(call_graph) == []
       assert call_graph.erlang_info_plt == erlang_info_plt
-      assert PLT.keys(encode_plt) == []
       assert PLT.keys(erlang_info_plt) == []
       assert PLT.keys(ir_plt) == []
       assert PLT.keys(module_info_plt) == []
@@ -660,7 +651,6 @@ defmodule Hologram.Compiler.CacheTest do
     test "returns the same call graph and PLTs on every call" do
       %{
         call_graph: call_graph,
-        encode_plt: encode_plt,
         erlang_info_plt: erlang_info_plt,
         ir_plt: ir_plt,
         module_info_plt: module_info_plt,
@@ -670,7 +660,6 @@ defmodule Hologram.Compiler.CacheTest do
 
       assert %{
                call_graph: ^call_graph,
-               encode_plt: ^encode_plt,
                erlang_info_plt: ^erlang_info_plt,
                ir_plt: ^ir_plt,
                module_info_plt: ^module_info_plt,
@@ -797,7 +786,7 @@ defmodule Hologram.Compiler.CacheTest do
                data_layer: data_layer,
                encoding_inputs: %{async_mfas: async_mfas, client_stacktraces?: true},
                js_input_paths: js_input_paths,
-               module_metadata: %{Module1 => %{app: :hologram, file: "lib/module_1.ex"}},
+               module_metadata: %{Module1 => %{app: :hologram}},
                pages_plt: pages_plt,
                pending_pages: pending_pages,
                runtime: %{
@@ -888,11 +877,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {1, compile_state} = read_compile_state_dump(path)
+      {3, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({1, Map.delete(compile_state, :chunks)})
+        SerializationUtils.serialize({3, Map.delete(compile_state, :chunks)})
       )
 
       stop_cache()
@@ -908,11 +897,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {1, compile_state} = read_compile_state_dump(path)
+      {3, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({1, Map.delete(compile_state, :data_layer)})
+        SerializationUtils.serialize({3, Map.delete(compile_state, :data_layer)})
       )
 
       stop_cache()
@@ -928,11 +917,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {1, compile_state} = read_compile_state_dump(path)
+      {3, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({1, Map.delete(compile_state, :template_refs)})
+        SerializationUtils.serialize({3, Map.delete(compile_state, :template_refs)})
       )
 
       stop_cache()
@@ -942,11 +931,27 @@ defmodule Hologram.Compiler.CacheTest do
       assert template_modules == %{Module1 => MapSet.new()}
     end
 
+    # The page states of a version 1 dump don't tell about atoms, and its runtime state has no body
+    # atoms.
     test "a dump of another version is not loaded", %{path: path} do
-      File.write!(
-        path,
-        SerializationUtils.serialize({0, %{pending_pages: MapSet.new([Module2])}})
-      )
+      put_full_state()
+      dump_compile_state(path, false)
+
+      {_version, compile_state} = read_compile_state_dump(path)
+
+      old_pages =
+        Map.new(compile_state.pages, fn {page, page_state} ->
+          {page, Map.drop(page_state, [:lists_atoms?, :looks_up_atoms?])}
+        end)
+
+      old_compile_state = %{
+        compile_state
+        | pages: old_pages,
+          runtime: Map.delete(compile_state.runtime, :body_atoms)
+      }
+
+      File.write!(path, SerializationUtils.serialize({1, old_compile_state}))
+      stop_cache()
 
       put_pending_pages([Module1])
 
@@ -1029,7 +1034,7 @@ defmodule Hologram.Compiler.CacheTest do
   end
 
   test "put_module_metadata/1" do
-    module_metadata = %{Module1 => %{app: :hologram, file: "lib/module_1.ex"}}
+    module_metadata = %{Module1 => %{app: :hologram}}
 
     assert put_module_metadata(module_metadata) == :ok
     assert %{module_metadata: ^module_metadata} = get()
@@ -1094,12 +1099,6 @@ defmodule Hologram.Compiler.CacheTest do
   end
 
   describe "reset/0" do
-    test "starts a call graph that builds every Elixir module from its BEAM file" do
-      assert reset() == :ok
-
-      assert get().call_graph.beam_elixir_modules == :all
-    end
-
     test "stops the kept call graph and starts an empty one" do
       old_call_graph = get().call_graph
       CallGraph.add_vertex(old_call_graph, {Module1, :fun_1, 0})
@@ -1113,19 +1112,11 @@ defmodule Hologram.Compiler.CacheTest do
       assert CallGraph.vertices(new_call_graph) == []
     end
 
-    test "stops the kept encode PLT and starts an empty one, and forgets the encoding inputs" do
-      old_encode_plt = get().encode_plt
-      PLT.put(old_encode_plt, {Module1, :fun_1, 0}, "js")
+    test "forgets the encoding inputs" do
       put_encoding_inputs(%{async_mfas: MapSet.new(), client_stacktraces?: true})
 
       assert reset() == :ok
-
-      %{encode_plt: new_encode_plt, encoding_inputs: encoding_inputs} = get()
-
-      refute Process.alive?(old_encode_plt.pid)
-      assert new_encode_plt.table_ref != old_encode_plt.table_ref
-      assert PLT.keys(new_encode_plt) == []
-      assert encoding_inputs == nil
+      assert get().encoding_inputs == nil
     end
 
     test "stops the kept Erlang info PLT and starts an empty one, which the new call graph holds" do
@@ -1190,7 +1181,7 @@ defmodule Hologram.Compiler.CacheTest do
       put_app_versions(hologram: "1.0.0")
       put_bundle_inputs(%{client_stacktraces?: true})
       put_data_layer(data_layer_state())
-      put_module_metadata(%{Module1 => %{app: :hologram, file: "lib/module_1.ex"}})
+      put_module_metadata(%{Module1 => %{app: :hologram}})
       put_template_modules(%{Module1 => MapSet.new()})
       put_template_refs(%{Module1 => {:ref, :search, 0}})
       put_page(Module1, %{bundle_info: %{digest: "a", js_inputs: %{}}, modules: MapSet.new()}, [])
@@ -1237,7 +1228,6 @@ defmodule Hologram.Compiler.CacheTest do
   test "terminate/2" do
     %{
       call_graph: call_graph,
-      encode_plt: encode_plt,
       ir_plt: ir_plt,
       module_info_plt: module_info_plt,
       page_mfas_plt: page_mfas_plt,
@@ -1247,7 +1237,6 @@ defmodule Hologram.Compiler.CacheTest do
     GenServer.stop(Cache)
 
     refute Process.alive?(call_graph.pid)
-    refute Process.alive?(encode_plt.pid)
     refute Process.alive?(ir_plt.pid)
     refute Process.alive?(module_info_plt.pid)
     refute Process.alive?(page_mfas_plt.pid)

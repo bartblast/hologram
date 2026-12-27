@@ -10,9 +10,10 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Commons.PLT
   alias Hologram.Commons.ProcessUtils
   alias Hologram.Commons.StringUtils
+  alias Hologram.Compiler
   alias Hologram.Compiler.AST
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Context
-  alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.IR
   alias Hologram.Component
   alias Hologram.DatabaseError
@@ -30,6 +31,7 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Realtime
+  alias Hologram.Reflection
   alias Hologram.Server
   alias Hologram.Sync.Catchup
   alias Hologram.Sync.Rules
@@ -38,10 +40,6 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Template.Renderer.Env
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Entity.Module54
-
-  # See Hologram.Compiler.IR: `%Context{}` defaults read as concrete MapSets and won't unify
-  # with the opaque `MapSet.t()` in the specs these helpers delegate to / pass into.
-  @dialyzer :no_opaque
 
   defdelegate ast(code), to: AST, as: :for_code
   defdelegate clean_dir(file_path), to: FileUtils, as: :recreate_dir
@@ -114,6 +112,23 @@ defmodule Hologram.Test.Helpers do
   @spec build_component_struct() :: Component.t()
   def build_component_struct do
     %Component{}
+  end
+
+  @doc """
+  Builds the call graph of every module the given IR PLT holds from their BEAM files, as a build
+  does, with the given module info PLT as its module facts. A build grows its graph only by the
+  modules the pages and the runtime reach, and by the Erlang ones among them, which this one lacks.
+  """
+  @spec build_project_call_graph(PLT.t(), PLT.t()) :: CallGraph.t()
+  def build_project_call_graph(ir_plt, module_info_plt) do
+    [
+      erlang_info_plt: PLT.start(),
+      erlang_js_dir: Path.join([Reflection.root_dir(), "assets", "js", "erlang"]),
+      module_info_plt: module_info_plt
+    ]
+    |> CallGraph.start()
+    |> CallGraph.add_non_discoverable_edges()
+    |> Compiler.build_graph_modules!(ir_plt, PLT.keys(ir_plt))
   end
 
   @doc """
@@ -218,16 +233,6 @@ defmodule Hologram.Test.Helpers do
     after
       Enum.each(mfas, &:erlang.trace_pattern(&1, false, [:call_count]))
     end
-  end
-
-  @doc """
-  Encodes the given Elixir source code to JavaScript.
-  """
-  @spec encode_code(String.t(), Context.t()) :: String.t()
-  def encode_code(code, context \\ %Context{}) do
-    code
-    |> ir(context)
-    |> Encoder.encode_ir(context)
   end
 
   @doc """
@@ -361,21 +366,6 @@ defmodule Hologram.Test.Helpers do
       Connection.query(insert_sql, params)
 
     %{seq: seq, server_written_at: server_written_at, transaction_id: transaction_id}
-  end
-
-  @doc """
-  Encodes Elixir source code to JavaScript source code.
-
-  ## Examples
-
-      iex> js("[1, :abc]")
-      "Type.list([Type.integer(1), Type.atom(\"abc\")])"
-  """
-  @spec js(String.t()) :: String.t()
-  def js(code) do
-    code
-    |> ir(%Context{})
-    |> Encoder.encode_ir(%Context{})
   end
 
   @doc """

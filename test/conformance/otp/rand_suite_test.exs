@@ -3,31 +3,26 @@ defmodule Hologram.Conformance.OTP.RandSuiteTest do
 
   test "rand_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "rand_SUITE"}, tmp_dir,
-      # reference draws numbers from every generator for about 20 seconds, and longer on CI.
+      # reference, and on OTP 29 interval_int too, draw numbers for about 20 seconds, and longer
+      # on CI.
       case_timeout: 50_000,
       failing:
         [
-          {"calls ct:timetrap/1, which the client doesn't have",
-           [
-             :stats_standard_normal,
-             :stats_standard_normal_box_muller,
-             :stats_standard_normal_box_muller_2
-           ]},
           {"asks the code server, which the client doesn't have (#2318), for the module's docs, " <>
-             "and past that needs its BEAM file, which the browser doesn't have", [:doctests]},
-          {"needs the hashes and ciphers of :crypto, which the client doesn't have yet (#2863)",
-           [:short_jump]}
+             "and past that needs its BEAM file, which the browser doesn't have", [:doctests]}
         ] ++
           from_otp(29, [
             {"expects a draw without a seed to store one, which the client's port of rand:uniform/0 " <>
                "doesn't do by design", [:seed]},
             {"overflows the browser's stack until compiled code can pause (#2304)",
-             [:exsp_jump_api, :exsp_next_api, :mwc59_api, :splitmix64_next_api]},
-            {"overflows the browser's stack until compiled code can pause (#2304), and past that " <>
-               "needs the hashes and ciphers of :crypto, which the client doesn't have yet (#2863)",
-             [:interval_float, :shuffle_reference]},
-            {"needs the hashes and ciphers of :crypto, which the client doesn't have yet (#2863)",
-             [:bytes_count, :initial_jump, :interval_int]}
+             [
+               :exsp_jump_api,
+               :exsp_next_api,
+               :interval_float,
+               :mwc59_api,
+               :shuffle_reference,
+               :splitmix64_next_api
+             ]}
           ]),
       not_run:
         [
@@ -39,6 +34,8 @@ defmodule Hologram.Conformance.OTP.RandSuiteTest do
              :basic_stats_uniform_1,
              :basic_stats_uniform_2
            ]},
+          {"draws about 4 million numbers, which can take longer than a case may run on CI",
+           [:short_jump]},
           {"is a benchmark", [:measure]}
         ] ++
           from_otp(29, [

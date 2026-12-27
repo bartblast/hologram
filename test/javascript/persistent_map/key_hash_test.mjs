@@ -35,7 +35,7 @@ function assertSame(term1, term2) {
 }
 
 function capture(module, fun, arity) {
-  return Type.functionCapture(module, fun, arity, [], context);
+  return Type.functionCapture(module, fun, arity, context);
 }
 
 function compiled(module, index, oldUniq, env, arity = 1, newUniq = null) {
@@ -220,14 +220,12 @@ describe("KeyHash", () => {
             "Elixir.MyModule",
             "my_fun",
             2,
-            [],
             contextFixture({module: "Elixir.ModuleA"}),
           ),
           Type.functionCapture(
             "Elixir.MyModule",
             "my_fun",
             2,
-            [],
             contextFixture({module: "Elixir.ModuleB"}),
           ),
         );
@@ -245,12 +243,6 @@ describe("KeyHash", () => {
           compiled("Elixir.MyModule", 0, 123, [], 1, Type.bitstring("a")),
           compiled("Elixir.MyModule", 0, 123, [], 1, Type.bitstring("a")),
         );
-      });
-
-      it("the same non-capture fun", () => {
-        const fun = Type.anonymousFunction(0, [], context);
-
-        assertSame(fun, fun);
       });
     });
 
@@ -382,13 +374,6 @@ describe("KeyHash", () => {
         );
       });
 
-      it("different non-capture funs", () => {
-        assertDifferent(
-          Type.anonymousFunction(0, [], context),
-          Type.anonymousFunction(0, [], context),
-        );
-      });
-
       it("ports with BigInt IDs that differ only in the low 32 bits", () => {
         assertDifferent(
           Type.port("nonode@nohost", [2n ** 60n + 1n, 0]),
@@ -408,6 +393,15 @@ describe("KeyHash", () => {
           Type.reference("nonode@nohost", 0, [3, 2, 1]),
           Type.reference("nonode@nohost", 1, [3, 2, 1]),
         );
+      });
+
+      // The references are equal (see KeyHash.#feedReference).
+      it("references with different numbers of trailing zero ID words, copying the BEAM's quirk", () => {
+        const ref1 = Type.reference("nonode@nohost", 0, [5]);
+        const ref2 = Type.reference("nonode@nohost", 0, [5, 0]);
+
+        assertDifferent(ref1, ref2);
+        assertDifferent(tuple([ref1]), tuple([ref2]));
       });
 
       it("maps with swapped values", () => {

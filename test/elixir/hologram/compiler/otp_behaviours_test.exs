@@ -137,6 +137,10 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
     assert restarts() == [:permanent, :temporary, :transient]
   end
 
+  test "server_handlers/0" do
+    assert server_handlers() == [command: 3, init: 3]
+  end
+
   describe "start_functions/0" do
     test "lists functions that exist, each with the index of one of its arguments" do
       for {{module, function, arity} = mfa, {index, _kind}} <- start_functions() do
@@ -165,5 +169,14 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
         assert {module, name, Enum.sort(exported)} == {module, name, Enum.sort(arities)}
       end
     end
+  end
+
+  test "switch_tuples/0" do
+    assert switch_tuples() == %{
+             {:change_callback_module, 2} => {1, :module},
+             {:push_callback_module, 2} => {1, :module},
+             {:swap_handler, 5} => {3, :handler},
+             {:swap_handler, 6} => {4, :handler}
+           }
   end
 end

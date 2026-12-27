@@ -88,9 +88,21 @@ defmodule Hologram.Compiler.OtpBehaviours do
     {Supervisor, :start_link, 3} => {0, :module}
   }
 
-  # What the argument of a start function holds: the module, a gen_event handler, which is the module
-  # or a tuple of the module and an id, or the {handler, args} tuple of a handler that replaces another.
-  @type start_argument :: :handler | :module | :new_handler
+  # The tuples that make a running server call another module, when a callback returns them or, for a
+  # gen_statem, enter_loop takes them as actions. Their tags and sizes are specific enough to tell them
+  # apart from other data.
+  @switch_tuples %{
+    {:change_callback_module, 2} => {1, :module},
+    {:push_callback_module, 2} => {1, :module},
+    {:swap_handler, 5} => {3, :handler},
+    # The result of a gen_event's handle_call/2, which has the reply too.
+    {:swap_handler, 6} => {4, :handler}
+  }
+
+  # What the argument of a start function or the element of a switch tuple holds: the module, a
+  # gen_event handler, which is the module or a tuple of the module and an id, or the {handler, args}
+  # tuple of a handler that replaces another.
+  @type module_holder :: :handler | :module | :new_handler
 
   @doc """
   Returns the functions among the given exports of a module that the OTP behaviours among the given
@@ -121,11 +133,26 @@ defmodule Hologram.Compiler.OtpBehaviours do
   def restarts, do: @restarts
 
   @doc """
+  Returns the functions of a page or a component that run on the server only, as `{name, arity}` tuples.
+  """
+  @spec server_handlers() :: [{atom, arity}]
+  def server_handlers, do: @server_handlers
+
+  @doc """
   Returns the functions that take a module whose callbacks OTP then calls, each with the index of the
   argument that holds the module and what that argument is.
   """
-  @spec start_functions() :: %{mfa => {non_neg_integer, start_argument}}
+  @spec start_functions() :: %{mfa => {non_neg_integer, module_holder}}
   def start_functions, do: @start_functions
+
+  @doc """
+  Returns the tuples that make a running server call the callbacks of another module, when one of its
+  callbacks returns them or `:gen_statem.enter_loop/5,6` takes them, on their own or in a list of
+  actions. They are given as `{tag, size}`, each with the index of the element that holds the module
+  and what that element is.
+  """
+  @spec switch_tuples() :: %{{atom, pos_integer} => {pos_integer, module_holder}}
+  def switch_tuples, do: @switch_tuples
 
   # A gen_statem calls the function named after its current state, and the states are only known at
   # runtime, so every exported function of arity 3 counts as one. A macro is exported too, but it

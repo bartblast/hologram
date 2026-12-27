@@ -32,8 +32,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   end
 
   # A port of another node
-  defp remote_port do
-    :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
+  defp remote_port(node \\ :a@host) do
+    name = Atom.to_string(node)
+
+    :erlang.binary_to_term(<<131, 120, 119, byte_size(name), name::binary, 5::64, 7::32>>)
+  end
+
+  # A reference of another node
+  defp remote_ref(node \\ :a@host) do
+    name = Atom.to_string(node)
+
+    :erlang.binary_to_term(
+      <<131, 90, 3::16, 119, byte_size(name), name::binary, 7::32, 3::32, 2::32, 1::32>>
+    )
   end
 
   # For a process other than the caller, the BEAM returns a reference and sends the answer. The client
@@ -1988,6 +1999,139 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
       refute_more_messages()
     end
+  end
+
+  describe "term_type/1" do
+    defp assert_term_type(term, expected) do
+      type =
+        term
+        |> wrap_term()
+        |> :erts_internal.term_type()
+
+      assert type == expected
+    end
+
+    test "atom" do
+      assert_term_type(:abc, :atom)
+    end
+
+    test "small integer" do
+      assert_term_type(42, :fixnum)
+    end
+
+    test "highest small integer" do
+      assert_term_type(2 ** 59 - 1, :fixnum)
+    end
+
+    test "lowest small integer" do
+      assert_term_type(-(2 ** 59), :fixnum)
+    end
+
+    test "lowest positive big integer" do
+      assert_term_type(2 ** 59, :bignum)
+    end
+
+    test "highest negative big integer" do
+      assert_term_type(-(2 ** 59) - 1, :bignum)
+    end
+
+    test "float" do
+      assert_term_type(1.5, :hfloat)
+    end
+
+    test "empty list" do
+      assert_term_type([], nil)
+    end
+
+    test "list" do
+      assert_term_type([1], :list)
+    end
+
+    test "improper list" do
+      assert_term_type([1 | 2], :list)
+    end
+
+    test "empty tuple" do
+      assert_term_type({}, :tuple)
+    end
+
+    test "tuple" do
+      assert_term_type({1}, :tuple)
+    end
+
+    test "empty map" do
+      assert_term_type(%{}, :flatmap)
+    end
+
+    test "map of 32 keys" do
+      assert_term_type(Map.new(1..32, &{&1, &1}), :flatmap)
+    end
+
+    test "map of 33 keys" do
+      assert_term_type(Map.new(1..33, &{&1, &1}), :hashmap)
+    end
+
+    test "fun" do
+      assert_term_type(fn -> :ok end, :fun)
+    end
+
+    test "external fun" do
+      assert_term_type(&:lists.map/2, :export)
+    end
+
+    test "empty binary" do
+      assert_term_type("", :heap_binary)
+    end
+
+    test "bitstring that isn't a binary" do
+      assert_term_type(<<5::3>>, :heap_binary)
+    end
+
+    test "bitstring of 512 bits" do
+      assert_term_type(:binary.copy("a", 64), :heap_binary)
+    end
+
+    test "bitstring of 513 bits" do
+      assert_term_type(<<0::513>>, :sub_binary)
+    end
+
+    test "local pid" do
+      assert_term_type(self(), :pid)
+    end
+
+    test "pid of another node" do
+      assert_term_type(remote_pid(), :external_pid)
+    end
+
+    test "pid of the client's node name and another creation" do
+      assert_term_type(remote_pid(node()), :external_pid)
+    end
+
+    test "local port" do
+      assert_term_type(closed_port(), :port)
+    end
+
+    test "port of another node" do
+      assert_term_type(remote_port(), :external_port)
+    end
+
+    test "port of the client's node name and another creation" do
+      assert_term_type(remote_port(node()), :external_port)
+    end
+
+    test "local reference" do
+      assert_term_type(make_ref(), :reference)
+    end
+
+    test "reference of another node" do
+      assert_term_type(remote_ref(), :external_reference)
+    end
+
+    test "reference of the client's node name and another creation" do
+      assert_term_type(remote_ref(node()), :external_reference)
+    end
+
+    # The client-only test of a native record has no counterpart here, since the BEAM crashes for one.
   end
 
   describe "time_unit/0" do

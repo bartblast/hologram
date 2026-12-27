@@ -7,9 +7,11 @@ defmodule Hologram.Compiler.MFARunners do
   # since a call on node() runs on the client. Some run it in the calling process, like timer:tc/3,
   # others in a new process, when a time is up or when the process wakes up.
   #
-  # :erlang.apply/3 is left out: the encoder replaces its calls, and erlc turns one with everything
-  # written out into a call of the function. The Elixir compiler inlines the functions of Kernel,
-  # Node and Process below to the ones of :erlang, so only calls from Erlang modules name them.
+  # :erlang.apply/3 is left out: the compiler replaces its calls, and erlc turns one with everything
+  # written out into a call of the function. Only named_functions/5 and run_calls/3 count it, since a
+  # call that is itself named as data stays one of :erlang.apply/3. The Elixir compiler inlines the
+  # functions of Kernel, Node and Process below to the ones of :erlang, so only calls from Erlang
+  # modules name them.
 
   alias Hologram.Compiler.IR
 
@@ -179,6 +181,43 @@ defmodule Hologram.Compiler.MFARunners do
   end
 
   @doc """
+  Returns the functions that a call of the given function names, followed to any depth, and the values
+  among its arguments.
+
+  A named call with its module, its function and its args list written out names a function, whose arity
+  counts the front args. When that function runs the function its args name too, like in
+  `Task.start(:timer, :tc, [MyModule, :run, [x]])`, the ones it names are returned after it, and so on.
+  `:erlang.apply/3` counts as such a function here, also as the given one.
+
+  The values are the arguments that are left at every level, without the modules, the functions and the
+  args lists that name a function. In a named call that isn't written out, these three are values. A call
+  of any other function names nothing, and all its arguments are values.
+
+  `shape` tells what the code shows of an argument, as in `split/4`. `front_arg` stands for each front
+  arg, which the code doesn't show, so it's left out of the values.
+  """
+  @spec named_functions(module, atom, [arg], (arg -> shape(arg)), arg) :: {[mfa], [arg]}
+        when arg: term
+  def named_functions(module, function, args, shape, front_arg) do
+    {named_calls, other_args} = split_with_apply(module, function, args, shape)
+
+    {functions, values} =
+      named_calls
+      |> Enum.map(&follow_named_call(&1, shape, front_arg))
+      |> Enum.unzip()
+
+    {Enum.concat(functions), other_args ++ Enum.concat(values)}
+  end
+
+  @doc """
+  Returns the functions that a call of the given function names and the values among its arguments like
+  `named_functions/5`, for arguments that are IR.
+  """
+  @spec named_functions_ir(module, atom, [IR.t()]) :: {[mfa], [IR.t()]}
+  def named_functions_ir(module, function, args),
+    do: named_functions(module, function, args, &ir_shape/1, %IR.Variable{})
+
+  @doc """
   Returns the calls the arguments of a call of the given function may name, for arguments that are IR.
   They are those `split_ir/3` names, and also:
 
@@ -208,14 +247,39 @@ defmodule Hologram.Compiler.MFARunners do
   end
 
   @doc """
+  Puts the given number of front args in the given args list, which is IR, and returns the list the
+  named function is called with. Each one is a variable with no name, since the code doesn't show it.
+  A list that isn't written out stays as it is.
+  """
+  @spec put_front_args(IR.t(), non_neg_integer) :: IR.t()
+  def put_front_args(%IR.ListType{data: args} = list, front_args) do
+    %{list | data: List.duplicate(%IR.Variable{}, front_args) ++ args}
+  end
+
+  def put_front_args(args, _front_args), do: args
+
+  @doc """
   Returns the calls that a call may run when it's one of a function that runs the function its args
   name, for a module, a function and an args list that are IR and don't have to be written out.
 
   With all three written out, they are the ones `possible_calls/3` returns, or none when it isn't such
   a function. Otherwise it's `:unknown` when the call might be one of such a function (see
   `might_run?/3`), since then it can run any function.
+
+  `:erlang.apply/3` counts as such a function here, with no front args.
   """
   @spec run_calls(IR.t(), IR.t(), IR.t()) :: [named_call(IR.t()) | :unknown]
+  def run_calls(
+        %IR.AtomType{value: :erlang},
+        %IR.AtomType{value: :apply},
+        %IR.ListType{data: [module, function, args]}
+      ),
+      do: [{module, function, args, 0}]
+
+  def run_calls(%IR.AtomType{value: :erlang}, %IR.AtomType{value: :apply}, args) do
+    if written_value?(args), do: [], else: [:unknown]
+  end
+
   def run_calls(
         %IR.AtomType{value: module},
         %IR.AtomType{value: function},
@@ -277,6 +341,22 @@ defmodule Hologram.Compiler.MFARunners do
   """
   @spec written_value?(IR.t()) :: boolean
   def written_value?(%type{}), do: type in @no_target_types
+
+  defp follow_named_call({module, function, args_list, front_args}, shape, front_arg) do
+    case {shape.(module), shape.(function), shape.(args_list)} do
+      {{:atom, module_name}, {:atom, function_name}, {:list, args}} ->
+        all_args = List.duplicate(front_arg, front_args) ++ args
+
+        {functions, values} =
+          named_functions(module_name, function_name, all_args, shape, front_arg)
+
+        {[{module_name, function_name, length(all_args)} | functions],
+         Enum.reject(values, &(&1 == front_arg))}
+
+      _not_written_out ->
+        {[], [module, function, args_list]}
+    end
+  end
 
   defp ir_shape(%IR.AtomType{value: value}), do: {:atom, value}
 
@@ -360,6 +440,13 @@ defmodule Hologram.Compiler.MFARunners do
   end
 
   defp split_tuple(_kind, _arg_shape, arg, rest, _front_args, _shape), do: {[], [arg | rest]}
+
+  # Splits the arguments like split/4, also for :erlang.apply/3. A call of any other function names none.
+  defp split_with_apply(:erlang, :apply, [module, function, args_list], _shape),
+    do: {[{module, function, args_list, 0}], []}
+
+  defp split_with_apply(module, function, args, shape),
+    do: split(module, function, args, shape) || {[], args}
 
   defp unknown_targets(:mfa_tuples, %IR.ListType{data: elements}) do
     Enum.flat_map(elements, &unknown_targets(:mfa_tuple, &1))

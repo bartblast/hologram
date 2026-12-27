@@ -10,9 +10,12 @@ import {
   buildKeyErrorMsg,
   buildMatchErrorMsg,
   buildMultiArgumentErrorMsg,
-  buildTryClauseErrorMsg,
   buildUndefinedFunctionErrorMsg,
+  clauseFunFixture,
+  contextFixture,
+  defineFunctionFixture,
   defineRuntimeGlobals,
+  sinon,
 } from "./helpers.mjs";
 
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
@@ -573,13 +576,6 @@ describe("buildMultiArgumentErrorMsg()", () => {
   });
 });
 
-it("buildTryClauseErrorMsg()", () => {
-  const result = buildTryClauseErrorMsg(Type.atom("abc"));
-  const expected = "no try clause matching:\n\n    :abc\n";
-
-  assert.equal(result, expected);
-});
-
 describe("buildUndefinedFunctionErrorMsg", () => {
   const module = Type.alias("Aaa.Bbb");
 
@@ -598,6 +594,156 @@ describe("buildUndefinedFunctionErrorMsg", () => {
       "function Aaa.Bbb.my_fun/2 is undefined (module Aaa.Bbb is not available). Make sure the module name is correct and has been specified in full (or that an alias has been defined)";
 
     assert.equal(result, expected);
+  });
+});
+
+describe("clauseFunFixture()", () => {
+  const module = Type.alias("Aaa.ClauseFunFixture");
+
+  const clauses = [
+    {
+      params: (_context) => [Type.integer(1)],
+      guards: [],
+      body: (_context) => Type.atom("one"),
+    },
+    {
+      params: (_context) => [Type.variablePattern("x")],
+      guards: [
+        (context) => Type.boolean(Type.isAtom(context.vars.x)),
+        (context) => Type.boolean(Type.isFloat(context.vars.x)),
+      ],
+      body: (context) =>
+        Type.tuple([context.module, context.vars.x, context.vars.y]),
+    },
+  ];
+
+  const y = Type.integer(9);
+
+  const build = (name) =>
+    clauseFunFixture(1, clauses, contextFixture({module, vars: {y}}), name);
+
+  const call = (fun, arg) => Interpreter.callAnonymousFunction(fun, [arg]);
+
+  it("runs the clause whose params match", () => {
+    assert.deepStrictEqual(call(build(), Type.integer(1)), Type.atom("one"));
+  });
+
+  it("runs the clause one of whose guards is true, with the module and the vars of the given context", () => {
+    for (const arg of [Type.atom("a"), Type.float(1.5)]) {
+      assert.deepStrictEqual(call(build(), arg), Type.tuple([module, arg, y]));
+    }
+  });
+
+  it("leaves the given context as it is", () => {
+    const context = contextFixture({module, vars: {y}});
+    call(clauseFunFixture(1, clauses, context), Type.atom("a"));
+
+    assert.deepStrictEqual(context.vars, {y});
+  });
+
+  it("raises FunctionClauseError when no clause matches", () => {
+    assertBoxedError(
+      () => call(build("-my_fun/0-fun-0-"), Type.integer(2)),
+      "FunctionClauseError",
+      buildFunctionClauseErrorMsg(
+        "anonymous fn/1 in Aaa.ClauseFunFixture.my_fun/0",
+        [Type.integer(2)],
+      ),
+    );
+  });
+
+  it("builds a different fun each time", () => {
+    assert.isFalse(Interpreter.isStrictlyEqual(build(), build()));
+  });
+});
+
+describe("defineFunctionFixture()", () => {
+  const moduleProxy = () => globalThis.Elixir_Aaa_DefineFunctionFixture;
+
+  const myFun = (arg) => moduleProxy()["my_fun/1"](arg);
+
+  const define = (visibility) =>
+    defineFunctionFixture(
+      "Aaa.DefineFunctionFixture",
+      "my_fun",
+      1,
+      visibility,
+      [
+        {
+          params: (_context) => [Type.integer(1)],
+          guards: [],
+          body: (_context) => Type.atom("one"),
+        },
+        {
+          params: (_context) => [Type.variablePattern("x")],
+          guards: [
+            (context) => Type.boolean(Type.isAtom(context.vars.x)),
+            (context) => Type.boolean(Type.isFloat(context.vars.x)),
+          ],
+          body: (context) => Type.tuple([context.module, context.vars.x]),
+        },
+      ],
+    );
+
+  beforeEach(() => define("public"));
+
+  afterEach(() => {
+    delete globalThis.Elixir_Aaa_DefineFunctionFixture;
+  });
+
+  it("runs the clause whose params match", () => {
+    assert.deepStrictEqual(myFun(Type.integer(1)), Type.atom("one"));
+  });
+
+  it("runs the clause one of whose guards is true, with the module and the vars in its context", () => {
+    const module = Type.alias("Aaa.DefineFunctionFixture");
+
+    for (const arg of [Type.atom("a"), Type.float(1.5)]) {
+      assert.deepStrictEqual(myFun(arg), Type.tuple([module, arg]));
+    }
+  });
+
+  it("raises FunctionClauseError when no clause matches", () => {
+    assertBoxedError(
+      () => myFun(Type.integer(2)),
+      "FunctionClauseError",
+      buildFunctionClauseErrorMsg("Aaa.DefineFunctionFixture.my_fun/1", [
+        Type.integer(2),
+      ]),
+    );
+  });
+
+  it("exports a public function", () => {
+    assert.isTrue(moduleProxy().__exports__.has("my_fun/1"));
+  });
+
+  it("doesn't export a private function", () => {
+    delete globalThis.Elixir_Aaa_DefineFunctionFixture;
+    define("private");
+
+    assert.isFalse(moduleProxy().__exports__.has("my_fun/1"));
+  });
+});
+
+describe("defineRuntimeGlobals()", () => {
+  it("registers the names of the modules and their functions as atoms", () => {
+    const atom = sinon.spy(Type, "atom");
+
+    try {
+      defineRuntimeGlobals();
+
+      sinon.assert.calledWithExactly(atom, "erlang");
+      sinon.assert.calledWithExactly(atom, "erl_erts_errors");
+      sinon.assert.calledWithExactly(atom, "Elixir.Hologram.Router.Helpers");
+
+      // From "//2", "binary_to_atom/2" and "map@async/2".
+      sinon.assert.calledWithExactly(atom, "/");
+      sinon.assert.calledWithExactly(atom, "binary_to_atom");
+      sinon.assert.calledWithExactly(atom, "map");
+      sinon.assert.neverCalledWith(atom, "map@async");
+    } finally {
+      atom.restore();
+    }
   });
 });
 

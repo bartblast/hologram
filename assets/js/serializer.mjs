@@ -24,9 +24,12 @@ is written with the "i" prefix instead of as a raw JSON number, and a plain BigI
 the "i" prefix instead of "n" (client) or being refused (server). A reference keeps its creation
 and id words as raw JSON numbers.
 Unreleased: a tuple is a plain JavaScript array, so a plain JavaScript array is written as a tuple
-({"t":"t","d":[...]}), also inside a fun or plain object sent to the client.
+({"t":"t","d":[...]}), also inside a plain object sent to the client.
 Unreleased: a fun of a compiled Erlang module sent to the client is written with the "cf" tag, as
-its module, name, total arity, index, old index, old uniq, new uniq, uniq and env, without its code.
+its module, name, total arity, index, old index, old uniq, new uniq and env, without its code.
+Unreleased: a capture of a named function sent to the client is written with the "c" prefix, as it is
+for the server, instead of whole.
+Unreleased: a plain JavaScript function, written with the "u" prefix before, is refused.
 Unreleased: a Regex struct with a compiled pattern sent to the client is a map with the "p" key, which
 holds the parsed pattern as plain JSON (see RegexAstFormat). The key is left out when there is no
 parsed pattern, and the client then compiles the pattern from its source.
@@ -118,13 +121,11 @@ export default class Serializer {
   static _write(value, key, depth, results, walk) {
     switch (Type.typeOf(value)) {
       case "anonymous_function":
-        if (walk.destination !== "client") {
+        if (walk.destination !== "client" || value.capturedModule !== null) {
           return JSON.stringify($.#serializeFunctionCapture(value));
         }
 
-        return value.lambda === null
-          ? $.#writeObject(value, depth, results, walk)
-          : $.#writeCompiledFunction(value, depth, results, walk);
+        return $.#writeCompiledFunction(value, depth, results, walk);
 
       case "atom":
         return JSON.stringify("a" + Type.atomToString(value));
@@ -191,11 +192,11 @@ export default class Serializer {
   static #childrenOf(value, walk) {
     switch (Type.typeOf(value)) {
       case "anonymous_function":
-        if (walk.destination !== "client") return null;
+        if (walk.destination !== "client" || value.capturedModule !== null) {
+          return null;
+        }
 
-        return value.lambda === null
-          ? $.#objectChildren(value, walk)
-          : $.#compiledFunctionChildren(value, walk);
+        return $.#compiledFunctionChildren(value, walk);
 
       case "list":
         return Type.listToArray(value).map((item, index) =>
@@ -334,7 +335,6 @@ export default class Serializer {
 
     if (
       module === null &&
-      term.lambda !== null &&
       term.name !== null &&
       !(term.name.startsWith("-") && term.name.includes("/")) &&
       term.env.length === 0
@@ -372,9 +372,9 @@ export default class Serializer {
 
   // A compiled fun is written by name, since its lambda is only defined inside its module's code: the
   // deserializer looks the lambda up again. The name is null for a fun whose code the page doesn't
-  // hold (see Interpreter.resolveCompiledFun()). The arity, index, old uniq and uniq are raw numbers,
-  // and so is the old index, or null (see Type.compiledFunction()). The new uniq is a term (a
-  // binary), or null, and the env is a JSON array of terms.
+  // hold (see Interpreter.resolveCompiledFun()). The arity, index and old uniq are raw numbers, and so
+  // is the old index, or null (see Type.compiledFunction()). The new uniq is a term (a binary), or
+  // null, and the env is a JSON array of terms.
   static #writeCompiledFunction(fun, depth, results, walk) {
     if (depth === MAX_DEPTH) return DeepWalk.cut(fun, results);
 
@@ -396,10 +396,9 @@ export default class Serializer {
         : $.#writeReferenceField(fun.oldIndex, walk);
 
     const oldUniq = $.#writeReferenceField(fun.oldUniq, walk);
-    const uniq = $.#writeReferenceField(fun.uniq, walk);
     const env = fun.env.map((item, i) => writeNested(item, i));
 
-    return `{"t":"cf","m":${module},"n":${name},"a":${arity},"i":${index},"x":${oldIndex},"o":${oldUniq},"q":${newUniq},"u":${uniq},"e":[${env.join(",")}]}`;
+    return `{"t":"cf","m":${module},"n":${name},"a":${arity},"i":${index},"x":${oldIndex},"o":${oldUniq},"q":${newUniq},"e":[${env.join(",")}]}`;
   }
 
   // The values #writeCompiledFunction() writes as terms: the module, the name, the new uniq when
@@ -475,9 +474,6 @@ export default class Serializer {
 
       case "string":
         return JSON.stringify($.#serializeJsString(value, key));
-
-      case "function":
-        return JSON.stringify(`u${value}`);
 
       // A query term a page snapshot holds can carry a boolean or a BigInt as a filter's value. A
       // BigInt past 2^53 is an integer term, written as one. The server reads no plain JavaScript

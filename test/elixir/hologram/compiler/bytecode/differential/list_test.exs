@@ -5,16 +5,15 @@ defmodule Hologram.Compiler.Bytecode.Differential.ListTest do
   @moduletag :tmp_dir
 
   test "List", %{tmp_dir: tmp_dir} do
-    # to_existing_atom/1 makes the atoms that don't exist yet on the client (#2571), and decoding its
-    # results then makes them on the BEAM.
+    # What to_existing_atom/1 returns for a generated name depends on the atoms made before, which in
+    # this VM are also those of the other tests. The consistency tests of :erlang cover it.
     only = List.module_info(:exports) -- [to_existing_atom: 1, module_info: 0, module_info: 1]
 
-    assert_runs_like_beam_in_both_compilers(List, tmp_dir,
+    assert_module_runs_like_beam(List, tmp_dir,
       args: %{
         {:improper?, 1} => [[[1 | 2]]],
         {:to_integer, 2} => [[[831_843], 17]]
       },
-      ir: [known: %{{:improper?, 1} => "#1310"}],
       # The BEAM looks only at the low byte of a character.
       known: %{{:to_integer, 2} => "by design"},
       only: only,

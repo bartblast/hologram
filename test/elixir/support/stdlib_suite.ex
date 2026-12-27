@@ -19,7 +19,16 @@ defmodule Hologram.Test.StdlibSuite do
   ]
 
   @enforce_keys [:kind, :modules, :beam_dir, :cases, :callbacks]
-  defstruct [:kind, :modules, :beam_dir, :cases, :callbacks, called: [], helpers: []]
+  defstruct [
+    :kind,
+    :modules,
+    :beam_dir,
+    :cases,
+    :callbacks,
+    called: [],
+    helpers: [],
+    skipped: %{}
+  ]
 
   # A place where a group is used. A group that is used twice has two ids.
   @type group :: %{id: pos_integer, name: atom}
@@ -31,7 +40,8 @@ defmodule Hologram.Test.StdlibSuite do
   # are in source order, or in the order of all/0 for a Common Test suite. The callbacks are the ones
   # of Common Test the suite's module exports. An ExUnit test file has none. The called modules are
   # the ones the suite calls by a name known only at run time. The helpers are the modules beside a
-  # Common Test suite that it calls. They're apart from its modules, since they have no callbacks.
+  # Common Test suite that it calls. They're apart from its modules, since they have no callbacks. The
+  # skipped cases are the tests that ExUnit's tags and the test helper leave out, with the reasons.
   @type t :: %__MODULE__{
           kind: :elixir | :otp,
           modules: [module],
@@ -39,12 +49,14 @@ defmodule Hologram.Test.StdlibSuite do
           cases: [suite_case],
           callbacks: [{atom, arity}],
           called: [module],
-          helpers: [module]
+          helpers: [module],
+          skipped: %{{module, atom} => String.t()}
         }
 
   @doc """
   Compiles the ExUnit test file, together with the `test_helper.exs` beside it when there is one,
-  and the files they require.
+  and the files they require. Raises for a module with the `:parameterize` option, since its tests
+  would run once and without their parameters.
   """
   @spec compile_elixir!(Path.t(), Path.t()) :: t
   def compile_elixir!(path, beam_dir) do
@@ -61,11 +73,7 @@ defmodule Hologram.Test.StdlibSuite do
 
     Code.prepend_path(beam_dir)
 
-    modules =
-      beam_dir
-      |> Path.join("modules")
-      |> File.read!()
-      |> :erlang.binary_to_term()
+    modules = read_term!(beam_dir, "modules")
 
     cases =
       for module <- modules,
@@ -73,13 +81,23 @@ defmodule Hologram.Test.StdlibSuite do
           test <- module.__ex_unit__().tests,
           do: %{module: module, name: test.name, groups: []}
 
-    %__MODULE__{
+    suite = %__MODULE__{
       kind: :elixir,
       modules: modules,
       beam_dir: beam_dir,
       cases: cases,
-      callbacks: []
+      callbacks: [],
+      skipped: read_term!(beam_dir, "skipped")
     }
+
+    parameterized = Enum.find(modules, &parameterized?/1)
+
+    if parameterized do
+      unload(suite)
+      raise "#{inspect(parameterized)} in #{path} is parameterized, which isn't supported"
+    end
+
+    suite
   end
 
   @doc """
@@ -225,6 +243,18 @@ defmodule Hologram.Test.StdlibSuite do
         |> group_members()
         |> list_cases(%{context | path: path}, next_id + 1)
     end)
+  end
+
+  defp parameterized?(module) do
+    exports?(module, :__ex_unit__, 1) and module.__ex_unit__(:config).parameterize != nil
+  end
+
+  # Reads what the compile script wrote.
+  defp read_term!(beam_dir, name) do
+    beam_dir
+    |> Path.join(name)
+    |> File.read!()
+    |> :erlang.binary_to_term()
   end
 
   defp resolve_group({:group, name}, groups), do: List.keyfind!(groups, name, 0)

@@ -4,6 +4,7 @@ import {
   DEEP_NESTING,
   assert,
   assertBoxedError,
+  clauseFunFixture,
   contextFixture,
   deepTermFixture,
   defineRuntimeGlobals,
@@ -148,7 +149,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
 
   // A function in a pinned include spec is an ordinary Elixir function, so it arrives boxed.
   const boxedFunction = (build) =>
-    Type.anonymousFunction(
+    clauseFunFixture(
       1,
       [
         {

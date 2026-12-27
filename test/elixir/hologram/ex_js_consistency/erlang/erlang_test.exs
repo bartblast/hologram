@@ -754,6 +754,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.--(left, right) == [fun_2, %{a: 2}, {1, 2.0}, "abd"]
     end
 
+    test "long lists, references that differ only by trailing zero ID words" do
+      left = [build_ref(:a@host, 1, [5]), build_ref(:a@host, 1, [0, 5]) | Enum.to_list(1..9)]
+      right = [build_ref(:a@host, 1, [5, 0]) | Enum.to_list(1..9)]
+
+      assert :erlang.--(left, right) == [build_ref(:a@host, 1, [0, 5])]
+    end
+
     test "second list is empty" do
       assert :erlang.--([1, 2], []) == [1, 2]
     end
@@ -1624,6 +1631,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang."=:="(%{}, %{a: 1}) == false
     end
 
+    test "references that differ only by trailing zero ID words" do
+      ref_1 = build_ref(:a@host, 1, [5])
+      ref_2 = build_ref(:a@host, 1, [5, 0])
+      ref_3 = build_ref(:a@host, 1, [5, 0, 0, 0, 0])
+
+      assert :erlang."=:="(ref_1, ref_2) == true
+      assert :erlang."=:="(ref_3, ref_1) == true
+    end
+
+    test "references that differ by a non-zero ID word" do
+      ref_1 = build_ref(:a@host, 1, [5])
+      ref_2 = build_ref(:a@host, 1, [0, 5])
+      ref_3 = build_ref(:a@host, 1, [5, 1])
+
+      assert :erlang."=:="(ref_1, ref_2) == false
+      assert :erlang."=:="(ref_3, ref_1) == false
+    end
+
     # TODO: reference, function, port, list, bitstring
   end
 
@@ -2008,6 +2033,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "map keys that are an integer and a float of the same value" do
       assert :erlang.==(%{1 => :x}, %{1.0 => :x}) == false
+    end
+
+    test "references that differ only by trailing zero ID words" do
+      ref_1 = build_ref(:a@host, 1, [5])
+      ref_2 = build_ref(:a@host, 1, [5, 0])
+      ref_3 = build_ref(:a@host, 1, [5, 0, 0, 0, 0])
+
+      assert :erlang.==(ref_1, ref_2) == true
+      assert :erlang.==(ref_3, ref_1) == true
+    end
+
+    test "references that differ by a non-zero ID word" do
+      ref_1 = build_ref(:a@host, 1, [5])
+      ref_2 = build_ref(:a@host, 1, [0, 5])
+      ref_3 = build_ref(:a@host, 1, [5, 1])
+
+      assert :erlang.==(ref_1, ref_2) == false
+      assert :erlang.==(ref_3, ref_1) == false
     end
 
     # TODO: reference, function, port, bitstring
@@ -3454,10 +3497,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  # Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  # The client version works exactly the same as binary_to_atom/2.
-  # The tests cover only atoms that exist on the server and the errors both versions raise.
   describe "binary_to_existing_atom/2" do
+    test "returns an atom that exists" do
+      assert :erlang.binary_to_existing_atom("abc", :utf8) == :abc
+    end
+
+    test "raises ArgumentError if the atom doesn't exist, and doesn't make it" do
+      # No atom has the name of a new reference.
+      name = inspect(make_ref())
+
+      for encoding <- [:latin1, :unicode, :utf8, :utf8] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an already existing atom"),
+                     {:erlang, :binary_to_existing_atom, [name, encoding]}
+      end
+    end
+
     test "unicode encoding" do
       assert :erlang.binary_to_existing_atom("é", :unicode) == :é
       assert :erlang.binary_to_existing_atom("ł", :unicode) == :ł
@@ -4502,6 +4557,46 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "raises ArgumentError for MAP_EXT with duplicate keys" do
       # MAP_EXT (116) arity=2, key1=:a value=1, key2=:a value=2 (duplicate).
       binary = <<131, 116, 0, 0, 0, 2, 100, 0, 1, ?a, 97, 1, 100, 0, 1, ?a, 97, 2>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for MAP_EXT with reference keys that differ only by trailing zero ID words" do
+      # MAP_EXT (116) arity=2, the keys are NEWER_REFERENCE_EXT (90) of node a@host, Creation=1,
+      # ID words [5] and [5, 0]
+      binary =
+        <<131, 116, 2::32, 90, 1::16, 119, 6, "a@host", 1::32, 5::32, 97, 1, 90, 2::16, 119, 6,
+          "a@host", 1::32, 5::32, 0::32, 97, 2>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "decodes a map of more than 32 pairs with reference keys that differ only by trailing zero ID words" do
+      # MAP_EXT (116) arity=34, the first two keys are NEWER_REFERENCE_EXT (90) of node a@host,
+      # Creation=1, ID words [5] and [5, 0], the other ones the integers from 0 to 31
+      ref_bytes_1 = <<90, 1::16, 119, 6, "a@host", 1::32, 5::32>>
+      ref_bytes_2 = <<90, 2::16, 119, 6, "a@host", 1::32, 5::32, 0::32>>
+      integer_pairs = for i <- 0..31, into: <<>>, do: <<97, i, 97, i>>
+
+      binary =
+        <<131, 116, 34::32, ref_bytes_1::binary, 97, 1, ref_bytes_2::binary, 97, 2,
+          integer_pairs::binary>>
+
+      result = :erlang.binary_to_term(binary)
+
+      assert map_size(result) == 34
+      assert result[:erlang.binary_to_term(<<131, ref_bytes_1::binary>>)] == 1
+      assert result[:erlang.binary_to_term(<<131, ref_bytes_2::binary>>)] == 2
+    end
+
+    test "raises ArgumentError for MAP_EXT of more than 32 pairs with duplicate keys" do
+      # MAP_EXT (116) arity=34, the keys are the integers from 0 to 32 and 0 again
+      pairs = for i <- 0..33, into: <<>>, do: <<97, rem(i, 33), 97, i>>
+      binary = <<131, 116, 34::32, pairs::binary>>
 
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid external representation of a term"),
@@ -5949,6 +6044,91 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "safe, with used" do
       assert :erlang.binary_to_term(<<131, 97, 42>>, [:safe, :used]) == {42, 3}
+    end
+
+    test "safe, atoms that exist" do
+      assert :erlang.binary_to_term(<<131, 119, 3, "abc">>, [:safe]) == :abc
+      assert :erlang.binary_to_term(<<131, 104, 2, 119, 3, "abc", 97, 1>>, [:safe]) == {:abc, 1}
+    end
+
+    test "safe, refuses names that don't exist as atoms, and doesn't make them" do
+      # No atom has the name of a new reference.
+      name = inspect(make_ref())
+      size = byte_size(name)
+      unknown = <<119, size, name::binary>>
+      known = <<119, 5, "lists">>
+
+      binaries = [
+        # each atom format
+        <<131, 100, size::16, name::binary>>,
+        <<131, 115, size, name::binary>>,
+        <<131, 118, size::16, name::binary>>,
+        <<131, unknown::binary>>,
+        # a tuple's item
+        <<131, 104, 2, 97, 1, unknown::binary>>,
+        # an external fun's module and function
+        <<131, 113, unknown::binary, known::binary, 97, 2>>,
+        <<131, 113, known::binary, unknown::binary, 97, 2>>,
+        # a fun's module
+        <<131, 112, 0::32, 1, 0::128, 0::32, 0::32, unknown::binary, 97, 0, 97, 0, 103,
+          known::binary, 1::32, 0::32, 0>>,
+        # the node of a PID, a port and a reference
+        <<131, 88, unknown::binary, 1::32, 0::32, 5::32>>,
+        <<131, 120, unknown::binary, 1::64, 5::32>>,
+        <<131, 90, 1::16, unknown::binary, 5::32, 1::32>>
+      ]
+
+      for binary <- binaries do
+        assert_error ArgumentError,
+                     build_argument_error_msg(
+                       1,
+                       "invalid or unsafe external representation of a term"
+                     ),
+                     {:erlang, :binary_to_term, [binary, [:safe]]}
+      end
+
+      assert_raise ArgumentError, fn -> :erlang.binary_to_existing_atom(name, :utf8) end
+    end
+
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "safe, refuses a native record whose module, name or field doesn't exist as an atom" do
+        name = inspect(make_ref())
+        unknown = <<119, byte_size(name), name::binary>>
+        known = <<119, 5, "lists">>
+
+        binaries = [
+          <<131, 67, 0::32, 0, unknown::binary, known::binary>>,
+          <<131, 67, 0::32, 0, known::binary, unknown::binary>>,
+          <<131, 67, 1::32, 0, known::binary, known::binary, unknown::binary, 97, 1>>
+        ]
+
+        for binary <- binaries do
+          assert_error ArgumentError,
+                       build_argument_error_msg(
+                         1,
+                         "invalid or unsafe external representation of a term"
+                       ),
+                       {:erlang, :binary_to_term, [binary, [:safe]]}
+        end
+      end
+    end
+
+    test "makes an atom that doesn't exist without safe" do
+      name = inspect(make_ref())
+
+      assert_raise ArgumentError, fn -> :erlang.binary_to_existing_atom(name, :utf8) end
+
+      result = :erlang.binary_to_term(<<131, 119, byte_size(name), name::binary>>, [])
+
+      assert :erlang.binary_to_existing_atom(name, :utf8) == result
+    end
+
+    test "safe, PIDs and references of this node" do
+      for term <- [self(), make_ref()] do
+        binary = :erlang.term_to_binary(term)
+
+        assert :erlang.binary_to_term(binary, [:safe]) == term
+      end
     end
 
     # === errors ===
@@ -7988,8 +8168,139 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert error_info == %{module: :my_format_module}
     end
 
+    test "uses the last error_info when several are given" do
+      caller = fn ->
+        :erlang.error(
+          :my_reason,
+          :none,
+          wrap_term([{:error_info, %{a: 1}}, {:error_info, %{b: 1}}])
+        )
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line, error_info: error_info]} =
+               top_frame
+
+      assert error_info == %{b: 1}
+    end
+
     test "ignores options other than error_info" do
       caller = fn -> :erlang.error(:my_reason, :none, wrap_term([:my_option])) end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores tuples other than error_info" do
+      caller = fn -> :erlang.error(:my_reason, :none, wrap_term([{:bad, :tuple}])) end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info that is not a map" do
+      caller = fn -> :erlang.error(:my_reason, :none, wrap_term([{:error_info, :not_map}])) end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info given before an invalid option" do
+      caller = fn ->
+        :erlang.error(:my_reason, :none, wrap_term([{:error_info, %{a: 1}}, :bad]))
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info given after an invalid option" do
+      caller = fn ->
+        :erlang.error(:my_reason, :none, wrap_term([:bad, {:error_info, %{a: 1}}]))
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info given before error_info that is not a map" do
+      caller = fn ->
+        :erlang.error(
+          :my_reason,
+          :none,
+          wrap_term([{:error_info, %{a: 1}}, {:error_info, :not_map}])
+        )
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info given after error_info that is not a map" do
+      caller = fn ->
+        :erlang.error(
+          :my_reason,
+          :none,
+          wrap_term([{:error_info, :not_map}, {:error_info, %{a: 1}}])
+        )
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info in an improper list" do
+      caller = fn ->
+        :erlang.error(:my_reason, :none, wrap_term([{:error_info, %{a: 1}} | :x]))
+      end
 
       top_frame =
         try do
@@ -9855,6 +10166,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       fun = fn x -> x + 1 end
 
       assert :erlang.fun_info(fun, :arity) == {:arity, 1}
+    end
+
+    test "external function, refc item" do
+      assert :erlang.fun_info(&Module1.fun_1/1, :refc) == {:refc, :undefined}
+    end
+
+    test "local function just made, refc item" do
+      my_var = wrap_term(123)
+      fun = fn x -> x + my_var end
+
+      assert :erlang.fun_info(fun, :refc) == {:refc, 1}
     end
 
     test "raises ArgumentError if the first arg is not a fun" do
@@ -12480,9 +12802,50 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  # Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  # The client version works exactly the same as list_to_atom/1.
   describe "list_to_existing_atom/1" do
+    test "returns an atom that exists" do
+      assert :erlang.list_to_existing_atom(~c"abc") == :abc
+    end
+
+    test "raises ArgumentError if the atom doesn't exist, and doesn't make it" do
+      # No atom has the name of a new reference.
+      list = :erlang.ref_to_list(make_ref())
+
+      for _attempt <- 1..2 do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an already existing atom"),
+                     {:erlang, :list_to_existing_atom, [list]}
+      end
+    end
+
+    test "raises ArgumentError if the argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :list_to_existing_atom, [:abc]}
+    end
+
+    test "raises ArgumentError if the argument is an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a proper list"),
+                   {:erlang, :list_to_existing_atom, [[?a | ?b]]}
+    end
+
+    test "error frame carries args and error_info" do
+      # No atom has the name of a new reference.
+      list = :erlang.ref_to_list(make_ref())
+
+      top_frame =
+        try do
+          :erlang.list_to_existing_atom(list)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :list_to_existing_atom, [list],
+                [error_info: %{module: :erl_erts_errors}]}
+    end
+
     test "raises ArgumentError if list contains a surrogate code point" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a list of characters"),
@@ -21203,6 +21566,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:endian) == :little
     end
 
+    test "returns the max integer" do
+      # 2^4194240 is past the limit itself, so the expected value is built from its half
+      half = Bitwise.bsl(1, 4_194_239)
+      expected = half - 1 + half
+
+      # Compared outside of the assertion, which would print the whole integer on a failure
+      equal? = :erlang.system_info(:max_integer) == expected
+
+      assert equal?
+    end
+
     # Note: JS test is named "returns the emulated OTP release"
     # The client port hardcodes the newest emulated OTP release, so this test
     # fails when the server runtime gets ahead of it - bump the release in the
@@ -21219,10 +21593,30 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:wordsize) == 8
     end
 
+    test "returns the internal word size" do
+      assert :erlang.system_info({:wordsize, :internal}) == 8
+    end
+
+    test "returns the external word size" do
+      assert :erlang.system_info({:wordsize, :external}) == 8
+    end
+
     test "raises ArgumentError on non-atom item" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid system info item"),
                    {:erlang, :system_info, [123]}
+    end
+
+    test "raises ArgumentError on unknown word size kind" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid system info item"),
+                   {:erlang, :system_info, [{:wordsize, :abc}]}
+    end
+
+    test "raises ArgumentError on wordsize tuple of another size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid system info item"),
+                   {:erlang, :system_info, [{:wordsize}]}
     end
 
     test "error frame carries args and error_info" do
@@ -21309,6 +21703,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.term_to_binary(term) == binary
       assert_term_to_binary_round_trip(term)
+    end
+
+    test "references that differ only by trailing zero ID words" do
+      for binary <- [
+            <<131, 90, 1::16, 119, 6, "a@host", 1::32, 5::32>>,
+            <<131, 90, 2::16, 119, 6, "a@host", 1::32, 5::32, 0::32>>
+          ] do
+        ref = :erlang.binary_to_term(binary)
+
+        assert :erlang.term_to_binary(ref) == binary
+      end
     end
 
     test "own reference" do

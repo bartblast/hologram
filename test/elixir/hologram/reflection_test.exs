@@ -90,6 +90,15 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
+  defp in_umbrella_with_deps(dir, app, post_config, fun) do
+    project_dir = Path.join([@fixtures_dir, "umbrella_with_deps", dir])
+
+    # Nested in Hologram's own project, Mix would look the project up in Hologram's deps and find none.
+    Mix.ProjectStack.on_clean_slate(fn ->
+      Mix.Project.in_project(app, project_dir, post_config, fn _module -> fun.() end)
+    end)
+  end
+
   defp load_app_depending_on_hologram(app) do
     spec =
       {:application, app,
@@ -1622,6 +1631,33 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
+  describe "list_own_apps/0" do
+    test "leaves out Hologram" do
+      assert list_own_apps() == []
+    end
+
+    test "lists every child application in an umbrella root" do
+      load_app_depending_on_hologram(:own_app_fixture_a)
+
+      result =
+        in_umbrella_with_deps(".", :umbrella_with_deps_fixture, [app: nil], &list_own_apps/0)
+
+      assert Enum.sort(result) == [:own_app_fixture_a, :own_app_fixture_b]
+    end
+
+    test "lists a child application and its umbrella dependencies, without its path dependencies" do
+      result =
+        in_umbrella_with_deps(
+          "apps/own_app_fixture_a",
+          :own_app_fixture_a,
+          [],
+          &list_own_apps/0
+        )
+
+      assert result == [:own_app_fixture_a, :own_app_fixture_b]
+    end
+  end
+
   describe "list_pages/0" do
     test "lists the page modules of the loaded applications, sorted by name" do
       result = list_pages()
@@ -2262,59 +2298,6 @@ defmodule Hologram.ReflectionTest do
     put_env_with_cleanup(:hologram, key, :during)
 
     assert Application.fetch_env!(:hologram, key) == :during
-  end
-
-  describe "relative_source_path/1" do
-    test "project module" do
-      assert relative_source_path(Hologram.Reflection) == "lib/hologram/reflection.ex"
-    end
-
-    test "dep module" do
-      assert relative_source_path(BeamFile) == "lib/beam_file.ex"
-    end
-
-    test "Elixir standard library module" do
-      assert relative_source_path(Enum) == "lib/enum.ex"
-    end
-
-    test "module with an unrecognized source root" do
-      code = "defmodule Hologram.Test.Fixtures.Reflection.ForeignSourceModule do end"
-
-      [{module, _bytecode}] =
-        Code.compile_string(code, "/foreign/build/machine/lib/foreign_source.ex")
-
-      on_exit(fn ->
-        :code.purge(module)
-        :code.delete(module)
-      end)
-
-      assert relative_source_path(module) == "foreign_source.ex"
-    end
-  end
-
-  describe "relative_source_path/2" do
-    test "dep module" do
-      assert relative_source_path("/proj/deps/my_dep/lib/my_dep/a.ex", "/proj") ==
-               "lib/my_dep/a.ex"
-    end
-
-    test "project module" do
-      assert relative_source_path("/proj/lib/my_app/a.ex", "/proj") == "lib/my_app/a.ex"
-    end
-
-    test "Elixir standard library module" do
-      path = "/home/runner/work/elixir/elixir/lib/elixir/lib/enum.ex"
-
-      assert relative_source_path(path, "/proj") == "lib/enum.ex"
-    end
-
-    test "unrecognized source root" do
-      assert relative_source_path("/foreign/build/machine/lib/a.ex", "/proj") == "a.ex"
-    end
-
-    test "a sibling directory whose name starts with the root's name is not the root" do
-      assert relative_source_path("/proj_other/lib/a.ex", "/proj") == "a.ex"
-    end
   end
 
   describe "root_dir/0" do

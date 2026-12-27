@@ -207,18 +207,13 @@ describe("Deserializer", () => {
       });
 
       describe("function", () => {
-        beforeEach(() => {
-          ERTS.funSequence.reset();
-        });
-
         const context = contextFixture({
           module: Type.alias("MyModule"),
           vars: {x: Type.integer(10), y: Type.integer(20)},
         });
 
-        // The clauses the capture had when it was serialized are not what comes back: the
-        // deserialized capture gets one clause calling the named function, the way
-        // :erlang.make_fun/3 builds one, so that it can be called.
+        // The context the capture had when it was serialized is not what comes back: the
+        // deserialized capture gets the one :erlang.make_fun/3 gives.
         describe("capture", () => {
           const assertCapture = (
             deserialized,
@@ -228,7 +223,6 @@ describe("Deserializer", () => {
             assert.equal(deserialized.capturedModule, capturedModule);
             assert.equal(deserialized.capturedFunction, capturedFunction);
             assert.equal(deserialized.arity, 1);
-            assert.equal(deserialized.clauses.length, 1);
 
             assert.deepStrictEqual(
               deserialized.context,
@@ -249,17 +243,10 @@ describe("Deserializer", () => {
             "Enum",
             "reverse",
             1,
-            [],
             context,
           );
 
-          const erlangTerm = Type.functionCapture(
-            ":lists",
-            "sort",
-            1,
-            [],
-            context,
-          );
+          const erlangTerm = Type.functionCapture(":lists", "sort", 1, context);
 
           it("Elixir module, top-level", () => {
             const deserialized = deserialize(serialize(elixirTerm, "server"));
@@ -286,203 +273,51 @@ describe("Deserializer", () => {
 
             assertCapture(deserialized.x, ":lists", "sort");
           });
-        });
 
-        describe("non-capture", () => {
-          const term = Type.anonymousFunction(
-            1,
-            [
-              {
-                params: (_context) => [Type.variablePattern("a")],
-                guards: [
-                  (context) => Erlang["/=/2"](context.vars.a, Type.integer(1)),
-                ],
-                // prettier-ignore
-                body: (context) => { return Type.list([Type.atom("m"), context.vars.a, context.vars.x]) },
-              },
-              {
-                params: (_context) => [Type.variablePattern("a")],
-                guards: [
-                  (context) => Erlang["/=/2"](context.vars.a, Type.integer(2)),
-                ],
-                // prettier-ignore
-                body: (context) => { return Type.list([Type.atom("n"), context.vars.a, context.vars.y]) },
-              },
-            ],
-            context,
-          );
-
-          it("top-level", () => {
-            const serialized = serialize(term, "client");
-            const base = ERTS.funSequence.current();
-            const deserialized = deserialize(serialized);
-
-            assert.deepStrictEqual(deserialized, {
-              ...term,
-              clauses: deserialized.clauses,
-              uniq: base + term.uniq,
-            });
-
-            assert.equal(deserialized.clauses.length, 2);
-
-            assert.isFunction(deserialized.clauses[0].params);
-            assert.isFunction(deserialized.clauses[0].guards[0]);
-            assert.isFunction(deserialized.clauses[0].body);
-
-            assert.isFunction(deserialized.clauses[1].params);
-            assert.isFunction(deserialized.clauses[1].guards[0]);
-            assert.isFunction(deserialized.clauses[1].body);
-
-            const callResult = Interpreter.callAnonymousFunction(deserialized, [
-              Type.integer(1),
-            ]);
-
-            const expectedCallResult = Type.list([
-              Type.atom("n"),
-              Type.integer(1),
-              Type.integer(20),
-            ]);
-
-            assert.deepStrictEqual(callResult, expectedCallResult);
-          });
-
-          it("nested", () => {
-            const nestedTerm = {t: term};
-            const serialized = serialize(nestedTerm, "client");
-            const base = ERTS.funSequence.current();
-            const deserialized = deserialize(serialized);
-
-            assert.deepStrictEqual(deserialized, {
-              t: {
-                ...term,
-                clauses: deserialized.t.clauses,
-                uniq: base + term.uniq,
-              },
-            });
-
-            assert.equal(deserialized.t.clauses.length, 2);
-
-            assert.isFunction(deserialized.t.clauses[0].params);
-            assert.isFunction(deserialized.t.clauses[0].guards[0]);
-            assert.isFunction(deserialized.t.clauses[0].body);
-
-            assert.isFunction(deserialized.t.clauses[1].params);
-            assert.isFunction(deserialized.t.clauses[1].guards[0]);
-            assert.isFunction(deserialized.t.clauses[1].body);
-
-            const callResult = Interpreter.callAnonymousFunction(
-              deserialized.t,
-              [Type.integer(1)],
-            );
-
-            const expectedCallResult = Type.list([
-              Type.atom("n"),
-              Type.integer(1),
-              Type.integer(20),
-            ]);
-
-            assert.deepStrictEqual(callResult, expectedCallResult);
-          });
-
-          // A page load starts the fun sequence over, so a fun restored from a snapshot saved by
-          // an earlier page load must not share its uniq with a fun made after the restore.
-          describe("restored after a page load", () => {
-            const buildClosure = () =>
-              Type.anonymousFunction(
-                0,
-                [
-                  {
-                    params: (_context) => [],
-                    guards: [],
-                    body: (_context) => Type.atom("ok"),
-                  },
-                ],
-                context,
+          describe("client destination", () => {
+            const buildCapture = () =>
+              Interpreter.buildFunctionCapture(
+                Type.atom("erlang"),
+                Type.atom("abs"),
+                1,
               );
 
-            // Starts the fun sequence over, as a page load does, and reads the serialized value.
-            const restore = (serialized) => {
-              ERTS.funSequence.reset();
-              return deserialize(serialized);
+            const assertRestored = (restored) => {
+              assert.isTrue(
+                Interpreter.isStrictlyEqual(restored, buildCapture()),
+              );
+
+              assert.deepStrictEqual(
+                Interpreter.callAnonymousFunction(restored, [Type.integer(-5)]),
+                Type.integer(5),
+              );
             };
 
-            const assertDistinct = (restored, made) => {
-              assert.notEqual(restored.uniq, made.uniq);
-              assert.notEqual(Interpreter.compareTerms(restored, made), 0);
-
-              const map = Type.map([
-                [restored, Type.integer(1)],
-                [made, Type.integer(2)],
-              ]);
-
-              assert.equal(Type.mapSize(map), 2);
-            };
+            const restore = (term) => deserialize(serialize(term, "client"));
 
             it("top-level", () => {
-              const restored = restore(serialize(buildClosure(), "client"));
-              const made = buildClosure();
-
-              assertDistinct(restored, made);
+              assertRestored(restore(buildCapture()));
             });
 
-            it("map key", () => {
-              const fun = buildClosure();
-              const term = Type.map([[fun, Type.atom("restored")]]);
+            it("in a list", () => {
+              const restored = restore(Type.list([buildCapture()]));
 
-              const restoredMap = restore(serialize(term, "client"));
-              const [restored] = Type.mapKeys(restoredMap);
-              const made = buildClosure();
+              assertRestored(Type.listToArray(restored)[0]);
+            });
 
-              assertDistinct(restored, made);
+            it("in a map, as a key and as a value", () => {
+              const restored = restore(
+                Type.map([
+                  [Type.atom("a"), buildCapture()],
+                  [buildCapture(), Type.integer(1)],
+                ]),
+              );
 
-              const map = Type.mapPut(restoredMap, made, Type.atom("made"));
-
-              assert.equal(Type.mapSize(map), 2);
+              assertRestored(Type.mapGet(restored, Type.atom("a")));
 
               assert.deepStrictEqual(
-                Type.mapGet(map, restored),
-                Type.atom("restored"),
-              );
-            });
-
-            it("keeps the order of the restored funs", () => {
-              const f = buildClosure();
-              const g = buildClosure();
-
-              const [restoredG, restoredF] = restore(
-                serialize([g, f], "client"),
-              );
-
-              assert.equal(Interpreter.compareTerms(restoredF, restoredG), -1);
-            });
-
-            it("orders a fun made after the restore after every restored one", () => {
-              const f = buildClosure();
-              const g = buildClosure();
-
-              const restoredFuns = restore(serialize([g, f], "client"));
-              const made = buildClosure();
-
-              for (const restored of restoredFuns) {
-                assert.equal(Interpreter.compareTerms(restored, made), -1);
-              }
-            });
-
-            it("restores copies of one fun as one fun", () => {
-              const fun = buildClosure();
-              const term = [fun, Type.map([[fun, Type.atom("value")]])];
-
-              const [restored, restoredMap] = restore(
-                serialize(term, "client"),
-              );
-
-              const [restoredKey] = Type.mapKeys(restoredMap);
-
-              assert.strictEqual(restoredKey, restored);
-
-              assert.deepStrictEqual(
-                Type.mapGet(restoredMap, restored),
-                Type.atom("value"),
+                Type.mapGet(restored, buildCapture()),
+                Type.integer(1),
               );
             });
           });
@@ -490,10 +325,6 @@ describe("Deserializer", () => {
       });
 
       describe("compiled function", () => {
-        beforeEach(() => {
-          ERTS.funSequence.reset();
-        });
-
         // The lambda registry can't be emptied, so each test uses a module of its own.
         let moduleCounter = 0;
 
@@ -536,11 +367,9 @@ describe("Deserializer", () => {
           Type.integer(2),
         ]);
 
-        // Starts the fun sequence over, as a page load does, and reads the saved term.
+        // Saves the term and reads it back.
         const restore = (term) => {
           const serialized = serialize(term, "client");
-          ERTS.funSequence.reset();
-
           return deserialize(serialized);
         };
 
@@ -563,7 +392,7 @@ describe("Deserializer", () => {
           const fun = buildFun(module);
           const restored = restore(fun);
 
-          assert.deepStrictEqual(restored, {...fun, uniq: restored.uniq});
+          assert.deepStrictEqual(restored, fun);
           assert.strictEqual(restored.context.module, fun.context.module);
           assert.strictEqual(restored.lambda, fun.lambda);
         });
@@ -610,7 +439,7 @@ describe("Deserializer", () => {
 
         it("gets a null old index from a payload written without one", () => {
           const restored = deserialize(
-            `[4,{"t":"cf","m":"a${uniqueModule()}","n":null,"a":1,"i":3,"o":12345,"u":1,"e":[]}]`,
+            `[4,{"t":"cf","m":"a${uniqueModule()}","n":null,"a":1,"i":3,"o":12345,"e":[]}]`,
           );
 
           assert.isNull(restored.oldIndex);
@@ -621,7 +450,7 @@ describe("Deserializer", () => {
           defineLambda(module);
 
           const restored = deserialize(
-            `[4,{"t":"cf","m":"a${module}","n":"j-my_fun/0-fun-0-","a":3,"i":0,"o":12345,"u":1,"e":["i2","i3"]}]`,
+            `[4,{"t":"cf","m":"a${module}","n":"j-my_fun/0-fun-0-","a":3,"i":0,"o":12345,"e":["i2","i3"]}]`,
           );
 
           assert.isNull(restored.newUniq);
@@ -650,42 +479,46 @@ describe("Deserializer", () => {
           );
         });
 
-        it("gets the saved uniq added to the sequence's current value", () => {
-          const module = uniqueModule();
-          defineLambda(module);
-
-          const fun = buildFun(module);
-          const serialized = serialize(fun, "client");
-
-          ERTS.funSequence.advanceTo(100);
-
-          const restored = deserialize(serialized);
-
-          assert.equal(restored.uniq, 100 + fun.uniq);
-          assert.equal(ERTS.funSequence.current(), 100 + fun.uniq);
-        });
-
-        it("orders a fun made after the restore after the restored one", () => {
-          const module = uniqueModule();
-          defineLambda(module);
-
-          const restored = restore(buildFun(module));
-          const made = buildFun(module);
-
-          assert.isTrue(made.uniq > restored.uniq);
-        });
-
-        it("restores copies of one fun as one fun", () => {
+        it("restores two copies of one fun as equal funs", () => {
           const module = uniqueModule();
           defineLambda(module);
 
           const fun = buildFun(module);
           const [restored1, restored2] = restore([fun, fun]);
 
-          assert.strictEqual(restored1, restored2);
+          assert.isTrue(Interpreter.isStrictlyEqual(restored1, restored2));
+          assert.equal(Interpreter.compareTerms(restored1, restored2), 0);
+
+          const map = Type.map([
+            [restored1, Type.integer(1)],
+            [restored2, Type.integer(2)],
+          ]);
+
+          assert.equal(Type.mapSize(map), 1);
         });
 
-        it("restores a copy inside another fun's env as that fun", () => {
+        it("restores two different funs as different funs", () => {
+          const module = uniqueModule();
+          defineLambda(module, 0);
+          defineLambda(module, 1);
+
+          const [restored1, restored2] = restore([
+            buildFun(module, [Type.integer(1), Type.integer(2)], 0),
+            buildFun(module, [Type.integer(1), Type.integer(2)], 1),
+          ]);
+
+          assert.isFalse(Interpreter.isStrictlyEqual(restored1, restored2));
+          assert.notEqual(Interpreter.compareTerms(restored1, restored2), 0);
+
+          const map = Type.map([
+            [restored1, Type.integer(1)],
+            [restored2, Type.integer(2)],
+          ]);
+
+          assert.equal(Type.mapSize(map), 2);
+        });
+
+        it("restores a copy inside another fun's env as an equal fun", () => {
           const module = uniqueModule();
           defineLambda(module, 0);
           defineLambda(module, 1);
@@ -694,7 +527,9 @@ describe("Deserializer", () => {
           const outer = buildFun(module, [inner, Type.integer(2)], 0);
           const [restoredInner, restoredOuter] = restore([inner, outer]);
 
-          assert.strictEqual(restoredOuter.env[0], restoredInner);
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(restoredOuter.env[0], restoredInner),
+          );
         });
 
         it("gets a pending lambda when its lambda isn't registered, and runs once it is", () => {
@@ -860,6 +695,32 @@ describe("Deserializer", () => {
 
         it("nested", () => {
           testNestedDeserialization(term);
+        });
+
+        it("of more than 32 pairs, with reference keys that differ only by trailing zero ID words", () => {
+          const ref1 = Type.reference("a@host", 1, [5]);
+          const ref2 = Type.reference("a@host", 1, [5, 0]);
+
+          const pairs = [
+            [ref1, Type.atom("v1")],
+            [ref2, Type.atom("v2")],
+            ...Array.from({length: 32}, (_item, i) => [
+              Type.integer(i),
+              Type.integer(i),
+            ]),
+          ];
+
+          // Serialized by hand to give the two references first, as a map would put them in its own
+          // order.
+          const pairsJson = pairs.map((pair) =>
+            pair.map((term) => JSON.parse(serialize(term, "client"))[1]),
+          );
+
+          const map = deserialize(JSON.stringify([4, {t: "m", d: pairsJson}]));
+
+          assert.equal(Type.mapSize(map), 34);
+          assert.strictEqual(Type.mapGet(map, ref1), Type.atom("v1"));
+          assert.strictEqual(Type.mapGet(map, ref2), Type.atom("v2"));
         });
       });
 
@@ -1570,46 +1431,6 @@ describe("Deserializer", () => {
         });
       });
 
-      describe("function", () => {
-        describe("longhand syntax", () => {
-          it("top-level", () => {
-            const serialized = `[2,"ufunction (a, b) { const result = Type.integer(a + b); return result; }"]`;
-            const deserialized = deserialize(serialized);
-
-            assert.isFunction(deserialized);
-            assert.deepStrictEqual(deserialized(1, 2), Type.integer(3));
-          });
-
-          it("nested", () => {
-            const serialized = `[2,{"x":"ufunction (a, b) { const result = Type.integer(a + b); return result; }"}]`;
-            const deserialized = deserialize(serialized);
-
-            assert.deepStrictEqual(Object.keys(deserialized), ["x"]);
-            assert.isFunction(deserialized.x);
-            assert.deepStrictEqual(deserialized.x(1, 2), Type.integer(3));
-          });
-        });
-
-        describe("shorthand syntax", () => {
-          it("top-level", () => {
-            const serialized = `[2,"u(a, b) => Type.integer(a + b)"]`;
-            const deserialized = deserialize(serialized);
-
-            assert.isFunction(deserialized);
-            assert.deepStrictEqual(deserialized(1, 2), Type.integer(3));
-          });
-
-          it("nested", () => {
-            const serialized = `[2,{"x":"u(a, b) => Type.integer(a + b)"}]`;
-            const deserialized = deserialize(serialized);
-
-            assert.deepStrictEqual(Object.keys(deserialized), ["x"]);
-            assert.isFunction(deserialized.x);
-            assert.deepStrictEqual(deserialized.x(1, 2), Type.integer(3));
-          });
-        });
-      });
-
       describe("integer", () => {
         const term = 123;
 
@@ -1830,22 +1651,15 @@ describe("Deserializer", () => {
         }
       });
 
-      // Each fun adds two levels: itself and its env. So the 100th level is in the 51st fun.
       it("compiled fun", () => {
         for (const depth of [1, 50, 51, 52, 250]) {
           const fun = deepTermFixture("compiledFun", {depth});
-          const serialized = serialize(fun, "client");
-          const base = ERTS.funSequence.current();
-
-          let original = fun;
-          let result = deserialize(serialized);
+          let result = deserialize(serialize(fun, "client"));
 
           for (let i = 0; i < depth; ++i) {
-            assert.equal(result.uniq, base + original.uniq);
             assert.equal(result.name, "-f/1-fun-0-");
             assert.equal(result.env.length, 1);
 
-            original = original.env[0];
             result = result.env[0];
           }
 
@@ -1853,9 +1667,8 @@ describe("Deserializer", () => {
         }
       });
 
-      // The walk of a deep value can read the same fun twice.
-      it("copies of one fun come back as one fun with one new uniq", () => {
-        const fun = Type.anonymousFunction(0, [], contextFixture());
+      it("copies of one fun come back equal", () => {
+        const fun = deepTermFixture("compiledFun", {depth: 1});
 
         const term = [
           fun,
@@ -1863,9 +1676,7 @@ describe("Deserializer", () => {
           fun,
         ];
 
-        const serialized = serialize(term, "client");
-        const base = ERTS.funSequence.current();
-        const [first, deep, last] = deserialize(serialized);
+        const [first, deep, last] = deserialize(serialize(term, "client"));
 
         let nested = deep;
 
@@ -1873,22 +1684,19 @@ describe("Deserializer", () => {
           nested = nested[0];
         }
 
-        assert.equal(first.uniq, base + fun.uniq);
-        assert.strictEqual(nested, first);
-        assert.strictEqual(last, first);
-        assert.equal(ERTS.funSequence.current(), base + fun.uniq);
+        assert.isTrue(Interpreter.isStrictlyEqual(first, fun));
+        assert.isTrue(Interpreter.isStrictlyEqual(nested, first));
+        assert.isTrue(Interpreter.isStrictlyEqual(last, first));
       });
 
-      // An object like this isn't a collection the serializer wrote, and only its "d" is read.
+      // An object like this isn't a collection the serializer wrote, and only its "d" is read. Reading
+      // the malformed PID in its other property would raise.
       it("a collection's other properties aren't read", () => {
-        const expression = "uglobalThis.isDeserializerTestRun = true";
-
         const build = (depth) =>
-          `${'{"t":"t","d":['.repeat(depth)}{"t":"t","d":[],"x":${'{"a":'.repeat(250)}"${expression}"${"}".repeat(250)}}${"]}".repeat(depth)}`;
+          `${'{"t":"t","d":['.repeat(depth)}{"t":"t","d":[],"x":${'{"a":'.repeat(250)}"pmalformed"${"}".repeat(250)}}${"]}".repeat(depth)}`;
 
-        deserialize(`[4,${build(150)}]`);
-
-        assert.isUndefined(globalThis.isDeserializerTestRun);
+        assert.throw(() => deserialize('[4,"pmalformed"]'));
+        assert.doesNotThrow(() => deserialize(`[4,${build(150)}]`));
       });
     });
 

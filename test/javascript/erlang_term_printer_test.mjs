@@ -1002,104 +1002,66 @@ describe("ErlangTermPrinter", () => {
       });
 
       it("capture of an Elixir function", () => {
-        const fun = Type.functionCapture(
-          "Enum",
-          "map",
-          2,
-          [],
-          contextFixture(),
-        );
+        const fun = Type.functionCapture("Enum", "map", 2, contextFixture());
 
         assert.equal(printValue(fun), "fun 'Elixir.Enum':map/2");
       });
 
       it("capture of an Erlang function", () => {
-        const fun = Type.functionCapture(
-          ":lists",
-          "map",
-          2,
-          [],
-          contextFixture(),
-        );
+        const fun = Type.functionCapture(":lists", "map", 2, contextFixture());
 
         assert.equal(printValue(fun), "fun lists:map/2");
       });
 
       it("capture of an operator", () => {
-        const fun = Type.functionCapture(
-          ":erlang",
-          "+",
-          2,
-          [],
-          contextFixture(),
-        );
+        const fun = Type.functionCapture(":erlang", "+", 2, contextFixture());
 
         assert.equal(printValue(fun), "fun erlang:'+'/2");
       });
 
       it("capture with a reserved word in a name", () => {
-        const fun = Type.functionCapture(
-          ":a",
-          "after",
-          1,
-          [],
-          contextFixture(),
-        );
+        const fun = Type.functionCapture(":a", "after", 1, contextFixture());
 
         assert.equal(printValue(fun), "fun a:after/1");
       });
 
       it("capture with an at sign in a name", () => {
-        const fun = Type.functionCapture(":a@b", "x", 1, [], contextFixture());
+        const fun = Type.functionCapture(":a@b", "x", 1, contextFixture());
 
         assert.equal(printValue(fun), "fun 'a@b':x/1");
       });
 
       it("capture with an escape in a name", () => {
-        const fun = Type.functionCapture(
-          ":a",
-          "\x1b\n",
-          1,
-          [],
-          contextFixture(),
-        );
+        const fun = Type.functionCapture(":a", "\x1b\n", 1, contextFixture());
 
         assert.equal(printValue(fun), "fun a:'\\033\\n'/1");
       });
 
       it("capture with latin1 letters in a name", () => {
-        const fun = Type.functionCapture(":é", "x", 1, [], contextFixture());
+        const fun = Type.functionCapture(":é", "x", 1, contextFixture());
 
         assert.equal(printValue(fun), "fun é:x/1");
       });
 
       it("capture with a letter past latin1 in a name", () => {
-        const fun = Type.functionCapture(":a", "ā", 1, [], contextFixture());
+        const fun = Type.functionCapture(":a", "ā", 1, contextFixture());
 
         assert.equal(printValue(fun), "fun a:'ā'/1");
       });
 
-      it("anonymous function", () => {
-        const fun = Type.anonymousFunction(1, [], contextFixture());
-
-        assert.equal(
-          printValue(fun),
-          `#Fun<Elixir.MyModule.${fun.uniq}.${fun.uniq}>`,
-        );
-      });
-
       // Written byte by byte, "Ã©" would be the UTF-8 for "é".
-      it("anonymous function in a module whose name has latin1 letters", () => {
-        const fun = Type.anonymousFunction(
+      it("compiled fun in a module whose name has latin1 letters", () => {
+        const fun = Type.compiledFunction(
+          Type.alias("Ã©"),
+          "-my_fun/1-fun-0-",
           1,
+          0,
+          123,
           [],
-          contextFixture({module: "Ã©"}),
+          (x) => x,
         );
 
-        assert.equal(
-          printValue(fun),
-          `#Fun<Elixir.Ã©.${fun.uniq}.${fun.uniq}>`,
-        );
+        assert.equal(printValue(fun), "#Fun<Elixir.Ã©.0.123>");
       });
 
       it("compiled fun", () => {
@@ -1144,16 +1106,6 @@ describe("ErlangTermPrinter", () => {
         );
 
         assert.equal(printValue(fun), "#Fun<m_x.1.5>");
-      });
-
-      it("anonymous function with no module", () => {
-        const fun = Type.anonymousFunction(
-          1,
-          [],
-          contextFixture({module: null}),
-        );
-
-        assert.equal(printValue(fun), `#Fun<erl_eval.${fun.uniq}.${fun.uniq}>`);
       });
     });
 

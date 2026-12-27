@@ -1009,6 +1009,54 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
+    test "ets match, match_object, select and select_reverse with 1 arg: a bad continuation, whatever the cause" do
+      for fun <- [:match, :match_object, :select, :select_reverse],
+          error_info <- [@error_info | Enum.map([:access, :id, :type, :abc], &ets_error_info/1)] do
+        stacktrace = [{:ets, fun, [:a], error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+                 1 => "invalid continuation"
+               }
+      end
+    end
+
+    test "ets match, match_object, select and select_reverse with 1 or 3 args: an arity or improper arguments without a cause give no fragments" do
+      for fun <- [:match, :match_object, :select, :select_reverse],
+          args <- [1, 3, [:a, :a | :a]] do
+        stacktrace = [{:ets, fun, args, @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+      end
+    end
+
+    test "ets match, match_object, select and select_reverse with 3 args: the table's cause and a bad limit" do
+      access_message =
+        "the table identifier refers to an ETS table with insufficient access rights"
+
+      id_message = "the table identifier does not refer to an existing ETS table"
+      type_message = "not an atom or a table identifier"
+      spec = [{:_, [], [:"$_"]}]
+
+      # For match and match_object the second argument is a pattern, which can be any term.
+      for {table, limit, error_info, expected} <- [
+            {:my_table, 1, @error_info, %{}},
+            {:my_table, 0, @error_info, %{3 => "out of range"}},
+            {:my_table, -1, @error_info, %{3 => "out of range"}},
+            {:my_table, 1.5, @error_info, %{3 => "not an integer"}},
+            {:my_table, :a, @error_info, %{3 => "not an integer"}},
+            {:my_table, 2 ** 64, @error_info, %{}},
+            {:my_table, 1, ets_error_info(:access), %{1 => access_message}},
+            {:my_table, 1, ets_error_info(:id), %{1 => id_message}},
+            {1, 1, ets_error_info(:type), %{1 => type_message}},
+            {:my_table, 0, ets_error_info(:id), %{1 => id_message, 3 => "out of range"}}
+          ],
+          {fun, second_arg} <- [match: :a, match_object: :a, select: spec, select_reverse: spec] do
+        stacktrace = [{:ets, fun, [table, second_arg, limit], error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
     test "ets match_spec_compile: a bad match spec" do
       for {args_or_arity, expected} <- [
             {[:a], %{1 => "not a valid match specification"}},
@@ -1037,6 +1085,58 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
         stacktrace = [{:ets, fun, args_or_arity, error_info}]
 
         assert :erl_stdlib_errors.format_error(reason, stacktrace) == expected
+      end
+    end
+
+    test "ets select and select_reverse with 3 args, the match spec: a bad one" do
+      for spec <- [:a, [], [:a], [{:_, [], [:"$_"]} | :a], [{:_, [], []}], make_ref()],
+          fun <- [:select, :select_reverse] do
+        stacktrace = [{:ets, fun, [:my_table, spec, 1], @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+                 2 => "not a valid match specification"
+               }
+      end
+    end
+
+    test "ets select and select_reverse with 3 args, the match spec: a compiled one is fine" do
+      compiled_spec = :ets.match_spec_compile([{:_, [], [:"$_"]}])
+
+      for {limit, expected} <- [{1, %{}}, {0, %{3 => "out of range"}}],
+          fun <- [:select, :select_reverse] do
+        stacktrace = [{:ets, fun, [:my_table, compiled_spec, limit], @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets select and select_reverse with 3 args, the match spec: a bad one with other bad arguments" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+      spec_message = "not a valid match specification"
+
+      for {limit, error_info, expected} <- [
+            {0, @error_info, %{2 => spec_message, 3 => "out of range"}},
+            {1, ets_error_info(:id), %{1 => id_message, 2 => spec_message}},
+            {1.5, ets_error_info(:id),
+             %{1 => id_message, 2 => spec_message, 3 => "not an integer"}}
+          ],
+          fun <- [:select, :select_reverse] do
+        stacktrace = [{:ets, fun, [:my_table, :a, limit], error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    # The client gives an empty map here.
+    test "ets select and select_reverse with 3 args, the match spec: one past the system limit raises" do
+      deep = Enum.reduce(1..50_000, [], fn _index, list -> [list] end)
+
+      for fun <- [:select, :select_reverse] do
+        stacktrace = [{:ets, fun, [:my_table, [{:_, [], [deep]}], 0], ets_error_info(:id)}]
+
+        assert_raise SystemLimitError, fn ->
+          :erl_stdlib_errors.format_error(:badarg, stacktrace)
+        end
       end
     end
 
