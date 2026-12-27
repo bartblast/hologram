@@ -283,10 +283,10 @@ defmodule Hologram.Compiler.Bytecode.EtsTableListingTest do
                {:ok, named}
              ] = expected
 
-      two_rows = """
-      <1   > {1,[abc],<<197,188,195,179,197,130,196,135>>}
-      <2   > {2,[abc,abc],<<197,188,195,179,197,130,196,135>>}
-      """
+      # Not a heredoc, because a checkout on Windows gives those CRLF line breaks.
+      two_rows =
+        "<1   > {1,[abc],<<197,188,195,179,197,130,196,135>>}\n" <>
+          "<2   > {2,[abc,abc],<<197,188,195,179,197,130,196,135>>}\n"
 
       assert first_3 ==
                two_rows <>
@@ -302,11 +302,10 @@ defmodule Hologram.Compiler.Bytecode.EtsTableListingTest do
       assert String.ends_with?(all, "  ...\n#{@end_prompt}")
 
       assert narrow ==
-               """
-               <1   > {1,[abc],<<197,18  ...
-               <2   > {2,[abc,abc],<<19  ...
-               <3   > {3,[abc,abc,abc],  ...
-               """ <> "#{@continue_prompt}"
+               "<1   > {1,[abc],<<197,18  ...\n" <>
+                 "<2   > {2,[abc,abc],<<19  ...\n" <>
+                 "<3   > {3,[abc,abc,abc],  ...\n" <>
+                 "#{@continue_prompt}"
 
       assert empty == "#{@end_prompt}"
       assert named == two_rows <> "#{@end_prompt}"
