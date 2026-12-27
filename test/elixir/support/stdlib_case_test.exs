@@ -1,7 +1,15 @@
 defmodule Hologram.Test.StdlibCaseTest do
   use Hologram.Test.BasicCase, async: true
 
-  import Hologram.Test.StdlibCase, only: [before_otp: 2, from_otp: 2, problems: 3, summary: 2]
+  import Hologram.Test.StdlibCase,
+    only: [
+      before_elixir: 2,
+      before_otp: 2,
+      from_elixir: 2,
+      from_otp: 2,
+      problems: 3,
+      summary: 2
+    ]
 
   alias Hologram.Test.StdlibSources
 
@@ -27,12 +35,28 @@ defmodule Hologram.Test.StdlibCaseTest do
     %{module: MyModule2, name: :c, groups: []}
   ]
 
+  test "before_elixir/2" do
+    case_list = [{"my reason", [:a]}]
+
+    assert before_elixir("1.9.0", case_list) == []
+    assert before_elixir(System.version(), case_list) == []
+    assert before_elixir("1.1000.0", case_list) == case_list
+  end
+
   test "before_otp/2" do
     release = String.to_integer(System.otp_release())
     case_list = [{"my reason", [:a]}]
 
     assert before_otp(release + 1, case_list) == case_list
     assert before_otp(release, case_list) == []
+  end
+
+  test "from_elixir/2" do
+    case_list = [{"my reason", [:a]}]
+
+    assert from_elixir("1.9.0", case_list) == case_list
+    assert from_elixir(System.version(), case_list) == case_list
+    assert from_elixir("1.1000.0", case_list) == []
   end
 
   describe "from_otp/2" do
