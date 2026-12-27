@@ -1,5 +1,5 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-defmodule Hologram.Test.Fixtures.Query.Shape.Module6 do
+defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module11 do
   # Derived fields whose queries start at an alias and at a module attribute.
 
   use Hologram.Component

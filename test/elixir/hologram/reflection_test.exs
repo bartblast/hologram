@@ -4,7 +4,6 @@ defmodule Hologram.ReflectionTest do
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler
-  alias Hologram.Query.Shape
   alias Hologram.Test.Fixtures.Entity
   alias Hologram.Test.Fixtures.Job
   alias Hologram.Test.Fixtures.Policy
@@ -270,7 +269,7 @@ defmodule Hologram.ReflectionTest do
                protocol_functions: nil,
                implementation_for: nil,
                implemented_protocol: nil,
-               query_shapes: []
+               query_stages?: false
              } = beam_info(beam_path)
 
       assert is_integer(digest)
@@ -289,18 +288,40 @@ defmodule Hologram.ReflectionTest do
       assert %{broadcast_caller?: true} = beam_info(:code.which(module))
     end
 
-    test "module recording query shapes" do
-      module = Hologram.Test.Fixtures.Query.Shape.Module2
+    test "module calling a query stage" do
+      module = Hologram.Test.Fixtures.Compiler.QueryChains.Module7
 
-      attributes = module.__info__(:attributes)
+      assert %{query_stages?: true} = beam_info(:code.which(module))
+    end
 
-      shapes =
-        attributes
-        |> Keyword.get_values(Shape.attribute())
-        |> Enum.concat()
+    test "module calling a query stage only in a module attribute" do
+      bytecode =
+        compile_with_debug_info("""
+        defmodule QueryInAttribute do
+          import Hologram.Query
 
-      assert length(shapes) == 4
-      assert %{query_shapes: ^shapes} = beam_info(:code.which(module))
+          @recent take(Hologram.Test.Fixtures.Entity.Module2, 5)
+
+          def recent, do: @recent
+        end
+        """)
+
+      assert %{query_stages?: true} = beam_info(bytecode)
+    end
+
+    test "module calling a query stage, compiled without debug info" do
+      bytecode =
+        compile_with_debug_info("""
+        defmodule QueryWithoutDebugInfo do
+          @compile {:debug_info, false}
+
+          import Hologram.Query
+
+          def recent, do: take(Hologram.Test.Fixtures.Entity.Module2, 5)
+        end
+        """)
+
+      assert %{query_stages?: false} = beam_info(bytecode)
     end
 
     test "source path is the one the loaded module reports" do
