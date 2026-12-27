@@ -21,10 +21,10 @@ Benchmark suite executing on the following system:
     <td style="white-space: nowrap">16 GB</td>
   </tr><tr>
     <th style="white-space: nowrap">Elixir Version</th>
-    <td style="white-space: nowrap">1.20.0</td>
+    <td style="white-space: nowrap">1.20.5</td>
   </tr><tr>
     <th style="white-space: nowrap">Erlang Version</th>
-    <td style="white-space: nowrap">29.0.1</td>
+    <td style="white-space: nowrap">29.2</td>
   </tr>
 </table>
 
@@ -63,11 +63,11 @@ Run Time
 
   <tr>
     <td style="white-space: nowrap">build_app_versions/1</td>
-    <td style="white-space: nowrap; text-align: right">14.40</td>
-    <td style="white-space: nowrap; text-align: right">69.47 ms</td>
-    <td style="white-space: nowrap; text-align: right">&plusmn;1.86%</td>
-    <td style="white-space: nowrap; text-align: right">69.16 ms</td>
-    <td style="white-space: nowrap; text-align: right">79.84 ms</td>
+    <td style="white-space: nowrap; text-align: right">127.37</td>
+    <td style="white-space: nowrap; text-align: right">7.85 ms</td>
+    <td style="white-space: nowrap; text-align: right">&plusmn;71.20%</td>
+    <td style="white-space: nowrap; text-align: right">6.32 ms</td>
+    <td style="white-space: nowrap; text-align: right">32.54 ms</td>
   </tr>
 
 </table>

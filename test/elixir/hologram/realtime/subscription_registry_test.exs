@@ -77,6 +77,11 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     waiter_ref
   end
 
+  defp grants_of(instance_id) do
+    [{^instance_id, entry}] = :ets.lookup(ets_table_name(), instance_id)
+    Map.get(entry, :grants)
+  end
+
   defp replaced_at_of(instance_id) do
     [{^instance_id, entry}] = :ets.lookup(ets_table_name(), instance_id)
     Map.get(entry, :replaced_at)
@@ -452,7 +457,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
   describe "apply_deltas/5" do
     test "applies a command that started after the bindings were replaced" do
       :ok = register_connection("test-instance-id", self())
-      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id")
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id")
 
       started_at = replaced_at_of("test-instance-id") + 1
 
@@ -469,7 +474,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
     test "applies a command that started at the moment the bindings were replaced" do
       :ok = register_connection("test-instance-id", self())
-      :ok = replace_bindings("test-instance-id", [], "test-user-id")
+      replace_bindings("test-instance-id", [], "test-user-id")
 
       started_at = replaced_at_of("test-instance-id")
 
@@ -481,7 +486,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
     test "refuses a command that started before the bindings were replaced" do
       :ok = register_connection("test-instance-id", self())
-      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id")
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id")
 
       assert_receive {:sub, :room_a}
 
@@ -505,7 +510,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
     test "logs the refused deltas" do
       :ok = register_connection("test-instance-id", self())
-      :ok = replace_bindings("test-instance-id", [], "test-user-id")
+      replace_bindings("test-instance-id", [], "test-user-id")
 
       started_at = replaced_at_of("test-instance-id") - 1
 
@@ -534,7 +539,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
     test "applies ungated when started_at is nil" do
       :ok = register_connection("test-instance-id", self())
-      :ok = replace_bindings("test-instance-id", [], "test-user-id")
+      replace_bindings("test-instance-id", [], "test-user-id")
 
       assert apply_deltas("test-instance-id", [{:room_a, "page"}], [], "test-user-id", nil) ==
                {[{:room_a, "page"}], []}
@@ -699,12 +704,12 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       attach_connection(
         "test-instance-id",
-        "old-session",
-        "old-user",
+        "test-session",
+        "test-user",
         prior_pid,
         [
-          {{:room_a, "page"}, "old-user"},
-          {{:room_b, "comp_1"}, "old-user"}
+          {{:room_a, "page"}, "test-user"},
+          {{:room_b, "comp_1"}, "test-user"}
         ]
       )
 
@@ -712,21 +717,194 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       # and keep the prior canonical set.
       attach_connection(
         "test-instance-id",
-        "new-session",
-        "new-user",
+        "test-session",
+        "test-user",
         new_pid,
-        [{{:room_c, "page"}, "new-user"}]
+        [{{:room_c, "page"}, "test-user"}]
       )
 
       [{"test-instance-id", entry}] = :ets.lookup(ets_table_name(), "test-instance-id")
 
       assert entry.bindings == %{
-               {:room_a, "page"} => "old-user",
-               {:room_b, "comp_1"} => "old-user"
+               {:room_a, "page"} => "test-user",
+               {:room_b, "comp_1"} => "test-user"
              }
 
-      assert entry.session_id == "new-session"
-      assert entry.user_id == "new-user"
+      assert entry.session_id == "test-session"
+      assert entry.user_id == "test-user"
+    end
+
+    test "adds the validated bindings to the ones not granted to the session's prior user" do
+      prior_pid = spawn(fn -> Process.sleep(:infinity) end)
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      attach_connection("test-instance-id", "test-session", "old-user", prior_pid, [], 10)
+
+      replace_bindings(
+        "test-instance-id",
+        [{:room_a, "page"}, {:room_b, "page"}],
+        "old-user"
+      )
+
+      apply_deltas("test-instance-id", [{:room_d, "page"}], [], nil)
+      apply_deltas("test-instance-id", [{:room_e, "page"}], [], "new-user")
+
+      replaced_at = replaced_at_of("test-instance-id")
+
+      channels =
+        attach_connection(
+          "test-instance-id",
+          "test-session",
+          "new-user",
+          new_pid,
+          [{{:room_b, "page"}, nil}, {{:room_c, "page"}, "new-user"}],
+          20
+        )
+
+      assert Enum.sort(channels) == [:room_b, :room_c, :room_d, :room_e]
+
+      assert bindings_of("test-instance-id") == %{
+               {:room_b, "page"} => nil,
+               {:room_c, "page"} => "new-user",
+               {:room_d, "page"} => nil,
+               {:room_e, "page"} => "new-user"
+             }
+
+      assert replaced_at_of("test-instance-id") == replaced_at
+      assert switch_number_of("test-instance-id") == 20
+    end
+
+    test "ignores the validated bindings of a page left before the session's user changed" do
+      prior_pid = spawn(fn -> Process.sleep(:infinity) end)
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      attach_connection("test-instance-id", "test-session", "old-user", prior_pid, [], 20)
+
+      apply_deltas("test-instance-id", [{:room_a, "page"}], [], "old-user")
+      apply_deltas("test-instance-id", [{:room_b, "page"}], [], "new-user")
+
+      channels =
+        attach_connection(
+          "test-instance-id",
+          "test-session",
+          "new-user",
+          new_pid,
+          [{{:room_c, "page"}, "new-user"}],
+          10
+        )
+
+      assert channels == [:room_b]
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "new-user"}
+      assert switch_number_of("test-instance-id") == 20
+    end
+
+    test "takes over only the time of the last switch when the prior entry belongs to another session" do
+      test_pid = self()
+
+      prior_pid =
+        spawn(fn ->
+          receive do
+            {:close, _reason} = msg -> send(test_pid, {:prior_received, msg})
+          end
+        end)
+
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      attach_connection("test-instance-id", "session-1", "user-1", prior_pid, [
+        {{:room_a, "page"}, "user-1"}
+      ])
+
+      replace_bindings("test-instance-id", [{:room_b, "page"}], "user-1")
+      replaced_at = replaced_at_of("test-instance-id")
+
+      attach_connection("test-instance-id", "session-2", "user-2", new_pid, [
+        {{:room_c, "page"}, "user-2"}
+      ])
+
+      [{"test-instance-id", entry}] = :ets.lookup(ets_table_name(), "test-instance-id")
+
+      assert entry.bindings == %{{:room_c, "page"} => "user-2"}
+      assert entry.session_id == "session-2"
+      assert entry.sse_pid == new_pid
+      assert entry.user_id == "user-2"
+      assert is_integer(replaced_at)
+      assert replaced_at_of("test-instance-id") == replaced_at
+
+      assert_receive {:prior_received, {:close, :superseded}}
+    end
+
+    test "refuses a connection older than the last switch when the prior entry belongs to another session" do
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      attach_connection("test-instance-id", "session-1", "user-1", self(), [], 10)
+      replace_bindings("test-instance-id", [{:room_b, "page"}], "user-2", 20)
+
+      entries = :ets.lookup(ets_table_name(), "test-instance-id")
+
+      result =
+        attach_connection(
+          "test-instance-id",
+          "session-2",
+          "user-2",
+          new_pid,
+          [{{:room_a, "page"}, "user-2"}],
+          10
+        )
+
+      assert result == :stale
+      assert :ets.lookup(ets_table_name(), "test-instance-id") == entries
+      refute_receive {:close, :superseded}
+    end
+
+    test "takes a connection as new as the last switch when the prior entry belongs to another session" do
+      attach_connection("test-instance-id", "session-1", "user-1", self(), [], 10)
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "user-1", 20)
+
+      channels =
+        attach_connection(
+          "test-instance-id",
+          "session-2",
+          "user-2",
+          self(),
+          [{{:room_b, "page"}, "user-2"}],
+          20
+        )
+
+      assert channels == [:room_b]
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "user-2"}
+      assert switch_number_of("test-instance-id") == 20
+    end
+
+    test "keeps the switch number of another session's entry when the client gave none" do
+      attach_connection("test-instance-id", "session-1", "user-1", self(), [], 10)
+      attach_connection("test-instance-id", "session-2", "user-2", self(), [])
+
+      assert switch_number_of("test-instance-id") == 10
+    end
+
+    test "keeps refusing a command that started before a switch made under another session" do
+      attach_connection("test-instance-id", "session-1", "user-1", self(), [])
+
+      started_at = System.system_time(:millisecond) - 1
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "user-1")
+
+      attach_connection("test-instance-id", "session-2", "user-2", self(), [
+        {{:room_b, "page"}, "user-2"}
+      ])
+
+      {result, _log} =
+        with_log(fn ->
+          apply_deltas(
+            "test-instance-id",
+            [{:room_c, "page"}],
+            [{:room_b, "page"}],
+            "user-1",
+            started_at
+          )
+        end)
+
+      assert result == :stale
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "user-2"}
     end
 
     test "starts a fresh entry with no replaced_at" do
@@ -740,13 +918,32 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       new_pid = spawn(fn -> Process.sleep(:infinity) end)
 
       attach_connection("test-instance-id", nil, nil, prior_pid, [])
-      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], nil)
+      replace_bindings("test-instance-id", [{:room_a, "page"}], nil)
 
       replaced_at = replaced_at_of("test-instance-id")
 
       attach_connection("test-instance-id", nil, nil, new_pid, [])
 
       assert replaced_at_of("test-instance-id") == replaced_at
+    end
+
+    test "starts a fresh entry with no grants" do
+      attach_connection("test-instance-id", nil, nil, self(), [{{:room_a, "page"}, nil}])
+
+      assert grants_of("test-instance-id") == %{}
+    end
+
+    test "clears the prior entry's grants across a supersede, but keeps their bindings" do
+      prior_pid = spawn(fn -> Process.sleep(:infinity) end)
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      attach_connection("test-instance-id", nil, nil, prior_pid, [])
+      :ok = grant_binding("test-instance-id", {:room_a, "page"}, nil, 10, prior_pid)
+
+      attach_connection("test-instance-id", nil, nil, new_pid, [])
+
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => nil}
+      assert grants_of("test-instance-id") == %{}
     end
 
     test "starts a fresh entry with no switch number when none is given" do
@@ -760,7 +957,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       assert switch_number_of("test-instance-id") == 20
 
-      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], nil, 10)
+      replace_bindings("test-instance-id", [{:room_a, "page"}], nil, 10)
 
       assert bindings_of("test-instance-id") == %{{:room_b, "page"} => nil}
     end
@@ -1072,6 +1269,64 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
+  describe "grant_binding/5" do
+    test "binds the key tagged with authorizing_user_id and records the grant id" do
+      :ok = register_connection("test-instance-id", self())
+
+      assert grant_binding("test-instance-id", {:room_a, "page"}, 7, 10, self()) == :ok
+
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => 7}
+      assert grants_of("test-instance-id") == %{{:room_a, "page"} => 10}
+    end
+
+    test "sends {:sub, channel} to sse_pid on the channel's first cid-binding only" do
+      :ok = register_connection("test-instance-id", self())
+
+      :ok = grant_binding("test-instance-id", {:room_a, "page"}, 7, 10, self())
+      assert_receive {:sub, :room_a}
+
+      :ok = grant_binding("test-instance-id", {:room_a, "comp_1"}, 7, 20, self())
+      refute_receive {:sub, :room_a}
+    end
+
+    test "records the grant id of a key bound already, without retagging it" do
+      :ok = register_connection("test-instance-id", self())
+      apply_deltas("test-instance-id", [{:room_a, "page"}], [], 7)
+
+      :ok = grant_binding("test-instance-id", {:room_a, "page"}, 8, 10, self())
+
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => 7}
+      assert grants_of("test-instance-id") == %{{:room_a, "page"} => 10}
+    end
+
+    test "records the last grant id of a key granted again" do
+      :ok = register_connection("test-instance-id", self())
+
+      :ok = grant_binding("test-instance-id", {:room_a, "page"}, 7, 10, self())
+      :ok = grant_binding("test-instance-id", {:room_a, "page"}, 7, 20, self())
+
+      assert grants_of("test-instance-id") == %{{:room_a, "page"} => 20}
+    end
+
+    test "binds the key without recording the grant id for another process than the entry's stream" do
+      other_pid = spawn(fn -> Process.sleep(:infinity) end)
+      attach_connection("test-instance-id", nil, nil, self(), [])
+
+      assert grant_binding("test-instance-id", {:room_a, "page"}, 7, 10, other_pid) == :ok
+
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => 7}
+      assert grants_of("test-instance-id") == %{}
+      assert_receive {:sub, :room_a}
+    end
+
+    test "writes nothing when no entry exists" do
+      assert grant_binding("test-unknown-instance-id", {:room_a, "page"}, 7, 10, self()) == :ok
+
+      assert :ets.lookup(ets_table_name(), "test-unknown-instance-id") == []
+      refute_receive {:sub, :room_a}
+    end
+  end
+
   describe "identity_of/1" do
     test "returns the defaulted {nil, nil} for a freshly registered entry" do
       sse_pid = spawn(fn -> Process.sleep(:infinity) end)
@@ -1116,7 +1371,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
-  describe "replace_bindings/4" do
+  describe "replace_bindings/5" do
     test "replaces the binding set wholesale" do
       :ok = register_connection("test-instance-id", self())
 
@@ -1127,7 +1382,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
         "test-user-id"
       )
 
-      :ok = replace_bindings("test-instance-id", [{:room_c, "page"}], "test-user-id")
+      replace_bindings("test-instance-id", [{:room_c, "page"}], "test-user-id")
 
       assert bindings_of("test-instance-id") == %{{:room_c, "page"} => "test-user-id"}
     end
@@ -1137,7 +1392,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       apply_deltas("test-instance-id", [{:room_a, "page"}], [], "test-original-user-id")
 
-      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], "test-new-user-id")
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "test-new-user-id")
 
       assert bindings_of("test-instance-id") == %{{:room_a, "page"} => "test-new-user-id"}
     end
@@ -1145,7 +1400,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     test "sends {:sub, channel} for a channel the replacement newly binds" do
       :ok = register_connection("test-instance-id", self())
 
-      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id")
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id")
 
       assert_receive {:sub, :room_a}
     end
@@ -1157,7 +1412,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       assert_receive {:sub, :room_a}
 
-      :ok = replace_bindings("test-instance-id", [], "test-user-id")
+      replace_bindings("test-instance-id", [], "test-user-id")
 
       assert_receive {:unsub, :room_a}
     end
@@ -1169,7 +1424,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       assert_receive {:sub, :room_a}
 
-      :ok = replace_bindings("test-instance-id", [{:room_a, "comp_1"}], "test-user-id")
+      replace_bindings("test-instance-id", [{:room_a, "comp_1"}], "test-user-id")
 
       refute_receive {:sub, :room_a}
       refute_receive {:unsub, :room_a}
@@ -1179,7 +1434,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       :ok = register_connection("test-instance-id", self())
 
       before_ms = System.system_time(:millisecond)
-      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id")
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id")
       after_ms = System.system_time(:millisecond)
 
       assert replaced_at_of("test-instance-id") in before_ms..after_ms
@@ -1188,7 +1443,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     test "refuses a switch number lower than the entry's" do
       :ok = register_connection("test-instance-id", self())
 
-      :ok = replace_bindings("test-instance-id", [{:room_b, "page"}], "test-user-id", 20)
+      replace_bindings("test-instance-id", [{:room_b, "page"}], "test-user-id", 20)
       assert_receive {:sub, :room_b}
 
       # Set by hand, so that a refused replacement which still recorded its time would show
@@ -1196,7 +1451,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       [{"test-instance-id", entry}] = :ets.lookup(ets_table_name(), "test-instance-id")
       :ets.insert(ets_table_name(), {"test-instance-id", %{entry | replaced_at: 123}})
 
-      assert replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10) == :ok
+      assert replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10) == []
 
       assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "test-user-id"}
       assert replaced_at_of("test-instance-id") == 123
@@ -1209,8 +1464,8 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     test "applies and records a switch number higher than the entry's" do
       :ok = register_connection("test-instance-id", self())
 
-      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10)
-      :ok = replace_bindings("test-instance-id", [{:room_b, "page"}], "test-user-id", 20)
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10)
+      replace_bindings("test-instance-id", [{:room_b, "page"}], "test-user-id", 20)
 
       assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "test-user-id"}
       assert switch_number_of("test-instance-id") == 20
@@ -1219,8 +1474,8 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     test "applies a switch number equal to the entry's" do
       :ok = register_connection("test-instance-id", self())
 
-      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10)
-      :ok = replace_bindings("test-instance-id", [{:room_b, "page"}], "test-user-id", 10)
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10)
+      replace_bindings("test-instance-id", [{:room_b, "page"}], "test-user-id", 10)
 
       assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "test-user-id"}
       assert switch_number_of("test-instance-id") == 10
@@ -1229,8 +1484,8 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     test "applies with no switch number and keeps the entry's" do
       :ok = register_connection("test-instance-id", self())
 
-      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10)
-      :ok = replace_bindings("test-instance-id", [{:room_b, "page"}], "test-user-id")
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10)
+      replace_bindings("test-instance-id", [{:room_b, "page"}], "test-user-id")
 
       assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "test-user-id"}
       assert switch_number_of("test-instance-id") == 10
@@ -1239,15 +1494,144 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     test "applies and records a switch number on an entry without one" do
       :ok = register_connection("test-instance-id", self())
 
-      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10)
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10)
 
       assert bindings_of("test-instance-id") == %{{:room_a, "page"} => "test-user-id"}
       assert switch_number_of("test-instance-id") == 10
     end
 
+    test "keeps a key granted after the last grant the client had heard of, with its tag" do
+      :ok = register_connection("test-instance-id", self())
+
+      :ok = grant_binding("test-instance-id", {:room_a, "page"}, 7, 20, self())
+      assert_receive {:sub, :room_a}
+
+      assert replace_bindings("test-instance-id", [{:room_b, "page"}], 7, 1, 10) == []
+
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => 7, {:room_b, "page"} => 7}
+      assert grants_of("test-instance-id") == %{{:room_a, "page"} => 20}
+
+      refute_receive {:unsub, :room_a}
+    end
+
+    test "keeps a newer grant made for nobody, whoever the page was requested as" do
+      :ok = register_connection("test-instance-id", self())
+
+      :ok = grant_binding("test-instance-id", {:room_a, "page"}, nil, 20, self())
+
+      assert replace_bindings("test-instance-id", [], 8, 1, 10) == []
+
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => nil}
+      assert grants_of("test-instance-id") == %{{:room_a, "page"} => 20}
+    end
+
+    test "drops and returns a newer grant made for another user" do
+      Enum.each([8, nil], fn authorizing_user_id ->
+        :ok = register_connection("test-instance-id", self())
+
+        :ok = grant_binding("test-instance-id", {:room_a, "page"}, 7, 20, self())
+
+        assert replace_bindings("test-instance-id", [], authorizing_user_id, 1, 10) ==
+                 [{:room_a, "page"}]
+
+        assert bindings_of("test-instance-id") == %{}
+        assert grants_of("test-instance-id") == %{}
+        assert_receive {:unsub, :room_a}
+      end)
+    end
+
+    test "doesn't return another user's key that is dropped for an older grant or for none" do
+      :ok = register_connection("test-instance-id", self())
+
+      :ok = grant_binding("test-instance-id", {:room_a, "page"}, 7, 10, self())
+      apply_deltas("test-instance-id", [{:room_b, "page"}], [], 7)
+
+      assert replace_bindings("test-instance-id", [], 8, 1, 10) == []
+      assert bindings_of("test-instance-id") == %{}
+    end
+
+    test "drops a key whose grant id is equal to or lower than the last one heard of" do
+      :ok = register_connection("test-instance-id", self())
+
+      :ok = grant_binding("test-instance-id", {:room_a, "page"}, 7, 10, self())
+      :ok = grant_binding("test-instance-id", {:room_b, "page"}, 7, 20, self())
+
+      replace_bindings("test-instance-id", [], 7, 1, 20)
+
+      assert bindings_of("test-instance-id") == %{}
+      assert grants_of("test-instance-id") == %{}
+
+      assert_receive {:unsub, :room_a}
+      assert_receive {:unsub, :room_b}
+    end
+
+    test "drops every undeclared granted key when no last grant id is given" do
+      :ok = register_connection("test-instance-id", self())
+
+      :ok = grant_binding("test-instance-id", {:room_a, "page"}, 7, 10, self())
+
+      replace_bindings("test-instance-id", [{:room_b, "page"}], 7, 1)
+
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => 7}
+      assert grants_of("test-instance-id") == %{}
+    end
+
+    test "drops an undeclared key that was never granted" do
+      :ok = register_connection("test-instance-id", self())
+      apply_deltas("test-instance-id", [{:room_a, "page"}], [], 7)
+
+      replace_bindings("test-instance-id", [], 7, 1, 0)
+
+      assert bindings_of("test-instance-id") == %{}
+    end
+
+    test "retags a declared granted key and keeps its grant for the next switch" do
+      :ok = register_connection("test-instance-id", self())
+
+      :ok = grant_binding("test-instance-id", {:room_a, "page"}, 7, 20, self())
+
+      assert replace_bindings("test-instance-id", [{:room_a, "page"}], 8, 1, 10) == []
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => 8}
+
+      assert replace_bindings("test-instance-id", [], 8, 2, 10) == []
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => 8}
+    end
+
+    test "leaves the grants as they are when the switch is refused" do
+      :ok = register_connection("test-instance-id", self())
+
+      replace_bindings("test-instance-id", [], 7, 20)
+      :ok = grant_binding("test-instance-id", {:room_a, "page"}, 7, 10, self())
+
+      assert replace_bindings("test-instance-id", [], 8, 10, 5) == []
+
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => 7}
+      assert grants_of("test-instance-id") == %{{:room_a, "page"} => 10}
+    end
+
+    test "drops a key bound again after its granted binding was dropped" do
+      drops = [
+        fn -> apply_deltas("test-instance-id", [], [{:room_a, "page"}], 7) end,
+        fn -> drop_keys("test-instance-id", [{:room_a, "page"}]) end,
+        fn -> drop_for_identity_change("test-instance-id", 8) end
+      ]
+
+      :ok = register_connection("test-instance-id", self())
+
+      Enum.each(drops, fn drop ->
+        :ok = grant_binding("test-instance-id", {:room_a, "page"}, 7, 20, self())
+        drop.()
+        apply_deltas("test-instance-id", [{:room_a, "page"}], [], 7)
+
+        replace_bindings("test-instance-id", [], 7, nil, 10)
+
+        assert bindings_of("test-instance-id") == %{}
+      end)
+    end
+
     test "writes nothing when no entry exists" do
       assert replace_bindings("test-unknown-instance-id", [{:room_a, "page"}], "test-user-id") ==
-               :ok
+               []
 
       assert :ets.lookup(ets_table_name(), "test-unknown-instance-id") == []
       refute_receive {:sub, _channel}
