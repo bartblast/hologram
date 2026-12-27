@@ -1481,9 +1481,10 @@ defmodule Hologram.Compiler.CallGraph do
   `Hologram.Compiler.DynamicCallSites.list_named_targets/1`), since the info can miss one. An Erlang
   module has only the ones in its info.
 
-  With client stacktraces on, each compiled function also gets an edge to every function the guards of
-  its IR clauses call. The clause heads are rendered next to the compiled code, for the attempted
-  clauses of an error report, and their guards call ports where the compiled code tests types in place.
+  With client stacktraces on, each compiled function also gets an edge to every function the guards and
+  the segment sizes in the params of its IR clauses call. The clause heads are rendered next to the
+  compiled code, for the attempted clauses of an error report, and they call ports where the compiled
+  code tests types in place or has no call at all, since erlc folded it away.
   The setting is in the info's digest, so a change of it builds the module again.
   """
   # WARNING: a change in what this adds to the graph needs a bump of @dump_version (see the warning
@@ -3468,8 +3469,10 @@ defmodule Hologram.Compiler.CallGraph do
     end)
   end
 
-  # The edges to the functions called in the guards of the module's compiled functions, which the
-  # clause heads rendered for error reports call (see build_beam_module/4).
+  # The edges to the functions called in the params and the guards of the module's compiled functions,
+  # which the clause heads rendered for error reports call (see build_beam_module/4). In a param only a
+  # bitstring segment's size can hold a call. The compiled code has most of those calls too, but not
+  # the ones erlc folds away, like tuple_size({size}).
   defp beam_clause_head_edges(_module, _info, nil), do: []
 
   defp beam_clause_head_edges(module, info, module_def) do
@@ -3477,7 +3480,7 @@ defmodule Hologram.Compiler.CallGraph do
       for %IR.FunctionDefinition{name: name, arity: arity, clause: clause} <-
             module_def.body.expressions,
           Map.has_key?(info.compiled, {name, arity}),
-          callee <- list_remote_calls(clause.guards),
+          callee <- list_remote_calls([clause.params, clause.guards]),
           uniq: true do
         {{module, name, arity}, callee}
       end

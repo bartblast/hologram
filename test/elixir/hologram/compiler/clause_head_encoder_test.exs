@@ -198,6 +198,40 @@ defmodule Hologram.Compiler.ClauseHeadEncoderTest do
                ~s/Type.bitstringSegment(Type.integer(123n), {type: "integer", size: Type.integer(16n), unit: 1n, signedness: "signed", endianness: "big"})/
     end
 
+    test "variable size in a pattern" do
+      # <<data::binary-size(x)>>
+      ir = %IR.BitstringSegment{
+        value: %IR.Variable{name: :data, version: 1},
+        modifiers: [type: :binary, size: %IR.Variable{name: :x, version: 0}]
+      }
+
+      assert encode_ir(ir, %Context{pattern?: true}) ==
+               ~s/Type.bitstringSegment(Type.variablePattern("data_1"), {type: "binary", size: (context) => context.vars.x_0})/
+    end
+
+    for {name, pattern?, prefix} <- [
+          {"in a pattern", true, "(context) => "},
+          {"outside a pattern", false, ""}
+        ] do
+      test "expression size #{name}" do
+        # <<1::size(x + 2)>>
+        ir = %IR.BitstringSegment{
+          value: %IR.IntegerType{value: 1},
+          modifiers: [
+            type: :integer,
+            size: %IR.RemoteFunctionCall{
+              module: %IR.AtomType{value: :erlang},
+              function: :+,
+              args: [%IR.Variable{name: :x, version: 0}, %IR.IntegerType{value: 2}]
+            }
+          ]
+        }
+
+        assert encode_ir(ir, %Context{pattern?: unquote(pattern?)}) ==
+                 ~s/Type.bitstringSegment(Type.integer(1n), {type: "integer", size: #{unquote(prefix)}Erlang["+\/2"](context.vars.x_0, Type.integer(2n))})/
+      end
+    end
+
     test "single modifier specified" do
       # <<123::big>>
       ir = %IR.BitstringSegment{

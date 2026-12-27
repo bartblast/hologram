@@ -3424,7 +3424,12 @@ export default class Interpreter {
     const rightBitCount = Bitstring.calculateBitCount(right);
 
     for (let i = 0; i < left.segments.length; i++) {
-      const segment = left.segments[i];
+      const segment = $.#resolveComputedSize(left.segments[i], context);
+
+      if (segment === null) {
+        return $.#handleMatchFail(right, raiseMatchError);
+      }
+
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const segmentType = segment.type;
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
@@ -3879,6 +3884,32 @@ export default class Interpreter {
     }
 
     moduleProxy[key] = fun;
+  }
+
+  // The given pattern segment with its computed size evaluated, in a copy, since the pattern isn't to
+  // be changed. The size can read what the segments before it bound. Gives null when the size raises
+  // or isn't a non-negative integer, which on the BEAM fails the match. A segment without a computed
+  // size is given back as it is.
+  static #resolveComputedSize(segment, context) {
+    if (typeof segment.size !== "function") {
+      return segment;
+    }
+
+    const vars = {...context.vars, ...context.vars.__matched__};
+
+    let size;
+
+    try {
+      size = segment.size({...context, vars});
+    } catch {
+      return null;
+    }
+
+    if (!Type.isInteger(size) || Type.integerToBigInt(size) < 0n) {
+      return null;
+    }
+
+    return {...segment, size};
   }
 
   // Sorts entries whose first item is a key of a map at the given depth, in place.

@@ -2879,6 +2879,11 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, my_fun_1, {:erlang, :is_binary, 1})
       assert has_edge?(call_graph, my_fun_2, {:erlang, :>, 2})
 
+      # Called only in a segment size, and folded away by erlc.
+      my_fun_7 = {Module50, :my_fun_7, 1}
+      refute MapSet.member?(info.compiled[{:my_fun_7, 1}], {:erlang, :tuple_size, 1})
+      assert has_edge?(call_graph, my_fun_7, {:erlang, :tuple_size, 1})
+
       # ClauseHeadEncoder writes it as a JavaScript operator.
       refute has_edge?(call_graph, my_fun_1, {:erlang, :orelse, 2})
     end

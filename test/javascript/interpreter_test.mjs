@@ -12053,6 +12053,110 @@ describe("Interpreter", () => {
       });
     });
 
+    describe("bitstring pattern, computed segment size", () => {
+      const matchComputedSize = (bytes, valueName, modifiers, context) =>
+        Interpreter.matchOperator(
+          Bitstring.fromBytes(bytes),
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.variablePattern("n"), {type: "integer"}),
+            Type.bitstringSegment(Type.variablePattern(valueName), modifiers),
+            Type.bitstringSegment(Type.matchPlaceholder(), {
+              type: "bitstring",
+            }),
+          ]),
+          context,
+          false,
+        );
+
+      const readN = (context) => context.vars.n;
+
+      // <<n, x::binary-size(n), _::bitstring>> = <<2, 3, 4, 5>>
+      it("variable of the same pattern, binary segment", () => {
+        const modifiers = {type: "binary", size: readN};
+        matchComputedSize([2, 3, 4, 5], "x", modifiers, context);
+
+        assertBoxedStrictEqual(
+          context.vars.__matched__.x,
+          Bitstring.fromBytes([3, 4]),
+        );
+      });
+
+      // <<n, x::size(n)-unit(8), _::bitstring>> = <<2, 1, 2, 5>>
+      it("variable of the same pattern, integer segment with a unit", () => {
+        const modifiers = {type: "integer", size: readN, unit: 8n};
+        matchComputedSize([2, 1, 2, 5], "x", modifiers, context);
+
+        assert.deepStrictEqual(context.vars.__matched__.x, Type.integer(258));
+      });
+
+      // <<n, x::float-size(n), _::bitstring>> = <<32, 1.0::float-32>>
+      it("variable of the same pattern, float segment", () => {
+        const modifiers = {type: "float", size: readN};
+        matchComputedSize([32, 0x3f, 0x80, 0, 0], "x", modifiers, context);
+
+        assert.deepStrictEqual(context.vars.__matched__.x, Type.float(1.0));
+      });
+
+      // <<n, x::binary-size(n + 1), _::bitstring>> = <<1, 3, 4, 5>>
+      it("expression", () => {
+        const size = (context) =>
+          Erlang["+/2"](context.vars.n, Type.integer(1));
+
+        matchComputedSize([1, 3, 4, 5], "x", {type: "binary", size}, context);
+
+        assertBoxedStrictEqual(
+          context.vars.__matched__.x,
+          Bitstring.fromBytes([3, 4]),
+        );
+      });
+
+      it("fails the match when the size can't be used", () => {
+        const sizes = {
+          raises: (context) => Erlang["div/2"](context.vars.n, Type.integer(0)),
+          negative: (_context) => Type.integer(-1),
+          "not an integer": (_context) => Type.float(1.0),
+          "past the end": (_context) => Type.integer(4),
+        };
+
+        for (const [name, size] of Object.entries(sizes)) {
+          assert.isFalse(
+            matchComputedSize(
+              [1, 3, 4, 5],
+              "x",
+              {type: "binary", size},
+              contextFixture(),
+            ),
+            name,
+          );
+        }
+      });
+
+      it("doesn't change the pattern", () => {
+        // <<n, x::binary-size(n)>>
+        const pattern = Type.bitstringPattern([
+          Type.bitstringSegment(Type.variablePattern("n"), {type: "integer"}),
+          Type.bitstringSegment(Type.variablePattern("x"), {
+            type: "binary",
+            size: readN,
+          }),
+        ]);
+
+        for (const bytes of [
+          [1, 3],
+          [2, 3, 4],
+        ]) {
+          const right = Bitstring.fromBytes(bytes);
+
+          assertBoxedStrictEqual(
+            Interpreter.matchOperator(right, pattern, contextFixture()),
+            right,
+          );
+        }
+
+        assert.equal(pattern.segments[1].size, readN);
+      });
+    });
+
     describe("bitstring segment decoding, signed modifier", () => {
       // <<value::signed>> = <<1::1, 0::1, 1::1, 0::1, 1::1, 0::1, 1::1, 0::1>>
       // The test would be the same as "integer type modifier", because the compiler always specifies the segment's type.
@@ -17708,6 +17812,30 @@ describe("Interpreter", () => {
             Type.list([blamedNode(false, "{x}")]),
             Type.list([blamedNode(false, "x > 1000")]),
           ]),
+        );
+      });
+
+      it("keeps the function clause error when a segment size raises", () => {
+        // def my_fun(<<n, x::binary-size(div(1, n))>>)
+        const source = "<<n, x::binary-size(div(1, n))>>";
+
+        const params = [
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.variablePattern("n"), {type: "integer"}),
+            Type.bitstringSegment(Type.variablePattern("x"), {
+              type: "binary",
+              size: (context) =>
+                Erlang["div/2"](Type.integer(1), context.vars.n),
+            }),
+          ]),
+        ];
+
+        const args = [Bitstring.fromBytes([0, 1])];
+
+        // Fails when the raised error has no blamed struct
+        assert.deepStrictEqual(
+          blamedClause(params, {params: [source], guards: []}, args),
+          Type.tuple([Type.list([blamedNode(false, source)]), Type.list()]),
         );
       });
 

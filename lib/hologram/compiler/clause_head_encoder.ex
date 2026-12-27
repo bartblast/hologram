@@ -315,6 +315,14 @@ defmodule Hologram.Compiler.ClauseHeadEncoder do
     ~s(endianness: "little")
   end
 
+  # The patterns of a clause head are built before any param is matched, and a computed size can read
+  # what the segments before it bind, so it goes as a closure, which the client calls once it gets to
+  # the segment.
+  defp encode_bitstring_modifier({:size, size}, %{pattern?: true} = context)
+       when not is_struct(size, IR.IntegerType) do
+    "size: #{encode_closure(size, %{context | pattern?: false})}"
+  end
+
   defp encode_bitstring_modifier({:size, size}, context) do
     "size: #{encode_ir(size, context)}"
   end
