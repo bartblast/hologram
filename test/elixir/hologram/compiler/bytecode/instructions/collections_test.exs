@@ -30,10 +30,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
     }
   end
 
+  # Without a location the function is compiled with client stacktraces off, which leaves only the
+  # instructions' own JS.
   defp compile(body, arity \\ 1, location \\ nil) do
     :m
     |> beam_file([function(body, arity, location)])
-    |> Bytecode.compile(@families)
+    |> Bytecode.compile(@families, stacktraces?: location != nil)
   end
 
   defp assert_keys(binary, keys) do
@@ -180,7 +182,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
       assert js =~ "\nx0 = Type.mapMerge(c0, Type.map([[c1, x0], [c2, x1]]));\n"
     end
 
-    test "put_map_exact checks each key in instruction order, then updates" do
+    test "put_map_exact checks each key in term order, then updates" do
       assert compile([
                {:put_map_exact, {:f, 0}, {:x, 0}, {:x, 0}, 1,
                 {:list, [{:atom, :a}, {:integer, 1}, {:atom, :b}, {:integer, 2}]}}
@@ -188,6 +190,52 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
                ~s/\nif (!Type.mapHas(x0, c0)) {\nErlang["error\/1"](Type.tuple([c1, c0]));\n}\n/ <>
                  ~s/if (!Type.mapHas(x0, c2)) {\nErlang["error\/1"](Type.tuple([c1, c2]));\n}\n/ <>
                  "x0 = Type.mapMerge(x0, Type.map([[c0, c3], [c2, c4]]));\n"
+    end
+
+    test "put_map_exact checks an integer key before a float key, then updates in instruction order" do
+      js =
+        compile([
+          {:put_map_exact, {:f, 3}, {:x, 0}, {:x, 0}, 1,
+           {:list, [{:float, 42.0}, {:x, 1}, {:integer, 42}, {:x, 2}]}}
+        ])
+
+      assert js =~ "\nconst c0 = 42, c1 = Type.float(42.0);\n"
+
+      assert js =~
+               "\nif (!Type.mapHas(x0, c0)) {label = 3; continue body;}\n" <>
+                 "if (!Type.mapHas(x0, c1)) {label = 3; continue body;}\n" <>
+                 "x0 = Type.mapMerge(x0, Type.map([[c1, x1], [c0, x2]]));\n"
+    end
+
+    test "put_map_exact checks a nil key as an empty list" do
+      js =
+        compile([
+          {:put_map_exact, {:f, 3}, {:x, 0}, {:x, 0}, 1,
+           {:list, [nil, {:x, 1}, {:literal, {1}}, {:x, 2}]}}
+        ])
+
+      assert js =~ "\nconst c0 = Type.tuple([1]), c1 = Type.list([]);\n"
+
+      assert js =~
+               "\nif (!Type.mapHas(x0, c0)) {label = 3; continue body;}\n" <>
+                 "if (!Type.mapHas(x0, c1)) {label = 3; continue body;}\n" <>
+                 "x0 = Type.mapMerge(x0, Type.map([[c1, x1], [c0, x2]]));\n"
+    end
+
+    test "put_map_exact with a register key among others checks the keys in instruction order" do
+      js =
+        compile([
+          {:put_map_exact, {:f, 3}, {:x, 0}, {:x, 0}, 1,
+           {:list, [{:float, 42.0}, {:x, 1}, {:x, 3}, {:x, 2}, {:integer, 42}, {:x, 4}]}}
+        ])
+
+      assert js =~ "\nconst c0 = Type.float(42.0), c1 = 42;\n"
+
+      assert js =~
+               "\nif (!Type.mapHas(x0, c0)) {label = 3; continue body;}\n" <>
+                 "if (!Type.mapHas(x0, x3)) {label = 3; continue body;}\n" <>
+                 "if (!Type.mapHas(x0, c1)) {label = 3; continue body;}\n" <>
+                 "x0 = Type.mapMerge(x0, Type.map([[c0, x1], [x3, x2], [c1, x4]]));\n"
     end
 
     test "put_map_exact with one key" do
@@ -464,27 +512,39 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
       assert run_js(binary, calls, tmp_dir) == run_beam(binary, calls)
     end
 
-    # The BEAM reports the first missing key in its internal key order, which the client can
-    # only match for integer keys, or for a single missing key.
+    # The BEAM reports the first missing key in its internal key order, which the client can't
+    # match when several atom keys, or keys with atoms in them, are missing.
     test "exact map updates with a missing key raise badkey", %{tmp_dir: tmp_dir} do
       source = ~S"""
       -module(collections_test_badkey).
-      -export([a/1, i/1]).
+      -export([a/1, f/1, i/1]).
       a(M) -> M#{name := 1, age := 2}.
+      f(M) -> M#{42.0 := a, 42 := b}.
       i(M) -> M#{2 := a, 1 := b}.
       """
 
       binary = compile_erlang(source)
-      calls = [{:a, [%{age: 0}]}, {:a, [%{name: 0}]}, {:i, [%{}]}, {:i, [%{1 => :x}]}]
 
-      assert run_beam(binary, calls) == [
+      calls = [
+        {:a, [%{age: 0}]},
+        {:a, [%{name: 0}]},
+        {:f, [%{}]},
+        {:f, [%{42 => :x}]},
+        {:i, [%{}]},
+        {:i, [%{1 => :x}]}
+      ]
+
+      # Strict, since 42 == 42.0.
+      assert run_beam(binary, calls) === [
                {:error, :error, {:badkey, :name}},
                {:error, :error, {:badkey, :age}},
+               {:error, :error, {:badkey, 42}},
+               {:error, :error, {:badkey, 42.0}},
                {:error, :error, {:badkey, 1}},
                {:error, :error, {:badkey, 2}}
              ]
 
-      assert run_js(binary, calls, tmp_dir) == run_beam(binary, calls)
+      assert run_js(binary, calls, tmp_dir) === run_beam(binary, calls)
     end
 
     test "exact map update in a guard", %{tmp_dir: tmp_dir} do

@@ -4,6 +4,8 @@ defmodule HologramFeatureTests.CompiledErlangPage do
   import Hologram.Commons.KernelUtils, only: [inspect: 1]
   import Kernel, except: [inspect: 1]
 
+  alias HologramFeatureTests.NamedCallsFixture
+
   route "/compiled-erlang"
 
   layout HologramFeatureTests.Components.DefaultLayout
@@ -40,7 +42,10 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       <button $click="run_errors_without_args"> Run errors without args </button>
       <button $click="run_error_details"> Run error details </button>
       <button $click="run_parser_errors"> Run parser errors </button>
+      <button $click="run_atom_limit"> Run atom limit </button>
       <button $click="run_integer_limit"> Run integer limit </button>
+      <button $click="run_timer_tc_from_elixir"> Run timer tc from Elixir </button>
+      <button $click="run_timer_tc_from_erlang"> Run timer tc from Erlang </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -148,8 +153,22 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     put_state(component, :result, parser_errors_result())
   end
 
+  def action(:run_atom_limit, _params, component) do
+    put_state(component, :result, atom_limit_result())
+  end
+
   def action(:run_integer_limit, _params, component) do
     put_state(component, :result, integer_limit_result())
+  end
+
+  def action(:run_timer_tc_from_elixir, _params, component) do
+    {_time, result} = :timer.tc(NamedCallsFixture, :timed_from_elixir, [1, 2])
+
+    put_state(component, :result, result)
+  end
+
+  def action(:run_timer_tc_from_erlang, _params, component) do
+    put_state(component, :result, :compiled_fixture.run_timed(3, 4))
   end
 
   # replace/3 is compiled from bytecode and calls the hand-written replace/4. The last subject
@@ -239,9 +258,11 @@ defmodule HologramFeatureTests.CompiledErlangPage do
   end
 
   # Maps that would overflow the JavaScript stack in code that takes a stack frame per entry.
+  # TODO: in #2304, build the lists with for again. Until then a for over this many elements
+  # overflows the stack itself.
   def large_maps_result do
-    large_pairs = for key <- 1..20_000, do: {key, key}
-    other_pairs = for key <- 10_001..30_000, do: {key, 1}
+    large_pairs = :lists.map(fn key -> {key, key} end, :lists.seq(1, 20_000))
+    other_pairs = :lists.map(fn key -> {key, 1} end, :lists.seq(10_001, 30_000))
 
     large_map = :maps.from_list(large_pairs)
     other_map = :maps.from_list(other_pairs)
@@ -266,6 +287,11 @@ defmodule HologramFeatureTests.CompiledErlangPage do
   # ones are Cyrillic be with a middle dot, and Arabic beh with a letter new in Unicode 17.
   def inspect_atoms_result do
     Enum.map([:"\u0431\u00B7", :"\u0628\u088F", :aμ, :"fox狐", :fox_狐], &inspect/1)
+  end
+
+  # Atoms of 255 characters, the most an atom can have, then of 256.
+  def atom_limit_result do
+    {atom_lengths(255), atom_lengths(256)}
   end
 
   # A shift by 2^64 bits gives an integer past the BEAM's size limit. The shift is parsed, so that
@@ -464,6 +490,29 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     fun.()
   rescue
     error in ArgumentError -> String.split(error.message, "\n  * ")
+  end
+
+  # The length of the atom each function makes from a name of the given length, or the error it
+  # raises. The names are built at run time, so that the compiler doesn't make the atoms itself.
+  defp atom_lengths(name_length) do
+    name = String.duplicate("a", name_length)
+    charlist = List.duplicate(?a, name_length)
+    alias_segment = String.duplicate("A", name_length - String.length("Elixir."))
+
+    {
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      rescued_error(fn -> atom_length(String.to_atom(name)) end),
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      rescued_error(fn -> atom_length(List.to_atom(charlist)) end),
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      rescued_error(fn -> atom_length(Module.concat([alias_segment])) end)
+    }
+  end
+
+  defp atom_length(atom) do
+    atom
+    |> Atom.to_string()
+    |> String.length()
   end
 
   defp caught_error(fun) do

@@ -457,182 +457,6 @@ describe("Elixir_String", () => {
     });
   });
 
-  describe("downcase/1", () => {
-    const downcase = Elixir_String["downcase/1"];
-
-    it("delegates to downcase/2", () => {
-      const result = downcase(Type.bitstring("HoLoGrAm"));
-      const expected = Type.bitstring("hologram");
-
-      assert.deepStrictEqual(result, expected);
-    });
-  });
-
-  describe("downcase/2", () => {
-    const downcase = Elixir_String["downcase/2"];
-
-    const string = Type.bitstring("HoLoGrAm");
-    const mode = Type.atom("default");
-
-    describe("default mode", () => {
-      it("ASCII string", () => {
-        const result = downcase(string, mode);
-        const expected = Type.bitstring("hologram");
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("Unicode string", () => {
-        const result = downcase(Type.bitstring("ŹRÓDŁO"), mode);
-        const expected = Type.bitstring("źródło");
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      const assertBytes = (bytes, expectedBytes, readAsText = false) => {
-        const bitstring = Bitstring.fromBytes(bytes);
-
-        if (readAsText) {
-          Bitstring.toText(bitstring);
-        }
-
-        const result = downcase(bitstring, mode);
-        assert.deepStrictEqual(
-          Bitstring.toBytes(result),
-          new Uint8Array(expectedBytes),
-        );
-      };
-
-      it("invalid bytes only, never read as text", () => {
-        assertBytes([255, 254], [255, 254]);
-      });
-
-      it("invalid bytes only, already read as text", () => {
-        assertBytes([255, 254], [255, 254], true);
-      });
-
-      it("invalid byte between text", () => {
-        // " AbÉ" <> <<255>> <> "Cd "
-        assertBytes(
-          [32, 65, 98, 0xc3, 0x89, 255, 67, 100, 32],
-          [32, 97, 98, 0xc3, 0xa9, 255, 99, 100, 32],
-        );
-      });
-
-      it("invalid 1-byte casing prefix swallows the next byte", () => {
-        assertBytes([0xc3, 65, 66], [0xc3, 65, 98]);
-      });
-
-      it("invalid 1-byte casing prefix swallows a lead byte", () => {
-        assertBytes([0xc3, 0xc3, 0x89], [0xc3, 0xc3, 0x89]);
-      });
-
-      it("invalid 2-byte casing prefix swallows the next byte", () => {
-        assertBytes([0xe1, 0xb8, 65], [0xe1, 0xb8, 65]);
-      });
-
-      it("invalid 3-byte casing prefix swallows the next byte", () => {
-        assertBytes([0xf0, 0x90, 0x90, 65], [0xf0, 0x90, 0x90, 65]);
-      });
-
-      it("invalid lead byte that isn't a casing prefix", () => {
-        assertBytes([0xdc, 65], [0xdc, 97]);
-      });
-
-      it("invalid casing prefix at the end", () => {
-        assertBytes([65, 0xc3], [97, 0xc3]);
-      });
-
-      it("invalid upcase-only casing prefix", () => {
-        assertBytes([0xca, 65, 66], [0xca, 97, 98]);
-      });
-    });
-
-    // The attempted function clauses come from the clause heads the runtime script
-    // registers at bundle load, which unit tests don't run, so this twin asserts
-    // the message without them.
-    it("raises FunctionClauseError if the first arg is not a bitstring", () => {
-      const arg1 = Type.atom("abc");
-
-      assertBoxedError(
-        () => downcase(arg1, mode),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("String.downcase/2", [arg1, mode]),
-      );
-    });
-
-    // The attempted function clauses come from the clause heads the runtime script
-    // registers at bundle load, which unit tests don't run, so this twin asserts
-    // the message without them.
-    it("raises FunctionClauseError if the first arg is a non-binary bitstring", () => {
-      const arg1 = Type.bitstring([1, 0, 1, 0]);
-
-      assertBoxedError(
-        () => downcase(arg1, mode),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("String.downcase/2", [arg1, mode]),
-      );
-    });
-
-    // The attempted function clauses come from the clause heads the runtime script
-    // registers at bundle load, which unit tests don't run, so this twin asserts
-    // the message without them.
-    it("raises FunctionClauseError if the second arg is not an atom", () => {
-      const arg2 = Type.integer(123);
-
-      assertBoxedError(
-        () => downcase(string, arg2),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("String.downcase/2", [string, arg2]),
-      );
-    });
-
-    // The attempted function clauses come from the clause heads the runtime script
-    // registers at bundle load, which unit tests don't run, so this twin asserts
-    // the message without them.
-    it("raises FunctionClauseError if the second arg is an atom, but is not a valid mode", () => {
-      const arg2 = Type.atom("abc");
-
-      assertBoxedError(
-        () => downcase(string, arg2),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("String.downcase/2", [string, arg2]),
-      );
-    });
-
-    // TODO: remove once modes other than :default are implemented
-    it("raises HologramInterpreterError if mode is different than :default", () => {
-      const arg2 = Type.atom("ascii");
-
-      assert.throw(
-        () => downcase(string, arg2),
-        HologramInterpreterError,
-        "String.downcase/2 modes other than :default are not yet implemented in Hologram",
-      );
-    });
-
-    it("error frame carries args", () => {
-      let caught;
-
-      try {
-        Elixir_String["downcase/2"](Type.atom("abc"), Type.atom("default"));
-      } catch (e) {
-        caught = e;
-      }
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        {
-          module: "String",
-          function: "downcase",
-          arityOrArgs: Type.list([Type.atom("abc"), Type.atom("default")]),
-          file: null,
-          line: null,
-          errorInfo: null,
-        },
-      ]);
-    });
-  });
-
   describe("replace/3", () => {
     const replace = Elixir_String["replace/3"];
 
@@ -899,6 +723,66 @@ describe("Elixir_String", () => {
       assert.deepStrictEqual(result, Type.bitstring("abc"));
     });
 
+    it("trims every whitespace character at both ends", () => {
+      const whitespace = String.fromCodePoint(
+        0x0009,
+        0x000a,
+        0x000b,
+        0x000c,
+        0x000d,
+        0x0020,
+        0x0085,
+        0x00a0,
+        0x1680,
+        0x2000,
+        0x2001,
+        0x2002,
+        0x2003,
+        0x2004,
+        0x2005,
+        0x2006,
+        0x2007,
+        0x2008,
+        0x2009,
+        0x200a,
+        0x2028,
+        0x2029,
+        0x202f,
+        0x205f,
+        0x3000,
+      );
+
+      const result = trim(Type.bitstring(`${whitespace}abc${whitespace}`));
+
+      assert.deepStrictEqual(result, Type.bitstring("abc"));
+    });
+
+    it("keeps U+FEFF at both ends", () => {
+      const bitstring = Type.bitstring(" \ufeffabc\ufeff ");
+      const result = trim(bitstring);
+
+      assert.deepStrictEqual(result, Type.bitstring("\ufeffabc\ufeff"));
+    });
+
+    it("keeps whitespace inside the text", () => {
+      const bitstring = Type.bitstring(" a \n\u0085 b ");
+      const result = trim(bitstring);
+
+      assert.deepStrictEqual(result, Type.bitstring("a \n\u0085 b"));
+    });
+
+    it("spaces only", () => {
+      const result = trim(Type.bitstring("   "));
+
+      assert.deepStrictEqual(result, Type.bitstring(""));
+    });
+
+    it("U+0085 only", () => {
+      const result = trim(Type.bitstring("\u0085"));
+
+      assert.deepStrictEqual(result, Type.bitstring(""));
+    });
+
     const assertTrim = (bytes, expectedBytes, readAsText = false) => {
       const bitstring = Bitstring.fromBytes(bytes);
 
@@ -934,6 +818,19 @@ describe("Elixir_String", () => {
       assertTrim(
         [32, 65, 98, 0xc3, 0x89, 255, 67, 100, 32],
         [65, 98, 0xc3, 0x89, 255, 67, 100],
+      );
+    });
+
+    it("U+0085 next to an invalid byte", () => {
+      // "\u0085" <> <<255>> <> "\u0085"
+      assertTrim([0xc2, 0x85, 255, 0xc2, 0x85], [255]);
+    });
+
+    it("U+FEFF next to an invalid byte", () => {
+      // "\uFEFF" <> <<255>> <> "\uFEFF"
+      assertTrim(
+        [0xef, 0xbb, 0xbf, 255, 0xef, 0xbb, 0xbf],
+        [0xef, 0xbb, 0xbf, 255, 0xef, 0xbb, 0xbf],
       );
     });
 
@@ -977,162 +874,6 @@ describe("Elixir_String", () => {
           module: "String",
           function: "trim",
           arityOrArgs: Type.list([Type.atom("abc")]),
-          file: null,
-          line: null,
-          errorInfo: null,
-        },
-      ]);
-    });
-  });
-
-  describe("upcase/1", () => {
-    const upcase = Elixir_String["upcase/1"];
-
-    it("delegates to upcase/2", () => {
-      const result = upcase(Type.bitstring("HoLoGrAm"));
-      const expected = Type.bitstring("HOLOGRAM");
-
-      assert.deepStrictEqual(result, expected);
-    });
-  });
-
-  describe("upcase/2", () => {
-    const upcase = Elixir_String["upcase/2"];
-
-    const string = Type.bitstring("HoLoGrAm");
-    const mode = Type.atom("default");
-
-    describe("default mode", () => {
-      it("ASCII string", () => {
-        const result = upcase(string, mode);
-        const expected = Type.bitstring("HOLOGRAM");
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("Unicode string", () => {
-        const result = upcase(Type.bitstring("źródło"), mode);
-        const expected = Type.bitstring("ŹRÓDŁO");
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      const assertBytes = (bytes, expectedBytes, readAsText = false) => {
-        const bitstring = Bitstring.fromBytes(bytes);
-
-        if (readAsText) {
-          Bitstring.toText(bitstring);
-        }
-
-        const result = upcase(bitstring, mode);
-        assert.deepStrictEqual(
-          Bitstring.toBytes(result),
-          new Uint8Array(expectedBytes),
-        );
-      };
-
-      it("invalid bytes only, never read as text", () => {
-        assertBytes([255, 254], [255, 254]);
-      });
-
-      it("invalid bytes only, already read as text", () => {
-        assertBytes([255, 254], [255, 254], true);
-      });
-
-      it("invalid byte between text", () => {
-        // " AbÉ" <> <<255>> <> "Cd "
-        assertBytes(
-          [32, 65, 98, 0xc3, 0x89, 255, 67, 100, 32],
-          [32, 65, 66, 0xc3, 0x89, 255, 67, 68, 32],
-        );
-      });
-
-      it("invalid casing prefix swallows the next byte", () => {
-        assertBytes([0xc3, 97, 98], [0xc3, 97, 66]);
-      });
-
-      it("invalid upcase-only casing prefix swallows the next byte", () => {
-        assertBytes([0xca, 97, 98], [0xca, 97, 66]);
-      });
-    });
-
-    // The attempted function clauses come from the clause heads the runtime script
-    // registers at bundle load, which unit tests don't run, so this twin asserts
-    // the message without them.
-    it("raises FunctionClauseError if the first arg is not a bitstring", () => {
-      const arg1 = Type.atom("abc");
-
-      assertBoxedError(
-        () => upcase(arg1, mode),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("String.upcase/2", [arg1, mode]),
-      );
-    });
-
-    // The attempted function clauses come from the clause heads the runtime script
-    // registers at bundle load, which unit tests don't run, so this twin asserts
-    // the message without them.
-    it("raises FunctionClauseError if the first arg is a non-binary bitstring", () => {
-      const arg1 = Type.bitstring([1, 0, 1, 0]);
-
-      assertBoxedError(
-        () => upcase(arg1, mode),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("String.upcase/2", [arg1, mode]),
-      );
-    });
-
-    // The attempted function clauses come from the clause heads the runtime script
-    // registers at bundle load, which unit tests don't run, so this twin asserts
-    // the message without them.
-    it("raises FunctionClauseError if the second arg is not an atom", () => {
-      const arg2 = Type.integer(123);
-
-      assertBoxedError(
-        () => upcase(string, arg2),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("String.upcase/2", [string, arg2]),
-      );
-    });
-
-    // The attempted function clauses come from the clause heads the runtime script
-    // registers at bundle load, which unit tests don't run, so this twin asserts
-    // the message without them.
-    it("raises FunctionClauseError if the second arg is an atom, but is not a valid mode", () => {
-      const arg2 = Type.atom("abc");
-
-      assertBoxedError(
-        () => upcase(string, arg2),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("String.upcase/2", [string, arg2]),
-      );
-    });
-
-    // TODO: remove once modes other than :default are implemented
-    it("raises HologramInterpreterError if mode is different than :default", () => {
-      const arg2 = Type.atom("ascii");
-
-      assert.throw(
-        () => upcase(string, arg2),
-        HologramInterpreterError,
-        "String.upcase/2 modes other than :default are not yet implemented in Hologram",
-      );
-    });
-
-    it("error frame carries args", () => {
-      let caught;
-
-      try {
-        Elixir_String["upcase/2"](Type.atom("abc"), Type.atom("default"));
-      } catch (e) {
-        caught = e;
-      }
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        {
-          module: "String",
-          function: "upcase",
-          arityOrArgs: Type.list([Type.atom("abc"), Type.atom("default")]),
           file: null,
           line: null,
           errorInfo: null,

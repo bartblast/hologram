@@ -13,6 +13,9 @@ defmodule Hologram.DB.Oplog do
   # names the rows a move took the row away from, which are rows to look at again, and those are
   # read afresh like any other.
   #
+  # What a migration's entries hold is read back too, for the writes of tabs built before it: the
+  # values it removed and the fields it filled (see row_entries/2).
+  #
   # What a delete removed is read back whole for one thing: bringing the row back, when a writer
   # points at it after it was deleted (see last_delete_after/5). Its values go into the row, not to
   # a client, and the row reaches the wire like any other, so its server-only values stay behind.
@@ -39,6 +42,9 @@ defmodule Hologram.DB.Oplog do
   # delete of a row with thousands of edges.
   @max_rows_per_insert 5_000
 
+  # The largest number the log's seq can be.
+  @max_seq 9_223_372_036_854_775_807
+
   # The columns every read of effects ends with, after the seq, op, entity type, entity ID, new data
   # and old data.
   @event_tail ~s|"transaction_id", "data_model_id", "actor_id", "replica_id", "write_batch_seq", "server_written_at"|
@@ -50,6 +56,23 @@ defmodule Hologram.DB.Oplog do
           seq: pos_integer,
           server_written_at: DateTime.t(),
           transaction_id: non_neg_integer
+        }
+
+  # An entry of one row (see `row_entries/2`). The digest is nil when the entry's model isn't recorded. The
+  # late edits are those the record of the entry's batch has (see `Hologram.WriteBatch.Translation`).
+  @type row_entry :: %{
+          authority: Authority.t() | String.t(),
+          data_model_digest: String.t() | nil,
+          entity_type: module | String.t(),
+          fields: list(String.t()),
+          late_edits: list(map),
+          new_data: map | nil,
+          old_data: map | nil,
+          op: atom,
+          replica_id: String.t() | nil,
+          seq: pos_integer,
+          write_batch_seq: non_neg_integer | nil,
+          written_at: DateTime.t()
         }
 
   @type place :: {non_neg_integer, non_neg_integer, integer}
@@ -114,8 +137,9 @@ defmodule Hologram.DB.Oplog do
   for good, and what an attribute is allowed to show is a fact about the model NOW, which the wire
   applies when a row reaches it. Nothing reads a value from here to send it - the readers below
   take the KEYS, to know what moved, and the old references, to know which rows to look at again.
-  The one that reads values back, `last_delete_after/5`, reads them to put a deleted row back,
-  which then reaches the wire like any other row.
+  `last_delete_after/5` reads values back to put a deleted row back, which then reaches the wire like
+  any other row, and `row_entries/2` reads the ones a migration removed or filled, to translate the
+  writes of tabs built before it.
 
   The acting user is read from the ambient context. A write without one records none: a visitor's,
   one server code makes outside a session, the framework's own. A write under a user id no user
@@ -377,6 +401,34 @@ defmodule Hologram.DB.Oplog do
   """
   @spec next_seq_sql() :: String.t()
   def next_seq_sql, do: ~s|#{Mapper.quote_identifier(Mapper.system_schema())}."next_oplog_seq"()|
+
+  @doc """
+  Returns the digest of the sync tokens (see `sync_tokens_digest/0`) with the seq of the last entry
+  (see `last_seq/0`), read in one statement.
+  """
+  @spec head() :: {String.t() | nil, non_neg_integer}
+  def head do
+    %Postgrex.Result{rows: [[sync_tokens_digest, last_seq]]} =
+      Connection.query!("SELECT #{sync_tokens_digest_sql()}, #{last_seq_sql()}")
+
+    {sync_tokens_digest, last_seq}
+  end
+
+  @doc """
+  Returns the highest seq in the log, 0 while it's empty. Every logged change in the rows read before
+  this, or in the same snapshot, has its entry at or below it. That covers what a migration changed
+  too, since it logs the rows it fills, converts or drops.
+
+  Unlike `last_serial/0`, it doesn't count a serial that no entry holds, like one an aborted save took.
+  The final limit stops at the last entry too (see `Hologram.Sync.FinalLimit`), so in a quiet app the
+  limit reaches this seq, while it can stay below the last serial.
+  """
+  @spec last_seq() :: non_neg_integer
+  def last_seq do
+    %Postgrex.Result{rows: [[last_seq]]} = Connection.query!("SELECT #{last_seq_sql()}")
+
+    last_seq
+  end
 
   @doc """
   Returns the highest serial handed out so far, 0 before the first. A save whose every serial is
@@ -931,6 +983,136 @@ defmodule Hologram.DB.Oplog do
     Enum.map(rows, &event/1)
   end
 
+  @doc """
+  Returns the server's time of the log's first entry, the one with the lowest seq, or nil when the log
+  is empty. Every entry committed since then is still there as long as the log is only ever cut from
+  its start.
+  """
+  @spec oldest_entry_time() :: DateTime.t() | nil
+  def oldest_entry_time do
+    statement = """
+    SELECT "server_written_at" FROM "#{Mapper.system_schema()}"."oplog" ORDER BY "seq" LIMIT 1
+    """
+
+    case Connection.query!(statement) do
+      %Postgrex.Result{rows: []} -> nil
+      %Postgrex.Result{rows: [[server_written_at]]} -> server_written_at
+    end
+  end
+
+  @doc """
+  Returns every create, update and delete of the row with the given id under any of the given entity
+  type labels, in seq order, whatever model it was written under. The labels are the ones the row's
+  type has had.
+
+  Each entry has the digest of the model whose names it uses, and the names of the fields its new data
+  holds as `:fields`. The data itself is read for a migration's entries alone, as stored, and nil for
+  any other. The late edits are the ones recorded for the whole batch the entry is of, none for an entry
+  of no batch.
+
+  Read for the writes of a tab built against an older model, to tell what became of the row's fields
+  since: a range scan of the index on the log's entity_id and seq.
+  """
+  @spec row_entries(list(String.t()), String.t()) :: list(row_entry)
+  def row_entries(labels, id) do
+    system_schema = Mapper.system_schema()
+
+    # Compared as text, so a type the column's enum doesn't have matches nothing instead of raising.
+    statement = """
+    SELECT "entry"."seq", "entry"."op", "entry"."entity_type", "entry"."written_at",
+           "entry"."authority", "model"."digest", "entry"."replica_id", "entry"."write_batch_seq",
+           ARRAY(SELECT jsonb_object_keys("entry"."new_data")),
+           CASE WHEN "entry"."authority" = 'migration' THEN "entry"."new_data" END,
+           CASE WHEN "entry"."authority" = 'migration' THEN "entry"."old_data" END,
+           "batch"."translation"->'late_edits'
+    FROM "#{system_schema}"."oplog" AS "entry"
+    LEFT JOIN "#{system_schema}"."data_model" AS "model" ON "model"."id" = "entry"."data_model_id"
+    LEFT JOIN "#{system_schema}"."write_batch" AS "batch"
+      ON "batch"."replica_id" = "entry"."replica_id" AND "batch"."seq" = "entry"."write_batch_seq"
+    WHERE "entry"."entity_id" = $2 AND "entry"."entity_type"::text = ANY($1::text[])
+      AND "entry"."op" IN ('create', 'update', 'delete')
+    ORDER BY "entry"."seq"
+    """
+
+    %Postgrex.Result{rows: rows} =
+      Connection.query!(statement, [labels, Codec.encode(id, :id)])
+
+    Enum.map(rows, &row_entry/1)
+  end
+
+  @doc """
+  Returns whether a row stopped pointing at the row with the given id at the given writer's time or later, by
+  an update or a delete with a seq above the given one that landed before a migration file did. A
+  migration's own writes don't count.
+
+  Each reference says what the pointing type and the reference field are called under one data model digest,
+  and an entry is read by the one of its own digest. The file's first entry is found by the digests of the
+  model before it, which what it removed is logged under, and those of the model it leaves, which its other
+  writes are. An earlier file can have logged under the same digests, so only entries later than the time the
+  file before it was applied are looked at. A file that logged nothing bounds nothing.
+
+  Reads the log from the seq up, as no index finds an entry by what its old data names.
+  """
+  @spec left_after?(
+          list(%{digest: String.t(), entity_type: module, field: String.t()}),
+          String.t(),
+          DateTime.t(),
+          non_neg_integer,
+          %{
+            digests_after: list(String.t()),
+            digests_before: list(String.t()),
+            previous_applied_at: DateTime.t() | nil
+          }
+        ) :: boolean
+  def left_after?([], _id, _written_at, _seq, _file), do: false
+
+  def left_after?(references, id, written_at, seq, file) do
+    system_schema = Mapper.system_schema()
+
+    # The type is compared as text, so one the column's enum doesn't have matches nothing instead of raising.
+    statement = """
+    WITH "file" AS (
+      SELECT MIN("entry"."seq") AS "first_seq"
+      FROM "#{system_schema}"."oplog" AS "entry"
+      JOIN "#{system_schema}"."data_model" AS "model" ON "model"."id" = "entry"."data_model_id"
+      WHERE "entry"."seq" > $6 AND "entry"."authority" = 'migration'
+        AND "entry"."server_written_at" > $9
+        AND ("model"."digest" = ANY($8::bytea[])
+          OR ("model"."digest" = ANY($7::bytea[])
+            AND ("entry"."op" IN ('delete', 'delete_relationship') OR "entry"."new_data" = '{}'::jsonb)))
+    )
+    SELECT EXISTS (
+      SELECT 1
+      FROM "#{system_schema}"."oplog" AS "entry"
+      JOIN "#{system_schema}"."data_model" AS "model" ON "model"."id" = "entry"."data_model_id"
+      JOIN unnest($1::bytea[], $2::text[], $3::text[]) AS "reference" ("digest", "entity_type", "field")
+        ON "reference"."digest" = "model"."digest"
+        AND "reference"."entity_type" = "entry"."entity_type"::text
+      WHERE "entry"."seq" > $6
+        AND "entry"."seq" < COALESCE((SELECT "first_seq" FROM "file"), #{@max_seq})
+        AND "entry"."op" IN ('update', 'delete') AND "entry"."authority" <> 'migration'
+        AND "entry"."written_at" >= $5
+        AND "entry"."old_data"->>"reference"."field" = $4
+    )
+    """
+
+    params = [
+      Enum.map(references, &ModelHistory.encode_digest(&1.digest)),
+      Enum.map(references, &Codec.encode_enum_value(&1.entity_type)),
+      Enum.map(references, & &1.field),
+      Codec.encode_json(id, :id),
+      Codec.encode(written_at, :datetime),
+      seq,
+      Enum.map(file.digests_before, &ModelHistory.encode_digest/1),
+      Enum.map(file.digests_after, &ModelHistory.encode_digest/1),
+      Codec.encode(file.previous_applied_at, :datetime)
+    ]
+
+    %Postgrex.Result{rows: [[left?]]} = Connection.query!(statement, params)
+
+    left?
+  end
+
   defp attribute_type(entity_type, name) do
     definitions = entity_type.__attributes__() ++ entity_type.__system_attributes__()
 
@@ -977,11 +1159,11 @@ defmodule Hologram.DB.Oplog do
 
   defp old_data(%{op: op}) when op in [:add_relationship, :create, :update], do: nil
 
-  # An op this build does not know stays the label it was written with, the same as an entity type
+  # An op or an authority this build does not know stays the label it was written with, the same as an entity type
   # it has never compiled. A newer peer writing a sixth op is a thing a rolling deploy produces,
   # and raising here would take the dispatcher down mid-round - it restarts with no cursor and
   # resumes at the log's edge, so everything between would be skipped rather than retried.
-  defp operation(label) do
+  defp known_label(label) do
     String.to_existing_atom(label)
   rescue
     ArgumentError -> label
@@ -1008,7 +1190,7 @@ defmodule Hologram.DB.Oplog do
       entity_type: entity_type(entity_type),
       new_data: new_data,
       old_data: old_data,
-      op: operation(op),
+      op: known_label(op),
       replica_id: Codec.decode(replica_id, :uuid),
       seq: seq,
       server_written_at: server_written_at,
@@ -1118,6 +1300,40 @@ defmodule Hologram.DB.Oplog do
         ^count = insert(chunk, written)
       end
     end)
+  end
+
+  defp last_seq_sql do
+    ~s|(SELECT coalesce(max("seq"), 0) FROM "#{Mapper.system_schema()}"."oplog")|
+  end
+
+  defp row_entry([
+         seq,
+         op,
+         entity_type,
+         written_at,
+         authority,
+         digest,
+         replica_id,
+         write_batch_seq,
+         fields,
+         new_data,
+         old_data,
+         late_edits
+       ]) do
+    %{
+      authority: known_label(authority),
+      data_model_digest: digest && ModelHistory.decode_digest(digest),
+      entity_type: entity_type(entity_type),
+      fields: fields,
+      late_edits: late_edits || [],
+      new_data: new_data,
+      old_data: old_data,
+      op: known_label(op),
+      replica_id: Codec.decode(replica_id, :uuid),
+      seq: seq,
+      write_batch_seq: write_batch_seq,
+      written_at: written_at
+    }
   end
 
   # Reads the lowest serial the running saves can still commit, as `lowest_serial_in_flight/0`

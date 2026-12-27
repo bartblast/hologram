@@ -8,6 +8,7 @@ import {
   assertBoxedTrue,
   assertCallbackCantWaitError,
   asyncFunFixture,
+  clauseFunFixture,
   waitingFunFixture,
   buildArgumentErrorMsg,
   buildBadMapErrorMsg,
@@ -308,6 +309,28 @@ describe("Erlang_Maps", () => {
       assert.deepStrictEqual(result, value);
     });
 
+    it("keeps apart tuple keys whose atoms would join the same way", () => {
+      const key1 = Type.tuple([Type.atom("a"), Type.atom("b")]);
+      const key2 = Type.tuple([Type.atom("a),atom(b")]);
+
+      const map = Type.map([
+        [key1, integer1],
+        [key2, integer2],
+      ]);
+
+      assert.deepStrictEqual(get(key1, map), integer1);
+      assert.deepStrictEqual(get(key2, map), integer2);
+    });
+
+    it("finds the value by another capture of the same function", () => {
+      const buildCapture = () =>
+        Type.functionCapture("String", "length", 1, contextFixture());
+
+      const map = Type.map([[buildCapture(), integer1]]);
+
+      assert.deepStrictEqual(get(buildCapture(), map), integer1);
+    });
+
     describe("decoded identifier keys", () => {
       // NEW_PID_EXT of nonode@nohost, ID=11, Serial=222, Creation=0
       const pidBinary = Bitstring.fromBytes([
@@ -427,6 +450,15 @@ describe("Erlang_Maps", () => {
       assertBoxedFalse(is_key(atomC, mapA1B2));
     });
 
+    it("keeps apart tuple keys whose atoms would join the same way", () => {
+      const key1 = Type.tuple([Type.atom("a"), Type.atom("b")]);
+      const key2 = Type.tuple([Type.atom("a),atom(b")]);
+      const map = Type.map([[key1, integer1]]);
+
+      assertBoxedTrue(is_key(key1, map));
+      assertBoxedFalse(is_key(key2, map));
+    });
+
     it("raises BadMapError if the second argument is not a map", () => {
       assertBoxedError(
         () => is_key(atomA, atomAbc),
@@ -490,7 +522,7 @@ describe("Erlang_Maps", () => {
   });
 
   describe("map/2", () => {
-    const fun = Type.anonymousFunction(
+    const fun = clauseFunFixture(
       2,
       [
         {
@@ -630,7 +662,7 @@ describe("Erlang_Maps", () => {
     });
 
     it("raises ArgumentError if the first argument is an anonymous function with arity different than 2", () => {
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         1,
         [
           {
@@ -660,7 +692,7 @@ describe("Erlang_Maps", () => {
     });
 
     it("error frame carries args and error_info", () => {
-      const validFun = Type.anonymousFunction(2, [], contextFixture());
+      const validFun = clauseFunFixture(2, [], contextFixture());
 
       let caught;
 
@@ -677,7 +709,7 @@ describe("Erlang_Maps", () => {
 
     it("lists all invalid arguments in the message", () => {
       assertBoxedError(
-        () => map(Type.anonymousFunction(1, [], contextFixture()), atomB),
+        () => map(clauseFunFixture(1, [], contextFixture()), atomB),
         "ArgumentError",
         "errors were found at the given arguments:\n\n  * 1st argument: not a fun that takes two arguments\n  * 2nd argument: not a map or an iterator\n",
       );
@@ -988,6 +1020,26 @@ describe("Erlang_Maps", () => {
       ]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("keeps apart tuple keys whose atoms would join the same way", () => {
+      const key1 = Type.tuple([Type.atom("a"), Type.atom("b")]);
+      const key2 = Type.tuple([Type.atom("a),atom(b")]);
+      const result = put(key2, integer2, Type.map([[key1, integer1]]));
+
+      assert.equal(Type.mapSize(result), 2);
+      assert.deepStrictEqual(Type.mapGet(result, key1), integer1);
+      assert.deepStrictEqual(Type.mapGet(result, key2), integer2);
+    });
+
+    it("keeps apart 0.0 and -0.0 keys", () => {
+      const key1 = Type.float(0.0);
+      const key2 = Type.float(-0.0);
+      const result = put(key2, integer2, Type.map([[key1, integer1]]));
+
+      assert.equal(Type.mapSize(result), 2);
+      assert.deepStrictEqual(Type.mapGet(result, key1), integer1);
+      assert.deepStrictEqual(Type.mapGet(result, key2), integer2);
     });
 
     it("raises BadMapError if the third argument is not a map", () => {

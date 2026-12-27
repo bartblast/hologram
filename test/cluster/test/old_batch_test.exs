@@ -8,11 +8,16 @@ defmodule HologramClusterTests.OldBatchTest do
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
+  alias Hologram.DB.ModelHistory
   alias Hologram.Entity
   alias HologramClusterTests.Entities.Address
+  alias HologramClusterTests.Entities.Contact
   alias HologramClusterTests.Entities.Item
   alias HologramClusterTests.Entities.Trip
   alias HologramClusterTests.HTTPClient
+
+  # The point before the file that merges Contact's `first_name` and `last_name` into `full_name`.
+  @contact_version "20261222120000000"
 
   # The point before the file that deletes Item's `memo`.
   @memo_version "20260820120000000"
@@ -80,6 +85,84 @@ defmodule HologramClusterTests.OldBatchTest do
     |> Map.delete("sync_tokens_digest")
   end
 
+  # The history applied up to the point before the names are merged, for the contacts below.
+  defp plant_contact_model do
+    migrations()
+    |> Enum.count(&(&1.version <= @contact_version))
+    |> plant_applied_prefix!()
+  end
+
+  # A contact created an hour ago as Ann Lee under the model before the names were merged, then
+  # changed by the given edits, each the minutes since it and the names it set. It's put in with the
+  # oplog entries of those writes, before the peer boots and merges the names. The log has to start
+  # well before an old write's stamp for the server to trust what it says.
+  defp plant_contact(edits \\ [], manager_id \\ nil) do
+    id = Entity.generate_id()
+    created = {60, %{"first_name" => "Ann", "last_name" => "Lee"}}
+
+    {names, revisions} =
+      Enum.reduce([created | edits], {%{}, %{}}, fn {minutes, data}, {names, revisions} ->
+        edited = Map.new(data, fn {name, _value} -> {name, minutes_ago(minutes)} end)
+
+        {Map.merge(names, data), Map.merge(revisions, edited)}
+      end)
+
+    statement = """
+    INSERT INTO "hologram_data"."entities_contact"
+      ("id", "first_name", "last_name", "manager_id", "created_at", "server_created_at",
+       "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
+    VALUES ($1, $2, $3, $4, now(), now(), 0, now(), 0, now(), $5)
+    """
+
+    params = [
+      Codec.encode(id, :id),
+      names["first_name"],
+      names["last_name"],
+      manager_id && Codec.encode(manager_id, :id),
+      revisions
+    ]
+
+    digest = recorded_digest(@contact_version)
+
+    with_migrations_db(fn ->
+      {:ok, _result} = Connection.query(statement, params)
+
+      model_id = ModelHistory.model_id(digest)
+
+      log_contact_write(id, model_id, "create", created)
+      Enum.each(edits, &log_contact_write(id, model_id, "update", &1))
+    end)
+
+    id
+  end
+
+  # Inserted by hand, as `Hologram.DB.Oplog.append/1` writes under the running model alone.
+  defp log_contact_write(id, model_id, op, {minutes, data}) do
+    statement = """
+    INSERT INTO "hologram_system"."oplog"
+      ("authority", "data_model_id", "entity_id", "entity_type", "new_data", "op",
+       "server_written_at", "written_at")
+    VALUES ('rules', $1, $2, $3::text::"hologram_system"."oplog_entity_type_$enum", $4,
+            $5::text::"hologram_system"."oplog_op_$enum", $6, $6)
+    """
+
+    written_at =
+      minutes
+      |> minutes_ago()
+      |> DateTime.from_unix!(:microsecond)
+
+    params = [
+      model_id,
+      Codec.encode(id, :id),
+      Codec.encode_enum_value(Contact),
+      data,
+      op,
+      Codec.encode(written_at, :datetime)
+    ]
+
+    {:ok, _result} = Connection.query(statement, params)
+  end
+
   # The migration applies to rows written under the old model, so they're put in as that model's
   # table holds them, before the peer boots: the entity module already has the new name.
   defp plant_old_item(slug, parent_id, revisions) do
@@ -131,13 +214,30 @@ defmodule HologramClusterTests.OldBatchTest do
     %{address: stored_address(peer, address.id), trip: stored_trip(peer, trip.id)}
   end
 
+  # The stamp of a write made the given number of minutes ago.
+  defp minutes_ago(minutes), do: stamp(minutes * 60_000)
+
   defp stamp(age_ms \\ 0), do: System.os_time(:microsecond) - age_ms * 1000
 
   defp stored_address(peer, id), do: rpc(peer, EntityOperations, :get, [Address, id])
 
+  defp stored_contact(peer, id), do: rpc(peer, EntityOperations, :get, [Contact, id])
+
   defp stored_item(peer, id), do: rpc(peer, EntityOperations, :get, [Item, id])
 
   defp stored_trip(peer, id), do: rpc(peer, EntityOperations, :get, [Trip, id])
+
+  # Based on the revisions the contact was created with, as its tab went offline right after.
+  defp update_contact(id, data, minutes) do
+    %{
+      "op" => "update",
+      "entity_type" => inspect(Contact),
+      "entity_id" => id,
+      "new_data" => data,
+      "base_revisions" => Map.new(data, fn {name, _value} -> {name, minutes_ago(60)} end),
+      "stamp" => minutes_ago(minutes)
+    }
+  end
 
   defp update_parent(id, parent_id, base_revision, stamp) do
     %{
@@ -324,5 +424,89 @@ defmodule HologramClusterTests.OldBatchTest do
 
     assert stored_address(peer, address.id).city == "Canggu"
     assert stored_trip(peer, trip.id) == trip
+  end
+
+  test "an old update of one of two merged names keeps the other one" do
+    plant_contact_model()
+    id = plant_contact()
+
+    peer = start_migration_peer(1)
+    update = update_contact(id, %{"first_name" => "Beth"}, 30)
+
+    assert post_old_batch(peer, [update], @contact_version) == %{
+             "status" => "confirmed",
+             "overridden_values" => %{},
+             "replacement_values" => %{}
+           }
+
+    assert stored_contact(peer, id).full_name == "Beth Lee"
+  end
+
+  test "old updates of two tabs, each of one merged name, both land, whichever comes first" do
+    plant_contact_model()
+
+    first_name = {%{"first_name" => "Beth"}, 30}
+    last_name = {%{"last_name" => "Moss"}, 25}
+
+    planted =
+      for edits <- [[first_name, last_name], [last_name, first_name]] do
+        {plant_contact(), edits}
+      end
+
+    peer = start_migration_peer(1)
+
+    for {id, edits} <- planted do
+      for {data, minutes} <- edits do
+        assert post_old_batch(peer, [update_contact(id, data, minutes)], @contact_version) == %{
+                 "status" => "confirmed",
+                 "overridden_values" => %{},
+                 "replacement_values" => %{}
+               }
+      end
+
+      assert stored_contact(peer, id).full_name == "Beth Moss"
+    end
+  end
+
+  test "an old update of merged names loses the one edited after it before the migration" do
+    plant_contact_model()
+    id = plant_contact([{20, %{"first_name" => "Beth"}}])
+
+    peer = start_migration_peer(1)
+    update = update_contact(id, %{"first_name" => "Cara", "last_name" => "Moss"}, 30)
+    answer = post_old_batch(peer, [update], @contact_version)
+
+    assert answer["status"] == "confirmed"
+    assert answer["overridden_values"] == %{"0" => %{"first_name" => "Cara"}}
+
+    assert stored_contact(peer, id).full_name == "Beth Moss"
+  end
+
+  # The manager's edit makes the name the migration gives the contact newer than the delete.
+  test "an old delete lands when only the migration changed the row after it" do
+    plant_contact_model()
+    manager_id = plant_contact([{20, %{"first_name" => "Beth"}}])
+    id = plant_contact([], manager_id)
+
+    peer = start_migration_peer(1)
+
+    assert stored_contact(peer, id).manager_name == "Beth Lee"
+
+    delete = %{
+      "op" => "delete",
+      "entity_type" => inspect(Contact),
+      "entity_id" => id,
+      "base_revisions" => %{"first_name" => minutes_ago(60), "last_name" => minutes_ago(60)},
+      "stamp" => minutes_ago(30)
+    }
+
+    assert post_old_batch(peer, [delete], @contact_version) == %{
+             "status" => "confirmed",
+             "overridden_values" => %{},
+             "replacement_values" => %{}
+           }
+
+    assert stored_contact(peer, id) == nil
+    assert stored_contact(peer, manager_id).full_name == "Beth Lee"
   end
 end

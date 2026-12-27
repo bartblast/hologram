@@ -12,17 +12,11 @@ import HologramBoxedError from "./errors/boxed_error.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import LiteralSet from "./literal_set.mjs";
 import NodeTable from "./erts/node_table.mjs";
-import PerformanceTimer from "./performance_timer.mjs";
 import ProcessExit from "./errors/process_exit.mjs";
 import ScriptEvaluator from "./script_evaluator.mjs";
 import StringOrder from "./string_order.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
-
-// Sentinel returned by the rescue/catch clause evaluators when no clause matched.
-// A unique value (not false/null) so that a clause body returning a falsy Elixir
-// term (nil/false) is never mistaken for "no clause matched".
-const NO_MATCH = Symbol("NO_MATCH");
 
 // The OTP application a module belongs to decides which formatter its BIF errors name: erts
 // modules name erl_erts_errors, kernel modules name erl_kernel_errors, and the rest are stdlib
@@ -106,9 +100,8 @@ export default class Interpreter {
   // of index to entry (see defineCompiledLambda() and #lambdaVersion()).
   static #compiledLambdas = new Map();
 
-  // Clause heads keyed by "Module.function/arity": those of manually ported functions, registered
-  // when they are defined, and those of transpiled functions, registered when one raises
-  // function_clause (see raiseFunctionClauseError()).
+  // The clause heads of manually ported functions, keyed by "Module.function/arity" (see
+  // defineFunctionClauseHeads()).
   static #functionClauseHeads = {};
 
   // The proxies a call to a module the client doesn't have reads its functions from, by the
@@ -207,7 +200,6 @@ export default class Interpreter {
     true,
     "apply",
     3,
-    null,
     (module, fun, args) => {
       Interpreter.prepareApply(module, fun, args);
 
@@ -278,7 +270,7 @@ export default class Interpreter {
     // The BEAM shows no frame of apply's own once it has called the function,
     // but keeps the caller's when apply fails, even after a tail call.
     if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
-      CallStack.revealApplyCaller();
+      CallStack.revealApplyCaller(true);
 
       Interpreter.raiseBifError("badarg", "erlang", "apply", [
         module,
@@ -343,21 +335,29 @@ export default class Interpreter {
     );
   }
 
-  // Boxes the stacktrace carried on an error. A trace given to :erlang.raise/3
-  // is stored already boxed, while a captured one is an array of frame objects.
-  // The frames an error carries, boxed. An error raised through
-  // :erlang.raise/3 already carries them boxed, one raised any other way
-  // carries the shadow call stack's own frames.
-  static boxStacktrace(error) {
+  // All the frames an error carries, boxed, for the reports a developer reads.
+  // Code gets the ones of boxStacktrace() instead.
+  static boxFullStacktrace(error) {
     return Type.isList(error.stacktrace)
       ? error.stacktrace
       : Type.list(error.stacktrace.map(CallStack.boxFrame));
   }
 
+  // The stacktrace an error carries, boxed, as code gets it on the BEAM, which
+  // limits its depth (see CallStack.boxFrames()). An error raised through
+  // :erlang.raise/3 already carries a boxed and limited one, one raised any
+  // other way carries the shadow call stack's own frames.
+  static boxStacktrace(error) {
+    return Type.isList(error.stacktrace)
+      ? error.stacktrace
+      : CallStack.boxFrames(error.stacktrace);
+  }
+
   // Takes the error a compiled function's catch block caught, before its handler runs. The error's
   // trace shares the call stack's frames, and the catching function's frame is still live: the
-  // calls its handler makes move the frame's line, which would change the trace a rethrow or
-  // build_stacktrace gives. So that frame is replaced in the trace by a copy of it as it is now.
+  // calls its handler makes move the frame's line, which would change the trace a rethrow,
+  // build_stacktrace or __STACKTRACE__ gives, and the error's report. So that frame is replaced in
+  // the trace by a copy of it as it is now.
   // A trace given to :erlang.raise/3 is already boxed and stays as it is. Returns the error.
   static catchError(error) {
     const stacktrace = error.stacktrace;
@@ -416,7 +416,7 @@ export default class Interpreter {
       throw error;
     }
 
-    const newError = new HologramBoxedError(value, kind);
+    const newError = HologramBoxedError.underived(value, kind);
     const stacktrace = error.stacktrace;
 
     newError.stacktrace = Array.isArray(stacktrace)
@@ -424,8 +424,8 @@ export default class Interpreter {
       : stacktrace;
 
     // The struct and message may read the raising frame, and the message shows
-    // the stacktrace, so they re-derive against the one it now carries.
-    newError.rederive(Interpreter.boxStacktrace(newError));
+    // the stacktrace, so they derive against the one it now carries.
+    newError.rederive();
 
     throw newError;
   }
@@ -437,15 +437,11 @@ export default class Interpreter {
   }
 
   static buildContext(data = {}) {
-    const {module, stacktrace, vars} = data;
-    const context = {module: null, stacktrace: null, vars: {}};
+    const {module, vars} = data;
+    const context = {module: null, vars: {}};
 
     if (module) {
       context.module = Type.isAlias(module) ? module : Type.alias(module);
-    }
-
-    if (stacktrace) {
-      context.stacktrace = stacktrace;
     }
 
     if (vars) {
@@ -455,55 +451,15 @@ export default class Interpreter {
     return context;
   }
 
-  // Builds the capture of a named function, &module.functionName/arity: one clause taking the
-  // arity's worth of arguments and calling the function with them. The module and the function
-  // name are boxed atoms, the arity a number.
+  // Builds the capture of a named function, &module.functionName/arity. The module and the function
+  // name are boxed atoms, the arity a number. The capture's context has no module, so a call can't
+  // reach a private function.
   static buildFunctionCapture(module, functionName, arity) {
-    const paramNames = Array.from(
-      {length: arity},
-      (_elem, index) => `$${index + 1}`,
-    );
-
-    const clauses = [
-      {
-        params: (_context) =>
-          paramNames.map((name) => Type.variablePattern(name)),
-        guards: [],
-        body: (context) => {
-          const args = Type.list(paramNames.map((name) => context.vars[name]));
-
-          return Interpreter.callNamedFunction(
-            module,
-            functionName,
-            args,
-            context,
-          );
-        },
-      },
-    ];
-
-    const moduleStr = Type.atomToString(module);
-
-    // A name like Elixir.:foo keeps its full spelling, since :foo would mean the atom :foo.
-    const capturedModule =
-      moduleStr.startsWith("Elixir.") && !moduleStr.startsWith("Elixir.:")
-        ? Interpreter.moduleExName(module)
-        : `:${moduleStr}`;
-
     return Type.functionCapture(
-      capturedModule,
+      Type.capturedModuleName(module),
       Type.atomToString(functionName),
       arity,
-      clauses,
       Interpreter.buildContext(),
-    );
-  }
-
-  // Hologram-specific, no server-side equivalent.
-  static buildTooBigOutputErrorMsg(mfa) {
-    return (
-      `${mfa} can't be transpiled automatically to JavaScript, because its output is too big.\n` +
-      "See what to do here: https://www.hologram.page/TODO"
     );
   }
 
@@ -514,7 +470,7 @@ export default class Interpreter {
   // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call anonymous function section).
   // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call function capture section).
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
-  // each time Hologram.Compiler.Encoder's implementation changes.
+  // each time Hologram.Compiler.Bytecode's implementation changes.
   static callAnonymousFunction(fun, argsArray) {
     if (!Interpreter.canCallFun(fun, argsArray)) {
       Interpreter.raiseFunCallError(fun, argsArray);
@@ -523,48 +479,17 @@ export default class Interpreter {
     return Interpreter.#callCheckedFun(fun, argsArray);
   }
 
-  // The callAnonymousFunction() waiting code makes. A closure built in waiting code runs its
-  // waiting body (asyncClauses), one built elsewhere its only body. A capture of a named function
-  // calls that function's waiting version, so it needs no waiting body of its own. The caller
-  // awaits the result.
+  // The callAnonymousFunction() waiting code makes. A compiled fun made in waiting code runs its
+  // lambda's waiting copy, one made elsewhere its only lambda. A capture of a named function calls
+  // that function's waiting version. The caller awaits the result.
   static asyncCallAnonymousFunction(fun, argsArray) {
     if (!Interpreter.canCallFun(fun, argsArray)) {
       Interpreter.raiseFunCallError(fun, argsArray);
     }
 
-    // A compiled fun made in waiting code runs its lambda's waiting copy, one made elsewhere its
-    // only lambda.
-    if (fun.lambda !== null) {
-      return Interpreter.#callCompiledFun(fun, argsArray, true);
-    }
-
-    // A capture of a function the client doesn't have, like a server-only one, runs its own body,
-    // which raises what the capture raises outside waiting code.
-    if (fun.capturedModule !== null) {
-      const module = fun.capturedModule.startsWith(":")
-        ? Type.atom(fun.capturedModule.slice(1))
-        : Type.alias(fun.capturedModule);
-
-      const moduleProxy = Interpreter.moduleProxy(module);
-
-      if (
-        typeof moduleProxy !== "undefined" &&
-        `${fun.capturedFunction}/${fun.arity}` in moduleProxy
-      ) {
-        return Interpreter.asyncCallNamedFunction(
-          module,
-          Type.atom(fun.capturedFunction),
-          Type.list(argsArray),
-          fun.context,
-        );
-      }
-    }
-
-    return Interpreter.#callAnonymousFunctionClauses(
-      fun,
-      fun.asyncClauses ?? fun.clauses,
-      argsArray,
-    );
+    return fun.lambda === null
+      ? Interpreter.#callCapturedFunction(fun, argsArray, true)
+      : Interpreter.#callCompiledFun(fun, argsArray, true);
   }
 
   // The callAnonymousFunction() code that can't wait makes: compiled code outside waiting code,
@@ -594,21 +519,36 @@ export default class Interpreter {
 
   // The callAnonymousFunction() of a fun that canCallFun() accepted with the args.
   static #callCheckedFun(fun, argsArray) {
-    // A compiled fun's lambda pushes its own frame.
-    if (fun.lambda !== null) {
-      return Interpreter.#callCompiledFun(fun, argsArray);
-    }
+    return fun.lambda === null
+      ? Interpreter.#callCapturedFunction(fun, argsArray)
+      : Interpreter.#callCompiledFun(fun, argsArray);
+  }
 
-    return Interpreter.#callAnonymousFunctionClauses(
-      fun,
-      fun.clauses,
-      argsArray,
-    );
+  // Calls the function a capture that canCallFun() accepted names, or its waiting version when
+  // waiting is true. A capture pushes no frame of its own: the function's wrapper pushes the
+  // frame, as on the BEAM, where such a capture is the named function. A function the client
+  // doesn't have, like a server-only one, raises here, once the capture is called.
+  static #callCapturedFunction(fun, argsArray, waiting = false) {
+    const module = fun.capturedModule.startsWith(":")
+      ? Type.atom(fun.capturedModule.slice(1))
+      : Type.alias(fun.capturedModule);
+
+    const functionName = Type.atom(fun.capturedFunction);
+    const args = Type.list(argsArray);
+
+    return waiting
+      ? Interpreter.asyncCallNamedFunction(
+          module,
+          functionName,
+          args,
+          fun.context,
+        )
+      : Interpreter.callNamedFunction(module, functionName, args, fun.context);
   }
 
   // Calls the lambda of a compiled fun that canCallFun() accepted, or its waiting copy when waiting
-  // is true and the fun has one. One still pending has no code on the page, which the BEAM finds
-  // out only once the fun is called.
+  // is true and the fun has one. The lambda pushes its own frame. One still pending has no code on
+  // the page, which the BEAM finds out only once the fun is called.
   static #callCompiledFun(fun, argsArray, waiting = false) {
     if (fun.lambda === Interpreter.PENDING_LAMBDA) {
       Interpreter.#raiseUndefinedFunError(fun, argsArray);
@@ -617,93 +557,6 @@ export default class Interpreter {
     const lambda = waiting ? (fun.asyncLambda ?? fun.lambda) : fun.lambda;
 
     return lambda(...argsArray, ...fun.env);
-  }
-
-  // Runs the first of the given clauses of the anonymous function that matches the args, which
-  // callAnonymousFunction() and asyncCallAnonymousFunction() have checked the arity of.
-  static #callAnonymousFunctionClauses(fun, clauses, argsArray) {
-    // A capture of a named function pushes no frame of its own - the call
-    // delegates to the named function, whose own dispatch wrapper pushes the
-    // frame, matching the BEAM where such a capture IS the named function.
-    let popsFrameOnExit =
-      globalThis.Hologram.config.stacktraces && fun.capturedModule === null;
-
-    // The BEAM merges a function called right where it's written into the
-    // function around it. Its frame is only there for when no clause matches.
-    const isMerged = popsFrameOnExit && fun.frameArity === null;
-
-    let frame = null;
-
-    if (popsFrameOnExit) {
-      frame = Interpreter.#buildAnonymousFunctionFrame(
-        fun.context,
-        fun.name,
-        fun.frameArity ?? fun.arity,
-        null,
-      );
-
-      CallStack.push(frame);
-    }
-
-    try {
-      const args = Type.list(argsArray);
-
-      for (const clause of clauses) {
-        const contextClone = Interpreter.cloneContext(fun.context);
-        const pattern = Type.list(clause.params(contextClone));
-
-        if (Interpreter.isMatched(pattern, args, contextClone)) {
-          Interpreter.updateVarsToMatchedValues(contextClone);
-
-          if (Interpreter.#evaluateGuards(clause.guards, contextClone)) {
-            if (isMerged) {
-              CallStack.pop();
-              popsFrameOnExit = false;
-
-              return Interpreter.#runMergedBody(clause, contextClone);
-            }
-
-            // The frame is pushed before clause dispatch, so which line it
-            // points at is known only now, once a clause has matched.
-            if (frame) {
-              frame.line = clause.line ?? null;
-            }
-
-            const result = clause.body(contextClone);
-
-            // An async body is still executing when it returns its promise,
-            // so the frame pops when the promise settles instead of on
-            // return - otherwise every frame below an await would be gone by
-            // the time an error is raised there.
-            if (popsFrameOnExit && result instanceof Promise) {
-              popsFrameOnExit = false;
-              return result.finally(() => CallStack.pop());
-            }
-
-            return result;
-          }
-        }
-      }
-
-      // No clause matched, so the loop above never recorded a line. The BEAM
-      // reports the first clause, which is where the function starts.
-      if (frame) {
-        frame.line = clauses[0]?.line ?? null;
-      }
-
-      Interpreter.raiseFunctionClauseError(
-        fun.context.module
-          ? Interpreter.moduleExName(fun.context.module)
-          : null,
-        fun.name,
-        fun.arity,
-        argsArray,
-      );
-    } finally {
-      if (popsFrameOnExit) {
-        CallStack.pop();
-      }
-    }
   }
 
   // Calls the fun in bytecode-compiled code's call_fun and call_fun2. Compiled code can't wait,
@@ -748,7 +601,9 @@ export default class Interpreter {
   // BEAM. When it holds no code for the fun at all, the call is let through and raises undef. That
   // includes a fun of a registered version whose own lambda isn't there, which raises badfun on
   // the BEAM: a bundle can hold some lambdas of a module version and not others, so the fun's code
-  // may just not be in this bundle.
+  // may just not be in this bundle. One build can give a module more than one version, the
+  // server's and the client's own (see defineCompiledLambda()), so a server fun raises badfun when
+  // the page holds only lambdas of the client's own, also when its code is just not in this bundle.
   static canCallFun(fun, argsArray) {
     if (!Type.isAnonymousFunction(fun) || argsArray.length !== fun.arity) {
       return false;
@@ -769,7 +624,7 @@ export default class Interpreter {
   // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call local function section).
   // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call remote function section).
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
-  // each time Hologram.Compiler.Encoder's implementation changes.
+  // each time Hologram.Compiler.Bytecode's implementation changes.
   static callNamedFunction(module, functionName, args, context) {
     const functionNameStr = Type.atomToString(functionName);
     const argsArray = Type.listToArray(args);
@@ -812,39 +667,6 @@ export default class Interpreter {
       : moduleProxy[functionArityStr](...argsArray);
   }
 
-  // SYNC/ASYNC PAIR: When modifying this function, also update asyncCase().
-  // case() has no unit tests in interpreter_test.mjs, only feature tests in test/features/test/control_flow/case_test.exs
-  // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
-  // each time Hologram.Compiler.Encoder's implementation changes.
-  static case(condition, clauses, context) {
-    return Interpreter.#evaluateMatchingClause(
-      condition,
-      clauses,
-      context,
-      Interpreter.raiseCaseClauseError,
-    );
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update case().
-  static async asyncCase(condition, clauses, context) {
-    return await Interpreter.#asyncEvaluateMatchingClause(
-      condition,
-      clauses,
-      context,
-      Interpreter.raiseCaseClauseError,
-    );
-  }
-
-  static cloneContext(context) {
-    // Use {...obj} instead of Object.assign({}, obj) for shallow copying,
-    // see benchmarks here: https://thecodebarbarian.com/object-assign-vs-object-spread.html
-    return {
-      module: context.module,
-      stacktrace: context.stacktrace,
-      vars: {...context.vars},
-    };
-  }
-
   // Implements structural comparison, see: https://hexdocs.pm/elixir/main/Kernel.html#module-structural-comparison
   static compareTerms(term1, term2) {
     // Numbers are what's compared most, and they don't need the comparer
@@ -866,8 +688,8 @@ export default class Interpreter {
 
   // Returns the entry defineCompiledLambda() registered for the given module (atom text), index and
   // version: {module, name, totalArity, index, oldUniq, lambda, newUniq}, where module is the module
-  // atom, or null when there is none. The version is the newUniq (the module's MD5 as a binary term),
-  // or the oldUniq when newUniq is null, which is how the BEAM finds a fun's code.
+  // atom, or null when there is none. The version is the newUniq (see defineCompiledLambda()), or the
+  // oldUniq when newUniq is null, which is how the BEAM finds a fun's code.
   static compiledLambda(module, index, oldUniq, newUniq = null) {
     return (
       Interpreter.#compiledLambdas
@@ -877,164 +699,20 @@ export default class Interpreter {
     );
   }
 
-  // The name is the one the functions that the BEAM makes of the generators have in stacktraces.
-  // The compiler gives it only with client stacktraces on, and without it they have no frames.
-  // SYNC/ASYNC PAIR: When modifying this function, also update asyncComprehension().
-  // Deps: [Enum.into/2, Enum.to_list/1]
-  static comprehension(
-    qualifiers,
-    collectable,
-    unique,
-    mapper,
-    context,
-    name = null,
-  ) {
-    let items = [];
-
-    Interpreter.#walkComprehension(
-      qualifiers,
-      0,
-      Interpreter.#comprehensionContext(context),
-      (leafContext) => items.push(mapper(leafContext)),
-      name,
-    );
-
-    if (unique) {
-      items = Utils.uniqWith(items, Interpreter.isStrictlyEqual);
-    }
-
-    return Elixir_Enum["into/2"](Type.list(items), collectable);
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update comprehension().
-  // Deps: [Enum.into/2, Enum.to_list/1]
-  static async asyncComprehension(
-    qualifiers,
-    collectable,
-    unique,
-    mapper,
-    context,
-    name = null,
-  ) {
-    let items = [];
-
-    await Interpreter.#asyncWalkComprehension(
-      qualifiers,
-      0,
-      Interpreter.#comprehensionContext(context),
-      async (leafContext) => items.push(await mapper(leafContext)),
-      name,
-    );
-
-    if (unique) {
-      items = Utils.uniqWith(items, Interpreter.isStrictlyEqual);
-    }
-
-    return Elixir_Enum["into/2"](Type.list(items), collectable);
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update asyncComprehensionReduce().
-  // Deps: [Enum.to_list/1]
-  static comprehensionReduce(
-    qualifiers,
-    initialValue,
-    clauses,
-    context,
-    name = null,
-  ) {
-    let acc = initialValue;
-
-    Interpreter.#walkComprehension(
-      qualifiers,
-      0,
-      Interpreter.#comprehensionContext(context),
-      (leafContext) => {
-        acc = Interpreter.#evaluateMatchingClause(
-          acc,
-          clauses,
-          leafContext,
-          Interpreter.raiseCaseClauseError,
-        );
-      },
-      name,
-    );
-
-    return acc;
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update comprehensionReduce().
-  // Deps: [Enum.to_list/1]
-  static async asyncComprehensionReduce(
-    qualifiers,
-    initialValue,
-    clauses,
-    context,
-    name = null,
-  ) {
-    let acc = initialValue;
-
-    await Interpreter.#asyncWalkComprehension(
-      qualifiers,
-      0,
-      Interpreter.#comprehensionContext(context),
-      async (leafContext) => {
-        acc = await Interpreter.#asyncEvaluateMatchingClause(
-          acc,
-          clauses,
-          leafContext,
-          Interpreter.raiseCaseClauseError,
-        );
-      },
-      name,
-    );
-
-    return acc;
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update asyncCond().
-  // cond() has no unit tests in interpreter_test.mjs, only feature tests in test/features/test/control_flow/cond_test.exs
-  // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
-  // each time Hologram.Compiler.Encoder's implementation changes.
-  static cond(clauses, context) {
-    for (const clause of clauses) {
-      const contextClone = Interpreter.cloneContext(context);
-
-      if (Type.isTruthy(clause.condition(contextClone))) {
-        Interpreter.updateVarsToMatchedValues(contextClone);
-        return clause.body(contextClone);
-      }
-    }
-
-    Interpreter.#raiseCondClauseError();
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update cond().
-  static async asyncCond(clauses, context) {
-    for (const clause of clauses) {
-      const contextClone = Interpreter.cloneContext(context);
-
-      if (Type.isTruthy(await clause.condition(contextClone))) {
-        Interpreter.updateVarsToMatchedValues(contextClone);
-        return await clause.body(contextClone);
-      }
-    }
-
-    Interpreter.#raiseCondClauseError();
-  }
-
   static consOperator(head, tail) {
     return Type.cons(head, tail);
   }
 
   // Builds a native record as a put_record instruction without a source creates it. The module and
   // name are atom texts (JS strings), fieldNames JS strings and values terms, both in instruction
-  // order. An external create raises {badrecord, {M, N}} when the record isn't registered or isn't
-  // exported. A local one always finds its entry, since a module registers its records before its
-  // functions. Then it raises {badfield, {{M, N}, F}} for the first given field the definition
-  // lacks, then {novalue, {{M, N}, F}} for the first field in declaration order with neither a
-  // given value nor a default. The record shares the entry's definition.
+  // order. An external create fails with {badrecord, {M, N}} when the record isn't registered or
+  // isn't exported. A local one always finds its entry, since a module registers its records before
+  // its functions. Then it fails with {badfield, {{M, N}, F}} for the first given field the
+  // definition lacks, then with {novalue, {{M, N}, F}} for the first field in declaration order with
+  // neither a given value nor a default. On failure it raises the error when raise is true, else
+  // returns undefined. The record shares the entry's definition.
   // Deps: [:erlang.error/1]
-  static createNativeRecord(module, name, external, fieldNames, values) {
+  static createNativeRecord(module, name, external, fieldNames, values, raise) {
     const entry = Interpreter.nativeRecordEntry(module, name);
 
     if (
@@ -1042,6 +720,8 @@ export default class Interpreter {
       (entry === undefined ||
         !Type.nativeRecordDefinitionIsExported(entry.definition))
     ) {
+      if (!raise) return undefined;
+
       Erlang["error/1"](
         Type.tuple([
           Type.atom("badrecord"),
@@ -1053,27 +733,31 @@ export default class Interpreter {
     const definition = entry.definition;
     const recordValues = [...entry.defaults];
 
-    fieldNames.forEach((fieldName, i) => {
+    for (let i = 0; i < fieldNames.length; i++) {
       const index = Type.nativeRecordDefinitionFieldIndex(
         definition,
-        fieldName,
+        fieldNames[i],
       );
 
       if (index === undefined) {
+        if (!raise) return undefined;
+
         Interpreter.#raiseNativeRecordFieldError(
           "badfield",
           Type.atom(module),
           Type.atom(name),
-          fieldName,
+          fieldNames[i],
         );
       }
 
       recordValues[index] = values[i];
-    });
+    }
 
     const missingIndex = recordValues.indexOf(undefined);
 
     if (missingIndex !== -1) {
+      if (!raise) return undefined;
+
       const fieldName = Type.atomToString(
         Type.nativeRecordDefinitionFieldNames(definition)[missingIndex],
       );
@@ -1103,6 +787,7 @@ export default class Interpreter {
     const moduleJsName = Interpreter.moduleJsName(moduleExName);
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+    Type.atom(functionName);
 
     globalThis[moduleJsName][`${functionName}@async/${arity}`] =
       Interpreter.#buildFrameTrackingWrapper(
@@ -1110,7 +795,6 @@ export default class Interpreter {
         true,
         functionName,
         arity,
-        null,
         jsFunction,
       );
   }
@@ -1118,10 +802,12 @@ export default class Interpreter {
   // Registers the function a compiled module's funs are made of, so a fun restored from its saved
   // form finds its code. The module and name are atom texts (JS strings), and totalArity counts the
   // env values in. index and oldUniq identify a lambda in one version of a module, since erlc
-  // derives oldUniq from the module's code. newUniq is the module's MD5 as a binary term, or null
-  // when it isn't known: the lambda is then found by its oldUniq (see compiledLambda()). Defining a
-  // lambda again replaces it, as every bundle holding the module registers its own copy. Returns the
-  // entry, which the module's code makes its funs from (see Type.compiledFunctionOf()).
+  // derives oldUniq from the module's code. newUniq is a binary term: the MD5 of the server's
+  // module for a lambda that can run the server's funs, and the MD5 of the module as rewritten for
+  // the client for any other one (see Hologram.Compiler.CompiledErlang.beam_file/2). It's null when
+  // it isn't known: the lambda is then found by its oldUniq (see compiledLambda()). Defining a
+  // lambda again replaces it, as every bundle holding the module registers its own copy. Returns
+  // the entry, which the module's code makes its funs from (see Type.compiledFunctionOf()).
   static defineCompiledLambda(
     module,
     name,
@@ -1161,68 +847,6 @@ export default class Interpreter {
     return entry;
   }
 
-  static defineElixirFunction(
-    moduleExName,
-    functionName,
-    arity,
-    visibility,
-    clauses,
-  ) {
-    const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
-
-    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
-
-    const moduleProxy = globalThis[moduleJsName];
-
-    const fun = Interpreter.#buildElixirFunction(
-      moduleExName,
-      functionName,
-      arity,
-      visibility,
-      clauses,
-      ERTS.moduleMetadata[moduleExName]?.file ?? null,
-    );
-
-    moduleProxy[`${functionName}/${arity}`] = fun;
-
-    // Waiting code calls every Elixir function but the manually ported ones through
-    // "<fun>@async/<arity>", so the function is registered there too. A function in the copy set
-    // has its waiting copy defined right after it, which replaces this alias.
-    Interpreter.#setWaitingVersion(moduleProxy, functionName, arity, fun);
-
-    if (visibility === "public") {
-      moduleProxy.__exports__.add(`${functionName}/${arity}`);
-    }
-  }
-
-  // Registers the waiting copy of an Elixir function, the one waiting code calls, whose calls
-  // wait for what they call (see Hologram.Compiler.CallGraph.list_async_copy_mfas/2). It's keyed
-  // "<fun>@async/<arity>" next to the function, frames and errors name the function itself, and
-  // it isn't exported, so apply/3 and function_exported?/3 see only the function, as on the
-  // server.
-  static defineElixirFunctionCopy(
-    moduleExName,
-    functionName,
-    arity,
-    visibility,
-    clauses,
-  ) {
-    const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
-
-    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
-
-    const copy = Interpreter.#buildElixirFunction(
-      moduleExName,
-      functionName,
-      arity,
-      visibility,
-      clauses,
-      ERTS.moduleMetadata[moduleExName]?.file ?? null,
-    );
-
-    Interpreter.#putCopy(globalThis[moduleJsName], functionName, arity, copy);
-  }
-
   // Lets plain definitions replace again the waiting copies the script with the given digest
   // defined. Called for a page a live reload rebuilt while this tab stays on another page: its
   // copies can be stale, as the function may have changed or left the copy set, and a page that
@@ -1246,13 +870,13 @@ export default class Interpreter {
     const functionArityStr = `${functionName}/${arity}`;
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+    Type.atom(functionName);
 
     const wrapper = Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
       true,
       functionName,
       arity,
-      null,
       jsFunction,
     );
 
@@ -1291,13 +915,13 @@ export default class Interpreter {
     const moduleJsName = Interpreter.moduleJsName(moduleExName);
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+    Type.atom(functionName);
 
     const wrapper = Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
       true,
       functionName,
       arity,
-      null,
       jsFunction,
     );
 
@@ -1344,20 +968,20 @@ export default class Interpreter {
     const arity = Number(functionArityStr.slice(separatorIndex + 1));
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
+    Type.atom(functionName);
 
     const wrapper = Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
       false,
       functionName,
       arity,
-      null,
       fun,
     );
 
     globalThis[moduleJsName][functionArityStr] = wrapper;
 
     // Waiting code calls a manually ported function by its plain key, but a function defined here
-    // that the compiler also encodes, like an entity type's __struct__/1, is called by its waiting
+    // that also has a compiled version, like an entity type's __struct__/1, is called by its waiting
     // one.
     Interpreter.#setWaitingVersion(
       globalThis[moduleJsName],
@@ -1403,6 +1027,7 @@ export default class Interpreter {
     const moduleJsName = Interpreter.moduleJsName(moduleExName);
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+    Type.atom(functionName);
 
     const moduleProxy = globalThis[moduleJsName];
 
@@ -1411,8 +1036,9 @@ export default class Interpreter {
 
     moduleProxy[`${functionName}/${arity}`] = fun;
 
-    // Waiting code made from Elixir source calls "<fun>@async/<arity>" directly. The stub is on the
-    // module proxy whether the function is exported or not, so it's always registered there too.
+    // Waiting code calls an Elixir module's function as "<fun>@async/<arity>" directly. The stub is
+    // on the module proxy whether the function is exported or not, so it's always registered there
+    // too.
     if (Interpreter.#isElixirModuleName(moduleExName)) {
       Interpreter.#setWaitingVersion(moduleProxy, functionName, arity, fun);
     }
@@ -1439,6 +1065,7 @@ export default class Interpreter {
     const functionArityStr = `${functionName}/${arity}`;
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+    Type.atom(functionName);
 
     const fun = (...args) => Interpreter.scheduler().callEntry(fun.entry, args);
 
@@ -1456,6 +1083,7 @@ export default class Interpreter {
         line: null,
         errorInfo: null,
         hidden: false,
+        site: 0,
       };
 
       fun.entry = Interpreter.scheduler().tracedEntry(frame, code);
@@ -1494,23 +1122,6 @@ export default class Interpreter {
     return Erlang_Maps["get/2"](right, left);
   }
 
-  // The dotOperator() waiting code makes: a module's function is called through its waiting
-  // version when it has one. The caller awaits the result.
-  // Deps: [:maps.get/2]
-  static asyncDotOperator(left, right) {
-    if (Interpreter.#isDotOperatorModule(left)) {
-      const moduleProxy = Interpreter.#dotOperatorModuleProxy(left);
-      const functionNameStr = Type.atomToString(right);
-      const asyncFunctionArityStr = `${functionNameStr}@async/0`;
-
-      return Object.hasOwn(moduleProxy, asyncFunctionArityStr)
-        ? moduleProxy[asyncFunctionArityStr]()
-        : moduleProxy[`${functionNameStr}/0`]();
-    }
-
-    return Erlang_Maps["get/2"](right, left);
-  }
-
   // Runs JavaScript code given as a string, with context, Type and Interpreter in scope. The code
   // is compiled through a script element rather than eval() or new Function(), so it runs under a
   // Content Security Policy without 'unsafe-eval' (see ScriptEvaluator).
@@ -1521,15 +1132,11 @@ export default class Interpreter {
     return fun(context, Type, Interpreter);
   }
 
-  static evaluateJavaScriptExpression(expr) {
-    return Interpreter.evaluateJavaScriptCode(`return (${expr});`);
-  }
-
   // Renders a boxed error the way the server renders an uncaught one: the
   // banner naming the exception and what it says about itself, then the stacktrace, which
   // the ported Exception.format_stacktrace/1 renders so the frames read as
-  // they do on the server. Both trace shapes an error can carry render the
-  // same. A frameless error is its banner alone, as Exception.format/3 leaves
+  // they do on the server, but with no limit on their number. Both trace
+  // shapes an error can carry render the same. A frameless error is its banner alone, as Exception.format/3 leaves
   // the section off for an empty stacktrace.
   // Deps: [Exception.format_stacktrace/1]
   static formatBoxedError(error) {
@@ -1538,7 +1145,7 @@ export default class Interpreter {
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
     const errorText = error.text;
     const banner = `** (${errorType}) ${errorText}`;
-    const boxedStacktrace = $.boxStacktrace(error);
+    const boxedStacktrace = $.boxFullStacktrace(error);
 
     if (Type.isEmptyList(boxedStacktrace)) {
       return banner;
@@ -1736,6 +1343,12 @@ export default class Interpreter {
     );
   }
 
+  // Whether a thrown value is the exit signal that ends the running process, which a port that
+  // catches everything has to let through. The code of a port can't name the ProcessExit class.
+  static isProcessExit(error) {
+    return ProcessExit.is(error);
+  }
+
   static isStrictlyEqual(left, right) {
     return left === right || areEqual(left, right, $._isStrictlyEqualStep);
   }
@@ -1744,37 +1357,6 @@ export default class Interpreter {
   // once, on the set's first lookup.
   static literalSet(build) {
     return new LiteralSet(build);
-  }
-
-  // Updates keys the map already has, which is what %{map | key: value} does,
-  // and %Struct{struct | key: value} too, since the BEAM checks no struct
-  // there (as of Elixir 1.20). pairs is an array of [key, value] pairs in
-  // source order - all of them evaluated already, as the BEAM does before
-  // checking the map. The errors carry the BEAM's raw reasons, {:badmap, term}
-  // and {:badkey, key}, which catch clauses match and which normalize to
-  // BadMapError and KeyError. A missing key raises for the first in source
-  // order, and a later duplicate key wins. The update has no frame of its own,
-  // so the error is attributed to the function it sits in, on the given line.
-  static mapUpdateOperator(map, pairs, line) {
-    if (!Type.isMap(map)) {
-      Interpreter.#raiseOnLine(line, () => {
-        throw new HologramBoxedError(
-          Interpreter.#boxErrorReason(["badmap", map]),
-        );
-      });
-    }
-
-    for (const [key, _value] of pairs) {
-      if (!Type.mapHas(map, key)) {
-        Interpreter.#raiseOnLine(line, () => {
-          throw new HologramBoxedError(
-            Interpreter.#boxErrorReason(["badkey", key]),
-          );
-        });
-      }
-    }
-
-    return Type.mapMerge(map, Type.map(pairs));
   }
 
   // context.vars.__matched__ keeps track of already pattern matched variables,
@@ -1908,7 +1490,7 @@ export default class Interpreter {
     return Type.atomToString(alias).slice(7);
   }
 
-  // Based on: Hologram.Compiler.Encoder.encode_as_class_name/1
+  // Based on: Hologram.Compiler.JsCode.encode_as_class_name/1
   // Gives every module a distinct name that is a valid JS identifier, the same one the server
   // computes.
   static moduleJsName(alias) {
@@ -1982,10 +1564,6 @@ export default class Interpreter {
     Interpreter.#raiseFromRunningFunction(["badfun", term]);
   }
 
-  static raiseBadMapError(term) {
-    Interpreter.#raiseFromRunningFunction(["badmap", term]);
-  }
-
   // Raises the reason attributed the way OTP BIFs report it: the raising
   // frame carries the given identity, the boxed args, and an error_info
   // entry naming the format module. The identity is supplied statically at
@@ -2036,7 +1614,9 @@ export default class Interpreter {
       errorInfo,
     };
 
-    const error = new HologramBoxedError(Interpreter.#boxErrorReason(reason));
+    const error = HologramBoxedError.underived(
+      Interpreter.#boxErrorReason(reason),
+    );
 
     Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame, caller);
   }
@@ -2071,7 +1651,7 @@ export default class Interpreter {
       [Type.atom("module"), Type.atom("erl_erts_errors")],
     ]);
 
-    const error = new HologramBoxedError(Type.atom(reason));
+    const error = HologramBoxedError.underived(Type.atom(reason));
     const [enclosingFrame, ...outerFrames] = error.stacktrace;
 
     // The captured frames are shared with the live call stack, so the
@@ -2089,7 +1669,7 @@ export default class Interpreter {
         };
 
     error.stacktrace = [raisingFrame, ...outerFrames];
-    error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
+    error.rederive();
 
     throw error;
   }
@@ -2137,10 +1717,6 @@ export default class Interpreter {
     ]);
   }
 
-  static raiseCompileError(message) {
-    Interpreter.raiseError("CompileError", message);
-  }
-
   // Deps: [:erlang.error/1]
   static raiseError(aliasStr, message) {
     const errorStruct = Type.errorStruct(aliasStr, message);
@@ -2166,7 +1742,7 @@ export default class Interpreter {
 
     if (callerIndex > 0) {
       error.stacktrace = frames.slice(callerIndex);
-      error.rederive(Interpreter.boxStacktrace(error));
+      error.rederive();
     }
 
     throw error;
@@ -2177,10 +1753,12 @@ export default class Interpreter {
   // BEAM reports without a frame of their own (e.g. maps:get/3).
   // The reason is given unboxed, as in raiseBifError.
   static raiseFramelessError(reason) {
-    const error = new HologramBoxedError(Interpreter.#boxErrorReason(reason));
+    const error = HologramBoxedError.underived(
+      Interpreter.#boxErrorReason(reason),
+    );
 
     error.stacktrace = error.stacktrace.slice(1);
-    error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
+    error.rederive();
 
     throw error;
   }
@@ -2210,7 +1788,7 @@ export default class Interpreter {
     file = null,
     line = null,
   ) {
-    const error = new HologramBoxedError(Type.atom("function_clause"));
+    const error = HologramBoxedError.underived(Type.atom("function_clause"));
 
     const raisingFrame = {
       module,
@@ -2225,7 +1803,7 @@ export default class Interpreter {
     Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame);
   }
 
-  // Raises function_clause from a ported or transpiled function, as the BEAM
+  // Raises function_clause from a ported or compiled function, as the BEAM
   // does: the raw reason is the atom, which catch clauses match and which
   // normalizes to a FunctionClauseError with nil args for rescue. The raising
   // frame carries the given identity with the args (the BEAM puts the failed
@@ -2236,23 +1814,16 @@ export default class Interpreter {
   // names an Elixir module and becomes an alias, like in CallStack.boxFrame().
   // The error report gets the args and the attempted clauses back from
   // FunctionClauseError.blame/2, which reads the args from the raising frame
-  // and the clause heads registered under its identity. Heads given here are
-  // registered under it first, so a later raise of the caught reason with its
-  // stacktrace finds them too. The caller is the one of #raiseInPlaceOfOwnFrame().
+  // and the clause heads registered under its identity. The caller is the one
+  // of #raiseInPlaceOfOwnFrame().
   static raiseFunctionClauseError(
     module,
     functionName,
     arity,
     args = null,
-    clauseHeads = null,
     caller = null,
   ) {
-    if (clauseHeads !== null && args !== null) {
-      const key = `${module}.${functionName}/${arity}`;
-      Interpreter.#functionClauseHeads[key] = clauseHeads;
-    }
-
-    const error = new HologramBoxedError(Type.atom("function_clause"));
+    const error = HologramBoxedError.underived(Type.atom("function_clause"));
     const ownFrame = error.stacktrace[0];
 
     // A raise from the function's own dispatch keeps its file and line - the
@@ -2340,12 +1911,6 @@ export default class Interpreter {
     ]);
   }
 
-  static raiseTryClauseError(term) {
-    Interpreter.#raiseFieldBearingError("TryClauseError", [
-      [Type.atom("term"), term],
-    ]);
-  }
-
   // Raises undef, the BEAM's reason for a call to a function that isn't there, which catch clauses
   // match and which normalizes to UndefinedFunctionError for rescue. args is a JS array of terms.
   // The missing function never ran, so its frame, carrying the args as on the BEAM, goes in front
@@ -2355,7 +1920,7 @@ export default class Interpreter {
   // :erlang.function_exported/3). The hint a missing reflection or struct function gets is added
   // when the struct is derived (see #addUndefinedFunctionHint()).
   static raiseUndefinedFunctionError(module, functionName, args) {
-    const error = new HologramBoxedError(Type.atom("undef"));
+    const error = HologramBoxedError.underived(Type.atom("undef"));
 
     const raisingFrame = {
       module: Type.atomToString(module),
@@ -2370,16 +1935,10 @@ export default class Interpreter {
     error.stacktrace = [raisingFrame, ...error.stacktrace];
 
     // The UndefinedFunctionError the reason normalizes to is built from the
-    // raising frame, which the constructor didn't have yet.
-    error.rederive(Interpreter.boxStacktrace(error));
+    // raising frame, so it's derived only now that the stacktrace has it.
+    error.rederive();
 
     throw error;
-  }
-
-  static raiseWithClauseError(term) {
-    Interpreter.#raiseFieldBearingError("WithClauseError", [
-      [Type.atom("term"), term],
-    ]);
   }
 
   // For compiled receive: moves on to the next message (the loop_rec_end instruction).
@@ -2492,40 +2051,34 @@ export default class Interpreter {
     return ERTS.scheduler;
   }
 
-  // Records where execution has reached in the function currently running, so
-  // its frame reports the line of the call being made rather than the line the
-  // function started at - which is how the BEAM records it. The compiler emits
-  // a call to this before each call it encodes, under the stacktraces flag.
-  static setFrameLine(line) {
-    const frame = CallStack.peek();
-
-    if (frame) {
-      frame.line = line;
-    }
-  }
-
-  // Like setFrameLine(), but also records the source file, for code compiled
-  // from BEAM bytecode, whose functions are registered without a file and can
-  // have lines in other files (an included header).
-  static setFrameLocation(file, line) {
+  // Records where execution has reached on the current frame, so the frame
+  // reports the line of the call being made. The source file is recorded too,
+  // since functions compiled from BEAM bytecode are registered without a file
+  // and can have lines in other files (an included header). The site tells
+  // apart the calls of the function on the same line. The file and line are
+  // null for a call without a line, which the BEAM shows without a location.
+  static setFrameLocation(file, line, site = 0) {
     const frame = CallStack.peek();
 
     if (frame) {
       frame.file = file;
       frame.line = line;
+      frame.site = site;
     }
   }
 
   // Like setFrameLocation(), before a tail call that the BEAM makes without
   // keeping the caller's frame, so the frame is also hidden from traces until
-  // the function returns. The location is written only when given.
-  static markTailCall(file, line) {
+  // the function returns. The location, site included, is written only when
+  // given.
+  static markTailCall(file, line, site = 0) {
     const frame = CallStack.peek();
 
     if (frame) {
       if (line !== undefined) {
         frame.file = file;
         frame.line = line;
+        frame.site = site;
       }
 
       frame.hidden = true;
@@ -2535,9 +2088,8 @@ export default class Interpreter {
   // The JavaScript boolean of a boxed boolean, which is what a short-circuit
   // operator tests an operand by. Anything else is a badarg carrying the term,
   // attributed to the function the operator sits in - the operators have no
-  // frame of their own. The line is the operator's, which is the line the BEAM
-  // reports the error on.
-  static toBoolean(term, line) {
+  // frame of their own.
+  static toBoolean(term) {
     if (Type.isAtom(term)) {
       const atomStr = Type.atomToString(term);
 
@@ -2545,190 +2097,44 @@ export default class Interpreter {
       if (atomStr === "false") return false;
     }
 
-    Interpreter.#raiseOnLine(line, () => {
-      throw new HologramBoxedError(
-        Interpreter.#boxErrorReason(["badarg", term]),
-      );
-    });
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update asyncTry().
-  static try(
-    body,
-    rescueClauses,
-    catchClauses,
-    elseClauses,
-    afterBlock,
-    context,
-  ) {
-    let isProcessEnding = false;
-
-    try {
-      let bodyResult;
-
-      try {
-        bodyResult = body(Interpreter.cloneContext(context));
-      } catch (error) {
-        // Only boxed Elixir failures participate in rescue/catch matching;
-        // native JS errors and HologramInterpreterError re-propagate.
-        if (!(error instanceof HologramBoxedError)) {
-          throw error;
-        }
-
-        const rescued = Interpreter.#evaluateRescueClauses(
-          rescueClauses,
-          error,
-          context,
-        );
-
-        if (rescued !== NO_MATCH) {
-          return rescued;
-        }
-
-        const caught = Interpreter.#evaluateCatchClauses(
-          catchClauses,
-          error,
-          context,
-        );
-
-        if (caught !== NO_MATCH) {
-          return caught;
-        }
-
-        // No clause matched - re-propagate the original failure.
-        throw error;
-      }
-
-      if (elseClauses.length === 0) {
-        return bodyResult;
-      }
-
-      // The do block succeeded - match its result against the else clauses,
-      // raising TryClauseError if none match. Evaluated outside the inner catch,
-      // so a failure here is not re-caught by this try (but after still runs).
-      return Interpreter.#evaluateMatchingClause(
-        bodyResult,
-        elseClauses,
-        context,
-        Interpreter.raiseTryClauseError,
-      );
-    } catch (error) {
-      isProcessEnding = ProcessExit.is(error);
-      throw error;
-    } finally {
-      // The after block always runs (on success, handled failure, or
-      // re-propagated failure) and never changes the return value. Only an
-      // exit signal that ends the process skips it, as on the BEAM.
-      if (afterBlock !== null && !isProcessEnding) {
-        afterBlock(Interpreter.cloneContext(context));
-      }
-    }
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update try().
-  static async asyncTry(
-    body,
-    rescueClauses,
-    catchClauses,
-    elseClauses,
-    afterBlock,
-    context,
-  ) {
-    let isProcessEnding = false;
-
-    try {
-      let bodyResult;
-
-      try {
-        bodyResult = await body(Interpreter.cloneContext(context));
-      } catch (error) {
-        // Only boxed Elixir failures participate in rescue/catch matching;
-        // native JS errors and HologramInterpreterError re-propagate.
-        if (!(error instanceof HologramBoxedError)) {
-          throw error;
-        }
-
-        const rescued = await Interpreter.#asyncEvaluateRescueClauses(
-          rescueClauses,
-          error,
-          context,
-        );
-
-        if (rescued !== NO_MATCH) {
-          return rescued;
-        }
-
-        const caught = await Interpreter.#asyncEvaluateCatchClauses(
-          catchClauses,
-          error,
-          context,
-        );
-
-        if (caught !== NO_MATCH) {
-          return caught;
-        }
-
-        // No clause matched - re-propagate the original failure.
-        throw error;
-      }
-
-      if (elseClauses.length === 0) {
-        return bodyResult;
-      }
-
-      // The do block succeeded - match its result against the else clauses,
-      // raising TryClauseError if none match. Evaluated outside the inner catch,
-      // so a failure here is not re-caught by this try (but after still runs).
-      return await Interpreter.#asyncEvaluateMatchingClause(
-        bodyResult,
-        elseClauses,
-        context,
-        Interpreter.raiseTryClauseError,
-      );
-    } catch (error) {
-      isProcessEnding = ProcessExit.is(error);
-      throw error;
-    } finally {
-      // The after block always runs (on success, handled failure, or
-      // re-propagated failure) and never changes the return value. Only an
-      // exit signal that ends the process skips it, as on the BEAM. Awaiting
-      // settles an async after block before this function resolves.
-      if (afterBlock !== null && !isProcessEnding) {
-        await afterBlock(Interpreter.cloneContext(context));
-      }
-    }
+    Interpreter.#raiseFromRunningFunction(["badarg", term]);
   }
 
   // Returns a copy of the native record with the given fields set, as a put_record instruction with
   // a source updates it. fieldNames are JS strings and values terms, both in instruction order. The
-  // copy keeps the record's definition. A non-record raises {badrecord, Record}, a field the
-  // definition lacks {badfield, {{M, N}, F}}, the first such field in instruction order.
+  // copy keeps the record's definition. A non-record fails with {badrecord, Record}, a field the
+  // definition lacks with {badfield, {{M, N}, F}}, the first such field in instruction order. On
+  // failure it raises the error when raise is true, else returns undefined.
   // Deps: [:erlang.error/1]
-  static updateNativeRecord(record, fieldNames, values) {
+  static updateNativeRecord(record, fieldNames, values, raise) {
     if (!Type.isNativeRecord(record)) {
+      if (!raise) return undefined;
+
       Erlang["error/1"](Type.tuple([Type.atom("badrecord"), record]));
     }
 
     const definition = Type.nativeRecordDefinitionOf(record);
     const recordValues = [...Type.nativeRecordValues(record)];
 
-    fieldNames.forEach((fieldName, i) => {
+    for (let i = 0; i < fieldNames.length; i++) {
       const index = Type.nativeRecordDefinitionFieldIndex(
         definition,
-        fieldName,
+        fieldNames[i],
       );
 
       if (index === undefined) {
+        if (!raise) return undefined;
+
         Interpreter.#raiseNativeRecordFieldError(
           "badfield",
           Type.nativeRecordModule(record),
           Type.nativeRecordName(record),
-          fieldName,
+          fieldNames[i],
         );
       }
 
       recordValues[index] = values[i];
-    });
+    }
 
     return Type.nativeRecord(definition, recordValues);
   }
@@ -2750,119 +2156,6 @@ export default class Interpreter {
     return Object.hasOwn(moduleProxy, copyKey)
       ? moduleProxy[copyKey]
       : moduleProxy[`${functionName}/${arity}`];
-  }
-
-  // The name and elseArity are the ones the function that the BEAM makes of the else clauses has in
-  // stacktraces. The compiler gives them only with client stacktraces on, and without them the else
-  // clauses have no frame.
-  // SYNC/ASYNC PAIR: When modifying this function, also update asyncWith().
-  static with(
-    body,
-    clauses,
-    elseClauses,
-    context,
-    name = null,
-    elseArity = null,
-  ) {
-    const originalContext = context;
-    const line = CallStack.peek()?.line ?? null;
-
-    // Clauses form a sequential pipeline that aborts on the first failure, so
-    // (unlike case) there is no need to clone per clause: a single working copy
-    // protects the caller's context, and on failure the accumulated bindings are
-    // discarded in favor of the original context (else runs in the pre-with scope).
-    context = Interpreter.cloneContext(context);
-
-    for (const clause of clauses) {
-      const value = clause.expression(context);
-
-      // A bare clause (e.g. `x = 1`) has no pattern to match against: it commits its
-      // own bindings and the pipeline continues to the next clause.
-      if (!clause.match) {
-        Interpreter.updateVarsToMatchedValues(context);
-        continue;
-      }
-
-      // A match clause (`pattern <- expression`, optionally guarded) must match the
-      // pattern and then satisfy its guards.
-      const isPatternMatched = Interpreter.isMatched(
-        clause.match,
-        value,
-        context,
-      );
-
-      if (isPatternMatched) {
-        Interpreter.updateVarsToMatchedValues(context);
-      }
-
-      const isClausePassed =
-        isPatternMatched && Interpreter.#evaluateGuards(clause.guards, context);
-
-      // A failed clause ends the pipeline: the unmatched value is routed to the else
-      // clauses, which are evaluated in the original, pre-`with` context.
-      if (!isClausePassed) {
-        return Interpreter.#withElse(
-          value,
-          elseClauses,
-          Interpreter.cloneContext(originalContext),
-          name,
-          elseArity,
-          line,
-        );
-      }
-    }
-
-    return body(context);
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update with().
-  static async asyncWith(
-    body,
-    clauses,
-    elseClauses,
-    context,
-    name = null,
-    elseArity = null,
-  ) {
-    const originalContext = context;
-    const line = CallStack.peek()?.line ?? null;
-
-    context = Interpreter.cloneContext(context);
-
-    for (const clause of clauses) {
-      const value = await clause.expression(context);
-
-      if (!clause.match) {
-        Interpreter.updateVarsToMatchedValues(context);
-        continue;
-      }
-
-      const isPatternMatched = Interpreter.isMatched(
-        clause.match,
-        value,
-        context,
-      );
-
-      if (isPatternMatched) {
-        Interpreter.updateVarsToMatchedValues(context);
-      }
-
-      const isClausePassed =
-        isPatternMatched && Interpreter.#evaluateGuards(clause.guards, context);
-
-      if (!isClausePassed) {
-        return await Interpreter.#asyncWithElse(
-          value,
-          elseClauses,
-          Interpreter.cloneContext(originalContext),
-          name,
-          elseArity,
-          line,
-        );
-      }
-    }
-
-    return await body(context);
   }
 
   // With exact set, numbers compare in map key order: an integer precedes
@@ -3100,26 +2393,6 @@ export default class Interpreter {
     }
   }
 
-  // The ".name/arity" of the function definition an anonymous function was defined in, or "" for
-  // one defined outside of any function definition, which carries no name. The name is rendered
-  // the way a remote call's is, so one that isn't a valid identifier - a fun defined in a test,
-  // say - comes out quoted.
-  static #anonymousFunctionDefinition(fun) {
-    if (fun.name === null) {
-      return "";
-    }
-
-    const source = fun.name.replace(/^-/, "").replace(/-fun-\d+-$/, "");
-
-    // The arity follows the last slash - what precedes it is the name, which
-    // may hold slashes of its own when it needed quoting to be defined.
-    const slashIndex = source.lastIndexOf("/");
-    const parentName = source.slice(0, slashIndex);
-    const parentArity = source.slice(slashIndex + 1);
-
-    return `.${Interpreter.inspectAtomAs("remote_call", parentName)}/${parentArity}`;
-  }
-
   static #areBitstringsEqual(bitstring1, bitstring2) {
     // Cached text is null when the bytes weren't decoded or failed to
     // decode. Two binaries that both failed to decode are compared by their
@@ -3182,7 +2455,7 @@ export default class Interpreter {
   // A compiled fun is identified the way the BEAM identifies a local fun: by its module, index,
   // oldUniq and arity, and its env, compared item by item with == or =:=. =:= also compares the
   // newUniqs, since == ignores the module's MD5 on the BEAM and =:= doesn't.
-  // Any other fun that isn't a capture equals only itself.
+  // A capture is identified by the module, name and arity of the function it captures.
   static #areFunctionsEqual(function1, function2, depth, isStrict) {
     if (function1 === function2) return true;
 
@@ -3194,8 +2467,6 @@ export default class Interpreter {
         isStrict,
       );
     }
-
-    if (function1.capturedModule === null) return false;
 
     return (
       function1.capturedModule === function2.capturedModule &&
@@ -3305,6 +2576,13 @@ export default class Interpreter {
 
   // Keys match by their encoded form inside the accessors, so 1 and 1.0
   // stay different keys.
+  //
+  // A small map can hold two equal references as keys, when it shrank from a
+  // big one (see KeyHash.#feedReference). Looking up either one finds the same
+  // entry, so such a map can differ from a separately built copy of itself,
+  // while on the BEAM the two are equal. The same goes for
+  // #areMapsStrictlyEqual. We accept that, since only references written by
+  // hand as bytes or text can get there.
   static #areMapsEqual(map1, map2, depth) {
     if (Type.mapSize(map1) !== Type.mapSize(map2)) return false;
 
@@ -3371,31 +2649,13 @@ export default class Interpreter {
 
   static #areReferencesEqual(ref1, ref2) {
     return (
-      $.#areIntegerArraysEqual(ref1.idWords, ref2.idWords) &&
+      $.#areIntegerArraysEqual(
+        Type.significantIdWords(ref1),
+        Type.significantIdWords(ref2),
+      ) &&
       ref1.node === ref2.node &&
       ref1.creation === ref2.creation
     );
-  }
-
-  // Binds the boxed form of the stacktrace captured on the error to the
-  // stacktrace field of the clause's context - __STACKTRACE__ in rescue/catch
-  // clause scope reads it. The field propagates through cloneContext into the
-  // clause body's nested closures, while function dispatch builds fresh
-  // contexts, so it never leaks into called functions.
-  static #bindStacktrace(error, context) {
-    context.stacktrace = $.boxStacktrace(error);
-  }
-
-  // The pattern a bitstring generator uses to step over an element its own pattern doesn't match,
-  // built the way OTP's v3_core skip_segments builds it: each segment keeps its type, size and unit
-  // with its value replaced by a wildcard, a float segment skips as an integer of the same size, a
-  // string or binary literal skips its bit width, and a unicode string literal skips one code point
-  // per character. When this pattern doesn't match either, the generator stops, as on the BEAM.
-  static #bitstringGeneratorSkipPattern(segments, restSegment) {
-    return Type.bitstringPattern([
-      ...segments.flatMap((segment) => Interpreter.#skipSegments(segment)),
-      restSegment,
-    ]);
   }
 
   // Recomputes against the actual arguments which parts of a clause head
@@ -3505,101 +2765,6 @@ export default class Interpreter {
       : Type.tuple([Type.atom(reason[0]), ...reason.slice(1)]);
   }
 
-  // The frame of an anonymous function, or of a function the BEAM makes of a part of a definition,
-  // like a comprehension's generator, defined in the context's module.
-  static #buildAnonymousFunctionFrame(context, name, arity, line) {
-    const module = context.module
-      ? Interpreter.moduleExName(context.module)
-      : null;
-
-    return {
-      module,
-      moduleIsAtom: false,
-      function: name,
-      arityOrArgs: arity,
-      file: ERTS.moduleMetadata[module]?.file ?? null,
-      line,
-      errorInfo: null,
-      hidden: false,
-    };
-  }
-
-  static #buildElixirFunction(
-    moduleExName,
-    functionName,
-    arity,
-    visibility,
-    clauses,
-    file,
-  ) {
-    return Interpreter.#buildFrameTrackingWrapper(
-      moduleExName,
-      false,
-      functionName,
-      arity,
-      file,
-      function () {
-        let startTime;
-
-        if (globalThis.Hologram.isProfilingEnabled) {
-          startTime = performance.now();
-        }
-
-        const mfa = `${moduleExName}.${functionName}/${arity}`;
-
-        // TODO: remove on release
-        // Interpreter.#logFunctionCall(mfa, arguments);
-
-        const args = Type.list([...arguments]);
-
-        for (const clause of clauses) {
-          const context = Interpreter.buildContext({module: moduleExName});
-          const pattern = Type.list(clause.params(context));
-
-          if (Interpreter.isMatched(pattern, args, context)) {
-            Interpreter.updateVarsToMatchedValues(context);
-
-            if (Interpreter.#evaluateGuards(clause.guards, context)) {
-              // The frame is pushed before clause dispatch, so which line it
-              // points at is known only now, once a clause has matched.
-              if (globalThis.Hologram.config.stacktraces) {
-                CallStack.peek().line = clause.line ?? null;
-              }
-
-              const result = clause.body(context);
-
-              // TODO: remove on release
-              // Interpreter.#logFunctionResult(mfa, result);
-
-              if (globalThis.Hologram.isProfilingEnabled) {
-                console.log(
-                  `Hologram: function ${mfa} executed in`,
-                  PerformanceTimer.diff(startTime),
-                );
-              }
-
-              return result;
-            }
-          }
-        }
-
-        // No clause matched, so the loop above never recorded a line. The BEAM
-        // reports the first clause, which is where the function starts.
-        if (globalThis.Hologram.config.stacktraces) {
-          CallStack.peek().line = clauses[0]?.line ?? null;
-        }
-
-        Interpreter.raiseFunctionClauseError(
-          moduleExName,
-          functionName,
-          arity,
-          [...arguments],
-          {visibility, clauses},
-        );
-      },
-    );
-  }
-
   // Wraps a function so each invocation pushes its frame onto the shadow call
   // stack and pops it when the invocation exits, on every exit path - return,
   // raise, or async settlement. moduleIsAtom is true when module is the full
@@ -3610,7 +2775,6 @@ export default class Interpreter {
     moduleIsAtom,
     functionName,
     arityOrArgs,
-    file,
     fn,
   ) {
     return function () {
@@ -3626,10 +2790,11 @@ export default class Interpreter {
           moduleIsAtom,
           function: functionName,
           arityOrArgs,
-          file,
+          file: null,
           line: null,
           errorInfo: null,
           hidden: false,
+          site: 0,
         });
       }
 
@@ -3654,7 +2819,7 @@ export default class Interpreter {
     };
   }
 
-  // The atom text of a capture's module as the encoder and the runtime store
+  // The atom text of a capture's module as the compiler and the runtime store
   // it: an Erlang module with a leading colon, an Elixir one without its
   // "Elixir." prefix.
   static #capturedModuleAtomText(capturedModule) {
@@ -3771,31 +2936,24 @@ export default class Interpreter {
     );
   }
 
-  // Every compiled fun precedes every closure, which precedes every capture,
-  // since the BEAM puts local funs before external ones. Closures order by
-  // creation, and captures by module atom text, function name and arity, then
-  // by the module as stored, so that only equal captures compare 0.
+  // Every compiled fun precedes every capture, since the BEAM puts local funs
+  // before external ones. Captures order by module atom text, function name and
+  // arity, then by the module as stored, so that only equal captures compare 0.
   static #compareFunctions(function1, function2, depth, exact) {
-    const kindOrder = Interpreter.#compareNumberValues(
-      Interpreter.#functionKindOrder(function1),
-      Interpreter.#functionKindOrder(function2),
-    );
+    const isCompiled1 = function1.lambda !== null;
+    const isCompiled2 = function2.lambda !== null;
 
-    if (kindOrder !== 0) {
-      return kindOrder;
+    if (isCompiled1 !== isCompiled2) {
+      return isCompiled1 ? -1 : 1;
     }
 
-    if (function1.lambda !== null) {
+    if (isCompiled1) {
       return Interpreter.#compareCompiledFunctions(
         function1,
         function2,
         depth,
         exact,
       );
-    }
-
-    if (function1.capturedModule === null) {
-      return Interpreter.#compareNumberValues(function1.uniq, function2.uniq);
     }
 
     return (
@@ -4026,15 +3184,13 @@ export default class Interpreter {
       return creationOrder;
     }
 
-    const length = Math.max(ref1.idWords.length, ref2.idWords.length);
-    const padWords = (words) => [
-      ...words,
-      ...Array(length - words.length).fill(0),
-    ];
+    const idWords1 = Type.significantIdWords(ref1);
+    const idWords2 = Type.significantIdWords(ref2);
 
-    return Interpreter.#compareIntegerArraysFromLast(
-      padWords(ref1.idWords),
-      padWords(ref2.idWords),
+    // The last significant word isn't zero, so more of them make a greater id.
+    return (
+      Interpreter.#compareNumberValues(idWords1.length, idWords2.length) ||
+      Interpreter.#compareIntegerArraysFromLast(idWords1, idWords2)
     );
   }
 
@@ -4170,16 +3326,6 @@ export default class Interpreter {
     return `${moduleName}.${Interpreter.inspectAtomAs("remote_call", fun.name)}`;
   }
 
-  // Gives a comprehension a copy of the caller's vars without the caller's
-  // pending matches, so its per-item copies don't share them, and a match
-  // inside the comprehension can't leave anything pending on the caller.
-  static #comprehensionContext(context) {
-    const comprehensionContext = Interpreter.cloneContext(context);
-    delete comprehensionContext.vars.__matched__;
-
-    return comprehensionContext;
-  }
-
   // The proxy of the module a dot operator calls a function of, which is a missing module's when
   // the client doesn't have the module (see missingModule()).
   static #dotOperatorModuleProxy(module) {
@@ -4235,7 +3381,6 @@ export default class Interpreter {
     return result;
   }
 
-  // SYNC/ASYNC PAIR: When modifying this function, also update #asyncEvaluateCatchClauses().
   // Spells printable text the way a string or charlist literal does: the
   // characters that stand for themselves as they are, the rest as escapes.
   static #escapeText(text) {
@@ -4259,128 +3404,7 @@ export default class Interpreter {
       return `the function &${fun.capturedModule}.${fun.capturedFunction}/${fun.arity}`;
     }
 
-    if (fun.lambda !== null) {
-      return `the anonymous function in ${Interpreter.#compiledFunctionPlace(fun)}`;
-    }
-
-    if (!fun.context.module) {
-      return "an anonymous function";
-    }
-
-    const moduleName = Interpreter.moduleExName(fun.context.module);
-    const definition = Interpreter.#anonymousFunctionDefinition(fun);
-
-    return `the anonymous function in ${moduleName}${definition}`;
-  }
-
-  static #evaluateCatchClauses(clauses, error, context) {
-    for (const clause of clauses) {
-      const contextClone = Interpreter.cloneContext(context);
-
-      if (Interpreter.#matchCatchClause(clause, error, contextClone)) {
-        return clause.body(contextClone);
-      }
-    }
-
-    return NO_MATCH;
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update #evaluateCatchClauses().
-  static async #asyncEvaluateCatchClauses(clauses, error, context) {
-    for (const clause of clauses) {
-      const contextClone = Interpreter.cloneContext(context);
-
-      if (Interpreter.#matchCatchClause(clause, error, contextClone)) {
-        return await clause.body(contextClone);
-      }
-    }
-
-    return NO_MATCH;
-  }
-
-  static #evaluateGuards(guards, context) {
-    if (guards.length === 0) {
-      return true;
-    }
-
-    for (const guard of guards) {
-      if (Type.isTrue(guard(context))) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update #asyncEvaluateMatchingClause().
-  // Evaluates the body of the first clause whose pattern and guards match `value`,
-  // raising via `errorFun` if none do. Shared case-clause dispatch: used by case/2
-  // and by with's else block (which is itself a case over the unmatched value).
-  static #evaluateMatchingClause(value, clauses, context, errorFun) {
-    if (typeof value === "function") {
-      value = value(context);
-    }
-
-    for (const clause of clauses) {
-      const contextClone = Interpreter.cloneContext(context);
-
-      if (Interpreter.isMatched(clause.match, value, contextClone)) {
-        Interpreter.updateVarsToMatchedValues(contextClone);
-
-        if (Interpreter.#evaluateGuards(clause.guards, contextClone)) {
-          return clause.body(contextClone);
-        }
-      }
-    }
-
-    errorFun(value);
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update #evaluateMatchingClause().
-  static async #asyncEvaluateMatchingClause(value, clauses, context, errorFun) {
-    if (typeof value === "function") {
-      value = await value(context);
-    }
-
-    for (const clause of clauses) {
-      const contextClone = Interpreter.cloneContext(context);
-
-      if (Interpreter.isMatched(clause.match, value, contextClone)) {
-        Interpreter.updateVarsToMatchedValues(contextClone);
-
-        if (Interpreter.#evaluateGuards(clause.guards, contextClone)) {
-          return await clause.body(contextClone);
-        }
-      }
-    }
-
-    errorFun(value);
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update #asyncEvaluateRescueClauses().
-  static #evaluateRescueClauses(clauses, error, context) {
-    for (const clause of clauses) {
-      const contextClone = Interpreter.cloneContext(context);
-
-      if (Interpreter.#matchRescueClause(clause, error, contextClone)) {
-        return clause.body(contextClone);
-      }
-    }
-
-    return NO_MATCH;
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update #evaluateRescueClauses().
-  static async #asyncEvaluateRescueClauses(clauses, error, context) {
-    for (const clause of clauses) {
-      const contextClone = Interpreter.cloneContext(context);
-
-      if (Interpreter.#matchRescueClause(clause, error, contextClone)) {
-        return await clause.body(contextClone);
-      }
-    }
-
-    return NO_MATCH;
+    return `the anonymous function in ${Interpreter.#compiledFunctionPlace(fun)}`;
   }
 
   static #evaluatesToTrue(test, context) {
@@ -4398,13 +3422,6 @@ export default class Interpreter {
     }
 
     return false;
-  }
-
-  // A compiled fun ranks 0, a closure 1 and a capture 2.
-  static #functionKindOrder(fun) {
-    if (fun.lambda !== null) return 0;
-
-    return fun.capturedModule === null ? 1 : 2;
   }
 
   // Groups entries whose first item is a key by the key's type, lowest type
@@ -4428,7 +3445,8 @@ export default class Interpreter {
   }
 
   // Whether a pending compiled fun has no lambda to run while lambdas of its module are registered:
-  // none of the fun's module version, or the fun's own one taking another number of args.
+  // none of the fun's module version (one build can give a module more than one, see
+  // defineCompiledLambda()), or the fun's own one taking another number of args.
   static #hasNoLambdaOfFun(fun) {
     const moduleVersions = Interpreter.#compiledLambdas.get(
       Type.atomToString(fun.context.module),
@@ -4455,22 +3473,10 @@ export default class Interpreter {
       return `&${term.capturedModule}.${term.capturedFunction}/${term.arity}`;
     }
 
-    if (term.lambda !== null) {
-      Interpreter.resolveCompiledFun(term);
+    Interpreter.resolveCompiledFun(term);
 
-      const place = Interpreter.#compiledFunctionPlace(term);
-      return `#Function<${term.index}.${term.oldUniq}/${term.arity} in ${place}>`;
-    }
-
-    const moduleName = Interpreter.moduleExName(term.context.module);
-
-    // The two numbers are the fun's index and the uniq of the code it was
-    // defined in, taken from the same source :erlang.fun_info/1 reports them.
-    const id = `${term.uniq}.${term.uniq}`;
-
-    const definition = Interpreter.#anonymousFunctionDefinition(term);
-
-    return `#Function<${id}/${term.arity} in ${moduleName}${definition}>`;
+    const place = Interpreter.#compiledFunctionPlace(term);
+    return `#Function<${term.index}.${term.oldUniq}/${term.arity} in ${place}>`;
   }
 
   static #inspectAtom(term, _opts) {
@@ -4849,26 +3855,6 @@ export default class Interpreter {
     );
   }
 
-  // TODO: reenable when debug mode is implemented
-  // static #logFunctionCall(mfa, args) {
-  //   Console.startGroup(mfa);
-
-  //   if (args.length > 0) {
-  //     Console.printHeader("args");
-
-  //     for (let i = 0; i < args.length; ++i) {
-  //       Console.printDataItem(i + 1, args[i]);
-  //     }
-  //   }
-  // }
-
-  // TODO: reenable when debug mode is implemented
-  // static #logFunctionResult(mfa, result) {
-  //   Console.printHeader("result");
-  //   Console.printData(result);
-  //   Console.endGroup(mfa);
-  // }
-
   // The key a module version's lambdas are registered under: the newUniq's, or the oldUniq's when
   // newUniq is null (lambdas of funs built by hand). The two kinds can't clash, as a bitstring's
   // map key never starts with "o".
@@ -5022,26 +4008,6 @@ export default class Interpreter {
     return right;
   }
 
-  static #matchCatchClause(clause, error, context) {
-    // Match the kind pattern against the error's kind atom and the value pattern
-    // against the error's raw value, in the same context so the bindings are
-    // shared, then evaluate the guards against the committed bindings.
-    if (
-      Interpreter.isMatched(clause.kind, error.kind, context) &&
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      Interpreter.isMatched(clause.value, error.value, context)
-    ) {
-      Interpreter.updateVarsToMatchedValues(context);
-
-      if (Interpreter.#evaluateGuards(clause.guards, context)) {
-        Interpreter.#bindStacktrace(error, context);
-        return true;
-      }
-    }
-
-    return false;
-  }
-
   // Deps: [:erlang.hd/1, :erlang.tl/1]
   static #matchConsPattern(right, left, context, raiseMatchError) {
     if (!Type.isList(right) || Type.isEmptyList(right)) {
@@ -5135,53 +4101,6 @@ export default class Interpreter {
     return right;
   }
 
-  // Deps: [:maps.get/2]
-  static #matchRescueClause(clause, error, context) {
-    // rescue only catches :error-kind failures. An error normally carries its
-    // reason's normalized exception form - a bare reason like :badarg has
-    // become an ArgumentError/ErlangError/... via Exception.normalize/3 - so
-    // its __struct__ alone decides matching.
-    if (Type.atomToString(error.kind) !== "error") {
-      return false;
-    }
-
-    // An error that arrived while another one was deriving, or whose derivation
-    // faulted, has no normalized form (see HologramBoxedError). Which exception
-    // it is was never established, so no clause claims it: it keeps travelling,
-    // carrying the fault named in its message, rather than being rescued into a
-    // shape no clause body could read.
-    if (error.struct === null) {
-      return false;
-    }
-
-    // A bare `rescue e ->` (empty modules) catches any exception; otherwise the
-    // exception struct's module must be one of the listed modules.
-    if (clause.modules.length > 0) {
-      const structModule = Erlang_Maps["get/2"](
-        Type.atom("__struct__"),
-        error.struct,
-      );
-
-      const isModuleMatched = clause.modules.some((module) =>
-        Interpreter.isStrictlyEqual(module, structModule),
-      );
-
-      if (!isModuleMatched) {
-        return false;
-      }
-    }
-
-    // Bind the rescued exception struct to the clause variable, if present.
-    if (clause.variable !== null) {
-      Interpreter.isMatched(clause.variable, error.struct, context);
-      Interpreter.updateVarsToMatchedValues(context);
-    }
-
-    Interpreter.#bindStacktrace(error, context);
-
-    return true;
-  }
-
   static #matchVariablePattern(right, left, context, raiseMatchError) {
     if (Object.hasOwn(context.vars.__matched__, left.name)) {
       if (
@@ -5230,26 +4149,6 @@ export default class Interpreter {
     return items.next().value;
   }
 
-  // Pushes the frame of a function that the BEAM makes of a part of a definition, like a
-  // comprehension's generator or the else clauses of a with, at the line the function around it has
-  // reached, and returns the frame. Without a name there is none.
-  static #pushGeneratedFunctionFrame(context, name, arity) {
-    if (name === null) {
-      return null;
-    }
-
-    const frame = Interpreter.#buildAnonymousFunctionFrame(
-      context,
-      name,
-      arity,
-      CallStack.peek()?.line ?? null,
-    );
-
-    CallStack.push(frame);
-
-    return frame;
-  }
-
   // Puts a waiting copy on the module proxy under "<fun>@async/<arity>" and remembers the script
   // that defined it (see #copyScripts).
   static #putCopy(moduleProxy, functionName, arity, copy) {
@@ -5270,27 +4169,6 @@ export default class Interpreter {
     scriptsByKey.get(key).add(Interpreter.definingScriptDigest);
   }
 
-  // The BEAM checks a bitstring generator's source in the function it makes of that generator.
-  static #raiseBadGeneratorError(generator, source, context, name) {
-    const frame = Interpreter.#pushGeneratedFunctionFrame(
-      context,
-      name,
-      generator.arity,
-    );
-
-    try {
-      Erlang["error/1"](Type.tuple([Type.atom("bad_generator"), source]));
-    } finally {
-      if (frame) {
-        CallStack.pop();
-      }
-    }
-  }
-
-  static #raiseCondClauseError() {
-    Interpreter.#raiseFieldBearingError("CondClauseError", []);
-  }
-
   // Raises an exception struct carrying semantic fields and no :message -
   // the message text derives at format time through the exception module's
   // transpiled message/1 callback, the same code the server runs.
@@ -5306,14 +4184,16 @@ export default class Interpreter {
 
   // Raises the reason from the function running, with a copy of its frame on top of the error's
   // stacktrace, the way :erlang.error/1 puts it there: the function may rescue the error and
-  // carry on, recording other lines on its live frame. The reason is given unboxed, like
-  // raiseBifError()'s.
+  // carry on, recording other lines on its live frame. The copy has a site that no live frame has,
+  // since a call of a term that isn't a fun fails at the call itself, while the frames of the same
+  // function below wait after it, so the BEAM keeps an entry for both. The reason is given unboxed,
+  // like raiseBifError()'s.
   static #raiseFromRunningFunction(reason) {
     const error = new HologramBoxedError(Interpreter.#boxErrorReason(reason));
     const [runningFrame, ...outerFrames] = error.stacktrace;
 
     if (runningFrame) {
-      error.stacktrace = [{...runningFrame}, ...outerFrames];
+      error.stacktrace = [{...runningFrame, site: -1}, ...outerFrames];
     }
 
     throw error;
@@ -5340,9 +4220,9 @@ export default class Interpreter {
 
     error.stacktrace = [raisingFrame, ...outerFrames];
 
-    // The struct the reason normalizes to is built from the raising frame,
-    // which the constructor didn't have yet.
-    error.rederive(Interpreter.boxStacktrace(error));
+    // The struct the reason normalizes to is built from the raising frame, so
+    // it's derived only now that the stacktrace has it.
+    error.rederive();
 
     throw error;
   }
@@ -5359,43 +4239,12 @@ export default class Interpreter {
     );
   }
 
-  // Runs the raise and puts the given line on the raising frame of the error
-  // it throws, for constructs that raise from the function they sit in, on
-  // their own line - which is the line the BEAM reports. The captured frames
-  // are shared with the live call stack, so the line goes onto a copy - the
-  // function may rescue this error and carry on, recording other lines on its
-  // frame. An error with no stacktrace isn't a boxed error and is rethrown
-  // untouched.
-  static #raiseOnLine(line, raise) {
-    try {
-      raise();
-    } catch (error) {
-      if (!error?.stacktrace) {
-        throw error;
-      }
-
-      const [enclosingFrame, ...outerFrames] = error.stacktrace;
-
-      if (enclosingFrame) {
-        const raisingFrame = {
-          ...enclosingFrame,
-          line: line ?? enclosingFrame.line,
-        };
-
-        error.stacktrace = [raisingFrame, ...outerFrames];
-        error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
-      }
-
-      throw error;
-    }
-  }
-
   // Raises undef for a call of a compiled fun with the args (a JS array of terms) whose code the
   // page doesn't hold. As on the BEAM, the fun itself stands in the raising entry in place of a
   // module and a function, in front of the caller's frame, and a caller that tail-called it stays
   // hidden.
   static #raiseUndefinedFunError(fun, argsArray) {
-    const error = new HologramBoxedError(Type.atom("undef"));
+    const error = HologramBoxedError.underived(Type.atom("undef"));
 
     const raisingFrame = {
       fun,
@@ -5410,34 +4259,10 @@ export default class Interpreter {
     error.stacktrace = [raisingFrame, ...error.stacktrace];
 
     // The UndefinedFunctionError the reason normalizes to is built from the
-    // raising frame, which the constructor didn't have yet.
-    error.rederive(Interpreter.boxStacktrace(error));
+    // raising frame, so it's derived only now that the stacktrace has it.
+    error.rederive();
 
     throw error;
-  }
-
-  // Runs the body of a function called right where it's written, in the frame of the function
-  // around it. The body moves that frame's line, so the line is put back when the body returns,
-  // for the errors the code around the call raises with its result.
-  static #runMergedBody(clause, context) {
-    const frame = CallStack.peek();
-    const line = frame?.line;
-    const result = clause.body(context);
-
-    if (!frame) {
-      return result;
-    }
-
-    if (result instanceof Promise) {
-      return result.then((value) => {
-        frame.line = line;
-        return value;
-      });
-    }
-
-    frame.line = line;
-
-    return result;
   }
 
   // Registers the given function as the one waiting code calls for it, keyed
@@ -5460,69 +4285,6 @@ export default class Interpreter {
     }
 
     moduleProxy[key] = fun;
-  }
-
-  // The skip pattern segments that step over what the given generator pattern segment matches.
-  static #skipSegments(segment) {
-    // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    const segmentType = segment.type;
-    // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    const value = segment.value;
-    const placeholder = Type.matchPlaceholder();
-    const isUnsized = segment.size === null;
-
-    // A string literal is a pattern node holding its text, not a term.
-    const text =
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      Type.typeOf(value) === undefined && value.type === "string"
-        ? // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          value.value
-        : null;
-
-    // A unicode string literal matches one code point per character.
-    if (
-      text !== null &&
-      isUnsized &&
-      ["utf8", "utf16", "utf32"].includes(segmentType)
-    ) {
-      return Array.from(text, () =>
-        Type.bitstringSegment(placeholder, {type: segmentType}),
-      );
-    }
-
-    if (
-      (text !== null || Type.isBitstring(value)) &&
-      isUnsized &&
-      (segmentType === "binary" || segmentType === "bitstring")
-    ) {
-      // Read from the value, not built: a pinned value the segment can't build, like a binary
-      // segment's non-byte bitstring, raises in fromSegments() but only fails the match on the BEAM.
-      const bitCount =
-        text === null
-          ? Bitstring.calculateBitCount(value)
-          : 8 * Bitstring.calculateTextByteCount(text);
-
-      return [
-        Type.bitstringSegment(placeholder, {
-          type: "bitstring",
-          size: Type.integer(bitCount),
-        }),
-      ];
-    }
-
-    return [
-      Type.bitstringSegment(placeholder, {
-        // A float segment skips as an integer of the same size.
-        type: segmentType === "float" ? "integer" : segmentType,
-        size:
-          segmentType === "float" && isUnsized
-            ? Type.integer(64)
-            : segment.size,
-        unit: segment.unit,
-        signedness: segment.signedness,
-        endianness: segment.endianness,
-      }),
-    ];
   }
 
   // Sorts entries whose first item is a key of a map at the given depth, in place.
@@ -5555,10 +4317,10 @@ export default class Interpreter {
     return null;
   }
 
-  // Updates what waiting code calls for a compiled function that was just defined. Waiting code made
-  // from Elixir source calls "<fun>@async/<arity>" directly, so an exported function of an Elixir
-  // module is registered there too. Other waiting code falls back to the function itself (see
-  // waitingFunction()), so for the rest only a stale copy is dropped.
+  // Updates what waiting code calls for a compiled function that was just defined. Waiting code
+  // calls an Elixir module's function as "<fun>@async/<arity>" directly, so an exported function of
+  // an Elixir module is registered there too. Other waiting code falls back to the function itself
+  // (see waitingFunction()), so for the rest only a stale copy is dropped.
   static #updateCompiledWaitingVersion(
     moduleProxy,
     moduleExName,
@@ -5571,396 +4333,6 @@ export default class Interpreter {
       Interpreter.#setWaitingVersion(moduleProxy, functionName, arity, fun);
     } else {
       Interpreter.#dropStaleCopy(moduleProxy, functionName, arity);
-    }
-  }
-
-  // Each item a generator gives runs in a frame of its own when a name is given (see
-  // comprehension()). outerFrame is the frame of the generator before this one, null for the first
-  // generator. The BEAM shows no frame for that generator's function once this one's source is
-  // evaluated.
-  // SYNC/ASYNC PAIR: When modifying this function, also update #asyncWalkComprehension().
-  // Deps: [Enum.to_list/1]
-  static #walkComprehension(
-    qualifiers,
-    index,
-    context,
-    onLeaf,
-    name,
-    outerFrame = null,
-  ) {
-    if (index === qualifiers.length) {
-      onLeaf(context);
-      return;
-    }
-
-    const qualifier = qualifiers[index];
-    // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    const qualifierType = qualifier.type;
-
-    if (qualifierType === "filter") {
-      if (Type.isTruthy(qualifier.filter(context))) {
-        // Commits in place: the context is the per-item clone the generator made.
-        Interpreter.updateVarsToMatchedValues(context);
-
-        Interpreter.#walkComprehension(
-          qualifiers,
-          index + 1,
-          context,
-          onLeaf,
-          name,
-          outerFrame,
-        );
-      }
-
-      return;
-    }
-
-    if (qualifierType === "bitstring_generator") {
-      // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
-      const source = qualifier.body(Interpreter.cloneContext(context));
-
-      if (outerFrame) {
-        outerFrame.hidden = true;
-      }
-
-      if (!Type.isBitstring(source)) {
-        Interpreter.#raiseBadGeneratorError(qualifier, source, context, name);
-      }
-
-      // Appending a rest segment makes the exact-match bitstring pattern machinery
-      // match only the prefix. The $ character is illegal in Elixir identifiers,
-      // so the $rest name can't collide with user variables.
-      const restSegment = Type.bitstringSegment(Type.variablePattern("$rest"), {
-        type: "bitstring",
-      });
-
-      const prefixPattern = Type.bitstringPattern([
-        ...qualifier.match.segments,
-        restSegment,
-      ]);
-
-      const skipPattern = Interpreter.#bitstringGeneratorSkipPattern(
-        qualifier.match.segments,
-        restSegment,
-      );
-
-      let remaining = source;
-
-      while (true) {
-        const contextClone = Interpreter.cloneContext(context);
-
-        const frame = Interpreter.#pushGeneratedFunctionFrame(
-          context,
-          name,
-          qualifier.arity,
-        );
-
-        try {
-          if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
-            const skipContext = Interpreter.cloneContext(context);
-
-            if (!Interpreter.isMatched(skipPattern, remaining, skipContext)) {
-              break;
-            }
-
-            remaining = skipContext.vars.__matched__["$rest"];
-            continue;
-          }
-
-          remaining = contextClone.vars.__matched__["$rest"];
-          delete contextClone.vars.__matched__["$rest"];
-
-          Interpreter.updateVarsToMatchedValues(contextClone);
-
-          Interpreter.#walkComprehension(
-            qualifiers,
-            index + 1,
-            contextClone,
-            onLeaf,
-            name,
-            frame,
-          );
-        } finally {
-          if (frame) {
-            CallStack.pop();
-          }
-        }
-      }
-
-      return;
-    }
-
-    // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
-    const source = qualifier.body(Interpreter.cloneContext(context));
-
-    if (outerFrame) {
-      outerFrame.hidden = true;
-    }
-
-    const list = Elixir_Enum["to_list/1"](source);
-
-    for (const item of Type.listItems(list)) {
-      const contextClone = Interpreter.cloneContext(context);
-
-      const frame = Interpreter.#pushGeneratedFunctionFrame(
-        context,
-        name,
-        qualifier.arity,
-      );
-
-      try {
-        if (!Interpreter.isMatched(qualifier.match, item, contextClone)) {
-          continue;
-        }
-
-        Interpreter.updateVarsToMatchedValues(contextClone);
-
-        if (!Interpreter.#evaluateGuards(qualifier.guards, contextClone)) {
-          continue;
-        }
-
-        Interpreter.#walkComprehension(
-          qualifiers,
-          index + 1,
-          contextClone,
-          onLeaf,
-          name,
-          frame,
-        );
-      } finally {
-        if (frame) {
-          CallStack.pop();
-        }
-      }
-    }
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update #walkComprehension().
-  // Deps: [Enum.to_list/1]
-  static async #asyncWalkComprehension(
-    qualifiers,
-    index,
-    context,
-    onLeaf,
-    name,
-    outerFrame = null,
-  ) {
-    if (index === qualifiers.length) {
-      await onLeaf(context);
-      return;
-    }
-
-    const qualifier = qualifiers[index];
-    // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    const qualifierType = qualifier.type;
-
-    if (qualifierType === "filter") {
-      if (Type.isTruthy(await qualifier.filter(context))) {
-        // Commits in place: the context is the per-item clone the generator made.
-        Interpreter.updateVarsToMatchedValues(context);
-
-        await Interpreter.#asyncWalkComprehension(
-          qualifiers,
-          index + 1,
-          context,
-          onLeaf,
-          name,
-          outerFrame,
-        );
-      }
-
-      return;
-    }
-
-    if (qualifierType === "bitstring_generator") {
-      // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
-      const source = await qualifier.body(Interpreter.cloneContext(context));
-
-      if (outerFrame) {
-        outerFrame.hidden = true;
-      }
-
-      if (!Type.isBitstring(source)) {
-        Interpreter.#raiseBadGeneratorError(qualifier, source, context, name);
-      }
-
-      // Appending a rest segment makes the exact-match bitstring pattern machinery
-      // match only the prefix. The $ character is illegal in Elixir identifiers,
-      // so the $rest name can't collide with user variables.
-      const restSegment = Type.bitstringSegment(Type.variablePattern("$rest"), {
-        type: "bitstring",
-      });
-
-      const prefixPattern = Type.bitstringPattern([
-        ...qualifier.match.segments,
-        restSegment,
-      ]);
-
-      const skipPattern = Interpreter.#bitstringGeneratorSkipPattern(
-        qualifier.match.segments,
-        restSegment,
-      );
-
-      let remaining = source;
-
-      while (true) {
-        const contextClone = Interpreter.cloneContext(context);
-
-        const frame = Interpreter.#pushGeneratedFunctionFrame(
-          context,
-          name,
-          qualifier.arity,
-        );
-
-        try {
-          if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
-            const skipContext = Interpreter.cloneContext(context);
-
-            if (!Interpreter.isMatched(skipPattern, remaining, skipContext)) {
-              break;
-            }
-
-            remaining = skipContext.vars.__matched__["$rest"];
-            continue;
-          }
-
-          remaining = contextClone.vars.__matched__["$rest"];
-          delete contextClone.vars.__matched__["$rest"];
-
-          Interpreter.updateVarsToMatchedValues(contextClone);
-
-          await Interpreter.#asyncWalkComprehension(
-            qualifiers,
-            index + 1,
-            contextClone,
-            onLeaf,
-            name,
-            frame,
-          );
-        } finally {
-          if (frame) {
-            CallStack.pop();
-          }
-        }
-      }
-
-      return;
-    }
-
-    // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
-    const source = await qualifier.body(Interpreter.cloneContext(context));
-
-    if (outerFrame) {
-      outerFrame.hidden = true;
-    }
-
-    const list = Elixir_Enum["to_list/1"](source);
-
-    for (const item of Type.listItems(list)) {
-      const contextClone = Interpreter.cloneContext(context);
-
-      const frame = Interpreter.#pushGeneratedFunctionFrame(
-        context,
-        name,
-        qualifier.arity,
-      );
-
-      try {
-        if (!Interpreter.isMatched(qualifier.match, item, contextClone)) {
-          continue;
-        }
-
-        Interpreter.updateVarsToMatchedValues(contextClone);
-
-        if (!Interpreter.#evaluateGuards(qualifier.guards, contextClone)) {
-          continue;
-        }
-
-        await Interpreter.#asyncWalkComprehension(
-          qualifiers,
-          index + 1,
-          contextClone,
-          onLeaf,
-          name,
-          frame,
-        );
-      } finally {
-        if (frame) {
-          CallStack.pop();
-        }
-      }
-    }
-  }
-
-  // The line is the one the with is on.
-  // SYNC/ASYNC PAIR: When modifying this function, also update #asyncWithElse().
-  static #withElse(value, elseClauses, context, name, elseArity, line) {
-    // A `with` without else clauses returns the unmatched value as-is.
-    if (elseClauses.length === 0) {
-      return value;
-    }
-
-    // The clauses before moved the line, but the BEAM calls the function from the line of the with.
-    if (name !== null) {
-      Interpreter.setFrameLine(line);
-    }
-
-    const frame = Interpreter.#pushGeneratedFunctionFrame(
-      context,
-      name,
-      elseArity,
-    );
-
-    try {
-      return Interpreter.#evaluateMatchingClause(
-        value,
-        elseClauses,
-        context,
-        Interpreter.raiseWithClauseError,
-      );
-    } finally {
-      if (frame) {
-        CallStack.pop();
-      }
-    }
-  }
-
-  // SYNC/ASYNC PAIR: When modifying this function, also update #withElse().
-  static async #asyncWithElse(
-    value,
-    elseClauses,
-    context,
-    name,
-    elseArity,
-    line,
-  ) {
-    // A `with` without else clauses returns the unmatched value as-is.
-    if (elseClauses.length === 0) {
-      return value;
-    }
-
-    // The clauses before moved the line, but the BEAM calls the function from the line of the with.
-    if (name !== null) {
-      Interpreter.setFrameLine(line);
-    }
-
-    const frame = Interpreter.#pushGeneratedFunctionFrame(
-      context,
-      name,
-      elseArity,
-    );
-
-    try {
-      return await Interpreter.#asyncEvaluateMatchingClause(
-        value,
-        elseClauses,
-        context,
-        Interpreter.raiseWithClauseError,
-      );
-    } finally {
-      if (frame) {
-        CallStack.pop();
-      }
     }
   }
 }

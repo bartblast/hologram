@@ -36,7 +36,7 @@ const Erlang_Application = {
   // End get_application/1
   // Deps: []
 
-  // Reads the store the client's Application.get_env/3 reads. Neither the app
+  // Reads the client's application env store, as get_env/3 does. Neither the app
   // nor the key is checked, as on the BEAM, where a non-atom just isn't found.
   // Start get_env/2
   "get_env/2": (app, key) => {

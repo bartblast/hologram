@@ -2,7 +2,8 @@ defmodule Hologram.Test.StdlibSources do
   @moduledoc false
 
   # Fetches the Erlang/OTP and Elixir sources of the running versions, which hold the test suites
-  # of their standard libraries. Runs on Unix only, one run per checkout at a time.
+  # of their standard libraries and of Erlang's emulator. Runs on Unix only, one run per checkout
+  # at a time.
 
   alias Hologram.Reflection
 
@@ -10,7 +11,8 @@ defmodule Hologram.Test.StdlibSources do
 
   @doc """
   Returns the dir with the sources, downloading them first when the dir doesn't exist yet. Of
-  OTP's sources only `lib/stdlib/test` is kept, and symlinks are left out. Options:
+  OTP's sources only `erts/emulator/test` and `lib/stdlib/test` are kept, and symlinks are left
+  out. Options:
 
     * `:dir` - the dir the sources go to (default: one per kind and version in the project's tmp
       dir)
@@ -24,7 +26,7 @@ defmodule Hologram.Test.StdlibSources do
 
     dir =
       Keyword.get_lazy(opts, :dir, fn ->
-        Path.join([Reflection.tmp_dir(), "stdlib_sources", "#{kind}-#{version}"])
+        Path.join([Reflection.tmp_dir(), "stdlib_sources", dir_name(kind, version)])
       end)
 
     if !File.dir?(dir) do
@@ -103,9 +105,13 @@ defmodule Hologram.Test.StdlibSources do
       ])
   end
 
+  # OTP's name says which test dirs are kept, so that a dir fetched when fewer were isn't reused.
+  defp dir_name(:elixir, version), do: "elixir-#{version}"
+  defp dir_name(:otp, version), do: "otp-#{version}-stdlib-erts"
+
   # Elixir's test helper reads files outside the test dir, so its whole tree is kept.
   defp keep?(:elixir, _name), do: true
-  defp keep?(:otp, name), do: name =~ ~r"^[^/]+/lib/stdlib/test/"
+  defp keep?(:otp, name), do: name =~ ~r"^[^/]+/(erts/emulator|lib/stdlib)/test/"
 
   defp url(:elixir, version),
     do: "https://github.com/elixir-lang/elixir/archive/refs/tags/v#{version}.tar.gz"

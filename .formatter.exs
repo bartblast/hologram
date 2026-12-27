@@ -91,6 +91,7 @@ test_locals_without_parens = [
         "*.{ex,exs}",
         "benchmarks/elixir/**/*.{ex,exs}",
         "{config,lib,scripts}/**/*.{ex,exs}",
+        "test/conformance/**/*.{ex,exs}",
         "test/elixir/**/*.{ex,exs}"
       ],
       &Path.wildcard(&1, match_dot: true)

@@ -19,12 +19,6 @@ export default class Deserializer {
   // The version decides what an "s" string is: a string under version 4, a plain JavaScript string
   // under version 3, the form stored by earlier releases.
   //
-  // A fun written whole, as client-destination serialization writes it, gets a new uniq: the fun
-  // sequence starts over on each page load, so the saved number could belong to a fun made since.
-  // The new uniq is the saved one added to the sequence's current value, which keeps the restored
-  // funs' order among themselves, and the sequence moves past the largest one, so funs made later
-  // get larger numbers. Copies of one fun within the serialized value come back as one fun.
-  //
   // A fun of a compiled Erlang module is written by name, and its lambda is the one its module's
   // code registered (see Interpreter.resolveCompiledFun()). Saved state is read before the page's
   // own code is defined, so when the lambda isn't registered yet the fun keeps
@@ -35,21 +29,16 @@ export default class Deserializer {
       typeof serialized === "string" ? JSON.parse(serialized) : serialized;
 
     const state = {
-      base: ERTS.funSequence.current(),
-      funs: new Map(),
-      maxUniq: 0,
+      // The refs read so far, by their serialized fields.
+      refs: new Map(),
     };
 
-    const result = DeepWalk.fold(
+    return DeepWalk.fold(
       data,
       (value, depth, results) =>
         $._deserializeValue(value, version, state, depth, results),
       $.#childrenOf,
     );
-
-    ERTS.funSequence.advanceTo(state.base + state.maxUniq);
-
-    return result;
   }
 
   // Walks a parsed JSON value bottom-up: the items of a collection are read before the collection
@@ -111,9 +100,8 @@ export default class Deserializer {
     return Bitstring.fromHex(serialized.slice(2), parseInt(serialized[1]));
   }
 
-  // The capture is built the way :erlang.make_fun/3 builds one, so it can be called: its one
-  // clause calls the named function with the arity's worth of arguments. An Erlang module is
-  // written with a leading colon, an Elixir module without its Elixir prefix.
+  // The capture is built the way :erlang.make_fun/3 builds one. An Erlang module is written with a
+  // leading colon, an Elixir module without its Elixir prefix.
   static #deserializeBoxedFunctionCapture(serialized) {
     const [capturedModule, functionName, arity] = serialized.split(
       Serializer.DELIMITER,
@@ -149,22 +137,16 @@ export default class Deserializer {
   }
 
   // A Number, or a BigInt when a Number can't hold it exactly (a port id over 2^53), the same form
-  // the binary_to_term/1 decoder and the encoder give it.
+  // the binary_to_term/2 decoder and the encoder give it.
   static #parseIdentifierField(segment) {
     const number = Number(segment);
 
     return Number.isSafeInteger(number) ? number : BigInt(segment);
   }
 
-  // A copy of a fun already restored is that fun, found before a new one is built. The read
-  // function reads a nested value at the next depth of the walk.
-  static #deserializeCompiledFunction(obj, read, state) {
+  // The read function reads a nested value at the next depth of the walk.
+  static #deserializeCompiledFunction(obj, read) {
     const env = read(obj.e);
-    const restored = state.funs.get(obj.u);
-
-    if (restored !== undefined) {
-      return restored;
-    }
 
     const fun = Type.compiledFunction(
       read(obj.m),
@@ -181,9 +163,8 @@ export default class Deserializer {
     );
 
     Interpreter.resolveCompiledFun(fun);
-    fun.uniq = obj.u;
 
-    return $.#restoreFunction(fun, state);
+    return fun;
   }
 
   // An object labelled by its "t" key is a boxed collection or a reference, any other object is a
@@ -195,7 +176,7 @@ export default class Deserializer {
 
     switch (obj.t) {
       case "cf":
-        return $.#deserializeCompiledFunction(obj, read, state);
+        return $.#deserializeCompiledFunction(obj, read);
 
       case "il":
         return Type.improperList(read(obj.d));
@@ -228,13 +209,7 @@ export default class Deserializer {
       }
 
       case "r":
-        return ERTS.etsTables.canonicalReference(
-          Type.reference(
-            $.#maybeDeserializeFromString(obj.n, version),
-            obj.c,
-            obj.i,
-          ),
-        );
+        return $.#deserializeReference(obj, version, state);
 
       case "t":
         return Type.tuple(read(obj.d));
@@ -258,11 +233,27 @@ export default class Deserializer {
       }
     }
 
-    if (Type.isAnonymousFunction(result)) {
-      return $.#restoreFunction(result, state);
+    return result;
+  }
+
+  // Equal refs read in one call become one object. A compiled pattern can be read before the Regex
+  // struct that registers it, and has to keep the entry when the struct is gone.
+  static #deserializeReference(obj, version, state) {
+    const key = `${obj.c}:${obj.i}:${obj.n}`;
+
+    let ref = state.refs.get(key);
+
+    if (ref === undefined) {
+      ref = ERTS.copiedReference(
+        $.#maybeDeserializeFromString(obj.n, version),
+        obj.c,
+        obj.i,
+      );
+
+      state.refs.set(key, ref);
     }
 
-    return result;
+    return ref;
   }
 
   static #maybeDeserializeFromString(serialized, version) {
@@ -299,9 +290,6 @@ export default class Deserializer {
 
       case "s":
         return version === 3 ? data : Type.bitstring(data);
-
-      case "u":
-        return Interpreter.evaluateJavaScriptExpression(data);
     }
 
     return serialized;
@@ -352,22 +340,6 @@ export default class Deserializer {
         : ERTS.regex.entryFromParsed(opts, parsed);
 
     ERTS.regexPatternRegistry.putUnbuilt(ref, build, parsed);
-  }
-
-  // See deserialize() for why a restored fun gets a new uniq.
-  static #restoreFunction(fun, state) {
-    const oldUniq = fun.uniq;
-    const restored = state.funs.get(oldUniq);
-
-    if (restored !== undefined) {
-      return restored;
-    }
-
-    fun.uniq = state.base + oldUniq;
-    state.funs.set(oldUniq, fun);
-    state.maxUniq = Math.max(state.maxUniq, oldUniq);
-
-    return fun;
   }
 
   static #regexStructField(map, key) {

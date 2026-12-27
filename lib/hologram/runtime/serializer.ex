@@ -5,7 +5,6 @@ defmodule Hologram.Runtime.Serializer do
 
   require Hologram.NativeRecord
 
-  alias Hologram.Compiler.Encoder
   alias Hologram.Entity
   alias Hologram.NativeRecord
   alias Hologram.Reflection
@@ -19,6 +18,83 @@ defmodule Hologram.Runtime.Serializer do
   @version 4
 
   @opening "[#{@version},"
+
+  # Parses NEWER_REFERENCE_EXT binary format to extract node name, creation number, and ID words
+  # See: https://www.erlang.org/doc/apps/erts/erl_ext_dist.html
+  #
+  # Format structure:
+  # - 131: VERSION_NUMBER (Erlang External Term Format version tag)
+  # - 90: NEWER_REFERENCE_EXT tag
+  # - len: number of ID words (16-bit big-endian)
+  # - node: SMALL_ATOM_UTF8_EXT (tag 119, node_len::8) for a name of up to 255 bytes, ATOM_UTF8_EXT
+  #   (tag 118, node_len::16) for a longer one, then the name bytes
+  # - creation: creation number (32-bit big-endian)
+  # - rest: ID words (each 32-bit big-endian)
+  #
+  # Note: The BEAM always writes a reference as NEWER_REFERENCE_EXT, even one it read from an older
+  # format (e.g., NEW_REFERENCE_EXT tag 114). The callers pin minor_version: 2, which writes the
+  # node as one of the two UTF-8 atom tags above. Therefore, we only need to handle this format.
+  @doc """
+  Splits the external term format of a reference into its node name, creation number and ID
+  words, the parts the client builds a reference from.
+  """
+  @spec parse_reference_binary(binary) :: {String.t(), non_neg_integer, [non_neg_integer]}
+  def parse_reference_binary(binary) do
+    <<131, 90, len::16, rest::binary>> = binary
+    {node_name, <<creation::32, id_words::binary>>} = split_node_atom(rest)
+
+    {node_name, creation, parse_id_words(id_words, len)}
+  end
+
+  # Parses NEW_PID_EXT, which term_to_binary/2 writes for every PID on the OTP versions Hologram
+  # supports:
+  # - 131: VERSION_NUMBER
+  # - 88: NEW_PID_EXT tag
+  # - node: SMALL_ATOM_UTF8_EXT (tag 119, node_len::8) for a name of up to 255 bytes, ATOM_UTF8_EXT
+  #   (tag 118, node_len::16) for a longer one, then the name bytes (minor_version: 2)
+  # - id::32, serial::32, creation::32
+  # See: https://www.erlang.org/doc/apps/erts/erl_ext_dist.html
+  @doc """
+  Returns the id, serial and creation of the given PID, the fields the external term format
+  writes for it next to its node, in that order. The client builds a PID from them.
+
+  ## Examples
+
+      iex> pid_fields(pid("0.11.222"))
+      [11, 222, 0]
+  """
+  @spec pid_fields(pid) :: [non_neg_integer]
+  def pid_fields(pid) do
+    <<131, 88, rest::binary>> = :erlang.term_to_binary(pid, minor_version: 2)
+    {_node_name, <<id::32, serial::32, creation::32>>} = split_node_atom(rest)
+
+    [id, serial, creation]
+  end
+
+  # Parses V4_PORT_EXT, which term_to_binary/2 writes for every port, even one with a small id, on
+  # the OTP versions Hologram supports:
+  # - 131: VERSION_NUMBER
+  # - 120: V4_PORT_EXT tag
+  # - node: SMALL_ATOM_UTF8_EXT (tag 119, node_len::8) for a name of up to 255 bytes, ATOM_UTF8_EXT
+  #   (tag 118, node_len::16) for a longer one, then the name bytes (minor_version: 2)
+  # - id::64, creation::32
+  # See: https://www.erlang.org/doc/apps/erts/erl_ext_dist.html
+  @doc """
+  Returns the id and creation of the given port, the fields the external term format writes for
+  it next to its node, in that order. The client builds a port from them.
+
+  ## Examples
+
+      iex> port_fields(port("0.11"))
+      [11, 0]
+  """
+  @spec port_fields(port) :: [non_neg_integer]
+  def port_fields(port) do
+    <<131, 120, rest::binary>> = :erlang.term_to_binary(port, minor_version: 2)
+    {_node_name, <<id::64, creation::32>>} = split_node_atom(rest)
+
+    [id, creation]
+  end
 
   @doc """
   Serializes the given term into the JSON the client's deserializer reads: `[version,data]`, where
@@ -100,7 +176,8 @@ defmodule Hologram.Runtime.Serializer do
 
   # A capture of a module's function, &Mod.fun/arity, is external. A capture of a function of the
   # module it is written in, &fun/arity, is local, and named after that function. An anonymous
-  # function is local too, and named "-" followed by the function it is defined in.
+  # function is local too, with a name like "-my_fun/2-fun-0-", so a "-" alone isn't enough to tell
+  # it apart from a function like --/2.
   defp named_function?(function_info) do
     case function_info[:type] do
       :external ->
@@ -108,8 +185,23 @@ defmodule Hologram.Runtime.Serializer do
 
       :local ->
         function_name = Atom.to_string(function_info[:name])
-        not String.starts_with?(function_name, "-")
+        not (String.starts_with?(function_name, "-") and String.contains?(function_name, "/"))
     end
+  end
+
+  # Parses ID words from the binary (each word is 32-bit big-endian)
+  defp parse_id_words(binary, count)
+
+  defp parse_id_words(binary, count) do
+    parse_id_words(binary, count, [])
+  end
+
+  defp parse_id_words(_binary, 0, acc) do
+    Enum.reverse(acc)
+  end
+
+  defp parse_id_words(<<word::32, rest::binary>>, count, acc) do
+    parse_id_words(rest, count - 1, [word | acc])
   end
 
   defp raise_not_storable(term) do
@@ -224,7 +316,7 @@ defmodule Hologram.Runtime.Serializer do
     {node_str, creation, id_words} =
       reference
       |> :erlang.term_to_binary(minor_version: 2)
-      |> Encoder.parse_reference_binary()
+      |> parse_reference_binary()
 
     serialized_node = serialize_string("j#{node_str}")
     serialized_id_words = Enum.map_intersperse(id_words, ",", &Integer.to_string/1)
@@ -313,11 +405,11 @@ defmodule Hologram.Runtime.Serializer do
   defp serialize_term(term, target) when is_map(term), do: serialize_map(term, target)
 
   defp serialize_term(term, _target) when is_pid(term) do
-    serialize_identifier("p", term, Encoder.pid_fields(term))
+    serialize_identifier("p", term, pid_fields(term))
   end
 
   defp serialize_term(term, _target) when is_port(term) do
-    serialize_identifier("o", term, Encoder.port_fields(term))
+    serialize_identifier("o", term, port_fields(term))
   end
 
   if NativeRecord.supported?() do
@@ -368,6 +460,12 @@ defmodule Hologram.Runtime.Serializer do
   defp serialize_versioned(term, target) do
     IO.iodata_to_binary([@opening, serialize_term(term, target), "]"])
   end
+
+  # Splits the node atom at the start of a PID, port or reference body in the external term
+  # format into the node name and what follows it. term_to_binary/2 with minor_version: 2 writes
+  # the node as SMALL_ATOM_UTF8_EXT when its name fits in 255 bytes and as ATOM_UTF8_EXT otherwise.
+  defp split_node_atom(<<119, len::8, name::binary-size(len), rest::binary>>), do: {name, rest}
+  defp split_node_atom(<<118, len::16, name::binary-size(len), rest::binary>>), do: {name, rest}
 
   defp storable_capture_name?(name) do
     name

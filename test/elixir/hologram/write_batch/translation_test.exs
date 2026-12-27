@@ -157,12 +157,15 @@ defmodule Hologram.WriteBatch.TranslationTest do
     assert info == %{
              filled: %{},
              holds: %{},
+             late_edits: [],
              leads: %{},
              made: %{},
              made_for: %{},
              moved: %{},
              names: %{"0" => %{"phase" => "stage"}},
              positions: [0],
+             settled: %{},
+             superseded: %{},
              unchanged: %{},
              untranslated_values: %{},
              unwritten: %{}
@@ -2647,6 +2650,7 @@ defmodule Hologram.WriteBatch.TranslationTest do
     assert info == %{
              filled: %{},
              holds: %{},
+             late_edits: [],
              leads: %{},
              made: %{},
              made_for: %{},
@@ -2656,6 +2660,8 @@ defmodule Hologram.WriteBatch.TranslationTest do
                "1" => %{"board" => "board_id"}
              },
              positions: [0, 0, 1],
+             settled: %{},
+             superseded: %{},
              unchanged: %{},
              untranslated_values: %{},
              unwritten: %{}
@@ -2860,12 +2866,15 @@ defmodule Hologram.WriteBatch.TranslationTest do
     assert info == %{
              filled: %{},
              holds: %{},
+             late_edits: [],
              leads: %{},
              made: %{},
              made_for: %{},
              moved: %{},
              names: %{"0" => %{"board" => "board_id"}, "1" => %{"board" => "board_id"}},
              positions: [0, 0, 0, 1],
+             settled: %{},
+             superseded: %{},
              unchanged: %{},
              untranslated_values: %{},
              unwritten: %{}
@@ -5449,12 +5458,15 @@ defmodule Hologram.WriteBatch.TranslationTest do
               %{
                 filled: %{},
                 holds: %{},
+                late_edits: [],
                 leads: %{},
                 made: %{},
                 made_for: %{},
                 moved: %{},
                 names: %{},
                 positions: [],
+                settled: %{},
+                superseded: %{},
                 unchanged: %{},
                 untranslated_values: %{},
                 unwritten: %{}

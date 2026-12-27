@@ -7,14 +7,17 @@ import {
   assertBoxedStrictEqual,
   assertCallbackCantWaitError,
   asyncFunFixture,
+  clauseFunFixture,
   waitingFunFixture,
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
   buildCantWaitErrorMsg,
   callsInOrder,
   catchAsync,
+  collectGarbage,
   contextFixture,
   countDecodeCalls,
+  defineFunctionFixture,
   defineRuntimeGlobals,
   sinon,
   syncFunFixture,
@@ -294,6 +297,27 @@ describe("Erlang_Binary", () => {
 
         // Root has children for 'H' (72) and 'l' (108)
         assert.deepEqual(Array.from(saved.rootNode.children.keys()), [72, 108]);
+      });
+
+      it("releases the compiled patterns that are no longer in memory", async () => {
+        ERTS.binaryPatternRegistry.clear();
+        const heldPattern = compilePattern(patternLlo);
+
+        (() => {
+          for (let i = 0; i < 100; i++) {
+            compilePattern(patternHello);
+            compilePattern(Type.list([patternHe, patternLlo]));
+          }
+        })();
+
+        await collectGarbage();
+
+        assert.equal(ERTS.binaryPatternRegistry.size, 1);
+
+        assert.deepStrictEqual(
+          Erlang_Binary["match/2"](patternHello, heldPattern),
+          Type.tuple([Type.integer(2), Type.integer(3)]),
+        );
       });
     });
 
@@ -2992,9 +3016,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("abc");
         const pattern = Bitstring.fromText("a");
         const compiled = Erlang_Binary["compile_pattern/1"](pattern);
-        const ref = Type.tupleGet(compiled, 1);
-        const key = Type.encodeMapKey(ref);
-        ERTS.binaryPatternRegistry.patterns.delete(key);
+        ERTS.binaryPatternRegistry.clear();
 
         assertBoxedError(
           () => matches(subject, compiled, Type.list()),
@@ -3965,7 +3987,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello world");
         const pattern = Bitstring.fromText("world");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -3994,7 +4016,7 @@ describe("Erlang_Binary", () => {
         const pattern = Bitstring.fromText("ab");
         let callCount = 0;
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4227,7 +4249,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4252,7 +4274,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           2,
           [
             {
@@ -4280,7 +4302,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("z");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           2,
           [
             {
@@ -4308,7 +4330,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           0,
           [
             {
@@ -4333,7 +4355,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4359,7 +4381,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4384,7 +4406,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4409,7 +4431,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -5329,7 +5351,7 @@ describe("Erlang_Binary", () => {
       const pattern = Type.bitstring("b");
       const options = Type.list();
 
-      const replacement = Type.anonymousFunction(
+      const replacement = clauseFunFixture(
         1,
         [
           {
@@ -5380,6 +5402,44 @@ describe("Erlang_Binary", () => {
           "badopt",
         ),
       ]);
+    });
+
+    it("passes on Hologram's own misuse error", () => {
+      const replacement = syncFunFixture(["_matched"], (_context) =>
+        Interpreter.raiseMisuseError("my message"),
+      );
+
+      assertBoxedError(
+        () =>
+          replace(
+            Type.bitstring("abc"),
+            Type.bitstring("b"),
+            replacement,
+            Type.list(),
+          ),
+        "Hologram.MisuseError",
+        "my message",
+      );
+    });
+
+    it("raises ArgumentError if the replacement function throws a misuse error struct", () => {
+      const replacement = syncFunFixture(["_matched"], (_context) =>
+        Erlang["throw/1"](
+          Type.errorStruct("Hologram.MisuseError", "my message"),
+        ),
+      );
+
+      assertBoxedError(
+        () =>
+          replace(
+            Type.bitstring("abc"),
+            Type.bitstring("b"),
+            replacement,
+            Type.list(),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid options"),
+      );
     });
 
     it("error frame carries no cause for a replacement function that exits with :badopt", () => {
@@ -5590,23 +5650,27 @@ describe("Erlang_Binary", () => {
     });
 
     it("replaces with a capture", async () => {
-      const replacement = Type.functionCapture(
-        "MyModule",
-        "my_fun",
+      defineFunctionFixture("Aaa.Bbb", "my_fun", 1, "public", [
+        {
+          params: (_context) => [Type.variablePattern("matched")],
+          guards: [],
+          body: bracket,
+        },
+      ]);
+
+      const replacement = Interpreter.buildFunctionCapture(
+        Type.alias("Aaa.Bbb"),
+        Type.atom("my_fun"),
         1,
-        [
-          {
-            params: (_context) => [Type.variablePattern("matched")],
-            guards: [],
-            body: bracket,
-          },
-        ],
-        contextFixture(),
       );
 
-      const result = await replace(subject, pattern, replacement, global);
+      try {
+        const result = await replace(subject, pattern, replacement, global);
 
-      assertBoxedStrictEqual(result, Bitstring.fromText("a[b]ca[b]c"));
+        assertBoxedStrictEqual(result, Bitstring.fromText("a[b]ca[b]c"));
+      } finally {
+        delete globalThis.Elixir_Aaa_Bbb;
+      }
     });
 
     it("doesn't call the callback when nothing matches", async () => {
@@ -5832,6 +5896,20 @@ describe("Erlang_Binary", () => {
           "the anonymous function in MyModule",
           "it was called from code that can't wait for it",
         ),
+      );
+    });
+
+    it("raises ArgumentError if the callback throws a misuse error struct", async () => {
+      const replacement = asyncFunFixture(["matched"], (_context) =>
+        Erlang["throw/1"](
+          Type.errorStruct("Hologram.MisuseError", "my message"),
+        ),
+      );
+
+      await assertBoxedErrorAsync(
+        () => replace(subject, pattern, replacement, global),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid options"),
       );
     });
 
@@ -6218,7 +6296,7 @@ describe("Erlang_Binary", () => {
 
     describe("compiled pattern behavior", () => {
       beforeEach(() => {
-        ERTS.binaryPatternRegistry.patterns.clear();
+        ERTS.binaryPatternRegistry.clear();
       });
 
       it("splits using compiled Boyer-Moore pattern", () => {
@@ -6262,9 +6340,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("ell");
         const compiledPattern = Erlang_Binary["compile_pattern/1"](pattern);
-        const patternRef = Type.tupleGet(compiledPattern, 1);
-        const patternKey = Type.encodeMapKey(patternRef);
-        ERTS.binaryPatternRegistry.patterns.delete(patternKey);
+        ERTS.binaryPatternRegistry.clear();
 
         const options = Type.list();
 

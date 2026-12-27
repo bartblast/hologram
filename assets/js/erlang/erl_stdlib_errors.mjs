@@ -336,9 +336,8 @@ const Erlang_Erl_Stdlib_Errors = {
     }
 
     const formatFailed = [...deviceFragments, "failed to format string"];
-    const reasonName = Type.atomToString(reason);
 
-    if (reasonName === "format") {
+    if (Type.atomToString(reason) === "format") {
       return formatFailed;
     }
 
@@ -360,7 +359,10 @@ const Erlang_Erl_Stdlib_Errors = {
       throw error;
     }
 
-    return [...deviceFragments, {general: `unknown error: ${reasonName}`}];
+    return [
+      ...deviceFragments,
+      {general: `unknown error: ${ERTS.erlangTermPrinter.printAtom(reason)}`},
+    ];
   },
   // End _check_io_format/3
   // Deps: [:erl_stdlib_errors._check_format_string/1, :erl_stdlib_errors._check_io_arguments/2, :erl_stdlib_errors._must_be_list/1]
@@ -394,12 +396,14 @@ const Erlang_Erl_Stdlib_Errors = {
       bad_boolean: "not a boolean value",
       bad_char: "not a valid character",
       bad_char_data: "not valid character data (an iodata term)",
+      bad_continuation: "invalid continuation",
       bad_encoding: "not a valid encoding",
       bad_endianness: "must be 'big' or 'little'",
       bad_hex_case: "not 'uppercase' or 'lowercase'",
       bad_info_item: "not a valid info item",
       bad_iterator: "not a valid iterator",
       bad_key: "not a key that exists in the table",
+      bad_matchspec: "not a valid match specification",
       bad_options: "invalid options",
       bad_replacement: "not a valid replacement",
       bad_table_name: "invalid table name (must be an atom)",
@@ -875,12 +879,38 @@ const Erlang_Erl_Stdlib_Errors = {
     };
 
     // Mirrors OTP's format_non_negative_integer/1, which takes no 0 despite its name.
-    const formatPosition = (term) => {
+    const formatPositiveInteger = (term) => {
       if (!Type.isInteger(term)) {
         return "not_integer";
       }
 
       return Type.integerToBigInt(term) < 1n ? "range" : "";
+    };
+
+    // Mirrors OTP's is_match_spec/1, but gives null for a spec past the system limit, for which OTP
+    // raises.
+    const isMatchSpec = (term) => {
+      if (Type.isReference(term)) {
+        return ERTS.matchSpecRegistry.get(term) !== null;
+      }
+
+      // The compiler ships only with the functions that take a match spec, so it's no dependency
+      // here, which would put it in every app. A page that can raise an error about a spec has it.
+      // Looked up for each error, since a page's bundle can bring the module later. A missing
+      // function reads as one that raises, hence the check for an own property.
+      const etsModule = globalThis.Erlang_Ets ?? {};
+
+      if (!Object.hasOwn(etsModule, "_ms_compile/1")) {
+        return true;
+      }
+
+      const {errors, reason} = etsModule["_ms_compile/1"](term);
+
+      if (reason === "system_limit") {
+        return null;
+      }
+
+      return !errors;
     };
 
     const isElementSpec = (term) =>
@@ -984,6 +1014,12 @@ const Erlang_Erl_Stdlib_Errors = {
       return [formatCause(), formatObjects(args[1])];
     }
 
+    if (["internal_select_delete", "select_replace"].includes(funName)) {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_matchspec"] : [tableError];
+    }
+
     // With 4 args the last one is the default, which OTP leaves out.
     if (
       funName === "lookup_element" &&
@@ -991,7 +1027,7 @@ const Erlang_Erl_Stdlib_Errors = {
       Type.isProperList(argsOrArity)
     ) {
       const tableError = formatCause();
-      const positionError = formatPosition(args[2]);
+      const positionError = formatPositiveInteger(args[2]);
 
       if (causeName === "badkey") {
         return [tableError, "bad_key", positionError];
@@ -1000,6 +1036,30 @@ const Erlang_Erl_Stdlib_Errors = {
       return tableError === "" && positionError === ""
         ? ["", "", "position is greater than the size of the object"]
         : [tableError, "", positionError];
+    }
+
+    if (
+      ["match", "match_object", "select", "select_reverse"].includes(funName) &&
+      args?.length === 1 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      return ["bad_continuation"];
+    }
+
+    if (
+      ["match", "match_object"].includes(funName) &&
+      args?.length === 3 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      return [formatCause(), "", formatPositiveInteger(args[2])];
+    }
+
+    if (
+      funName === "match_spec_compile" &&
+      args?.length === 1 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      return ["bad_matchspec"];
     }
 
     if (
@@ -1042,6 +1102,34 @@ const Erlang_Erl_Stdlib_Errors = {
       const tableError = formatCause();
 
       return tableError === "" ? ["", "bad_boolean"] : [tableError];
+    }
+
+    if (
+      ["select", "select_count", "select_reverse"].includes(funName) &&
+      args?.length === 2 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_matchspec"] : [tableError];
+    }
+
+    if (
+      ["select", "select_reverse"].includes(funName) &&
+      args?.length === 3 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+      const limitError = formatPositiveInteger(args[2]);
+      const isValidSpec = isMatchSpec(args[1]);
+
+      // OTP's formatter crashes here. Elixir rescues that into the bare "argument error", which no
+      // fragments give.
+      if (isValidSpec === null) {
+        return [];
+      }
+
+      return [tableError, isValidSpec ? "" : "bad_matchspec", limitError];
     }
 
     if (funName === "setopts") {
@@ -1140,13 +1228,14 @@ const Erlang_Erl_Stdlib_Errors = {
   // End _format_ets_error/3
   // Deps: [:erl_stdlib_errors._must_be_list/1]
 
-  // Mirrors OTP's private format_io_error/3 and its format_io_error/4 and format_io_error_cause/4
-  // helpers. The cause is {io, Reason} when the io module found the error itself, and
-  // {device, Reason} when it's the device's reply. OTP explains a reason of a device that is a POSIX
-  // error or a failed translation to latin1 too. The browser's devices never answer with them to the
-  // requests of these functions, so those clauses are omitted. The atoms they do answer with need no
-  // quotes.
-  // TODO: in #2733, explain these reasons of a device process the app wrote, and quote its atoms.
+  // Mirrors OTP's private format_io_error/3 and its format_io_error/4, format_io_error_cause/4 and
+  // maybe_posix_message/2 helpers. The cause is {io, Reason} when the io module found the error
+  // itself, and {device, Reason} when it's the device's reply.
+  //
+  // The text of a POSIX error comes from OTP's erl_posix_msg, which only a build with pausable
+  // execution has (see Hologram.Compiler.CallGraph.add_non_discoverable_edges/1), since only a device
+  // process the app wrote answers with such an error. It's no dep of this function, because every
+  // app's runtime has this function.
   // Start _format_io_error/3
   "_format_io_error/3": (fun, argsOrArity, cause) => {
     const args = Type.isProperList(argsOrArity)
@@ -1211,6 +1300,24 @@ const Erlang_Erl_Stdlib_Errors = {
       raiseFunctionClause();
     }
 
+    if (
+      Type.isTuple(reason) &&
+      Type.tupleSize(reason) === 3 &&
+      Interpreter.isStrictlyEqual(
+        Type.tupleGet(reason, 0),
+        Type.atom("no_translation"),
+      )
+    ) {
+      const [from, to] = Type.tupleToArray(reason).slice(1);
+
+      let fragment = "device failed to transcode string from ";
+      fragment += ERTS.erlangTermPrinter.printAfter(fragment, from);
+      fragment += " to ";
+      fragment += ERTS.erlangTermPrinter.printAfter(fragment, to);
+
+      return hasDevice ? [fragment] : [{general: fragment}];
+    }
+
     // OTP's formatter crashes when the reason isn't an atom, like the {put_chars, unicode, Chars}
     // of the user device, or when the arguments are missing. Elixir rescues that into the bare
     // "argument error", which no fragments give.
@@ -1218,12 +1325,54 @@ const Erlang_Erl_Stdlib_Errors = {
       return [];
     }
 
+    // The fragments with the text of the reason's POSIX error, or null when it's no such error. The
+    // text is chardata of the same shape as OTP's.
+    const maybePosixFragments = () => {
+      // Looked up for each error, since a page's bundle can bring the module later. A missing
+      // function reads as one that raises, hence the check for an own property.
+      const posixModule = globalThis.Erlang_Erl_Posix_Msg ?? {};
+
+      if (!Object.hasOwn(posixModule, "message/1")) {
+        return null;
+      }
+
+      const message = posixModule["message/1"](reason);
+
+      const text = Type.listToArray(message)
+        .map((char) => String.fromCodePoint(Number(Type.integerToBigInt(char))))
+        .join("");
+
+      if (text.startsWith("unknown POSIX error")) {
+        return null;
+      }
+
+      const fragment = Type.list([
+        message,
+        Type.integer(32),
+        Type.integer(40),
+        Type.charlist(reasonName),
+        Type.integer(41),
+      ]);
+
+      return hasDevice ? [fragment] : [{general: fragment}];
+    };
+
+    const unknownErrorFragment = () => ({
+      general: `unknown error: ${ERTS.erlangTermPrinter.printAtom(reason)}`,
+    });
+
     switch (funName) {
       // The checker ships only with the functions of :io that take a format, so it's no dependency
       // here, which would put it in every app. A missing function reads as one that raises, hence
       // the check for an own property.
       case "format":
-      case "fwrite":
+      case "fwrite": {
+        const posixFragments = maybePosixFragments();
+
+        if (posixFragments !== null) {
+          return posixFragments;
+        }
+
         return Object.hasOwn(Erlang_Erl_Stdlib_Errors, "_check_io_format/3")
           ? Erlang_Erl_Stdlib_Errors["_check_io_format/3"](
               argsOrArity,
@@ -1231,10 +1380,11 @@ const Erlang_Erl_Stdlib_Errors = {
               hasDevice,
             )
           : [];
+      }
 
       case "nl":
       case "write":
-        return [{general: `unknown error: ${reasonName}`}];
+        return maybePosixFragments() ?? [unknownErrorFragment()];
 
       case "put_chars": {
         if (!Type.isList(argsOrArity) || Type.isEmptyList(argsOrArity)) {
@@ -1246,10 +1396,14 @@ const Erlang_Erl_Stdlib_Errors = {
           hasDevice ? args[1] : Type.listHead(argsOrArity),
         );
 
+        const posixFragments = maybePosixFragments();
+
+        if (posixFragments !== null) {
+          return [...posixFragments, charsError];
+        }
+
         const fragment =
-          charsError === ""
-            ? {general: `unknown error: ${reasonName}`}
-            : charsError;
+          charsError === "" ? unknownErrorFragment() : charsError;
 
         return hasDevice ? ["", fragment] : [fragment];
       }

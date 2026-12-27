@@ -1,7 +1,9 @@
 defmodule Hologram.Test.StdlibCaseTest do
   use Hologram.Test.BasicCase, async: true
 
-  import Hologram.Test.StdlibCase, only: [problems: 3, summary: 2]
+  import Hologram.Test.StdlibCase, only: [before_otp: 2, from_otp: 2, problems: 3, summary: 2]
+
+  alias Hologram.Test.StdlibSources
 
   @cases [
     %{module: :my_module, name: :a, groups: []},
@@ -16,6 +18,47 @@ defmodule Hologram.Test.StdlibCaseTest do
     %{module: :my_module, name: :a, groups: [%{id: 1, name: :outer}, %{id: 2, name: :inner}]},
     %{module: :my_module, name: :b, groups: [%{id: 1, name: :outer}]}
   ]
+
+  # :a is in both modules, :b and :c are in one each.
+  @cases_in_modules [
+    %{module: MyModule1, name: :a, groups: []},
+    %{module: MyModule1, name: :b, groups: []},
+    %{module: MyModule2, name: :a, groups: []},
+    %{module: MyModule2, name: :c, groups: []}
+  ]
+
+  test "before_otp/2" do
+    release = String.to_integer(System.otp_release())
+    case_list = [{"my reason", [:a]}]
+
+    assert before_otp(release + 1, case_list) == case_list
+    assert before_otp(release, case_list) == []
+  end
+
+  describe "from_otp/2" do
+    test "takes a major release" do
+      release = String.to_integer(System.otp_release())
+      case_list = [{"my reason", [:a]}]
+
+      assert from_otp(release, case_list) == case_list
+      assert from_otp(release + 1, case_list) == []
+    end
+
+    test "takes a full version" do
+      version = StdlibSources.version(:otp)
+      case_list = [{"my reason", [:a]}]
+
+      assert from_otp(version, case_list) == case_list
+      assert from_otp(version <> ".1", case_list) == []
+    end
+
+    test "compares the parts of a full version as numbers" do
+      case_list = [{"my reason", [:a]}]
+
+      assert from_otp("9.0", case_list) == case_list
+      assert from_otp("#{System.otp_release()}.1000", case_list) == []
+    end
+  end
 
   describe "problems/3" do
     test "finds none when only the listed cases fail" do
@@ -66,6 +109,29 @@ defmodule Hologram.Test.StdlibCaseTest do
                [":a is listed as failing, but it didn't fail"]
     end
 
+    test "finds a case listed as failing that timed out, also when it failed in another of its groups" do
+      results = [
+        result(:a, {:failed, "my message"}),
+        result(:a, {:failed, {:timeout, 1_000}}, [:outer]),
+        result(:b, {:failed, {:timeout, 1_000}}, [:outer])
+      ]
+
+      assert problems(@grouped_cases, results, failing: [{"", [:a, :b]}], not_run: []) == [
+               ":a in :outer is listed as failing, but it timed out, so list it as not run: " <>
+                 "no answer within 1000 ms",
+               ":b is listed as failing, but it timed out, so list it as not run: " <>
+                 "no answer within 1000 ms"
+             ]
+    end
+
+    test "finds a case that timed out and isn't listed" do
+      results = [result(:a, {:failed, {:timeout, 1_000}})]
+
+      assert problems(@cases, results, failing: [], not_run: []) == [
+               ":a failed: no answer within 1000 ms"
+             ]
+    end
+
     test "accepts a case listed as failing that has no result" do
       assert problems(@cases, [result(:b, :passed)], failing: [{"", [:a]}], not_run: []) == []
     end
@@ -101,6 +167,17 @@ defmodule Hologram.Test.StdlibCaseTest do
                ]
     end
 
+    test "names the module of a failed callback when the suite has several" do
+      results = [
+        %{callback_result(:setup_all, {:failed, "my message"}, []) | module: MyModule2},
+        result(:a, :passed, [], MyModule1)
+      ]
+
+      assert problems(@cases_in_modules, results, failing: [], not_run: []) == [
+               ":setup_all in MyModule2 failed: my message"
+             ]
+    end
+
     test "accepts an end callback that was never called" do
       results = [
         result(:a, {:failed, "my message"}),
@@ -134,6 +211,86 @@ defmodule Hologram.Test.StdlibCaseTest do
                ":c is listed more than once"
              ]
     end
+
+    test "covers a case only in the module it's listed with" do
+      results = [
+        result(:a, {:failed, "message 1"}, [], MyModule1),
+        result(:a, {:failed, "message 2"}, [], MyModule2)
+      ]
+
+      assert problems(@cases_in_modules, results, failing: [{"", [{MyModule1, :a}]}], not_run: []) ==
+               [":a in MyModule2 failed: message 2"]
+    end
+
+    test "accepts a listed case that passes in another module" do
+      results = [
+        result(:a, :passed, [], MyModule1),
+        result(:a, {:failed, "my message"}, [], MyModule2)
+      ]
+
+      opts = [failing: [{"", [{MyModule2, :a}]}], not_run: [{"", [{MyModule1, :b}]}]]
+
+      assert problems(@cases_in_modules, results, opts) == []
+    end
+
+    test "finds a case listed with its module that didn't fail there" do
+      results = [
+        result(:a, :passed, [], MyModule1),
+        result(:b, :passed, [], MyModule1),
+        result(:a, {:failed, "my message"}, [], MyModule2)
+      ]
+
+      failing = [{"", [{MyModule1, :a}, {MyModule1, :b}, {MyModule2, :a}]}]
+
+      assert problems(@cases_in_modules, results, failing: failing, not_run: []) == [
+               ":a in MyModule1 is listed as failing, but it didn't fail",
+               ":b is listed as failing, but it didn't fail"
+             ]
+    end
+
+    test "finds a case listed with its module that timed out" do
+      results = [
+        result(:a, {:failed, {:timeout, 1_000}}, [], MyModule1),
+        result(:a, :passed, [], MyModule2)
+      ]
+
+      assert problems(@cases_in_modules, results, failing: [{"", [{MyModule1, :a}]}], not_run: []) ==
+               [
+                 ":a in MyModule1 is listed as failing, but it timed out, so list it as not run: " <>
+                   "no answer within 1000 ms"
+               ]
+    end
+
+    test "finds a case listed with a module that doesn't have it" do
+      opts = [failing: [{"", [{MyModule2, :b}]}], not_run: [{"", [{MyModule3, :a}]}]]
+
+      assert problems(@cases_in_modules, [], opts) == [
+               "{MyModule2, :b} is listed, but isn't a case",
+               "{MyModule3, :a} is listed, but isn't a case"
+             ]
+    end
+
+    test "finds a name listed without its module that several modules have, in both lists" do
+      results = [
+        result(:a, {:failed, "message 1"}, [], MyModule1),
+        result(:a, {:failed, "message 2"}, [], MyModule2)
+      ]
+
+      problem = ":a is in several modules, so list it with its module, like {MyModule1, :a}"
+
+      assert problems(@cases_in_modules, results, failing: [{"", [:a]}], not_run: []) == [problem]
+      assert problems(@cases_in_modules, [], failing: [], not_run: [{"", [:a]}]) == [problem]
+    end
+
+    test "finds a case listed both by its name and with its module" do
+      opts = [failing: [{"", [:a, :b]}], not_run: [{"", [{MyModule2, :a}, {MyModule1, :b}]}]]
+
+      assert problems(@cases_in_modules, [], opts) == [
+               ":a is in several modules, so list it with its module, like {MyModule1, :a}",
+               ":a in MyModule2 is listed more than once",
+               ":b is listed more than once"
+             ]
+    end
   end
 
   describe "summary/2" do
@@ -146,6 +303,18 @@ defmodule Hologram.Test.StdlibCaseTest do
 
       assert summary(@grouped_cases, results) ==
                "1 passed, 1 failed, 1 skipped, 1 not run\n  skipped :a in :outer: :my_reason"
+    end
+
+    test "names the module of a skipped case only when several modules have the name" do
+      results = [
+        result(:b, {:skipped, :reason_1}, [], MyModule1),
+        result(:a, {:skipped, :reason_2}, [], MyModule2)
+      ]
+
+      assert summary(@cases_in_modules, results) ==
+               "0 passed, 0 failed, 2 skipped, 2 not run\n" <>
+                 "  skipped :b: :reason_1\n" <>
+                 "  skipped :a in MyModule2: :reason_2"
     end
 
     test "counts the failed callbacks apart from the cases" do
@@ -178,9 +347,9 @@ defmodule Hologram.Test.StdlibCaseTest do
   defp callback_result(name, status, groups),
     do: %{result(name, status, groups) | callback?: true}
 
-  defp result(name, status, groups \\ []) do
+  defp result(name, status, groups \\ [], module \\ :my_module) do
     %{
-      module: :my_module,
+      module: module,
       name: name,
       groups: groups,
       callback?: false,

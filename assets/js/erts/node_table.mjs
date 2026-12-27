@@ -61,6 +61,12 @@ export default class NodeTable {
     return $.reverseData.get(localIncarnationId) || null;
   }
 
+  // Tells whether getLocalIncarnationId() has an ID for the node and creation already, without
+  // giving them one.
+  static hasLocalIncarnationId(node, creation) {
+    return $.isLocal(node, creation) || $.data.has(`${node}:${creation}`);
+  }
+
   // Whether an identifier with the given node and creation is of this page load.
   static isLocal(node, creation) {
     return node === $.CLIENT_NODE && creation === $.clientCreation;

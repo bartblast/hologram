@@ -1,6 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {
+  assert,
+  collectGarbage,
+  defineRuntimeGlobals,
+} from "../support/helpers.mjs";
 
 import ERTS from "../../../assets/js/erts.mjs";
 import NativeObjectRegistry from "../../../assets/js/erts/native_object_registry.mjs";
@@ -28,11 +32,11 @@ describe("NativeObjectRegistry", () => {
     NativeObjectRegistry.put(ref1, {a: 1});
     NativeObjectRegistry.put(ref2, {b: 2});
 
-    assert.equal(NativeObjectRegistry.objects.size, 2);
+    assert.equal(NativeObjectRegistry.size, 2);
 
     NativeObjectRegistry.clear();
 
-    assert.equal(NativeObjectRegistry.objects.size, 0);
+    assert.equal(NativeObjectRegistry.size, 0);
   });
 
   describe("get()", () => {
@@ -52,6 +56,22 @@ describe("NativeObjectRegistry", () => {
     });
   });
 
+  describe("link()", () => {
+    it("keeps the entry of an equal ref", async () => {
+      const copy = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [5, 2, 1]);
+
+      (() => {
+        const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [5, 2, 1]);
+        NativeObjectRegistry.put(ref, "object_dummy");
+        NativeObjectRegistry.link(copy, Type.encodeMapKey(copy));
+      })();
+
+      await collectGarbage();
+
+      assert.equal(NativeObjectRegistry.get(copy), "object_dummy");
+    });
+  });
+
   describe("put()", () => {
     it("stores multiple objects with different references", () => {
       const obj1 = {a: 1};
@@ -60,7 +80,7 @@ describe("NativeObjectRegistry", () => {
       const obj2 = {b: 2};
       NativeObjectRegistry.put(ref2, obj2);
 
-      assert.equal(NativeObjectRegistry.objects.size, 2);
+      assert.equal(NativeObjectRegistry.size, 2);
 
       assert.strictEqual(NativeObjectRegistry.get(ref1), obj1);
       assert.strictEqual(NativeObjectRegistry.get(ref2), obj2);
@@ -73,7 +93,7 @@ describe("NativeObjectRegistry", () => {
       NativeObjectRegistry.put(ref1, obj1);
       NativeObjectRegistry.put(ref1, obj2);
 
-      assert.equal(NativeObjectRegistry.objects.size, 1);
+      assert.equal(NativeObjectRegistry.size, 1);
 
       assert.strictEqual(NativeObjectRegistry.get(ref1), obj2);
     });

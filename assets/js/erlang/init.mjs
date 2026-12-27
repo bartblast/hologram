@@ -11,9 +11,11 @@ const Erlang_Init = {
   // - :home returns {:ok, [[~c"/"]]}
   // - :progname returns {:ok, [[~c"hologram"]]}
   // - :root returns {:ok, [[~c"/"]]}
+  // - :nocookie and :no_epmd return {:ok, [[]]}, as on a BEAM started with them, since a browser has
+  //   no cookie file and no epmd
   // - Any other flag returns :error
-  // get_arguments/0 returns the same three flags, in the order the BEAM lists them.
-  // Hand-ported, not compiled: OTP's version asks the init process, which the client doesn't run (#2640).
+  // get_arguments/0 returns the same flags, in the order the BEAM lists them.
+  // Hand-ported, not compiled: OTP's version asks the init process, which the client doesn't run.
   // Start get_argument/1
   "get_argument/1": (flag) => {
     if (!Type.isAtom(flag)) {
@@ -43,6 +45,10 @@ const Erlang_Init = {
       ]);
     }
 
+    if (flagValue === "nocookie" || flagValue === "no_epmd") {
+      return Type.tuple([Type.atom("ok"), Type.list([Type.list()])]);
+    }
+
     return Type.atom("error");
   },
   // End get_argument/1
@@ -58,6 +64,8 @@ const Erlang_Init = {
         Type.list([Type.charlist("hologram")]),
       ]),
       Type.tuple([Type.atom("home"), Type.list([Type.charlist("/")])]),
+      Type.tuple([Type.atom("nocookie"), Type.list()]),
+      Type.tuple([Type.atom("no_epmd"), Type.list()]),
     ]),
   // End get_arguments/0
   // Deps: []

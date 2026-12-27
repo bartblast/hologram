@@ -326,7 +326,7 @@ defmodule Hologram.DB.TableLock do
 
   # A grant gate holds rows FOR SHARE, which every weaker mode lets in.
   defp lock_for(walked, %{op: op, table: table})
-       when op in [:delete_role_grants, :rederive_grant_ids] do
+       when op in [:delete_grants, :delete_role_grants, :rederive_grant_ids] do
     put_lock(walked, table, :exclusive)
   end
 

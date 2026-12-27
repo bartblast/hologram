@@ -1296,8 +1296,103 @@ defmodule Hologram.Migration.IndexRecoveryTest do
       end)
     end
 
-    # The same when the later file replaces the key once more rather than deleting it: its
-    # retirement ends the retired index, under the same name, and the fill passes the new rules.
+    # Rebuilding an enum type to use a value the file adds rewrites the table and keeps every label,
+    # so it makes no key of the retired index repeat, though the index covers the enum's column. The
+    # old rules stay enforced until the later file deletes the key, as with a write that leaves the
+    # key alone.
+    test "keeps a retired index kept through the pending files over an enum column whose type a " <>
+           "file rebuilds, until a later pending file deletes the key",
+         %{chain: chain, model: model, scratch: scratch} do
+      staged =
+        migration("20260813091526000", [
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :stage,
+            type: :enum,
+            opts: [values: [:early], optional: true],
+            line: 3
+          },
+          %{op: :add_unique, entity_type: MyApp.Task, fields: [:slug, :stage], opts: [], line: 4}
+        ])
+
+      copied =
+        migration("20260813091527000", [
+          %{
+            op: :add_enum_value,
+            entity_type: MyApp.Task,
+            attribute: :stage,
+            value: :late,
+            opts: [],
+            line: 3
+          },
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :copy,
+            type: :enum,
+            opts: [
+              values: [:early, :late],
+              optional: true,
+              backfill: %Value{term: {:coalesce, [{:name, [:stage]}, {:value, :late}]}}
+            ],
+            line: 4
+          }
+        ])
+
+      unkeyed =
+        migration("20260813091528000", [
+          %{op: :delete_unique, entity_type: MyApp.Task, fields: [:slug, :stage], line: 3}
+        ])
+
+      staged_chain = Enum.concat(chain, [staged])
+      staged_model = Model.fold(model, staged.ops)
+      pending = [copied, unkeyed]
+      post_model = Enum.reduce(pending, staged_model, &Model.fold(&2, &1.ops))
+      replacement = "my_app_task_slug_stage_$uidx"
+      retired = "my_app_task_slug_stage_$old_uidx"
+
+      route(scratch, fn ->
+        :ok = run(staged_chain, staged_model, @context)
+
+        # The replacement couldn't be built over the two rows without a slug, which the old rules
+        # leave out.
+        set_index_ready(replacement, false)
+
+        {:ok, _result} =
+          Connection.query(
+            ~s|CREATE UNIQUE INDEX "#{retired}" ON "hologram_data"."my_app_task" | <>
+              ~s|("slug", "stage") NULLS NOT DISTINCT WHERE "slug" IS NOT NULL|
+          )
+
+        insert_slug_kind_code(nil, "x", "a")
+        insert_slug_kind_code(nil, "y", "b")
+
+        level = Logger.level()
+        Logger.configure(level: :info)
+
+        log =
+          try do
+            ExUnit.CaptureLog.capture_log([level: :info], fn ->
+              assert run(Enum.concat(staged_chain, pending), post_model, @context) == :ok
+            end)
+          after
+            Logger.configure(level: level)
+          end
+
+        refute log =~ "ahead of a change it would check"
+
+        assert log =~
+                 ~s(Hologram: dropping retired unique index "#{retired}" on table "my_app_task" - a migration op drops the key it kept enforced)
+
+        assert index_validity(retired) == :absent
+        assert count_rows(~s{"my_app_task" WHERE "copy" = 'late'}) == 2
+      end)
+    end
+
+    # The same as with a fill when the later file replaces the key once more rather than deleting
+    # it: its retirement ends the retired index, under the same name, and the fill passes the new
+    # rules.
     test "drops a retired index kept through the pending files ahead of a write when a later " <>
            "pending file replaces its key",
          %{chain: chain, model: model, scratch: scratch} do

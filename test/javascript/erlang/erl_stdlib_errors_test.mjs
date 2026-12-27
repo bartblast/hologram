@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
+  clauseFunFixture,
   contextFixture,
   deepIolistFixture,
   defineRuntimeGlobals,
@@ -14,6 +15,7 @@ import {
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
+import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -1925,6 +1927,28 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    it("ets internal_delete_all: the table's cause", () => {
+      for (const [cause, message] of [
+        [
+          "access",
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        ["id", "the table identifier does not refer to an existing ETS table"],
+        ["type", "not an atom or a table identifier"],
+      ]) {
+        const stacktrace = etsStacktrace(
+          "internal_delete_all",
+          Type.list([Type.integer(1), Type.atom("undefined")]),
+          cause,
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(1), Type.bitstring(message)]]),
+        );
+      }
+    });
+
     it("ets lookup: access cause", () => {
       const stacktrace = etsStacktrace(
         "lookup",
@@ -2410,12 +2434,14 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
-    it("ets info, safe_fixtable, setopts and slot: a bad second argument, or only the table for a table cause", () => {
+    it("ets info, internal_select_delete, safe_fixtable, select_replace, setopts and slot: a bad second argument, or only the table for a table cause", () => {
       const args = Type.list([Type.atom("my_table"), Type.integer(-1)]);
 
       for (const [fun, message] of [
         ["info", "not a valid info item"],
+        ["internal_select_delete", "not a valid match specification"],
         ["safe_fixtable", "not a boolean value"],
+        ["select_replace", "not a valid match specification"],
         ["setopts", "invalid options"],
         ["slot", "out of range"],
       ]) {
@@ -2440,6 +2466,266 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           );
         }
       }
+    });
+
+    it("ets match, match_object, select and select_reverse with 1 arg: a bad continuation, whatever the cause", () => {
+      const expected = Type.map([
+        [Type.integer(1), Type.bitstring("invalid continuation")],
+      ]);
+
+      for (const fun of ["match", "match_object", "select", "select_reverse"]) {
+        for (const cause of [null, "access", "id", "type", "abc"]) {
+          assert.deepStrictEqual(
+            format_error(
+              Type.atom("badarg"),
+              etsStacktrace(fun, Type.list([Type.atom("a")]), cause),
+            ),
+            expected,
+          );
+        }
+      }
+    });
+
+    it("ets match, match_object, select and select_reverse with 1 or 3 args: an arity or improper arguments without a cause give no fragments", () => {
+      const a = Type.atom("a");
+
+      for (const fun of ["match", "match_object", "select", "select_reverse"]) {
+        for (const args of [
+          Type.integer(1),
+          Type.integer(3),
+          Type.improperList([a, a, a]),
+        ]) {
+          assert.deepStrictEqual(
+            format_error(Type.atom("badarg"), etsStacktrace(fun, args)),
+            Type.map(),
+          );
+        }
+      }
+    });
+
+    it("ets match, match_object, select and select_reverse with 3 args: the table's cause and a bad limit", () => {
+      const myTable = Type.atom("my_table");
+
+      const accessMessage =
+        "the table identifier refers to an ETS table with insufficient access rights";
+
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+
+      const typeMessage = "not an atom or a table identifier";
+
+      const spec = Type.list([
+        Type.tuple([Type.atom("_"), Type.list(), Type.list([Type.atom("$_")])]),
+      ]);
+
+      for (const [table, limit, cause, expected] of [
+        [myTable, Type.integer(1), null, []],
+        [myTable, Type.integer(0), null, [[3, "out of range"]]],
+        [myTable, Type.integer(-1), null, [[3, "out of range"]]],
+        [myTable, Type.float(1.5), null, [[3, "not an integer"]]],
+        [myTable, Type.atom("a"), null, [[3, "not an integer"]]],
+        [myTable, Type.integer(2n ** 64n), null, []],
+        [myTable, Type.integer(1), "access", [[1, accessMessage]]],
+        [myTable, Type.integer(1), "id", [[1, idMessage]]],
+        [Type.integer(1), Type.integer(1), "type", [[1, typeMessage]]],
+        [
+          myTable,
+          Type.integer(0),
+          "id",
+          [
+            [1, idMessage],
+            [3, "out of range"],
+          ],
+        ],
+      ]) {
+        const expectedMap = Type.map(
+          expected.map(([position, message]) => [
+            Type.integer(position),
+            Type.bitstring(message),
+          ]),
+        );
+
+        // For match and match_object the second argument is a pattern, which can be any term.
+        for (const [fun, secondArg] of [
+          ["match", Type.atom("a")],
+          ["match_object", Type.atom("a")],
+          ["select", spec],
+          ["select_reverse", spec],
+        ]) {
+          assert.deepStrictEqual(
+            format_error(
+              Type.atom("badarg"),
+              etsStacktrace(fun, Type.list([table, secondArg, limit]), cause),
+            ),
+            expectedMap,
+          );
+        }
+      }
+    });
+
+    it("ets match_spec_compile: a bad match spec", () => {
+      const spec = Type.atom("a");
+
+      for (const [argsOrArity, expected] of [
+        [Type.list([spec]), "not a valid match specification"],
+        [Type.integer(1), null],
+        [Type.list([spec, spec]), null],
+      ]) {
+        const stacktrace = etsStacktrace(
+          "match_spec_compile",
+          argsOrArity,
+          null,
+        );
+
+        const expectedMap = Type.map(
+          expected === null
+            ? []
+            : [[Type.integer(1), Type.bitstring(expected)]],
+        );
+
+        for (const reason of ["badarg", "system_limit"]) {
+          assert.deepStrictEqual(
+            format_error(Type.atom(reason), stacktrace),
+            expectedMap,
+          );
+        }
+      }
+    });
+
+    it("ets select, select_count and select_reverse: a bad match spec, or only the table for a table cause", () => {
+      const args = Type.list([Type.atom("my_table"), Type.atom("a")]);
+
+      for (const [argsOrArity, cause, expected] of [
+        [args, null, [2, "not a valid match specification"]],
+        [
+          args,
+          "id",
+          [1, "the table identifier does not refer to an existing ETS table"],
+        ],
+        [Type.integer(2), null, null],
+        [
+          Type.improperList([Type.atom("my_table"), Type.atom("a")]),
+          null,
+          null,
+        ],
+      ]) {
+        const expectedMap = Type.map(
+          expected === null
+            ? []
+            : [[Type.integer(expected[0]), Type.bitstring(expected[1])]],
+        );
+
+        for (const name of ["select", "select_count", "select_reverse"]) {
+          const stacktrace = etsStacktrace(name, argsOrArity, cause);
+
+          for (const reason of ["badarg", "system_limit"]) {
+            assert.deepStrictEqual(
+              format_error(Type.atom(reason), stacktrace),
+              expectedMap,
+            );
+          }
+        }
+      }
+    });
+
+    describe("ets select and select_reverse with 3 args: the match spec", () => {
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+
+      const specMessage = "not a valid match specification";
+
+      const specWithBody = (...body) =>
+        Type.list([Type.tuple([Type.atom("_"), Type.list(), Type.list(body)])]);
+
+      const goodSpec = specWithBody(Type.atom("$_"));
+
+      const assertFragments = (spec, limit, cause, expected) => {
+        const args = Type.list([Type.atom("my_table"), spec, limit]);
+
+        const expectedMap = Type.map(
+          expected.map(([position, message]) => [
+            Type.integer(position),
+            Type.bitstring(message),
+          ]),
+        );
+
+        for (const fun of ["select", "select_reverse"]) {
+          assert.deepStrictEqual(
+            format_error(Type.atom("badarg"), etsStacktrace(fun, args, cause)),
+            expectedMap,
+          );
+        }
+      };
+
+      it("a bad one", () => {
+        for (const spec of [
+          Type.atom("a"),
+          Type.list(),
+          Type.list([Type.atom("a")]),
+          Type.improperList([Type.listToArray(goodSpec)[0], Type.atom("a")]),
+          specWithBody(),
+          Type.reference(ERTS.nodeTable.LOCAL_NODE, 0, [1, 2, 3]),
+        ]) {
+          assertFragments(spec, Type.integer(1), null, [[2, specMessage]]);
+        }
+      });
+
+      it("a compiled one is fine", () => {
+        const compiledSpec = Erlang_Ets["match_spec_compile/1"](goodSpec);
+
+        assertFragments(compiledSpec, Type.integer(1), null, []);
+        assertFragments(compiledSpec, Type.integer(0), null, [
+          [3, "out of range"],
+        ]);
+      });
+
+      it("a bad one with other bad arguments", () => {
+        const spec = Type.atom("a");
+
+        assertFragments(spec, Type.integer(0), null, [
+          [2, specMessage],
+          [3, "out of range"],
+        ]);
+
+        assertFragments(spec, Type.integer(1), "id", [
+          [1, idMessage],
+          [2, specMessage],
+        ]);
+
+        assertFragments(spec, Type.float(1.5), "id", [
+          [1, idMessage],
+          [2, specMessage],
+          [3, "not an integer"],
+        ]);
+      });
+
+      // The server raises SystemLimitError here.
+      it("one past the system limit gives no fragments", () => {
+        let deep = Type.list();
+
+        for (let i = 0; i < 50_000; ++i) {
+          deep = Type.list([deep]);
+        }
+
+        assertFragments(specWithBody(deep), Type.integer(0), "id", []);
+      });
+
+      // Client-only: a page's bundle has the match spec compiler only when it can compile a spec.
+      it("one that isn't a reference is fine without the compiler", () => {
+        const originalModule = globalThis.Erlang_Ets;
+
+        try {
+          for (const module of [undefined, {}]) {
+            globalThis.Erlang_Ets = module;
+
+            assertFragments(Type.atom("a"), Type.integer(0), null, [
+              [3, "out of range"],
+            ]);
+          }
+        } finally {
+          globalThis.Erlang_Ets = originalModule;
+        }
+      });
     });
 
     it("ets update_counter: the table's cause, a bad operation and a bad default", () => {
@@ -3858,7 +4144,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("io format: a fun with a wrong arity as the order of map keys", () => {
-      const fun1 = Type.anonymousFunction(1, [], contextFixture());
+      const fun1 = clauseFunFixture(1, [], contextFixture());
 
       const result = formatIoError(
         "format",
@@ -3880,7 +4166,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("io format: valid order of map keys", () => {
-      const fun2 = Type.anonymousFunction(2, [], contextFixture());
+      const fun2 = clauseFunFixture(2, [], contextFixture());
 
       const result = formatIoError(
         "format",
@@ -4252,6 +4538,279 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    describe("io: reasons of a device process", () => {
+      const badCharData = Type.bitstring(
+        "not valid character data (an iodata term)",
+      );
+
+      const device = Type.atom("my_device");
+      const enotsup = Type.tuple([Type.atom("device"), Type.atom("enotsup")]);
+
+      const noTranslation = Type.tuple([
+        Type.atom("device"),
+        Type.tuple([
+          Type.atom("no_translation"),
+          Type.atom("unicode"),
+          Type.atom("latin1"),
+        ]),
+      ]);
+
+      const noTranslationText = Type.bitstring(
+        "device failed to transcode string from unicode to latin1",
+      );
+
+      const posixText = Type.list([
+        Type.charlist("operation not supported"),
+        Type.integer(32),
+        Type.integer(40),
+        Type.charlist("enotsup"),
+        Type.integer(41),
+      ]);
+
+      const general = (text) => Type.map([[Type.atom("general"), text]]);
+      const firstArgument = (text) => Type.map([[Type.integer(1), text]]);
+
+      // The functions with the device given, and without it.
+      const callsWithDevice = [
+        ["format", [device, Type.bitstring("a"), Type.list()]],
+        ["fwrite", [device, Type.bitstring("a"), Type.list()]],
+        ["nl", [device]],
+        ["put_chars", [device, Type.bitstring("a")]],
+        ["write", [device, Type.integer(1)]],
+      ];
+
+      const callsWithoutDevice = [
+        ["format", [Type.bitstring("a"), Type.list()]],
+        ["fwrite", [Type.bitstring("a"), Type.list()]],
+        ["nl", []],
+        ["put_chars", [Type.bitstring("a")]],
+        ["write", [Type.integer(1)]],
+      ];
+
+      let originalModule;
+
+      // Unit tests load only ports, so this stands in for the compiled function.
+      beforeEach(() => {
+        originalModule = globalThis.Erlang_Erl_Posix_Msg;
+
+        globalThis.Erlang_Erl_Posix_Msg = {
+          "message/1": (reason) => {
+            const name = Type.atomToString(reason);
+
+            return Type.charlist(
+              name === "enotsup"
+                ? "operation not supported"
+                : `unknown POSIX error: ${name}`,
+            );
+          },
+        };
+      });
+
+      afterEach(() => {
+        if (originalModule === undefined) {
+          delete globalThis.Erlang_Erl_Posix_Msg;
+        } else {
+          globalThis.Erlang_Erl_Posix_Msg = originalModule;
+        }
+      });
+
+      it("failed translation, with the device given", () => {
+        for (const [name, args] of callsWithDevice) {
+          assert.deepStrictEqual(
+            formatIoError(name, Type.list(args), noTranslation),
+            firstArgument(noTranslationText),
+          );
+        }
+      });
+
+      it("failed translation, without the device", () => {
+        for (const [name, args] of callsWithoutDevice) {
+          assert.deepStrictEqual(
+            formatIoError(name, Type.list(args), noTranslation),
+            general(noTranslationText),
+          );
+        }
+      });
+
+      it("failed translation, another function", () => {
+        assert.deepStrictEqual(
+          formatIoError("get_line", Type.list([device]), noTranslation),
+          general(noTranslationText),
+        );
+      });
+
+      it("failed translation, encodings that aren't plain atoms", () => {
+        const longList = Type.list(
+          Array.from({length: 31}, (_item, index) =>
+            Type.integer(1000 + index),
+          ),
+        );
+
+        const testCases = [
+          [
+            Type.bitstring("é"),
+            Type.atom("Ã©"),
+            "device failed to transcode string from <<\"Ã©\">> to 'Ã©'",
+          ],
+          [
+            longList,
+            Type.atom("latin1"),
+            "device failed to transcode string from [1000,1001,1002,1003,1004,1005,1006,\n" +
+              "                                        1007,1008,1009,1010,1011,1012,1013,\n" +
+              "                                        1014,1015,1016,1017,1018,1019,1020,\n" +
+              "                                        1021,1022,1023,1024,1025,1026,1027,\n" +
+              "                                        1028,1029,1030] to latin1",
+          ],
+          [
+            Type.atom("unicode"),
+            longList,
+            "device failed to transcode string from unicode to [1000,1001,1002,1003,1004,\n" +
+              "                                                   1005,1006,1007,1008,1009,\n" +
+              "                                                   1010,1011,1012,1013,1014,\n" +
+              "                                                   1015,1016,1017,1018,1019,\n" +
+              "                                                   1020,1021,1022,1023,1024,\n" +
+              "                                                   1025,1026,1027,1028,1029,\n" +
+              "                                                   1030]",
+          ],
+          [
+            longList,
+            longList,
+            "device failed to transcode string from [1000,1001,1002,1003,1004,1005,1006,\n" +
+              "                                        1007,1008,1009,1010,1011,1012,1013,\n" +
+              "                                        1014,1015,1016,1017,1018,1019,1020,\n" +
+              "                                        1021,1022,1023,1024,1025,1026,1027,\n" +
+              "                                        1028,1029,1030] to [1000,1001,1002,\n" +
+              "                                                            1003,1004,1005,\n" +
+              "                                                            1006,1007,1008,\n" +
+              "                                                            1009,1010,1011,\n" +
+              "                                                            1012,1013,1014,\n" +
+              "                                                            1015,1016,1017,\n" +
+              "                                                            1018,1019,1020,\n" +
+              "                                                            1021,1022,1023,\n" +
+              "                                                            1024,1025,1026,\n" +
+              "                                                            1027,1028,1029,\n" +
+              "                                                            1030]",
+          ],
+        ];
+
+        for (const [from, to, text] of testCases) {
+          const cause = Type.tuple([
+            Type.atom("device"),
+            Type.tuple([Type.atom("no_translation"), from, to]),
+          ]);
+
+          assert.deepStrictEqual(
+            formatIoError("nl", Type.list([device]), cause),
+            firstArgument(Type.bitstring(text)),
+          );
+        }
+      });
+
+      it("POSIX error, with the device given", () => {
+        for (const [name, args] of callsWithDevice) {
+          assert.deepStrictEqual(
+            formatIoError(name, Type.list(args), enotsup),
+            firstArgument(posixText),
+          );
+        }
+      });
+
+      it("POSIX error, without the device", () => {
+        for (const [name, args] of callsWithoutDevice) {
+          assert.deepStrictEqual(
+            formatIoError(name, Type.list(args), enotsup),
+            general(posixText),
+          );
+        }
+      });
+
+      it("POSIX error, put_chars with bad characters", () => {
+        const badChars = Type.list([Type.atom("x")]);
+
+        assert.deepStrictEqual(
+          formatIoError("put_chars", Type.list([device, badChars]), enotsup),
+          Type.map([
+            [Type.integer(1), posixText],
+            [Type.integer(2), badCharData],
+          ]),
+        );
+
+        assert.deepStrictEqual(
+          formatIoError("put_chars", Type.list([badChars]), enotsup),
+          Type.map([
+            [Type.atom("general"), posixText],
+            [Type.integer(1), badCharData],
+          ]),
+        );
+      });
+
+      it("POSIX error, another function", () => {
+        assert.deepStrictEqual(
+          formatIoError("get_line", Type.list([device]), enotsup),
+          Type.map(),
+        );
+      });
+
+      // Client-only: OTP always has :erl_posix_msg.
+      it("POSIX error, with :erl_posix_msg missing from the bundle", () => {
+        delete globalThis.Erlang_Erl_Posix_Msg;
+
+        assert.deepStrictEqual(
+          formatIoError("nl", Type.list([device]), enotsup),
+          general(Type.bitstring("unknown error: enotsup")),
+        );
+
+        assert.deepStrictEqual(
+          formatIoError(
+            "put_chars",
+            Type.list([device, Type.bitstring("a")]),
+            enotsup,
+          ),
+          general(Type.bitstring("unknown error: enotsup")),
+        );
+      });
+
+      it("another atom, quoted when Erlang quotes it", () => {
+        const testCases = [
+          ["Foo bar", "unknown error: 'Foo bar'"],
+          ["zażółć", "unknown error: 'zażółć'"],
+        ];
+
+        for (const [reason, text] of testCases) {
+          const cause = Type.tuple([Type.atom("device"), Type.atom(reason)]);
+
+          for (const [name, args] of [
+            ...callsWithDevice,
+            ...callsWithoutDevice,
+          ]) {
+            // format and fwrite format the text once more, to tell whether that is what failed.
+            const result = withIoLibFormat(
+              () => Type.list(),
+              () => formatIoError(name, Type.list(args), cause),
+            );
+
+            assert.deepStrictEqual(result, general(Type.bitstring(text)));
+          }
+        }
+      });
+
+      // OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
+      it("a reason that isn't an atom", () => {
+        const reason = Type.tuple([Type.atom("foo"), Type.integer(1)]);
+        const cause = Type.tuple([Type.atom("device"), reason]);
+
+        for (const [name, args] of [
+          ...callsWithDevice,
+          ...callsWithoutDevice,
+        ]) {
+          assert.deepStrictEqual(
+            formatIoError(name, Type.list(args), cause),
+            Type.map(),
+          );
+        }
+      });
+    });
+
     it("lists keyfind: bad position", () => {
       const stacktrace = listsStacktrace(
         "keyfind",
@@ -4579,7 +5138,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("maps fold: valid fun and iterator skip their fragments", () => {
-      const fun = Type.anonymousFunction(3, [], contextFixture());
+      const fun = clauseFunFixture(3, [], contextFixture());
 
       const iterator = Type.improperList([
         Type.integer(0),
@@ -4597,7 +5156,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("maps fold: iterator validity is checked recursively", () => {
-      const fun = Type.anonymousFunction(3, [], contextFixture());
+      const fun = clauseFunFixture(3, [], contextFixture());
 
       const invalidIterator = Type.tuple([
         Type.integer(1),
@@ -4621,7 +5180,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("maps fold: ordered iterator skips its fragment", () => {
-      const fun = Type.anonymousFunction(3, [], contextFixture());
+      const fun = clauseFunFixture(3, [], contextFixture());
 
       const iterator = Type.improperList([
         Type.list([Type.atom("b"), Type.atom("a")]),
@@ -4642,7 +5201,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("maps fold: ordered iterator that names a missing key", () => {
-      const fun = Type.anonymousFunction(3, [], contextFixture());
+      const fun = clauseFunFixture(3, [], contextFixture());
 
       const iterator = Type.improperList([
         Type.list([Type.atom("a"), Type.atom("c")]),
@@ -4787,8 +5346,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = mapsStacktrace(
         "groups_from_list",
         Type.list([
-          Type.anonymousFunction(1, [], contextFixture()),
-          Type.anonymousFunction(2, [], contextFixture()),
+          clauseFunFixture(1, [], contextFixture()),
+          clauseFunFixture(2, [], contextFixture()),
           Type.improperList([Type.integer(1), Type.integer(2)]),
         ]),
       );
@@ -4811,8 +5370,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = mapsStacktrace(
         "groups_from_list",
         Type.list([
-          Type.anonymousFunction(2, [], contextFixture()),
-          Type.anonymousFunction(1, [], contextFixture()),
+          clauseFunFixture(2, [], contextFixture()),
+          clauseFunFixture(1, [], contextFixture()),
           Type.list([]),
         ]),
       );
@@ -4949,10 +5508,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     it("maps iterator/2: fun order is valid", () => {
       const stacktrace = mapsStacktrace(
         "iterator",
-        Type.list([
-          Type.integer(1),
-          Type.anonymousFunction(2, [], contextFixture()),
-        ]),
+        Type.list([Type.integer(1), clauseFunFixture(2, [], contextFixture())]),
       );
 
       const result = format_error(Type.atom("badarg"), stacktrace);
@@ -4966,10 +5522,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     it("maps iterator/2: fun order with a wrong arity", () => {
       const stacktrace = mapsStacktrace(
         "iterator",
-        Type.list([
-          Type.integer(1),
-          Type.anonymousFunction(1, [], contextFixture()),
-        ]),
+        Type.list([Type.integer(1), clauseFunFixture(1, [], contextFixture())]),
       );
 
       const result = format_error(Type.atom("badarg"), stacktrace);
@@ -5731,7 +6284,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         Type.list([
           Type.bitstring("abc"),
           Type.bitstring("a"),
-          Type.anonymousFunction(2, [], contextFixture()),
+          clauseFunFixture(2, [], contextFixture()),
         ]),
       );
 
@@ -5751,7 +6304,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         Type.list([
           Type.bitstring("abc"),
           Type.bitstring("a"),
-          Type.anonymousFunction(1, [], contextFixture()),
+          clauseFunFixture(1, [], contextFixture()),
         ]),
       );
 
@@ -6588,7 +7141,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     it("raises FunctionClauseError when the top frame is not a 4-tuple", () => {
-      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const fun = clauseFunFixture(0, [], contextFixture());
 
       const stacktrace = Type.list([
         Type.tuple([fun, Type.list([Type.integer(1)]), errorInfo]),

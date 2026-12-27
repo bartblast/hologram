@@ -32,11 +32,35 @@ defmodule HologramEcosystemTests.Bundles do
 
   # Whether the bundle defines the given function. A bundle can name a module without holding its
   # code (a protocol's dispatcher names every implementation), so the name alone says nothing.
+  #
+  # The code of a module calls the runtime's define function by a short name, and keeps the module's
+  # name in a variable. esbuild renames both, and writes the module's name in place of its variable
+  # when it's used only once.
   def defines?(bundle, {module, function, arity}) do
-    String.contains?(
-      bundle,
-      ~s/defineElixirFunction("#{inspect(module)}","#{function}",#{arity},/
-    )
+    args = ~s'"#{function}",#{arity},'
+
+    # What calls the runtime's define function: its short name, or its full name in a hand port.
+    short_names =
+      ~r/[{,]defineErlangFunction:([\w$]+)[,}]/
+      |> Regex.scan(bundle, capture: :all_but_first)
+      |> Enum.map(fn [short_name] -> "(?<![\\w$.])" <> Regex.escape(short_name) end)
+
+    callees = Enum.join(["\\.defineErlangFunction" | short_names], "|")
+
+    # A module's code ends with its IIFE, as another module can use the same variable name.
+    code_by_name =
+      Regex.scan(
+        ~r/\blet ([\w$]+)="#{Regex.escape("#{module}")}"[,;](.*?)\}\)\(\)/s,
+        bundle,
+        capture: :all_but_first
+      )
+
+    calls? = fn code, module_js ->
+      code =~ Regex.compile!("(?:#{callees})" <> Regex.escape("(#{module_js},#{args}"))
+    end
+
+    calls?.(bundle, ~s'"#{module}"') or
+      Enum.any?(code_by_name, fn [name, code] -> calls?.(code, name) end)
   end
 
   # The content of the given page's bundle.

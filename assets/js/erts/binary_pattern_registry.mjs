@@ -1,23 +1,28 @@
 "use strict";
 
-import Type from "../type.mjs";
+import RefTable from "./ref_table.mjs";
 
 export default class BinaryPatternRegistry {
-  // Public for easier testing
-  static patterns = new Map();
+  static #table = new RefTable();
+
+  static get size() {
+    return $.#table.size;
+  }
 
   static clear() {
-    $.patterns = new Map();
+    $.#table.clear();
   }
 
   static get(ref) {
-    const key = Type.encodeMapKey(ref);
-    return $.patterns.get(key) || null;
+    return $.#table.get(ref);
+  }
+
+  static link(ref, key) {
+    $.#table.link(ref, key);
   }
 
   static put(ref, pattern) {
-    const key = Type.encodeMapKey(ref);
-    $.patterns.set(key, pattern);
+    $.#table.put(ref, pattern);
   }
 }
 

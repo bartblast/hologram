@@ -141,27 +141,27 @@ defmodule Hologram.Migration.RowsTest do
       end
     end
 
-    test "raises for a fill using an enum value the same file adds" do
-      assert_raise Hologram.CompileError,
-                   ~r/uses the enum value "fresh", which this file adds to its type/,
-                   fn ->
-                     context(
-                       """
-                       update_entity_type MyApp.Guide do
-                         add_enum_value :phase, :fresh
-                       end
+    test "allows a fill using an enum value the same file adds" do
+      context =
+        context(
+          """
+          update_entity_type MyApp.Guide do
+            add_enum_value :phase, :fresh
+          end
 
-                       update_entity_type MyApp.Trip do
-                         add_relationship :leader, MyApp.Guide, backfill: create(name: title, phase: :fresh)
-                       end
-                       """,
-                       """
-                       update_entity_type MyApp.Guide do
-                         add_attribute :phase, :enum, values: [:draft], backfill: :draft
-                       end
-                       """
-                     )
-                   end
+          update_entity_type MyApp.Trip do
+            add_relationship :leader, MyApp.Guide, backfill: create(name: title, phase: :fresh)
+          end
+          """,
+          """
+          update_entity_type MyApp.Guide do
+            add_attribute :phase, :enum, values: [:draft], backfill: :draft
+          end
+          """
+        )
+
+      assert %{leader: %{name: "Paris", phase: :fresh}} =
+               Rows.migrate(context, MyApp.Trip, %{id: "trip", title: "Paris"})
     end
 
     test "allows a fill using an enum value an earlier file adds" do

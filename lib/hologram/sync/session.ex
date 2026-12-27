@@ -114,13 +114,14 @@ defmodule Hologram.Sync.Session do
   lives within one digest. A session waits to join until there is one. It defaults to reading the
   node's read edge.
 
-  `:read_sync_tokens_digest` reads the digest of the sync tokens the database holds now, defaulting
-  to `Hologram.DB.Oplog.sync_tokens_digest/0`. The edge's is the one the dispatcher last found,
-  which lags a log replaced under it, so what the session reads is sent only once the database's
-  digest, read after it, is still the edge's. Otherwise the session sends none of it and ends with
-  `{:shutdown, :log_changed}`. A live batch is read for every session at once, right after the
+  `:read_log_head` reads the digest of the sync tokens the database holds now with the seq of the
+  log's last entry, defaulting to `Hologram.DB.Oplog.head/0`. The edge's digest is the one the
+  dispatcher last found, which lags a log replaced under it, so what the session reads is sent only
+  once the database's digest, read after it, is still the edge's. Otherwise the session sends none
+  of it and ends with `{:shutdown, :log_changed}`. A live batch is read for every session at once, right after the
   dispatcher's own check of the digest, so only what the session reads for it beside is checked
-  here.
+  here. The seq says how far the log went when what the session read was read, which the frames
+  telling it carry (see `Hologram.Sync.Outbox.note_log_seq/2`). A live batch brings its own.
 
   `:wake_dispatcher` is called when a session ends so, for the node to find the change before its
   next poll. It defaults to waking the node's dispatcher.
@@ -311,10 +312,9 @@ defmodule Hologram.Sync.Session do
       read_ids: Keyword.get(opts, :read_ids, &Fill.read_ids/2),
       read_limits: Keyword.get(opts, :read_limits, []),
       read_applied_seq: Keyword.get(opts, :read_applied_seq, &Record.highest_confirmed_seq/1),
+      read_log_head: Keyword.get(opts, :read_log_head, &Oplog.head/0),
       read_part: Keyword.get(opts, :read_part, &Live.part/6),
       read_query: Keyword.get(opts, :read_query, &Subscription.read(&1, &2, &3, lens)),
-      read_sync_tokens_digest:
-        Keyword.get(opts, :read_sync_tokens_digest, &Oplog.sync_tokens_digest/0),
       rebuild_seq: Keyword.fetch!(opts, :rebuild_seq),
       replica_id: Keyword.get(opts, :replica_id),
       # The numbers of the client's requests that others it made were taken in place of, the highest
@@ -1278,7 +1278,7 @@ defmodule Hologram.Sync.Session do
 
   # What the client is told of the rows it presents (see `Hologram.Sync.Pot.verify/5`). It is told
   # first which of them it holds from here on, and always, however few: it can wait for that before
-  # it presents more (see `Hologram.Sync.Frame.encode_query_envelope/2`). The links that stand at
+  # it presents more (see `Hologram.Sync.Frame.encode_query_envelope/3`). The links that stand at
   # them go with that, and are told again after it, since that names no number and so claims none of
   # the client's own batches. A label of no lazy type the client is sent rows of is passed over. The
   # held ones are added to what the session knows, which a catch-up's read of what the client holds
@@ -1714,11 +1714,16 @@ defmodule Hologram.Sync.Session do
   # had the limit doubted before it read (see `Hologram.DB.apply_session_settings/2`). So a limit
   # still checked then was checked in the run the rows were read in, and one that isn't may count
   # writes the server lost.
+  #
+  # The log's last entry is read with the digest, so after the rows too, and the frames sent from here
+  # on name its seq: every change in the rows is at or below it.
   defp check_log(%{cut: cut} = state) when cut != nil, do: state
 
   defp check_log(%{sync_tokens_digest: sync_tokens_digest} = state) do
-    if read_sync_tokens_digest(state) == sync_tokens_digest and state.final_checked.() do
-      state
+    {read_digest, log_seq} = read_log_head(state)
+
+    if read_digest == sync_tokens_digest and state.final_checked.() do
+      note_log_seq(state, log_seq)
     else
       state.wake_dispatcher.()
 
@@ -1728,10 +1733,14 @@ defmodule Hologram.Sync.Session do
 
   # A hot standby can't read the unlogged table one of the sync tokens is in, and a restore has the
   # system tables dropped for a while. Neither vouches for what was read.
-  defp read_sync_tokens_digest(state) do
-    state.read_sync_tokens_digest.()
+  defp read_log_head(state) do
+    state.read_log_head.()
   rescue
-    Postgrex.Error -> nil
+    Postgrex.Error -> {nil, nil}
+  end
+
+  defp note_log_seq(state, log_seq) do
+    %{state | outbox: Outbox.note_log_seq(state.outbox, log_seq)}
   end
 
   # One that is down runs a round as it starts, so there is nothing to wake.
@@ -2462,7 +2471,7 @@ defmodule Hologram.Sync.Session do
     created = own_creates(part, state.replica_id)
 
     placed = %{
-      state
+      note_log_seq(state, part.log_seq)
       | applied_seq: higher_seq(state.applied_seq, own_seq),
         final_seq: higher_seq(state.final_seq, part.final_seq),
         place: max_place(state.place, part.place),

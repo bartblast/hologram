@@ -233,6 +233,34 @@ defmodule Hologram.DB.DDL do
   end
 
   @doc """
+  Returns the parameterized statement counting, per entity type, the keys that hold both of two
+  roles in the given role grant table - the grants that would repeat once one role takes the
+  other's name. The given column holds the role, and a key is the grant's other identity columns.
+  The first two parameters are the roles, the third the entity type to look at, or NULL for every
+  one. Each row holds an entity type as text and its count, sorted by the entity type.
+
+  NULLs group together, as the store's unique index compares them. Labels are compared as text,
+  since PostgreSQL refuses an enum value the same transaction added.
+  """
+  @spec grant_clash_check_statement(String.t(), String.t(), String.t()) :: String.t()
+  def grant_clash_check_statement(table, column, entity_type_column) do
+    quoted_column = Mapper.quote_identifier(column)
+    quoted_entity_type = Mapper.quote_identifier(entity_type_column)
+
+    key_columns =
+      RoleGrant.identity_columns()
+      |> List.delete(column)
+      |> Enum.map_join(", ", &Mapper.quote_identifier/1)
+
+    ~s{SELECT #{quoted_entity_type}::text, COUNT(*) } <>
+      ~s{FROM (SELECT #{quoted_entity_type} FROM #{qualified(table)} } <>
+      ~s{WHERE #{quoted_column}::text IN ($1, $2) } <>
+      ~s{AND ($3::text IS NULL OR #{quoted_entity_type}::text = $3) } <>
+      ~s{GROUP BY #{key_columns} HAVING COUNT(DISTINCT #{quoted_column}) > 1) AS clashes } <>
+      "GROUP BY 1 ORDER BY 1"
+  end
+
+  @doc """
   Returns the parameterized statement counting the key groups of the four identity columns that
   more than one of the given role grant table's grants holding the first parameter in the given
   column share. NULLs group together, as the store's unique index compares them.
@@ -499,11 +527,14 @@ defmodule Hologram.DB.DDL do
 
   :delete_role_grants empties the role grant store, the second op that touches rows
   rather than the schema. It too comes from the applier only, and for a stronger reason:
-  the migration file has to SAY it deletes the grants, so the destruction is reviewed
-  rather than inferred from a user entity type change. A third such op, :rederive_grant_ids,
-  never reaches this function: the ids it writes are SHA-1 digests, which PostgreSQL can't
-  compute, so the migrator derives them between grant_identity_statement/2 and
-  grant_id_update_statement/1.
+  the migration file has to SAY it deletes every grant, so the destruction is reviewed
+  rather than inferred from a user entity type change. A third such op, :delete_grants, deletes
+  the grants of the roles and the entity types a file deletes. Each of its :grants maps column
+  names to labels, and a row goes when it holds every label of one of them, a nil one standing for
+  a column holding none. They are compared as text, since PostgreSQL refuses to use an enum value
+  added in the same transaction. A fourth such op, :rederive_grant_ids, never reaches this
+  function: the ids it writes are SHA-1 digests, which PostgreSQL can't compute, so the migrator
+  derives them between grant_identity_statement/2 and grant_id_update_statement/1.
 
   :create_enum_type, :drop_enum_type, :add_enum_value (with its BEFORE anchor when
   positioned), and :rename_enum_value render one statement each. :rebuild_enum_type
@@ -512,7 +543,8 @@ defmodule Hologram.DB.DDL do
   the optional value remap as a searched CASE expression), then drop the old type. A
   remap entry carries :from, :to, and :scope - nil to remap the value wherever it
   stands, or {column, value} to remap it only in the rows where that other column holds
-  that value.
+  that value. The :renamed_role_of and :grants_relabeled a role rename's rebuild can carry are for
+  the pre-flight check alone (see `Hologram.DB.Preflight.check!/1`) and render nothing.
   """
   @spec statements(%{atom => any}) :: list(String.t())
   def statements(%{op: :add_column} = op) do
@@ -616,6 +648,23 @@ defmodule Hologram.DB.DDL do
     lines = Enum.join(column_lines, ",\n") <> ",\n" <> pk_line
 
     ["CREATE TABLE #{qualified(op.table)} (\n#{lines}\n)"]
+  end
+
+  def statements(%{op: :delete_grants} = op) do
+    condition =
+      Enum.map_join(op.grants, " OR ", fn labels ->
+        label_checks =
+          labels
+          |> Enum.sort()
+          |> Enum.map_join(" AND ", fn
+            {column, nil} -> "#{Mapper.quote_identifier(column)} IS NULL"
+            {column, label} -> "#{Mapper.quote_identifier(column)}::text = #{literal(label)}"
+          end)
+
+        "(#{label_checks})"
+      end)
+
+    ["DELETE FROM #{qualified(op.table)} WHERE #{condition}"]
   end
 
   def statements(%{op: :delete_role_grants} = op) do
@@ -838,9 +887,11 @@ defmodule Hologram.DB.DDL do
     "WHEN #{quoted_column}::text = #{literal(entry.from)} THEN #{literal(entry.to)}"
   end
 
+  # The scope column is compared as text, because PostgreSQL would read the literal as a value
+  # of the column's enum type, and refuses one the same transaction added.
   defp remap_branch(%{scope: {column, value}} = entry, quoted_column) do
     "WHEN #{quoted_column}::text = #{literal(entry.from)} " <>
-      "AND #{Mapper.quote_identifier(column)} = #{literal(value)} " <>
+      "AND #{Mapper.quote_identifier(column)}::text = #{literal(value)} " <>
       "THEN #{literal(entry.to)}"
   end
 

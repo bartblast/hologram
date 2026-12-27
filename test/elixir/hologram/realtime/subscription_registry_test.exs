@@ -82,6 +82,11 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     Map.get(entry, :replaced_at)
   end
 
+  defp switch_number_of(instance_id) do
+    [{^instance_id, entry}] = :ets.lookup(ets_table_name(), instance_id)
+    Map.get(entry, :switch_number)
+  end
+
   describe "apply_deltas/4" do
     test "adds new bindings tagged with authorizing_user_id" do
       sse_pid = spawn(fn -> Process.sleep(:infinity) end)
@@ -589,7 +594,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
-  describe "attach_connection/5" do
+  describe "attach_connection/6" do
     test "creates a fresh entry whose bindings field equals the supplied validated_bindings" do
       sse_pid = spawn(fn -> Process.sleep(:infinity) end)
 
@@ -742,6 +747,42 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       attach_connection("test-instance-id", nil, nil, new_pid, [])
 
       assert replaced_at_of("test-instance-id") == replaced_at
+    end
+
+    test "starts a fresh entry with no switch number when none is given" do
+      attach_connection("test-instance-id", nil, nil, self(), [])
+
+      assert switch_number_of("test-instance-id") == nil
+    end
+
+    test "records the given switch number on a fresh entry, which then refuses a lower one" do
+      attach_connection("test-instance-id", nil, nil, self(), [{{:room_b, "page"}, nil}], 20)
+
+      assert switch_number_of("test-instance-id") == 20
+
+      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], nil, 10)
+
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => nil}
+    end
+
+    test "keeps the prior entry's switch number across a supersede" do
+      prior_pid = spawn(fn -> Process.sleep(:infinity) end)
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      attach_connection("test-instance-id", nil, nil, prior_pid, [], 10)
+      attach_connection("test-instance-id", nil, nil, new_pid, [], 20)
+
+      assert switch_number_of("test-instance-id") == 10
+    end
+
+    test "takes the given switch number across a supersede when the prior entry has none" do
+      prior_pid = spawn(fn -> Process.sleep(:infinity) end)
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      :ok = register_connection("test-instance-id", prior_pid)
+      attach_connection("test-instance-id", nil, nil, new_pid, [], 20)
+
+      assert switch_number_of("test-instance-id") == 20
     end
 
     @tag attach_wait_ms: @parked_wait_ms
@@ -1075,7 +1116,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
-  describe "replace_bindings/3" do
+  describe "replace_bindings/4" do
     test "replaces the binding set wholesale" do
       :ok = register_connection("test-instance-id", self())
 
@@ -1142,6 +1183,66 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       after_ms = System.system_time(:millisecond)
 
       assert replaced_at_of("test-instance-id") in before_ms..after_ms
+    end
+
+    test "refuses a switch number lower than the entry's" do
+      :ok = register_connection("test-instance-id", self())
+
+      :ok = replace_bindings("test-instance-id", [{:room_b, "page"}], "test-user-id", 20)
+      assert_receive {:sub, :room_b}
+
+      # Set by hand, so that a refused replacement which still recorded its time would show
+      # even within the same millisecond.
+      [{"test-instance-id", entry}] = :ets.lookup(ets_table_name(), "test-instance-id")
+      :ets.insert(ets_table_name(), {"test-instance-id", %{entry | replaced_at: 123}})
+
+      assert replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10) == :ok
+
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "test-user-id"}
+      assert replaced_at_of("test-instance-id") == 123
+      assert switch_number_of("test-instance-id") == 20
+
+      refute_receive {:sub, :room_a}
+      refute_receive {:unsub, :room_b}
+    end
+
+    test "applies and records a switch number higher than the entry's" do
+      :ok = register_connection("test-instance-id", self())
+
+      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10)
+      :ok = replace_bindings("test-instance-id", [{:room_b, "page"}], "test-user-id", 20)
+
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "test-user-id"}
+      assert switch_number_of("test-instance-id") == 20
+    end
+
+    test "applies a switch number equal to the entry's" do
+      :ok = register_connection("test-instance-id", self())
+
+      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10)
+      :ok = replace_bindings("test-instance-id", [{:room_b, "page"}], "test-user-id", 10)
+
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "test-user-id"}
+      assert switch_number_of("test-instance-id") == 10
+    end
+
+    test "applies with no switch number and keeps the entry's" do
+      :ok = register_connection("test-instance-id", self())
+
+      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10)
+      :ok = replace_bindings("test-instance-id", [{:room_b, "page"}], "test-user-id")
+
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "test-user-id"}
+      assert switch_number_of("test-instance-id") == 10
+    end
+
+    test "applies and records a switch number on an entry without one" do
+      :ok = register_connection("test-instance-id", self())
+
+      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id", 10)
+
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => "test-user-id"}
+      assert switch_number_of("test-instance-id") == 10
     end
 
     test "writes nothing when no entry exists" do

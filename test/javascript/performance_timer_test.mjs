@@ -38,6 +38,28 @@ describe("PerformanceTimer", () => {
     });
   });
 
+  describe("record()", () => {
+    afterEach(() => {
+      delete globalThis.Hologram.timings;
+    });
+
+    it("adds the entry with the current time to the timings array", () => {
+      globalThis.Hologram.timings = [];
+
+      PerformanceTimer.record({kind: "render", ms: 5});
+
+      assert.deepStrictEqual(globalThis.Hologram.timings, [
+        {kind: "render", ms: 5, at: 1_000},
+      ]);
+    });
+
+    it("does nothing without a timings array", () => {
+      PerformanceTimer.record({kind: "render", ms: 5});
+
+      assert.isUndefined(globalThis.Hologram.timings);
+    });
+  });
+
   describe("start()", () => {
     it("returns current timestamp", () => {
       const result = PerformanceTimer.start();

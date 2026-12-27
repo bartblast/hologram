@@ -14,6 +14,8 @@ defmodule Hologram.Test.StdlibSourcesTest do
 
     files = [
       {~c"top-1.2.3/README.md", "readme"},
+      {~c"top-1.2.3/erts/emulator/beam/bif.c", "c source"},
+      {~c"top-1.2.3/erts/emulator/test/tuple_SUITE.erl", "emulator suite"},
       {~c"top-1.2.3/lib/stdlib/src/lists.erl", "source"},
       {~c"top-1.2.3/lib/stdlib/test/lists_SUITE.erl", "suite"},
       {~c"top-1.2.3/lib/stdlib/test/lists_SUITE_data/data.txt", "data"},
@@ -34,10 +36,11 @@ defmodule Hologram.Test.StdlibSourcesTest do
   end
 
   describe "fetch!/2" do
-    test "keeps only the stdlib tests of OTP", %{dir: dir, url: url} do
+    test "keeps only the emulator and stdlib tests of OTP", %{dir: dir, url: url} do
       assert fetch!(:otp, dir: dir, url: url) == dir
 
       assert files_in(dir) == [
+               "erts/emulator/test/tuple_SUITE.erl",
                "lib/stdlib/test/lists_SUITE.erl",
                "lib/stdlib/test/lists_SUITE_data/data.txt"
              ]
@@ -61,6 +64,8 @@ defmodule Hologram.Test.StdlibSourcesTest do
 
       assert files_in(dir) == [
                "README.md",
+               "erts/emulator/beam/bif.c",
+               "erts/emulator/test/tuple_SUITE.erl",
                "lib/stdlib/src/lists.erl",
                "lib/stdlib/test/lists_SUITE.erl",
                "lib/stdlib/test/lists_SUITE_data/data.txt"

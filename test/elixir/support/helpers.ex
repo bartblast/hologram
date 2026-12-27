@@ -7,11 +7,13 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.ETS
   alias Hologram.Commons.FileUtils
+  alias Hologram.Commons.PLT
   alias Hologram.Commons.ProcessUtils
   alias Hologram.Commons.StringUtils
+  alias Hologram.Compiler
   alias Hologram.Compiler.AST
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Context
-  alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.IR
   alias Hologram.Component
   alias Hologram.DatabaseError
@@ -29,6 +31,7 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Realtime
+  alias Hologram.Reflection
   alias Hologram.Server
   alias Hologram.Sync.Catchup
   alias Hologram.Sync.Rules
@@ -37,10 +40,6 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Template.Renderer.Env
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Entity.Module54
-
-  # See Hologram.Compiler.IR: `%Context{}` defaults read as concrete MapSets and won't unify
-  # with the opaque `MapSet.t()` in the specs these helpers delegate to / pass into.
-  @dialyzer :no_opaque
 
   defdelegate ast(code), to: AST, as: :for_code
   defdelegate clean_dir(file_path), to: FileUtils, as: :recreate_dir
@@ -113,6 +112,23 @@ defmodule Hologram.Test.Helpers do
   @spec build_component_struct() :: Component.t()
   def build_component_struct do
     %Component{}
+  end
+
+  @doc """
+  Builds the call graph of every module the given IR PLT holds from their BEAM files, as a build
+  does, with the given module info PLT as its module facts. A build grows its graph only by the
+  modules the pages and the runtime reach, and by the Erlang ones among them, which this one lacks.
+  """
+  @spec build_project_call_graph(PLT.t(), PLT.t()) :: CallGraph.t()
+  def build_project_call_graph(ir_plt, module_info_plt) do
+    [
+      erlang_info_plt: PLT.start(),
+      erlang_js_dir: Path.join([Reflection.root_dir(), "assets", "js", "erlang"]),
+      module_info_plt: module_info_plt
+    ]
+    |> CallGraph.start()
+    |> CallGraph.add_non_discoverable_edges()
+    |> Compiler.build_graph_modules!(ir_plt, PLT.keys(ir_plt))
   end
 
   @doc """
@@ -199,29 +215,24 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
-  Returns how many times the given function is called, in any process, while the given function runs.
+  Returns how many times the given function is called, in any process, while the last argument, a
+  function too, runs. Given a list of functions, returns how many times they are called in total.
   """
-  @spec count_calls(mfa, (-> any)) :: non_neg_integer
-  def count_calls(mfa, fun) do
-    :erlang.trace_pattern(mfa, true, [:call_count])
+  @spec count_calls(mfa | [mfa], (-> any)) :: non_neg_integer
+  def count_calls(mfa_or_mfas, fun) do
+    mfas = List.wrap(mfa_or_mfas)
+    Enum.each(mfas, &:erlang.trace_pattern(&1, true, [:call_count]))
 
     try do
       fun.()
-      {:call_count, count} = :erlang.trace_info(mfa, :call_count)
-      count
-    after
-      :erlang.trace_pattern(mfa, false, [:call_count])
-    end
-  end
 
-  @doc """
-  Encodes the given Elixir source code to JavaScript.
-  """
-  @spec encode_code(String.t(), Context.t()) :: String.t()
-  def encode_code(code, context \\ %Context{}) do
-    code
-    |> ir(context)
-    |> Encoder.encode_ir(context)
+      Enum.sum_by(mfas, fn mfa ->
+        {:call_count, count} = :erlang.trace_info(mfa, :call_count)
+        count
+      end)
+    after
+      Enum.each(mfas, &:erlang.trace_pattern(&1, false, [:call_count]))
+    end
   end
 
   @doc """
@@ -355,21 +366,6 @@ defmodule Hologram.Test.Helpers do
       Connection.query(insert_sql, params)
 
     %{seq: seq, server_written_at: server_written_at, transaction_id: transaction_id}
-  end
-
-  @doc """
-  Encodes Elixir source code to JavaScript source code.
-
-  ## Examples
-
-      iex> js("[1, :abc]")
-      "Type.list([Type.integer(1), Type.atom(\"abc\")])"
-  """
-  @spec js(String.t()) :: String.t()
-  def js(code) do
-    code
-    |> ir(%Context{})
-    |> Encoder.encode_ir(%Context{})
   end
 
   @doc """
@@ -517,6 +513,33 @@ defmodule Hologram.Test.Helpers do
     end)
 
     Application.put_env(:hologram, key, value)
+  end
+
+  @doc """
+  Makes the load of the system's CA certificates fail with `:enoent` for the rest of the test, and
+  puts back the configured path when the test exits.
+
+  `:public_key` caches the certificates once for the whole VM, so only a test in an `async: false`
+  module may call it.
+  """
+  @spec put_missing_system_cacerts() :: :ok
+  def put_missing_system_cacerts do
+    original_path = Application.fetch_env(:public_key, :cacerts_path)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      case original_path do
+        {:ok, path} -> Application.put_env(:public_key, :cacerts_path, path)
+        :error -> Application.delete_env(:public_key, :cacerts_path)
+      end
+
+      :public_key.cacerts_clear()
+    end)
+
+    missing_path = Path.join(System.tmp_dir!(), "hologram_no_such_cacerts.pem")
+    Application.put_env(:public_key, :cacerts_path, missing_path)
+    :public_key.cacerts_clear()
+
+    :ok
   end
 
   @doc """
@@ -839,6 +862,32 @@ defmodule Hologram.Test.Helpers do
   @spec unnormalized_ast(module) :: AST.t()
   def unnormalized_ast(module) do
     BeamFile.elixir_quoted!(module)
+  end
+
+  @doc """
+  Waits until the mailbox of the current process holds at least `count` messages, then returns `:ok`.
+  The messages stay in the mailbox, so a test can check their order. Fails the test after about 5 seconds.
+
+  ## Examples
+
+      iex> wait_for_message_count(2)
+      :ok
+  """
+  @spec wait_for_message_count(non_neg_integer, non_neg_integer) :: :ok
+  def wait_for_message_count(count, attempts \\ 500) do
+    {:message_queue_len, length} = Process.info(self(), :message_queue_len)
+
+    cond do
+      length >= count ->
+        :ok
+
+      attempts == 0 ->
+        flunk("expected #{count} messages, got #{length}")
+
+      true ->
+        Process.sleep(10)
+        wait_for_message_count(count, attempts - 1)
+    end
   end
 
   @doc """

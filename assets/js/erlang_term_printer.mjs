@@ -22,9 +22,8 @@ import Type from "./type.mjs";
 // BEAM's output isn't a valid string, and each such byte prints as the code point of the same number.
 //
 // Pids, ports, references and funs print the way the BEAM prints them, from the parts the client
-// has: a fun carries no index of its own, so it prints its uniq number in that place too, and a fun
-// built by the runtime, which has no module, prints as one the Erlang shell built (erl_eval). The
-// BEAM writes a fun's module name unquoted, the way fun_to_list does, and quotes a capture's.
+// has. The BEAM writes a fun's module name unquoted, and quotes a capture's names by rules of its
+// own, which aren't io_lib's (see #writeCaptureName).
 //
 // A map prints its entries in the order a flat map keeps them on the BEAM (see KeyOrder). A map
 // over 32 keys prints in the BEAM's hash order there, which the client doesn't reproduce. Atom keys
@@ -82,31 +81,51 @@ export default class ErlangTermPrinter {
 
   static #utf8Decoder = null;
 
-  // io_lib_pretty's print/10 from column 1.
+  // Prints a term the way io_lib:format("~p", [Term]) does, with the bytes of the result decoded as
+  // UTF-8.
   static print(term) {
-    const node = DeepWalk.fold(
-      term,
-      ErlangTermPrinter._measureStep,
-      ErlangTermPrinter.#measuredChildrenOf,
-    );
+    return ErlangTermPrinter.#decodeBytes(ErlangTermPrinter.#print(term, 1));
+  }
 
-    const column = 1;
+  // Prints a term the way io_lib:format does for a ~p that follows the given text. The text sets the
+  // column the term starts at, so where its lines break and how far they're indented.
+  // It must have no tabs, which OTP counts as more than one column.
+  static printAfter(text, term) {
+    const column = text.length - text.lastIndexOf("\n");
 
-    const layout = {
-      lineLength: ErlangTermPrinter.#LINE_LENGTH,
-      maxChars: node.length,
-      tagIndent: null,
-    };
+    return ErlangTermPrinter.#print(term, column);
+  }
 
-    if (node.length < layout.lineLength - column) {
-      return ErlangTermPrinter.#decodeBytes(ErlangTermPrinter.#writeNode(node));
+  // Prints an atom the way io_lib:format("~tp", [Atom]) does, which escapes no letters.
+  static printAtom(atom) {
+    return ErlangTermPrinter.#writeAtomName(Type.atomToString(atom), true);
+  }
+
+  // Writes a fun the way :erlang.fun_to_list/1 does, which is also how io_lib writes one: as UTF-8
+  // bytes, one char for each. The final decode of a printed term turns them back into the names.
+  //
+  // It isn't a # method, as :erlang.fun_to_list/1 calls it too.
+  static writeFun(fun) {
+    if (fun.capturedModule !== null) {
+      const moduleName = fun.capturedModule.startsWith(":")
+        ? fun.capturedModule.slice(1)
+        : `Elixir.${fun.capturedModule}`;
+
+      const moduleText = ErlangTermPrinter.#writeCaptureName(moduleName);
+
+      const functionText = ErlangTermPrinter.#writeCaptureName(
+        fun.capturedFunction,
+      );
+
+      return `fun ${moduleText}:${functionText}/${fun.arity}`;
     }
 
-    layout.tagIndent = ErlangTermPrinter.#findTagIndent(node, column, layout);
+    const moduleBytes = ErlangTermPrinter.#encodeUtf8(
+      Type.atomToString(fun.context.module),
+    );
 
-    const output = ErlangTermPrinter.#layOut(node, column, layout);
-
-    return ErlangTermPrinter.#decodeBytes(output);
+    // A fun decoded with an old index other than its index prints the old one, as on the BEAM.
+    return `#Fun<${moduleBytes}.${fun.oldIndex ?? fun.index}.${fun.oldUniq}>`;
   }
 
   // io_lib_pretty's print_length/7 with no depth or chars limit: the term as a tree of nodes, each
@@ -491,17 +510,22 @@ export default class ErlangTermPrinter {
     }
   }
 
-  // io_lib's string_char/4 with the latin1 encoding.
-  static #escapeChar(codePoint, quote) {
+  // The UTF-8 bytes of the text, one char for each.
+  static #encodeUtf8(text) {
+    return String.fromCharCode(...new TextEncoder().encode(text));
+  }
+
+  // io_lib's string_char/4 with the latin1 encoding, or the unicode one when isUnicode is true.
+  static #escapeChar(codePoint, quote, isUnicode) {
     if (codePoint === quote || codePoint === 92) {
       return "\\" + String.fromCharCode(codePoint);
     }
 
     if (
       (codePoint >= 32 && codePoint <= 126) ||
-      (codePoint >= 160 && codePoint <= 255)
+      (codePoint >= 160 && (isUnicode || codePoint <= 255))
     ) {
-      return String.fromCharCode(codePoint);
+      return String.fromCodePoint(codePoint);
     }
 
     const escape = ErlangTermPrinter.#ESCAPES[codePoint];
@@ -1214,6 +1238,29 @@ export default class ErlangTermPrinter {
     return pieces;
   }
 
+  // io_lib_pretty's print/10.
+  static #print(term, column) {
+    const node = DeepWalk.fold(
+      term,
+      ErlangTermPrinter._measureStep,
+      ErlangTermPrinter.#measuredChildrenOf,
+    );
+
+    const layout = {
+      lineLength: ErlangTermPrinter.#LINE_LENGTH,
+      maxChars: node.length,
+      tagIndent: null,
+    };
+
+    if (node.length < layout.lineLength - column) {
+      return ErlangTermPrinter.#writeNode(node);
+    }
+
+    layout.tagIndent = ErlangTermPrinter.#findTagIndent(node, column, layout);
+
+    return ErlangTermPrinter.#layOut(node, column, layout);
+  }
+
   static #printableCodePoints(list) {
     if (Type.isEmptyList(list) || !Type.isProperList(list)) {
       return null;
@@ -1238,13 +1285,15 @@ export default class ErlangTermPrinter {
     return codePoints;
   }
 
-  static #quote(codePoints, quote) {
+  static #quote(codePoints, quote, isUnicode = false) {
     const quoteChar = String.fromCharCode(quote);
 
     return (
       quoteChar +
       codePoints
-        .map((codePoint) => ErlangTermPrinter.#escapeChar(codePoint, quote))
+        .map((codePoint) =>
+          ErlangTermPrinter.#escapeChar(codePoint, quote, isUnicode),
+        )
         .join("") +
       quoteChar
     );
@@ -1267,7 +1316,7 @@ export default class ErlangTermPrinter {
   }
 
   // io_lib's write_possibly_quoted_atom/2 and quote_atom/2.
-  static #writeAtomName(name) {
+  static #writeAtomName(name, isUnicode = false) {
     const codePoints = Array.from(name, (char) => char.codePointAt(0));
 
     const isBare =
@@ -1278,13 +1327,13 @@ export default class ErlangTermPrinter {
 
     return isBare
       ? String.fromCharCode(...codePoints)
-      : ErlangTermPrinter.#quote(codePoints, 39);
+      : ErlangTermPrinter.#quote(codePoints, 39, isUnicode);
   }
 
   static #writeAtomic(term) {
     switch (Type.typeOf(term)) {
       case "anonymous_function":
-        return ErlangTermPrinter.#writeFun(term);
+        return ErlangTermPrinter.writeFun(term);
 
       case "atom":
         return ErlangTermPrinter.#writeAtomName(Type.atomToString(term));
@@ -1311,6 +1360,30 @@ export default class ErlangTermPrinter {
     }
   }
 
+  // Writes the module or function name of a capture as the BEAM's own atom printer does, in UTF-8
+  // bytes. Unlike io_lib's rules, a reserved word is bare, "@" needs quotes, and so does a letter
+  // past U+00FF, which isn't escaped. \e has no short escape, and U+007F is written as it is.
+  static #writeCaptureName(name) {
+    if (/^[a-zß-öø-ÿ][0-9A-Z_a-zÀ-ÖØ-öø-ÿ]*$/.test(name)) {
+      return ErlangTermPrinter.#encodeUtf8(name);
+    }
+
+    // eslint-disable-next-line no-control-regex
+    const escapedName = name.replace(/['\\\x00-\x1f\x80-\x9f]/g, (char) => {
+      const code = char.charCodeAt(0);
+
+      if (char === "'" || char === "\\") {
+        return "\\" + char;
+      }
+
+      return code >= 8 && code <= 13
+        ? ErlangTermPrinter.#ESCAPES[code]
+        : "\\" + code.toString(8).padStart(3, "0");
+    });
+
+    return `'${ErlangTermPrinter.#encodeUtf8(escapedName)}'`;
+  }
+
   // Deps: [:erlang.float_to_binary/2]
   static #writeFloat(float) {
     const value = Type.floatToNumber(float);
@@ -1325,39 +1398,6 @@ export default class ErlangTermPrinter {
     return Bitstring.toText(
       Erlang["float_to_binary/2"](float, Type.list([Type.atom("short")])),
     );
-  }
-
-  static #writeFun(fun) {
-    if (fun.capturedModule !== null) {
-      const moduleName = fun.capturedModule.startsWith(":")
-        ? fun.capturedModule.slice(1)
-        : `Elixir.${fun.capturedModule}`;
-
-      return (
-        "fun " +
-        ErlangTermPrinter.#writeAtomName(moduleName) +
-        ":" +
-        ErlangTermPrinter.#writeAtomName(fun.capturedFunction) +
-        `/${fun.arity}`
-      );
-    }
-
-    const moduleName =
-      fun.context.module === null
-        ? "erl_eval"
-        : Type.atomToString(fun.context.module);
-
-    // fun_to_list writes the name as UTF-8 bytes, which the final decode turns back into the name.
-    const moduleBytes = String.fromCharCode(
-      ...new TextEncoder().encode(moduleName),
-    );
-
-    if (fun.lambda !== null) {
-      // A fun decoded with an old index other than its index prints the old one, as on the BEAM.
-      return `#Fun<${moduleBytes}.${fun.oldIndex ?? fun.index}.${fun.oldUniq}>`;
-    }
-
-    return `#Fun<${moduleBytes}.${fun.uniq}.${fun.uniq}>`;
   }
 
   // Only writes nodes that fit on one line, which are at most a line's length of levels deep, so it

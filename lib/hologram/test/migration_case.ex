@@ -75,8 +75,8 @@ defmodule Hologram.Test.MigrationCase do
 
   Both raise `Hologram.CompileError` for any file the migrator refuses whatever the rows hold, such
   as a constant backfill or default that doesn't suit the member's type or rules, an
-  `old_clients_get:` constant of the wrong type, a backfill on an op that also changes the member's
-  type, or a backfill using an enum value the same file adds.
+  `old_clients_get:` constant of the wrong type, or a backfill on an op that also changes the
+  member's type.
 
   `up/2` raises `ArgumentError` for a migration whose rows it can't work out, such as an op that
   reads a field only the migrator gives a row a `create(...)` backfill makes.

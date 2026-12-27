@@ -4,6 +4,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   require Hologram.NativeRecord
 
+  alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.CallGraph
   alias Hologram.NativeRecord
   alias Hologram.Test.BytecodeRunner
@@ -167,6 +168,223 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # ets:repair_continuation/2 has no port, OTP writes it in Erlang over ets:is_compiled_ms/1 and
+  # ets:match_spec_compile/1.
+  #
+  # The functions repair with another spec than the one of the select, so the results show which of
+  # the two the continuation has.
+  test "repairs ETS continuations", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_continuations).
+    -export([repair/2, repair_copy/2, repair_dead/2, repair_live/2]).
+
+    repair(Continuation, Spec) -> ets:repair_continuation(Continuation, Spec).
+
+    repair_copy(Type, Objects) ->
+        {Batch, Continuation} = first_batch(Type, Objects),
+        Copy = binary_to_term(term_to_binary(Continuation)),
+        Repaired = ets:repair_continuation(Copy, other_spec()),
+        {Repaired =:= Continuation, in_walk_order(Type, Batch ++ rest(Repaired))}.
+
+    repair_dead(Type, Objects) ->
+        {Batch, Continuation} = first_batch(Type, Objects),
+        Index = spec_index(Continuation),
+        Dead = setelement(Index, Continuation, make_ref()),
+        Repaired = ets:repair_continuation(Dead, other_spec()),
+        Spec = element(Index, Repaired),
+        IsRestKept = setelement(Index, Repaired, none) =:= setelement(Index, Continuation, none),
+        Results = in_walk_order(Type, Batch ++ rest(Repaired)),
+        {ets:is_compiled_ms(element(Index, Dead)), ets:is_compiled_ms(Spec), IsRestKept, Results}.
+
+    repair_live(Type, Objects) ->
+        {Batch, Continuation} = first_batch(Type, Objects),
+        Repaired = ets:repair_continuation(Continuation, other_spec()),
+        {Repaired =:= Continuation, in_walk_order(Type, Batch ++ rest(Repaired))}.
+
+    first_batch(Type, Objects) ->
+        Table = ets:new(ets_continuations, [Type]),
+        ets:insert(Table, Objects),
+        ets:select(Table, [{{'$1', '$2'}, [], ['$2']}], 1).
+
+    other_spec() -> [{{'$1', '$2'}, [], [{{other, '$2'}}]}].
+
+    spec_index(Continuation) when tuple_size(Continuation) =:= 8 -> 5;
+    spec_index(Continuation) when tuple_size(Continuation) =:= 6 -> 4.
+
+    rest('$end_of_table') -> [];
+    rest(Continuation) ->
+        case ets:select(Continuation) of
+            {Batch, Next} -> Batch ++ rest(Next);
+            '$end_of_table' -> []
+        end.
+
+    in_walk_order(ordered_set, Results) -> Results;
+    in_walk_order(_Type, Results) -> lists:sort(Results).
+    """
+
+    # Which object a set or a bag starts with isn't the same on both sides, so all values of the set
+    # are equal, and the bags have one key, whose objects come in the same order.
+    objects = %{
+      set: [{1, :a}, {2, :a}, {3, :a}],
+      ordered_set: [{1, :a}, {2, :b}, {3, :c}],
+      bag: [{1, :a}, {1, :b}, {1, :c}],
+      duplicate_bag: [{1, :a}, {1, :b}, {1, :b}]
+    }
+
+    walk_calls =
+      for function <- [:repair_copy, :repair_dead, :repair_live],
+          {type, type_objects} <- objects,
+          do: {function, [type, type_objects]}
+
+    spec = [{:_, [], [:"$_"]}]
+
+    bad_continuations = [
+      :a,
+      [],
+      {},
+      {:t, 0, 1, :a, []},
+      {:t, :a, 1, :a, [], 0},
+      {:t, 0, :a, :a, [], 0},
+      {:t, 0, 1, :a, :a, 0},
+      {:t, 0, 1, :a, [], :a},
+      {:t, 0, 1, :a, [], 0, 0},
+      {:t, 1, [], :a, :a, [], 0, 0},
+      {:t, 1, [], 1, :a, :a, 0, 0},
+      {:t, 1, [], 1, :a, [], :a, 0},
+      {:t, 1, [], 1, :a, [], 0, :a}
+    ]
+
+    repair_calls =
+      for(continuation <- bad_continuations, do: {:repair, [continuation, spec]}) ++
+        [
+          {:repair, [:"$end_of_table", spec]},
+          {:repair, [:"$end_of_table", :a]},
+          {:repair, [{:t, 0, 1, :a, [], 0}, :a]},
+          {:repair, [{:t, 1, [], 1, :a, [], 0, 0}, :a]}
+        ]
+
+    other_modules =
+      Enum.map([:ets, :lists], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, walk_calls ++ repair_calls, tmp_dir,
+      other_modules: other_modules,
+      ported: [{:ets, :all, 0}]
+    )
+  end
+
+  test "deletes objects from ETS tables", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_deletes).
+    -export([delete/3, delete_missing/2]).
+
+    delete(Type, Objects, {Function, Args}) ->
+        Table = ets:new(ets_deletes, [Type]),
+        ets:insert(Table, Objects),
+        Result = apply(ets, Function, [Table | Args]),
+        Left = lists:sort(ets:select(Table, [{'_', [], ['$_']}])),
+        {Result, ets:info(Table, size), Left}.
+
+    delete_missing(Function, Args) -> apply(ets, Function, [ets_deletes_missing | Args]).
+    """
+
+    deletes = [
+      delete_all_objects: [],
+      match_delete: [:_],
+      match_delete: [{2, :b}],
+      match_delete: [{:_, :x}],
+      select_delete: [[{:_, [], [true]}]],
+      select_delete: [[{{:"$1", :"$2"}, [{:>, :"$1", 1}], [{:"/=", :"$2", :c}]}]],
+      select_delete: [[]],
+      select_delete: [:bad_spec]
+    ]
+
+    delete_calls =
+      for type <- [:set, :ordered_set, :bag, :duplicate_bag],
+          objects <- [[], [{2, :b}, {1, :a}, {2, :c}, {2, :b}]],
+          delete <- deletes,
+          do: {:delete, [type, objects, delete]}
+
+    missing_calls = for {function, args} <- deletes, do: {:delete_missing, [function, args]}
+
+    calls = delete_calls ++ missing_calls
+
+    {:ets, ets_binary, _path} = :code.get_object_code(:ets)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: [ets_binary],
+      ported: [{:ets, :all, 0}]
+    )
+  end
+
+  # ets:tab2list/1 has no port, OTP writes it in Erlang over ets:match_object/2.
+  test "lists the objects of ETS tables", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_lists).
+    -export([list/2, list_missing/0]).
+
+    list(Type, Objects) ->
+        Table = ets:new(ets_lists, [Type]),
+        ets:insert(Table, Objects),
+        in_table_order(Type, ets:tab2list(Table)).
+
+    list_missing() -> ets:tab2list(ets_lists_missing).
+
+    in_table_order(ordered_set, Objects) -> Objects;
+    in_table_order(_Type, Objects) -> lists:sort(Objects).
+    """
+
+    list_calls =
+      for type <- [:set, :ordered_set, :bag, :duplicate_bag],
+          objects <- [[], [{2, :b}, {1, :a}, {2, :c}, {2, :b}]],
+          do: {:list, [type, objects]}
+
+    calls = [{:list_missing, []} | list_calls]
+
+    {:ets, ets_binary, _path} = :code.get_object_code(:ets)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: [ets_binary],
+      ported: [{:ets, :all, 0}]
+    )
+  end
+
+  # ets:match_spec_run/2 has no port, OTP writes it in Erlang over ets:match_spec_run_r/3.
+  test "runs compiled ETS match specs", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_match_spec_runs).
+    -export([run/2, run_copy/2, run_not_compiled/2]).
+
+    run(List, Spec) -> ets:match_spec_run(List, ets:match_spec_compile(Spec)).
+
+    run_copy(List, Spec) ->
+        Compiled = ets:match_spec_compile(Spec),
+        ets:match_spec_run(List, binary_to_term(term_to_binary(Compiled))).
+
+    run_not_compiled(List, Term) -> ets:match_spec_run(List, Term).
+    """
+
+    spec = [{{:"$1", :"$2"}, [{:>, :"$1", 1}], [:"$2"]}, {:"$1", [{:is_atom, :"$1"}], [:"$_"]}]
+    lists = [[], [{2, :a}, {1, :b}, :c, {3, :d}, "e"], [{2, :a} | :b], :a]
+
+    calls =
+      for(function <- [:run, :run_copy], list <- lists, do: {function, [list, spec]}) ++
+        for(list <- lists, term <- [spec, [], :a], do: {:run_not_compiled, [list, term]})
+
+    other_modules =
+      Enum.map([:ets, :lists], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: other_modules,
+      ported: [{:ets, :all, 0}]
+    )
+  end
+
   # Calls every function a match spec can call, and the special forms and, andalso, andthen, or,
   # orelse and self, with each combination of the terms, in a body, as a guard, and in a guard that is
   # true for any value, so that it fails only when the call does. With three operands, the forms take
@@ -238,7 +456,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
-  # Only the functions OTP writes in Erlang that replaced hand-written ports run here.
+  # Only the functions OTP writes in Erlang that replaced hand-written ports run here, and
+  # garbage_collect/0, which calls one.
   test ":erlang", %{tmp_dir: tmp_dir} do
     # The client's clocks tick in nanoseconds. The clocks of some BEAMs tick in another unit, like on
     # Windows, and there a conversion from or to a clock's unit gives another result.
@@ -251,8 +470,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     known =
       Map.merge(known_time_units, %{
-        # the client makes the atoms that don't exist yet
-        {:binary_to_existing_atom, 1} => "#2571",
         # the BEAM looks only at the low byte of an element, the client at the whole integer
         {:list_to_integer, 1} => "by design",
         # the BEAM looks only at the low byte of an element, the client at the whole integer
@@ -265,11 +482,11 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         only: [
           atom_to_binary: 1,
           binary_to_atom: 1,
-          binary_to_existing_atom: 1,
           binary_to_integer: 1,
           binary_to_integer: 2,
           convert_time_unit: 3,
           fun_info: 1,
+          garbage_collect: 0,
           list_to_integer: 1,
           list_to_integer: 2,
           localtime_to_universaltime: 1
@@ -277,12 +494,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         known: known
       )
 
-    # Only missing atoms, clock units and elements above a byte are known to differ.
+    # Only clock units and elements above a byte are known to differ.
     assert Enum.all?(run.known, fn
-             {{:binary_to_existing_atom, [binary]}, beam_result, js_result} ->
-               beam_result == {:error, :error, :badarg} and match?({:ok, _atom}, js_result) and
-                 Atom.to_string(elem(js_result, 1)) == binary
-
              {{:convert_time_unit, [_time, from, to]}, beam_result, js_result} ->
                (from in @clock_units or to in @clock_units) and
                  match?({:ok, _integer}, beam_result) and match?({:ok, _integer}, js_result)
@@ -293,14 +506,25 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
            end)
   end
 
+  # Only the args listed here run, since whether an atom with a generated name exists depends on what
+  # ran in this VM.
+  test ":erlang.binary_to_existing_atom/1", %{tmp_dir: tmp_dir} do
+    # No atom has the name of a new reference.
+    missing_name = inspect(make_ref())
+
+    binaries = ["ok", missing_name, String.duplicate("a", 256), <<1::3>>, :abc | invalid_utf8()]
+
+    assert_module_runs_like_beam(:erlang, tmp_dir,
+      args: %{{:binary_to_existing_atom, 1} => Enum.map(binaries, &[&1])},
+      calls: 0,
+      only: [binary_to_existing_atom: 1]
+    )
+  end
+
   test ":binary", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:binary, tmp_dir,
       args: binary_args(),
-      other_modules: [:lists],
-      skipped: [
-        # every call that doesn't raise reaches erlang:binary_to_list/3, which the client lacks
-        bin_to_list: 3
-      ]
+      other_modules: [:lists]
     )
   end
 
@@ -486,6 +710,305 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  test ":crypto", %{tmp_dir: tmp_dir} do
+    exports = :crypto.module_info(:exports) -- [module_info: 0, module_info: 1]
+
+    # The run calls each function on the BEAM too. There these would stop or start the app, switch
+    # FIPS mode, load engines from drawn paths, or take a drawn number as the size of a key or a count
+    # of rounds.
+    unsafe =
+      Enum.filter(exports, fn {name, _arity} ->
+        name in [:enable_fips_mode, :generate_key, :pbkdf2_hmac, :start, :stop] or
+          String.contains?(Atom.to_string(name), "engine")
+      end)
+
+    # The next test covers the functions that take the name of an algorithm, apart from hash_xof/3,
+    # whose algorithms, shake128 and shake256, aren't ported.
+    only = (exports -- unsafe) -- [{:hash_xof, 3} | Map.keys(crypto_algorithm_args())]
+    line_known = crypto_line_known(hash_final: 1, hash_update: 2)
+
+    runs =
+      all_runs_like_beam(:crypto, tmp_dir,
+        only: only,
+        args: crypto_args(),
+        known:
+          Map.merge(line_known, %{
+            # gives random bytes
+            {:rand_plugin_bytes, 2} => "by design",
+            # the size of the cache comes from the env of the crypto app, which the client doesn't have
+            {:rand_seed_alg, 1} => "by design",
+            {:rand_seed_alg, 2} => "by design",
+            {:rand_seed_alg_s, 1} => "by design",
+            {:rand_seed_alg_s, 2} => "by design",
+            # gives random bytes
+            {:strong_rand_bytes, 1} => "by design"
+          }),
+        other_modules: [:crypto_ec_curves, :lists, :maps, :proplists, :rand],
+        # The names in the comments are of the NIFs in crypto that aren't ported.
+        skipped: [
+          # every call that doesn't raise reaches dh_compute_key_nif/3, ecdh_compute_key_nif/3,
+          # evp_compute_key_nif/3, srp_host_secret_nif/5 or srp_user_secret_nif/7
+          compute_key: 4,
+          # takes a state, and waits on aead_cipher_nif/4
+          crypto_one_time_aead: 4,
+          # every call reaches aead_cipher_nif/7
+          crypto_one_time_aead: 6,
+          # every call reaches aead_cipher_nif/7
+          crypto_one_time_aead: 7,
+          # every call reaches aead_cipher_init_nif/4
+          crypto_one_time_aead_init: 4,
+          # every call reaches decapsulate_key_nif/3
+          decapsulate_key: 3,
+          # every call reaches cipher_algorithms/0, curve_algorithms/0, hash_algorithms/0,
+          # kem_algorithms_nif/0, mac_algorithms/0, pubkey_algorithms/0 and rsa_opts_algorithms/0
+          ec_curves: 0,
+          # every call reaches encapsulate_key_nif/2
+          encapsulate_key: 2,
+          # every call that doesn't raise reaches do_exor/2
+          exor: 2,
+          # every call reaches hash_equals_nif/2
+          hash_equals: 2,
+          # takes a state, and waits on hash_final_xof_nif/2
+          hash_final_xof: 2,
+          # every call reaches info_nif/0
+          info: 0,
+          # every call that doesn't raise reaches mac_nif/4
+          mac: 3,
+          # every call that doesn't raise reaches mac_nif/4
+          mac: 4,
+          # every call that doesn't raise reaches mac_nif/4
+          macN: 4,
+          # every call that doesn't raise reaches mac_nif/4
+          macN: 5,
+          # takes a state, and waits on mac_final_nif/1
+          mac_final: 1,
+          # takes a state, and waits on mac_final_nif/1
+          mac_finalN: 2,
+          # every call that doesn't raise reaches mac_init_nif/3
+          mac_init: 2,
+          # every call that doesn't raise reaches mac_init_nif/3
+          mac_init: 3,
+          # takes a state, and waits on mac_update_nif/2
+          mac_update: 2,
+          # every call reaches mod_exp_nif/4
+          mod_pow: 3,
+          # every call that doesn't raise reaches pkey_crypt_nif/6
+          private_decrypt: 4,
+          # every call that doesn't raise reaches pkey_crypt_nif/6
+          private_encrypt: 4,
+          # every call that doesn't raise reaches privkey_to_pubkey_nif/2
+          privkey_to_pubkey: 2,
+          # every call that doesn't raise reaches pkey_crypt_nif/6
+          public_decrypt: 4,
+          # every call that doesn't raise reaches pkey_crypt_nif/6
+          public_encrypt: 4,
+          # every call reaches strong_rand_range_nif/1
+          rand_plugin_next: 1,
+          # every call reaches strong_rand_range_nif/1
+          rand_plugin_uniform: 1,
+          # every call that doesn't raise reaches strong_rand_range_nif/1
+          rand_plugin_uniform: 2,
+          # every call that doesn't raise reaches rand_seed_nif/1
+          rand_seed: 1,
+          # every call that doesn't raise reaches rand_uniform_nif/2
+          rand_uniform: 2,
+          # every call that doesn't raise reaches pkey_sign_heavy_nif/5 or pkey_sign_nif/5
+          sign: 4,
+          # every call that doesn't raise reaches pkey_sign_heavy_nif/5 or pkey_sign_nif/5
+          sign: 5,
+          # every call that doesn't raise reaches strong_rand_range_nif/1
+          strong_rand_range: 1,
+          # every call reaches cipher_algorithms/0, curve_algorithms/0, hash_algorithms/0,
+          # kem_algorithms_nif/0, mac_algorithms/0, pubkey_algorithms/0 and rsa_opts_algorithms/0
+          supports: 0,
+          # every call that doesn't raise reaches cipher_algorithms/0, curve_algorithms/0,
+          # hash_algorithms/0, kem_algorithms_nif/0, mac_algorithms/0, pubkey_algorithms/0 or
+          # rsa_opts_algorithms/0
+          supports: 1,
+          # every call that doesn't raise reaches pkey_verify_nif/6
+          verify: 5,
+          # every call that doesn't raise reaches pkey_verify_nif/6
+          verify: 6
+        ]
+      )
+
+    Enum.each(runs, &assert_only_crypto_lines_differ(&1, line_known))
+  end
+
+  # Apart from the :crypto test, since the generator draws the algorithms from the specs, and the
+  # ports crash on the many that aren't ported.
+  test ":crypto with ported algorithms", %{tmp_dir: tmp_dir} do
+    line_known = crypto_line_known(hash: 2, hash_init: 1)
+
+    runs =
+      all_runs_like_beam(:crypto, tmp_dir,
+        only: Map.keys(crypto_algorithm_args()),
+        args: crypto_algorithm_args(),
+        calls: 0,
+        known: line_known,
+        other_modules: [:lists, :maps, :proplists]
+      )
+
+    Enum.each(runs, &assert_only_crypto_lines_differ(&1, line_known))
+  end
+
+  # Runs whole chains of init, update, final and get_data, whose states the :crypto test can't make,
+  # and the errors with the numbers of the args they name, which only this harness compares.
+  test ":crypto with states", %{tmp_dir: tmp_dir} do
+    # error/2 leaves out the line of the C file, which differs between OTP versions.
+    source = """
+    -module(crypto_with_states).
+    -export([hash_chain/2, hash_branches/0, cipher_chain/4, cipher_chain/5, round_trip/4, error/2,
+             state_error/2]).
+
+    hash_chain(Type, Chunks) ->
+        crypto:hash_final(hash_update(crypto:hash_init(Type), Chunks)).
+
+    hash_update(State, []) -> State;
+    hash_update(State, [Chunk | Rest]) -> hash_update(crypto:hash_update(State, Chunk), Rest).
+
+    hash_branches() ->
+        S0 = crypto:hash_init(sha256),
+        S1 = crypto:hash_update(S0, <<"ab">>),
+        S2 = crypto:hash_update(S1, <<"c">>),
+        [crypto:hash_final(S) || S <- [S0, S1, S2, S1]].
+
+    cipher_chain(Cipher, Key, Chunks, Options) ->
+        run(crypto:crypto_init(Cipher, Key, Options), Chunks).
+
+    cipher_chain(Cipher, Key, IV, Chunks, Options) ->
+        run(crypto:crypto_init(Cipher, Key, IV, Options), Chunks).
+
+    run(State, Chunks) ->
+        Before = crypto:crypto_get_data(State),
+        Updates = [crypto:crypto_update(State, Chunk) || Chunk <- Chunks],
+        Between = crypto:crypto_get_data(State),
+        Final = crypto:crypto_final(State),
+        {Before, Updates, Between, Final, crypto:crypto_get_data(State)}.
+
+    round_trip(Cipher, Key, Data, Size) ->
+        Encrypted = in_chunks(crypto:crypto_init(Cipher, Key, true), Data, Size),
+        {Encrypted, in_chunks(crypto:crypto_init(Cipher, Key, false), Encrypted, Size + 2)}.
+
+    in_chunks(State, Data, Size) ->
+        {_, Updates, _, Final, _} = run(State, chunks(Data, Size)),
+        iolist_to_binary([Updates, Final]).
+
+    chunks(Data, Size) when byte_size(Data) =< Size -> [Data];
+    chunks(Data, Size) ->
+        <<Chunk:Size/binary, Rest/binary>> = Data,
+        [Chunk | chunks(Rest, Size)].
+
+    error(Function, Args) ->
+        try apply(crypto, Function, Args) of
+            Result -> {ok, Result}
+        catch
+            error:{Tag, {File, _Line}, Message}:Stacktrace ->
+                erlang:raise(error, {Tag, File, Message}, Stacktrace)
+        end.
+
+    state_error(padding_none, Key) ->
+        State = crypto:crypto_init(aes_128_ecb, Key, [{encrypt, true}, {padding, none}]),
+        <<>> = crypto:crypto_update(State, <<"abc">>),
+        error(crypto_final, [State]);
+    state_error(update_data, Key) ->
+        error(crypto_update, [crypto:crypto_init(aes_128_ecb, Key, true), not_iodata]);
+    state_error(hash_data, _Key) ->
+        error(hash_update, [crypto:hash_init(sha256), not_iodata]).
+    """
+
+    key = Base.decode16!("2B7E151628AED2A6ABF7158809CF4F3C")
+    iv = Base.decode16!("F0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF")
+
+    # 48 bytes in chunks that end off the 16 byte block boundary
+    data =
+      Base.decode16!("6BC1BEE22E409F96E93D7E117393172AAE2D8A571E03AC9C9EB76FAC45AF8E51") <> iv
+
+    <<chunk_1::binary-size(5), chunk_2::binary-size(20), chunk_3::binary>> = data
+    chunks = [chunk_1, "", [chunk_2], chunk_3]
+
+    hash_calls =
+      Enum.map([:sha224, :sha256, :sha384, :sha512], &{:hash_chain, [&1, chunks]}) ++
+        [hash_chain: [:sha256, []], hash_branches: []]
+
+    ciphers = [
+      {:aes_128_ecb, :aes_128_ctr, key},
+      {:aes_192_ecb, :aes_192_ctr, key <> "12345678"},
+      {:aes_256_ecb, :aes_256_ctr, key <> iv}
+    ]
+
+    cipher_calls =
+      for {ecb, ctr, cipher_key} <- ciphers,
+          encrypt? <- [true, false],
+          call <- [
+            {:cipher_chain, [ecb, cipher_key, chunks, encrypt?]},
+            {:cipher_chain, [ctr, cipher_key, iv, chunks, encrypt?]}
+          ] do
+        call
+      end
+
+    calls =
+      hash_calls ++
+        cipher_calls ++
+        [
+          # the data doesn't fill the last block
+          cipher_chain: [:aes_128_ecb, key, [chunk_1, chunk_2], true],
+          cipher_chain: [:aes_128_ecb, key, [chunk_1, chunk_2], [encrypt: false]],
+          cipher_chain: [:aes_128_ecb, key, chunks, [encrypt: true, padding: :none]],
+          # the alias of a cipher with a key of this size
+          cipher_chain: [:aes_ecb, key, chunks, true],
+          cipher_chain: [:aes_ctr, key, iv, chunks, []],
+          round_trip: [:aes_128_ecb, key, data, 7],
+          round_trip: [:aes_256_ecb, key <> iv, data, 17],
+          state_error: [:padding_none, key],
+          state_error: [:update_data, key],
+          state_error: [:hash_data, key],
+          # the args of crypto_init/3 and crypto_one_time/4 have no IV, so the options and the data
+          # come one place earlier than in crypto_init/4 and crypto_one_time/5
+          error: [:crypto_init, [:aes_128_ecb, "short", true]],
+          error: [:crypto_init, [:aes_128_ecb, :not_iodata, true]],
+          error: [:crypto_init, [:aes_128_ecb, key, :bad]],
+          error: [:crypto_init, [:aes_128_ecb, key, [encrypt: :bad]]],
+          error: [:crypto_init, [:aes_128_ecb, key, [padding: :bad]]],
+          error: [:crypto_init, [:aes_128_ctr, key, true]],
+          error: [:crypto_init, [:bad, key, true]],
+          error: [:crypto_init, [:aes_128_ctr, "short", iv, true]],
+          error: [:crypto_init, [:aes_128_ctr, key, "short", true]],
+          error: [:crypto_init, [:aes_128_ctr, key, iv, :bad]],
+          error: [:crypto_init, [:bad, key, iv, true]],
+          error: [:crypto_one_time, [:aes_128_ecb, "short", data, true]],
+          error: [:crypto_one_time, [:aes_128_ecb, key, :not_iodata, true]],
+          error: [:crypto_one_time, [:aes_128_ecb, key, data, :bad]],
+          error: [:crypto_one_time, [:aes_128_ctr, key, "short", data, true]],
+          error: [:crypto_one_time, [:aes_128_ctr, key, iv, :not_iodata, true]],
+          error: [:crypto_one_time, [:aes_128_ctr, key, iv, data, :bad]],
+          error: [:crypto_update, [:not_state, data]],
+          error: [:crypto_final, [:not_state]],
+          error: [:crypto_get_data, [:not_state]],
+          error: [:hash, [:bad, data]],
+          error: [:hash, [:sha256, :not_iodata]],
+          error: [:hash_init, [:bad]],
+          error: [:hash_update, [:not_state, data]],
+          error: [:hash_final, [:not_state]],
+          error: [:cipher_info, [:bad]]
+        ]
+
+    {:crypto, crypto_binary, _path} = :code.get_object_code(:crypto)
+
+    # What the compiler can't compile: on_load/0 and the Erlang stubs of the NIFs. The calls run the
+    # hand ports of the NIFs.
+    ported =
+      for %{name: name, arity: arity, body: body} <- BeamFile.read(crypto_binary).functions,
+          :nif_start in body or :on_load in body do
+        {:crypto, name, arity}
+      end
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: [crypto_binary],
+      ported: ported
+    )
+  end
+
   test ":unicode_util", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:unicode_util, tmp_dir,
       groups?: true,
@@ -659,6 +1182,171 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # String is compiled, and the functions of String.Unicode with the tables are hand ports, as in a
+  # build. The characters from U+20000 up have no case. contexts/2 puts each character between a letter
+  # and a sigma, then between a sigma and a letter.
+  test "string case modes", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(string_case_modes).
+    -export([capitalize/2, characters/3, contexts/2, downcase/1, downcase/2, upcase/1, upcase/2]).
+
+    capitalize(String, Mode) -> 'Elixir.String':capitalize(String, Mode).
+
+    downcase(String) -> 'Elixir.String':downcase(String).
+
+    downcase(String, Mode) -> 'Elixir.String':downcase(String, Mode).
+
+    upcase(String) -> 'Elixir.String':upcase(String).
+
+    upcase(String, Mode) -> 'Elixir.String':upcase(String, Mode).
+
+    characters(Function, Last, Mode) ->
+      Text = << <<C/utf8, " ">> || C <- lists:seq(0, Last), C < 16#D800 orelse C > 16#DFFF >>,
+      'Elixir.String':Function(Text, Mode).
+
+    contexts(Last, Mode) ->
+      Text =
+        << <<16#391/utf8, C/utf8, 16#3A3/utf8, " ", 16#391/utf8, 16#3A3/utf8, C/utf8, 16#391/utf8, " ">>
+          || C <- lists:seq(0, Last), C < 16#D800 orelse C > 16#DFFF >>,
+      'Elixir.String':downcase(Text, Mode).
+    """
+
+    last = 0x1FFFF
+    modes = [:default, :ascii, :greek, :turkic]
+
+    # The :ascii mode of Elixir recurses once for each character, which overflows the JS stack.
+    # TODO: in #2304, use the same characters for it.
+    character_calls =
+      for function <- [:downcase, :upcase], mode <- modes do
+        {:characters, [function, if(mode == :ascii, do: 0xFF, else: last), mode]}
+      end
+
+    strings = [
+      "",
+      "HoLoGrAm",
+      "ΑΣ",
+      "ΌΣΟΣ ΣΑΣ Σ",
+      "ΑΣ.Β",
+      "Α.Σ",
+      "AΣ",
+      "IΣ",
+      "ΣΣ",
+      "iİıI",
+      "I\u0307İ\u0307",
+      <<"ΑΣ", 255, "ΣI">>,
+      <<0xC3, "AΣ", 0xE1, 0xB8, "aΣ">>,
+      <<5::3>>,
+      :abc
+    ]
+
+    string_calls =
+      for function <- [:capitalize, :downcase, :upcase],
+          string <- strings,
+          mode <- [:bad | modes] do
+        {function, [string, mode]}
+      end
+
+    default_mode_calls =
+      for function <- [:downcase, :upcase], string <- strings, do: {function, [string]}
+
+    calls =
+      [{:contexts, [last, :default]}, {:contexts, [last, :greek]}] ++
+        character_calls ++ string_calls ++ default_mode_calls
+
+    other_modules =
+      Enum.map(
+        [:lists, :string, :unicode, :unicode_util, Enum, IO, String, String.Unicode],
+        fn module ->
+          {^module, binary, _path} = :code.get_object_code(module)
+          binary
+        end
+      )
+
+    ported =
+      for {String.Unicode, _fun, _arity} = mfa <- CallGraph.manually_ported_elixir_mfas(), do: mfa
+
+    port_url = BytecodeRunner.import_url("assets/js/elixir/string/unicode.mjs")
+
+    setup_js = """
+    const {default: port} = await import("#{port_url}");
+
+    for (const name in port) {
+      Interpreter.defineManuallyPortedFunction("String.Unicode", name, "public", port[name]);
+    }
+    """
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: other_modules,
+      ported: ported,
+      setup_js: setup_js,
+      timeout: 300_000
+    )
+  end
+
+  # The functions of Elixir that replaced hand-written ports. An app env with a value isn't tested, since
+  # the client can't set one.
+  test "Application.get_env/3, Code.ensure_loaded/1 and URI.encode/2", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(former_elixir_ports).
+    -export([encode/2, encode_long/1, ensure_loaded/1, get_env/3]).
+
+    encode(String, Predicate) -> 'Elixir.URI':encode(String, predicate(Predicate)).
+
+    encode_long(Size) ->
+      'Elixir.URI':encode(binary:copy(<<"a ">>, Size div 2), predicate(unreserved)).
+
+    ensure_loaded(Module) -> 'Elixir.Code':ensure_loaded(Module).
+
+    get_env(App, Key, Default) -> 'Elixir.Application':get_env(App, Key, Default).
+
+    predicate(all) -> fun(_) -> true end;
+    predicate(arity_2) -> fun(_, _) -> true end;
+    predicate(none) -> fun(_) -> false end;
+    predicate(not_space) -> fun(Char) -> Char =/= $\\s end;
+    predicate(truthy) -> fun($a) -> keep; ($b) -> false; (_) -> nil end;
+    predicate(unreserved) -> fun 'Elixir.URI':'char_unreserved?'/1;
+    predicate(Term) -> Term.
+    """
+
+    strings = [
+      "",
+      "abcXYZ019-._~",
+      ":/?#[]@!$&'()*+,;=",
+      "hello%20world",
+      "line1\nline2\ttab",
+      "café au lait",
+      "全息图",
+      <<255, ?A>>,
+      <<5::3>>,
+      :abc
+    ]
+
+    encode_calls =
+      for string <- strings,
+          predicate <- [:all, :arity_2, :none, :not_a_fun, :not_space, :truthy, :unreserved] do
+        {:encode, [string, predicate]}
+      end
+
+    calls =
+      encode_calls ++
+        [
+          encode_long: [20_000],
+          ensure_loaded: [URI],
+          ensure_loaded: [MyModule],
+          ensure_loaded: [1],
+          get_env: [:my_app_not_set, :my_key, :default],
+          get_env: ["my_app", :my_key, :default]
+        ]
+
+    other_modules =
+      Enum.map([:binary, Application, Code, URI], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, other_modules: other_modules)
+  end
+
   test ":elixir_aliases", %{tmp_dir: tmp_dir} do
     run =
       assert_runs_like_beam_in_both_modes(:elixir_aliases, tmp_dir,
@@ -684,6 +1372,37 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_runs_like_beam_in_both_modes(:elixir_config, tmp_dir, only: [identifier_tokenizer: 0])
   end
 
+  # The client writes the settings out by hand, so this fails when a version of Elixir adds one or
+  # changes its default. Mix changes some of them in this VM, so they come from an Erlang node that
+  # starts only Elixir.
+  test "the client has the settings of :elixir_config", %{tmp_dir: tmp_dir} do
+    elixir_ebin = Application.app_dir(:elixir, "ebin")
+
+    {:ok, peer, _node} =
+      :peer.start_link(%{
+        args: [~c"-pa", String.to_charlist(elixir_ebin)],
+        connection: :standard_io
+      })
+
+    {:ok, _apps} = :peer.call(peer, :application, :ensure_all_started, [:elixir])
+    all_settings = :peer.call(peer, :ets, :tab2list, [:elixir_config])
+    :peer.stop(peer)
+
+    # Some versions of Elixir 1.19 have initial_dbg_callback, which only Mix's compiler reads.
+    settings = List.keydelete(all_settings, :initial_dbg_callback, 0)
+
+    assert {{:uri, "https"}, 443} in settings
+
+    calls = for {key, _value} <- settings, do: {:get, [key]}
+    {:elixir_config, binary, _path} = :code.get_object_code(:elixir_config)
+    results = BytecodeRunner.run_js(binary, calls, tmp_dir)
+
+    client_settings =
+      Enum.zip_with(settings, results, fn {key, _value}, result -> {key, result} end)
+
+    assert client_settings == for({key, value} <- settings, do: {key, {:ok, value}})
+  end
+
   # Elixir 1.20 dropped jaro_similarity/2.
   if Version.match?(System.version(), "< 1.20.0") do
     test ":elixir_utils", %{tmp_dir: tmp_dir} do
@@ -705,7 +1424,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test "Integer", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_compilers(Integer, tmp_dir,
+    assert_module_runs_like_beam(Integer, tmp_dir,
       other_modules: [:erlang],
       skipped: [
         # every call that returns a value reaches Kernel.**/2, which this test's runtime doesn't load
@@ -715,41 +1434,13 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test "Keyword", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_compilers(Keyword, tmp_dir,
+    assert_module_runs_like_beam(Keyword, tmp_dir,
       other_modules: [:lists, :maps, Enum, Enumerable, Enumerable.List]
     )
   end
 
   test "Tuple", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_compilers(Tuple, tmp_dir, other_modules: [:erlang])
-  end
-
-  # Runs the Elixir module compiled from its bytecode, then from its IR, with the same options.
-  defp assert_runs_like_beam_in_both_compilers(module, tmp_dir, opts) do
-    functions = opts[:only] || module.module_info(:exports) -- [module_info: 0, module_info: 1]
-
-    # A macro runs at compile time, so the IR compiler's JS has none.
-    only =
-      Enum.reject(functions, fn {name, _arity} ->
-        name
-        |> Atom.to_string()
-        |> String.starts_with?("MACRO-")
-      end)
-
-    opts = Keyword.put(opts, :only, only)
-    assert_module_runs_like_beam(module, tmp_dir, opts)
-
-    # Elixir makes __info__/1 when it compiles the module, so it isn't in the IR.
-    ir_known =
-      opts
-      |> Keyword.get(:known, %{})
-      |> Map.put({:__info__, 1}, "by design")
-
-    assert_module_runs_like_beam(
-      module,
-      tmp_dir,
-      [compiler: :ir] ++ Keyword.put(opts, :known, ir_known)
-    )
+    assert_module_runs_like_beam(Tuple, tmp_dir, other_modules: [:erlang])
   end
 
   # Runs the module as plain code, then with the functions that can pause compiled as pausable (see
@@ -757,14 +1448,18 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # stacktraces, which puts the ones that call each other in a cycle into one JS function (see
   # Hologram.Compiler.Bytecode.CallGroups). Returns the plain run.
   defp assert_runs_like_beam_in_both_modes(module, tmp_dir, opts) do
+    [run | _pausable_runs] = all_runs_like_beam(module, tmp_dir, opts)
+
+    run
+  end
+
+  # Does what assert_runs_like_beam_in_both_modes/3 does, and returns the runs of all the modes.
+  defp all_runs_like_beam(module, tmp_dir, opts) do
     {groups?, opts} = Keyword.pop(opts, :groups?, false)
     group_modes = if groups?, do: [[pausable: :listed, stacktraces?: false]], else: []
     modes = [[], [pausable: :listed] | group_modes]
 
-    [run | _pausable_runs] =
-      assert_module_runs_like_beam_in_modes(module, tmp_dir, modes, opts)
-
-    run
+    assert_module_runs_like_beam_in_modes(module, tmp_dir, modes, opts)
   end
 
   defp assert_os_runs_like_beam(tmp_dir, platform_known \\ %{}) do
@@ -800,13 +1495,26 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # Generated args are never a list of atoms and binaries, so no generated call returns a value.
-  # The client's binary_to_existing_atom/2 makes a missing atom instead of raising, so no part list
-  # here makes a new one.
   defp elixir_aliases_args do
     parts = [[Foo, "Bar"], [nil, Foo], ["Elixir.Foo", :bar], [], [String, "Tokenizer"]]
 
-    args_of([concat: 1, safe_concat: 1], Enum.map(parts, &[&1]))
+    # Elixir. takes 7 of the 255 characters a name can have.
+    longest_name_parts = [String.duplicate("A", 248)]
+    too_long_name_parts = [String.duplicate("A", 249)]
+
+    # The modules that the part lists give. The client makes the args of all calls first, so it has
+    # these atoms whichever call runs first, and no atom has the name they make together.
+    modules = [Elixir, Foo, Foo.Bar, :"Elixir.Foo.bar", String.Tokenizer]
+
+    common_args = Enum.map([too_long_name_parts | parts], &[&1])
+
+    %{
+      {:concat, 1} => [[longest_name_parts] | common_args],
+      {:safe_concat, 1} => [[modules] | common_args]
+    }
   end
+
+  defp invalid_utf8, do: [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>]
 
   # Drawn patterns rarely match the drawn subject, and drawn options are rarely valid for it.
   defp binary_args do
@@ -933,19 +1641,20 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       for {binary, base} <- integers,
           do: {if(is_binary(binary), do: :binary.bin_to_list(binary), else: binary), base}
 
-    invalid_utf8 = [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>]
+    long_binaries = [
+      String.duplicate("a", 255),
+      String.duplicate("a", 256),
+      String.duplicate("a", 255) <> <<0xFF>>,
+      :binary.copy(<<0xFF>>, 1_021)
+    ]
 
     atom_binaries =
-      ["", "Elixir.Kernel", "全息图", <<0xEF, 0xBB, 0xBF, "a">>, <<1::3>>, :abc] ++ invalid_utf8
-
-    # No atom has the name of a new reference, so the first one always differs, for the :known entry.
-    existing_atom_binaries =
-      [inspect(make_ref()), "Elixir.Kernel", <<1::3>>, :abc] ++ invalid_utf8
+      ["", "Elixir.Kernel", "全息图", <<0xEF, 0xBB, 0xBF, "a">>, <<1::3>>, :abc] ++
+        long_binaries ++ invalid_utf8()
 
     %{
       {:atom_to_binary, 1} => Enum.map([:"", Kernel, :全息图, 1], &[&1]),
       {:binary_to_atom, 1} => Enum.map(atom_binaries, &[&1]),
-      {:binary_to_existing_atom, 1} => Enum.map(existing_atom_binaries, &[&1]),
       {:binary_to_integer, 1} =>
         for({binary, _base} <- [{<<5::3>>, 10} | integers], do: [binary]),
       {:binary_to_integer, 2} =>
@@ -1536,6 +2245,87 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       &MadeFun.build(arity, &1)
     )
   end
+
+  # A state is a reference, which no arg can be, so these only raise.
+  defp crypto_args do
+    %{
+      {:crypto_final, 1} => [[:not_state]],
+      {:crypto_get_data, 1} => [[:not_state]],
+      {:crypto_update, 2} => [[:not_state, "abc"]],
+      {:hash_final, 1} => [[:not_state]],
+      {:hash_update, 2} => [[:not_state, "abc"]]
+    }
+  end
+
+  defp crypto_algorithm_args do
+    key = Base.decode16!("2B7E151628AED2A6ABF7158809CF4F3C")
+    iv = Base.decode16!("F0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF")
+    data = [iv, "0123456789", ["abcdef"]]
+    hashes = [:sha224, :sha256, :sha384, :sha512, :bad]
+
+    ciphers = [
+      :aes_128_ctr,
+      :aes_128_ecb,
+      :aes_192_ctr,
+      :aes_192_ecb,
+      :aes_256_ctr,
+      :aes_256_ecb,
+      :bad
+    ]
+
+    %{
+      {:cipher_info, 1} => Enum.map(ciphers, &[&1]),
+      {:crypto_init, 3} => [
+        [:aes_128_ecb, key, true],
+        [:aes_ecb, key, [encrypt: false]],
+        [:aes_128_ecb, "short", true],
+        [:aes_128_ecb, key, :bad]
+      ],
+      {:crypto_init, 4} => [
+        [:aes_128_ctr, key, iv, true],
+        [:aes_ctr, key, iv, []],
+        [:aes_128_ctr, "short", iv, true],
+        [:aes_128_ctr, key, "short", true],
+        [:aes_128_ctr, key, iv, :bad]
+      ],
+      {:crypto_one_time, 4} => [
+        [:aes_128_ecb, key, data, true],
+        [:aes_256_ecb, [key, iv], data, false],
+        [:aes_128_ecb, key, "abc", [encrypt: true, padding: :none]],
+        [:aes_128_ecb, "short", data, true],
+        [:aes_128_ecb, key, :bad, true]
+      ],
+      {:crypto_one_time, 5} => [
+        [:aes_128_ctr, key, iv, data, true],
+        [:aes_256_ctr, [key, iv], iv, "abc", false],
+        [:aes_128_ctr, key, "short", data, true],
+        [:bad, key, iv, data, true]
+      ],
+      {:hash, 2} => for(type <- hashes, input <- ["", data, :bad], do: [type, input]),
+      {:hash_init, 1} => Enum.map(hashes, &[&1])
+    }
+  end
+
+  # The errors of these functions name a line of hash.c, and the ports give the one of OTP 29.2. Patches
+  # move the lines within a release too (28.5.0.9 has those of 29.2, and 29.1 doesn't), so this looks
+  # at a line the BEAM gives, not at its version.
+  defp crypto_line_known(functions) do
+    {:badarg, {~c"hash.c", line}, _message} = catch_error(:crypto.hash(:bad, ""))
+
+    if line == 119,
+      do: %{},
+      else: Map.new(functions, &{&1, "by design"})
+  end
+
+  defp assert_only_crypto_lines_differ(run, line_known) do
+    assert Enum.all?(run.known, fn {{name, args}, beam_result, js_result} ->
+             not is_map_key(line_known, {name, length(args)}) or
+               without_c_line(beam_result) == without_c_line(js_result)
+           end)
+  end
+
+  defp without_c_line({:error, kind, {tag, {file, _line}, message}}),
+    do: {:error, kind, {tag, file, message}}
 
   # Drawn strings are rarely URIs with a scheme, an authority or a port, or have percent-encoded bytes.
   defp uri_string_args do

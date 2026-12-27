@@ -25,6 +25,10 @@ defmodule Hologram.Sync.Outbox do
   # Every frame names the digest of the sync tokens its numbers were taken under. A session lives
   # within one digest, so the outbox holds it, set by the session once it has read it and before it
   # sends anything, rather than each message carrying it.
+  #
+  # The frames carrying rows also say how far the log went when the rows were read. The session has
+  # the outbox note it after each read it tells of and before it tells it (see `note_log_seq/2`), and
+  # it's stamped as a frame is encoded, so it covers every read told by then.
 
   alias Hologram.Sync.Frame
 
@@ -34,6 +38,7 @@ defmodule Hologram.Sync.Outbox do
   defstruct [
     :client,
     :client_ref,
+    :log_seq,
     :max_unwritten,
     :raw,
     :stall_ms,
@@ -44,6 +49,7 @@ defmodule Hologram.Sync.Outbox do
   @type t :: %__MODULE__{
           client: pid,
           client_ref: reference,
+          log_seq: non_neg_integer | nil,
           max_unwritten: pos_integer,
           raw: boolean,
           stall_ms: non_neg_integer,
@@ -85,6 +91,16 @@ defmodule Hologram.Sync.Outbox do
   end
 
   @doc """
+  Has the frames sent from here on say the log went at least as far as the given seq when their rows
+  were read. A seq below the one noted before changes nothing, as the frames can carry rows of the
+  earlier read too.
+  """
+  @spec note_log_seq(t, non_neg_integer) :: t
+  def note_log_seq(%{log_seq: noted_seq} = outbox, log_seq) do
+    %{outbox | log_seq: max(noted_seq || 0, log_seq)}
+  end
+
+  @doc """
   Sends the given message to the outbox's client, as `{:sync_frame, session, chunk}`: the SSE chunk
   carrying it, beside the session sending it, which the stream checks is the session it serves. A
   raw outbox sends the message itself.
@@ -107,7 +123,7 @@ defmodule Hologram.Sync.Outbox do
   def put(outbox, message) do
     with {:ok, answered} <- take_answers(outbox),
          {:ok, roomy} <- await_room(answered) do
-      send(roomy.client, {:sync_frame, self(), encode(message, roomy.sync_tokens_digest)})
+      send(roomy.client, {:sync_frame, self(), encode(message, roomy)})
 
       {:ok, %{roomy | unwritten: roomy.unwritten + 1}}
     end
@@ -139,27 +155,28 @@ defmodule Hologram.Sync.Outbox do
   # The id is stamped here, when the frame is encoded, while the stream stamps its own events when
   # it writes them, so the ids on a stream do not rise in the order they are written. Nothing reads
   # them: no client asks for an event's id or hands one back.
-  defp encode({:sync_deltas, cursor, deltas, applied_seq, final_seq}, sync_tokens_digest) do
+  defp encode({:sync_deltas, cursor, deltas, applied_seq, final_seq}, outbox) do
     Frame.encode_deltas_envelope(
       event_id(),
       cursor,
       deltas,
       applied_seq,
       final_seq,
-      sync_tokens_digest
+      outbox.sync_tokens_digest,
+      outbox.log_seq
     )
   end
 
-  defp encode({:sync_query, scope}, _sync_tokens_digest) do
-    Frame.encode_query_envelope(event_id(), scope)
+  defp encode({:sync_query, scope}, outbox) do
+    Frame.encode_query_envelope(event_id(), scope, outbox.log_seq)
   end
 
-  defp encode({:sync_session, token}, _sync_tokens_digest) do
+  defp encode({:sync_session, token}, _outbox) do
     Frame.encode_session_envelope(event_id(), token)
   end
 
-  defp encode({:sync_synced, scope, cursor, final_seq}, sync_tokens_digest) do
-    Frame.encode_synced_envelope(event_id(), scope, cursor, final_seq, sync_tokens_digest)
+  defp encode({:sync_synced, scope, cursor, final_seq}, outbox) do
+    Frame.encode_synced_envelope(event_id(), scope, cursor, final_seq, outbox.sync_tokens_digest)
   end
 
   defp event_id, do: System.unique_integer([:positive, :monotonic])

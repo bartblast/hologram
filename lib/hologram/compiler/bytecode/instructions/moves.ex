@@ -8,7 +8,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
   alias Hologram.Compiler.Bytecode.ExactComparisons
   alias Hologram.Compiler.Bytecode.SmallIntegers
   alias Hologram.Compiler.Bytecode.UnsupportedError
-  alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.JsCode
 
   # The JS predicate of each one-operand type test, with $ standing for the operand.
   # Improper lists are lists too, so a nonempty list is any list but [].
@@ -91,7 +91,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
           "Type.atomText(#{selector})",
           pairs,
           fail,
-          &encode_name/1
+          &encode_atom_case(selector_context, &1, pairs)
         )
 
       # Relies on the form Type.integer gives each integer: a number inside the safe range, a BigInt
@@ -167,10 +167,21 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
      Context.put_alias(term_context, tag)}
   end
 
+  # The JS after case for an atom, with a label more for each other atom it matches (see
+  # ExactComparisons.matched_atoms/2), unless the code has a case of its own for that one.
+  defp encode_atom_case(context, atom, pairs) do
+    context
+    |> ExactComparisons.matched_atoms(atom)
+    |> Enum.reject(fn matched ->
+      matched != atom and Enum.any?(pairs, &match?([{:atom, ^matched}, _label], &1))
+    end)
+    |> Enum.map_join(": case ", &encode_name/1)
+  end
+
   defp encode_name(atom) do
     atom
     |> Atom.to_string()
-    |> Encoder.encode_as_string()
+    |> JsCode.encode_as_string()
   end
 
   # A switch would treat 0.0 and -0.0 as one value, so floats are matched with Object.is. The
@@ -214,10 +225,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
     {["switch (", discriminant, ") {\n", cases, "default: ", fail_jump, "\n}"], new_context}
   end
 
-  # The distinct tags of select_val's values, nil for a value that isn't a tagged literal.
+  # The distinct tags of select_val's values, nil for a value that isn't a tagged literal. The BEAM
+  # file holds an integer past 128 bits as a literal, which counts as an integer.
   defp value_tags(pairs) do
     pairs
     |> Enum.map(fn
+      [{:literal, value}, _label] when is_integer(value) -> :integer
       [{tag, _value}, _label] -> tag
       _pair -> nil
     end)

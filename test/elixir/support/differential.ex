@@ -1,18 +1,18 @@
 defmodule Hologram.Test.Differential do
   @moduledoc false
 
-  # Compares the results of functions compiled by the bytecode compiler, or by the IR compiler, run
-  # on the JS runtime, with the results of the same functions run on the BEAM.
+  # Compares the results of functions compiled by the bytecode compiler, run on the JS runtime, with
+  # the results of the same functions run on the BEAM.
 
   import ExUnit.Assertions
+  import ExUnit.CaptureIO, only: [with_io: 2]
 
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.UnsupportedError
-  alias Hologram.Compiler.CallGraph
-  alias Hologram.Compiler.IR
   alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.MadeFun
+  alias Hologram.Test.MissingModuleHandler
   alias Hologram.Test.TermGenerator
 
   @default_calls 50
@@ -38,10 +38,98 @@ defmodule Hologram.Test.Differential do
   # so the two never compare equal.
   @literal_marker __MODULE__.Literal
 
-  # The functions the JS runtime itself calls to run a comprehension, which the IR doesn't show. The
-  # runtime's other Elixir calls aren't here, since parts of it check for a function first, and a
-  # stub would change what they do.
-  @comprehension_mfas [{Enum, :into, 2}, {Enum, :to_list, 1}]
+  # What the standard library modules whose tests take elixir_modules/0 call, also through the errors
+  # they raise and the text of those.
+  @elixir_modules [
+    :elixir_config,
+    :erlang,
+    :erts_internal,
+    :lists,
+    :maps,
+    :sets,
+    :string,
+    :unicode,
+    :unicode_util,
+    :uri_string,
+    Access,
+    ArgumentError,
+    Calendar,
+    Calendar.ISO,
+    Code.Identifier,
+    Collectable,
+    Collectable.BitString,
+    Collectable.List,
+    Collectable.Map,
+    Collectable.MapSet,
+    Date,
+    DateTime,
+    Duration,
+    Enum,
+    Enum.EmptyError,
+    Enum.OutOfBoundsError,
+    Enumerable,
+    Enumerable.Function,
+    Enumerable.List,
+    Enumerable.Map,
+    Enumerable.MapSet,
+    Enumerable.Range,
+    IO,
+    Inspect,
+    Inspect.Algebra,
+    Inspect.Any,
+    Inspect.Atom,
+    Inspect.BitString,
+    Inspect.Date,
+    Inspect.Float,
+    Inspect.Function,
+    Inspect.Integer,
+    Inspect.List,
+    Inspect.Map,
+    Inspect.MapSet,
+    Inspect.NaiveDateTime,
+    Inspect.Opts,
+    Inspect.Range,
+    Inspect.Time,
+    Inspect.Tuple,
+    Inspect.URI,
+    Integer,
+    Kernel,
+    Kernel.Utils,
+    KeyError,
+    Keyword,
+    List,
+    Macro,
+    Map,
+    MapSet,
+    NaiveDateTime,
+    Process,
+    Protocol.UndefinedError,
+    Range,
+    Regex,
+    Stream,
+    Stream.Reducers,
+    String,
+    String.Break,
+    String.Chars,
+    String.Chars.Atom,
+    String.Chars.BitString,
+    String.Chars.Date,
+    String.Chars.DateTime,
+    String.Chars.Float,
+    String.Chars.Integer,
+    String.Chars.List,
+    String.Chars.NaiveDateTime,
+    String.Chars.Time,
+    String.Chars.URI,
+    String.Tokenizer,
+    String.Unicode,
+    System,
+    Time,
+    Tuple,
+    URI,
+    URI.Error,
+    UnicodeConversionError
+  ]
 
   @opaque_types [:anonymous_function, :pid, :port, :reference]
 
@@ -64,6 +152,16 @@ defmodule Hologram.Test.Differential do
           :beam_limit | :different | {:missing, mfa} | :raised
 
   @type difference :: {{atom, [term]}, compared_result, compared_result}
+
+  # What BytecodeRunner.prepare_other_modules/2 gives, and the exports left out because they can't
+  # compile.
+  @type prepared_other_modules :: %{
+          body_atoms: [String.t()],
+          imports: [mfa],
+          js: [String.t()],
+          names: MapSet.t(),
+          removed_exports: [mfa]
+        }
 
   @type run :: %{
           module: module,
@@ -95,10 +193,6 @@ defmodule Hologram.Test.Differential do
 
   ## Options
 
-    * `:ignore_made_up_names` - whether a function_clause error the BEAM raised in a function the
-      Erlang compiler made up, like `-map/2-inlined-0-`, matches one of any function of the same
-      module with the same args, or the same arity when a side has no args (default: `false`). The
-      IR compiler's JS names such a function differently, or raises in the source function
     * `:strict` - whether errors must match the way compiled code raises them (default: `false`):
       with the same error_info map in the top stacktrace frame, which the compared form then
       holds too, with the reason itself rather than an exception struct on JS, and with the
@@ -129,18 +223,17 @@ defmodule Hologram.Test.Differential do
     strict? = Keyword.get(opts, :strict, false)
     beam = form(beam_result)
     js = if strict?, do: form(js_result), else: js_form(js_result, beam_result)
-    named_js = with_made_up_name(js, beam, Keyword.get(opts, :ignore_made_up_names, false))
     beam_info = error_info(beam_result)
     js_info = error_info(js_result)
 
     cond do
-      not strict? and same?(beam, named_js) ->
+      not strict? and same?(beam, js) ->
         :same
 
       not strict? ->
         {:different, beam, js}
 
-      same?(beam, named_js) and not bare_function_clause?(js) and beam_info === js_info ->
+      same?(beam, js) and not bare_function_clause?(js) and beam_info === js_info ->
         :same
 
       true ->
@@ -170,25 +263,6 @@ defmodule Hologram.Test.Differential do
     do: {:error, :error, struct_reason(value)}
 
   defp js_form(js_result, _beam_result), do: form(js_result)
-
-  # Gives a function_clause on JS the BEAM's function name when the Erlang compiler made that up.
-  defp with_made_up_name(
-         {:error, :error, {:function_clause, js_module, _js_function, js_args}} = js,
-         {:error, :error, {:function_clause, _module, function, _args}},
-         true
-       ) do
-    if made_up_name?(function),
-      do: {:error, :error, {:function_clause, js_module, function, js_args}},
-      else: js
-  end
-
-  defp with_made_up_name(js, _beam, _ignore_made_up_names?), do: js
-
-  defp made_up_name?(function) do
-    function
-    |> Atom.to_string()
-    |> String.starts_with?("-")
-  end
 
   # The structs built by the raise helpers of interpreter.mjs, mapped back to the BEAM's reasons.
   defp struct_reason(%MatchError{term: term}), do: {:badmatch, term}
@@ -298,8 +372,8 @@ defmodule Hologram.Test.Differential do
   can compile with the families and the skipped ones. Returns the BEAM file with the kept
   functions, its exports shrunk to theirs, and a map of each skipped function to its reason:
 
-    * `:c_function` - the BEAM implements it in C, so it stays hand-written. Its callers are kept,
-      since they reach the hand-written function
+    * `:c_function` - the BEAM implements it in C, as a BIF or a NIF, so it stays hand-written. Its
+      callers are kept, since they reach the hand-written function
     * `{:cant_compile, message}` - compiling the function alone raised
       `Hologram.Compiler.Bytecode.UnsupportedError`
     * `{:calls, {name, arity}}` - the function refers to a skipped local function
@@ -310,7 +384,10 @@ defmodule Hologram.Test.Differential do
       Enum.reject(beam_file.functions, &({&1.name, &1.arity} in [module_info: 0, module_info: 1]))
 
     {c_functions, others} =
-      Enum.split_with(functions, &:erlang.is_builtin(module, &1.name, &1.arity))
+      Enum.split_with(
+        functions,
+        &(:erlang.is_builtin(module, &1.name, &1.arity) or BytecodeRunner.nif?(&1))
+      )
 
     cant_compile =
       for function <- others,
@@ -339,14 +416,15 @@ defmodule Hologram.Test.Differential do
   end
 
   @doc """
-  Runs the module's exported functions on the BEAM and, compiled by the bytecode compiler or by the
-  IR compiler, on the JS runtime, with args generated from their specs by
-  `Hologram.Test.TermGenerator`, and compares each call's results with `compare/3`. Takes a module,
-  whose BEAM file is read from the code path, or a BEAM binary with debug info.
+  Runs the module's exported functions on the BEAM and, compiled by the bytecode compiler, on the JS
+  runtime, with args generated from their specs by `Hologram.Test.TermGenerator`, and compares each
+  call's results with `compare/3`. Takes a module, whose BEAM file is read from the code path, or a
+  BEAM binary with debug info.
 
-  Skips the functions `compilable/2` skips, whichever compiler runs, and those the generator can't
-  build args for, and drops the calls that run longer than 1 s or grow their heap past 1 M words on
-  the BEAM.
+  Leaves out macros, which run at compile time. Skips the functions `compilable/2` skips and those
+  the generator can't build args for, and drops the calls that run longer than 1 s or grow their heap
+  past 1 M words on the BEAM. What the calls print to stderr on the BEAM, like deprecation warnings,
+  is left out of the output.
 
   A function outside `:known` with no passing call that returned a value is skipped too, when no
   call passed at all or when some were left out because they reached a function the client lacks,
@@ -359,15 +437,12 @@ defmodule Hologram.Test.Differential do
 
     * `:calls` - the most calls generated per function, before deduplication (default: 50)
     * `:seed` - the generator's seed (default: 2284)
-    * `:compiler` - the compiler the module's JS comes from: `:bytecode`, or `:ir`, which takes only
-      Elixir modules and neither `:families` nor `:pausable` (default: `:bytecode`). The functions
-      run and their calls are the same for both. With `:ir`, a call to a function the client lacks
-      counts as missing also when only the IR shows it, and errors are compared with the
-      `:ignore_made_up_names` option of `compare/3`
     * `:families` - the instruction families to compile with (default: the real ones)
-    * `:only` - the `{name, arity}` functions to run (default: every export)
+    * `:only` - the `{name, arity}` functions to run (default: every export). A macro among them is
+      left out too
     * `:args` - a map of `{name, arity}` to arg lists added to the generated ones, raising for a
-      list of another length or a function the module doesn't export. A function the generator can't build args for runs only these
+      list of another length or a function the module doesn't export. A function the generator can't
+      build args for runs only these
     * `:known` - a map of `{name, arity}` to the reason of a known difference: its issue, like
       `"#1821"`, or `"by design"` for one that comes from the machine the BEAM runs on or from the
       order of a map's atom keys. The function's differences are reported as known, except JS
@@ -378,9 +453,11 @@ defmodule Hologram.Test.Differential do
       does. Leave a function with side effects out with `:only` instead
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:other_modules` - modules, or BEAM binaries with debug info, that the module calls, compiled
-      by the bytecode compiler whatever `:compiler` says and put before its JS, apart from the
-      functions `compilable/2` skips (default: none). Their C functions stay hand-written, and a
-      call that reaches another skipped one counts as missing
+      and put before its JS, apart from the functions `compilable/2` skips (default: none). Their C
+      functions stay hand-written, and a call that reaches another skipped one counts as missing
+    * `:prepared_other_modules` - what `prepare_other_modules/2` gives for the other modules and the
+      run's `:families`, in place of `:other_modules`, for several runs with the same modules. Raises
+      together with `:other_modules`, `:pausable` or `:stacktraces?` (default: none)
     * `:pausable` - the functions to compile as pausable, as in
       `Hologram.Test.BytecodeRunner.run_js/4` (default: none)
     * `:stacktraces?` - whether to compile client stacktraces in, as in
@@ -389,8 +466,7 @@ defmodule Hologram.Test.Differential do
   @spec run_module(module | binary, Path.t(), keyword) :: run
   def run_module(module_or_binary, tmp_dir, opts \\ []) do
     {mode, opts} = Keyword.split(opts, @mode_opts)
-    # Checked before the defaults are filled in, since :families has one.
-    validate_compiler!(opts, [mode])
+    validate_other_modules!(opts)
 
     module_or_binary
     |> prepare_run(opts)
@@ -405,7 +481,6 @@ defmodule Hologram.Test.Differential do
       |> Keyword.validate!(
         calls: @default_calls,
         seed: @default_seed,
-        compiler: :bytecode,
         families: BytecodeRunner.families(),
         only: nil,
         args: %{},
@@ -413,6 +488,7 @@ defmodule Hologram.Test.Differential do
         skipped: [],
         setup_js: "",
         other_modules: [],
+        prepared_other_modules: nil,
         # Taken out by the callers, and here only so that the error for an unknown option lists
         # them.
         pausable: nil,
@@ -425,18 +501,21 @@ defmodule Hologram.Test.Differential do
     # The BEAM runs the calls too, so a module given as a binary has to be loaded for it as well.
     Enum.each(opts[:other_modules], &BytecodeRunner.load_beam/1)
     beam_file = BeamFile.read(binary)
-    validate_has_ir!(opts[:compiler], beam_file)
     validate_only!(opts[:only], beam_file)
     validate_args!(opts[:args], beam_file)
     only = only_filter(opts[:only])
 
     {kept_beam_file, compile_skipped} = compilable(beam_file, opts[:families])
 
-    generated =
+    functions =
       kept_beam_file.exports
       |> Enum.sort()
       |> Enum.filter(only)
-      |> Enum.map(&{&1, function_calls(binary, &1, opts)})
+
+    generated_args =
+      TermGenerator.generate_args_by_function(binary, functions, opts[:calls], opts[:seed])
+
+    generated = Enum.map(functions, &{&1, function_calls(&1, generated_args[&1], opts[:args])})
 
     calls = for {_function, {:ok, function_calls}} <- generated, call <- function_calls, do: call
 
@@ -452,25 +531,23 @@ defmodule Hologram.Test.Differential do
       end)
       |> Map.merge(unsupported)
 
-    {beam_calls, beam_results, limited_calls} = run_beam_limited(module, calls)
+    {{beam_calls, beam_results, limited_calls}, _output} =
+      with_io(:stderr, fn -> run_beam_limited(module, calls) end)
+
     # A kept function can still reach a removed export dynamically, which the BEAM runs and the
     # client lacks.
     removed_exports = removed_exports(beam_file, kept_beam_file)
 
-    {main_js, ir_calls} = ir_run(opts[:compiler], module, binary)
-
-    {other_beam_files, other_removed_exports} =
-      compilable_others(beam_calls, opts[:other_modules], opts[:families])
+    {other_modules_opt, other_removed_exports} = other_modules_opt(opts, beam_calls)
 
     %{
       beam_calls: beam_calls,
       beam_file: kept_beam_file,
       beam_results: beam_results,
       limited_calls: limited_calls,
-      main_js: main_js,
-      missing: removed_exports ++ ir_calls ++ other_removed_exports,
+      missing: removed_exports ++ other_removed_exports,
       opts: opts,
-      other_beam_files: other_beam_files,
+      other_modules_opt: other_modules_opt,
       ran_functions: for({function, {:ok, _calls}} <- generated, do: function),
       skipped_functions: skipped_functions
     }
@@ -479,16 +556,22 @@ defmodule Hologram.Test.Differential do
   # Runs the prepared calls on JS, compiled with the given mode options, and compares their results
   # with the BEAM's.
   defp run_mode(prepared, tmp_dir, mode) do
-    %{beam_calls: beam_calls, limited_calls: limited_calls, opts: opts} = prepared
+    js_results =
+      prepared
+      |> js_run_args(mode)
+      |> run_js_calls(tmp_dir)
 
-    js_results = run_js_calls(prepared, tmp_dir, mode)
-    compare_opts = [ignore_made_up_names: opts[:compiler] == :ir]
+    compare_run(prepared, js_results)
+  end
+
+  defp compare_run(prepared, js_results) do
+    %{beam_calls: beam_calls, limited_calls: limited_calls, opts: opts} = prepared
 
     compared =
       Enum.zip_with(
         [beam_calls, prepared.beam_results, js_results],
         fn [call, beam_result, js_result] ->
-          {call, beam_result, js_result, compare(beam_result, js_result, compare_opts)}
+          {call, beam_result, js_result, compare(beam_result, js_result)}
         end
       )
 
@@ -514,12 +597,12 @@ defmodule Hologram.Test.Differential do
   end
 
   @doc """
-  Runs the module with `run_module/3` and flunks, printing the compiler and the seed, when a call
+  Runs the module with `run_module/3` and flunks, printing the mode and the seed, when a call
   gives different results (showing the first 10), when a `:known` function gave no difference, when
   a function missing from `:skipped` is skipped or a listed one isn't (C functions are always
-  skipped and needn't be listed), or when no call passed. A function skipped as `:no_passing_value`, like one
-  whose passing calls all raised while others reached a function the client lacks, must be listed
-  too. Takes the options of `run_module/3`.
+  skipped and needn't be listed), or when no call passed. A function skipped as
+  `:no_passing_value`, like one whose passing calls all raised while others reached a function the
+  client lacks, must be listed too. Takes the options of `run_module/3`.
   """
   @spec assert_module_runs_like_beam(module | binary, Path.t(), keyword) :: run
   def assert_module_runs_like_beam(module_or_binary, tmp_dir, opts \\ []) do
@@ -553,7 +636,7 @@ defmodule Hologram.Test.Differential do
     end
 
     Enum.each(modes, &Keyword.validate!(&1, @mode_opts))
-    validate_compiler!(opts, modes)
+    validate_other_modules!(opts)
     prepared = prepare_run(module_or_binary, opts)
 
     Enum.map(modes, fn mode ->
@@ -567,10 +650,9 @@ defmodule Hologram.Test.Differential do
     only = only_filter(Keyword.get(opts, :only))
     pausable = if mode[:pausable] == nil, do: "", else: " as pausable code"
     stacktraces = if mode[:stacktraces?] == false, do: " without stacktraces", else: ""
-    source = if opts[:compiler] == :ir, do: "IR", else: "bytecode"
 
     header =
-      "#{inspect(run.module)} compiled from #{source}#{pausable}#{stacktraces} with seed #{run.seed}"
+      "#{inspect(run.module)} compiled from bytecode#{pausable}#{stacktraces} with seed #{run.seed}"
 
     if run.different != [] do
       flunk(
@@ -601,6 +683,30 @@ defmodule Hologram.Test.Differential do
     end
 
     run
+  end
+
+  @doc """
+  Returns the modules an Elixir module's calls commonly reach, for the `:other_modules` option of
+  `run_module/3`, without the module itself.
+  """
+  @spec elixir_modules(module) :: [module]
+  def elixir_modules(module), do: List.delete(@elixir_modules, module)
+
+  @doc """
+  Loads the modules, or BEAM binaries with debug info, on the BEAM and compiles them with the
+  families, apart from the functions `compilable/2` skips, for the `:prepared_other_modules` option of
+  several `run_module/3` runs. The result holds no BEAM files, so it's cheap to pass through the test
+  context.
+  """
+  @spec prepare_other_modules([module | binary], [module]) :: prepared_other_modules
+  def prepare_other_modules(modules, families \\ BytecodeRunner.families()) do
+    binaries = Enum.map(modules, &object_code!/1)
+    Enum.each(binaries, &BytecodeRunner.load_beam/1)
+    {beam_files, removed_exports} = compilable_others(binaries, families)
+
+    beam_files
+    |> BytecodeRunner.prepare_other_modules(families)
+    |> Map.put(:removed_exports, removed_exports)
   end
 
   defp check_skipped(run, header, skipped_opt, only) do
@@ -651,40 +757,25 @@ defmodule Hologram.Test.Differential do
         do: {beam_file.module, name, arity}
   end
 
-  # The IR compiler's JS of the module and the functions of other modules it calls, or no JS under
-  # the bytecode compiler, so the runner compiles the module.
-  defp ir_run(:bytecode, _module, _binary), do: {nil, []}
+  # The runner's option for the other modules, and their exports the client lacks.
+  defp other_modules_opt(opts, beam_calls) do
+    cond do
+      prepared = opts[:prepared_other_modules] ->
+        {removed_exports, prepared} = Map.pop!(prepared, :removed_exports)
+        {{:prepared_other_modules, prepared}, removed_exports}
 
-  defp ir_run(:ir, module, binary),
-    do: {BytecodeRunner.ir_js([{module, binary}]), ir_calls(module, binary)}
+      # Only a run with calls needs the other modules.
+      beam_calls == [] ->
+        {{:other_modules, []}, []}
 
-  # The functions of other modules the IR compiler's JS calls. The BEAM file's imports lack some,
-  # like the ones Elixir inlines after the IR is taken.
-  defp ir_calls(module, binary) do
-    call_graph = CallGraph.start()
-
-    vertices =
-      call_graph
-      |> CallGraph.build(IR.for_module(module, binary))
-      |> CallGraph.vertices()
-
-    CallGraph.stop(call_graph)
-
-    calls =
-      for {other_module, name, arity} = vertex <- vertices,
-          is_atom(name) and is_integer(arity),
-          other_module != module,
-          vertex != CallGraph.callback_call_vertex(),
-          do: vertex
-
-    Enum.uniq(@comprehension_mfas ++ calls)
+      true ->
+        {beam_files, removed_exports} = compilable_others(opts[:other_modules], opts[:families])
+        {{:other_modules, beam_files}, removed_exports}
+    end
   end
 
-  # The other modules without the functions that can't compile, and the exports that removes. Only
-  # a run with calls needs them.
-  defp compilable_others([], _binaries, _families), do: {[], []}
-
-  defp compilable_others(_calls, binaries, families) do
+  # The other modules without the functions that can't compile, and the exports that removes.
+  defp compilable_others(binaries, families) do
     {beam_files, removed_exports} =
       binaries
       |> Enum.map(fn binary ->
@@ -698,23 +789,24 @@ defmodule Hologram.Test.Differential do
     {beam_files, Enum.concat(removed_exports)}
   end
 
-  defp run_js_calls(%{beam_calls: []}, _tmp_dir, _mode), do: []
-
-  defp run_js_calls(prepared, tmp_dir, mode) do
+  # What the JS run of the prepared calls needs, without the rest of the prepared run.
+  defp js_run_args(prepared, mode) do
     # The args are terms the BEAM gets too, so a {:js, expression} tuple among them is a plain
     # tuple, not JS.
-    BytecodeRunner.run_js_with_stacktrace(
-      prepared.beam_file,
-      prepared.beam_calls,
-      tmp_dir,
+    run_opts =
       [
+        prepared.other_modules_opt,
         js_args: false,
-        main_js: prepared.main_js,
-        missing: prepared.missing,
-        other_modules: prepared.other_beam_files
+        missing: prepared.missing
       ] ++ mode ++ Keyword.take(prepared.opts, [:families, :setup_js])
-    )
+
+    {prepared.beam_file, prepared.beam_calls, run_opts}
   end
+
+  defp run_js_calls({_beam_file, [], _run_opts}, _tmp_dir), do: []
+
+  defp run_js_calls({beam_file, calls, run_opts}, tmp_dir),
+    do: BytecodeRunner.run_js_with_stacktrace(beam_file, calls, tmp_dir, run_opts)
 
   defp tally({call, _beam_result, _js_result, comparison}, run, known) do
     case comparison do
@@ -766,39 +858,22 @@ defmodule Hologram.Test.Differential do
 
   defp outcome({:different, _beam, _js}, _beam_result), do: :different
 
-  defp only_filter(nil), do: fn _function -> true end
+  # A macro runs at compile time, so a build has no JS of one.
+  defp only_filter(only) do
+    fn {name, _arity} = function ->
+      macro? =
+        name
+        |> Atom.to_string()
+        |> String.starts_with?("MACRO-")
 
-  defp only_filter(only), do: &(&1 in only)
-
-  defp validate_compiler!(opts, modes) do
-    case Keyword.get(opts, :compiler, :bytecode) do
-      :bytecode ->
-        :ok
-
-      :ir ->
-        if Enum.any?(modes, &(&1[:pausable] != nil)) do
-          raise ArgumentError, ":pausable can't be given with compiler: :ir"
-        end
-
-        if Keyword.has_key?(opts, :families) do
-          raise ArgumentError, ":families can't be given with compiler: :ir"
-        end
-
-      other ->
-        raise ArgumentError, ":compiler must be :bytecode or :ir, got: #{inspect(other)}"
+      not macro? and (only == nil or function in only)
     end
   end
 
-  # An Erlang module has no IR.
-  defp validate_has_ir!(:bytecode, _beam_file), do: :ok
-
-  defp validate_has_ir!(:ir, beam_file) do
-    if not MapSet.member?(beam_file.exports, {:__info__, 1}) do
-      raise ArgumentError,
-            "compiler: :ir takes only Elixir modules, got: #{inspect(beam_file.module)}"
+  defp validate_other_modules!(opts) do
+    if opts[:prepared_other_modules] && Keyword.has_key?(opts, :other_modules) do
+      raise ArgumentError, ":prepared_other_modules can't be given together with :other_modules"
     end
-
-    :ok
   end
 
   # Checked against all the exports, so a mistyped entry raises rather than quietly running less.
@@ -891,12 +966,10 @@ defmodule Hologram.Test.Differential do
       else: close_skipped(Map.merge(skipped, newly_skipped), deps)
   end
 
-  defp function_calls(binary, {name, _arity} = function, opts) do
-    extra_args = Map.get(opts[:args], function, [])
+  defp function_calls({name, _arity} = function, generated_args, extra_args_by_function) do
+    extra_args = Map.get(extra_args_by_function, function, [])
 
-    generated = TermGenerator.generate_args(binary, function, opts[:calls], opts[:seed])
-
-    case {generated, extra_args} do
+    case {generated_args, extra_args} do
       {{:ok, args}, _extra_args} ->
         {:ok, calls_of(name, args ++ extra_args)}
 
@@ -917,11 +990,15 @@ defmodule Hologram.Test.Differential do
   # Runs each call in its own process, killed past the time or heap limit. Returns the calls that
   # finished, their results and the dropped calls.
   defp run_beam_limited(module, calls) do
-    limits = [timeout: @beam_timeout, max_heap_words: @beam_max_heap_words]
+    call_opts = [
+      timeout: @beam_timeout,
+      max_heap_words: @beam_max_heap_words,
+      missing_modules: MissingModuleHandler.new_table()
+    ]
 
     {finished, limited} =
       Enum.reduce(calls, {[], []}, fn call, {finished, limited} ->
-        case BytecodeRunner.run_beam_call(module, call, limits) do
+        case BytecodeRunner.run_beam_call(module, call, call_opts) do
           {:ok, result} -> {[{call, result} | finished], limited}
           :beam_limit -> {finished, [call | limited]}
         end

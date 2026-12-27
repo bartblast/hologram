@@ -3,6 +3,7 @@
 import Bitstring from "../bitstring.mjs";
 import Erlang from "./erlang.mjs";
 import ERTS from "../erts.mjs";
+import HologramBoxedError from "../errors/boxed_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -16,7 +17,7 @@ const Erlang_Re = {
     try {
       return Erlang_Re["compile/2"](pattern, Type.list());
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "re", "compile", [pattern]);
@@ -100,7 +101,7 @@ const Erlang_Re = {
       try {
         source = Erlang["iolist_to_binary/1"](pattern);
       } catch (error) {
-        if (error.struct) {
+        if (HologramBoxedError.isError(error)) {
           // Re-raise with this function's own identity - the BEAM reports
           // the BIF's frame, not the conversion's.
           Interpreter.raiseBifError("badarg", "re", "compile", [
@@ -286,7 +287,7 @@ const Erlang_Re = {
       // Char data conversion failures without error_info pass through
       // unchanged: on the server they raise from OTP's urun wrapper, which
       // keeps the run/3 frame with the defaulted options.
-      if (error.struct && error.stacktrace[0]?.errorInfo) {
+      if (HologramBoxedError.isError(error) && error.stacktrace[0]?.errorInfo) {
         Interpreter.raiseBifError("badarg", "re", "run", [subject, pattern]);
       }
 

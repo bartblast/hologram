@@ -5,7 +5,9 @@ defmodule Hologram.Compiler.PausableFunctions do
 
   Every other compiled function is plain. A function is plain when it:
 
-    1. has no fun call, no apply, no receive and no hibernate or yield,
+    1. has no fun call, no apply, no receive and no hibernate or yield, and isn't a protocol's
+       function that dispatches to an implementation (see
+       `Hologram.Compiler.Bytecode.PauseTargets.list/1`),
     2. isn't a part of a call cycle of compiled functions, since a process has to be able to stop in
        a long loop (a function that calls itself is a cycle too),
     3. calls only plain functions.
@@ -14,7 +16,8 @@ defmodule Hologram.Compiler.PausableFunctions do
 
     1. one of the hand ports listed as calling callbacks (see
        `Hologram.Compiler.CallGraph.async_ported_erlang_mfas/0`), since a callback can pause,
-    2. a function of an Elixir-named module, since the code compiled from IR can call anything.
+    2. a function of an Elixir-named module: it's hand-ported, one the compiler can't compile, or
+       missing, and a hand-ported one can call callbacks.
   """
 
   alias Hologram.Commons.PLT

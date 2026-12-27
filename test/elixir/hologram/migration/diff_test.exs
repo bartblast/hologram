@@ -1166,7 +1166,7 @@ defmodule Hologram.Migration.DiffTest do
       assert move.notes == [nils_refused: [:street]]
     end
 
-    test "notes the enums of the target gaining values the suggested create writes" do
+    test "notes nothing about an enum of the target gaining values the suggested create writes" do
       replayed =
         model(%{
           MyApp.Address => %{attributes: [{:kind, :enum, [values: [:home]]}]},
@@ -1182,10 +1182,10 @@ defmodule Hologram.Migration.DiffTest do
       assert %{questions: [%{kind: :move, moves: [move]}]} =
                diff_without_deletes(replayed, current)
 
-      assert move.notes == [values_first: [:kind]]
+      assert move.notes == []
     end
 
-    test "notes the enums of the target whose default is a value it gains" do
+    test "notes nothing about an enum of the target whose default is a value it gains" do
       address = fn values, default ->
         %{
           attributes: [
@@ -1212,7 +1212,7 @@ defmodule Hologram.Migration.DiffTest do
                diff_without_deletes(replayed, current)
 
       assert move.value == {:create, [street: :street]}
-      assert move.notes == [values_first: [:state]]
+      assert move.notes == []
     end
 
     test "leaves out the attributes a backfill can't name" do

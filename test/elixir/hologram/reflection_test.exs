@@ -90,6 +90,15 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
+  defp in_umbrella_with_deps(dir, app, post_config, fun) do
+    project_dir = Path.join([@fixtures_dir, "umbrella_with_deps", dir])
+
+    # Nested in Hologram's own project, Mix would look the project up in Hologram's deps and find none.
+    Mix.ProjectStack.on_clean_slate(fn ->
+      Mix.Project.in_project(app, project_dir, post_config, fn _module -> fun.() end)
+    end)
+  end
+
   defp load_app_depending_on_hologram(app) do
     spec =
       {:application, app,
@@ -270,7 +279,9 @@ defmodule Hologram.ReflectionTest do
                protocol_functions: nil,
                implementation_for: nil,
                implemented_protocol: nil,
-               query_shapes: []
+               query_shapes: [],
+               otp_callbacks: [],
+               child_spec?: false
              } = beam_info(beam_path)
 
       assert is_integer(digest)
@@ -301,6 +312,58 @@ defmodule Hologram.ReflectionTest do
 
       assert length(shapes) == 4
       assert %{query_shapes: ^shapes} = beam_info(:code.which(module))
+    end
+
+    test "module that uses GenServer" do
+      bytecode =
+        compile_with_debug_info("""
+        defmodule Hologram.Test.Fixtures.Reflection.GenServerModule do
+          use GenServer
+
+          def init(arg), do: {:ok, arg}
+
+          def handle_continue(_arg, state), do: {:noreply, state}
+        end
+        """)
+
+      # The functions that the module doesn't define are the defaults of use GenServer.
+      assert %{
+               otp_callbacks: [
+                 handle_call: 3,
+                 handle_cast: 2,
+                 handle_continue: 2,
+                 handle_info: 2,
+                 init: 1,
+                 terminate: 2
+               ],
+               child_spec?: true
+             } = beam_info(bytecode)
+    end
+
+    test "module with two OTP behaviours and no child_spec/1" do
+      code = """
+      defmodule Hologram.Test.Fixtures.Reflection.TwoOtpBehavioursModule do
+        @behaviour Supervisor
+        @behaviour :gen_statem
+
+        def init(arg), do: arg
+
+        def callback_mode, do: :state_functions
+
+        def open(_type, _event, data), do: {:keep_state, data}
+      end
+      """
+
+      # The compiler warns that both behaviours define init/1.
+      {bytecode, _warnings} =
+        ExUnit.CaptureIO.with_io(:stderr, fn -> compile_with_debug_info(code) end)
+
+      assert %{otp_callbacks: [callback_mode: 0, init: 1, open: 3], child_spec?: false} =
+               beam_info(bytecode)
+    end
+
+    test "module with child_spec/1 and no OTP behaviour" do
+      assert %{otp_callbacks: [], child_spec?: true} = beam_info(:code.which(Task))
     end
 
     test "source path is the one the loaded module reports" do
@@ -520,6 +583,19 @@ defmodule Hologram.ReflectionTest do
   describe "beam_source/1" do
     test "module whose beam file exists" do
       assert beam_source(Hologram.Reflection) == :code.which(Hologram.Reflection)
+    end
+
+    test "module recompiled in memory, with object code in the code path" do
+      module = Hologram.Test.Fixtures.Reflection.Module1
+      {^module, bytecode, _beam_path} = :code.get_object_code(module)
+      {:module, ^module} = :code.load_binary(module, [], bytecode)
+
+      on_exit(fn ->
+        :code.purge(module)
+        {:module, ^module} = :code.load_file(module)
+      end)
+
+      assert beam_source(module) == bytecode
     end
 
     # Reproduces the state Phoenix's code reloader leaves behind when it purges a
@@ -1537,6 +1613,33 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
+  describe "list_own_apps/0" do
+    test "leaves out Hologram" do
+      assert list_own_apps() == []
+    end
+
+    test "lists every child application in an umbrella root" do
+      load_app_depending_on_hologram(:own_app_fixture_a)
+
+      result =
+        in_umbrella_with_deps(".", :umbrella_with_deps_fixture, [app: nil], &list_own_apps/0)
+
+      assert Enum.sort(result) == [:own_app_fixture_a, :own_app_fixture_b]
+    end
+
+    test "lists a child application and its umbrella dependencies, without its path dependencies" do
+      result =
+        in_umbrella_with_deps(
+          "apps/own_app_fixture_a",
+          :own_app_fixture_a,
+          [],
+          &list_own_apps/0
+        )
+
+      assert result == [:own_app_fixture_a, :own_app_fixture_b]
+    end
+  end
+
   describe "list_pages/0" do
     test "lists the page modules of the loaded applications, sorted by name" do
       result = list_pages()
@@ -2173,59 +2276,6 @@ defmodule Hologram.ReflectionTest do
     put_env_with_cleanup(:hologram, key, :during)
 
     assert Application.fetch_env!(:hologram, key) == :during
-  end
-
-  describe "relative_source_path/1" do
-    test "project module" do
-      assert relative_source_path(Hologram.Reflection) == "lib/hologram/reflection.ex"
-    end
-
-    test "dep module" do
-      assert relative_source_path(BeamFile) == "lib/beam_file.ex"
-    end
-
-    test "Elixir standard library module" do
-      assert relative_source_path(Enum) == "lib/enum.ex"
-    end
-
-    test "module with an unrecognized source root" do
-      code = "defmodule Hologram.Test.Fixtures.Reflection.ForeignSourceModule do end"
-
-      [{module, _bytecode}] =
-        Code.compile_string(code, "/foreign/build/machine/lib/foreign_source.ex")
-
-      on_exit(fn ->
-        :code.purge(module)
-        :code.delete(module)
-      end)
-
-      assert relative_source_path(module) == "foreign_source.ex"
-    end
-  end
-
-  describe "relative_source_path/2" do
-    test "dep module" do
-      assert relative_source_path("/proj/deps/my_dep/lib/my_dep/a.ex", "/proj") ==
-               "lib/my_dep/a.ex"
-    end
-
-    test "project module" do
-      assert relative_source_path("/proj/lib/my_app/a.ex", "/proj") == "lib/my_app/a.ex"
-    end
-
-    test "Elixir standard library module" do
-      path = "/home/runner/work/elixir/elixir/lib/elixir/lib/enum.ex"
-
-      assert relative_source_path(path, "/proj") == "lib/enum.ex"
-    end
-
-    test "unrecognized source root" do
-      assert relative_source_path("/foreign/build/machine/lib/a.ex", "/proj") == "a.ex"
-    end
-
-    test "a sibling directory whose name starts with the root's name is not the root" do
-      assert relative_source_path("/proj_other/lib/a.ex", "/proj") == "a.ex"
-    end
   end
 
   describe "root_dir/0" do

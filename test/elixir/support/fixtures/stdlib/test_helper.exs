@@ -3,4 +3,4 @@ defmodule Hologram.Test.Fixtures.Stdlib.Helper do
   def value, do: :fixture
 end
 
-ExUnit.start()
+ExUnit.start(exclude: [:left_out], include: [:brought_back])

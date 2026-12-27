@@ -105,6 +105,30 @@ defmodule HologramFeatureTests.ErrorOverlayTest do
     |> assert_has(toned("banner", ":not_a_tuple"))
   end
 
+  # The standard library runs as erlc compiled it, which keeps no clause heads, so the build adds
+  # them.
+  feature "shows the attempted clauses of a standard library function", %{session: session} do
+    expected_msg =
+      build_function_clause_error_msg("Keyword.get/3", [[a: 1], "a", nil], [
+        "def get(keywords, key, default) when is_list(keywords) and -is_atom(key)-"
+      ])
+
+    assert_client_error session, FunctionClauseError, expected_msg, fn ->
+      session
+      |> visit(ErrorOverlayPage)
+      |> click(button("No matching standard library clause"))
+    end
+
+    session
+    |> assert_has(toned("banner", "Attempted function clauses (showing 1 out of 1):"))
+    |> assert_has(
+      toned(
+        "banner",
+        "def get(keywords, key, default) when is_list(keywords) and -is_atom(key)-"
+      )
+    )
+  end
+
   feature "dismisses on the dismiss button", %{session: session} do
     session
     |> raise_error()

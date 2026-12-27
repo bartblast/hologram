@@ -557,12 +557,12 @@ defmodule Hologram.Migrator.Dev do
 
   # Applies the draft ops past the given number of them the database applied, when there are any,
   # and returns whether it applied any. The draft is rendered whole first, as finalizing it renders
-  # it, so a draft that a reset or a finalize refuses doesn't apply in parts, like a default the
-  # draft adds to its enum after a cut, which only its whole render sees. That folds it with its
-  # every check too, which the rest needs, since it's folded without the check of filled adds (see
-  # Hologram.Migrator.apply_draft_ops!/4). The indexes the ops the database applied derive are
-  # built first, and the key replacements a stopped run left finished, as before finalized
-  # migrations (see apply_finalized/4).
+  # it, so a draft that a reset or a finalize refuses doesn't apply in parts, like a backfill of an
+  # added attribute giving a value the draft deletes from its enum below, which only its whole
+  # render sees. That folds it with its every check too, which the rest needs, since it's folded
+  # without the check of filled adds (see Hologram.Migrator.apply_draft_ops!/4). The indexes the ops
+  # the database applied derive are built first, and the key replacements a stopped run left
+  # finished, as before finalized migrations (see apply_finalized/4).
   #
   # The run worked the ops out from the history it read before the migration lock, which a live
   # reload pass can change meanwhile, as by applying a finalized migration another branch's code

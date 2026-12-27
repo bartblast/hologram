@@ -8,12 +8,15 @@ defmodule Hologram.Test.StdlibSuiteTest do
   alias Hologram.Test.Fixtures.Stdlib.Helper
   alias Hologram.Test.Fixtures.Stdlib.Required
   alias Hologram.Test.Fixtures.Stdlib.SecondByName
+  alias Hologram.Test.Fixtures.Stdlib.SkippedCases
+  alias Hologram.Test.Fixtures.Stdlib.SkippedModule
   alias Hologram.Test.StdlibSuite
 
   @moduletag :skip_on_windows
   @moduletag :tmp_dir
 
   @elixir_path Path.join(@fixtures_dir, "stdlib/ex_unit_cases.exs")
+  @skipped_path Path.join(@fixtures_dir, "stdlib/skipped_cases.exs")
   @otp_path Path.join(@fixtures_dir, "stdlib/fixture_SUITE.erl")
 
   setup %{tmp_dir: tmp_dir} do
@@ -22,7 +25,18 @@ defmodule Hologram.Test.StdlibSuiteTest do
     on_exit(fn ->
       Code.delete_path(beam_dir)
 
-      for module <- [:fixture_SUITE, Evaluated, FirstByName, Helper, Required, SecondByName] do
+      for module <- [
+            :fixture_SUITE,
+            :fixture_direct,
+            :fixture_indirect,
+            Evaluated,
+            FirstByName,
+            Helper,
+            Required,
+            SecondByName,
+            SkippedCases,
+            SkippedModule
+          ] do
         :code.purge(module)
         :code.delete(module)
         :code.purge(module)
@@ -94,6 +108,75 @@ defmodule Hologram.Test.StdlibSuiteTest do
 
       assert %{modules: [FirstByName], cases: [%{module: FirstByName, name: :"test only one"}]} =
                compile_elixir!(path, beam_dir)
+    end
+
+    test "gives the tests that ExUnit's tags and the test helper leave out", %{beam_dir: beam_dir} do
+      assert compile_elixir!(@skipped_path, beam_dir).skipped == %{
+               {SkippedCases, :"test skipped"} => "due to skip tag",
+               {SkippedCases, :"test skipped with a reason"} => "my reason",
+               {SkippedCases, :"test left out"} => "due to left_out filter",
+               {SkippedCases, :"test brought back, but skipped"} => "due to skip tag",
+               {SkippedModule, :"test in a skipped module"} => "due to skip tag"
+             }
+    end
+
+    test "leaves out tests by the tags ExUnit's runner adds", %{
+      beam_dir: beam_dir,
+      tmp_dir: tmp_dir
+    } do
+      tmp_dir
+      |> Path.join("test_helper.exs")
+      |> File.write!("""
+      ExUnit.start(exclude: [test: :"test by name", test_group: :my_group, async: false])
+      """)
+
+      path = Path.join(tmp_dir, "runner_tags.exs")
+
+      # ExUnit ignores the group of a module that isn't async.
+      File.write!(path, """
+      defmodule #{inspect(FirstByName)} do
+        use ExUnit.Case, async: true
+        test "by name", do: :ok
+        test "other", do: :ok
+      end
+
+      defmodule #{inspect(SecondByName)} do
+        use ExUnit.Case, async: true, group: :my_group
+        test "by group", do: :ok
+      end
+
+      defmodule #{inspect(SkippedCases)} do
+        use ExUnit.Case, async: false, group: :my_group
+        test "by async", do: :ok
+      end
+      """)
+
+      assert compile_elixir!(path, beam_dir).skipped == %{
+               {FirstByName, :"test by name"} => "due to test filter",
+               {SecondByName, :"test by group"} => "due to test_group filter",
+               {SkippedCases, :"test by async"} => "due to async filter"
+             }
+    end
+
+    test "raises for a parameterized module, and unloads the suite", %{
+      beam_dir: beam_dir,
+      tmp_dir: tmp_dir
+    } do
+      path = Path.join(tmp_dir, "parameterized.exs")
+
+      File.write!(path, """
+      defmodule #{inspect(FirstByName)} do
+        use ExUnit.Case, parameterize: [%{a: 1}, %{a: 2}]
+        test "only one", do: :ok
+      end
+      """)
+
+      expected_message =
+        "#{inspect(FirstByName)} in #{path} is parameterized, which isn't supported"
+
+      assert_raise RuntimeError, expected_message, fn -> compile_elixir!(path, beam_dir) end
+
+      refute Code.ensure_loaded?(FirstByName)
     end
 
     test "raises with the compile error", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do
@@ -195,6 +278,23 @@ defmodule Hologram.Test.StdlibSuiteTest do
                compile_otp!(path, beam_dir)
     end
 
+    test "compiles the helpers beside the suite, but no other suite", %{
+      beam_dir: beam_dir,
+      tmp_dir: tmp_dir
+    } do
+      suite = compile_with_helpers!(tmp_dir, beam_dir)
+
+      assert %{modules: [:fixture_SUITE], helpers: [:fixture_direct, :fixture_indirect]} = suite
+
+      assert beam_dir
+             |> File.ls!()
+             |> Enum.sort() == [
+               "fixture_SUITE.beam",
+               "fixture_direct.beam",
+               "fixture_indirect.beam"
+             ]
+    end
+
     test "raises with the compile errors", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "broken_SUITE.erl")
       File.write!(path, "-module(broken_SUITE).\n-export([all/0]).\nall() -> Missing.\n")
@@ -204,6 +304,37 @@ defmodule Hologram.Test.StdlibSuiteTest do
       assert error.message ==
                "compiling #{path} failed:\n#{path}:3:10: variable 'Missing' is unbound\n"
     end
+  end
+
+  test "unload/1 purges the suite's modules and helpers", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do
+    suite = compile_with_helpers!(tmp_dir, beam_dir)
+    modules = [:fixture_SUITE, :fixture_direct, :fixture_indirect]
+
+    for module <- modules, do: Code.ensure_loaded!(module)
+
+    assert unload(suite) == :ok
+
+    for module <- modules, do: refute(Code.ensure_loaded?(module))
+  end
+
+  # The suite calls a helper and another suite. The helper calls a second one, which calls it back.
+  defp compile_with_helpers!(tmp_dir, beam_dir) do
+    sources = [
+      fixture_SUITE: "run() -> {fixture_direct:run(), other_SUITE:run()}.",
+      fixture_direct: "run() -> fixture_indirect:run().",
+      fixture_indirect: "run() -> fixture_direct:run().",
+      other_SUITE: "run() -> ok."
+    ]
+
+    for {module, source} <- sources do
+      tmp_dir
+      |> Path.join("#{module}.erl")
+      |> File.write!("-module(#{module}).\n-export([all/0, run/0]).\nall() -> [].\n#{source}\n")
+    end
+
+    tmp_dir
+    |> Path.join("fixture_SUITE.erl")
+    |> compile_otp!(beam_dir)
   end
 
   defp fixture_case(name, groups), do: %{module: :fixture_SUITE, name: name, groups: groups}

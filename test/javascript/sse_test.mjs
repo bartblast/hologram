@@ -10,6 +10,7 @@ import {
   sinon,
 } from "./support/helpers.mjs";
 
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import Batches from "../../assets/js/batches.mjs";
 import Client from "../../assets/js/client.mjs";
@@ -24,6 +25,8 @@ import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Logger from "../../assets/js/logger.mjs";
+import MountedPage from "../../assets/js/mounted_page.mjs";
+import PageUser from "../../assets/js/page_user.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
@@ -45,6 +48,7 @@ describe("Sse", () => {
   let fetchStub;
   let mockEventSource;
   let originalInstanceId;
+  let originalSwitchNumber;
   let originalWindow;
 
   const binding = (channel, cid) => Type.tuple([channel, Type.bitstring(cid)]);
@@ -142,6 +146,9 @@ describe("Sse", () => {
 
     originalInstanceId = App.instanceId;
     App.instanceId = "test-instance-id";
+
+    originalSwitchNumber = Client.switchNumber;
+    Client.switchNumber = 1_000;
   });
 
   afterEach(() => {
@@ -152,6 +159,7 @@ describe("Sse", () => {
     Hologram.dataLayer = null;
 
     App.instanceId = originalInstanceId;
+    Client.switchNumber = originalSwitchNumber;
 
     ComponentRegistry.clear();
     Replica.reset();
@@ -177,7 +185,7 @@ describe("Sse", () => {
 
       // The stream opened once a pair arrives greets with no page, so it needs no sync settings: a
       // test file before this one can leave the runtime on a page it mounted.
-      sinon.stub(Hologram, "pageModule").returns(null);
+      sinon.stub(MountedPage, "module").returns(null);
 
       Replica.offer({id: "replica-page", token: "token-page"});
       Replica.requestMint();
@@ -613,7 +621,7 @@ describe("Sse", () => {
       };
 
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       sinon.stub(Logger, "debug");
@@ -1745,14 +1753,28 @@ describe("Sse", () => {
       });
     });
 
-    it("opens the EventSource with both instance_id and handshake_id", async () => {
+    it("opens the EventSource with instance_id, handshake_id and switch_number", async () => {
       stubHandshakeResponse({handshakeId: "abc-handshake-id"});
 
       await Sse.connect();
 
       sinon.assert.calledOnceWithExactly(
         globalThis.EventSource,
-        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id",
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&switch_number=1000",
+      );
+    });
+
+    // The stream's subscriptions start from the receipts the handshake presents.
+    it("opens the EventSource with the switch number read before the handshake was sent", async () => {
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+
+      const connecting = Sse.connect();
+      Client.switchNumber = 2_000;
+      await connecting;
+
+      sinon.assert.calledOnceWithExactly(
+        globalThis.EventSource,
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&switch_number=1000",
       );
     });
 
@@ -1765,7 +1787,7 @@ describe("Sse", () => {
         protocolVersion: 1,
       };
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       stubHandshakeResponse({handshakeId: "abc-handshake-id"});
@@ -1778,7 +1800,7 @@ describe("Sse", () => {
 
       sinon.assert.calledOnceWithExactly(
         globalThis.EventSource,
-        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id",
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&switch_number=1000",
       );
 
       assert.notProperty(mockEventSource.listeners, "sync_deltas");
@@ -1792,7 +1814,7 @@ describe("Sse", () => {
         protocolVersion: 1,
       };
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       stubHandshakeResponse({handshakeId: "abc-handshake-id"});
@@ -1801,7 +1823,7 @@ describe("Sse", () => {
 
       sinon.assert.calledOnceWithExactly(
         globalThis.EventSource,
-        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_digest=0123456789abcdef",
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&switch_number=1000&data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_digest=0123456789abcdef",
       );
     });
 
@@ -1815,7 +1837,7 @@ describe("Sse", () => {
         protocolVersion: 1,
       };
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       LocalDatabase.putRow("MyApp.Task", {id: "t1", title: "held"});
@@ -1836,7 +1858,7 @@ describe("Sse", () => {
         protocolVersion: 1,
       };
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       LocalDatabase.putRow("MyApp.Task", {id: "t1", title: "held"});
@@ -1859,7 +1881,7 @@ describe("Sse", () => {
         protocolVersion: 1,
       };
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       LocalDatabase.putRow("MyApp.Task", {id: "t1", title: "held"});
@@ -1887,7 +1909,7 @@ describe("Sse", () => {
         protocolVersion: 1,
       };
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       stubHandshakeResponse({handshakeId: "abc-handshake-id"});
@@ -1901,7 +1923,7 @@ describe("Sse", () => {
 
       sinon.assert.calledWithExactly(
         globalThis.EventSource,
-        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_digest=0123456789abcdef&cursor=Nzc4LjA",
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&switch_number=1000&data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_digest=0123456789abcdef&cursor=Nzc4LjA",
       );
     });
 
@@ -2134,7 +2156,7 @@ describe("Sse", () => {
       });
 
       // The receipts are the page's, and a page mounted for the new identity holds them before
-      // any handshake under it answers (see Hologram.pageIdentityPeriod).
+      // any handshake under it answers (see PageUser.identityPeriod).
       it("reloads when a page mounted for the new identity had every receipt rejected", async () => {
         Sse.receiptsPeriod = IdentityTracker.period;
 
@@ -2149,7 +2171,7 @@ describe("Sse", () => {
       // The page stays on screen, and a receipt added for the new identity is the new identity's.
       it("reloads when a receipt added after the first handshake under it is rejected", async () => {
         // The page was mounted for the identity the tab left.
-        Hologram.pageIdentityPeriod = Sse.receiptsPeriod;
+        PageUser.identityPeriod = Sse.receiptsPeriod;
 
         try {
           stubHandshakeResponse({refreshedReceipts: Type.list()});
@@ -2164,7 +2186,7 @@ describe("Sse", () => {
 
           sinon.assert.calledOnce(globalThis.window.location.reload);
         } finally {
-          Hologram.pageIdentityPeriod = null;
+          PageUser.identityPeriod = null;
         }
       });
     });
@@ -3021,7 +3043,7 @@ describe("Sse", () => {
 
         sinon.assert.calledOnceWithExactly(
           globalThis.EventSource,
-          "/hologram/sse?instance_id=test-instance-id&handshake_id=fresh-handshake-id",
+          "/hologram/sse?instance_id=test-instance-id&handshake_id=fresh-handshake-id&switch_number=1000",
         );
       });
     });
@@ -3057,7 +3079,7 @@ describe("Sse", () => {
 
       stubHandshakeResponse();
 
-      const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
+      const scheduleStub = sinon.stub(ActionScheduler, "schedulePushed");
 
       await Sse.connect();
 
@@ -3084,7 +3106,7 @@ describe("Sse", () => {
 
       stubHandshakeResponse();
 
-      const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
+      const scheduleStub = sinon.stub(ActionScheduler, "schedulePushed");
 
       await Sse.connect();
 
@@ -3119,7 +3141,7 @@ describe("Sse", () => {
 
       stubHandshakeResponse();
 
-      const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
+      const scheduleStub = sinon.stub(ActionScheduler, "schedulePushed");
 
       await Sse.connect();
 
@@ -3163,7 +3185,7 @@ describe("Sse", () => {
 
       stubHandshakeResponse();
 
-      const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
+      const scheduleStub = sinon.stub(ActionScheduler, "schedulePushed");
 
       await Sse.connect();
 
@@ -3195,7 +3217,7 @@ describe("Sse", () => {
 
       stubHandshakeResponse();
 
-      const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
+      const scheduleStub = sinon.stub(ActionScheduler, "schedulePushed");
 
       await Sse.connect();
 
@@ -3561,11 +3583,13 @@ describe("Sse", () => {
       stubHandshakeResponse();
 
       const pageModule = Type.atom("Elixir.MyApp.Page1");
-      sinon.stub(Hologram, "pageModule").returns(pageModule);
+      sinon.stub(MountedPage, "module").returns(pageModule);
 
       const requestedPageModule = Type.atom("Elixir.MyApp.Page2");
 
-      sinon.stub(Hologram, "requestedPageModule").returns(requestedPageModule);
+      sinon
+        .stub(MountedPage, "requestedPageModule")
+        .returns(requestedPageModule);
 
       const loadingPageModule = Type.atom("Elixir.MyApp.Page3");
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
@@ -3590,7 +3614,7 @@ describe("Sse", () => {
       stubHandshakeResponse();
 
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.Page1"));
       const handleReloadStub = sinon.stub(LiveReload, "handleReload");
 

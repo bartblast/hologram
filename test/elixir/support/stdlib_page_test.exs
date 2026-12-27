@@ -5,8 +5,10 @@ defmodule Hologram.Test.StdlibPageTest do
   import Hologram.Test.StdlibPage
 
   alias Hologram.Test.BytecodeRunner
+  alias Hologram.Test.Fixtures.Stdlib.FirstByName
   alias Hologram.Test.Fixtures.Stdlib.Helper
   alias Hologram.Test.Fixtures.Stdlib.Required
+  alias Hologram.Test.Fixtures.Stdlib.SecondByName
   alias Hologram.Test.StdlibSuite
 
   @moduletag :skip_on_windows
@@ -21,7 +23,9 @@ defmodule Hologram.Test.StdlibPageTest do
 
       on_exit(fn -> StdlibSuite.unload(suite) end)
 
-      {functions_js, _runner_js} = build_and_read_scripts(suite, tmp_dir)
+      # No case makes a regex pattern, so there are no regex scripts.
+      assert [{"functions", functions_js}, {"runner", _runner_js}] =
+               build_and_read_scripts(suite, tmp_dir)
 
       for {module, name, arity} <-
             [{:fixture_SUITE, :helper, 0} | case_mfas(suite)] ++
@@ -38,16 +42,59 @@ defmodule Hologram.Test.StdlibPageTest do
 
       on_exit(fn -> StdlibSuite.unload(suite) end)
 
-      {functions_js, runner_js} = build_and_read_scripts(suite, tmp_dir)
+      scripts = build_and_read_scripts(suite, tmp_dir)
+      {"functions", functions_js} = List.first(scripts)
+      {"runner", runner_js} = List.last(scripts)
 
-      for {module, name, arity} <- [{Helper, :value, 0}, {Required, :value, 0} | case_mfas(suite)] do
-        assert defined_in_minified?(runner_js, "defineErlangFunction", module, name, arity)
+      ex_unit_mfas =
+        for module <- [FirstByName, SecondByName],
+            arity <- 0..2,
+            do: {module, :__ex_unit__, arity}
+
+      for {module, name, arity} <-
+            [{Helper, :value, 0}, {Required, :value, 0} | case_mfas(suite)] ++ ex_unit_mfas do
+        assert defined_in_minified?(functions_js, "defineErlangFunction", module, name, arity)
       end
 
-      # The suite's own modules come from bytecode only, the others from the page script.
-      refute functions_js =~ ~s'Function("Hologram.Test.Fixtures.Stdlib.'
       assert runner_js =~ ~s'defineFunctionClauseHeads("Code","ensure_compiled",1'
-      assert functions_js =~ ~s'defineElixirFunction("ExUnit.Assertions","assert",2'
+
+      # The modules that aren't the suite's come from bytecode too.
+      assert defined_in_minified?(
+               functions_js,
+               "defineErlangFunction",
+               ExUnit.Assertions,
+               :assert,
+               2
+             )
+    end
+
+    test "defines all the functions the called modules export", %{tmp_dir: tmp_dir} do
+      suite = compile_case!("ok", tmp_dir)
+
+      for {called, defined?} <- [{[], false}, {[:queue], true}] do
+        [{"functions", functions_js} | _scripts] =
+          build_and_read_scripts(%{suite | called: called}, Path.join(tmp_dir, "#{defined?}"))
+
+        for {name, arity} <- [drop_r: 1, new: 0] do
+          assert defined_in_minified?(functions_js, "defineErlangFunction", :queue, name, arity) ==
+                   defined?
+        end
+      end
+    end
+
+    test "loads the regex scripts before the runner when a case makes a pattern",
+         %{tmp_dir: tmp_dir} do
+      scripts =
+        ~s'{ok, _} = re:compile("a")'
+        |> compile_case!(tmp_dir)
+        |> build_and_read_scripts(tmp_dir)
+
+      assert Enum.map(scripts, &elem(&1, 0)) == [
+               "functions",
+               "regex_compiler",
+               "regex_engine",
+               "runner"
+             ]
     end
   end
 
@@ -130,18 +177,20 @@ defmodule Hologram.Test.StdlibPageTest do
              ]
     end
 
-    test "take a config with tuples of any size from init_per_group, but only pairs from init_per_suite",
+    test "take a config with any terms from init_per_group, but only pairs from init_per_suite",
          %{tmp_dir: tmp_dir} do
       functions_js = """
       init_per_suite: (_config) => Type.list([Type.tuple([Type.atom("my_flag")])]),
-      init_per_group: (_name, _config) => Type.list([Type.tuple([Type.atom("my_flag")])]),
+      init_per_group: (_name, _config) => Type.list([Type.tuple([Type.atom("my_flag")]), Type.atom("my_atom")]),
+      my_case: (config) => config,
       """
 
-      calls = [["openScope", nil], ["openScope", "my_group"]]
+      calls = [["openScope", nil], ["openScope", "my_group"], ["runCase", "my_case"]]
 
       assert run_calls(tmp_dir, calls, [init_per_suite: 1, init_per_group: 2], functions_js) == [
                %{"init" => {:ok, [{:my_flag}]}},
-               %{}
+               %{},
+               %{"case" => {:ok, [{:my_flag}, :my_atom]}}
              ]
     end
 
@@ -279,6 +328,23 @@ defmodule Hologram.Test.StdlibPageTest do
              ]
     end
 
+    test "doesn't run the case when init_per_testcase passes on a bare atom from init_per_group",
+         %{tmp_dir: tmp_dir} do
+      functions_js = """
+      init_per_group: (_name, _config) => Type.list([Type.atom("my_atom")]),
+      init_per_testcase: (_name, config) => config,
+      my_case: (_config) => Type.atom("ran"),
+      """
+
+      calls = [["openScope", "my_group"], ["runCase", "my_case"]]
+      callbacks = [init_per_group: 2, init_per_testcase: 2]
+
+      assert run_calls(tmp_dir, calls, callbacks, functions_js) == [
+               %{},
+               %{"init" => {:ok, [:my_atom]}}
+             ]
+    end
+
     test "reports an end_per_testcase that returns a value that isn't a term", %{tmp_dir: tmp_dir} do
       functions_js = """
       end_per_testcase: (name, _config) =>
@@ -370,7 +436,8 @@ defmodule Hologram.Test.StdlibPageTest do
 
   defp beam_dir(tmp_dir), do: Path.join(tmp_dir, "beams")
 
-  # Checks that the page sets up the list the scripts announce themselves in before it loads them.
+  # Returns the names and the sources of the page's scripts, in the order it loads them. Checks that
+  # the page sets up the list the scripts announce themselves in before it loads them.
   defp build_and_read_scripts(suite, tmp_dir) do
     static_dir = Path.join(tmp_dir, "static")
     page = build!(suite, static_dir)
@@ -380,20 +447,18 @@ defmodule Hologram.Test.StdlibPageTest do
       |> Path.join(page)
       |> File.read!()
 
-    assert [_html, functions_script, runner_script] =
-             Regex.run(
-               ~r'<script>globalThis.Hologram = {pendingScripts: \[\]};</script>\s*<script src="/(functions-\w+\.js)"></script>\s*<script src="/(runner-\w+\.js)"></script>',
-               html
-             )
+    [before_scripts | _rest] = String.split(html, "<script src=", parts: 2)
+    assert before_scripts =~ "<script>globalThis.Hologram = {pendingScripts: []};</script>"
 
-    [functions_js, runner_js] =
-      for script <- [functions_script, runner_script] do
+    for [file_name, name] <-
+          Regex.scan(~r'<script src="/((\w+)-\w+\.js)"></script>', html, capture: :all_but_first) do
+      js =
         static_dir
-        |> Path.join(script)
+        |> Path.join(file_name)
         |> File.read!()
-      end
 
-    {functions_js, runner_js}
+      {name, js}
+    end
   end
 
   defp callback_mfas(suite),
@@ -401,6 +466,23 @@ defmodule Hologram.Test.StdlibPageTest do
 
   defp case_mfas(suite),
     do: for(suite_case <- suite.cases, do: {suite_case.module, suite_case.name, 1})
+
+  # Compiles a suite with one case that has the given body.
+  defp compile_case!(body, tmp_dir) do
+    path = Path.join(tmp_dir, "fixture_SUITE.erl")
+
+    File.write!(path, """
+    -module(fixture_SUITE).
+    -export([all/0, my_case/1]).
+    all() -> [my_case].
+    my_case(_Config) -> #{body}.
+    """)
+
+    suite = StdlibSuite.compile_otp!(path, beam_dir(tmp_dir))
+    on_exit(fn -> StdlibSuite.unload(suite) end)
+
+    suite
+  end
 
   # Calls the page's functions one after another, each given as [function, name], with the config
   # [my_arg: 1] to start with, and returns the decoded steps of their answers. The suite's functions
@@ -425,7 +507,7 @@ defmodule Hologram.Test.StdlibPageTest do
     }
 
     const arg = Type.list([Type.tuple([Type.atom("my_arg"), Type.integer(1)])]);
-    const run = {callbacks: #{callbacks_js}, configs: [arg]};
+    const run = {callbacks: #{callbacks_js}, configs: [arg], kind: "otp"};
     const answers = [];
 
     for (const [functionName, name] of #{Jason.encode!(calls)}) {

@@ -1,8 +1,9 @@
 defmodule Hologram.Sync.CursorTest do
-  use Hologram.Test.BasicCase, async: true
+  use Hologram.Test.FixtureDatabaseCase, async: true
 
   import Hologram.Sync.Cursor
 
+  alias Hologram.DB.Oplog
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module3
 
@@ -63,6 +64,24 @@ defmodule Hologram.Sync.CursorTest do
     test "names the rebuild last, when there was one" do
       assert encode({1_234, 56, 789}, @sync_tokens_digest, @policy_digest, @types_digest, 12) ==
                "1234.56.789.#{@rest}.12"
+    end
+  end
+
+  describe "held_place/1" do
+    test "returns the place of an entry the log holds, under its own sync tokens" do
+      place = Oplog.place(insert_oplog_row())
+      own = Oplog.sync_tokens_digest()
+
+      assert held_place(encode(place, own, "0", "0", 0)) == place
+      assert held_place(encode(place, @sync_tokens_digest, "0", "0", 0)) == nil
+
+      {seq, transaction_id, at} = place
+      assert held_place(encode({seq, transaction_id, at + 1}, own, "0", "0", 0)) == nil
+    end
+
+    test "returns nil for what isn't a cursor" do
+      assert held_place(nil) == nil
+      assert held_place("unreadable") == nil
     end
   end
 

@@ -4,7 +4,9 @@
 #   elixir stdlib_compile.exs <test file> <beam dir>
 #
 # The beam dir gets the BEAM files, and a "modules" file with the list of the modules, as an Erlang
-# term. They are in the order they were compiled, with the ones the tracer misses at the end.
+# term. They are in the order they were compiled, with the ones the tracer misses at the end. It
+# also gets a "skipped" file with a map of the tests ExUnit wouldn't run, as {module, name}, to the
+# reasons.
 
 defmodule Hologram.Test.StdlibCompileTracer do
   @moduledoc false
@@ -72,3 +74,32 @@ modules =
 beam_dir
 |> Path.join("modules")
 |> File.write!(:erlang.term_to_binary(modules))
+
+# What ExUnit's runner does to pick the tests to run. The filters are the ones of the test helper, so
+# they're only known here.
+ex_unit_config = ExUnit.configuration()
+
+{include, exclude} =
+  ExUnit.Filters.normalize(ex_unit_config[:include], ex_unit_config[:exclude])
+
+skipped =
+  for module <- modules,
+      function_exported?(module, :__ex_unit__, 0),
+      %{async?: async?, group: group} = module.__ex_unit__(:config),
+      %{tests: tests} = module.__ex_unit__(),
+      test <- tests,
+      # ExUnit ignores the group of a module that isn't async.
+      runner_tags = %{
+        test: test.name,
+        module: module,
+        async: async?,
+        test_group: if(async?, do: group)
+      },
+      tags = Map.merge(test.tags, runner_tags),
+      {_kind, reason} <- [ExUnit.Filters.eval(include, exclude, tags, tests)],
+      into: %{},
+      do: {{module, test.name}, reason}
+
+beam_dir
+|> Path.join("skipped")
+|> File.write!(:erlang.term_to_binary(skipped))

@@ -64,6 +64,9 @@ defmodule Hologram.Component do
 
   @doc """
   Initializes the component and server structs on the server.
+
+  Don't change the logged-in user here, do it in the page's middleware or in a command. Otherwise
+  Hologram logs a warning and may render the page again, which runs every `init/3` so far twice.
   """
   @callback init(%{atom => any}, Component.t(), Server.t()) ::
               {Component.t(), Server.t()} | Component.t() | Server.t()

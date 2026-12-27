@@ -124,7 +124,8 @@ defmodule HologramFeatureTests.ControlFlow.CaseTest do
   # TODO: expect the BEAM form, %HologramFeatureTests.StructFixture1{name: "other", value: 7},
   # once client-side struct inspect is implemented (see the "TODO: inspect structs" note on
   # Interpreter.#inspectMap/2 in assets/js/interpreter.mjs). The client renders structs as
-  # plain maps for now - the same form asserted in call_graph/dynamic_dispatch_test.exs.
+  # plain maps for now - the same form asserted in call_graph/dynamic_dispatch_test.exs, with
+  # the keys in the order the client first meets their atoms, which is name before value here.
   feature "unmatched struct pattern", %{session: session} do
     assert_client_error session,
                         CaseClauseError,

@@ -1,7 +1,6 @@
 "use strict";
 
 import ERTS from "../erts.mjs";
-import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -344,30 +343,24 @@ const Erlang_Io = {
   // End _style_ansi_text/2
   // Deps: [:io._ansi_style_to_css/1, :io._apply_ansi_codes/2, :io._read_ansi_sequence/2]
 
-  // A local function of io.erl, which sends the request to the device and waits for the reply. The
-  // devices of the client are native, so they are asked directly, which works in a build without
-  // pausable execution too. The first element of the request pair tells whether to convert a binary
-  // reply of a device that doesn't know Unicode. It's never read, since it's true only for a PID of
-  // another node, which gives no reply.
-  // TODO: in #2304, compile this function instead of using its port.
+  // A local function of io.erl, which sends the request to the device and waits for the reply. Used
+  // only in a build without pausable execution, where code can't wait and no process but the root one
+  // lives, so a PID is a device, the caller itself or dead. The devices are native, so they are asked
+  // directly. With pausable execution on, OTP's function is compiled instead (see
+  // Hologram.Compiler.CompiledErlang.hand_ported_functions/2).
+  //
+  // The first element of the request pair tells whether to convert a binary reply of a device that
+  // doesn't know Unicode. It's never read, since it's true only for a PID of another node, which gives
+  // no reply.
+  // TODO: in #2304, remove this port once pausable execution is always on.
   // Start execute_request/3
   "execute_request/3": (pid, requestPair, errorTag) => {
-    const self = ERTS.scheduler?.current().pid ?? ERTS.INIT_PID;
-
-    if (Interpreter.isStrictlyEqual(pid, self)) {
+    if (Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)) {
       return Type.tuple([errorTag, Type.atom("calling_self")]);
     }
 
     if (ERTS.standardDevices.isDevice(pid)) {
       return ERTS.standardDevices.request(pid, Type.tupleGet(requestPair, 1));
-    }
-
-    // Without a scheduler no other process lives.
-    // TODO: in #2733, send the request to the process.
-    if ((ERTS.scheduler?.lookup(pid) ?? null) !== null) {
-      throw new HologramInterpreterError(
-        `output to a process like ${Interpreter.inspect(pid)} is not supported yet, only to the standard output devices`,
-      );
     }
 
     return Type.tuple([errorTag, Type.atom("terminated")]);

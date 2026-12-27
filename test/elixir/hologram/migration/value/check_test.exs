@@ -758,31 +758,6 @@ defmodule Hologram.Migration.Value.CheckTest do
     end
   end
 
-  describe "validate_enum_uses!/2, the rows of a create backfill" do
-    @create_rows %{
-      op: :create_rows,
-      entity_type: MyApp.Task,
-      enum_uses: [{"address_kind", "fresh"}],
-      line: 7,
-      member: :link,
-      nulls_only: false
-    }
-
-    test "refuses a value an earlier op adds to its type" do
-      add = %{op: :add_enum_value, enum_type: "address_kind", value: "fresh"}
-
-      assert_raise Hologram.CompileError,
-                   ~r/backfill of :link on MyApp.Task \(line 7\) uses the enum value "fresh"/,
-                   fn -> validate_enum_uses!([add, @create_rows], false) end
-    end
-
-    test "passes a value its type had" do
-      add = %{op: :add_enum_value, enum_type: "address_kind", value: "other"}
-
-      assert validate_enum_uses!([add, @create_rows], false) == :ok
-    end
-  end
-
   describe "validate_ops!/2, a constant on a relationship" do
     test "takes an id" do
       op = add_relationship(MyApp.User, optional: true, backfill: @id)

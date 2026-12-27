@@ -2,6 +2,7 @@
 
 import {
   assert,
+  clauseFunFixture,
   contextFixture,
   DEEP_NESTING,
   DEEP_TERM_SHAPES,
@@ -9,6 +10,8 @@ import {
   defineRuntimeGlobals,
   freshAtomName,
   nativeRecordFixture,
+  resetNodeTable,
+  sinon,
 } from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
@@ -17,6 +20,7 @@ import HologramInterpreterError from "../../assets/js/errors/interpreter_error.m
 import Interpreter from "../../assets/js/interpreter.mjs";
 import AtomOrder from "../../assets/js/persistent_map/atom_order.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
+import KeyHash from "../../assets/js/persistent_map/key_hash.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -68,97 +72,6 @@ describe("Type", () => {
     const expected = Type.atom("Elixir.Aaa.Bbb");
 
     assert.deepStrictEqual(result, expected);
-  });
-
-  describe("anonymousFunction()", () => {
-    it("without name and waiting body", () => {
-      ERTS.funSequence.reset();
-
-      const arity = 3;
-      const clauses = ["clause_dummy_1", "clause_dummy_2"];
-
-      const context = contextFixture({
-        vars: {a: Type.integer(1), b: Type.integer(2)},
-      });
-
-      const result = Type.anonymousFunction(arity, clauses, context);
-
-      const expected = {
-        type: "anonymous_function",
-        arity: arity,
-        asyncClauses: null,
-        capturedFunction: null,
-        capturedModule: null,
-        clauses: clauses,
-        context: context,
-        frameArity: arity,
-        name: null,
-        uniq: 1,
-        env: null,
-        index: null,
-        lambda: null,
-        newUniq: null,
-        oldIndex: null,
-        oldUniq: null,
-      };
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("with name and waiting body", () => {
-      ERTS.funSequence.reset();
-
-      const arity = 3;
-      const clauses = ["clause_dummy_1", "clause_dummy_2"];
-      const asyncClauses = ["async_clause_dummy_1", "async_clause_dummy_2"];
-
-      const context = contextFixture({
-        vars: {a: Type.integer(1), b: Type.integer(2)},
-      });
-
-      const result = Type.anonymousFunction(
-        arity,
-        clauses,
-        context,
-        "-my_fun/2-fun-0-",
-        asyncClauses,
-      );
-
-      const expected = {
-        type: "anonymous_function",
-        arity: arity,
-        asyncClauses: asyncClauses,
-        capturedFunction: null,
-        capturedModule: null,
-        clauses: clauses,
-        context: context,
-        frameArity: arity,
-        name: "-my_fun/2-fun-0-",
-        uniq: 1,
-        env: null,
-        index: null,
-        lambda: null,
-        newUniq: null,
-        oldIndex: null,
-        oldUniq: null,
-      };
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("with frame arity", () => {
-      const result = Type.anonymousFunction(
-        1,
-        ["clause_dummy"],
-        contextFixture(),
-        "-my_fun/2-fun-0-",
-        null,
-        3,
-      );
-
-      assert.strictEqual(result.arity, 1);
-      assert.strictEqual(result.frameArity, 3);
-    });
   });
 
   describe("atom()", () => {
@@ -400,6 +313,23 @@ describe("Type", () => {
     });
   });
 
+  describe("capturedModuleName()", () => {
+    it("Elixir module", () => {
+      assert.equal(Type.capturedModuleName(Type.alias("Aaa.Bbb")), "Aaa.Bbb");
+    });
+
+    it("Erlang module", () => {
+      assert.equal(Type.capturedModuleName(Type.atom("lists")), ":lists");
+    });
+
+    it("Elixir module whose name starts with a colon after the prefix", () => {
+      assert.equal(
+        Type.capturedModuleName(Type.atom("Elixir.:foo")),
+        ":Elixir.:foo",
+      );
+    });
+  });
+
   describe("charlist()", () => {
     it("converts ASCII string to list of character code points", () => {
       const result = Type.charlist("abc");
@@ -501,8 +431,6 @@ describe("Type", () => {
     const lambda = (x, y, z) => Type.tuple([x, y, z]);
 
     it("without new uniq", () => {
-      ERTS.funSequence.reset();
-
       const result = Type.compiledFunction(
         module,
         "-my_fun/1-fun-0-",
@@ -516,14 +444,10 @@ describe("Type", () => {
       const expected = {
         type: "anonymous_function",
         arity: 1,
-        asyncClauses: null,
         capturedFunction: null,
         capturedModule: null,
-        clauses: null,
-        context: {module: module, stacktrace: null, vars: {}},
-        frameArity: null,
+        context: {module: module, vars: {}},
         name: "-my_fun/1-fun-0-",
-        uniq: 1,
         asyncLambda: null,
         env: env,
         index: 2,
@@ -608,12 +532,8 @@ describe("Type", () => {
         ...newUniqArg,
       );
 
-    // Both funs get the same uniq from the sequence, so they can be compared as a whole.
     const assertSameFun = (definition, args, arity, compiledFunctionArgs) => {
-      ERTS.funSequence.reset();
       const result = Type.compiledFunctionOf(definition, ...args);
-
-      ERTS.funSequence.reset();
 
       const expected = Type.compiledFunction(
         Type.atom("compiled_function_of_test"),
@@ -875,19 +795,97 @@ describe("Type", () => {
   });
 
   // TODO: refactor test names - use the same pattern as for reference type
-  describe("encodeMapKey()", () => {
-    it("encodes boxed anonymous function value as map key", () => {
-      ERTS.funSequence.reset();
+  describe("emptyMapFor()", () => {
+    it("returns an empty map that merges references differing only by trailing zero ID words for 32 pairs", () => {
+      const map = Type.emptyMapFor(32);
+      assert.deepStrictEqual(map, Type.map());
 
-      const anonymousFunction = Type.anonymousFunction(
-        "dummyArity",
-        "dummyClauses",
-        "dummyContext",
+      const mapWithBoth = Type.mapPut(
+        Type.mapPut(map, Type.reference("a@host", 1, [5]), Type.integer(1)),
+        Type.reference("a@host", 1, [5, 0]),
+        Type.integer(2),
       );
 
-      const result = Type.encodeMapKey(anonymousFunction);
+      assert.equal(Type.mapSize(mapWithBoth), 1);
+    });
 
-      assert.equal(result, "anonymous_function(1)");
+    it("returns an empty map that keeps such references apart for 33 pairs", () => {
+      const map = Type.emptyMapFor(33);
+      assert.equal(Type.mapSize(map), 0);
+
+      const mapWithBoth = Type.mapPut(
+        Type.mapPut(map, Type.reference("a@host", 1, [5]), Type.integer(1)),
+        Type.reference("a@host", 1, [5, 0]),
+        Type.integer(2),
+      );
+
+      assert.equal(Type.mapSize(mapWithBoth), 2);
+    });
+  });
+
+  describe("encodeHashedKey()", () => {
+    const refWithWords = (idWords) =>
+      Type.reference("my_node@my_host", 1, idWords);
+
+    it("adds the term's hash to the encoded map key", () => {
+      const term = Type.tuple([Type.integer(1), Type.atom("b")]);
+
+      assert.equal(
+        Type.encodeHashedKey(term),
+        `tuple(integer(1),a1:b)#${KeyHash.hash(term)}`,
+      );
+    });
+
+    it("encodes equal terms built separately as the same key", () => {
+      const build = () =>
+        Type.map([
+          [Type.bitstring("a"), refWithWords([5, 0])],
+          [Type.float(1.5), Type.list([Type.integer(1)])],
+        ]);
+
+      assert.equal(
+        Type.encodeHashedKey(build()),
+        Type.encodeHashedKey(build()),
+      );
+    });
+
+    it("encodes references with different numbers of trailing zero ID words as different keys", () => {
+      const ref1 = refWithWords([5]);
+      const ref2 = refWithWords([5, 0]);
+
+      assert.notEqual(Type.encodeHashedKey(ref1), Type.encodeHashedKey(ref2));
+
+      assert.notEqual(
+        Type.encodeHashedKey(Type.tuple([ref1])),
+        Type.encodeHashedKey(Type.tuple([ref2])),
+      );
+    });
+  });
+
+  describe("encodeMapKey()", () => {
+    it("encodes boxed captures of the same function as the same map key", () => {
+      const context = contextFixture();
+      const capture1 = Type.functionCapture("MyModule", "my_fun", 2, context);
+
+      const capture2 = Type.functionCapture("MyModule", "my_fun", 2, context);
+
+      const expected = 'function_capture(["MyModule","my_fun",2])';
+
+      assert.equal(Type.encodeMapKey(capture1), expected);
+      assert.equal(Type.encodeMapKey(capture2), expected);
+    });
+
+    it("encodes boxed captures that differ in module, function or arity as different map keys", () => {
+      const context = contextFixture();
+
+      const encodedKeys = [
+        Type.functionCapture("MyModule", "my_fun", 2, context),
+        Type.functionCapture("OtherModule", "my_fun", 2, context),
+        Type.functionCapture("MyModule", "other_fun", 2, context),
+        Type.functionCapture("MyModule", "my_fun", 3, context),
+      ].map((capture) => Type.encodeMapKey(capture));
+
+      assert.equal(new Set(encodedKeys).size, 4);
     });
 
     it("encodes boxed atom value as map key", () => {
@@ -909,6 +907,14 @@ describe("Type", () => {
       const result = Type.encodeMapKey(float);
 
       assert.equal(result, "float(1.23)");
+    });
+
+    it("encodes boxed tuple values holding 0.0 and -0.0 as different map keys", () => {
+      const tuple1 = Type.tuple([Type.float(0.0)]);
+      const tuple2 = Type.tuple([Type.float(-0.0)]);
+
+      assert.equal(Type.encodeMapKey(tuple1), "tuple(float(0))");
+      assert.equal(Type.encodeMapKey(tuple2), "tuple(float(-0))");
     });
 
     it("encodes boxed integer value as map key", () => {
@@ -1110,6 +1116,31 @@ describe("Type", () => {
       );
     });
 
+    it("encodes boxed map values whose atoms would join the same way as different map keys", () => {
+      const map1 = Type.map([
+        [Type.atom("a"), Type.atom("b")],
+        [Type.atom("c"), Type.atom("d")],
+      ]);
+
+      const map2 = Type.map([[Type.atom("a"), Type.atom("b),atom(c):atom(d")]]);
+
+      assert.equal(Type.encodeMapKey(map1), "map(a1:a:a1:b,a1:c:a1:d)");
+
+      assert.equal(Type.encodeMapKey(map2), "map(a1:a:a17:b),atom(c):atom(d)");
+    });
+
+    it("encodes boxed map values holding tuples whose atoms would join the same way as different map keys", () => {
+      const map1 = Type.map([
+        [Type.atom("k"), Type.tuple([Type.atom("a"), Type.atom("b")])],
+      ]);
+
+      const map2 = Type.map([
+        [Type.atom("k"), Type.tuple([Type.atom("a),atom(b")])],
+      ]);
+
+      assert.notEqual(Type.encodeMapKey(map1), Type.encodeMapKey(map2));
+    });
+
     it("encodes boxed pid value as map key", () => {
       const pid = Type.pid("my_node@my_host", [11, 222, 3]);
       const result = Type.encodeMapKey(pid);
@@ -1166,7 +1197,7 @@ describe("Type", () => {
     });
 
     it("reference type", () => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
 
       const node = ERTS.nodeTable.CLIENT_NODE;
       const creation = ERTS.nodeTable.clientCreation;
@@ -1174,6 +1205,16 @@ describe("Type", () => {
       const result = Type.encodeMapKey(ref);
 
       assert.equal(result, "r0.1.2.3");
+    });
+
+    it("encodes references that differ only by trailing zero ID words as the same map key", () => {
+      const encode = (idWords) =>
+        Type.encodeMapKey(Type.reference("my_node@my_host", 1, idWords));
+
+      assert.equal(encode([5, 0]), encode([5]));
+      assert.equal(encode([5, 0, 0, 0, 0]), encode([5]));
+      assert.equal(encode([0, 0]), encode([0]));
+      assert.notEqual(encode([0, 5]), encode([5]));
     });
 
     it("encodes empty boxed tuple value as map key", () => {
@@ -1223,6 +1264,25 @@ describe("Type", () => {
         Type.encodeMapKey(Type.tuple(items)),
         Type.encodeMapKey(Type.list(items)),
       );
+    });
+
+    it("encodes boxed tuple values whose atom and integer would join the same way as different map keys", () => {
+      const tuple1 = Type.tuple([Type.atom("x"), Type.integer(1)]);
+      const tuple2 = Type.tuple([Type.atom("x),integer(1")]);
+
+      assert.equal(Type.encodeMapKey(tuple1), "tuple(a1:x,integer(1))");
+      assert.equal(Type.encodeMapKey(tuple2), "tuple(a12:x),integer(1)");
+    });
+
+    it("encodes boxed tuple values whose pids would join the same way as different map keys", () => {
+      const tuple1 = Type.tuple([
+        Type.pid("a@b", [1, 2, 3]),
+        Type.pid("c@d", [4, 5, 6]),
+      ]);
+
+      const tuple2 = Type.tuple([Type.pid("a@b),pid(4.5.6,c@d", [1, 2, 3])]);
+
+      assert.notEqual(Type.encodeMapKey(tuple1), Type.encodeMapKey(tuple2));
     });
 
     it("encodes boxed list values whose atom names would join the same way as different map keys", () => {
@@ -1395,7 +1455,7 @@ describe("Type", () => {
         );
 
       const buildCapture = (module, fun) =>
-        Type.functionCapture(module, fun, 2, "dummyClauses", {
+        Type.functionCapture(module, fun, 2, {
           module: Type.alias("MyModule"),
         });
 
@@ -1495,15 +1555,6 @@ describe("Type", () => {
           Type.encodeMapKey(buildCapture("a", 'b","c')),
         );
       });
-
-      it("encodes a closure the same way each time", () => {
-        const closure = Type.anonymousFunction(1, "dummyClauses", {
-          module: Type.alias("MyModule"),
-          vars: {},
-        });
-
-        assert.equal(Type.encodeMapKey(closure), Type.encodeMapKey(closure));
-      });
     });
   });
 
@@ -1517,6 +1568,17 @@ describe("Type", () => {
     ]);
 
     assert.deepStrictEqual(result, expected);
+  });
+
+  it("existingAtom()", () => {
+    const name = freshAtomName();
+
+    assert.isNull(Type.existingAtom(name));
+    assert.isNull(Type.existingAtom(name));
+
+    const atom = Type.atom(name);
+
+    assert.strictEqual(Type.existingAtom(name), atom);
   });
 
   describe("float()", () => {
@@ -1558,12 +1620,9 @@ describe("Type", () => {
   });
 
   it("functionCapture()", () => {
-    ERTS.funSequence.reset();
-
     const capturedModule = "MyModule";
     const capturedFunction = "my_fun";
     const arity = 2;
-    const clauses = ["clause_dummy_1", "clause_dummy_2"];
 
     const context = contextFixture({
       module: "Aaa.Bbb",
@@ -1574,21 +1633,16 @@ describe("Type", () => {
       capturedModule,
       capturedFunction,
       arity,
-      clauses,
       context,
     );
 
     const expected = {
       type: "anonymous_function",
       arity: arity,
-      asyncClauses: null,
       capturedFunction: capturedFunction,
       capturedModule: capturedModule,
-      clauses: clauses,
       context: contextFixture({module: "Aaa.Bbb", vars: {}}),
-      frameArity: null,
       name: null,
-      uniq: 1,
       env: null,
       index: null,
       lambda: null,
@@ -2610,11 +2664,7 @@ describe("Type", () => {
 
   describe("isAnonymousFunction()", () => {
     it("returns true if the term is an anonymous function", () => {
-      const term = Type.anonymousFunction(
-        "dummyArity",
-        "dummyClauses",
-        "dummyContext",
-      );
+      const term = clauseFunFixture(1, [], contextFixture());
 
       assert.isTrue(Type.isAnonymousFunction(term));
     });
@@ -2638,6 +2688,28 @@ describe("Type", () => {
       const result = Type.isAtom(arg);
 
       assert.isFalse(result);
+    });
+  });
+
+  describe("isAtomTextTooLong()", () => {
+    it("empty text", () => {
+      assert.isFalse(Type.isAtomTextTooLong(""));
+    });
+
+    it("255 ASCII characters", () => {
+      assert.isFalse(Type.isAtomTextTooLong("a".repeat(255)));
+    });
+
+    it("256 ASCII characters", () => {
+      assert.isTrue(Type.isAtomTextTooLong("a".repeat(256)));
+    });
+
+    it("255 emoji", () => {
+      assert.isFalse(Type.isAtomTextTooLong("😀".repeat(255)));
+    });
+
+    it("256 emoji", () => {
+      assert.isTrue(Type.isAtomTextTooLong("😀".repeat(256)));
     });
   });
 
@@ -3931,6 +4003,51 @@ describe("Type", () => {
       ]);
     });
 
+    describe("references that differ only by trailing zero ID words, given first", () => {
+      const ref1 = Type.reference("a@host", 1, [5]);
+      const ref2 = Type.reference("a@host", 1, [5, 0]);
+
+      const pairsWithBoth = (count) => [
+        [ref1, Type.atom("v1")],
+        [ref2, Type.atom("v2")],
+        ...Array.from({length: count - 2}, (_item, i) => [
+          Type.integer(i),
+          Type.integer(i),
+        ]),
+      ];
+
+      it("are two keys among more than 32 pairs", () => {
+        const map = Type.map(pairsWithBoth(34));
+
+        assert.equal(Type.mapSize(map), 34);
+        assert.strictEqual(Type.mapGet(map, ref1), Type.atom("v1"));
+        assert.strictEqual(Type.mapGet(map, ref2), Type.atom("v2"));
+      });
+
+      it("are one key among 32 pairs", () => {
+        const map = Type.map(pairsWithBoth(32));
+
+        assert.equal(Type.mapSize(map), 31);
+        assert.strictEqual(Type.mapGet(map, ref1), Type.atom("v2"));
+      });
+    });
+
+    it("more than 32 pairs with 32 distinct keys or fewer give the same map as the distinct pairs", () => {
+      const pairs = Array.from({length: 34}, (_item, i) => [
+        Type.integer(i % 3),
+        Type.integer(i),
+      ]);
+
+      assert.deepStrictEqual(
+        Type.map(pairs),
+        Type.map([
+          [Type.integer(0), Type.integer(33)],
+          [Type.integer(1), Type.integer(31)],
+          [Type.integer(2), Type.integer(32)],
+        ]),
+      );
+    });
+
     it("keeps keys apart whose strings would join the same way", () => {
       const key1 = Type.list([Type.bitstring("yes,sir")]);
       const key2 = Type.list([Type.bitstring("yes"), Type.bitstring("ir")]);
@@ -4325,6 +4442,13 @@ describe("Type", () => {
     assert.deepStrictEqual(Type.matchPlaceholder(), {
       type: "match_placeholder",
     });
+  });
+
+  it("maxInteger()", () => {
+    const result = Type.maxInteger();
+
+    // Compared outside of assert.equal(), which would print the whole integer on a failure
+    assert.isTrue(result === 2n ** 4_194_240n - 1n);
   });
 
   describe("maybeNormalizeNumberTerms()", () => {
@@ -4741,6 +4865,18 @@ describe("Type", () => {
     });
   });
 
+  it("registerAtoms()", () => {
+    const atom = sinon.spy(Type, "atom");
+
+    try {
+      Type.registerAtoms(["my_atom_1", "Elixir.MyModule"]);
+
+      assert.deepStrictEqual(atom.args, [["my_atom_1"], ["Elixir.MyModule"]]);
+    } finally {
+      atom.restore();
+    }
+  });
+
   describe("sharedNativeRecordDefinition()", () => {
     const atoms = (...names) => names.map((name) => Type.atom(name));
 
@@ -4797,6 +4933,43 @@ describe("Type", () => {
         Type.sharedNativeRecordDefinition(module, name, true, []),
         Type.nativeRecordDefinition(module, name, true, []),
       );
+    });
+  });
+
+  describe("significantIdWords()", () => {
+    const refWithWords = (idWords) =>
+      Type.reference("my_node@my_host", 1, idWords);
+
+    it("returns the reference's own array when the last word isn't zero", () => {
+      for (const idWords of [[5], [0, 5], [5, 0, 1]]) {
+        const ref = refWithWords(idWords);
+
+        assert.strictEqual(Type.significantIdWords(ref), ref.idWords);
+      }
+    });
+
+    it("cuts the zeros at the end", () => {
+      assert.deepStrictEqual(
+        Type.significantIdWords(refWithWords([5, 0])),
+        [5],
+      );
+
+      assert.deepStrictEqual(
+        Type.significantIdWords(refWithWords([0, 5, 0, 0])),
+        [0, 5],
+      );
+    });
+
+    it("returns no words when all of them are zero", () => {
+      assert.deepStrictEqual(Type.significantIdWords(refWithWords([0])), []);
+      assert.deepStrictEqual(Type.significantIdWords(refWithWords([0, 0])), []);
+    });
+
+    it("doesn't change the reference", () => {
+      const ref = refWithWords([5, 0, 0]);
+      Type.significantIdWords(ref);
+
+      assert.deepStrictEqual(ref.idWords, [5, 0, 0]);
     });
   });
 
@@ -4943,11 +5116,7 @@ describe("Type", () => {
 
   describe("typeOf()", () => {
     it("anonymous function", () => {
-      const term = Type.anonymousFunction(
-        "dummyArity",
-        "dummyClauses",
-        "dummyContext",
-      );
+      const term = clauseFunFixture(1, [], contextFixture());
 
       assert.equal(Type.typeOf(term), "anonymous_function");
     });
@@ -5061,6 +5230,27 @@ describe("Type", () => {
     const expected = {type: "variable_pattern", name: "test"};
 
     assert.deepStrictEqual(result, expected);
+  });
+
+  it("visitMapNodes()", () => {
+    const map = Type.map(
+      Array.from({length: 33}, (_item, i) => [
+        Type.integer(i),
+        Type.integer(i * 10),
+      ]),
+    );
+
+    const nodes = [];
+    const entries = [];
+
+    Type.visitMapNodes(
+      map,
+      (node) => nodes.push(node) > 0,
+      (_leaf, key, value) => entries.push([key, value]),
+    );
+
+    assert.strictEqual(nodes[0], map.data.root);
+    assert.deepStrictEqual(entries, Type.mapEntries(map));
   });
 
   // IMPORTANT!

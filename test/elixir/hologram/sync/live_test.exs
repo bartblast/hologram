@@ -685,6 +685,22 @@ defmodule Hologram.Sync.LiveTest do
       assert parts[nil].verdicts[PolicyModule17] == %{}
     end
 
+    test "gives every user the seq of the log's last entry, also one above the effects",
+         context do
+      project = create!(PolicyModule17, public: true)
+      batch_seq = log_batch(project, 2_000, @replica_id_1, 8)
+      last_seq = log_batch(project, 2_001, @replica_id_2, 3)
+
+      effects = [
+        effect(:update, PolicyModule17, project.id, %{"name" => "renamed"}, seq: batch_seq)
+      ]
+
+      parts = parts(effects, context.sessions, context.edges, @synced, @place)
+
+      assert parts[context.alice].log_seq == last_seq
+      assert parts[nil].log_seq == last_seq
+    end
+
     # Read with the rows, so a replica's batch with an entry above the place counts, also one
     # committed into the seqs below the effects' highest, which a save running when the effects were
     # read held, while one with entries only at or below the place doesn't.

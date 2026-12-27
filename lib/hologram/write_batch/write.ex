@@ -12,7 +12,8 @@ defmodule Hologram.WriteBatch.Write do
   #
   # The create of a row made for an older build's update says which reference of which row it was made
   # for, and the fields the batch sent, each with its stamp. The applier sets it from the rewriting,
-  # never from the wire.
+  # never from the wire. So it does the fields of such an update that win over what the row holds,
+  # each with the revision the row had of it when the batch was rewritten.
   #
   # Every field is already checked against THIS build's model by the time one of these exists, so
   # what reads it does not check again.
@@ -32,6 +33,7 @@ defmodule Hologram.WriteBatch.Write do
             op: nil,
             relationship: nil,
             same_call: false,
+            settled: %{},
             stamp: nil,
             target_id: nil
 
@@ -54,6 +56,7 @@ defmodule Hologram.WriteBatch.Write do
             :create | :update | :delete | :cancel | :add_relationship | :delete_relationship | nil,
           relationship: atom | nil,
           same_call: boolean,
+          settled: %{atom => pos_integer},
           stamp: pos_integer | nil,
           target_id: String.t() | nil
         }

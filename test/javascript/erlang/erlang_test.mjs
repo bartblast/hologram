@@ -12,6 +12,7 @@ import {
   assertCallbackCantWaitError,
   assertPortOnceInTrace,
   asyncFunFixture,
+  clauseFunFixture,
   waitingFunFixture,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
@@ -22,13 +23,17 @@ import {
   buildKeyErrorMsg,
   buildMultiArgumentErrorMsg,
   buildUndefinedFunctionErrorMsg,
+  collectGarbage,
   contextFixture,
   DEEP_NESTING,
   deepIolistFixture,
   deepTermFixture,
+  defineFunctionFixture,
   defineRuntimeGlobals,
+  freshAtomName,
   nativeRecordFixture,
   raiseWithFrames,
+  resetNodeTable,
   sinon,
   syncFunFixture,
 } from "../support/helpers.mjs";
@@ -40,6 +45,7 @@ import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import Erlang_Os from "../../../assets/js/erlang/os.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
@@ -144,6 +150,7 @@ function buildCallerFrame() {
     file: "lib/my_module.ex",
     line: 11,
     errorInfo: null,
+    site: 0,
   };
 }
 
@@ -157,6 +164,7 @@ function buildRaiserFrame() {
     file: null,
     line: null,
     errorInfo: null,
+    site: 0,
   };
 }
 
@@ -425,6 +433,11 @@ function ertsErrorFrame(functionName, args, cause = null) {
     line: null,
     errorInfo: Type.map(errorInfoData),
   };
+}
+
+// A reference of another node with the given ID words.
+function refWithWords(idWords) {
+  return Type.reference("a@host", 1, idWords);
 }
 
 describe("Erlang", () => {
@@ -1074,7 +1087,7 @@ describe("Erlang", () => {
 
     describe("function captures", () => {
       const buildCapture = (module, name, arity) =>
-        Type.functionCapture(module, name, arity, [], contextFixture());
+        Type.functionCapture(module, name, arity, contextFixture());
 
       it("Elixir function", () => {
         assertEncoded(
@@ -1138,10 +1151,6 @@ describe("Erlang", () => {
         ...initPidBytes,
       ];
 
-      beforeEach(() => {
-        ERTS.funSequence.reset();
-      });
-
       it("compiled, without env", () => {
         assertEncoded(buildCompiledFun(0, 1, []), [
           131,
@@ -1196,90 +1205,28 @@ describe("Erlang", () => {
         ]);
       });
 
-      it("interpreted, without env", () => {
-        const fun = Type.anonymousFunction(
-          2,
+      it("compiled, with numbers over 31 bits", () => {
+        const fun = Type.compiledFunction(
+          Type.atom("u"),
+          "-a/2-fun-0-",
+          0,
+          2 ** 31 + 1,
+          2 ** 31 + 1,
           [],
-          contextFixture({module: "M"}),
+          (...args) => Type.tuple(args),
         );
 
         assertEncoded(fun, [
           131,
           112,
-          ...[0, 0, 0, 73],
-          2,
-          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
-          ...[0, 0, 0, 1],
-          ...[0, 0, 0, 0],
-          ...[119, 8, 69, 108, 105, 120, 105, 114, 46, 77],
-          ...[97, 1],
-          ...[97, 1],
-          ...initPidBytes,
-        ]);
-      });
-
-      it("interpreted, with env", () => {
-        const fun = Type.anonymousFunction(
+          ...[0, 0, 0, 72],
           0,
-          [],
-          contextFixture({module: "M", vars: {x: integer1, y: atomB}}),
-        );
-
-        assertEncoded(fun, [
-          131,
-          112,
-          ...[0, 0, 0, 78],
-          0,
-          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
-          ...[0, 0, 0, 1],
-          ...[0, 0, 0, 2],
-          ...[119, 8, 69, 108, 105, 120, 105, 114, 46, 77],
-          ...[97, 1],
-          ...[97, 1],
-          ...initPidBytes,
-          ...[97, 1],
-          ...[119, 1, 98],
-        ]);
-      });
-
-      it("interpreted, with a number over 31 bits", () => {
-        ERTS.funSequence.advanceTo(2 ** 31);
-
-        const fun = Type.anonymousFunction(
-          0,
-          [],
-          contextFixture({module: "M"}),
-        );
-
-        assertEncoded(fun, [
-          131,
-          112,
-          ...[0, 0, 0, 79],
-          0,
-          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 1],
+          ...[0, 0, 0, 0, 128, 0, 0, 1, 0, 0, 0, 0, 128, 0, 0, 1],
           ...[128, 0, 0, 1],
           ...[0, 0, 0, 0],
-          ...[119, 8, 69, 108, 105, 120, 105, 114, 46, 77],
+          ...[119, 1, 117],
           ...[98, 128, 0, 0, 1],
           ...[98, 128, 0, 0, 1],
-          ...initPidBytes,
-        ]);
-      });
-
-      it("interpreted, defined outside of any module", () => {
-        const fun = Type.anonymousFunction(0, [], Interpreter.buildContext());
-
-        assertEncoded(fun, [
-          131,
-          112,
-          ...[0, 0, 0, 68],
-          0,
-          ...[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
-          ...[0, 0, 0, 1],
-          ...[0, 0, 0, 0],
-          ...[119, 3, 110, 105, 108],
-          ...[97, 1],
-          ...[97, 1],
           ...initPidBytes,
         ]);
       });
@@ -1879,6 +1826,180 @@ describe("Erlang", () => {
     });
   });
 
+  describe("_existing_atom/1", () => {
+    const existingAtom = Erlang["_existing_atom/1"];
+
+    let originalSync;
+
+    beforeEach(() => {
+      originalSync = globalThis.Hologram.sync;
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.sync = originalSync;
+    });
+
+    // Sets a data model whose second type has the given labels as the values of an enum attribute and
+    // of a derived enum field, next to fields that have no values.
+    const putModel = (enumValues, derivedValues) => {
+      globalThis.Hologram.sync = {
+        model: {
+          "MyApp.Empty": {derived: {}, enumValues: {}},
+          "MyApp.Task": {
+            derived: {
+              count: {
+                definition: {},
+                kind: "scalar",
+                type: "integer",
+                values: null,
+              },
+              owner: {definition: {}, entity: "MyApp.User", kind: "one"},
+              stage: {
+                definition: {},
+                kind: "scalar",
+                type: "enum",
+                values: derivedValues,
+              },
+            },
+            enumValues: {other: [], status: enumValues},
+          },
+        },
+      };
+    };
+
+    it("returns an atom that exists", () => {
+      const name = freshAtomName();
+      const atom = Type.atom(name);
+
+      assert.strictEqual(existingAtom(name), atom);
+    });
+
+    it("returns null if the atom doesn't exist, and doesn't make it", () => {
+      const name = freshAtomName();
+      putModel([freshAtomName()], [freshAtomName()]);
+
+      assert.isNull(existingAtom(name));
+      assert.isNull(existingAtom(name));
+      assert.isNull(Type.existingAtom(name));
+    });
+
+    it("finds the client's own node", () => {
+      const node = ERTS.nodeTable.CLIENT_NODE;
+
+      assert.strictEqual(existingAtom(node), Type.atom(node));
+    });
+
+    it("finds the node of a PID, port or reference seen so far", () => {
+      const builders = [
+        (node) => Type.pid(node, [1, 0, 5]),
+        (node) => Type.port(node, [1, 5]),
+        (node) => Type.reference(node, 5, [1, 2, 3]),
+      ];
+
+      for (const buildIdentifier of builders) {
+        const node = `${freshAtomName()}@host`;
+        assert.isNull(existingAtom(node));
+
+        buildIdentifier(node);
+        assert.isNull(Type.existingAtom(node));
+
+        const result = existingAtom(node);
+
+        assert.isNotNull(result);
+        assert.strictEqual(result, Type.atom(node));
+      }
+    });
+
+    it("returns null if there is no data model", () => {
+      for (const sync of [undefined, null]) {
+        globalThis.Hologram.sync = sync;
+
+        assert.isNull(existingAtom(freshAtomName()));
+      }
+    });
+
+    it("finds an enum value of the data model", () => {
+      const name = freshAtomName();
+      putModel(["draft", name], []);
+
+      const result = existingAtom(name);
+
+      assert.isNotNull(result);
+      assert.strictEqual(result, Type.atom(name));
+    });
+
+    it("finds a value of a derived enum field", () => {
+      const name = freshAtomName();
+      putModel([], ["draft", name]);
+
+      const result = existingAtom(name);
+
+      assert.isNotNull(result);
+      assert.strictEqual(result, Type.atom(name));
+    });
+
+    it("finds an enum value that is a module only by the module's full name", () => {
+      const label = freshAtomName("MyApp.Fresh");
+      putModel([label], []);
+
+      assert.isNull(existingAtom(label));
+
+      const result = existingAtom(`Elixir.${label}`);
+
+      assert.isNotNull(result);
+      assert.strictEqual(result, Type.atom(`Elixir.${label}`));
+    });
+
+    it("doesn't find a plain enum value by a module's name", () => {
+      const label = freshAtomName();
+      putModel([label], []);
+
+      assert.isNull(existingAtom(`Elixir.${label}`));
+    });
+  });
+
+  // The accepted options and their errors are covered by the term_to_binary/2 tests.
+  describe("_external_term_options/1", () => {
+    const externalTermOptions = Erlang["_external_term_options/1"];
+
+    it("no options", () => {
+      assert.deepStrictEqual(externalTermOptions(Type.list()), {
+        level: 0,
+        minorVersion: 2,
+        deterministic: false,
+        local: false,
+      });
+    });
+
+    it("all kinds of options", () => {
+      const opts = Type.list([
+        Type.atom("compressed"),
+        Type.tuple([Type.atom("minor_version"), integer1]),
+        Type.atom("deterministic"),
+      ]);
+
+      assert.deepStrictEqual(externalTermOptions(opts), {
+        level: 6,
+        minorVersion: 1,
+        deterministic: true,
+        local: false,
+      });
+    });
+
+    it("gives null for invalid options", () => {
+      const badLevel = Type.tuple([Type.atom("compressed"), Type.integer(10)]);
+
+      for (const opts of [
+        Type.atom("compressed"),
+        Type.list([Type.atom("bad")]),
+        Type.list([badLevel, Type.atom("compressed")]),
+        Type.list([Type.atom("local"), Type.atom("deterministic")]),
+      ]) {
+        assert.isNull(externalTermOptions(opts));
+      }
+    });
+  });
+
   describe("_local_term_hash/1", () => {
     const localTermHash = Erlang["_local_term_hash/1"];
     const seed = ERTS.localTermHashSeed;
@@ -2084,6 +2205,53 @@ describe("Erlang", () => {
       ]);
 
       assert.isNull(parseDatetime(term, 1600));
+    });
+  });
+
+  describe("_text_to_float/1", () => {
+    const textToFloat = Erlang["_text_to_float/1"];
+
+    const bytes = (text) => new TextEncoder().encode(text);
+
+    it("converts text with a point", () => {
+      assertBoxedStrictEqual(textToFloat(bytes("-1.5e3")), Type.float(-1500.0));
+    });
+
+    it("converts text with a comma", () => {
+      assertBoxedStrictEqual(textToFloat(bytes("1,5")), Type.float(1.5));
+    });
+
+    it("ignores the bytes after the first NUL, which don't have to be valid UTF-8", () => {
+      const input = Uint8Array.from([...bytes("1.5"), 0, 255, 0]);
+
+      assertBoxedStrictEqual(textToFloat(input), Type.float(1.5));
+    });
+
+    it("gives null for text that isn't a float", () => {
+      for (const text of [
+        "",
+        "1",
+        "1.",
+        ".5",
+        "1e3",
+        " 1.5",
+        "1.5,2",
+        "1.5x",
+      ]) {
+        assert.isNull(textToFloat(bytes(text)));
+      }
+    });
+
+    it("gives null for bytes that aren't valid UTF-8", () => {
+      assert.isNull(textToFloat(Uint8Array.from([...bytes("1.5"), 255])));
+    });
+
+    it("gives null for text that starts with a byte order mark", () => {
+      assert.isNull(textToFloat(bytes("\uFEFF1.5")));
+    });
+
+    it("gives null for text too large for a float", () => {
+      assert.isNull(textToFloat(bytes("1.5e400")));
     });
   });
 
@@ -2996,8 +3164,8 @@ describe("Erlang", () => {
     });
 
     it("long lists, compound items", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
-      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
+      const fun2 = clauseFunFixture(0, [], contextFixture());
       const mapA1 = Type.map([[Type.atom("a"), Type.integer(1)]]);
       const mapA2 = Type.map([[Type.atom("a"), Type.integer(2)]]);
       const nestedList = Type.list([Type.list([Type.integer(1)])]);
@@ -3039,6 +3207,25 @@ describe("Erlang", () => {
       ]);
 
       assert.deepStrictEqual(testedFun(left, right), expected);
+    });
+
+    it("long lists, references that differ only by trailing zero ID words", () => {
+      const integers = Array.from({length: 9}, (_, idx) =>
+        Type.integer(idx + 1),
+      );
+
+      const left = Type.list([
+        refWithWords([5]),
+        refWithWords([0, 5]),
+        ...integers,
+      ]);
+
+      const right = Type.list([refWithWords([5, 0]), ...integers]);
+
+      assert.deepStrictEqual(
+        testedFun(left, right),
+        Type.list([refWithWords([0, 5])]),
+      );
     });
 
     it("second list is empty", () => {
@@ -3634,26 +3821,25 @@ describe("Erlang", () => {
     });
 
     it("atom < function (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
 
       assertBoxedTrue(testedFun(atomA, fun1));
     });
 
     it("reference < function (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
       const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
 
       assertBoxedTrue(testedFun(reference, fun1));
     });
 
     it("local function < capture (always)", () => {
-      const closure = Type.anonymousFunction(0, [], contextFixture());
+      const closure = clauseFunFixture(0, [], contextFixture());
 
       const capture = Type.functionCapture(
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -3665,7 +3851,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -3673,7 +3858,6 @@ describe("Erlang", () => {
         ":lists",
         "sort",
         1,
-        [],
         contextFixture(),
       );
 
@@ -3932,6 +4116,20 @@ describe("Erlang", () => {
       assertBoxedFalse(testedFun(Type.map(), mapA1));
     });
 
+    it("references that differ only by trailing zero ID words", () => {
+      const ref = refWithWords([5]);
+
+      assertBoxedTrue(testedFun(ref, refWithWords([5, 0])));
+      assertBoxedTrue(testedFun(refWithWords([5, 0, 0, 0, 0]), ref));
+    });
+
+    it("references that differ by a non-zero ID word", () => {
+      const ref = refWithWords([5]);
+
+      assertBoxedFalse(testedFun(ref, refWithWords([0, 5])));
+      assertBoxedFalse(testedFun(refWithWords([5, 1]), ref));
+    });
+
     // TODO: reference, function, port, list, bitstring
   });
 
@@ -4099,34 +4297,33 @@ describe("Erlang", () => {
 
     it("equal tuples holding a map with function keys", () => {
       const map = Type.map([
-        [Type.anonymousFunction(0, [], contextFixture()), integer1],
-        [Type.anonymousFunction(0, [], contextFixture()), integer2],
+        [clauseFunFixture(0, [], contextFixture()), integer1],
+        [clauseFunFixture(0, [], contextFixture()), integer2],
       ]);
 
       assertBoxedTrue(testedFun(Type.tuple([map]), Type.tuple([map])));
     });
 
     it("atom =< function (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
 
       assertBoxedTrue(testedFun(atomA, fun1));
     });
 
     it("reference =< function (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
       const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
 
       assertBoxedTrue(testedFun(reference, fun1));
     });
 
     it("local function =< capture (always)", () => {
-      const closure = Type.anonymousFunction(0, [], contextFixture());
+      const closure = clauseFunFixture(0, [], contextFixture());
 
       const capture = Type.functionCapture(
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4138,7 +4335,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4146,7 +4342,6 @@ describe("Erlang", () => {
         ":lists",
         "sort",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4305,6 +4500,20 @@ describe("Erlang", () => {
 
     it("map keys that are an integer and a float of the same value", () => {
       assertBoxedFalse(testedFun(mapWithIntegerKey, mapWithFloatKey));
+    });
+
+    it("references that differ only by trailing zero ID words", () => {
+      const ref = refWithWords([5]);
+
+      assertBoxedTrue(testedFun(ref, refWithWords([5, 0])));
+      assertBoxedTrue(testedFun(refWithWords([5, 0, 0, 0, 0]), ref));
+    });
+
+    it("references that differ by a non-zero ID word", () => {
+      const ref = refWithWords([5]);
+
+      assertBoxedFalse(testedFun(ref, refWithWords([0, 5])));
+      assertBoxedFalse(testedFun(refWithWords([5, 1]), ref));
     });
 
     // TODO: reference, function, port, bitstring
@@ -4467,26 +4676,25 @@ describe("Erlang", () => {
     });
 
     it("function > atom (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
 
       assertBoxedTrue(testedFun(fun1, atomA));
     });
 
     it("function > reference (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
       const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
 
       assertBoxedTrue(testedFun(fun1, reference));
     });
 
     it("capture > local function (always)", () => {
-      const closure = Type.anonymousFunction(0, [], contextFixture());
+      const closure = clauseFunFixture(0, [], contextFixture());
 
       const capture = Type.functionCapture(
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4498,7 +4706,6 @@ describe("Erlang", () => {
         ":lists",
         "sort",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4506,7 +4713,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4680,34 +4886,33 @@ describe("Erlang", () => {
 
     it("equal tuples holding a map with function keys", () => {
       const map = Type.map([
-        [Type.anonymousFunction(0, [], contextFixture()), integer1],
-        [Type.anonymousFunction(0, [], contextFixture()), integer2],
+        [clauseFunFixture(0, [], contextFixture()), integer1],
+        [clauseFunFixture(0, [], contextFixture()), integer2],
       ]);
 
       assertBoxedTrue(testedFun(Type.tuple([map]), Type.tuple([map])));
     });
 
     it("function >= atom (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
 
       assertBoxedTrue(testedFun(fun1, atomA));
     });
 
     it("function >= reference (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
       const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
 
       assertBoxedTrue(testedFun(fun1, reference));
     });
 
     it("capture >= local function (always)", () => {
-      const closure = Type.anonymousFunction(0, [], contextFixture());
+      const closure = clauseFunFixture(0, [], contextFixture());
 
       const capture = Type.functionCapture(
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4719,7 +4924,6 @@ describe("Erlang", () => {
         ":lists",
         "sort",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4727,7 +4931,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -5036,6 +5239,35 @@ describe("Erlang", () => {
       );
     });
 
+    it("appends an element when the result has the max tuple size", () => {
+      const result = append_element(new Array(16_777_214), Type.atom("b"));
+
+      assert.equal(Type.tupleSize(result), 16_777_215);
+      assert.equal(Type.tupleGet(result, 16_777_214), Type.atom("b"));
+    });
+
+    it("raises ArgumentError if the result would be past the max tuple size", () => {
+      const tuple = new Array(16_777_215);
+      const inspect = Interpreter.inspect;
+
+      // The error's report prints the args, which takes seconds for a tuple this big.
+      const inspectStub = sinon
+        .stub(Interpreter, "inspect")
+        .callsFake((term, ...rest) =>
+          term === tuple ? "{...}" : inspect(term, ...rest),
+        );
+
+      try {
+        assertBoxedError(
+          () => append_element(tuple, Type.atom("b")),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a tuple"),
+        );
+      } finally {
+        inspectStub.restore();
+      }
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -5057,7 +5289,7 @@ describe("Erlang", () => {
   describe("apply/2", () => {
     const apply = Erlang["apply/2"];
 
-    const funNoArgs = Type.anonymousFunction(
+    const funNoArgs = clauseFunFixture(
       0,
       [
         {
@@ -5069,7 +5301,7 @@ describe("Erlang", () => {
       contextFixture(),
     );
 
-    const funSingleArg = Type.anonymousFunction(
+    const funSingleArg = clauseFunFixture(
       1,
       [
         {
@@ -5081,7 +5313,7 @@ describe("Erlang", () => {
       contextFixture(),
     );
 
-    const funMultipleArgs = Type.anonymousFunction(
+    const funMultipleArgs = clauseFunFixture(
       2,
       [
         {
@@ -5143,6 +5375,19 @@ describe("Erlang", () => {
         "ArgumentError",
         "argument error",
       );
+    });
+
+    it("raises ArgumentError if both arguments are invalid", () => {
+      for (const args of [
+        Type.atom("bad"),
+        Type.improperList([Type.integer(1), Type.integer(2)]),
+      ]) {
+        assertBoxedError(
+          () => apply(Type.atom("not_a_function"), args),
+          "ArgumentError",
+          "argument error",
+        );
+      }
     });
 
     it("raises BadArityError if arity doesn't match", () => {
@@ -5398,6 +5643,19 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises ArgumentError if both arguments are invalid", async () => {
+      for (const args of [
+        Type.atom("bad"),
+        Type.improperList([Type.integer(1), Type.integer(2)]),
+      ]) {
+        await assertBoxedErrorAsync(
+          () => apply(Type.atom("not_a_function"), args),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
     it("raises BadArityError if arity doesn't match", async () => {
       const fun = asyncFunFixture(["a", "b"], body);
       const oneArg = Type.list([Type.integer(1)]);
@@ -5625,7 +5883,7 @@ describe("Erlang", () => {
     });
 
     it("raises ArgumentError if the first argument is a map with an anonymous function under the function name", () => {
-      const anonFun = Type.anonymousFunction(
+      const anonFun = clauseFunFixture(
         0,
         [
           {
@@ -5858,6 +6116,44 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.bitstring("全息图"));
     });
 
+    it("unicode encoding", () => {
+      const unicode = Type.atom("unicode");
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("é"), unicode),
+        Type.bitstring("é"),
+      );
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("ł"), unicode),
+        Type.bitstring("ł"),
+      );
+    });
+
+    it("latin1 encoding", () => {
+      const latin1 = Type.atom("latin1");
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom(""), latin1),
+        Bitstring.fromBytes([]),
+      );
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("abc"), latin1),
+        Bitstring.fromBytes([97, 98, 99]),
+      );
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("é"), latin1),
+        Bitstring.fromBytes([233]),
+      );
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("\u0080ÿ"), latin1),
+        Bitstring.fromBytes([128, 255]),
+      );
+    });
+
     it("raises ArgumentError if the first arg is not an atom", () => {
       assertBoxedError(
         () => testedFun(Type.integer(123), encoding),
@@ -5866,12 +6162,51 @@ describe("Erlang", () => {
       );
     });
 
-    // TODO: remove this test when other encodings are implemented
-    it("raises ArgumentError if the second arg is not equal to :utf8", () => {
-      assert.throw(
-        () => testedFun(atom, Type.atom("latin1")),
-        HologramInterpreterError,
-        "encodings other than utf8 are not yet implemented in Hologram",
+    it("raises ArgumentError if the first arg is not an atom and the encoding is latin1", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(123), Type.atom("latin1")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the atom has a character above 255 and the encoding is latin1", () => {
+      for (const name of ["ł", "ał", "😀"]) {
+        assertBoxedError(
+          () => testedFun(Type.atom(name), Type.atom("latin1")),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "contains a character not expressible in latin1",
+          ),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the encoding is invalid", () => {
+      const encodings = [
+        Type.atom("abc"),
+        Type.bitstring("utf8"),
+        Type.integer(1),
+      ];
+
+      for (const invalidEncoding of encodings) {
+        assertBoxedError(
+          () => testedFun(Type.atom("ł"), invalidEncoding),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "is an invalid encoding option"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if both args are invalid", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(123), Type.atom("abc")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "is an invalid encoding option"],
+        ]),
       );
     });
 
@@ -6590,6 +6925,44 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.atom("a\uFFFD"));
     });
 
+    it("unicode encoding", () => {
+      const unicode = Type.atom("unicode");
+
+      assert.deepStrictEqual(
+        binary_to_atom(Type.bitstring("é"), unicode),
+        Type.atom("é"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_atom(Type.bitstring("ł"), unicode),
+        Type.atom("ł"),
+      );
+    });
+
+    it("latin1 encoding", () => {
+      const latin1 = Type.atom("latin1");
+
+      assert.deepStrictEqual(
+        binary_to_atom(Type.bitstring(""), latin1),
+        Type.atom(""),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_atom(Type.bitstring("ł"), latin1),
+        Type.atom("\u00C5\u0082"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_atom(Bitstring.fromBytes([233]), latin1),
+        Type.atom("é"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_atom(Bitstring.fromBytes([128, 255]), latin1),
+        Type.atom("\u0080ÿ"),
+      );
+    });
+
     it("raises ArgumentError if the first argument is a non-binary bitstring", () => {
       assertBoxedError(
         () => binary_to_atom(Type.bitstring([1, 0, 1]), encoding),
@@ -6609,6 +6982,7 @@ describe("Erlang", () => {
     it("raises ArgumentError if the first argument is not valid UTF-8", () => {
       const invalidBytes = [
         [0xff],
+        [0xe9],
         [0xc0, 0x80],
         [0xed, 0xa0, 0x80],
         [0x61, 0xc3],
@@ -6621,6 +6995,163 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
         );
       }
+    });
+
+    it("converts a binary with 255 ASCII characters", () => {
+      const text = "a".repeat(255);
+      const result = binary_to_atom(Type.bitstring(text), encoding);
+
+      assert.deepStrictEqual(result, Type.atom(text));
+    });
+
+    it("converts a binary with 255 emoji", () => {
+      const text = "😀".repeat(255);
+      const result = binary_to_atom(Type.bitstring(text), encoding);
+
+      assert.deepStrictEqual(result, Type.atom(text));
+    });
+
+    it("raises SystemLimitError if the binary has 256 ASCII characters", () => {
+      assertBoxedError(
+        () => binary_to_atom(Type.bitstring("a".repeat(256)), encoding),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises SystemLimitError if the binary has 256 emoji", () => {
+      assertBoxedError(
+        () => binary_to_atom(Type.bitstring("😀".repeat(256)), encoding),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if an invalid byte follows 254 characters", () => {
+      const bytes = [...new Array(254).fill(97), 0xff];
+
+      assertBoxedError(
+        () => binary_to_atom(Bitstring.fromBytes(bytes), encoding),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+      );
+    });
+
+    it("raises SystemLimitError if an invalid byte follows 255 characters", () => {
+      const bytes = [...new Array(255).fill(97), 0xff];
+
+      assertBoxedError(
+        () => binary_to_atom(Bitstring.fromBytes(bytes), encoding),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("counts emoji before an invalid byte as single characters", () => {
+      const emojiBytes = [0xf0, 0x9f, 0x98, 0x80];
+      const bytes = new Array(253).fill(emojiBytes).flat();
+
+      assertBoxedError(
+        () =>
+          binary_to_atom(Bitstring.fromBytes([...bytes, 97, 0xff]), encoding),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+      );
+
+      assertBoxedError(
+        () =>
+          binary_to_atom(
+            Bitstring.fromBytes([...bytes, 97, 97, 0xff]),
+            encoding,
+          ),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if the binary has 1020 invalid bytes", () => {
+      const bytes = new Array(1_020).fill(0xff);
+
+      assertBoxedError(
+        () => binary_to_atom(Bitstring.fromBytes(bytes), encoding),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+      );
+    });
+
+    it("raises SystemLimitError if the binary has 1021 invalid bytes", () => {
+      const bytes = new Array(1_021).fill(0xff);
+
+      assertBoxedError(
+        () => binary_to_atom(Bitstring.fromBytes(bytes), encoding),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("converts a binary with 255 latin1 characters", () => {
+      const binary = Bitstring.fromBytes(new Array(255).fill(233));
+      const result = binary_to_atom(binary, Type.atom("latin1"));
+
+      assert.deepStrictEqual(result, Type.atom("é".repeat(255)));
+    });
+
+    it("raises SystemLimitError if the binary has 256 latin1 characters", () => {
+      const binary = Bitstring.fromBytes(new Array(256).fill(233));
+
+      assertBoxedError(
+        () => binary_to_atom(binary, Type.atom("latin1")),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not a binary and the encoding is latin1", () => {
+      for (const term of [Type.integer(1), Type.bitstring([1, 0, 1])]) {
+        assertBoxedError(
+          () => binary_to_atom(term, Type.atom("latin1")),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a binary"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the first argument is not valid UTF-8 and the encoding is unicode", () => {
+      assertBoxedError(
+        () => binary_to_atom(Bitstring.fromBytes([233]), Type.atom("unicode")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+      );
+    });
+
+    it("raises ArgumentError if the encoding is invalid", () => {
+      const encodings = [
+        Type.atom("abc"),
+        Type.bitstring("utf8"),
+        Type.integer(1),
+      ];
+
+      for (const invalidEncoding of encodings) {
+        assertBoxedError(
+          () => binary_to_atom(Bitstring.fromBytes([233]), invalidEncoding),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            2,
+            "not one of the atoms: latin1, utf8, or unicode",
+          ),
+        );
+      }
+    });
+
+    it("raises ArgumentError if both arguments are invalid", () => {
+      assertBoxedError(
+        () => binary_to_atom(Type.integer(1), Type.atom("abc")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a binary"],
+          [2, "not one of the atoms: latin1, utf8, or unicode"],
+        ]),
+      );
     });
 
     it("error frame carries args and error_info", () => {
@@ -6645,19 +7176,67 @@ describe("Erlang", () => {
     const binary_to_existing_atom = Erlang["binary_to_existing_atom/2"];
     const encoding = Type.atom("utf8");
 
-    it("delegates to binary_to_atom/2", () => {
-      const randomStr = `${Math.random()}`;
-      const binary = Type.bitstring(randomStr);
+    it("returns an atom that exists", () => {
+      const name = freshAtomName();
+      const atom = Type.atom(name);
 
-      const result = binary_to_existing_atom(binary, encoding);
-      const expected = Erlang["binary_to_atom/2"](binary, encoding);
+      const result = binary_to_existing_atom(Type.bitstring(name), encoding);
 
-      assert.deepStrictEqual(result, expected);
+      assert.strictEqual(result, atom);
+    });
+
+    it("raises ArgumentError if the atom doesn't exist, and doesn't make it", () => {
+      const name = freshAtomName();
+
+      for (const encodingName of ["latin1", "unicode", "utf8"]) {
+        assertBoxedError(
+          () =>
+            binary_to_existing_atom(
+              Type.bitstring(name),
+              Type.atom(encodingName),
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not an already existing atom"),
+        );
+      }
+
+      assert.isNull(Type.existingAtom(name));
+    });
+
+    it("unicode encoding", () => {
+      const unicode = Type.atom("unicode");
+
+      for (const text of ["é", "ł"]) {
+        const atom = Type.atom(text);
+
+        assert.strictEqual(
+          binary_to_existing_atom(Type.bitstring(text), unicode),
+          atom,
+        );
+      }
+    });
+
+    it("latin1 encoding", () => {
+      const latin1 = Type.atom("latin1");
+
+      const cases = [
+        [Type.bitstring(""), ""],
+        [Type.bitstring("ł"), "\u00C5\u0082"],
+        [Bitstring.fromBytes([233]), "é"],
+        [Bitstring.fromBytes([128, 255]), "\u0080ÿ"],
+      ];
+
+      for (const [binary, text] of cases) {
+        const atom = Type.atom(text);
+
+        assert.strictEqual(binary_to_existing_atom(binary, latin1), atom);
+      }
     });
 
     it("raises ArgumentError if the first argument is not valid UTF-8", () => {
       const invalidBytes = [
         [0xff],
+        [0xe9],
         [0xc0, 0x80],
         [0xed, 0xa0, 0x80],
         [0x61, 0xc3],
@@ -6670,6 +7249,81 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
         );
       }
+    });
+
+    it("raises ArgumentError if the first argument has 256 characters", () => {
+      assertBoxedError(
+        () =>
+          binary_to_existing_atom(Type.bitstring("a".repeat(256)), encoding),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an already existing atom"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument has 256 latin1 characters", () => {
+      const binary = Bitstring.fromBytes(new Array(256).fill(233));
+
+      assertBoxedError(
+        () => binary_to_existing_atom(binary, Type.atom("latin1")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an already existing atom"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not a binary and the encoding is latin1", () => {
+      for (const term of [Type.integer(1), Type.bitstring([1, 0, 1])]) {
+        assertBoxedError(
+          () => binary_to_existing_atom(term, Type.atom("latin1")),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a binary"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the first argument is not valid UTF-8 and the encoding is unicode", () => {
+      assertBoxedError(
+        () =>
+          binary_to_existing_atom(
+            Bitstring.fromBytes([233]),
+            Type.atom("unicode"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+      );
+    });
+
+    it("raises ArgumentError if the encoding is invalid", () => {
+      const encodings = [
+        Type.atom("abc"),
+        Type.bitstring("utf8"),
+        Type.integer(1),
+      ];
+
+      for (const invalidEncoding of encodings) {
+        assertBoxedError(
+          () =>
+            binary_to_existing_atom(
+              Bitstring.fromBytes([233]),
+              invalidEncoding,
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            2,
+            "not one of the atoms: latin1, utf8, or unicode",
+          ),
+        );
+      }
+    });
+
+    it("raises ArgumentError if both arguments are invalid", () => {
+      assertBoxedError(
+        () => binary_to_existing_atom(Type.integer(1), Type.atom("abc")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a binary"],
+          [2, "not one of the atoms: latin1, utf8, or unicode"],
+        ]),
+      );
     });
 
     it("error frame carries args and error_info", () => {
@@ -7020,6 +7674,103 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
     });
 
+    it("with trailing NUL", () => {
+      const input = Type.bitstring("1.5e3\0");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1500.0));
+    });
+
+    it("with text after a NUL", () => {
+      const input = Type.bitstring("1.5\0x");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    it("with invalid UTF-8 after a NUL", () => {
+      const input = Bitstring.fromBytes([49, 46, 53, 0, 255]);
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    // Boundary check, passes without the NUL fix: a leading NUL leaves no text to read.
+    it("with leading NUL", () => {
+      const input = Bitstring.fromBytes([0, 49, 46, 53]);
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the NUL fix: the text after the NUL isn't joined to the text before it.
+    it("with a NUL inside the float", () => {
+      const input = Bitstring.fromBytes([49, 0, 46, 53]);
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("with comma as the decimal point", () => {
+      const input = Type.bitstring("1,5");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    it("with comma as the decimal point and an exponent", () => {
+      const input = Type.bitstring("1,5e3");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1500.0));
+    });
+
+    it("with comma as the decimal point in a negative float", () => {
+      const input = Type.bitstring("-1,5");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(-1.5));
+    });
+
+    // Boundary check, passes without the comma fix: only one decimal point is taken.
+    it("with a dot after a comma", () => {
+      const input = Type.bitstring("1,5.2");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the comma fix: only one decimal point is taken.
+    it("with a comma after a dot", () => {
+      const input = Type.bitstring("1.5,2");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the comma fix: the decimal part can't be empty.
+    it("with no digits after a comma", () => {
+      const input = Type.bitstring("1,");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -7108,6 +7859,285 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("binary_to_list", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("binary_to_list/3", () => {
+    const binary_to_list = Erlang["binary_to_list/3"];
+
+    it("converts a whole binary", () => {
+      const result = binary_to_list(
+        Type.bitstring("abc"),
+        Type.integer(1),
+        Type.integer(3),
+      );
+      const expected = Type.list([
+        Type.integer(97),
+        Type.integer(98),
+        Type.integer(99),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("converts a single byte in the middle", () => {
+      const result = binary_to_list(
+        Type.bitstring("abc"),
+        Type.integer(2),
+        Type.integer(2),
+      );
+      const expected = Type.list([Type.integer(98)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("converts the bytes up to the end of the binary", () => {
+      const result = binary_to_list(
+        Type.bitstring("abc"),
+        Type.integer(2),
+        Type.integer(3),
+      );
+      const expected = Type.list([Type.integer(98), Type.integer(99)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("converts a bytes-based binary", () => {
+      const result = binary_to_list(
+        Bitstring.fromBytes([1, 2, 255, 4]),
+        Type.integer(2),
+        Type.integer(3),
+      );
+      const expected = Type.list([Type.integer(2), Type.integer(255)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("splits a multi-byte character", () => {
+      const result = binary_to_list(
+        Type.bitstring("ał"),
+        Type.integer(2),
+        Type.integer(2),
+      );
+      const expected = Type.list([Type.integer(197)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("raises ArgumentError if the first argument is not a bitstring", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(Type.atom("abc"), Type.integer(1), Type.integer(1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is a non-binary bitstring", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring([1, 0, 1]),
+            Type.integer(1),
+            Type.integer(1),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the start is not an integer", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.atom("a"),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the start is zero", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(0),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the start is a negative big integer", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(-(2n ** 70n)),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the start is greater than the stop", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(3),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "start position greater than stop position"),
+      );
+    });
+
+    it("raises ArgumentError if the start is a big integer greater than the stop", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(2n ** 70n),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "start position greater than stop position"),
+      );
+    });
+
+    it("raises ArgumentError if the start is past the end of the binary and the stop is at the end", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(4),
+            Type.integer(3),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "start position greater than stop position"),
+      );
+    });
+
+    it("raises ArgumentError if the start and the stop are past the end of the binary", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(4),
+            Type.integer(5),
+          ),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "out of range"],
+          [3, "out of range"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError if the stop is not an integer", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(1),
+            Type.float(2.0),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the stop is zero", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(1),
+            Type.integer(0),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the stop is past the end of the binary", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(2),
+            Type.integer(4),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the stop is a big integer", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(1),
+            Type.integer(2n ** 70n),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the binary is empty and the stop is zero", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(Type.bitstring(""), Type.integer(1), Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the binary is empty and the stop is one", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(Type.bitstring(""), Type.integer(1), Type.integer(1)),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "out of range"],
+          [3, "out of range"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError if all the arguments are invalid", () => {
+      assertBoxedError(
+        () => binary_to_list(Type.atom("abc"), Type.integer(0), Type.atom("b")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a binary"],
+          [2, "out of range"],
+          [3, "not an integer"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.bitstring("abc"), Type.atom("a"), Type.integer(2)];
+      let caught;
+
+      try {
+        binary_to_list(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("binary_to_list", Type.list(args)),
       ]);
     });
   });
@@ -8003,6 +9033,65 @@ describe("Erlang", () => {
         );
       });
 
+      it("raises ArgumentError for MAP_EXT with reference keys that differ only by trailing zero ID words", () => {
+        // MAP_EXT (116) arity=2, the keys are NEWER_REFERENCE_EXT (90) of node a@host, Creation=1,
+        // ID words [5] and [5, 0]
+        const node = [119, 6, 97, 64, 104, 111, 115, 116];
+
+        const binary = Bitstring.fromBytes([
+          ...[131, 116, 0, 0, 0, 2],
+          ...[90, 0, 1, ...node, 0, 0, 0, 1, 0, 0, 0, 5, 97, 1],
+          ...[90, 0, 2, ...node, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0, 97, 2],
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("decodes a map of more than 32 pairs with reference keys that differ only by trailing zero ID words", () => {
+        // MAP_EXT (116) arity=34, the first two keys are NEWER_REFERENCE_EXT (90) of node a@host,
+        // Creation=1, ID words [5] and [5, 0], the other ones the integers from 0 to 31
+        const node = [119, 6, 97, 64, 104, 111, 115, 116];
+
+        const binary = Bitstring.fromBytes([
+          ...[131, 116, 0, 0, 0, 34],
+          ...[90, 0, 1, ...node, 0, 0, 0, 1, 0, 0, 0, 5, 97, 1],
+          ...[90, 0, 2, ...node, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0, 97, 2],
+          ...Array.from({length: 32}, (_item, i) => [97, i, 97, i]).flat(),
+        ]);
+
+        const result = binary_to_term(binary);
+
+        assert.equal(Type.mapSize(result), 34);
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.reference("a@host", 1, [5])),
+          Type.integer(1),
+        );
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.reference("a@host", 1, [5, 0])),
+          Type.integer(2),
+        );
+      });
+
+      it("raises ArgumentError for MAP_EXT of more than 32 pairs with duplicate keys", () => {
+        // MAP_EXT (116) arity=34, the keys are the integers from 0 to 32 and 0 again
+        const binary = Bitstring.fromBytes([
+          ...[131, 116, 0, 0, 0, 34],
+          ...Array.from({length: 34}, (_item, i) => [97, i % 33, 97, i]).flat(),
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
       it("decodes a map holding both 0.0 and -0.0 keys", () => {
         // :erlang.term_to_binary(%{0.0 => 1, -0.0 => 2})
         const binary = Bitstring.fromBytes([
@@ -8140,6 +9229,14 @@ describe("Erlang", () => {
 
         it("accepts 01.5", () => {
           assertBoxedStrictEqual(decodeText("01.5"), Type.float(1.5));
+        });
+
+        it("accepts 1,5", () => {
+          assertBoxedStrictEqual(decodeText("1,5"), Type.float(1.5));
+        });
+
+        it("accepts -1,5e3", () => {
+          assertBoxedStrictEqual(decodeText("-1,5e3"), Type.float(-1500.0));
         });
 
         it("ignores everything after the first NUL", () => {
@@ -8675,6 +9772,40 @@ describe("Erlang", () => {
         const expected = Type.reference("nonode@nohost", 0, [1, 2, 3]);
 
         assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+      });
+
+      // Client-only mechanics, no Elixir consistency test counterpart
+      it("keeps the native object of a decoded reference after the first reference is gone", async () => {
+        const object = {a: 1};
+
+        // Term to binary, by hand: 131 - VERSION_NUMBER, 90 - NEWER_REFERENCE_EXT, 0, 3 - number of
+        // ID words, 119 - SMALL_ATOM_UTF8_EXT, node name length, node name, creation (4 bytes), ID
+        // words (4 bytes each)
+        const binary = (() => {
+          const ref = ERTS.registerNativeObject(object);
+          const nodeName = new TextEncoder().encode(ref.node);
+          const numbers = new DataView(new ArrayBuffer(16));
+
+          [ref.creation, ...ref.idWords].forEach((number, index) =>
+            numbers.setUint32(index * 4, number),
+          );
+
+          return Bitstring.fromBytes([
+            131,
+            90,
+            0,
+            3,
+            119,
+            nodeName.length,
+            ...nodeName,
+            ...new Uint8Array(numbers.buffer),
+          ]);
+        })();
+
+        const copy = await binary_to_term(binary);
+        await collectGarbage();
+
+        assert.strictEqual(ERTS.nativeObjectRegistry.get(copy), object);
       });
 
       it("raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node", () => {
@@ -9857,20 +10988,6 @@ describe("Erlang", () => {
           Uint8Array.from(expected),
         );
       });
-
-      // Such funs are encoded with their uniq as the index and the old uniq, so no lambda has them.
-      it("decodes a fun of the Elixir-to-JS compiler as a fun without code", () => {
-        const fun = Type.anonymousFunction(
-          1,
-          [],
-          contextFixture({module: "M"}),
-        );
-
-        const result = binary_to_term(Erlang["term_to_binary/1"](fun));
-
-        assert.strictEqual(result.lambda, Interpreter.PENDING_LAMBDA);
-        assert.isFalse(Interpreter.isEqual(result, fun));
-      });
     });
 
     describe("native records", () => {
@@ -10787,6 +11904,392 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
+
+      it("error frame carries args and error_info", () => {
+        const args = [Bitstring.fromBytes([1])];
+
+        assert.deepStrictEqual(
+          catchError(() => binary_to_term(...args)).stacktrace,
+          [ertsErrorFrame("binary_to_term", Type.list(args))],
+        );
+      });
+    });
+  });
+
+  describe("binary_to_term/2", () => {
+    // The decoding itself is covered by the binary_to_term/1 tests.
+
+    const binary_to_term = Erlang["binary_to_term/2"];
+
+    const safe = Type.atom("safe");
+    const used = Type.atom("used");
+
+    const decode = (bytes, opts) =>
+      binary_to_term(Bitstring.fromBytes(bytes), Type.list(opts));
+
+    const assertUsed = (bytes, term, usedBytes) => {
+      assertBoxedStrictEqual(
+        decode(bytes, [used]),
+        Type.tuple([term, Type.integer(usedBytes)]),
+      );
+    };
+
+    const assertError = (args, message) => {
+      assertBoxedError(() => binary_to_term(...args), "ArgumentError", message);
+    };
+
+    // <<97, 1, 9, 9, 9>> compressed with :zlib.compress/1
+    const compressed = [
+      131, 80, 0, 0, 0, 5, 120, 156, 75, 100, 228, 228, 228, 4, 0, 2, 36, 0,
+      126,
+    ];
+
+    it("no options", () => {
+      assertBoxedStrictEqual(decode([131, 97, 42, 99], []), Type.integer(42));
+    });
+
+    describe("used", () => {
+      it("plain term", () => {
+        assertUsed([131, 97, 42], Type.integer(42), 3);
+      });
+
+      it("nested term", () => {
+        // :erlang.term_to_binary({1, "ab"})
+        assertUsed(
+          [131, 104, 2, 97, 1, 109, 0, 0, 0, 2, 97, 98],
+          Type.tuple([Type.integer(1), Type.bitstring("ab")]),
+          12,
+        );
+      });
+
+      it("doesn't count the bytes after the term", () => {
+        assertUsed([131, 97, 42, 99, 99, 99], Type.integer(42), 3);
+      });
+
+      it("compressed term", () => {
+        // <<97, 1>> compressed with :zlib.compress/1
+        assertUsed(
+          [131, 80, 0, 0, 0, 2, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99],
+          Type.integer(1),
+          16,
+        );
+      });
+
+      it("doesn't count the bytes after the compressed data", () => {
+        assertUsed(
+          [
+            131, 80, 0, 0, 0, 2, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99, 122,
+            122,
+          ],
+          Type.integer(1),
+          16,
+        );
+      });
+
+      it("counts the whole compressed data when it has bytes after the term", () => {
+        assertUsed([...compressed, 122, 122], Type.integer(1), 19);
+      });
+
+      it("repeated", () => {
+        assertBoxedStrictEqual(
+          decode([131, 97, 42], [used, used]),
+          Type.tuple([Type.integer(42), Type.integer(3)]),
+        );
+      });
+    });
+
+    describe("safe", () => {
+      it("alone", () => {
+        assertBoxedStrictEqual(decode([131, 97, 42], [safe]), Type.integer(42));
+      });
+
+      it("with used", () => {
+        assertBoxedStrictEqual(
+          decode([131, 97, 42], [safe, used]),
+          Type.tuple([Type.integer(42), Type.integer(3)]),
+        );
+      });
+
+      // SMALL_ATOM_UTF8_EXT
+      const atomBytes = (name) => {
+        const nameBytes = ERTS.utf8Encoder.encode(name);
+
+        return [119, nameBytes.length, ...nameBytes];
+      };
+
+      const assertRefused = (bytes, opts = [safe]) => {
+        assertError(
+          [Bitstring.fromBytes(bytes), Type.list(opts)],
+          buildArgumentErrorMsg(
+            1,
+            "invalid or unsafe external representation of a term",
+          ),
+        );
+      };
+
+      it("atoms that exist", () => {
+        const name = freshAtomName();
+        const atom = Type.atom(name);
+
+        assert.strictEqual(decode([131, ...atomBytes(name)], [safe]), atom);
+
+        assertBoxedStrictEqual(
+          decode([131, 104, 2, ...atomBytes(name), 97, 1], [safe]),
+          Type.tuple([atom, integer1]),
+        );
+      });
+
+      it("refuses an atom that doesn't exist, and doesn't make it", () => {
+        const name = freshAtomName();
+
+        assertRefused([131, ...atomBytes(name)]);
+        assertRefused([131, ...atomBytes(name)], [safe, used]);
+        assertRefused([131, 104, 2, 97, 1, ...atomBytes(name)]);
+
+        assert.isNull(Type.existingAtom(name));
+      });
+
+      it("refuses an atom that doesn't exist in each atom format", () => {
+        const name = freshAtomName();
+        const nameBytes = [...ERTS.utf8Encoder.encode(name)];
+
+        assertRefused([131, 100, 0, nameBytes.length, ...nameBytes]);
+        assertRefused([131, 115, nameBytes.length, ...nameBytes]);
+        assertRefused([131, 118, 0, nameBytes.length, ...nameBytes]);
+        assertRefused([131, 119, nameBytes.length, ...nameBytes]);
+
+        assert.isNull(Type.existingAtom(name));
+      });
+
+      it("makes an atom that doesn't exist without the option", () => {
+        const name1 = freshAtomName();
+        const name2 = freshAtomName();
+
+        const result1 = decode([131, ...atomBytes(name1)], []);
+        const result2 = Erlang["binary_to_term/1"](
+          Bitstring.fromBytes([131, ...atomBytes(name2)]),
+        );
+
+        assert.strictEqual(result1, Type.existingAtom(name1));
+        assert.strictEqual(result2, Type.existingAtom(name2));
+      });
+
+      it("refuses an external fun whose module or function doesn't exist as an atom", () => {
+        const known = atomBytes("lists");
+        const unknown = atomBytes(freshAtomName());
+        Type.atom("lists");
+
+        assertRefused([131, 113, ...unknown, ...known, 97, 2]);
+        assertRefused([131, 113, ...known, ...unknown, 97, 2]);
+      });
+
+      // The BEAM refuses it, as no such function exists.
+      it("accepts an external fun of atoms that exist, whose function doesn't exist", () => {
+        Type.atom("lists");
+        Type.atom("map");
+
+        const result = decode(
+          [131, 113, ...atomBytes("lists"), ...atomBytes("map"), 97, 77],
+          [safe],
+        );
+
+        assert.equal(result.capturedModule, ":lists");
+        assert.equal(result.capturedFunction, "map");
+        assert.equal(result.arity, 77);
+      });
+
+      it("refuses a PID, port or reference whose node doesn't exist as an atom", () => {
+        const node = atomBytes(`${freshAtomName()}@host`);
+
+        assertRefused([131, 88, ...node, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5]);
+
+        assertRefused([
+          131,
+          120,
+          ...node,
+          ...[0, 0, 0, 0, 0, 0, 0, 1],
+          ...[0, 0, 0, 5],
+        ]);
+
+        assertRefused([131, 90, 0, 1, ...node, 0, 0, 0, 5, 0, 0, 0, 1]);
+      });
+
+      it("accepts a PID of the client itself", () => {
+        const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+          1,
+          0,
+          ERTS.nodeTable.clientCreation,
+        ]);
+
+        const binary = Erlang["term_to_binary/1"](pid);
+
+        assertBoxedStrictEqual(binary_to_term(binary, Type.list([safe])), pid);
+      });
+
+      // The bytes are written by hand, as term_to_binary/1 would make the node's atom.
+      it("accepts a PID, port or reference whose node the client knows only from an identifier", () => {
+        const node1 = `${freshAtomName()}@host`;
+        const node2 = `${freshAtomName()}@host`;
+        const node3 = `${freshAtomName()}@host`;
+
+        const pid = Type.pid(node1, [1, 0, 5]);
+        const port = Type.port(node2, [1, 5]);
+        const ref = Type.reference(node3, 5, [1]);
+
+        for (const node of [node1, node2, node3]) {
+          assert.isNull(Type.existingAtom(node));
+        }
+
+        assertBoxedStrictEqual(
+          decode(
+            [131, 88, ...atomBytes(node1), 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5],
+            [safe],
+          ),
+          pid,
+        );
+
+        assertBoxedStrictEqual(
+          decode(
+            [131, 120, ...atomBytes(node2), 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 5],
+            [safe],
+          ),
+          port,
+        );
+
+        assertBoxedStrictEqual(
+          decode(
+            [131, 90, 0, 1, ...atomBytes(node3), 0, 0, 0, 5, 0, 0, 0, 1],
+            [safe],
+          ),
+          ref,
+        );
+      });
+
+      it("refuses a fun whose module doesn't exist as an atom", () => {
+        const known = atomBytes("lists");
+        const unknown = atomBytes(freshAtomName());
+        Type.atom("lists");
+
+        // NEW_FUN_EXT with no free vars, and a PID_EXT at the end
+        const funBytes = (module) => [
+          ...[131, 112, 0, 0, 0, 0, 1],
+          ...new Array(16).fill(0),
+          ...[0, 0, 0, 0, 0, 0, 0, 0],
+          ...module,
+          ...[97, 0, 97, 0],
+          ...[103, ...known, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+        ];
+
+        assert.equal(decode(funBytes(known), [safe]).arity, 1);
+        assertRefused(funBytes(unknown));
+      });
+
+      it("refuses a native record whose module, name or field doesn't exist as an atom", () => {
+        const known = atomBytes("lists");
+        const unknown = atomBytes(freshAtomName());
+        Type.atom("lists");
+
+        assertRefused([131, 67, 0, 0, 0, 0, 0, ...unknown, ...known]);
+        assertRefused([131, 67, 0, 0, 0, 0, 0, ...known, ...unknown]);
+
+        assertRefused([
+          ...[131, 67, 0, 0, 0, 1, 0],
+          ...known,
+          ...known,
+          ...unknown,
+          ...[97, 1],
+        ]);
+      });
+    });
+
+    describe("errors", () => {
+      const valid = Bitstring.fromBytes([131, 97, 42]);
+
+      it("options not a list", () => {
+        assertError([valid, used], buildArgumentErrorMsg(2, "not a list"));
+      });
+
+      it("options not a proper list", () => {
+        assertError(
+          [valid, Type.improperList([used, atomA])],
+          buildArgumentErrorMsg(2, "not a proper list"),
+        );
+      });
+
+      it("invalid option", () => {
+        for (const opt of [
+          Type.tuple([used, Type.boolean(true)]),
+          Type.atom("unsafe"),
+        ]) {
+          assertError(
+            [valid, Type.list([opt])],
+            buildArgumentErrorMsg(2, "invalid option in list"),
+          );
+        }
+      });
+
+      it("checks the options before the binary's content", () => {
+        assertError(
+          [Bitstring.fromBytes([1]), Type.list([atomA])],
+          buildArgumentErrorMsg(2, "invalid option in list"),
+        );
+      });
+
+      it("invalid option next to a non-binary", () => {
+        assertError(
+          [atomA, Type.list([atomA])],
+          "errors were found at the given arguments:\n\n  * 1st argument: not a binary\n  * 2nd argument: invalid option in list\n",
+        );
+      });
+
+      it("not a binary", () => {
+        for (const term of [atomA, Bitstring.fromBits([1, 0, 1])]) {
+          assertError(
+            [term, Type.list([used])],
+            buildArgumentErrorMsg(1, "not a binary"),
+          );
+        }
+      });
+
+      it("invalid content", () => {
+        for (const bytes of [[], [1], [131], [131, 80, 0, 0, 0, 2, 1]]) {
+          assertError(
+            [Bitstring.fromBytes(bytes), Type.list([used])],
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        }
+      });
+
+      it("invalid content with safe", () => {
+        assertError(
+          [Bitstring.fromBytes([1]), Type.list([safe])],
+          buildArgumentErrorMsg(
+            1,
+            "invalid or unsafe external representation of a term",
+          ),
+        );
+      });
+
+      it("error frame carries args and error_info", () => {
+        const args = [Bitstring.fromBytes([1]), Type.list([used])];
+
+        assert.deepStrictEqual(
+          catchError(() => binary_to_term(...args)).stacktrace,
+          [ertsErrorFrame("binary_to_term", Type.list(args))],
+        );
+      });
+
+      it("error frame carries the cause for invalid options", () => {
+        const args = [Bitstring.fromBytes([1]), Type.list([atomA])];
+
+        assert.deepStrictEqual(
+          catchError(() => binary_to_term(...args)).stacktrace,
+          [ertsErrorFrame("binary_to_term", Type.list(args), "badopt")],
+        );
+      });
     });
   });
 
@@ -10827,6 +12330,82 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("bit_size", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("bitstring_to_list/1", () => {
+    const bitstring_to_list = Erlang["bitstring_to_list/1"];
+
+    it("bytes-based binary", () => {
+      const result = bitstring_to_list(Bitstring.fromBytes([1, 2, 255]));
+
+      assertBoxedStrictEqual(
+        result,
+        Type.list([integer1, integer2, Type.integer(255)]),
+      );
+    });
+
+    it("text-based binary", () => {
+      const result = bitstring_to_list(Type.bitstring("ał"));
+
+      assertBoxedStrictEqual(
+        result,
+        Type.list([Type.integer(97), Type.integer(197), Type.integer(130)]),
+      );
+    });
+
+    it("empty binary", () => {
+      const result = bitstring_to_list(Type.bitstring(""));
+
+      assertBoxedStrictEqual(result, Type.list());
+    });
+
+    it("whole bytes and leftover bits", () => {
+      const result = bitstring_to_list(Bitstring.fromBytes([1, 2, 0x50], 4));
+
+      assertBoxedStrictEqual(
+        result,
+        Type.list([integer1, integer2, Type.bitstring([0, 1, 0, 1])]),
+      );
+    });
+
+    it("only leftover bits", () => {
+      const result = bitstring_to_list(Type.bitstring([1, 0, 1]));
+
+      assertBoxedStrictEqual(result, Type.list([Type.bitstring([1, 0, 1])]));
+    });
+
+    it("part of a bitstring that starts in the middle of a byte", () => {
+      const bitstring = Bitstring.fromBytes([0xf0, 0x1a, 0xbc]);
+      const result = bitstring_to_list(Bitstring.takeChunk(bitstring, 4, 15));
+
+      // 0x01, then the first 7 bits of 0xab
+      assertBoxedStrictEqual(
+        result,
+        Type.list([integer1, Type.bitstring([1, 0, 1, 0, 1, 0, 1])]),
+      );
+    });
+
+    it("raises ArgumentError if the argument is not a bitstring", () => {
+      assertBoxedError(
+        () => bitstring_to_list(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a bitstring"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        bitstring_to_list(atomAbc);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("bitstring_to_list", Type.list([atomAbc])),
       ]);
     });
   });
@@ -13591,6 +15170,22 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
     });
 
+    // Client-only test with no Elixir consistency twin - a stacktrace doesn't
+    // show the site.
+    it("keeps the caller's site on the raising frame", () => {
+      CallStack.push({...buildCallerFrame(), site: 3});
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.equal(caught.stacktrace[0].site, 3);
+    });
+
     // Client-only test with no Elixir consistency twin - the raiser is an extra
     // argument that only compiled code passes.
     it("names the raising frame after the raiser when the call stack is empty", () => {
@@ -13770,9 +15365,181 @@ describe("Erlang", () => {
       ]);
     });
 
+    it("uses the last error_info when several are given", () => {
+      CallStack.push(buildCallerFrame());
+
+      const errorInfo = Type.map([[Type.atom("b"), Type.integer(1)]]);
+
+      const options = Type.list([
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+        Type.tuple([Type.atom("error_info"), errorInfo]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...buildCallerFrame(), errorInfo},
+      ]);
+    });
+
     it("ignores options other than error_info", () => {
       CallStack.push(buildCallerFrame());
       const options = Type.list([Type.atom("my_option")]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores tuples other than error_info", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([Type.atom("bad"), Type.atom("tuple")]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info that is not a map", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([Type.atom("error_info"), Type.atom("not_map")]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info given before an invalid option", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+        Type.atom("bad"),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info given after an invalid option", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.atom("bad"),
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info given before error_info that is not a map", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+        Type.tuple([Type.atom("error_info"), Type.atom("not_map")]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info given after error_info that is not a map", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.list([
+        Type.tuple([Type.atom("error_info"), Type.atom("not_map")]),
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+      ]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
+    });
+
+    it("ignores error_info in an improper list", () => {
+      CallStack.push(buildCallerFrame());
+
+      const options = Type.improperList([
+        Type.tuple([
+          Type.atom("error_info"),
+          Type.map([[Type.atom("a"), Type.integer(1)]]),
+        ]),
+        Type.atom("x"),
+      ]);
 
       let caught;
 
@@ -13945,6 +15712,7 @@ describe("Erlang", () => {
           file: null,
           line: null,
           errorInfo: null,
+          site: 0,
         },
       ]);
     });
@@ -14814,6 +16582,109 @@ describe("Erlang", () => {
         HologramInterpreterError,
         "client processes need pausable execution, which is off",
       );
+    });
+  });
+
+  describe("external_size/1", () => {
+    // The encoding itself is covered by the _encode_external_term/2 tests.
+
+    const external_size = Erlang["external_size/1"];
+
+    it("small term", () => {
+      assertBoxedStrictEqual(external_size(integer1), Type.integer(3));
+    });
+
+    it("nested term", () => {
+      const term = Type.tuple([
+        Type.float(1.5),
+        Type.bitstring("a".repeat(200)),
+      ]);
+
+      assertBoxedStrictEqual(external_size(term), Type.integer(217));
+    });
+  });
+
+  describe("external_size/2", () => {
+    const external_size = Erlang["external_size/2"];
+
+    const compressed = Type.atom("compressed");
+    const local = Type.atom("local");
+
+    const option = (name, value) =>
+      Type.tuple([Type.atom(name), Type.integer(value)]);
+
+    const term = Type.tuple([Type.float(1.5), Type.bitstring("a".repeat(200))]);
+
+    const assertSize = (opts, expected) =>
+      assertBoxedStrictEqual(
+        external_size(term, Type.list(opts)),
+        Type.integer(expected),
+      );
+
+    it("no options", () => {
+      assertSize([], 217);
+    });
+
+    it("compressed doesn't change the size", () => {
+      assertSize([compressed], 217);
+      assertSize([option("compressed", 9)], 217);
+    });
+
+    it("compressed with minor_version 0", () => {
+      assertSize([compressed, option("minor_version", 0)], 240);
+    });
+
+    it("deterministic", () => {
+      assertSize([Type.atom("deterministic")], 217);
+    });
+
+    it("local", () => {
+      assertSize([local], 222);
+    });
+
+    describe("error handling", () => {
+      const assertBadOptions = (opts, message) =>
+        assertBoxedError(
+          () => external_size(integer1, opts),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, message),
+        );
+
+      for (const [name, opts] of [
+        ["unknown atom", [Type.atom("bad")]],
+        ["deterministic with local", [Type.atom("deterministic"), local]],
+        ["minor version above 2", [option("minor_version", 3)]],
+        ["compression level above 9", [option("compressed", 10)]],
+        ["compression level below 0", [option("compressed", -1)]],
+        [
+          "a tuple of another size",
+          [Type.tuple([Type.atom("minor_version"), integer1, integer2])],
+        ],
+      ]) {
+        it(`raises ArgumentError on ${name}`, () => {
+          assertBadOptions(Type.list(opts), "invalid option in list");
+        });
+      }
+
+      it("raises ArgumentError if the options are not a list", () => {
+        assertBadOptions(compressed, "not a list");
+      });
+
+      it("raises ArgumentError if the options are an improper list", () => {
+        assertBadOptions(
+          Type.improperList([compressed, local]),
+          "not a proper list",
+        );
+      });
+
+      it("error frame carries args and error_info", () => {
+        const args = [integer1, Type.list([Type.atom("bad")])];
+
+        assert.deepStrictEqual(
+          catchError(() => external_size(...args)).stacktrace,
+          [ertsErrorFrame("external_size", Type.list(args))],
+        );
+      });
     });
   });
 
@@ -16459,6 +18330,7 @@ describe("Erlang", () => {
       "name",
       "arity",
       "env",
+      "refc",
       "type",
     ];
 
@@ -16484,19 +18356,15 @@ describe("Erlang", () => {
         name: Type.atom(name),
         arity: Type.integer(arity),
         env: Type.list(),
+        refc: Type.atom("undefined"),
         type: Type.atom("external"),
       });
-
-    beforeEach(() => {
-      ERTS.funSequence.reset();
-    });
 
     it("external function, arity 0", () => {
       const fun = Type.functionCapture(
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_0",
         0,
-        [],
         contextFixture(),
       );
 
@@ -16513,7 +18381,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_1",
         1,
-        [],
         contextFixture(),
       );
 
@@ -16530,7 +18397,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_2",
         2,
-        [],
         contextFixture(),
       );
 
@@ -16543,31 +18409,20 @@ describe("Erlang", () => {
     });
 
     it("external function, Erlang module", () => {
-      const fun = Type.functionCapture(
-        ":erlang",
-        "abs",
-        1,
-        [],
-        contextFixture(),
-      );
+      const fun = Type.functionCapture(":erlang", "abs", 1, contextFixture());
 
       assertExternalItems(fun, Type.atom("erlang"), "abs", 1);
     });
 
     it("local function, arity 0, empty env", () => {
-      const fun = Type.anonymousFunction(
-        0,
-        [
-          {
-            params: (_context) => [],
-            guards: [],
-            body: (_context) => Type.integer(123),
-          },
-        ],
-        contextFixture({
-          module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
-        }),
+      const fun = Type.compiledFunction(
+        Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
         "-test fun_info/2 local function, arity 0, empty env/1-fun-0-",
+        0,
+        0,
+        1,
+        [],
+        () => Type.integer(123),
       );
 
       assertItems(fun, {
@@ -16575,40 +18430,34 @@ describe("Erlang", () => {
         module: Type.alias(
           "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         ),
-        new_index: Type.integer(1),
+        new_index: Type.integer(0),
         new_uniq: Type.bitstring([
           Type.bitstringSegment(Type.integer(1), {
             type: "integer",
             size: Type.integer(128),
           }),
         ]),
-        index: Type.integer(1),
+        index: Type.integer(0),
         uniq: Type.integer(1),
         name: Type.atom(
           "-test fun_info/2 local function, arity 0, empty env/1-fun-0-",
         ),
         arity: Type.integer(0),
         env: Type.list(),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
 
     it("local function, arity 1, closure reference", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.variablePattern("x")],
-            guards: [],
-            body: (context) =>
-              Erlang["+/2"](context.vars.x, context.vars.my_var),
-          },
-        ],
-        contextFixture({
-          module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
-          vars: {my_var: Type.integer(123)},
-        }),
+      const fun = Type.compiledFunction(
+        Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
         "-test fun_info/2 local function, arity 1, closure reference/1-fun-0-",
+        1,
+        0,
+        1,
+        [Type.integer(123)],
+        (x, myVar) => Erlang["+/2"](x, myVar),
       );
 
       assertItems(fun, {
@@ -16616,49 +18465,35 @@ describe("Erlang", () => {
         module: Type.alias(
           "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         ),
-        new_index: Type.integer(1),
+        new_index: Type.integer(0),
         new_uniq: Type.bitstring([
           Type.bitstringSegment(Type.integer(1), {
             type: "integer",
             size: Type.integer(128),
           }),
         ]),
-        index: Type.integer(1),
+        index: Type.integer(0),
         uniq: Type.integer(1),
         name: Type.atom(
           "-test fun_info/2 local function, arity 1, closure reference/1-fun-0-",
         ),
         arity: Type.integer(1),
         env: Type.list([Type.integer(123)]),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
 
     it("local function, arity 2, multiple closure references", () => {
-      const fun = Type.anonymousFunction(
-        2,
-        [
-          {
-            params: (_context) => [
-              Type.variablePattern("x"),
-              Type.variablePattern("y"),
-            ],
-            guards: [],
-            body: (context) =>
-              Erlang["+/2"](
-                Erlang["+/2"](
-                  Erlang["+/2"](context.vars.x, context.vars.y),
-                  context.vars.var_a,
-                ),
-                context.vars.var_b,
-              ),
-          },
-        ],
-        contextFixture({
-          module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
-          vars: {var_a: Type.integer(10), var_b: Type.integer(20)},
-        }),
+      const fun = Type.compiledFunction(
+        Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
         "-test fun_info/2 local function, arity 2, multiple closure references/1-fun-0-",
+        2,
+        0,
+        1,
+        [Type.integer(10), Type.integer(20)],
+        (x, y, varA, varB) =>
+          Erlang["+/2"](Erlang["+/2"](Erlang["+/2"](x, y), varA), varB),
       );
 
       assertItems(fun, {
@@ -16666,20 +18501,21 @@ describe("Erlang", () => {
         module: Type.alias(
           "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         ),
-        new_index: Type.integer(1),
+        new_index: Type.integer(0),
         new_uniq: Type.bitstring([
           Type.bitstringSegment(Type.integer(1), {
             type: "integer",
             size: Type.integer(128),
           }),
         ]),
-        index: Type.integer(1),
+        index: Type.integer(0),
         uniq: Type.integer(1),
         name: Type.atom(
           "-test fun_info/2 local function, arity 2, multiple closure references/1-fun-0-",
         ),
         arity: Type.integer(2),
         env: Type.list([Type.integer(10), Type.integer(20)]),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
@@ -16715,6 +18551,7 @@ describe("Erlang", () => {
         name: Type.atom("-a/2-fun-0-"),
         arity: Type.integer(1),
         env: Type.list([Type.integer(1), Type.atom("b")]),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
@@ -16742,25 +18579,6 @@ describe("Erlang", () => {
       const name = Type.tupleGet(fun_info(fun, Type.atom("name")), 1);
 
       assert.deepStrictEqual(name, Type.atom("-a/1-fun-0-"));
-    });
-
-    // Client only, the BEAM has no such funs.
-    it("local function defined outside of any module", () => {
-      const fun = Type.anonymousFunction(0, [], Interpreter.buildContext());
-      const module = Type.tupleGet(fun_info(fun, Type.atom("module")), 1);
-
-      assert.strictEqual(module, Type.nil());
-    });
-
-    it("local function made in the same expression as a match", () => {
-      // {x = 1, fn -> 2 end}, with y = 3 bound before
-      const context = contextFixture({vars: {y: integer3}});
-      Interpreter.matchOperator(integer1, Type.variablePattern("x"), context);
-
-      const fun = Type.anonymousFunction(0, [], context);
-      const env = Type.tupleGet(fun_info(fun, Type.atom("env")), 1);
-
-      assert.deepStrictEqual(env, Type.list([integer3]));
     });
 
     it("compiled fun with a new uniq, new_uniq item", () => {
@@ -16813,7 +18631,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_1",
         1,
-        [],
         contextFixture(),
       );
 
@@ -16829,7 +18646,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_1",
         1,
-        [],
         contextFixture(),
       );
 
@@ -16841,7 +18657,7 @@ describe("Erlang", () => {
     });
 
     it("local function, invalid item raises ArgumentError", () => {
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         1,
         [
           {
@@ -16890,6 +18706,328 @@ describe("Erlang", () => {
     });
   });
 
+  describe("fun_info_mfa/1", () => {
+    const fun_info_mfa = Erlang["fun_info_mfa/1"];
+
+    const mfa = (module, name, arity) =>
+      Type.tuple([module, Type.atom(name), Type.integer(arity)]);
+
+    it("external function, Elixir module", () => {
+      const fun = Type.functionCapture(
+        "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+        "fun_1",
+        1,
+        contextFixture(),
+      );
+
+      const module = Type.alias(
+        "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+      );
+
+      assertBoxedStrictEqual(fun_info_mfa(fun), mfa(module, "fun_1", 1));
+    });
+
+    it("external function, Erlang module", () => {
+      const fun = Type.functionCapture(":erlang", "abs", 1, contextFixture());
+
+      assertBoxedStrictEqual(
+        fun_info_mfa(fun),
+        mfa(Type.atom("erlang"), "abs", 1),
+      );
+    });
+
+    it("local function", () => {
+      const name = "-test fun_info_mfa/1 local function/1-fun-0-";
+
+      const fun = clauseFunFixture(
+        2,
+        [],
+        contextFixture({
+          module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+        }),
+        name,
+      );
+
+      const module = Type.alias(
+        "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+      );
+
+      assertBoxedStrictEqual(fun_info_mfa(fun), mfa(module, name, 2));
+    });
+
+    it("compiled fun, its environment isn't counted in the arity", () => {
+      // fun(X) -> {X, A, B} end in a(A, B) of the Erlang module u
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/2-fun-0-",
+        1,
+        3,
+        111932525,
+        [Type.integer(1), Type.atom("b")],
+        (...args) => Type.tuple(args),
+      );
+
+      assertBoxedStrictEqual(
+        fun_info_mfa(fun),
+        mfa(Type.atom("u"), "-a/2-fun-0-", 1),
+      );
+    });
+
+    it("compiled fun whose code the page doesn't hold", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("fun_info_mfa_test_no_code"),
+        null,
+        1,
+        0,
+        123,
+        [],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      const expected = Type.tuple([
+        Type.atom("fun_info_mfa_test_no_code"),
+        Type.list(),
+        Type.integer(1),
+      ]);
+
+      assertBoxedStrictEqual(fun_info_mfa(fun), expected);
+    });
+
+    it("raises ArgumentError if the arg is not a fun", () => {
+      assertBoxedError(
+        () => fun_info_mfa(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a fun"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        fun_info_mfa(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("fun_info_mfa", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("fun_to_list/1", () => {
+    const fun_to_list = Erlang["fun_to_list/1"];
+
+    const bytes = (text) =>
+      Type.list(
+        Array.from(new TextEncoder().encode(text), (byte) =>
+          Type.integer(byte),
+        ),
+      );
+
+    it("compiled fun", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/1-fun-0-",
+        1,
+        3,
+        111932525,
+        [],
+        (x) => x,
+      );
+
+      assertBoxedStrictEqual(fun_to_list(fun), bytes("#Fun<u.3.111932525>"));
+    });
+
+    it("the module of a local function is written as UTF-8 bytes, with no quotes", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("é@ā"),
+        null,
+        1,
+        0,
+        123,
+        [],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      assertBoxedStrictEqual(fun_to_list(fun), bytes("#Fun<é@ā.0.123>"));
+    });
+
+    describe("capture", () => {
+      const capture = (module, name) =>
+        Type.functionCapture(`:${module}`, name, 1, contextFixture());
+
+      it("Elixir module", () => {
+        const fun = Type.functionCapture(
+          "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+          "fun_1",
+          1,
+          contextFixture(),
+        );
+
+        assertBoxedStrictEqual(
+          fun_to_list(fun),
+          bytes(
+            "fun 'Elixir.Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1':fun_1/1",
+          ),
+        );
+      });
+
+      it("Erlang module", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("erlang", "abs")),
+          bytes("fun erlang:abs/1"),
+        );
+      });
+
+      it("the function name is quoted by the same rules", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("erlang", "+")),
+          bytes("fun erlang:'+'/1"),
+        );
+      });
+
+      it("a letter past ASCII gives its UTF-8 bytes", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("é", "x")),
+          Type.list(
+            [102, 117, 110, 32, 195, 169, 58, 120, 47, 49].map((byte) =>
+              Type.integer(byte),
+            ),
+          ),
+        );
+      });
+
+      it("a name of lowercase and uppercase letters, digits and underscores is bare", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("a1_Z", "x")),
+          bytes("fun a1_Z:x/1"),
+        );
+      });
+
+      it("a reserved word is bare", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("after", "x")),
+          bytes("fun after:x/1"),
+        );
+      });
+
+      it("a name of latin1 letters is bare", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("éÀ", "x")),
+          bytes("fun éÀ:x/1"),
+        );
+      });
+
+      it("a name that starts with an uppercase letter is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("Ab", "x")),
+          bytes("fun 'Ab':x/1"),
+        );
+      });
+
+      it("a name that starts with an uppercase latin1 letter is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("À", "x")),
+          bytes("fun 'À':x/1"),
+        );
+      });
+
+      it("a name that starts with a digit is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("1a", "x")),
+          bytes("fun '1a':x/1"),
+        );
+      });
+
+      it("a name that starts with an underscore is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("_a", "x")),
+          bytes("fun '_a':x/1"),
+        );
+      });
+
+      it("a name with an at sign is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("a@b", "x")),
+          bytes("fun 'a@b':x/1"),
+        );
+      });
+
+      it("a name with a latin1 sign that isn't a letter is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("a×÷", "x")),
+          bytes("fun 'a×÷':x/1"),
+        );
+      });
+
+      it("a name with a letter past latin1 is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("aā", "x")),
+          bytes("fun 'aā':x/1"),
+        );
+      });
+
+      it("an empty name is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("", "x")),
+          bytes("fun '':x/1"),
+        );
+      });
+
+      it("a quote and a backslash are escaped", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("'\\", "x")),
+          bytes("fun '\\'\\\\':x/1"),
+        );
+      });
+
+      it("control characters with a short escape", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("\b\t\n\v\f\r", "x")),
+          bytes("fun '\\b\\t\\n\\v\\f\\r':x/1"),
+        );
+      });
+
+      it("other control characters are escaped in octal", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("\x00\x1b\x1f\x80\x9f", "x")),
+          bytes("fun '\\000\\033\\037\\200\\237':x/1"),
+        );
+      });
+
+      it("delete, a no-break space and a double quote aren't escaped", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture('\x7f\xa0"', "x")),
+          bytes("fun '\x7f\xa0\"':x/1"),
+        );
+      });
+    });
+
+    it("raises ArgumentError if the arg is not a fun", () => {
+      assertBoxedError(
+        () => fun_to_list(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a fun"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        fun_to_list(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("fun_to_list", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
   describe("function_exported/3", () => {
     const function_exported = Erlang["function_exported/3"];
 
@@ -16898,7 +19036,7 @@ describe("Erlang", () => {
       // Mirrors Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2
 
       // def public_fun_0, do: :ok
-      Interpreter.defineElixirFunction(
+      defineFunctionFixture(
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2",
         "public_fun_0",
         0,
@@ -16913,7 +19051,7 @@ describe("Erlang", () => {
       );
 
       // def public_fun(x), do: x + private_fun(x)
-      Interpreter.defineElixirFunction(
+      defineFunctionFixture(
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2",
         "public_fun",
         1,
@@ -16934,7 +19072,7 @@ describe("Erlang", () => {
       );
 
       // defp private_fun(x), do: x * 2
-      Interpreter.defineElixirFunction(
+      defineFunctionFixture(
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2",
         "private_fun",
         1,
@@ -17496,10 +19634,198 @@ describe("Erlang", () => {
     });
 
     // Client-only
-    it("returns the group leader that was set", () => {
-      StandardDevices.groupLeader = ERTS.INIT_PID;
-
+    it("returns the group leader that was set, with and without the scheduler", () => {
+      ERTS.groupLeader = ERTS.INIT_PID;
       assert.strictEqual(group_leader(), ERTS.INIT_PID);
+
+      StandardDevices.reset();
+      ERTS.scheduler = Scheduler;
+      assert.strictEqual(group_leader(), StandardDevices.userPid);
+
+      ERTS.groupLeader = ERTS.INIT_PID;
+      assert.strictEqual(group_leader(), ERTS.INIT_PID);
+    });
+
+    // Client-only
+    it("returns the group leader of the spawned process that calls it", () => {
+      ERTS.scheduler = Scheduler;
+
+      const results = [];
+
+      const pid = Erlang["spawn/1"](
+        syncFunFixture([], (_context) => {
+          results.push(group_leader());
+          ERTS.groupLeader = StandardDevices.standardErrorPid;
+          results.push(group_leader());
+
+          return Type.atom("ok");
+        }),
+      );
+
+      Scheduler.lookup(pid).groupLeader = ERTS.INIT_PID;
+      Scheduler.run();
+
+      assert.deepStrictEqual(results, [
+        ERTS.INIT_PID,
+        StandardDevices.standardErrorPid,
+      ]);
+
+      assert.strictEqual(group_leader(), StandardDevices.userPid);
+    });
+  });
+
+  describe("group_leader/2", () => {
+    const group_leader = Erlang["group_leader/2"];
+
+    const deadPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+      99999,
+      0,
+      ERTS.nodeTable.clientCreation,
+    ]);
+
+    const otherCreationPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]);
+
+    afterEach(() => {
+      StandardDevices.reset();
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    for (const [name, scheduler] of [
+      ["with the scheduler", Scheduler],
+      ["without the scheduler", null],
+    ]) {
+      describe(name, () => {
+        beforeEach(() => {
+          StandardDevices.reset();
+          Scheduler.reset();
+          ERTS.scheduler = scheduler;
+        });
+
+        it("sets the group leader of the caller", () => {
+          assertBoxedTrue(group_leader(deadPid, ERTS.INIT_PID));
+          assert.strictEqual(Erlang["group_leader/0"](), deadPid);
+        });
+
+        it("sets a group leader of another node or of another creation of the local node", () => {
+          for (const leader of [pid1, otherCreationPid]) {
+            assertBoxedTrue(group_leader(leader, ERTS.INIT_PID));
+            assert.strictEqual(Erlang["group_leader/0"](), leader);
+          }
+        });
+
+        it("does nothing for a process of another node", () => {
+          assertBoxedTrue(group_leader(pid1, pid2));
+
+          assert.strictEqual(
+            Erlang["group_leader/0"](),
+            StandardDevices.userPid,
+          );
+        });
+
+        it("raises ArgumentError if the group leader is not a PID", () => {
+          assertBoxedError(
+            () => group_leader(atomAbc, ERTS.INIT_PID),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, "not a pid"),
+          );
+        });
+
+        it("raises ArgumentError if the second argument is not a PID, also for a port", () => {
+          for (const term of [atomAbc, closedPort]) {
+            assertBoxedError(
+              () => group_leader(pid1, term),
+              "ArgumentError",
+              buildArgumentErrorMsg(2, "not a pid"),
+            );
+          }
+        });
+
+        it("raises ArgumentError if neither argument is a PID", () => {
+          assertBoxedError(
+            () => group_leader(atomAbc, integer1),
+            "ArgumentError",
+            buildMultiArgumentErrorMsg([
+              [1, "not a pid"],
+              [2, "not a pid"],
+            ]),
+          );
+        });
+
+        it("raises ArgumentError for a process that has ended", () => {
+          assertBoxedError(
+            () => group_leader(pid1, deadPid),
+            "ArgumentError",
+            "argument error",
+          );
+        });
+
+        it("raises ArgumentError for a PID of the local node from another creation", () => {
+          assertBoxedError(
+            () => group_leader(pid1, otherCreationPid),
+            "ArgumentError",
+            "argument error",
+          );
+        });
+      });
+    }
+
+    it("sets the group leader of another process", () => {
+      ERTS.scheduler = Scheduler;
+
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+      assertBoxedTrue(group_leader(pid1, process.pid));
+      assert.strictEqual(process.groupLeader, pid1);
+
+      assert.strictEqual(Erlang["group_leader/0"](), StandardDevices.userPid);
+    });
+
+    it("stacktrace for a PID of the local node from another creation", () => {
+      const inner = Erlang_Erts_Internal["group_leader/2"];
+
+      // As in a bundle, where the port it calls has a frame too.
+      Erlang_Erts_Internal["group_leader/2"] = Interpreter.defineErlangFunction(
+        "erts_internal",
+        "group_leader",
+        2,
+        inner,
+        false,
+      );
+
+      let error;
+
+      try {
+        error = raiseWithFrames(() =>
+          wrapPort("group_leader", 2)(pid1, otherCreationPid),
+        );
+      } finally {
+        Erlang_Erts_Internal["group_leader/2"] = inner;
+      }
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => [
+          frame.module,
+          frame.function,
+          frame.arityOrArgs,
+        ]),
+        [
+          [
+            "erts_internal",
+            "group_leader",
+            Type.list([pid1, otherCreationPid]),
+          ],
+          ["erlang", "group_leader", 2],
+        ],
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const error = catchError(() => group_leader(atomAbc, integer1));
+
+      assert.deepStrictEqual(error.stacktrace, [
+        ertsErrorFrame("group_leader", Type.list([atomAbc, integer1])),
+      ]);
     });
   });
 
@@ -18209,6 +20535,110 @@ describe("Erlang", () => {
     });
   });
 
+  describe("iolist_to_iovec/1", () => {
+    const iolist_to_iovec = Erlang["iolist_to_iovec/1"];
+
+    const nonBinary = Type.bitstring([
+      Type.bitstringSegment(Type.integer(1), {
+        type: "integer",
+        size: Type.integer(1),
+      }),
+    ]);
+
+    const assertNotIodata = (term) => {
+      assertBoxedError(
+        () => iolist_to_iovec(term),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    };
+
+    it("nested iolist", () => {
+      const iolist = Type.improperList([
+        Type.integer(1),
+        Type.list([
+          Type.bitstring("ab"),
+          Type.list([Type.integer(2), Type.bitstring("c")]),
+        ]),
+        Type.bitstring("d"),
+      ]);
+
+      assertBoxedStrictEqual(
+        iolist_to_iovec(iolist),
+        Type.list([Bitstring.fromBytes([1, 97, 98, 2, 99, 100])]),
+      );
+    });
+
+    it("binary", () => {
+      const binary = Type.bitstring("abc");
+
+      assertBoxedStrictEqual(iolist_to_iovec(binary), Type.list([binary]));
+    });
+
+    it("empty binary", () => {
+      assertBoxedStrictEqual(iolist_to_iovec(Type.bitstring("")), Type.list());
+    });
+
+    it("empty list", () => {
+      assertBoxedStrictEqual(iolist_to_iovec(Type.list()), Type.list());
+    });
+
+    it("list with only empty items", () => {
+      const iolist = Type.list([Type.list(), Type.bitstring("")]);
+
+      assertBoxedStrictEqual(iolist_to_iovec(iolist), Type.list());
+    });
+
+    it("raises ArgumentError for an atom", () => {
+      assertNotIodata(Type.atom("abc"));
+    });
+
+    it("raises ArgumentError for an integer", () => {
+      assertNotIodata(Type.integer(123));
+    });
+
+    it("raises ArgumentError for a non-binary bitstring", () => {
+      assertNotIodata(nonBinary);
+    });
+
+    it("raises ArgumentError for a nested non-binary bitstring", () => {
+      assertNotIodata(Type.list([nonBinary]));
+    });
+
+    it("raises ArgumentError for an integer above 255", () => {
+      assertNotIodata(Type.list([Type.integer(256)]));
+    });
+
+    it("raises ArgumentError for an integer improper tail", () => {
+      assertNotIodata(Type.improperList([Type.integer(1), Type.integer(2)]));
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = Type.list([Type.atom("abc")]);
+
+      assert.deepStrictEqual(
+        catchError(() => iolist_to_iovec(Type.atom("abc"))).stacktrace,
+        [ertsErrorFrame("iolist_to_iovec", args)],
+      );
+    });
+
+    describe("client-only behaviour", () => {
+      it("passes on a JavaScript failure", () => {
+        const failure = new RangeError("Array buffer allocation failed");
+        const stub = sinon.stub(Bitstring, "concat").throws(failure);
+
+        try {
+          assert.strictEqual(
+            catchError(() => iolist_to_iovec(Type.list([Type.integer(1)]))),
+            failure,
+          );
+        } finally {
+          stub.restore();
+        }
+      });
+    });
+  });
+
   describe("is_alive/0", () => {
     it("returns false", () => {
       assertBoxedFalse(Erlang["is_alive/0"]());
@@ -18283,11 +20713,7 @@ describe("Erlang", () => {
     const is_function = Erlang["is_function/1"];
 
     it("function", () => {
-      const term = Type.anonymousFunction(
-        "dummyArity",
-        "dummyClauses",
-        "dummyContext",
-      );
+      const term = clauseFunFixture(1, [], contextFixture());
 
       assertBoxedTrue(is_function(term));
     });
@@ -18301,19 +20727,19 @@ describe("Erlang", () => {
     const is_function = Erlang["is_function/2"];
 
     it("function with the given arity", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedTrue(is_function(term, Type.integer(3)));
     });
 
     it("function with a different arity", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedFalse(is_function(term, Type.integer(4)));
     });
 
     it("returns false for an integer arity above 255", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedFalse(is_function(term, Type.integer(300)));
     });
@@ -18323,7 +20749,7 @@ describe("Erlang", () => {
     });
 
     it("raises ArgumentError when the arity is an atom", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedError(
         () => is_function(term, Type.atom("a")),
@@ -18333,7 +20759,7 @@ describe("Erlang", () => {
     });
 
     it("raises ArgumentError when the arity is a float equal to the function's arity", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedError(
         () => is_function(term, Type.float(3.0)),
@@ -18343,7 +20769,7 @@ describe("Erlang", () => {
     });
 
     it("raises ArgumentError when the arity is negative", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedError(
         () => is_function(term, Type.integer(-1)),
@@ -18664,17 +21090,32 @@ describe("Erlang", () => {
     });
 
     // Client-only, with no Elixir consistency twin - the server always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      const pid = Scheduler.current().pid;
+    it("only the root process is alive when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
-      for (const arg of [pid, Type.atom("abc")]) {
-        assert.throw(
-          () => is_process_alive(arg),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
+      const {node, segments} = ERTS.INIT_PID;
+      const copy = Type.pid(node, segments.slice());
+
+      assertBoxedTrue(is_process_alive(ERTS.INIT_PID));
+      assertBoxedTrue(is_process_alive(copy));
+      assertBoxedFalse(is_process_alive(Scheduler.pidFor(1)));
+    });
+
+    // Client-only, with no Elixir consistency twin - the server always has a scheduler.
+    it("raises ArgumentError for an invalid argument also when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assertBoxedError(
+        () => is_process_alive(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a pid"),
+      );
+
+      assertBoxedError(
+        () => is_process_alive(Type.pid("a@host", [5, 0, 7])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a local pid"),
+      );
     });
   });
 
@@ -19562,6 +22003,88 @@ describe("Erlang", () => {
       );
     });
 
+    it("255 ASCII characters", () => {
+      const text = "a".repeat(255);
+      const result = list_to_atom(Type.charlist(text));
+
+      assert.deepStrictEqual(result, Type.atom(text));
+    });
+
+    it("255 emoji", () => {
+      const text = "😀".repeat(255);
+      const result = list_to_atom(Type.charlist(text));
+
+      assert.deepStrictEqual(result, Type.atom(text));
+    });
+
+    it("raises SystemLimitError if the list has 256 ASCII characters", () => {
+      assertBoxedError(
+        () => list_to_atom(Type.charlist("a".repeat(256))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises SystemLimitError if the list has 256 emoji", () => {
+      assertBoxedError(
+        () => list_to_atom(Type.charlist("😀".repeat(256))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises SystemLimitError if the list has 200,000 characters", () => {
+      const items = new Array(200_000).fill(Type.integer(97));
+
+      assertBoxedError(
+        () => list_to_atom(Type.list(items)),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if the 255th item is not a character", () => {
+      const items = new Array(254).fill(Type.integer(97));
+
+      assertBoxedError(
+        () =>
+          list_to_atom(Type.list([...items, Type.atom("x"), Type.integer(97)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of characters"),
+      );
+    });
+
+    it("raises SystemLimitError if the 256th item is not a character", () => {
+      const items = new Array(255).fill(Type.integer(97));
+
+      assertBoxedError(
+        () =>
+          list_to_atom(Type.list([...items, Type.atom("x"), Type.integer(97)])),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if an improper list has 255 characters before the tail", () => {
+      const items = new Array(256).fill(Type.integer(97));
+
+      assertBoxedError(
+        () => list_to_atom(Type.improperList(items)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a proper list"),
+      );
+    });
+
+    it("raises SystemLimitError if an improper list has 256 characters before the tail", () => {
+      const items = new Array(257).fill(Type.integer(97));
+
+      assertBoxedError(
+        () => list_to_atom(Type.improperList(items)),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -19859,19 +22382,211 @@ describe("Erlang", () => {
     });
   });
 
-  // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  // The client version works exactly the same as list_to_atom/1.
+  describe("list_to_bitstring/1", () => {
+    const list_to_bitstring = Erlang["list_to_bitstring/1"];
+
+    it("empty list", () => {
+      assert.deepStrictEqual(
+        list_to_bitstring(Type.list()),
+        Type.bitstring(""),
+      );
+    });
+
+    it("nested list of integers and binaries", () => {
+      const result = list_to_bitstring(
+        Type.list([
+          Type.integer(1),
+          Type.list([Bitstring.fromBytes([2, 3]), Type.integer(4)]),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3, 4]));
+    });
+
+    it("bitstrings with leftover bits", () => {
+      const result = list_to_bitstring(
+        Type.list([
+          Type.bitstring([1, 0, 1]),
+          Type.integer(255),
+          Type.bitstring([0, 1]),
+        ]),
+      );
+
+      assertBoxedStrictEqual(
+        result,
+        Type.bitstring([1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1]),
+      );
+    });
+
+    it("bitstrings with leftover bits, text already read", () => {
+      const bitstring1 = Type.bitstring([0, 1, 0, 0]);
+      const bitstring2 = Type.bitstring([0, 1, 0, 0]);
+
+      assert.equal(Bitstring.toText(bitstring1), "@");
+      assert.equal(Bitstring.toText(bitstring2), "@");
+
+      const result = list_to_bitstring(Type.list([bitstring1, bitstring2]));
+
+      assertBoxedStrictEqual(result, Type.bitstring("D"));
+    });
+
+    it("improper list with a bitstring tail", () => {
+      const result = list_to_bitstring(
+        Type.improperList([Type.integer(255), Type.bitstring([1, 0])]),
+      );
+
+      assertBoxedStrictEqual(
+        result,
+        Type.bitstring([1, 1, 1, 1, 1, 1, 1, 1, 1, 0]),
+      );
+    });
+
+    it("nested improper list with a bitstring tail inside a proper list", () => {
+      const result = list_to_bitstring(
+        Type.list([
+          Type.improperList([Type.bitstring([1]), Type.bitstring([0, 1])]),
+          Type.integer(255),
+        ]),
+      );
+
+      assertBoxedStrictEqual(
+        result,
+        Type.bitstring([1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1]),
+      );
+    });
+
+    it("deeply nested list", () => {
+      const result = list_to_bitstring(
+        deepIolistFixture({leaf: Type.list([Type.integer(3)])}),
+      );
+
+      const expected = Bitstring.fromBytes([
+        ...Array(DEEP_NESTING).fill(1),
+        3,
+        ...Array(DEEP_NESTING).fill(2),
+      ]);
+
+      assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+    });
+
+    it("raises ArgumentError if the argument is not a list", () => {
+      assertBoxedError(
+        () => list_to_bitstring(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a bitstring list"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a binary", () => {
+      assertBoxedError(
+        () => list_to_bitstring(Type.bitstring("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a bitstring list"),
+      );
+    });
+
+    it("raises ArgumentError if list contains an atom", () => {
+      assertBoxedError(
+        () => list_to_bitstring(Type.list([Type.atom("abc")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a bitstring list"),
+      );
+    });
+
+    it("raises ArgumentError if list contains an integer greater than 255", () => {
+      assertBoxedError(
+        () => list_to_bitstring(Type.list([Type.integer(256)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a bitstring list"),
+      );
+    });
+
+    it("raises ArgumentError if list contains a negative integer", () => {
+      assertBoxedError(
+        () => list_to_bitstring(Type.list([Type.integer(-1)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a bitstring list"),
+      );
+    });
+
+    it("raises ArgumentError if improper list has a non-bitstring tail", () => {
+      assertBoxedError(
+        () =>
+          list_to_bitstring(
+            Type.improperList([Type.integer(1), Type.integer(2)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a bitstring list"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        list_to_bitstring(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("list_to_bitstring", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
   describe("list_to_existing_atom/1", () => {
     const testedFun = Erlang["list_to_existing_atom/1"];
 
-    it("delegates to list_to_atom/1", () => {
-      const randomStr = `${Math.random()}`;
-      const codePoints = Type.charlist(randomStr);
+    it("returns an atom that exists", () => {
+      const name = freshAtomName();
+      const atom = Type.atom(name);
 
-      const result = testedFun(codePoints);
-      const expected = Erlang["list_to_atom/1"](codePoints);
+      assert.strictEqual(testedFun(Type.charlist(name)), atom);
+    });
 
-      assert.deepStrictEqual(result, expected);
+    it("raises ArgumentError if the atom doesn't exist, and doesn't make it", () => {
+      const name = freshAtomName();
+
+      assertBoxedError(
+        () => testedFun(Type.charlist(name)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an already existing atom"),
+      );
+
+      assert.isNull(Type.existingAtom(name));
+    });
+
+    it("raises ArgumentError if the argument is not a list", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an improper list", () => {
+      assertBoxedError(
+        () =>
+          testedFun(Type.improperList([Type.integer(97), Type.integer(98)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a proper list"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const codePoints = Type.charlist(freshAtomName());
+      let caught;
+
+      try {
+        testedFun(codePoints);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("list_to_existing_atom", Type.list([codePoints])),
+      ]);
     });
 
     it("raises ArgumentError if list contains a surrogate code point", () => {
@@ -19879,6 +22594,14 @@ describe("Erlang", () => {
         () => testedFun(Type.list([Type.integer(0xd800)])),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a list of characters"),
+      );
+    });
+
+    it("raises ArgumentError if the list has 256 characters", () => {
+      assertBoxedError(
+        () => testedFun(Type.charlist("a".repeat(256))),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an already existing atom"),
       );
     });
   });
@@ -20429,6 +23152,180 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
     });
 
+    it("with trailing NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(101),
+        Type.integer(51),
+        Type.integer(0),
+      ]);
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1500.0));
+    });
+
+    it("with text after a NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(0),
+        Type.integer(120),
+      ]);
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    it("with the highest byte after a NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(0),
+        Type.integer(255),
+      ]);
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    // Boundary check, passes without the NUL fix: a leading NUL leaves no text to read.
+    it("with leading NUL", () => {
+      const input = Type.list([
+        Type.integer(0),
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the NUL fix: the text after the NUL isn't joined to the text before it.
+    it("with a NUL inside the float", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(0),
+        Type.integer(46),
+        Type.integer(53),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the NUL fix: the codes after the NUL are checked too.
+    it("with a code above 255 after a NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(0),
+        Type.integer(256),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the NUL fix: the codes after the NUL are checked too.
+    it("with a negative code after a NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(0),
+        Type.integer(-1),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("with a code that wraps around to a digit in 16 bits", () => {
+      const input = Type.list([
+        Type.integer(65585),
+        Type.integer(46),
+        Type.integer(53),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("with comma as the decimal point", () => {
+      const input = Type.charlist("1,5");
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    it("with comma as the decimal point and an exponent", () => {
+      const input = Type.charlist("1,5e3");
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1500.0));
+    });
+
+    it("with comma as the decimal point in a negative float", () => {
+      const input = Type.charlist("-1,5");
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(-1.5));
+    });
+
+    // Boundary check, passes without the comma fix: only one decimal point is taken.
+    it("with a dot after a comma", () => {
+      const input = Type.charlist("1,5.2");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the comma fix: only one decimal point is taken.
+    it("with a comma after a dot", () => {
+      const input = Type.charlist("1.5,2");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the comma fix: the decimal part can't be empty.
+    it("with no digits after a comma", () => {
+      const input = Type.charlist("1,");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -20450,7 +23347,7 @@ describe("Erlang", () => {
     const charlist = (text) => Bitstring.toCodepoints(Type.bitstring(text));
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("valid textual representation of PID", () => {
@@ -20703,7 +23600,7 @@ describe("Erlang", () => {
     const list_to_port = Erlang["list_to_port/1"];
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("valid textual representation of port", () => {
@@ -20933,7 +23830,7 @@ describe("Erlang", () => {
     const charlist = (text) => Bitstring.toCodepoints(Type.bitstring(text));
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("valid textual representation of reference for local node", () => {
@@ -21194,6 +24091,20 @@ describe("Erlang", () => {
       }
     });
 
+    // Client-only mechanics, no Elixir consistency test counterpart
+    it("keeps the native object after the first reference is gone", async () => {
+      const object = {a: 1};
+
+      const copy = (() =>
+        list_to_ref(
+          Erlang["ref_to_list/1"](ERTS.registerNativeObject(object)),
+        ))();
+
+      await collectGarbage();
+
+      assert.strictEqual(ERTS.nativeObjectRegistry.get(copy), object);
+    });
+
     it("invalid textual representation of reference (missing parts)", () => {
       // prettier-ignore
       // ~c"#Ref<0>"
@@ -21338,6 +24249,32 @@ describe("Erlang", () => {
         Type.integer(2),
         Type.integer(3),
       ]);
+
+      assertBoxedError(
+        () => list_to_tuple(list),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list"),
+      );
+    });
+
+    it("accepts a list as long as the max tuple size", () => {
+      // Only the cached length is at the limit, since building a list this long takes seconds.
+      const list = Type.list([Type.atom("a")]);
+      // eslint-disable-next-line hologram/no-term-field-access -- fakes the cached length
+      list.itemCount = 16_777_215;
+
+      const result = list_to_tuple(list);
+
+      assert.equal(Type.tupleSize(result), 16_777_215);
+      assert.equal(Type.tupleGet(result, 0), Type.atom("a"));
+    });
+
+    it("raises ArgumentError if the list is longer than the max tuple size", () => {
+      // Only the cached length is past the limit, since building and printing a list this long
+      // takes seconds.
+      const list = Type.list([Type.atom("a")]);
+      // eslint-disable-next-line hologram/no-term-field-access -- fakes the cached length
+      list.itemCount = 16_777_216;
 
       assertBoxedError(
         () => list_to_tuple(list),
@@ -22355,6 +25292,183 @@ describe("Erlang", () => {
         ertsErrorFrame(
           "make_tuple",
           Type.list([Type.atom("a"), Type.atom("x")]),
+        ),
+      ]);
+    });
+  });
+
+  describe("make_tuple/3", () => {
+    const make_tuple = Erlang["make_tuple/3"];
+
+    it("creates tuple with all elements set to the default value when there are no pairs", () => {
+      const tuple = make_tuple(integer3, atomA, Type.list());
+
+      assert.deepStrictEqual(tuple, Type.tuple([atomA, atomA, atomA]));
+    });
+
+    it("sets the elements at the given positions", () => {
+      const tuple = make_tuple(
+        integer3,
+        atomA,
+        Type.list([
+          Type.tuple([integer3, Type.atom("c")]),
+          Type.tuple([integer1, Type.atom("b")]),
+        ]),
+      );
+
+      assert.deepStrictEqual(tuple, Type.tuple([atomB, atomA, atomC]));
+    });
+
+    it("uses the last pair when a position is repeated", () => {
+      const tuple = make_tuple(
+        integer3,
+        atomA,
+        Type.list([
+          Type.tuple([integer2, Type.atom("b")]),
+          Type.tuple([integer2, Type.atom("c")]),
+        ]),
+      );
+
+      assert.deepStrictEqual(tuple, Type.tuple([atomA, atomC, atomA]));
+    });
+
+    it("creates an empty tuple when arity is zero", () => {
+      const tuple = make_tuple(integer0, atomA, Type.list());
+
+      assert.deepStrictEqual(tuple, Type.tuple([]));
+    });
+
+    it("raises ArgumentError when arity is negative", () => {
+      assertBoxedError(
+        () => make_tuple(Type.integer(-1), atomA, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when arity is not an integer", () => {
+      assertBoxedError(
+        () => make_tuple(float2, atomA, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when arity is one past the max tuple size", () => {
+      assertBoxedError(
+        () => make_tuple(Type.integer(16_777_216), atomA, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when the third argument is not a list", () => {
+      assertBoxedError(
+        () => make_tuple(integer3, atomA, atomB),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError when the third argument is an improper list", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.improperList([Type.tuple([integer1, Type.atom("b")]), atomC]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError when a list item is not a tuple", () => {
+      assertBoxedError(
+        () => make_tuple(integer3, atomA, Type.list([atomB])),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a list item is not a pair", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.list([Type.tuple([integer1, atomB, atomC])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a position is not an integer", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.list([Type.tuple([Type.float(1.0), Type.atom("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a position is zero", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.list([Type.tuple([integer0, Type.atom("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a position is one past the arity", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.list([Type.tuple([integer4, Type.atom("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a position is given for arity zero", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer0,
+            atomA,
+            Type.list([Type.tuple([integer1, Type.atom("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        Erlang["make_tuple/3"](Type.atom("a"), Type.atom("x"), Type.list());
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "make_tuple",
+          Type.list([Type.atom("a"), Type.atom("x"), Type.list()]),
         ),
       ]);
     });
@@ -23711,7 +26825,7 @@ describe("Erlang", () => {
 
       it("prints external funs in errors", () => {
         const buildCapture = (module, name, arity) =>
-          Type.functionCapture(module, name, arity, [], contextFixture());
+          Type.functionCapture(module, name, arity, contextFixture());
 
         const enumMap = buildCapture("Enum", "map", 2);
 
@@ -23767,18 +26881,6 @@ describe("Erlang", () => {
             oldIndex,
           );
 
-        const interpretedFun = Type.anonymousFunction(
-          0,
-          [],
-          contextFixture({module: "MyModule"}),
-        );
-
-        const funWithoutModule = Type.anonymousFunction(
-          0,
-          [],
-          contextFixture({module: null}),
-        );
-
         const rows = [
           [Type.pid(clientNode, [1, 2, clientCreation]), "<0.1.2>"],
           [Type.pid("a@host", [1, 2, 7]), `<${remoteId}.1.2>`],
@@ -23794,14 +26896,6 @@ describe("Erlang", () => {
           [
             buildCompiledFun("Elixir.MyModule", null),
             "#Fun<Elixir.MyModule.1.33408613>",
-          ],
-          [
-            interpretedFun,
-            `#Fun<Elixir.MyModule.${interpretedFun.uniq}.${interpretedFun.uniq}>`,
-          ],
-          [
-            funWithoutModule,
-            `#Fun<nil.${funWithoutModule.uniq}.${funWithoutModule.uniq}>`,
           ],
         ];
 
@@ -25585,6 +28679,22 @@ describe("Erlang", () => {
       ]);
     });
 
+    // Client-only, since the BEAM takes nonode@nohost for its own node
+    it("sends DOWN with noconnection at once for a name on nonode@nohost, also one a process has here", () => {
+      const item = Type.tuple([name, Type.atom("nonode@nohost")]);
+
+      const ref1 = monitor(processAtom, item);
+      Scheduler.register(name, spawnWaiting());
+      const ref2 = monitor(processAtom, item);
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref1, processAtom, item, Type.atom("noconnection")),
+        downMessage(ref2, processAtom, item, Type.atom("noconnection")),
+      ]);
+
+      assert.isNull(Scheduler.current().monitors);
+    });
+
     it("monitors a process by its name, also given with the client's node", () => {
       const process = spawnWaiting();
       const namedItem = Type.tuple([name, clientNode]);
@@ -25740,6 +28850,15 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(2, "not a port"),
         );
       }
+    });
+
+    // Client-only, since the BEAM takes nonode@nohost for its own node
+    it("raises ArgumentError if a port item is a name on nonode@nohost", () => {
+      assertBoxedError(
+        () => monitor(port, Type.tuple([name, Type.atom("nonode@nohost")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a port"),
+      );
     });
 
     it("raises ArgumentError if a port item is a port of another node", () => {
@@ -26690,7 +29809,7 @@ describe("Erlang", () => {
     const localNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("visible", () => {
@@ -26825,7 +29944,7 @@ describe("Erlang", () => {
     const undefinedAtom = Type.atom("undefined");
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("empty options", () => {
@@ -27684,14 +30803,14 @@ describe("Erlang", () => {
 
     it("capture of an Elixir function", () => {
       assertHash(
-        Type.functionCapture("Enum", "map", 2, [], contextFixture()),
+        Type.functionCapture("Enum", "map", 2, contextFixture()),
         3304570586,
       );
     });
 
     it("capture of an Erlang function", () => {
       assertHash(
-        Type.functionCapture(":lists", "map", 2, [], contextFixture()),
+        Type.functionCapture(":lists", "map", 2, contextFixture()),
         904024396,
       );
     });
@@ -27835,14 +30954,6 @@ describe("Erlang", () => {
           ),
           3609969593,
         );
-      });
-
-      // TODO: remove with the old compiler in #2300.
-      it("old compiler's fun hashes the same each time", () => {
-        const fun = Type.anonymousFunction(0, [], contextFixture());
-        const range = Type.integer(2 ** 32);
-
-        assert.deepStrictEqual(testedFun(fun, range), testedFun(fun, range));
       });
 
       // The BEAM orders the names and the values by its atom table, so the hash differs from one VM
@@ -28140,14 +31251,14 @@ describe("Erlang", () => {
 
     it("capture of an Elixir function", () => {
       assertHash(
-        Type.functionCapture("Enum", "map", 2, [], contextFixture()),
+        Type.functionCapture("Enum", "map", 2, contextFixture()),
         3561230584,
       );
     });
 
     it("capture of an Erlang function", () => {
       assertHash(
-        Type.functionCapture(":lists", "map", 2, [], contextFixture()),
+        Type.functionCapture(":lists", "map", 2, contextFixture()),
         840287883,
       );
     });
@@ -28293,14 +31404,6 @@ describe("Erlang", () => {
         );
       });
 
-      // TODO: remove with the old compiler in #2300.
-      it("old compiler's fun hashes the same each time", () => {
-        const fun = Type.anonymousFunction(0, [], contextFixture());
-        const range = Type.integer(2 ** 32);
-
-        assert.deepStrictEqual(testedFun(fun, range), testedFun(fun, range));
-      });
-
       // The BEAM orders the values by its atom table, so the hash differs from one VM to another.
       // This is its value for a VM that first saw the names in declaration order.
       it("native record takes its fields in declaration order", () => {
@@ -28317,7 +31420,7 @@ describe("Erlang", () => {
     const testedFun = Erlang["pid_to_list/1"];
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("single digit segments", () => {
@@ -29177,7 +32280,7 @@ describe("Erlang", () => {
     const port_to_list = Erlang["port_to_list/1"];
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("local port", () => {
@@ -29807,6 +32910,631 @@ describe("Erlang", () => {
     });
   });
 
+  describe("process_info/2", () => {
+    const process_info = Erlang["process_info/2"];
+
+    const itemNames = [
+      "current_function",
+      "current_stacktrace",
+      "dictionary",
+      "heap_size",
+      "initial_call",
+      "links",
+      "message_queue_len",
+      "messages",
+      "reductions",
+      "registered_name",
+      "stack_size",
+      "status",
+      "trap_exit",
+    ];
+
+    const invalidItemMsg = buildArgumentErrorMsg(
+      2,
+      "invalid item or item list",
+    );
+
+    beforeEach(() => {
+      ERTS.callStack.reset();
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      ERTS.callStack.reset();
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function endedPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      return process.pid;
+    }
+
+    // Runs the function in a new process and gives what it returned.
+    function runInProcess(fun) {
+      let result = null;
+
+      const process = Scheduler.spawn(() => {
+        result = fun();
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      return result;
+    }
+
+    function spawnWaiting() {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      return process;
+    }
+
+    function assertInfo(pid, itemOrName, expected) {
+      const item =
+        typeof itemOrName === "string" ? Type.atom(itemOrName) : itemOrName;
+
+      const info = Type.tuple([item, expected]);
+
+      assert.deepStrictEqual(process_info(pid, item), info);
+
+      assert.deepStrictEqual(
+        process_info(pid, Type.list([item])),
+        Type.list([info]),
+      );
+    }
+
+    function assertInvalid(args, expectedMessage) {
+      assertBoxedError(
+        () => process_info(...args),
+        "ArgumentError",
+        expectedMessage,
+      );
+    }
+
+    describe("current_function, heap_size, initial_call, reductions and stack_size", () => {
+      function assertInfos(pid) {
+        assertInfo(pid, "current_function", Type.atom("undefined"));
+        assertInfo(pid, "heap_size", integer0);
+
+        assertInfo(
+          pid,
+          "initial_call",
+          Type.tuple([Type.atom("erlang"), Type.atom("apply"), integer2]),
+        );
+
+        assertInfo(pid, "reductions", integer0);
+        assertInfo(pid, "stack_size", integer0);
+      }
+
+      it("the process itself", () => {
+        assertInfos(ERTS.INIT_PID);
+        runInProcess(() => assertInfos(Scheduler.current().pid));
+      });
+
+      it("a waiting process", () => {
+        assertInfos(spawnWaiting().pid);
+      });
+
+      // Client-only
+      it("the root process while another process runs", () => {
+        runInProcess(() => assertInfos(ERTS.INIT_PID));
+      });
+    });
+
+    describe("current_stacktrace", () => {
+      function buildFrame(functionName, hidden = false) {
+        return {
+          module: "my_module",
+          moduleIsAtom: true,
+          function: functionName,
+          arityOrArgs: 1,
+          file: "my_module.erl",
+          line: 3,
+          errorInfo: null,
+          hidden,
+        };
+      }
+
+      const frames = [
+        buildFrame("outer"),
+        buildFrame("tail_caller", true),
+        buildFrame("inner"),
+      ];
+
+      const stacktrace = Type.list(
+        ["inner", "outer"].map((functionName) =>
+          Type.tuple([
+            Type.atom("my_module"),
+            Type.atom(functionName),
+            integer1,
+            Type.list([
+              Type.tuple([Type.atom("file"), Type.charlist("my_module.erl")]),
+              Type.tuple([Type.atom("line"), integer3]),
+            ]),
+          ]),
+        ),
+      );
+
+      it("the process itself", () => {
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+
+        assertInfo(ERTS.INIT_PID, "current_stacktrace", stacktrace);
+
+        runInProcess(() => {
+          const pid = Scheduler.current().pid;
+          assertInfo(pid, "current_stacktrace", Type.list());
+
+          frames.forEach((frame) => ERTS.callStack.push(frame));
+          assertInfo(pid, "current_stacktrace", stacktrace);
+        });
+      });
+
+      it("a waiting process", () => {
+        const process = Scheduler.spawn(() => {
+          frames.forEach((frame) => ERTS.callStack.push(frame));
+          return Scheduler.pause(() => null);
+        }, []);
+
+        Scheduler.run();
+
+        assertInfo(process.pid, "current_stacktrace", stacktrace);
+      });
+
+      // Client-only
+      it("a process that hasn't run yet", () => {
+        const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+        assertInfo(process.pid, "current_stacktrace", Type.list());
+      });
+
+      it("gives one entry for the equal frames in a row of a recursive call", () => {
+        ["outer", "inner", "inner", "inner"].forEach((functionName) =>
+          ERTS.callStack.push(buildFrame(functionName)),
+        );
+
+        assertInfo(ERTS.INIT_PID, "current_stacktrace", stacktrace);
+      });
+
+      // Client-only
+      it("gives at most 8 entries, the innermost ones", () => {
+        for (let i = 1; i <= 10; ++i) {
+          ERTS.callStack.push(buildFrame(`fun_${i}`));
+        }
+
+        const info = process_info(
+          ERTS.INIT_PID,
+          Type.atom("current_stacktrace"),
+        );
+
+        const functionNames = Type.listToArray(Type.tupleGet(info, 1)).map(
+          (entry) => Type.atomToString(Type.tupleGet(entry, 1)),
+        );
+
+        assert.deepStrictEqual(
+          functionNames,
+          [10, 9, 8, 7, 6, 5, 4, 3].map((i) => `fun_${i}`),
+        );
+      });
+
+      // Client-only
+      it("leaves out the frame of process_info/2 itself", () => {
+        const item = Type.atom("current_stacktrace");
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+
+        globalThis.Hologram.config.stacktraces = true;
+
+        try {
+          assert.deepStrictEqual(
+            wrapPort("process_info", 2)(ERTS.INIT_PID, Type.list([item, item])),
+            Type.list([
+              Type.tuple([item, stacktrace]),
+              Type.tuple([item, stacktrace]),
+            ]),
+          );
+        } finally {
+          globalThis.Hologram.config.stacktraces = false;
+        }
+      });
+
+      // Client-only
+      it("the root process while another process runs", () => {
+        runInProcess(() =>
+          assertInfo(ERTS.INIT_PID, "current_stacktrace", Type.list()),
+        );
+
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+
+        runInProcess(() =>
+          assertInfo(ERTS.INIT_PID, "current_stacktrace", stacktrace),
+        );
+      });
+    });
+
+    describe("dictionary and {dictionary, Key}", () => {
+      const keyItem = (key) => Type.tuple([Type.atom("dictionary"), key]);
+
+      function assertFilled(pid) {
+        assertInfo(
+          pid,
+          "dictionary",
+          Type.list([Type.tuple([atomA, integer1])]),
+        );
+
+        assertInfo(pid, keyItem(atomA), integer1);
+        assertInfo(pid, keyItem(atomB), Type.atom("undefined"));
+      }
+
+      function assertEmpty(pid) {
+        assertInfo(pid, "dictionary", Type.list());
+        assertInfo(pid, keyItem(atomA), Type.atom("undefined"));
+      }
+
+      it("the process itself", () => {
+        assertEmpty(ERTS.INIT_PID);
+
+        ERTS.processDictionary.put(atomA, integer1);
+        assertFilled(ERTS.INIT_PID);
+
+        runInProcess(() => {
+          const pid = Scheduler.current().pid;
+          assertEmpty(pid);
+
+          ERTS.processDictionary.put(atomA, integer1);
+          assertFilled(pid);
+        });
+      });
+
+      it("a waiting process", () => {
+        ERTS.processDictionary.put(atomB, integer2);
+        assertEmpty(spawnWaiting().pid);
+
+        const process = Scheduler.spawn(() => {
+          ERTS.processDictionary.put(atomA, integer1);
+          return Scheduler.pause(() => null);
+        }, []);
+
+        Scheduler.run();
+        assertFilled(process.pid);
+      });
+
+      it("compares the key exactly", () => {
+        ERTS.processDictionary.put(integer1, atomA);
+
+        assertInfo(ERTS.INIT_PID, keyItem(integer1), atomA);
+
+        assertInfo(
+          ERTS.INIT_PID,
+          keyItem(Type.float(1.0)),
+          Type.atom("undefined"),
+        );
+      });
+
+      // Client-only
+      it("the root process while another process runs", () => {
+        runInProcess(() => assertEmpty(ERTS.INIT_PID));
+
+        ERTS.processDictionary.put(atomA, integer1);
+
+        runInProcess(() => {
+          ERTS.processDictionary.put(atomB, integer2);
+          assertFilled(ERTS.INIT_PID);
+        });
+      });
+    });
+
+    describe("links", () => {
+      it("the process itself", () => {
+        const process = spawnWaiting();
+        assertInfo(ERTS.INIT_PID, "links", Type.list());
+
+        Scheduler.link(Scheduler.current(), process);
+        assertInfo(ERTS.INIT_PID, "links", Type.list([process.pid]));
+
+        Scheduler.unlink(Scheduler.current(), process);
+        assertInfo(ERTS.INIT_PID, "links", Type.list());
+      });
+
+      it("a waiting process with many links", () => {
+        const process = spawnWaiting();
+        const process2 = spawnWaiting();
+        const process3 = spawnWaiting();
+
+        Scheduler.link(process, process2);
+        Scheduler.link(process3, process);
+
+        assertInfo(
+          process.pid,
+          "links",
+          Type.list([process2.pid, process3.pid]),
+        );
+      });
+    });
+
+    describe("messages and message_queue_len", () => {
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "messages", Type.list());
+        assertInfo(ERTS.INIT_PID, "message_queue_len", integer0);
+
+        Scheduler.send(ERTS.INIT_PID, atomA);
+        Scheduler.send(ERTS.INIT_PID, atomB);
+
+        assertInfo(ERTS.INIT_PID, "messages", Type.list([atomA, atomB]));
+        assertInfo(ERTS.INIT_PID, "message_queue_len", integer2);
+      });
+
+      it("a waiting process", () => {
+        const process = spawnWaiting();
+        Scheduler.send(process.pid, atomA);
+        Scheduler.send(process.pid, atomB);
+
+        assertInfo(process.pid, "messages", Type.list([atomA, atomB]));
+        assertInfo(process.pid, "message_queue_len", integer2);
+      });
+
+      it("leave out a received message", () => {
+        for (const message of [atomA, atomB, atomC]) {
+          Scheduler.send(ERTS.INIT_PID, message);
+        }
+
+        Scheduler.removeMessage();
+
+        // The message is still in the array, so the port has to skip it.
+        assert.strictEqual(Scheduler.current().mailboxHead, 1);
+        assertInfo(ERTS.INIT_PID, "messages", Type.list([atomB, atomC]));
+        assertInfo(ERTS.INIT_PID, "message_queue_len", integer2);
+      });
+
+      it("include a message that a receive has skipped", () => {
+        Scheduler.send(ERTS.INIT_PID, atomA);
+        Scheduler.nextMessage();
+
+        assertInfo(ERTS.INIT_PID, "messages", Type.list([atomA]));
+        assertInfo(ERTS.INIT_PID, "message_queue_len", integer1);
+      });
+    });
+
+    describe("registered_name", () => {
+      const item = Type.atom("registered_name");
+      const name = Type.atom("my_process_info_name");
+
+      it("the process itself", () => {
+        Scheduler.register(name, Scheduler.current());
+
+        assertInfo(ERTS.INIT_PID, "registered_name", name);
+      });
+
+      it("a waiting process", () => {
+        const process = spawnWaiting();
+        Scheduler.register(name, process);
+
+        assertInfo(process.pid, "registered_name", name);
+      });
+
+      it("gives an empty list alone, and a tuple in a list, for a process with no name", () => {
+        for (const pid of [ERTS.INIT_PID, spawnWaiting().pid]) {
+          assert.deepStrictEqual(process_info(pid, item), Type.list());
+
+          assert.deepStrictEqual(
+            process_info(pid, Type.list([item])),
+            Type.list([Type.tuple([item, Type.list()])]),
+          );
+        }
+      });
+
+      it("takes nil as a name", () => {
+        Scheduler.register(Type.nil(), Scheduler.current());
+
+        assertInfo(ERTS.INIT_PID, "registered_name", Type.nil());
+      });
+    });
+
+    describe("status", () => {
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "status", Type.atom("running"));
+
+        runInProcess(() =>
+          assertInfo(Scheduler.current().pid, "status", Type.atom("running")),
+        );
+      });
+
+      it("a waiting process", () => {
+        assertInfo(spawnWaiting().pid, "status", Type.atom("waiting"));
+      });
+
+      it("a process that is ready to run", () => {
+        const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+        assertInfo(process.pid, "status", Type.atom("runnable"));
+      });
+
+      // Client-only
+      it("the root process while another process runs", () => {
+        runInProcess(() =>
+          assertInfo(ERTS.INIT_PID, "status", Type.atom("waiting")),
+        );
+      });
+    });
+
+    describe("trap_exit", () => {
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "trap_exit", Type.boolean(false));
+
+        Scheduler.current().trapExit = true;
+        assertInfo(ERTS.INIT_PID, "trap_exit", Type.boolean(true));
+      });
+
+      it("a waiting process", () => {
+        const process = spawnWaiting();
+        assertInfo(process.pid, "trap_exit", Type.boolean(false));
+
+        process.trapExit = true;
+        assertInfo(process.pid, "trap_exit", Type.boolean(true));
+      });
+    });
+
+    it("gives the items of a list in its order, repeated ones too", () => {
+      const status = Type.atom("status");
+      const trapExit = Type.atom("trap_exit");
+      const statusInfo = Type.tuple([status, Type.atom("running")]);
+
+      assert.deepStrictEqual(
+        process_info(ERTS.INIT_PID, Type.list([status, trapExit, status])),
+        Type.list([
+          statusInfo,
+          Type.tuple([trapExit, Type.boolean(false)]),
+          statusInfo,
+        ]),
+      );
+    });
+
+    it("gives an empty list for an empty list", () => {
+      assert.deepStrictEqual(
+        process_info(ERTS.INIT_PID, Type.list()),
+        Type.list(),
+      );
+    });
+
+    it("returns :undefined for a process that has ended", () => {
+      const pid = endedPid();
+      const items = itemNames.map((name) => Type.atom(name));
+
+      for (const arg of [
+        ...items,
+        Type.list(items),
+        Type.list(),
+        Type.tuple([Type.atom("dictionary"), atomA]),
+        Type.atom("memory"),
+      ]) {
+        assert.deepStrictEqual(process_info(pid, arg), Type.atom("undefined"));
+      }
+    });
+
+    it("returns :undefined for a PID of another creation of the local node", () => {
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 0, 7]);
+
+      assert.deepStrictEqual(
+        process_info(pid, Type.atom("links")),
+        Type.atom("undefined"),
+      );
+
+      assertInvalid([pid, atomA], invalidItemMsg);
+    });
+
+    it("raises ArgumentError if the first argument is not a PID", () => {
+      for (const item of [Type.atom("links"), atomA]) {
+        assertInvalid([atomA, item], buildArgumentErrorMsg(1, "not a pid"));
+      }
+    });
+
+    it("raises ArgumentError if the PID is of another node", () => {
+      // The same segments as the root process's PID, so only the node tells them apart.
+      const pid = Type.pid("my_node@my_host", ERTS.INIT_PID.segments);
+
+      for (const item of [Type.atom("links"), atomA, Type.list()]) {
+        assertInvalid([pid, item], buildArgumentErrorMsg(1, "not a local pid"));
+      }
+    });
+
+    it("raises ArgumentError if the item is invalid", () => {
+      const links = Type.atom("links");
+      const dictionary = Type.atom("dictionary");
+
+      for (const item of [
+        atomA,
+        integer1,
+        Type.bitstring("links"),
+        Type.tuple([dictionary]),
+        Type.tuple([dictionary, integer1, integer2]),
+        Type.tuple([atomA, integer1]),
+        Type.list([links, atomA]),
+        Type.list([Type.atom("memory"), atomA]),
+        Type.list([Type.list([links])]),
+        Type.improperList([links, links]),
+      ]) {
+        assertInvalid([ERTS.INIT_PID, item], invalidItemMsg);
+      }
+    });
+
+    it("raises ArgumentError if the item is invalid and the process has ended", () => {
+      const pid = endedPid();
+
+      for (const item of [atomA, Type.list([atomA])]) {
+        assertInvalid([pid, item], invalidItemMsg);
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      assert.deepStrictEqual(
+        catchError(() => process_info(ERTS.INIT_PID, atomA)).stacktrace,
+        [ertsErrorFrame("process_info", Type.list([ERTS.INIT_PID, atomA]))],
+      );
+    });
+
+    // Client-only
+    it("throws the error of a function that isn't ported for the other valid items", () => {
+      const items = [
+        "async_dist",
+        "backtrace",
+        "binary",
+        "catchlevel",
+        "current_location",
+        "error_handler",
+        "fullsweep_after",
+        "garbage_collection",
+        "garbage_collection_info",
+        "group_leader",
+        "label",
+        "last_calls",
+        "magic_ref",
+        "max_heap_size",
+        "memory",
+        "message_queue_data",
+        "min_bin_vheap_size",
+        "min_heap_size",
+        "monitored_by",
+        "monitors",
+        "parent",
+        "priority",
+        "priority_messages",
+        "sequential_trace_token",
+        "suspending",
+        "total_heap_size",
+        "trace",
+      ].map((name) => Type.atom(name));
+
+      for (const item of items) {
+        for (const arg of [item, Type.list([Type.atom("links"), item])]) {
+          assert.throw(
+            () => process_info(ERTS.INIT_PID, arg),
+            HologramInterpreterError,
+            `Function :erlang.process_info/2 is not yet ported for the ${Interpreter.inspect(item)} item.\n`,
+          );
+        }
+      }
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid item", () => {
+      ERTS.scheduler = null;
+
+      for (const item of [Type.atom("links"), atomA]) {
+        assert.throw(
+          () => process_info(ERTS.INIT_PID, item),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
   describe("put/2", () => {
     const get = Erlang["get/1"];
     const put = Erlang["put/2"];
@@ -29951,6 +33679,47 @@ describe("Erlang", () => {
       assert.equal(caught.stacktrace, stacktrace);
     });
 
+    // Client-only
+    it("cuts the given stacktrace to 8 entries, keeping equal ones", () => {
+      const entries = [1, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((line) =>
+        Type.tuple([
+          Type.atom("my_mod"),
+          Type.atom("my_fun"),
+          Type.integer(2),
+          Type.list([Type.tuple([Type.atom("line"), Type.integer(line)])]),
+        ]),
+      );
+
+      let caught;
+
+      try {
+        raise(Type.atom("error"), Type.atom("my_reason"), Type.list(entries));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, Type.list(entries.slice(0, 8)));
+    });
+
+    it("returns :badarg when an entry past the depth limit isn't valid", () => {
+      const entry = Type.tuple([
+        Type.atom("my_mod"),
+        Type.atom("my_fun"),
+        Type.integer(2),
+        Type.list(),
+      ]);
+
+      const stacktrace = Type.list([
+        ...new Array(100).fill(entry),
+        Type.atom("not_a_tuple"),
+      ]);
+
+      assert.deepStrictEqual(
+        raise(Type.atom("error"), Type.atom("my_reason"), stacktrace),
+        Type.atom("badarg"),
+      );
+    });
+
     it("renders the message of a throw with the given stacktrace", () => {
       const stacktrace = Type.list([
         Type.tuple([
@@ -30075,7 +33844,7 @@ describe("Erlang", () => {
     });
 
     it("preserves a fun stacktrace entry", () => {
-      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const fun = clauseFunFixture(0, [], contextFixture());
 
       const stacktrace = Type.list([
         Type.tuple([fun, Type.integer(0), Type.list()]),
@@ -30445,7 +34214,7 @@ describe("Erlang", () => {
     const ref_to_list = Erlang["ref_to_list/1"];
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("reference for local node", () => {
@@ -30656,6 +34425,25 @@ describe("Erlang", () => {
       }
     });
 
+    // Client-only: on the BEAM it would take the name from the test VM's own device.
+    it("registers a process under a standard output device's name once it's unregistered", () => {
+      const pid = waitingPid();
+      const deviceName = Type.atom("user");
+
+      Erlang["unregister/1"](deviceName);
+      assert.deepStrictEqual(whereis(deviceName), Type.atom("undefined"));
+
+      assertBoxedTrue(register(deviceName, pid));
+      assert.strictEqual(whereis(deviceName), pid);
+    });
+
+    it("raises ArgumentError if a standard output device is given a second name", () => {
+      assertInvalid(
+        [name, StandardDevices.userPid],
+        [[2, "this process or port already has a name"]],
+      );
+    });
+
     it("blames the name if it's invalid and the process has ended", () => {
       assertInvalid(
         [Type.atom("undefined"), endedPid()],
@@ -30806,6 +34594,16 @@ describe("Erlang", () => {
     // Client-only: more processes always have a name on the BEAM.
     it("returns only the standard output devices when no process has a name", () => {
       assert.deepStrictEqual(registered(), Type.list(deviceNames));
+    });
+
+    // Client-only: on the BEAM it would take the name from the test VM's own device.
+    it("leaves out the unregistered name of a standard output device", () => {
+      Erlang["unregister/1"](Type.atom("user"));
+
+      assert.deepStrictEqual(
+        registered(),
+        Type.list([Type.atom("standard_error")]),
+      );
     });
 
     // Client-only
@@ -33642,6 +37440,48 @@ describe("Erlang", () => {
     });
   });
 
+  describe("spawn_request_abandon/1", () => {
+    const spawnRequestAbandon = Erlang["spawn_request_abandon/1"];
+
+    it("returns false for a spawn request, which is answered already", () => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      try {
+        const ref = Erlang_Erts_Internal["spawn_request/4"](
+          Type.atom("erlang"),
+          Type.atom("node"),
+          Type.list(),
+          Type.list(),
+        );
+
+        assertBoxedFalse(spawnRequestAbandon(ref));
+
+        // The reply stays in the mailbox
+        assert.equal(Scheduler.current().mailbox.length, 1);
+      } finally {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      }
+    });
+
+    it("returns false for a reference of no request, also of another node", () => {
+      assertBoxedFalse(spawnRequestAbandon(Erlang["make_ref/0"]()));
+
+      assertBoxedFalse(
+        spawnRequestAbandon(Type.reference("a@host", 1, [3, 2, 1])),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const error = catchError(() => spawnRequestAbandon(atomA));
+
+      assert.deepStrictEqual(error.stacktrace, [
+        ertsErrorFrame("spawn_request_abandon", Type.list([atomA])),
+      ]);
+    });
+  });
+
   describe("split_binary/2", () => {
     const split_binary = Erlang["split_binary/2"];
 
@@ -33990,10 +37830,29 @@ describe("Erlang", () => {
   describe("system_info/1", () => {
     const system_info = Erlang["system_info/1"];
 
+    it("returns the build type", () => {
+      const result = system_info(Type.atom("build_type"));
+
+      assert.deepEqual(result, Type.atom("opt"));
+    });
+
+    it("returns the context reductions", () => {
+      const result = system_info(Type.atom("context_reductions"));
+
+      assert.deepEqual(result, Type.integer(4000));
+    });
+
     it("returns the endian", () => {
       const result = system_info(Type.atom("endian"));
 
       assert.deepEqual(result, Type.atom("little"));
+    });
+
+    it("returns the max integer", () => {
+      const result = system_info(Type.atom("max_integer"));
+
+      // Compared outside of assert.equal(), which would print the whole integer on a failure
+      assert.isTrue(result === 2n ** 4_194_240n - 1n);
     });
 
     it("returns the OS type", () => {
@@ -34026,9 +37885,42 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.integer(8));
     });
 
+    it("returns the internal word size", () => {
+      const result = system_info(
+        Type.tuple([Type.atom("wordsize"), Type.atom("internal")]),
+      );
+
+      assert.deepEqual(result, Type.integer(8));
+    });
+
+    it("returns the external word size", () => {
+      const result = system_info(
+        Type.tuple([Type.atom("wordsize"), Type.atom("external")]),
+      );
+
+      assert.deepEqual(result, Type.integer(8));
+    });
+
     it("raises ArgumentError on non-atom item", () => {
       assertBoxedError(
         () => system_info(Type.integer(123)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid system info item"),
+      );
+    });
+
+    it("raises ArgumentError on unknown word size kind", () => {
+      assertBoxedError(
+        () =>
+          system_info(Type.tuple([Type.atom("wordsize"), Type.atom("abc")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid system info item"),
+      );
+    });
+
+    it("raises ArgumentError on wordsize tuple of another size", () => {
+      assertBoxedError(
+        () => system_info(Type.tuple([Type.atom("wordsize")])),
         "ArgumentError",
         buildArgumentErrorMsg(1, "invalid system info item"),
       );
@@ -34239,6 +38131,28 @@ describe("Erlang", () => {
       assertRoundTrip(term);
     });
 
+    it("references that differ only by trailing zero ID words", () => {
+      const prefix = (count) => [
+        ...[131, 90, 0, count, 119, 6, 97, 64, 104, 111, 115, 116],
+        ...[0, 0, 0, 1],
+      ];
+
+      for (const [idWords, wordBytes] of [
+        [[5], [0, 0, 0, 5]],
+        [
+          [5, 0],
+          [0, 0, 0, 5, 0, 0, 0, 0],
+        ],
+      ]) {
+        const binary = Bitstring.fromBytes([
+          ...prefix(idWords.length),
+          ...wordBytes,
+        ]);
+
+        assertBoxedStrictEqual(term_to_binary(binary_to_term(binary)), binary);
+      }
+    });
+
     it("own reference", () => {
       assertRoundTrip(Erlang["make_ref/0"]());
     });
@@ -34278,15 +38192,15 @@ describe("Erlang", () => {
       assertRoundTrip(term);
     });
 
-    // binary_to_term/1 doesn't decode local funs on the client yet.
     it("local fun, laid out as fun_info/1 describes it", () => {
-      const fun = Type.anonymousFunction(
+      const fun = Type.compiledFunction(
+        Type.alias("Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1"),
+        "-my_fun/0-fun-0-",
         1,
-        [],
-        contextFixture({
-          module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
-          vars: {x: integer5},
-        }),
+        0,
+        1,
+        [integer5],
+        (...args) => Type.tuple(args),
       );
 
       const fetchInfo = (item) =>
@@ -34693,6 +38607,126 @@ describe("Erlang", () => {
         assert.deepStrictEqual(caught.stacktrace, [
           ertsErrorFrame("term_to_binary", Type.list([integer1, opts])),
         ]);
+      });
+    });
+  });
+
+  describe("term_to_iovec/1", () => {
+    const term_to_iovec = Erlang["term_to_iovec/1"];
+
+    it("small term", () => {
+      assertBoxedStrictEqual(
+        term_to_iovec(integer1),
+        Type.list([Bitstring.fromBytes([131, 97, 1])]),
+      );
+    });
+
+    it("joins to the bytes of term_to_binary/1 for a term with a large binary", () => {
+      const term = Type.tuple([integer1, Type.bitstring("a".repeat(200))]);
+
+      assertBoxedStrictEqual(
+        Erlang["iolist_to_binary/1"](term_to_iovec(term)),
+        Erlang["term_to_binary/1"](term),
+      );
+    });
+
+    // The BEAM gives several binaries here.
+    // Client-only
+    it("gives one binary for a term with a large binary", () => {
+      const term = Type.tuple([integer1, Type.bitstring("a".repeat(200))]);
+
+      assertBoxedStrictEqual(
+        term_to_iovec(term),
+        Type.list([Erlang["term_to_binary/1"](term)]),
+      );
+    });
+  });
+
+  describe("term_to_iovec/2", () => {
+    // The options themselves are covered by the term_to_binary/2 tests.
+
+    const term_to_iovec = Erlang["term_to_iovec/2"];
+
+    const compressed = Type.atom("compressed");
+    const local = Type.atom("local");
+
+    const option = (name, value) =>
+      Type.tuple([Type.atom(name), Type.integer(value)]);
+
+    const assertSameBytes = (term, opts) =>
+      assertBoxedStrictEqual(
+        term_to_iovec(term, Type.list(opts)),
+        Type.list([Erlang["term_to_binary/2"](term, Type.list(opts))]),
+      );
+
+    it("no options", () => {
+      assertBoxedStrictEqual(
+        term_to_iovec(integer1, Type.list()),
+        Type.list([Bitstring.fromBytes([131, 97, 1])]),
+      );
+    });
+
+    it("minor_version", () => {
+      assertBoxedStrictEqual(
+        term_to_iovec(Type.atom("é"), Type.list([option("minor_version", 1)])),
+        Type.list([Bitstring.fromBytes([131, 100, 0, 1, 233])]),
+      );
+    });
+
+    it("compressed", () => {
+      const term = Type.bitstring("a".repeat(200));
+      const result = term_to_iovec(term, Type.list([compressed]));
+
+      assert.equal(Bitstring.toBytes(Type.listToArray(result)[0])[1], 80);
+      assertSameBytes(term, [compressed]);
+    });
+
+    it("local", () => {
+      assertSameBytes(Type.tuple([ERTS.INIT_PID, integer1]), [local]);
+    });
+
+    describe("error handling", () => {
+      const assertBadOptions = (opts, message) =>
+        assertBoxedError(
+          () => term_to_iovec(integer1, opts),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, message),
+        );
+
+      for (const [name, opts] of [
+        ["unknown atom", [Type.atom("bad")]],
+        ["deterministic with local", [Type.atom("deterministic"), local]],
+        ["minor version above 2", [option("minor_version", 3)]],
+        ["compression level above 9", [option("compressed", 10)]],
+        ["compression level below 0", [option("compressed", -1)]],
+        [
+          "a tuple of another size",
+          [Type.tuple([Type.atom("minor_version"), integer1, integer2])],
+        ],
+      ]) {
+        it(`raises ArgumentError on ${name}`, () => {
+          assertBadOptions(Type.list(opts), "invalid option in list");
+        });
+      }
+
+      it("raises ArgumentError if the options are not a list", () => {
+        assertBadOptions(compressed, "not a list");
+      });
+
+      it("raises ArgumentError if the options are an improper list", () => {
+        assertBadOptions(
+          Type.improperList([compressed, local]),
+          "not a proper list",
+        );
+      });
+
+      it("error frame carries args and error_info", () => {
+        const args = [integer1, Type.list([Type.atom("bad")])];
+
+        assert.deepStrictEqual(
+          catchError(() => term_to_iovec(...args)).stacktrace,
+          [ertsErrorFrame("term_to_iovec", Type.list(args))],
+        );
       });
     });
   });

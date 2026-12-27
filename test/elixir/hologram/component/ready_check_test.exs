@@ -4,6 +4,7 @@ defmodule Hologram.Component.ReadyCheckTest do
   import ExUnit.CaptureIO
 
   alias Hologram.Component.ReadyCheck
+  alias Hologram.Entity.Model
   alias Hologram.Test.Fixtures.Component.Module1
 
   defmodule Owner do
@@ -24,6 +25,43 @@ defmodule Hologram.Component.ReadyCheckTest do
     allow :read
   end
 
+  defmodule GrantedUser do
+    use Hologram.Entity, user: true
+
+    relationship :grants, [Hologram.Auth.RoleGrant], inverse: user
+
+    allow :read
+  end
+
+  defmodule WorkingUser do
+    use Hologram.Entity, user: true
+
+    relationship :jobs, [Hologram.Test.Fixtures.Job.Module1], inverse: actor
+
+    allow :read
+  end
+
+  # The walk meets the user entity type, and the grants it leads to, before the lazy type.
+  defmodule Draft do
+    use Hologram.Entity
+
+    relationship :author, Hologram.Component.ReadyCheckTest.GrantedUser
+    relationship :source, Hologram.Test.Fixtures.Entity.Module62, optional: true
+
+    allow :read
+  end
+
+  # The walk meets the job type, and the placeholder its actor is declared with, before the user
+  # entity type.
+  defmodule Report do
+    use Hologram.Entity
+
+    relationship :job, Hologram.Test.Fixtures.Job.Module1
+    relationship :owner, Hologram.Component.ReadyCheckTest.WorkingUser
+
+    allow :read
+  end
+
   # The warnings of a component with the given declarations and template.
   defp warnings(declarations, template, use \\ "Hologram.Component", extra \\ "") do
     name = "Hologram.Component.ReadyCheckTest.Compiled#{System.unique_integer([:positive])}"
@@ -33,10 +71,16 @@ defmodule Hologram.Component.ReadyCheckTest do
       use #{use}
       use Hologram.DB
 
+      alias Hologram.Auth.RoleGrant
+      alias Hologram.Component.ReadyCheckTest.Draft
       alias Hologram.Component.ReadyCheckTest.Grandowner
+      alias Hologram.Component.ReadyCheckTest.GrantedUser
       alias Hologram.Component.ReadyCheckTest.Owner
+      alias Hologram.Component.ReadyCheckTest.Report
+      alias Hologram.Component.ReadyCheckTest.WorkingUser
       alias Hologram.Test.Fixtures.Entity.Module2
       alias Hologram.Test.Fixtures.Entity.Module62
+      alias Hologram.Test.Fixtures.Job.Module1, as: JobModule1
 
       #{extra}
       #{declarations}
@@ -257,6 +301,39 @@ defmodule Hologram.Component.ReadyCheckTest do
 
     test "passes a prop" do
       refute_warned("prop :items, :any")
+    end
+  end
+
+  # A read of the data model raises while it's under a hold, whatever the VM has cached or on disk.
+  describe "verify/1, with the data model held" do
+    setup do
+      on_exit(&Model.release/0)
+
+      Model.hold()
+    end
+
+    test "warns about a field of a user entity type leading to role grants" do
+      assert_warned("derived :items, [GrantedUser], fn -> GrantedUser end")
+    end
+
+    test "warns about a field of a user entity type leading to a job type" do
+      assert_warned("derived :items, [WorkingUser], fn -> WorkingUser end")
+    end
+
+    test "warns about a field of a type leading to a job type before the user entity type" do
+      assert_warned("derived :items, [Report], fn -> Report end")
+    end
+
+    test "passes a field of a type leading to role grants before a lazy type" do
+      refute_warned("derived :items, [Draft], fn -> Draft end")
+    end
+
+    test "passes a field of role grants, whose user entity type isn't known" do
+      refute_warned("derived :items, [RoleGrant], fn -> RoleGrant end")
+    end
+
+    test "passes a field of a job type, whose user entity type isn't known" do
+      refute_warned("derived :items, [JobModule1], fn -> JobModule1 end")
     end
   end
 end

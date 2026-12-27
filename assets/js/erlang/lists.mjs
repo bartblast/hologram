@@ -1,5 +1,6 @@
 "use strict";
 
+import HologramBoxedError from "../errors/boxed_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -430,7 +431,7 @@ const Erlang_Lists = {
     try {
       result = Erlang_Lists["keyfind/3"](value, index, tuples);
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "lists", "keymember", [
@@ -505,7 +506,7 @@ const Erlang_Lists = {
     try {
       result = Erlang_Lists["keyfind/3"](value, index, tuples);
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "lists", "keysearch", [

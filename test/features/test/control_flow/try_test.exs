@@ -1,10 +1,7 @@
 defmodule HologramFeatureTests.ControlFlow.TryTest do
-  @moduledoc """
-  These scenarios are confirmed against real Elixir by the consistency tests in test/elixir/hologram/ex_js_consistency/try_test.exs (paired with the JavaScript try() / asyncTry() tests in test/javascript/interpreter_test.mjs).
-  Keep them in sync.
-  """
   use HologramFeatureTests.TestCase, async: true
 
+  alias Hologram.Commons.KernelUtils
   alias HologramFeatureTests.ControlFlow.TryPage
 
   describe "rescue clauses" do
@@ -207,11 +204,11 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
 
   describe "__STACKTRACE__" do
     # The line `raise "boom"` sits on in app/pages/control_flow/try_page.ex.
-    @raise_line 474
+    @raise_line 479
 
     # The line `raise "bang"` sits on in app/pages/control_flow/try_page.ex -
     # the raise site reraise has to preserve, not the clause re-raising it.
-    @reraise_line 358
+    @reraise_line 363
 
     feature "holds the frame the error was raised in", %{session: session} do
       expected =
@@ -236,6 +233,17 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
       |> click(button("Reraise stacktrace"))
       |> assert_text(css("#result"), expected)
     end
+  end
+
+  feature "an Erlang error raised again keeps its message", %{session: session} do
+    expected = TryPage.caught_reason_message()
+
+    assert expected =~ "you attempted to apply a function named :foo on %{a: 1}"
+
+    session
+    |> visit(TryPage)
+    |> click(button("Raise caught reason"))
+    |> assert_text(css("#result"), KernelUtils.inspect(expected))
   end
 
   describe "else clauses" do

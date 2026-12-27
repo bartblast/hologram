@@ -21,6 +21,7 @@ defmodule HologramFeatureTests.ErrorOverlayPage do
     <p>
       <strong>Scenarios</strong>
       <button $click="no_matching_clause"> No matching clause </button>
+      <button $click="no_matching_std_lib_clause"> No matching standard library clause </button>
       <button $click="raise_error"> Raise error </button>
       <button $click="raise_in_framework"> Raise in framework </button>
     </p>
@@ -41,6 +42,10 @@ defmodule HologramFeatureTests.ErrorOverlayPage do
     # which is where the overlay reports from.
     only_tuple(wrap_term(:not_a_tuple))
     component
+  end
+
+  def action(:no_matching_std_lib_clause, _params, component) do
+    put_state(component, :result, Keyword.get([a: 1], wrap_term("a")))
   end
 
   def action(:raise_error, _params, component) do

@@ -60,6 +60,7 @@ defmodule HologramFeatureTests.IdentifiersPage do
       <button $click={command: :round_trip, params: %{binaries: @binaries, identifiers: @identifiers}}> Round trip </button>
       <button $click="read_nodes"> Read nodes </button>
       <button $click="monitor_other_node"> Monitor other node </button>
+      <button $click="call_other_node"> Call other node </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -80,6 +81,17 @@ defmodule HologramFeatureTests.IdentifiersPage do
 
   def action(:get_from_large_map, _params, component) do
     put_lookup_result(component, component.state.large_map)
+  end
+
+  def action(:call_other_node, _params, component) do
+    result =
+      try do
+        GenServer.call({:n, :a@b}, :m)
+      catch
+        :exit, reason -> reason
+      end
+
+    put_state(component, :result, result)
   end
 
   def action(:monitor_other_node, _params, component) do

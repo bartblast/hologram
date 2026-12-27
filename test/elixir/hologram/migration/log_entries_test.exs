@@ -89,7 +89,18 @@ defmodule Hologram.Migration.LogEntriesTest do
     for entry <- log(), do: {entry.op, entry.entity_type, entry.entity_id, entry.old_data}
   end
 
+  # The logged entries as the grants they delete, each with the labels it held.
+  defp grant_deletes do
+    for {"delete", "Hologram.Auth.RoleGrant", id, old_data} <- entries() do
+      {id, old_data["entity_type"], old_data["role"]}
+    end
+  end
+
   defp id_text(id), do: Codec.decode(id, :id)
+
+  defp insert_grant(user_id, entity_type \\ "MyApp.Trip", role \\ "editor") do
+    insert_row("hologram_role_grant", user_id: user_id, role: role, entity_type: entity_type)
+  end
 
   defp insert_pair(join_table \\ "my_app_trip_riders_$join", source_id, target_id) do
     {:ok, _result} =
@@ -146,6 +157,33 @@ defmodule Hologram.Migration.LogEntriesTest do
       )
 
     id
+  end
+
+  # Inserts the given number of users, each holding the viewer role on every trip.
+  defp insert_viewers(count) do
+    moment = "'#{DateTime.to_iso8601(@old_moment)}'"
+    times = "#{moment}, #{moment}, 1000000, #{moment}, 1000000, #{moment}, '{}'"
+
+    columns =
+      ~s|"created_at", "server_created_at", "server_created_seq", "server_updated_at", | <>
+        ~s|"server_updated_seq", "updated_at", "$revisions"|
+
+    {:ok, _users} =
+      Connection.query(
+        ~s|INSERT INTO "hologram_data"."my_app_user" ("id", #{columns}) | <>
+          ~s|SELECT gen_random_uuid(), #{times} FROM generate_series(1, $1)|,
+        [count]
+      )
+
+    {:ok, _grants} =
+      Connection.query(
+        ~s|INSERT INTO "hologram_data"."hologram_role_grant" | <>
+          ~s|("id", "user_id", "role", "entity_type", #{columns}) | <>
+          ~s|SELECT gen_random_uuid(), "id", 'viewer', 'MyApp.Trip', #{times} | <>
+          ~s|FROM "hologram_data"."my_app_user"|
+      )
+
+    :ok
   end
 
   defp log do
@@ -794,14 +832,6 @@ defmodule Hologram.Migration.LogEntriesTest do
       [user_ops: ops]
     end
 
-    defp insert_grant(user_id) do
-      insert_row("hologram_role_grant",
-        user_id: user_id,
-        role: "editor",
-        entity_type: "MyApp.Trip"
-      )
-    end
-
     test "logs what a revoke of each grant logs", %{scratch: scratch, user_ops: ops} = context do
       later_ops = [
         %{op: :delete_role_grants, line: 3},
@@ -882,6 +912,218 @@ defmodule Hologram.Migration.LogEntriesTest do
                  {"delete", "Acme.User", ^user_id, _user_data}
                ] = entries()
       end)
+    end
+  end
+
+  describe "run/3, a deleted role or entity type with grants" do
+    setup do
+      ops = [
+        %{op: :add_role, entity_type: MyApp.Trip, name: :editor, opts: [], line: 2},
+        %{op: :add_role, entity_type: MyApp.Trip, name: :viewer, opts: [], line: 3},
+        %{op: :add_role, entity_type: MyApp.User, name: :viewer, opts: [], line: 4},
+        %{op: :create_role, role: MyApp.Roles.Admin, opts: [], line: 5},
+        %{
+          op: :add_role,
+          entity_type: MyApp.User,
+          name: MyApp.Roles.Admin,
+          opts: [],
+          line: 6
+        },
+        %{op: :set_user_entity_type, entity_type: MyApp.User, line: 7}
+      ]
+
+      [store_ops: ops]
+    end
+
+    defp delete_role(entity, name) do
+      %{op: :delete_role, entity_type: entity, name: name, line: 14}
+    end
+
+    defp rename_role(entity, from, to) do
+      %{op: :rename_role, entity_type: entity, from: from, to: to, line: 15}
+    end
+
+    # A grant of each role the store's ops declare, by its labels.
+    defp insert_grants do
+      user_id = insert_row("my_app_user", [])
+
+      Map.new(
+        [
+          {"MyApp.Trip", "editor"},
+          {"MyApp.Trip", "viewer"},
+          {"MyApp.User", "viewer"},
+          {"MyApp.User", "MyApp.Roles.Admin"},
+          {nil, "MyApp.Roles.Admin"}
+        ],
+        fn {entity_type, role} = labels ->
+          {labels, insert_grant(user_id, entity_type, role)}
+        end
+      )
+    end
+
+    # Applies the later ops over a grant of each role, and asserts that the log holds the deletes
+    # of the grants with the given labels, under the ids and the labels they held before the file.
+    defp assert_logged_grants(context, later_ops, logged) do
+      route(context.scratch, fn ->
+        grants = apply_files(context, context.store_ops, &insert_grants/0, later_ops)
+
+        expected =
+          for {entity_type, role} = labels <- logged, do: {grants[labels], entity_type, role}
+
+        assert grant_deletes() == Enum.sort(expected)
+        assert length(log()) == length(logged)
+      end)
+    end
+
+    test "logs what a revoke of each grant of the role logs",
+         %{scratch: scratch, store_ops: ops} = context do
+      route(scratch, fn ->
+        {grant_ids, user_id, trip_id} =
+          apply_files(
+            context,
+            ops,
+            fn ->
+              user_id = insert_row("my_app_user", [])
+              trip_id = insert_row("my_app_trip", [])
+
+              type_wide_id = insert_grant(user_id, "MyApp.Trip", "viewer")
+
+              scoped_id =
+                insert_row("hologram_role_grant",
+                  user_id: user_id,
+                  role: "viewer",
+                  entity_type: "MyApp.Trip",
+                  entity_id: trip_id
+                )
+
+              insert_grant(user_id, "MyApp.Trip", "editor")
+
+              {{type_wide_id, scoped_id}, user_id, trip_id}
+            end,
+            [delete_role(MyApp.Trip, :viewer)]
+          )
+
+        {type_wide_id, scoped_id} = grant_ids
+
+        old_data =
+          Map.merge(old_times(), %{
+            "entity_id" => nil,
+            "entity_type" => "MyApp.Trip",
+            "granted_by_id" => nil,
+            "role" => "viewer",
+            "user_id" => id_text(user_id)
+          })
+
+        assert entries() ==
+                 Enum.sort_by(
+                   [
+                     {"delete", "Hologram.Auth.RoleGrant", type_wide_id, old_data},
+                     {"delete", "Hologram.Auth.RoleGrant", scoped_id,
+                      %{old_data | "entity_id" => id_text(trip_id)}}
+                   ],
+                   &elem(&1, 2)
+                 )
+
+        assert Enum.all?(log(), &(&1.new_data == nil and &1.authority == "migration"))
+      end)
+    end
+
+    test "logs no grant of a role another entity type declares under the name", context do
+      assert_logged_grants(
+        context,
+        [delete_role(MyApp.Trip, :viewer)],
+        [{"MyApp.Trip", "viewer"}]
+      )
+    end
+
+    test "logs the grants of a global role, and none of an entity role under its name", context do
+      assert_logged_grants(
+        context,
+        [%{op: :delete_role, role: MyApp.Roles.Admin, line: 3}],
+        [{nil, "MyApp.Roles.Admin"}]
+      )
+    end
+
+    test "logs the grants on an entity type ahead of its rows",
+         %{scratch: scratch, store_ops: ops} = context do
+      route(scratch, fn ->
+        {trip_id, grants} =
+          apply_files(
+            context,
+            ops,
+            fn -> {insert_row("my_app_trip", []), insert_grants()} end,
+            [delete_entity_type(MyApp.Trip)]
+          )
+
+        [first_id, second_id] =
+          Enum.sort([grants[{"MyApp.Trip", "editor"}], grants[{"MyApp.Trip", "viewer"}]])
+
+        assert [
+                 {"delete", "Hologram.Auth.RoleGrant", ^first_id, _first_data},
+                 {"delete", "Hologram.Auth.RoleGrant", ^second_id, _second_data},
+                 {"delete", "MyApp.Trip", ^trip_id, _trip_data}
+               ] = entries()
+      end)
+    end
+
+    test "logs the grants of a role renamed then deleted under the role's name before the file",
+         context do
+      assert_logged_grants(
+        context,
+        [rename_role(MyApp.Trip, :viewer, :reader), delete_role(MyApp.Trip, :reader)],
+        [{"MyApp.Trip", "viewer"}]
+      )
+    end
+
+    test "logs the grants of a role deleted on an entity type renamed above it", context do
+      ops = [
+        %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Voyage, line: 3},
+        delete_role(MyApp.Voyage, :viewer)
+      ]
+
+      assert_logged_grants(context, ops, [{"MyApp.Trip", "viewer"}])
+    end
+
+    test "logs the grants on an entity type renamed then deleted", context do
+      ops = [
+        %{op: :rename_entity_type, from: MyApp.Trip, to: MyApp.Voyage, line: 3},
+        delete_entity_type(MyApp.Voyage)
+      ]
+
+      assert_logged_grants(context, ops, [{"MyApp.Trip", "editor"}, {"MyApp.Trip", "viewer"}])
+    end
+
+    test "follows two roles swapping names to their names before the file", context do
+      ops = [
+        rename_role(MyApp.Trip, :editor, :swap),
+        rename_role(MyApp.Trip, :viewer, :editor),
+        rename_role(MyApp.Trip, :swap, :viewer),
+        delete_role(MyApp.Trip, :viewer)
+      ]
+
+      assert_logged_grants(context, ops, [{"MyApp.Trip", "editor"}])
+    end
+
+    test "logs the grants of a role whose name a rename on another entity type takes too",
+         context do
+      ops = [
+        delete_role(MyApp.Trip, :viewer),
+        rename_role(MyApp.Trip, :editor, :viewer),
+        delete_role(MyApp.User, :viewer)
+      ]
+
+      assert_logged_grants(context, ops, [{"MyApp.Trip", "viewer"}, {"MyApp.User", "viewer"}])
+    end
+
+    # The rename puts the deletes in chunks of their own, so each has a removal of its own.
+    test "logs a grant two deletes of the file match once", context do
+      ops = [
+        delete_role(MyApp.Trip, :viewer),
+        rename_attribute(MyApp.Trip, :code, :number),
+        delete_entity_type(MyApp.Trip)
+      ]
+
+      assert_logged_grants(context, ops, [{"MyApp.Trip", "editor"}, {"MyApp.Trip", "viewer"}])
     end
   end
 
@@ -1442,6 +1684,28 @@ defmodule Hologram.Migration.LogEntriesTest do
                    trip_ids,
                    &[pair_removal(&1, user_id), {"delete", "MyApp.Trip", &1, old_data}]
                  )
+      end)
+    end
+
+    test "logs each grant of two deleted roles once", %{scratch: scratch} = context do
+      ops = [
+        %{op: :add_role, entity_type: MyApp.Trip, name: :editor, opts: [], line: 2},
+        %{op: :add_role, entity_type: MyApp.Trip, name: :viewer, opts: [], line: 3},
+        %{op: :set_user_entity_type, entity_type: MyApp.User, line: 4}
+      ]
+
+      later_ops = [
+        %{op: :delete_role, entity_type: MyApp.Trip, name: :editor, line: 3},
+        %{op: :delete_role, entity_type: MyApp.Trip, name: :viewer, line: 4}
+      ]
+
+      route(scratch, fn ->
+        apply_files(context, ops, fn -> insert_viewers(1001) end, later_ops)
+
+        ids = for {id, "MyApp.Trip", "viewer"} <- grant_deletes(), do: id
+
+        assert length(log()) == 1001
+        assert length(Enum.uniq(ids)) == 1001
       end)
     end
   end

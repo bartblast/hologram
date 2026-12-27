@@ -479,6 +479,21 @@ defmodule Hologram.RouterTest do
     end
   end
 
+  describe "/hologram/subscriptions" do
+    # Answered 401 without a session, which an unrouted path is not.
+    test "routes POST subscriptions request" do
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/subscriptions", "")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.halted == true
+      assert conn.status == 401
+      assert conn.resp_body == "Unauthorized"
+    end
+  end
+
   describe "/hologram/sync" do
     test "routes POST sync request" do
       Phoenix.PubSub.subscribe(

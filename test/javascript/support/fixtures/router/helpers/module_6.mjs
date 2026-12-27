@@ -1,10 +1,11 @@
 "use strict";
 
-import Interpreter from "../../../../../../assets/js/interpreter.mjs";
+import {defineFunctionFixture} from "../../../helpers.mjs";
+
 import Type from "../../../../../../assets/js/type.mjs";
 
 export function defineModule6Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Router.Helpers.Module6",
     "__params__",
     0,
@@ -29,7 +30,7 @@ export function defineModule6Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Router.Helpers.Module6",
     "__route__",
     0,

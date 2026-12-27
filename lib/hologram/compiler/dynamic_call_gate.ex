@@ -11,32 +11,80 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # function only when some caller can pass that parameter something other than a module written in
   # the code. The callers are followed up the reached functions: a caller passing an atom it names
   # keeps the call closed, one passing its own parameter is followed in turn, and one passing
-  # anything else opens it. Anything the walk cannot see opens it too: a function the runtime's
-  # JavaScript calls (an entry), one no reached function calls, a module vertex among the callers
-  # (the runtime calls a component's functions), and a caller whose code shows no call of the
-  # function (a capture, a protocol dispatch, a call the graph was given by hand).
+  # anything else opens it. Anything the walk cannot see opens it too: an entry (a function the
+  # runtime's JavaScript calls, one of a struct's protocol implementation the runtime dispatches to,
+  # or an exception's message/1 the runtime calls), a function no reached function calls, a module
+  # vertex among the callers (the runtime calls a component's functions), and a caller whose code
+  # shows no call that names the function (a capture, a protocol dispatch, a call the graph was given
+  # by hand). With pausable execution on, a child spec that names the function as its start function,
+  # such as `%{id: 1, start: {Worker, :start_link, [x]}}`, is such a call too, with the args in the
+  # spec (see Hologram.Compiler.DynamicCallSites.child_start_args/2), and so is a start function
+  # written anywhere else, like in a variable or in the args of a helper that builds the child spec,
+  # when its name starts with "start" (see Hologram.Compiler.OtpChildren). A supervisor can add args to
+  # the ones in the spec, so it's a call of the function of the same name with more parameters too, and
+  # there each argument can be anything, which opens. A function that runs only on the server, like a
+  # page's init/3, is an exception, as in the graph: only a start with exactly as many written args as
+  # it takes is a call of it. With it off, the graph has no edge for them, so none is read: it would
+  # explain an edge that comes from something else.
   #
   # A call that names its function but gives the graph no edge to it, such as `mod.build(x)` or
   # `spawn_link(mod, :build, [x])`, is an indirect call (see
-  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1). So is every :erlang.hibernate/3 that
-  # names its function: a bytecode-built module runs that function when the process wakes up, but
-  # the graph of a module built from its IR has no edge to it. When the callers the graph has keep a
-  # call closed, the reached indirect calls that can land on the function are followed too: those
-  # with its name and arity, or with an argument list the code does not write out, on its module or
-  # on one the code does not name. Such a call may never run the function, so following it can open
-  # more than the page needs. Some callers stay unseen: a call whose function name is known only at
-  # runtime, a call an Erlang module makes on a module it does not name (`Mod:build(X)`), and a call
-  # in code that ships only in a struct type's chunk, which is outside the page's reach. A function
-  # only they call opens, as one no reached function calls, but when it has another caller too, that
-  # one alone decides.
+  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1). With pausable execution on, so is the
+  # start function of a child spec that isn't written out, such as `{mod, :start_link, [x]}`, and one
+  # written anywhere else without its args list, such as `child(Worker, :start_link, args)` (see
+  # Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1). When the callers the graph has
+  # keep a call closed, the reached indirect calls that can land on the function are followed too:
+  # those with its name and arity, or with an argument list the code does not write out, on its module
+  # or on one the code does not name. Such a call may never run the function, so following it can open
+  # more than the page needs.
   #
-  # The graph of a module built from its BEAM file (see beam_elixir_modules in
-  # Hologram.Compiler.CallGraph) holds what erlc made of the code, while the arguments are read from
-  # the module's IR. A function erlc inlined into its caller has no edge from that caller, so the
-  # callers the IR shows are followed too, when their code runs, and a caller's code is read with
-  # that of the functions inlined into it, whose calls are edges of the caller. An anonymous
-  # function or a comprehension is a function of its own there, so the function it was written in is
-  # read instead.
+  # A call whose function name the code does not write out, such as `apply(mod, fun, [x])`, is followed
+  # too when it can land on the function and is in a caller that also has a call that names it (see
+  # Hologram.Compiler.DynamicCallSites.possible_call_args/3). So is a child spec whose start function
+  # doesn't write out its module or its name, or isn't written out at all (see
+  # Hologram.Compiler.DynamicCallSites.possible_child_start_args/2), and a call that might be one of a
+  # function that runs the one its args name, such as `mod.spawn_link(Worker, :build, [x])` (see
+  # Hologram.Compiler.MFARunners.might_run?/3). It can open the call, but it never closes it on its
+  # own: it may run another function, so it does not explain the caller's edge, and a caller with no
+  # other call opens. Some callers stay unseen: such a call in a function that isn't a caller of the
+  # function otherwise, and a call an Erlang module makes on a module it does not name
+  # (`Mod:build(X)`). A function only they call opens, as one no reached function calls, but when it
+  # has another caller too, that one alone decides.
+  #
+  # Some calls through a function value stay unseen too: one of a function made from a module and a
+  # name by a call that is itself indirect, and what a function that runs another one runs when it's
+  # called as a value, unless the caller captures it with `&`. So do some starts: a start tuple whose
+  # module or function is held in a variable, or whose function has a name that doesn't start with
+  # "start", when it's outside the place of one in a child spec, like in
+  # `Map.put(spec, :start, {mod, :start_link, [x]})`, and a module, a function and args given to a
+  # helper when the same holds for the module or the function, or when the helper isn't a local
+  # function and the args aren't a written list or are a keyword list. A caller with no other call that
+  # names the function opens, but next to one, such as a child spec that is written out, that one alone
+  # decides.
+  #
+  # The reach a page is judged by includes the protocol implementations for the struct types it can
+  # hold, and when its client code calls Exception.message/1, the message/1 of the exceptions among
+  # them. Both ship in those types' chunks and not in the page's bundle (see
+  # Hologram.Compiler.CallGraph.list_page_mfas/5). An exception is not followed on a page that only
+  # re-raises it, or where only a struct's protocol implementation calls Exception.message/1. Nor is
+  # one that only a broadcast brings to the page, unless it has a protocol implementation: the held
+  # types below leave it out.
+  #
+  # The gate only decides what a page's bundle lists, for the types the page's own code and server
+  # callbacks name. A schema only broadcasting code names is not among them: the reflection functions
+  # client code can call on it ship in the schema's own chunk, like those of every Ecto schema (see
+  # Hologram.Compiler.CallGraph.add_chunk_reflection_mfas/6). When some page's client code calls
+  # Exception.message/1, that listing also follows exceptions the page's own code doesn't name, the ones
+  # with no protocol implementation included: every one the app itself defines, and a dependency's when
+  # the runtime's code, a server callback of its components, or the code that calls a broadcast
+  # function names it, or code any of these reaches.
+  #
+  # The graph is built from the modules' BEAM files, so it holds what erlc made of the code, while
+  # the arguments are read from the module's IR. A function erlc inlined into its caller has no edge
+  # from that caller, so the callers the IR shows are followed too, when their code runs, and a
+  # caller's code is read with that of the functions inlined into it, whose calls are edges of the
+  # caller. An anonymous function or a comprehension is a function of its own there, so the function
+  # it was written in is read instead.
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler
@@ -47,18 +95,27 @@ defmodule Hologram.Compiler.DynamicCallGate do
   alias Hologram.Reflection
 
   # What the gate is given besides the page's reach: what the runtime's own dynamic calls open and
-  # its indirect calls (see runtime_dynamic_calls/4), the IR PLT the callers' code is read from,
-  # where a module it does not hold yet is put once read, and the Elixir modules the graph holds from
-  # their BEAM files.
+  # its indirect calls (see Hologram.Compiler.CallGraph.runtime_dynamic_calls/3), and the IR PLT the
+  # callers' code is read from, where a module it does not hold yet is put once read. The held types
+  # are the struct types with a protocol implementation that any page can hold whatever its own code
+  # names. The page's reach is walked with them (see Hologram.Compiler.CallGraph.list_page_mfas/5).
+  # pausable_execution? is the setting the graph was built with, which decides whether start functions
+  # count.
   @type t :: %{
-          beam_elixir_modules: MapSet.t(module),
+          held_types: MapSet.t(module),
           ir_plt: PLT.t(),
+          pausable_execution?: boolean,
           runtime: CallGraph.runtime_dynamic_calls()
         }
 
-  # The name erlc gives an anonymous function or a comprehension: the name and arity of the function
-  # it was written in, then what it is, like -my_fun/1-fun-0- or -my_fun/1-lc$^0/1-0-.
-  @nested_function_regex ~r"^-(.+?)/(\d+)-.+-$"s
+  # What runtime_dynamic_calls/4 returns. The call graph adds the struct implementations and the
+  # callers of Exception.message/1 to it.
+  @type runtime_calls :: %{
+          exposed: %{{mfa, non_neg_integer} => MapSet.t({atom, arity})},
+          indirect_calls: [DynamicCallSites.indirect_call()],
+          open: MapSet.t({atom, arity}),
+          page_callers: %{mfa => [CallGraph.vertex()]}
+        }
 
   # The literal empty `MapSet.new()` a resolution starts from reads as concrete and won't unify with
   # the opaque `MapSet.t()` the visited parameters are put into (see the same note in CallGraph).
@@ -74,11 +131,10 @@ defmodule Hologram.Compiler.DynamicCallGate do
   can open (see runtime_dynamic_calls/4). With no gate, every reflection function is open, which is
   what the compiler did before it had one.
 
-  The callers of a function are the reached ones the graph has. In a module the gate says was built
-  from its BEAM file, they are also the ones its IR shows whose code runs, though the graph lacks
-  the call: erlc inlined the function into them, or inlined them into their own callers. When those
-  keep a call closed, the indirect calls among the vertices, and the runtime's, that can land on the
-  function are followed as well.
+  The callers of a function are the reached ones the graph has. In an Elixir module, they are also
+  the ones its IR shows whose code runs, though the graph lacks the call: erlc inlined the function
+  into them, or inlined them into their own callers. When those keep a call closed, the indirect calls
+  among the vertices, and the runtime's, that can land on the function are followed as well.
   """
   @spec open_functions(Digraph.t(), Enumerable.t(CallGraph.vertex()), [mfa], t | nil) ::
           MapSet.t({atom, arity})
@@ -97,12 +153,12 @@ defmodule Hologram.Compiler.DynamicCallGate do
     } = gate.runtime
 
     context = %{
-      beam_elixir_modules: gate.beam_elixir_modules,
       entries: MapSet.new(entries),
       graph: graph,
       indirect_calls: index_indirect_calls(reached_vertices, runtime_indirect_calls),
       ir_plt: gate.ir_plt,
       module_callers?: false,
+      pausable_execution?: gate.pausable_execution?,
       reached: MapSet.new(reached_vertices)
     }
 
@@ -131,8 +187,8 @@ defmodule Hologram.Compiler.DynamicCallGate do
   @doc """
   Returns what the runtime's own dynamic calls open for every page, and the runtime's indirect
   calls, from the graph that still holds the runtime's MFAs, the MFAs, the IR PLT the callers' code
-  is read from and the Elixir modules the graph holds from their BEAM files, whose functions' callers
-  are found as in open_functions/4:
+  is read from, and whether the graph was built with pausable execution on. A function's callers are
+  found as in open_functions/4:
 
     * `:indirect_calls` - the indirect calls of the runtime's functions, each once, sorted, which
       can land on a page's function. A runtime function's parameter counts as `:other` in them,
@@ -145,21 +201,20 @@ defmodule Hologram.Compiler.DynamicCallGate do
     * `:page_callers` - the callers of each exposed function that are not runtime MFAs, taken
       here because the pages graph has the runtime's MFAs and their edges taken out.
   """
-  @spec runtime_dynamic_calls(Digraph.t(), [mfa], PLT.t(), MapSet.t(module)) ::
-          CallGraph.runtime_dynamic_calls()
-  def runtime_dynamic_calls(graph, runtime_mfas, ir_plt, beam_elixir_modules) do
+  @spec runtime_dynamic_calls(Digraph.t(), [mfa], PLT.t(), boolean) :: runtime_calls
+  def runtime_dynamic_calls(graph, runtime_mfas, ir_plt, pausable_execution?) do
     runtime = MapSet.new(runtime_mfas)
 
     callees =
       for mfa <- runtime_mfas, {_mfa, callee} <- Digraph.outgoing_edges(graph, mfa), do: callee
 
     context = %{
-      beam_elixir_modules: beam_elixir_modules,
       entries: MapSet.new(CallGraph.list_runtime_entry_mfas()),
       graph: graph,
       indirect_calls: index_indirect_calls(callees, []),
       ir_plt: ir_plt,
       module_callers?: true,
+      pausable_execution?: pausable_execution?,
       reached: runtime
     }
 
@@ -195,7 +250,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
     }
   end
 
-  # What the callers of a module built from its BEAM file are found with, taken from its IR:
+  # What the callers in an Elixir module are found with, taken from its IR:
   #
   #   * :callers - the functions whose code runs that call each function with a local call
   #   * :clauses - the clauses of each function, grouped once, since many functions can be read
@@ -231,16 +286,29 @@ defmodule Hologram.Compiler.DynamicCallGate do
     %{callers: callers, clauses: module_clauses(module, context.ir_plt), inlined: inlined}
   end
 
+  # The kinds of the argument at the index in the calls the given function lists in a clause, each with
+  # the function the clause is of.
+  defp call_arg_kinds(code_functions, index, list_calls) do
+    for {code_function, clauses} <- code_functions,
+        clause <- clauses,
+        args <- list_calls.(clause) do
+      {arg_kind, _ir} = Enum.at(args, index)
+      {code_function, arg_kind}
+    end
+  end
+
   # The callers of a function whose arguments decide what its parameters hold: the reached ones the
-  # graph has, and in a module built from its BEAM file, those its IR shows whose code runs.
+  # graph has, and in an Elixir module, those its IR shows whose code runs. The caller in a gated call
+  # (see CallGraph.gated_call_vertex/3) is the function that makes it.
   defp callers({module, _name, _arity} = function, context, state) do
     graph_callers =
-      for {caller, _function} <- Digraph.incoming_edges(context.graph, function),
+      for {vertex, _function} <- Digraph.incoming_edges(context.graph, function),
+          caller = CallGraph.calling_vertex(vertex),
           reached_caller?(caller, context) do
         caller
       end
 
-    if MapSet.member?(context.beam_elixir_modules, module) do
+    if Reflection.alias?(module) do
       new_state = put_beam_module(state, module, context)
       ir_callers = Map.get(new_state.beam_modules[module].callers, function, [])
 
@@ -250,52 +318,23 @@ defmodule Hologram.Compiler.DynamicCallGate do
     end
   end
 
-  # The clauses of the given function, read from its module's IR, or none when the module has no IR
-  # (an Erlang module) or does not define the function.
-  defp clauses({module, function, arity}, ir_plt) do
-    with {:ok, module_def} <- module_ir(module, ir_plt),
-         {_key, {_visibility, clauses}} <-
-           module_def
-           |> IR.aggregate_module_funs()
-           |> List.keyfind({function, arity}, 0) do
-      clauses
-    else
-      _no_clauses -> []
-    end
-  end
-
-  # The functions the caller's code is written in, with their clauses. In a module built from its
-  # BEAM file that is the caller, or the function an anonymous function or a comprehension was
-  # written in, with every function inlined into it. In any other module it's the caller alone.
+  # The functions the caller's code is written in, with their clauses. In an Elixir module
+  # that is the caller, or the function an anonymous function or a comprehension was written in, with
+  # every function inlined into it. In an Erlang module, which has no IR, it's the caller alone.
   defp code_functions({module, _name, _arity} = caller, context, state) do
-    if MapSet.member?(context.beam_elixir_modules, module) do
+    if Reflection.alias?(module) do
       new_state = put_beam_module(state, module, context)
 
       %{clauses: clauses, inlined: inlined} = new_state.beam_modules[module]
 
       functions =
-        for function <- with_inlined([enclosing_function(caller)], inlined) do
+        for function <- with_inlined([CallGraph.enclosing_function(caller)], inlined) do
           {function, Map.get(clauses, function, [])}
         end
 
       {functions, new_state}
     else
-      {[{caller, clauses(caller, context.ir_plt)}], state}
-    end
-  end
-
-  # The function an anonymous function or a comprehension of a BEAM file was written in, or the
-  # given function when it's neither.
-  # sobelow_skip ["DOS.StringToAtom"]
-  defp enclosing_function({module, name, _arity} = function) do
-    case Regex.run(@nested_function_regex, Atom.to_string(name)) do
-      [_name, enclosing_name, enclosing_arity] ->
-        # The name comes from the module's own code, so this makes no more atoms than the code has.
-        # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-        {module, String.to_atom(enclosing_name), String.to_integer(enclosing_arity)}
-
-      nil ->
-        function
+      {[{caller, []}], state}
     end
   end
 
@@ -373,6 +412,27 @@ defmodule Hologram.Compiler.DynamicCallGate do
     end
   end
 
+  # The calls in the given clause that name the function, those of its start functions included when
+  # they count.
+  defp list_named_calls(clause, module, function, context) do
+    child_starts =
+      if context.pausable_execution?,
+        do: DynamicCallSites.child_start_args(clause, function),
+        else: []
+
+    DynamicCallSites.call_args(clause, module, function) ++ child_starts
+  end
+
+  # Like list_named_calls/4, for the calls that only might run the function.
+  defp list_possible_calls(clause, module, function, context) do
+    child_starts =
+      if context.pausable_execution?,
+        do: DynamicCallSites.possible_child_start_args(clause, function),
+        else: []
+
+    DynamicCallSites.possible_call_args(clause, module, function) ++ child_starts
+  end
+
   # The clauses of each function of the module, read from its IR.
   defp module_clauses(module, ir_plt) do
     case module_ir(module, ir_plt) do
@@ -402,7 +462,8 @@ defmodule Hologram.Compiler.DynamicCallGate do
   end
 
   defp non_runtime_callers(graph, function, runtime) do
-    for {caller, _function} <- Digraph.incoming_edges(graph, function),
+    for {vertex, _function} <- Digraph.incoming_edges(graph, function),
+        caller = CallGraph.calling_vertex(vertex),
         not MapSet.member?(runtime, caller) do
       caller
     end
@@ -419,12 +480,16 @@ defmodule Hologram.Compiler.DynamicCallGate do
   defp put_when_open(open, :open, functions), do: Enum.into(functions, open)
   defp put_when_open(open, {:closed, _visited}, _functions), do: open
 
-  # The runtime's reached set holds its MFAs only, so there a module vertex among the callers is
-  # taken whether or not the runtime reaches it: the runtime calls a component's or an exception's
-  # functions through it, with arguments the walk cannot see. One only a page reaches then opens the
-  # call for every page, which ships more than the page needs but never less.
-  defp reached_caller?(caller, %{module_callers?: true}) when is_atom(caller), do: true
-  defp reached_caller?(caller, context), do: MapSet.member?(context.reached, caller)
+  # The runtime's reached set holds its MFAs only, so there a module vertex or an OTP vertex among the
+  # callers is taken whether or not the runtime reaches it: the runtime calls a component's or an
+  # exception's functions through the first, and OTP calls child_spec/1 and the server callbacks
+  # through the second, with arguments the walk cannot see. One that only a page reaches, or that
+  # nothing does, then opens the call for every page, which ships more than the page needs but never
+  # less.
+  defp reached_caller?(caller, context) do
+    MapSet.member?(context.reached, caller) or
+      (context.module_callers? and (is_atom(caller) or CallGraph.otp_vertex?(caller)))
+  end
 
   defp resolve_argument(:literal, _caller, _context, state), do: {:closed, state}
 
@@ -438,17 +503,18 @@ defmodule Hologram.Compiler.DynamicCallGate do
   defp resolve_caller({module, _name, _arity} = caller, function, index, context, state) do
     {code_functions, new_state} = code_functions(caller, context, state)
 
-    calls =
-      for {code_function, clauses} <- code_functions,
-          clause <- clauses,
-          args <- DynamicCallSites.call_args(clause, module, function) do
-        {arg_kind, _ir} = Enum.at(args, index)
-        {code_function, arg_kind}
-      end
+    named_calls =
+      call_arg_kinds(code_functions, index, &list_named_calls(&1, module, function, context))
 
-    if calls == [] do
+    possible_calls =
+      call_arg_kinds(code_functions, index, &list_possible_calls(&1, module, function, context))
+
+    # A call that only might run the function doesn't explain why the graph has this caller.
+    if named_calls == [] do
       {:open, new_state}
     else
+      calls = named_calls ++ possible_calls
+
       Enum.reduce_while(calls, {:closed, new_state}, fn {code_function, arg_kind},
                                                         {:closed, acc} ->
         arg_kind
@@ -546,11 +612,11 @@ defmodule Hologram.Compiler.DynamicCallGate do
   end
 
   # What a finished resolution gives: whether it opens, with the parameters a closed one visited, and
-  # the BEAM-built modules read so far for the next resolution.
+  # the Elixir modules read so far for the next resolution.
   defp split_state({:open, state}), do: {:open, state.beam_modules}
   defp split_state({:closed, state}), do: {{:closed, state.visited}, state.beam_modules}
 
-  # What a resolution carries along: the parameters it visited, and what was read of the BEAM-built
+  # What a resolution carries along: the parameters it visited, and what was read of the Elixir
   # modules met so far (see beam_module/2), which the resolutions of one listing share, so that each
   # module is read once.
   defp start_state(beam_modules), do: %{beam_modules: beam_modules, visited: MapSet.new()}

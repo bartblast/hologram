@@ -803,6 +803,9 @@ defmodule Hologram.Server do
   The change is persisted to the session when the server struct is applied. Use
   `delete_user_id/1` to clear the identity.
 
+  Call it in middleware or in a command, not in a layout's or component's `init/3`. There it logs
+  a warning, and Hologram may render the page a second time for the new user.
+
   Raises `Hologram.MisuseError` for a user id that is not a UTF-8 string or an integer.
 
   ## Parameters

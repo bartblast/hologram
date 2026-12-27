@@ -26,21 +26,20 @@ Benchee.run(
 
     ir_plt = Compiler.build_ir_plt()
 
-    # The entry files are built here, outside the measured region, so one PLT for both calls.
-    encode_plt = PLT.start()
-
-    call_graph = Compiler.build_call_graph(ir_plt)
+    page_modules = Reflection.list_pages()
+    call_graph = Compiler.build_bundle_call_graph!(ir_plt, page_modules)
     module_info_plt = CallGraph.module_info_plt(call_graph)
 
-    # The entry files are built with the options the compile task gives them.
+    # The entry files are built here, outside the measured region, with the options the compile task
+    # gives them.
     entry_file_opts =
       Keyword.merge(opts,
+        compiled_erlang_plt: PLT.start(),
+        erlang_info_plt: call_graph.erlang_info_plt,
         module_info_plt: module_info_plt,
         module_metadata: Compiler.build_module_metadata(module_info_plt),
         subsystems: [:data_layer]
       )
-
-    page_modules = Reflection.list_pages()
 
     # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
     async_mfas = CallGraph.list_async_mfas(call_graph)
@@ -65,7 +64,6 @@ Benchee.run(
       Compiler.create_runtime_entry_file(
         runtime_mfas,
         ir_plt,
-        encode_plt,
         mfa_sets,
         app_versions,
         entry_file_opts
@@ -76,13 +74,15 @@ Benchee.run(
       |> Compiler.list_js_import_modules(ir_plt, module_info_plt)
       |> MapSet.new()
 
-    mfas_by_page = Compiler.list_mfas_by_page(page_modules, call_graph_for_pages)
+    mfas_by_page =
+      page_modules
+      |> Compiler.list_bundle_reach_by_page(call_graph_for_pages)
+      |> Enum.map(fn {page_module, reach} -> {page_module, reach.mfas} end)
 
     page_entry_files_info =
       mfas_by_page
       |> Compiler.create_page_entry_files(
         ir_plt,
-        encode_plt,
         mfa_sets,
         runtime_js_binding_modules,
         entry_file_opts

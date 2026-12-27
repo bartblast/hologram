@@ -418,20 +418,7 @@ defmodule Hologram.Compiler.EsbuildTest do
     end
 
     test "installs the real binary on a machine without CA certificates" do
-      original_path = Application.get_env(:public_key, :cacerts_path)
-
-      on_exit(fn ->
-        if original_path do
-          Application.put_env(:public_key, :cacerts_path, original_path)
-        else
-          Application.delete_env(:public_key, :cacerts_path)
-        end
-
-        :public_key.cacerts_clear()
-      end)
-
-      Application.put_env(:public_key, :cacerts_path, Path.join(@esbuild_dir, "missing.pem"))
-      :public_key.cacerts_clear()
+      put_missing_system_cacerts()
 
       path = install!(@esbuild_dir)
 

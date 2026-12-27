@@ -4,6 +4,8 @@ import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
 
 import ERTS from "../../../assets/js/erts.mjs";
 import EtsTable from "../../../assets/js/erts/ets_table.mjs";
+import HashMap from "../../../assets/js/persistent_map/hash_map.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -78,6 +80,13 @@ function walkKeys(table, firstStep, move) {
   }
 
   return keys;
+}
+
+// The objects of a whole walk with first and next.
+function walkObjects(table) {
+  return walkKeys(table, table.first(), "next").flatMap((key) =>
+    table.lookup(key),
+  );
 }
 
 // The numbers from 0 to count - 1, in an order that is the same on every run.
@@ -896,6 +905,438 @@ describe("EtsTable", () => {
     });
   }
 
+  for (const type of ALL_TYPES) {
+    describe(`${type} allObjects()`, () => {
+      it("empty table", () => {
+        assert.deepStrictEqual(buildTable(type).allObjects(), []);
+      });
+
+      it("gives every object, in the order of a walk", () => {
+        const count = 2 * EtsTable.MAX_CHUNK_SIZE;
+        const table = buildTable(type);
+        const objects = shuffledRange(count).map((number) =>
+          tuple([integer(number), a]),
+        );
+        insertAll(table, objects);
+
+        const result = table.allObjects();
+
+        assert.strictEqual(result.length, count);
+        assert.deepStrictEqual(result, walkObjects(table));
+      });
+
+      it("returns an array that later changes to the table and to it don't affect", () => {
+        const table = buildTable(type);
+        table.insert(tuple([a, integer(1)]));
+
+        const result = table.allObjects();
+        insertAll(table, [tuple([a, integer(2)]), tuple([b])]);
+        assert.deepStrictEqual(result, [tuple([a, integer(1)])]);
+
+        const expected = table.allObjects();
+        table.allObjects().push(tuple([c]));
+        assert.deepStrictEqual(table.allObjects(), expected);
+      });
+    });
+
+    describe(`${type} deleteAllObjects()`, () => {
+      it("empty table", () => {
+        const table = buildTable(type);
+        table.deleteAllObjects();
+
+        assert.strictEqual(table.size, 0);
+        assert.deepStrictEqual(table.allObjects(), []);
+      });
+
+      it("deletes every object", () => {
+        const table = buildTable(type);
+        const numbers = shuffledRange(2 * EtsTable.MAX_CHUNK_SIZE);
+        insertAll(
+          table,
+          numbers.flatMap((number) => [
+            tuple([integer(number), a]),
+            tuple([integer(number), b]),
+          ]),
+        );
+
+        table.deleteAllObjects();
+
+        assert.strictEqual(table.size, 0);
+        assert.deepStrictEqual(table.allObjects(), []);
+        assert.isNull(table.first());
+        assert.isFalse(table.has(integer(0)));
+      });
+
+      it("takes objects again", () => {
+        const table = buildTable(type);
+        insertAll(table, [tuple([a, integer(1)]), tuple([b])]);
+        table.deleteAllObjects();
+        table.insert(tuple([a, integer(2)]));
+
+        assert.strictEqual(table.size, 1);
+        assert.deepStrictEqual(table.allObjects(), [tuple([a, integer(2)])]);
+      });
+
+      it("keeps no deleted keys if the table isn't fixed", () => {
+        const table = buildTable(type);
+        table.insert(tuple([a]));
+        table.deleteAllObjects();
+
+        assert.isNull(table.deletedKeys);
+      });
+
+      it("keeps the fixations and the places of all keys of a fixed table", () => {
+        const table = buildTable(type);
+        insertAll(table, [
+          tuple([a, b]),
+          tuple([a, c]),
+          tuple([b]),
+          tuple([c]),
+        ]);
+        table.fix(ERTS.INIT_PID, time1);
+        table.delete(c);
+        table.deleteAllObjects();
+
+        assert.strictEqual(table.fixations.get(ERTS.INIT_PID), 1);
+        assert.strictEqual(table.fixedAt, time1);
+
+        for (const key of [a, b, c]) {
+          assert.isFalse(table.has(key));
+          assert.isTrue(table.hasPlace(key));
+          assert.isNull(table.next(key));
+        }
+
+        if (type === "ordered_set") {
+          assert.isNull(table.deletedKeys);
+        } else {
+          assert.sameDeepMembers(HashMap.entries(table.deletedKeys), [
+            [a, true],
+            [b, true],
+            [c, true],
+          ]);
+        }
+      });
+    });
+
+    describe(`${type} deleteObjects()`, () => {
+      it("no objects", () => {
+        const table = buildTable(type);
+        table.insert(tuple([a]));
+        table.deleteObjects([]);
+
+        assert.strictEqual(table.size, 1);
+        assert.deepStrictEqual(table.allObjects(), [tuple([a])]);
+      });
+
+      it("deletes the given objects and keeps the others", () => {
+        const table = buildTable(type, 2);
+        const objects = shuffledRange(2 * EtsTable.MAX_CHUNK_SIZE).map(
+          (number) => tuple([a, integer(number)]),
+        );
+        insertAll(table, objects);
+
+        const isDeleted = (object) =>
+          Type.integerToNumber(table.keyOf(object)) % 3 === 0;
+
+        const left = objects.filter((object) => !isDeleted(object));
+        table.deleteObjects(objects.filter(isDeleted));
+
+        assert.strictEqual(table.size, left.length);
+        assert.sameDeepMembers(table.allObjects(), left);
+        assert.isFalse(table.has(integer(0)));
+        assert.isTrue(table.has(integer(1)));
+      });
+
+      it("deletes every object", () => {
+        const table = buildTable(type);
+        insertAll(table, [tuple([a, b]), tuple([a, c]), tuple([b])]);
+        table.deleteObjects(table.allObjects());
+
+        assert.strictEqual(table.size, 0);
+        assert.deepStrictEqual(table.allObjects(), []);
+        assert.isNull(table.first());
+      });
+
+      it("keeps no deleted keys if the table isn't fixed", () => {
+        const table = buildTable(type);
+        table.insert(tuple([a]));
+        table.deleteObjects(table.allObjects());
+
+        assert.isNull(table.deletedKeys);
+      });
+
+      it("keeps the place of a deleted key of a fixed table", () => {
+        const table = buildTable(type);
+        insertAll(table, [tuple([a]), tuple([b])]);
+        table.fix(ERTS.INIT_PID, time1);
+        table.deleteObjects(table.lookup(a));
+
+        assert.isFalse(table.has(a));
+        assert.isTrue(table.hasPlace(a));
+
+        if (type === "ordered_set") {
+          assert.isNull(table.deletedKeys);
+        } else {
+          assert.deepStrictEqual(HashMap.entries(table.deletedKeys), [
+            [a, true],
+          ]);
+        }
+      });
+    });
+
+    describe(`${type} lookupAll()`, () => {
+      function buildAtomsTable() {
+        const table = buildTable(type, 2);
+        insertAll(table, [tuple([integer(1), a]), tuple([integer(2), b])]);
+
+        return table;
+      }
+
+      it("no keys", () => {
+        assert.deepStrictEqual(buildAtomsTable().lookupAll([]), []);
+      });
+
+      it("missing keys", () => {
+        const table = buildAtomsTable();
+
+        assert.deepStrictEqual(table.lookupAll([c]), []);
+        assert.deepStrictEqual(table.lookupAll([c, b]), [
+          tuple([integer(2), b]),
+        ]);
+        assert.deepStrictEqual(buildTable(type).lookupAll([a, b]), []);
+      });
+
+      it("repeated keys", () => {
+        assert.deepStrictEqual(buildAtomsTable().lookupAll([a, b, a, b, b]), [
+          tuple([integer(1), a]),
+          tuple([integer(2), b]),
+        ]);
+      });
+
+      it("doesn't change the given array", () => {
+        const keys = [b, a, b];
+        buildAtomsTable().lookupAll(keys);
+
+        assert.deepStrictEqual(keys, [b, a, b]);
+      });
+    });
+  }
+
+  for (const type of ["set", "bag", "duplicate_bag"]) {
+    it(`${type} lookupAll() goes in the order of the keys and tells 1 from 1.0`, () => {
+      const table = buildTable(type);
+      const object1 = tuple([integer(1), a]);
+      const object2 = tuple([float(1.0), b]);
+      const object3 = tuple([integer(0), c]);
+      insertAll(table, [object1, object2, object3]);
+
+      assert.deepStrictEqual(
+        table.lookupAll([float(1.0), integer(1), float(0.0), integer(0)]),
+        [object2, object1, object3],
+      );
+    });
+  }
+
+  for (const type of ["bag", "duplicate_bag"]) {
+    it(`${type} allObjects() and lookupAll() give all objects of a key`, () => {
+      const table = buildTable(type);
+      const aObjects = [tuple([a, c]), tuple([a, b]), tuple([a])];
+      const bObjects = [tuple([b, c]), tuple([b, a])];
+      insertAll(table, [...aObjects, ...bObjects]);
+
+      const objects = table.allObjects();
+
+      assert.sameDeepMembers(objects, [...aObjects, ...bObjects]);
+      assert.deepStrictEqual(objects, walkObjects(table));
+
+      assert.deepStrictEqual(table.lookupAll([b, a, b]), [
+        ...bObjects,
+        ...aObjects,
+      ]);
+    });
+  }
+
+  for (const type of ["bag", "duplicate_bag"]) {
+    describe(`${type} deleteObjects() with several objects of a key`, () => {
+      const [object1, object2, object3] = [c, a, b].map((term) =>
+        tuple([a, term]),
+      );
+      const other = tuple([b, a]);
+
+      it("keeps the key's other objects in their order", () => {
+        const table = buildTable(type);
+        insertAll(table, [object1, object2, object3, other]);
+        table.deleteObjects([object2]);
+
+        assert.strictEqual(table.size, 3);
+        assert.deepStrictEqual(table.lookup(a), [object1, object3]);
+        assert.deepStrictEqual(table.lookup(b), [other]);
+      });
+
+      it("deletes objects of several keys", () => {
+        const table = buildTable(type);
+        insertAll(table, [object1, object2, object3, other]);
+        table.deleteObjects([object3, other, object1]);
+
+        assert.strictEqual(table.size, 1);
+        assert.deepStrictEqual(table.allObjects(), [object2]);
+        assert.isFalse(table.has(b));
+      });
+
+      it("a partly deleted key of a fixed table isn't among the deleted ones", () => {
+        const table = buildTable(type);
+        insertAll(table, [object1, object2, other]);
+        table.fix(ERTS.INIT_PID, time1);
+        table.deleteObjects([object1, other]);
+
+        assert.deepStrictEqual(HashMap.entries(table.deletedKeys), [[b, true]]);
+      });
+    });
+  }
+
+  it("duplicate_bag deleteObjects() deletes a JS object from all its places", () => {
+    const object = tuple([a, b]);
+    const other = tuple([a, c]);
+
+    const table = buildTable("duplicate_bag");
+    insertAll(table, [object, other, object]);
+    table.deleteObjects([object, object]);
+
+    assert.strictEqual(table.size, 1);
+    assert.deepStrictEqual(table.allObjects(), [other]);
+  });
+
+  it("set tells 1 from 1.0 in deleteObjects()", () => {
+    const table = buildTable("set");
+    insertAll(table, [tuple([integer(1)]), tuple([float(1.0)])]);
+    table.deleteObjects(table.lookup(integer(1)));
+
+    assert.deepStrictEqual(table.allObjects(), [tuple([float(1.0)])]);
+  });
+
+  for (const type of ["set", "ordered_set", "duplicate_bag"]) {
+    describe(`${type} replaceObjects()`, () => {
+      it("no objects", () => {
+        const table = buildTable(type);
+        table.insert(tuple([a]));
+        table.replaceObjects(new Map());
+
+        assert.strictEqual(table.size, 1);
+        assert.deepStrictEqual(table.allObjects(), [tuple([a])]);
+      });
+
+      it("replaces the given objects in their places and keeps the others", () => {
+        const table = buildTable(type, 2);
+        insertAll(
+          table,
+          shuffledRange(2 * EtsTable.MAX_CHUNK_SIZE).map((number) =>
+            tuple([a, integer(number)]),
+          ),
+        );
+
+        const stored = table.allObjects();
+        const isReplaced = (_object, i) => i % 3 === 0;
+        const replacementOf = (object) => tuple([b, table.keyOf(object), c]);
+
+        table.replaceObjects(
+          new Map(
+            stored
+              .filter(isReplaced)
+              .map((object) => [object, replacementOf(object)]),
+          ),
+        );
+
+        assert.strictEqual(table.size, stored.length);
+        assert.deepStrictEqual(
+          table.allObjects(),
+          stored.map((object, i) =>
+            isReplaced(object, i) ? replacementOf(object) : object,
+          ),
+        );
+      });
+
+      it("adds no deleted keys to a fixed table", () => {
+        const table = buildTable(type);
+        const object = tuple([a, b]);
+        insertAll(table, [object, tuple([b])]);
+        table.fix(ERTS.INIT_PID, time1);
+        const nextStep = table.next(a);
+        table.replaceObjects(new Map([[object, tuple([a, c])]]));
+
+        assert.deepStrictEqual(table.lookup(a), [tuple([a, c])]);
+        assert.deepStrictEqual(table.next(a), nextStep);
+
+        if (type === "ordered_set") {
+          assert.isNull(table.deletedKeys);
+        } else {
+          assert.deepStrictEqual(HashMap.entries(table.deletedKeys), []);
+        }
+      });
+    });
+  }
+
+  it("ordered_set replaceObjects() keeps the chunks", () => {
+    const table = buildTable("ordered_set");
+    insertAll(
+      table,
+      shuffledRange(3 * EtsTable.MAX_CHUNK_SIZE).map((number) =>
+        tuple([integer(number)]),
+      ),
+    );
+
+    const lengths = table.chunks.map((chunk) => chunk.length);
+
+    const replacements = new Map(
+      table
+        .allObjects()
+        .map((object) => [object, tuple([table.keyOf(object), a])]),
+    );
+
+    table.replaceObjects(replacements);
+
+    assert.isAbove(lengths.length, 1);
+    assert.deepStrictEqual(
+      table.chunks.map((chunk) => chunk.length),
+      lengths,
+    );
+    assert.deepStrictEqual(table.allObjects(), [...replacements.values()]);
+  });
+
+  it("duplicate_bag replaceObjects() replaces several objects of a key, and a JS object in all its places", () => {
+    const object1 = tuple([a, b]);
+    const object2 = tuple([a, c]);
+    const object3 = tuple([a, a]);
+    const replacement1 = tuple([a, integer(1)]);
+    const replacement2 = tuple([a, integer(2)]);
+
+    const table = buildTable("duplicate_bag");
+    insertAll(table, [object1, object2, object3, object1]);
+
+    table.replaceObjects(
+      new Map([
+        [object2, replacement2],
+        [object1, replacement1],
+      ]),
+    );
+
+    assert.strictEqual(table.size, 4);
+    assert.deepStrictEqual(table.lookup(a), [
+      replacement1,
+      replacement2,
+      object3,
+      replacement1,
+    ]);
+  });
+
+  it("duplicate_bag allObjects() and lookupAll() give each copy of an object", () => {
+    const table = buildTable("duplicate_bag");
+    const copies = [tuple([a, b]), tuple([a, b]), tuple([a, b])];
+    insertAll(table, copies);
+
+    assert.deepStrictEqual(table.allObjects(), copies);
+    assert.deepStrictEqual(table.lookupAll([a]), copies);
+  });
+
   it("set replaces the object with the same key", () => {
     const table = buildTable("set");
     insertAll(table, [tuple([a, integer(1)]), tuple([a, integer(2), b])]);
@@ -1118,6 +1559,228 @@ describe("EtsTable", () => {
       assert.deepStrictEqual(table.prev(float(1.0)), step(integer(0)));
       assert.deepStrictEqual(table.next(float(0.0)), step(integer(1)));
       assert.deepStrictEqual(table.prev(float(2.0)), step(integer(1)));
+    });
+
+    it("gives all objects of several chunks in key order", () => {
+      const table = buildNumbersTable(orders.shuffled);
+
+      assert.isAbove(table.chunks.length, 1);
+      assert.deepStrictEqual(
+        table.allObjects(),
+        ascending.map((number) => tuple([integer(number)])),
+      );
+    });
+
+    it("deletes the objects of a whole chunk", () => {
+      const table = buildNumbersTable(ascending);
+      const chunkCount = table.chunks.length;
+      const chunk = table.chunks[1].slice();
+      const first = Type.integerToNumber(table.keyOf(chunk[0]));
+      table.deleteObjects(chunk);
+
+      const left = ascending.filter(
+        (number) => number < first || number >= first + chunk.length,
+      );
+
+      assert.strictEqual(table.chunks.length, chunkCount - 1);
+      assert.strictEqual(table.size, left.length);
+      assertChunks(table, left);
+    });
+
+    describe("objectsBefore() and objectsFrom()", () => {
+      // The first numbers of the second and the third chunk.
+      const [edge1, edge2] = buildNumbersTable(ascending)
+        .chunks.slice(1, 3)
+        .map(([object]) => Type.integerToNumber(Type.tupleGet(object, 0)));
+
+      function isBelow(number) {
+        return (key) => Interpreter.compareTerms(key, float(number)) < 0;
+      }
+
+      // Checks both walks from the given place, which splits the numbers at the given index.
+      function assertWalks(number, index) {
+        const table = buildNumbersTable(ascending);
+        const objects = ascending.map((other) => tuple([integer(other)]));
+
+        assert.deepStrictEqual(
+          [...table.objectsBefore(isBelow(number))],
+          objects.slice(0, index).reverse(),
+        );
+
+        assert.deepStrictEqual(
+          [...table.objectsFrom(isBelow(number))],
+          objects.slice(index),
+        );
+      }
+
+      it("empty table", () => {
+        const table = buildTable("ordered_set");
+
+        assert.deepStrictEqual([...table.objectsBefore(isBelow(0))], []);
+        assert.deepStrictEqual([...table.objectsFrom(isBelow(0))], []);
+      });
+
+      it("at the start", () => {
+        assertWalks(-1, 0);
+        assertWalks(0, 0);
+        assertWalks(0.5, 1);
+      });
+
+      it("in the middle", () => {
+        assertWalks(3, 3);
+        assertWalks(edge1 + 2.5, edge1 + 3);
+      });
+
+      it("at a chunk's edge", () => {
+        for (const edge of [edge1, edge2]) {
+          assertWalks(edge - 1, edge - 1);
+          assertWalks(edge - 0.5, edge);
+          assertWalks(edge, edge);
+          assertWalks(edge + 0.5, edge + 1);
+        }
+      });
+
+      it("at the end", () => {
+        assertWalks(count - 1, count - 1);
+        assertWalks(count - 0.5, count);
+        assertWalks(count, count);
+      });
+
+      it("search for the start once", () => {
+        const table = buildNumbersTable(ascending);
+
+        for (const name of ["objectsBefore", "objectsFrom"]) {
+          let callCount = 0;
+
+          const walk = table[name]((key) => {
+            ++callCount;
+            return isBelow(edge1)(key);
+          });
+
+          walk.next();
+          const searchCallCount = callCount;
+          assert.isBelow(searchCallCount, 25);
+
+          assert.isAbove([...walk].length, 1);
+          assert.strictEqual(callCount, searchCallCount);
+        }
+      });
+    });
+
+    describe("objectsInRange()", () => {
+      // The objects with keys from low to high, both included.
+      function rangeOf(table, low, high) {
+        return table.objectsInRange(
+          (key) => Interpreter.compareTerms(key, float(low)) < 0,
+          (key) => Interpreter.compareTerms(key, float(high)) > 0,
+        );
+      }
+
+      function assertRange(low, high, numbers) {
+        assert.deepStrictEqual(
+          rangeOf(buildNumbersTable(ascending), low, high),
+          numbers.map((number) => tuple([integer(number)])),
+        );
+      }
+
+      // The first numbers of the second and the third chunk.
+      const [edge1, edge2] = buildNumbersTable(ascending)
+        .chunks.slice(1, 3)
+        .map(([object]) => Type.integerToNumber(Type.tupleGet(object, 0)));
+
+      it("empty table", () => {
+        assert.deepStrictEqual(rangeOf(buildTable("ordered_set"), 0, 1), []);
+      });
+
+      it("everything", () => {
+        assertRange(0, count - 1, ascending);
+        assertRange(-1, count, ascending);
+      });
+
+      it("nothing", () => {
+        assertRange(-2, -1, []);
+        assertRange(count, count + 1, []);
+        assertRange(1.2, 1.8, []);
+        assertRange(edge1 - 0.8, edge1 - 0.2, []);
+      });
+
+      it("one object", () => {
+        for (const number of [0, 1, edge1 - 1, edge1, count - 1]) {
+          assertRange(number, number, [number]);
+        }
+      });
+
+      it("inside one chunk", () => {
+        assertRange(1, 3, [1, 2, 3]);
+        assertRange(edge1 + 0.5, edge1 + 2.5, [edge1 + 1, edge1 + 2]);
+      });
+
+      it("over several chunks", () => {
+        assertRange(1, edge1, ascending.slice(1, edge1 + 1));
+        assertRange(1, edge2 + 1, ascending.slice(1, edge2 + 2));
+      });
+
+      it("starting or ending at a chunk's edge", () => {
+        assertRange(1, edge1 - 1, ascending.slice(1, edge1));
+        assertRange(edge1, edge2 - 1, ascending.slice(edge1, edge2));
+        assertRange(edge1, count - 1, ascending.slice(edge1));
+      });
+
+      it("a start after the end", () => {
+        assertRange(3, 1, []);
+        assertRange(edge1 + 1, edge1 - 2, []);
+        assertRange(edge2 + 1, 1, []);
+        assertRange(count, -1, []);
+      });
+
+      it("doesn't go through all keys", () => {
+        const table = buildNumbersTable(ascending);
+        let callCount = 0;
+
+        const isBelow = (key) => {
+          ++callCount;
+          return Interpreter.compareTerms(key, integer(edge1)) < 0;
+        };
+
+        const isAbove = (key) => {
+          ++callCount;
+          return Interpreter.compareTerms(key, integer(edge1)) > 0;
+        };
+
+        assert.strictEqual(table.objectsInRange(isBelow, isAbove).length, 1);
+        assert.isBelow(callCount, 50);
+      });
+
+      it("returns an array that later changes to the table and to it don't affect", () => {
+        const table = buildNumbersTable([0, 1, 2]);
+        const expected = [tuple([integer(0)]), tuple([integer(1)])];
+
+        const result = rangeOf(table, 0, 1);
+        table.delete(integer(0));
+        table.insert(tuple([float(0.5)]));
+        assert.deepStrictEqual(result, expected);
+
+        rangeOf(table, 0, 1).push(tuple([c]));
+        assert.strictEqual(rangeOf(table, 0, 1).length, 2);
+      });
+    });
+
+    it("looks up many keys in key order, with 1.0 the same key as 1", () => {
+      const table = buildNumbersTable(ascending);
+      const keys = [
+        integer(count - 1),
+        float(1.0),
+        integer(2),
+        integer(1),
+        float(0.5),
+        integer(0),
+        float(1.0),
+      ];
+
+      assert.deepStrictEqual(
+        table.lookupAll(keys),
+        [0, 1, 2, count - 1].map((number) => tuple([integer(number)])),
+      );
     });
 
     for (const [name, numbers] of Object.entries(orders)) {

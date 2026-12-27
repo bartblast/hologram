@@ -55,18 +55,19 @@ defmodule Hologram.Auth.RoleGrant do
   role renamed in a declaration is a value renamed in this table.
   """
 
-  # This module implements the entity contract by hand instead of through use
-  # Hologram.Entity, because three parts of its definition are facts of the app, unknown
-  # when the dep compiles: the role enum values (the app's declared role names and global
-  # role modules), the entity_type enum values (the app's entity type modules), and the
-  # relationship targets (the app's designated user entity type). The reflection functions below compute those
-  # facts when called - by then the app is compiled - so every consumer reading entity
-  # definitions through the standard reflection interface sees an ordinary, fully
-  # resolved definition. Keep the hand-written contract in sync with what use
-  # Hologram.Entity generates - new/0,1 included, which delegates to the same engine. The
-  # defoverridable accompanying the generated constructor has no counterpart here: it
-  # exists so that a module can redefine what the macro injected into it, and nothing is
-  # injected into this one.
+  # This module implements the entity contract by hand instead of through use Hologram.Entity,
+  # because three parts of its definition are facts of the app, unknown when the dep compiles: the
+  # role enum values (the app's declared role names and global role modules), the entity_type enum
+  # values (the app's entity type modules), and the relationship targets (the app's designated
+  # user entity type). The reflection functions below compute those facts when called, from the
+  # compiled data model, so every consumer reading entity definitions through the standard
+  # reflection interface once the app is compiled sees an ordinary, fully resolved definition. A
+  # reader that runs while the app compiles reads the relationships through
+  # __declared_relationships__/0, which needs no model. Keep the hand-written contract in sync
+  # with what use Hologram.Entity generates - new/0,1 included, which delegates to the same
+  # engine. The defoverridable accompanying the generated constructor has no counterpart here: it
+  # exists so that a module can redefine what the macro injected into it, and nothing is injected
+  # into this one.
 
   alias Hologram.DB.Codec
   alias Hologram.DB.Mapper
@@ -122,6 +123,17 @@ defmodule Hologram.Auth.RoleGrant do
   """
   @spec __attributes__() :: list({atom, atom, keyword})
   def __attributes__, do: resolved_shape().attributes
+
+  # The relationships with the placeholder a job type declares its actor with, for a reader that can't
+  # read the data model or has a model of its own to resolve them in (see
+  # Hologram.Entity.resolve_relationships/2).
+  @doc false
+  @spec __declared_relationships__() :: list({atom, :user_entity, keyword})
+  def __declared_relationships__ do
+    Enum.map(fixed_shape().relationships, fn {name, :user_entity_type, opts} ->
+      {name, :user_entity, opts}
+    end)
+  end
 
   @doc """
   Returns the list of derived field definitions for the role grant entity type.

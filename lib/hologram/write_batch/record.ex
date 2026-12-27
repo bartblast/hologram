@@ -150,7 +150,7 @@ defmodule Hologram.WriteBatch.Record do
   end
 
   @doc """
-  Returns what is recorded for the given batch - the user and the replica that sent it and the
+  Returns what is recorded for the given batch - the user and the replica that sent it, its number and the
   answer it was given, a confirmation or a refusal - or nil when nothing is recorded under either
   of its keys.
 
@@ -172,6 +172,7 @@ defmodule Hologram.WriteBatch.Record do
             matched_by: :batch_id | :pair,
             replica_id: String.t(),
             result: map | nil,
+            seq: non_neg_integer,
             translation: map | nil
           }
           | nil
@@ -181,6 +182,7 @@ defmodule Hologram.WriteBatch.Record do
     SELECT
       "actor_id",
       "replica_id",
+      "seq",
       "translation",
       "id" = $3 AS "same_batch",
       "status",
@@ -200,12 +202,13 @@ defmodule Hologram.WriteBatch.Record do
     {:ok, %Postgrex.Result{rows: rows}} = Connection.query(statement, params)
 
     case rows do
-      [[actor_id, recorded_replica_id, translation, same_batch? | answer_columns]] ->
+      [[actor_id, recorded_replica_id, recorded_seq, translation, same_batch? | answer_columns]] ->
         %{
           actor_id: Codec.decode(actor_id, :id),
           matched_by: if(same_batch?, do: :batch_id, else: :pair),
           replica_id: Codec.decode(recorded_replica_id, :uuid),
           result: decode_answer(answer_columns),
+          seq: recorded_seq,
           translation: translation
         }
 

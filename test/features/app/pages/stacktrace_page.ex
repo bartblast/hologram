@@ -41,6 +41,9 @@ defmodule HologramFeatureTests.StacktracePage do
       <button $click={:raising_function, scenario: :then_with_call}> Then with a call </button>
       <button $click={:raising_function, scenario: :then_with_variable}> Then with a variable </button>
       <button $click={:raising_function, scenario: :with_else}> With else </button>
+      <button $click={:enum_frames, scenario: :filter}> Enum.filter </button>
+      <button $click={:enum_frames, scenario: :map}> Enum.map </button>
+      <button $click={:enum_frames, scenario: :reduce}> Enum.reduce </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -67,6 +70,10 @@ defmodule HologramFeatureTests.StacktracePage do
       end
 
     put_state(component, :result, result)
+  end
+
+  def action(:enum_frames, params, component) do
+    put_state(component, :result, StacktraceFixture.enum_frames(params.scenario))
   end
 
   def action(:nested_calls, _params, component) do

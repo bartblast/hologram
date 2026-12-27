@@ -5,12 +5,24 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   alias Hologram.Compiler.Bytecode.BeamFile
 
-  defstruct module: nil, md5: nil, exports: nil, imports: [], functions: [], records: []
+  defstruct module: nil,
+            md5: nil,
+            lambda_md5s: %{},
+            attributes: [],
+            exports: nil,
+            imports: [],
+            functions: [],
+            records: []
 
-  # md5 is the module's MD5 (see read/1), nil for a BeamFile built by hand.
+  # md5 is the module's MD5 (see read/1), nil for a BeamFile built by hand. lambda_md5s holds the
+  # new uniq of each lambda, by name and total arity, whose new uniq isn't that MD5: the ones of a
+  # rewritten module that don't run the server's code (see
+  # Hologram.Compiler.CompiledErlang.beam_file/2).
   @type t :: %BeamFile{
           module: module,
           md5: binary | nil,
+          lambda_md5s: %{{atom, arity} => binary},
+          attributes: keyword,
           exports: MapSet.t({atom, arity}),
           imports: [mfa],
           functions: [function_info],
@@ -55,15 +67,17 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   @record_def_marker 5
 
   @doc """
-  Reads a module's BEAM binary: its name, MD5, exports, imports, functions and native record
-  definitions.
+  Reads a module's BEAM binary: its name, MD5, attributes, exports, imports, functions and native
+  record definitions.
 
   Atoms and literals come resolved inside the instructions. Every line instruction comes in
   OTP 29's form, `{:line, [{:location, file, line}]}` or `{:line, []}`, on every OTP version.
   `executable_line` and `debug_line` instructions keep their line index on every OTP version.
   Records come from the Recs chunk in definition order, and are `[]` when the module has none,
-  as on OTP versions before 29. The MD5 is the binary's `:beam_lib.md5/1`, which a module loaded
-  from this binary gives as `module_info(:md5)` and as the new_uniq of the funs it makes.
+  as on OTP versions before 29. In a module that calls `load_nif` without a `-nifs` list the
+  `nif_start` instructions are left out, since they don't tell which functions are NIFs there. The
+  MD5 is the binary's `:beam_lib.md5/1`, which a module loaded from this binary gives as
+  `module_info(:md5)` and as the new_uniq of the funs it makes.
 
   Raises `ArgumentError` when the binary isn't a BEAM file or beam_disasm reports an error.
   Other damage, like a corrupt Code chunk, can fail with a different error.
@@ -71,7 +85,7 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   @spec read(binary) :: t
   def read(binary) do
     case :beam_disasm.file(binary) do
-      {:beam_file, module, labeled_exports, _attributes, compile_info, code} ->
+      {:beam_file, module, labeled_exports, attributes, compile_info, code} ->
         {:ok, {^module, [{:imports, imports}, {~c"Line", line_chunk}, {~c"Recs", recs_chunk}]}} =
           :beam_lib.chunks(binary, [:imports, ~c"Line", ~c"Recs"], [:allow_missing_chunks])
 
@@ -82,12 +96,18 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
             do: nil,
             else: decode_line_table(line_chunk, compile_info)
 
+        functions =
+          code
+          |> Enum.map(&build_function(&1, line_table))
+          |> drop_undeclared_nif_starts()
+
         %BeamFile{
           module: module,
           md5: md5,
+          attributes: attributes,
           exports: MapSet.new(labeled_exports, fn {name, arity, _label} -> {name, arity} end),
           imports: imports,
-          functions: Enum.map(code, &build_function(&1, line_table)),
+          functions: functions,
           records: read_records(binary, module, recs_chunk)
         }
 
@@ -350,6 +370,23 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   defp decode_repeated(bin, count, decode, acc) do
     {item, rest} = decode.(bin)
     decode_repeated(rest, count - 1, decode, [item | acc])
+  end
+
+  # erlc puts nif_start at the start of each function that load_nif can replace: the ones in the
+  # module's -nifs list or, in a module that calls load_nif without such a list, all of them,
+  # module_info/0 included. There it says nothing about which functions are NIFs, so it's dropped and
+  # the functions compile as written. With a list it stays, and marks the declared NIFs.
+  defp drop_undeclared_nif_starts(functions) do
+    all_marked? =
+      Enum.any?(functions, &(&1.name == :module_info and &1.arity == 0 and :nif_start in &1.body))
+
+    if all_marked? do
+      Enum.map(functions, fn function ->
+        %{function | body: List.delete(function.body, :nif_start)}
+      end)
+    else
+      functions
+    end
   end
 
   defp fetch_record_atom(atom_table, index) do

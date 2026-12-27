@@ -5,7 +5,7 @@ defmodule Hologram.Compiler.Bytecode.SharedNamesTest do
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.UnicodeTables
-  alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.JsCode
   alias Hologram.Test.BytecodeRunner
 
   # The JS with the short names, and the declarations of the names it uses.
@@ -48,8 +48,17 @@ defmodule Hologram.Compiler.Bytecode.SharedNamesTest do
                 "const {isSafeInteger: $Number_isSafeInteger} = Number;"}
     end
 
+    test "a static method of HologramBoxedError, but not its other uses" do
+      js =
+        "HologramBoxedError.deferring = true; error instanceof HologramBoxedError; throw HologramBoxedError.settle(error, previous);"
+
+      assert extract_with_declarations(js) ==
+               {"HologramBoxedError.deferring = true; error instanceof HologramBoxedError; throw $HologramBoxedError_settle(error, previous);",
+                "const {settle: $HologramBoxedError_settle} = HologramBoxedError;"}
+    end
+
     test "a module reference" do
-      js = ~s'#{Encoder.encode_module_ref(:lists, :my_module)}["reverse/2"](x0, x1)'
+      js = ~s'#{JsCode.encode_module_ref(:lists, :my_module)}["reverse/2"](x0, x1)'
 
       assert extract_with_declarations(js) ==
                {~s'$module_Erlang_Lists()["reverse/2"](x0, x1)',
@@ -60,9 +69,9 @@ defmodule Hologram.Compiler.Bytecode.SharedNamesTest do
       # Test-only names.
       # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
       for name <- [~S'my"mod\)', "my-mod", "<my mod>", "my\nmod"], module = :"#{name}" do
-        class = Encoder.encode_as_class_name(module)
-        string = Encoder.encode_as_string(name)
-        js = "x0 = #{Encoder.encode_module_ref(module, :my_module)};"
+        class = JsCode.encode_as_class_name(module)
+        string = JsCode.encode_as_string(name)
+        js = "x0 = #{JsCode.encode_module_ref(module, :my_module)};"
 
         assert extract_with_declarations(js) ==
                  {"x0 = $module_#{class}();",

@@ -1002,62 +1002,66 @@ describe("ErlangTermPrinter", () => {
       });
 
       it("capture of an Elixir function", () => {
-        const fun = Type.functionCapture(
-          "Enum",
-          "map",
-          2,
-          [],
-          contextFixture(),
-        );
+        const fun = Type.functionCapture("Enum", "map", 2, contextFixture());
 
         assert.equal(printValue(fun), "fun 'Elixir.Enum':map/2");
       });
 
       it("capture of an Erlang function", () => {
-        const fun = Type.functionCapture(
-          ":lists",
-          "map",
-          2,
-          [],
-          contextFixture(),
-        );
+        const fun = Type.functionCapture(":lists", "map", 2, contextFixture());
 
         assert.equal(printValue(fun), "fun lists:map/2");
       });
 
       it("capture of an operator", () => {
-        const fun = Type.functionCapture(
-          ":erlang",
-          "+",
-          2,
-          [],
-          contextFixture(),
-        );
+        const fun = Type.functionCapture(":erlang", "+", 2, contextFixture());
 
         assert.equal(printValue(fun), "fun erlang:'+'/2");
       });
 
-      it("anonymous function", () => {
-        const fun = Type.anonymousFunction(1, [], contextFixture());
+      it("capture with a reserved word in a name", () => {
+        const fun = Type.functionCapture(":a", "after", 1, contextFixture());
 
-        assert.equal(
-          printValue(fun),
-          `#Fun<Elixir.MyModule.${fun.uniq}.${fun.uniq}>`,
-        );
+        assert.equal(printValue(fun), "fun a:after/1");
+      });
+
+      it("capture with an at sign in a name", () => {
+        const fun = Type.functionCapture(":a@b", "x", 1, contextFixture());
+
+        assert.equal(printValue(fun), "fun 'a@b':x/1");
+      });
+
+      it("capture with an escape in a name", () => {
+        const fun = Type.functionCapture(":a", "\x1b\n", 1, contextFixture());
+
+        assert.equal(printValue(fun), "fun a:'\\033\\n'/1");
+      });
+
+      it("capture with latin1 letters in a name", () => {
+        const fun = Type.functionCapture(":é", "x", 1, contextFixture());
+
+        assert.equal(printValue(fun), "fun é:x/1");
+      });
+
+      it("capture with a letter past latin1 in a name", () => {
+        const fun = Type.functionCapture(":a", "ā", 1, contextFixture());
+
+        assert.equal(printValue(fun), "fun a:'ā'/1");
       });
 
       // Written byte by byte, "Ã©" would be the UTF-8 for "é".
-      it("anonymous function in a module whose name has latin1 letters", () => {
-        const fun = Type.anonymousFunction(
+      it("compiled fun in a module whose name has latin1 letters", () => {
+        const fun = Type.compiledFunction(
+          Type.alias("Ã©"),
+          "-my_fun/1-fun-0-",
           1,
+          0,
+          123,
           [],
-          contextFixture({module: "Ã©"}),
+          (x) => x,
         );
 
-        assert.equal(
-          printValue(fun),
-          `#Fun<Elixir.Ã©.${fun.uniq}.${fun.uniq}>`,
-        );
+        assert.equal(printValue(fun), "#Fun<Elixir.Ã©.0.123>");
       });
 
       it("compiled fun", () => {
@@ -1103,16 +1107,6 @@ describe("ErlangTermPrinter", () => {
 
         assert.equal(printValue(fun), "#Fun<m_x.1.5>");
       });
-
-      it("anonymous function with no module", () => {
-        const fun = Type.anonymousFunction(
-          1,
-          [],
-          contextFixture({module: null}),
-        );
-
-        assert.equal(printValue(fun), `#Fun<erl_eval.${fun.uniq}.${fun.uniq}>`);
-      });
     });
 
     it("a value that isn't a term", () => {
@@ -1122,5 +1116,60 @@ describe("ErlangTermPrinter", () => {
         "can't print a value that isn't a term in Erlang syntax: [object Object]",
       );
     });
+  });
+
+  // Every expected string is what :io_lib.format(text <> "~p", [term]) prints after the text.
+  describe("printAfter()", () => {
+    const list = Type.list(
+      Array.from({length: 15}, (_item, index) => Type.integer(1000 + index)),
+    );
+
+    const oneLine =
+      "[1000,1001,1002,1003,1004,1005,1006,1007,1008,1009,1010,1011,1012,1013,1014]";
+
+    it("a term that fits on the line", () => {
+      assert.equal(ErlangTermPrinter.printAfter("ab", list), oneLine);
+    });
+
+    it("a term that doesn't fit on the rest of the line", () => {
+      assert.equal(
+        ErlangTermPrinter.printAfter("abc", list),
+        "[1000,1001,1002,1003,1004,1005,1006,1007,1008,1009,1010,1011,1012,1013,\n    1014]",
+      );
+    });
+
+    it("counts the column from the last line break in the text", () => {
+      assert.equal(ErlangTermPrinter.printAfter("abc\nab", list), oneLine);
+    });
+
+    it("doesn't decode bytes as UTF-8", () => {
+      assert.equal(
+        ErlangTermPrinter.printAfter("", Type.bitstring("é")),
+        '<<"Ã©">>',
+      );
+    });
+  });
+
+  // Every expected string is what :io_lib.format("~tp", [atom]) prints.
+  describe("printAtom()", () => {
+    const testCases = [
+      ["abc", "abc"],
+      ["fooBar_1@x", "fooBar_1@x"],
+      ["Foo bar", "'Foo bar'"],
+      ["Elixir.Foo", "'Elixir.Foo'"],
+      ["", "''"],
+      ["and", "'and'"],
+      ["it's", "'it\\'s'"],
+      ["a\nb", "'a\\nb'"],
+      ["élan", "élan"],
+      ["zażółć", "'zażółć'"],
+      ["😀", "'😀'"],
+    ];
+
+    for (const [name, expected] of testCases) {
+      it(JSON.stringify(name), () => {
+        assert.equal(ErlangTermPrinter.printAtom(Type.atom(name)), expected);
+      });
+    }
   });
 });

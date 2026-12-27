@@ -179,6 +179,11 @@ defmodule Hologram.Realtime.SSETest do
     entry.replaced_at
   end
 
+  defp switch_number_of(instance_id) do
+    [{^instance_id, entry}] = :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
+    entry.switch_number
+  end
+
   # Puts the env var back as it was before the test, set or not.
   defp put_hologram_env(env) do
     previous = System.get_env("HOLOGRAM_ENV")
@@ -2275,6 +2280,56 @@ defmodule Hologram.Realtime.SSETest do
 
       assert {:cont, _updated_conn} = process_message(conn, nil, nil)
     end
+
+    test "keeps the newer page's bindings when the switch of the page left arrives late" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      :ok = SubscriptionRegistry.register_connection(instance_id, self())
+
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      send(self(), {:replace_subscriptions, [{:room_b, "page"}], "test-user-id", 20})
+      assert {:cont, conn} = process_message(conn, nil, nil)
+
+      assert_receive {:sub, :room_b}
+
+      send(self(), {:replace_subscriptions, [{:room_a, "page"}], "test-user-id", 10})
+      assert {:cont, _updated_conn} = process_message(conn, nil, nil)
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{
+               {:room_b, "page"} => "test-user-id"
+             }
+    end
+
+    test "ignores the copy sent for connections on an earlier release" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      :ok = SubscriptionRegistry.register_connection(instance_id, self())
+
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+      send(self(), {:replace_subscriptions, MapSet.new([{:room_a, "page"}]), "test-user-id"})
+
+      assert {:cont, _updated_conn} = process_message(conn, nil, nil)
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{}
+    end
+
+    test "applies a switch with no number after a numbered one" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      :ok = SubscriptionRegistry.register_connection(instance_id, self())
+
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      send(self(), {:replace_subscriptions, [{:room_b, "page"}], "test-user-id", 20})
+      assert {:cont, conn} = process_message(conn, nil, nil)
+
+      assert_receive {:sub, :room_b}
+
+      send(self(), {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"})
+      assert {:cont, _updated_conn} = process_message(conn, nil, nil)
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{
+               {:room_a, "page"} => "test-user-id"
+             }
+    end
   end
 
   describe "process_message/4 on {:sub, ...}" do
@@ -2409,6 +2464,42 @@ defmodule Hologram.Realtime.SSETest do
       Phoenix.PubSub.broadcast(Hologram.PubSub, topic, :hello)
 
       assert_receive :hello
+    end
+
+    test "records the switch number the client gave" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+
+      :get
+      |> Plug.Test.conn("/?instance_id=#{instance_id}&switch_number=1766437200000")
+      |> Plug.Test.init_test_session(%{})
+      |> attach_validated_subscriptions([])
+
+      assert switch_number_of(instance_id) == 1_766_437_200_000
+    end
+
+    test "records no switch number when the client gave none" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = conn_with_identities(instance_id: instance_id)
+
+      attach_validated_subscriptions(conn, [])
+
+      assert switch_number_of(instance_id) == nil
+    end
+
+    test "records no switch number when the given one isn't an integer" do
+      Enum.each(
+        ["switch_number=", "switch_number=abc", "switch_number=12abc", "switch_number[]=12"],
+        fn param ->
+          instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+
+          :get
+          |> Plug.Test.conn("/?instance_id=#{instance_id}&#{param}")
+          |> Plug.Test.init_test_session(%{})
+          |> attach_validated_subscriptions([])
+
+          assert switch_number_of(instance_id) == nil
+        end
+      )
     end
   end
 

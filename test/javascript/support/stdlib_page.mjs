@@ -2,15 +2,18 @@
 
 // Runs the cases of a compiled OTP or Elixir test suite on the page Hologram.Test.StdlibPage
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
+//
+// The page runs the code that ships, except for a few functions (see defineApplicationControl(),
+// defineInternalState(), defineRuntimeStatistics() and defineTimetrapScaleFactor()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../assets/js/element_ref_registry.mjs";
-import Hologram from "../../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import MemoryStorage from "../../../assets/js/memory_storage.mjs";
+import PortedFunctions from "../../../assets/js/ported_functions.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
@@ -21,7 +24,7 @@ import {
   resultJson,
 } from "./bytecode_runner.mjs";
 
-// The classes a script's define function takes, the ones the Hologram class hands to it.
+// The classes a script's define function takes, the ones PageCode hands to it (see PageCode.#deps).
 export const deps = {
   Bitstring,
   ERTS,
@@ -33,6 +36,9 @@ export const deps = {
   Type,
   Utils,
 };
+
+const AVAILABLE_INTERNAL_STATE = Type.atom("available_internal_state");
+const REDUCTIONS_LEFT = Type.atom("reds_left");
 
 // The scopes and the cases of a suite share the page and its root process, while on the BEAM each
 // callback of a scope, and each case with its callbacks, runs in a new process. This clears only the
@@ -48,20 +54,128 @@ function clearProcessState() {
   ERTS.etsTables.reset();
 }
 
-// Whether the init callback returned a config, which is a proper list of tuples, and of pairs for
-// init_per_suite. typeOf comes first, since it takes a value that isn't a term too, like one a broken
-// port returns.
+// Whether the init callback returned a config, by Common Test's rules: a proper list of any terms for
+// init_per_group, of tuples for init_per_testcase and of pairs for init_per_suite. typeOf comes first,
+// since it takes a value that isn't a term too, like one a broken port returns.
 function isConfig(value, callbackName) {
-  return (
-    Type.typeOf(value) === "list" &&
-    Type.isProperList(value) &&
-    Type.listToArray(value).every(
-      (item) =>
-        Type.isTuple(item) &&
-        (callbackName !== "init_per_suite" ||
-          Type.tupleToArray(item).length === 2),
-    )
+  if (Type.typeOf(value) !== "list" || !Type.isProperList(value)) {
+    return false;
+  }
+
+  if (callbackName === "init_per_group") {
+    return true;
+  }
+
+  return Type.listToArray(value).every(
+    (item) =>
+      Type.isTuple(item) &&
+      (callbackName !== "init_per_suite" ||
+        Type.tupleToArray(item).length === 2),
   );
+}
+
+// Replaces application:start/1 and application:stop/1 with ones that answer as the BEAM does for an app
+// it can't find and for one that isn't started. The compiled ones call the application controller, which
+// the client doesn't have, so a suite that starts sasl or os_mon in init_per_suite would exit there and
+// run none of its cases. With these answers it goes on without them. To be removed once the client has
+// an application controller.
+function defineApplicationControl() {
+  Interpreter.defineErlangFunction("application", "start", 1, (app) =>
+    Type.tuple([
+      Type.atom("error"),
+      Type.tuple([
+        Type.charlist("no such file or directory"),
+        Type.charlist(`${Type.atomToString(app)}.app`),
+      ]),
+    ]),
+  );
+
+  Interpreter.defineErlangFunction("application", "stop", 1, (app) =>
+    Type.tuple([
+      Type.atom("error"),
+      Type.tuple([Type.atom("not_started"), app]),
+    ]),
+  );
+}
+
+// Replaces the two functions behind the BEAM's debug switch, which only OTP's tests use, so they aren't
+// ported. A case turns the switch on and then sets things the client doesn't have, like the reductions
+// a process has left, while what it checks can still hold. So setting always succeeds and does
+// nothing, and the switch always reads as on. The reductions left always read as 4000, a full slice on
+// the BEAM, since the client never pauses in the middle of a function to use them up. Any other state
+// raises, since the client has no answer.
+function defineInternalState() {
+  Interpreter.defineErlangFunction(
+    "erts_debug",
+    "get_internal_state",
+    1,
+    (item) => {
+      if (Interpreter.isStrictlyEqual(item, REDUCTIONS_LEFT)) {
+        return Type.integer(4000);
+      }
+
+      if (!Interpreter.isStrictlyEqual(item, AVAILABLE_INTERNAL_STATE)) {
+        Interpreter.raiseBifError(
+          "badarg",
+          "erts_debug",
+          "get_internal_state",
+          [item],
+          null,
+        );
+      }
+
+      return Type.boolean(true);
+    },
+  );
+
+  Interpreter.defineErlangFunction(
+    "erts_debug",
+    "set_internal_state",
+    2,
+    (_item, _value) => Type.boolean(true),
+  );
+}
+
+// Replaces erlang:statistics/1, which the client doesn't have yet, with one that answers only for
+// runtime. pseudoknot_SUITE times itself with it and checks nothing about the time. The page's clock
+// stands for the CPU time, which the browser doesn't tell. To be removed once #2312 ports the function.
+function defineRuntimeStatistics() {
+  let lastTime = 0;
+
+  Interpreter.defineErlangFunction("erlang", "statistics", 1, (item) => {
+    if (!Interpreter.isStrictlyEqual(item, Type.atom("runtime"))) {
+      Interpreter.raiseNotYetPortedError("erlang", "statistics", 1);
+    }
+
+    const time = Math.floor(performance.now());
+    const timeSinceLastCall = time - lastTime;
+    lastTime = time;
+
+    return Type.tuple([Type.integer(time), Type.integer(timeSinceLastCall)]);
+  });
+}
+
+// Replaces test_server:timetrap_scale_factor/0 with one that answers as on a regular build of the BEAM.
+// The compiled one asks the VM whether it's a debug build or runs under a tool that slows it down, which
+// the client can't answer. The cases use the factor only to scale their work or their time limits.
+function defineTimetrapScaleFactor() {
+  Interpreter.defineErlangFunction(
+    "test_server",
+    "timetrap_scale_factor",
+    0,
+    () => Type.integer(1),
+  );
+}
+
+// Calls the function and returns its result, or throws what it throws.
+async function callOrThrow(module, name, args) {
+  const outcome = await callRaw(moduleProxy(module), name, args, true);
+
+  if ("thrown" in outcome) {
+    throw outcome.thrown;
+  }
+
+  return outcome.returned;
 }
 
 function moduleProxy(module) {
@@ -109,25 +223,163 @@ async function runInit(callbacks, module, name, args) {
     : {config: outcome.returned};
 }
 
+// The context ExUnit's runner starts a module's setup_all callbacks with.
+async function moduleContext(module) {
+  const testModule = await callOrThrow(module, "__ex_unit__", []);
+  const config = await callOrThrow(module, "__ex_unit__", [
+    Type.atom("config"),
+  ]);
+
+  return Type.mapMerge(
+    Type.mapGet(testModule, Type.atom("tags")),
+    Type.map([
+      [Type.atom("async"), Type.mapGet(config, Type.atom("async?"))],
+      [Type.atom("module"), Type.atom(module)],
+    ]),
+  );
+}
+
+// Seeds the random numbers as ExUnit's runner does before each test, with 0 as the seed of the run, as
+// in mix test --seed 0, so that each run draws the same numbers. The draws in these tests then go
+// through the compiled functions of :rand, not the Math.random() path an app's draws take without a
+// seed. It works because a test runs in the process that is seeded here. Once each test has a process
+// of its own (#2304), the seed has to be set in that one.
+async function seedRandomNumbers(module, name) {
+  const seed = Type.tuple([
+    await callOrThrow("erlang", "phash2", [Type.atom(module)]),
+    await callOrThrow("erlang", "phash2", [Type.atom(name)]),
+    Type.integer(0),
+  ]);
+
+  await callOrThrow("rand", "seed", [Type.atom("exsss"), seed]);
+}
+
+// The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. The
+// test_pid is the same for every test until each has a process of its own (#2304). Two things ExUnit
+// does are left out:
+// - tmp_dir keeps the value of the tag instead of a path, since the client has no files (#1532).
+// - capture_log has no effect.
+async function testContext(module, name, context) {
+  const testModule = await callOrThrow(module, "__ex_unit__", []);
+  const config = await callOrThrow(module, "__ex_unit__", [
+    Type.atom("config"),
+  ]);
+  const isAsync = Type.mapGet(config, Type.atom("async?"));
+  const nameAtom = Type.atom(name);
+
+  const test = Type.listToArray(
+    Type.mapGet(testModule, Type.atom("tests")),
+  ).find((test) =>
+    Interpreter.isStrictlyEqual(Type.mapGet(test, Type.atom("name")), nameAtom),
+  );
+
+  const tags = Type.mapMerge(
+    Type.mapGet(test, Type.atom("tags")),
+    Type.map([
+      [Type.atom("async"), isAsync],
+      [Type.atom("module"), Type.atom(module)],
+      [Type.atom("test"), nameAtom],
+      // ExUnit ignores the group of a module that isn't async.
+      [
+        Type.atom("test_group"),
+        Type.isTrue(isAsync)
+          ? Type.mapGet(config, Type.atom("group"))
+          : Type.nil(),
+      ],
+    ]),
+  );
+
+  return Type.mapPut(
+    Type.mapMerge(context, tags),
+    Type.atom("test_pid"),
+    await callOrThrow("erlang", "self", []),
+  );
+}
+
+// Runs the module's callbacks of the kind, setup_all or setup, with the context the function gives.
+// Returns the context to go on with, or the result as JSON when there is none.
+async function runSetup(module, kind, buildContext) {
+  try {
+    const context = await buildContext();
+    const returned = await callOrThrow(module, "__ex_unit__", [
+      Type.atom(kind),
+      context,
+    ]);
+
+    // typeOf takes a value that isn't a term too, like one a broken port returns.
+    return Type.typeOf(returned) === "map"
+      ? {context: returned}
+      : {result: resultJson(encodeOutcome({returned}))};
+  } catch (error) {
+    return {result: resultJson(encodeOutcome({thrown: error}))};
+  }
+}
+
+// Runs the setup_all callbacks of the ExUnit module, and opens its scope with the context they
+// returned. Without one the scope stays closed.
+async function openExUnitScope({configs}, module) {
+  clearProcessState();
+
+  const {context, result} = await runSetup(module, "setup_all", () =>
+    moduleContext(module),
+  );
+
+  if (result === undefined) {
+    configs.push(context);
+  }
+
+  return JSON.stringify({init: result});
+}
+
+// Runs the test as ExUnit does, after the setup callbacks of its module and its describe block, which
+// share a process with it. Without a context from them the test doesn't run.
+//
+// The state is cleared before the setup callbacks, which also drops the tables setup_all made. On the
+// BEAM those live until the module's tests are done, so a test that needs one fails here.
+async function runExUnitCase({configs}, module, name) {
+  clearProcessState();
+
+  const {context, result} = await runSetup(module, "setup", async () => {
+    await seedRandomNumbers(module, name);
+    return testContext(module, name, configs.at(-1));
+  });
+
+  if (result !== undefined) {
+    return JSON.stringify({init: result});
+  }
+
+  return JSON.stringify({
+    case: resultJson(
+      await callResult(moduleProxy(module), name, [context], true),
+    ),
+  });
+}
+
 // The functions below take the state of the suite's run:
-// - callbacks: the suite's callbacks as "name/arity".
+// - callbacks: the suite's callbacks as "name/arity". An ExUnit suite has none here.
 // - configs: the config each open scope gave, innermost last, after the one the suite starts with. A
-//   scope is the suite itself or one of its groups.
+//   scope is the suite itself or one of its groups. For an ExUnit suite a scope is a module, which
+//   gives a context, and there's nothing before it.
+// - kind: "elixir" for an ExUnit suite, "otp" for a Common Test one.
 //
 // They return a JSON object with a key for each step that has something to tell, with the step's
 // result as JSON in the format of Hologram.Test.BytecodeRunner:
-// - init: only when the init callback didn't return a config.
+// - init: only when the init callback didn't return a config, or the setup callbacks no context.
 // - case: whenever the case ran.
 // - end: only when the end callback raised, or returned a failure or a value that isn't a term.
 //
 // The steps are awaited, since they can be compiled as async.
 
 // Calls end_per_group with the config of the innermost open scope, or end_per_suite when the group
-// is null, and closes the scope.
-export async function closeScope({callbacks, configs}, module, group) {
+// is null, and closes the scope. An ExUnit module has no end callback.
+export async function closeScope({callbacks, configs, kind}, module, group) {
   clearProcessState();
 
   const config = configs.pop();
+
+  if (kind === "elixir") {
+    return JSON.stringify({});
+  }
 
   const [name, args] =
     group === null
@@ -141,8 +393,14 @@ export async function closeScope({callbacks, configs}, module, group) {
 
 // Calls init_per_group with the config of the innermost open scope, or init_per_suite when the group
 // is null, and opens the scope with the config it returned. Without one the scope stays closed.
-export async function openScope({callbacks, configs}, module, group) {
+export async function openScope(run, module, group) {
+  if (run.kind === "elixir") {
+    return openExUnitScope(run, module);
+  }
+
   clearProcessState();
+
+  const {callbacks, configs} = run;
 
   const [name, args] =
     group === null
@@ -161,9 +419,14 @@ export async function openScope({callbacks, configs}, module, group) {
 // Runs the case as Common Test does, between init_per_testcase, which gets the config of the
 // innermost open scope, and end_per_testcase. The case and end_per_testcase get the config
 // init_per_testcase returned, and don't run without one.
-export async function runCase({callbacks, configs}, module, name) {
+export async function runCase(run, module, name) {
+  if (run.kind === "elixir") {
+    return runExUnitCase(run, module, name);
+  }
+
   clearProcessState();
 
+  const {callbacks, configs} = run;
   const nameAtom = Type.atom(name);
 
   const {config, result} = await runInit(
@@ -199,6 +462,24 @@ export function start({appVersions, config, pcre2Version}) {
   ERTS.appVersions = appVersions;
   ERTS.pcre2Version = pcre2Version;
 
-  Hologram.defineManuallyPortedFunctions();
+  PortedFunctions.define();
   ScriptRegistry.defineLoaded(deps);
+
+  // The last step of ct:log and ct:pal. It isn't compiled for the page, and it sends the message to
+  // Common Test's logger process, which the client doesn't have. So the message is dropped.
+  moduleProxy("ct_logs")["cast/1"] = () => Type.atom("ok");
+
+  // The compiled one needs Common Test's processes, which the client doesn't have. The runner limits
+  // how long a case may run (see Hologram.Test.StdlibRunner), so no timetrap is set.
+  moduleProxy("ct")["timetrap/1"] = () => Type.atom("infinity");
+
+  // The compiled one reads a table Common Test creates when it starts. The page has no config file, so
+  // the answer is always the default.
+  moduleProxy("ct")["get_config/2"] = (_required, defaultValue) => defaultValue;
+
+  // These come last, so that they replace the compiled functions.
+  defineApplicationControl();
+  defineInternalState();
+  defineRuntimeStatistics();
+  defineTimetrapScaleFactor();
 }

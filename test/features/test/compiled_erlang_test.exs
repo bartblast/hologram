@@ -224,6 +224,18 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> assert_text(css("#result"), expected)
   end
 
+  feature "atoms can have 255 characters, and making a longer one raises", %{session: session} do
+    error = ~s'{SystemLimitError, "a system limit has been reached"}'
+    expected = "{{255, 255, 255}, {#{error}, #{error}, #{error}}}"
+
+    assert KernelUtils.inspect(CompiledErlangPage.atom_limit_result()) == expected
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run atom limit"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "a shift past the BEAM's integer size limit raises, and fails a guard", %{
     session: session
   } do
@@ -235,5 +247,23 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> visit(CompiledErlangPage)
     |> click(button("Run integer limit"))
     |> assert_text(css("#result"), expected)
+  end
+
+  feature "a function named in a :timer.tc/3 call in Elixir code runs in the browser", %{
+    session: session
+  } do
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run timer tc from Elixir"))
+    |> assert_text(css("#result"), "{:timed_from_elixir, 3}")
+  end
+
+  feature "a function named in a timer:tc/3 call in Erlang code runs in the browser", %{
+    session: session
+  } do
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run timer tc from Erlang"))
+    |> assert_text(css("#result"), "{:timed_from_erlang, 7}")
   end
 end

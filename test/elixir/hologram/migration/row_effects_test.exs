@@ -1565,6 +1565,119 @@ defmodule Hologram.Migration.RowEffectsTest do
   end
 
   describe "same_rows?/4" do
+    # Only the second rename finds its new name in the store's role type, which the preflight asks
+    # about, but both move the same grants.
+    test "a role rename above and below the op adding its new name elsewhere leaves the same rows" do
+      base = """
+      create_entity_type MyApp.Account do
+        add_role :editor
+      end
+
+      create_entity_type MyApp.Project do
+        add_role :editor
+      end
+
+      create_entity_type MyApp.User
+
+      set_user_entity_type MyApp.User
+      """
+
+      model = Model.fold(Model.empty(), base_ops(base))
+
+      rename = """
+      update_entity_type MyApp.Account do
+        rename_role :editor, :viewer
+      end
+      """
+
+      add = """
+      update_entity_type MyApp.Project do
+        add_role :viewer
+      end
+      """
+
+      ops = ops("20261208090000001", rename <> add)
+      other_ops = ops("20261208090000001", add <> rename)
+
+      assert RowEffects.same_rows?(ops, other_ops, model)
+    end
+
+    test "a role delete above and below an op filling another entity type leaves the same rows" do
+      base = """
+      create_entity_type MyApp.Account do
+        add_role :editor
+      end
+
+      create_entity_type MyApp.Project do
+        add_attribute :name, :string
+      end
+
+      create_entity_type MyApp.User
+
+      set_user_entity_type MyApp.User
+      """
+
+      model = Model.fold(Model.empty(), base_ops(base))
+
+      delete = """
+      update_entity_type MyApp.Account do
+        delete_role :editor
+      end
+      """
+
+      add = """
+      update_entity_type MyApp.Project do
+        add_attribute :code, :string, backfill: "a"
+      end
+      """
+
+      ops = ops("20261208090000001", delete <> add)
+      other_ops = ops("20261208090000001", add <> delete)
+
+      assert RowEffects.same_rows?(ops, other_ops, model)
+    end
+
+    # The role rename below the others is marked as having renames above it, for the preflight, but
+    # the two undo each other, so it moves the same grants.
+    test "a role rename below a rename taken back leaves the same rows as one alone" do
+      base = """
+      create_entity_type MyApp.Account do
+        add_role :editor
+      end
+
+      create_entity_type MyApp.Project do
+        add_role :editor
+        add_role :viewer
+      end
+
+      create_entity_type MyApp.User do
+        add_role :owner
+      end
+
+      set_user_entity_type MyApp.User
+      """
+
+      model = Model.fold(Model.empty(), base_ops(base))
+
+      rename = """
+      update_entity_type MyApp.Account do
+        rename_role :editor, :viewer
+      end
+      """
+
+      taken_back = """
+      update_entity_type MyApp.User do
+        rename_role :owner, :keeper
+        rename_role :keeper, :owner
+      end
+      """
+
+      ops = ops("20261208090000001", rename)
+      other_ops = ops("20261208090000001", taken_back <> rename)
+
+      assert RowEffects.same_rows?(ops, other_ops, model)
+    end
+
     test "Elixir fn fills running the same code under other function names leave the same rows" do
       model = Model.fold(Model.empty(), base_ops())
 

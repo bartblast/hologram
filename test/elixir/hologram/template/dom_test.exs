@@ -467,6 +467,231 @@ defmodule Hologram.Template.DOMTest do
     end
   end
 
+  describe "build_ast/1, line break right after a start tag" do
+    for tag_name <- ["listing", "pre", "textarea"] do
+      test "#{tag_name}, drops a line feed" do
+        # <pre>\nx</pre>
+        assert child_texts(unquote(tag_name), [{:text, "\nx"}]) == ["x"]
+      end
+
+      test "#{tag_name}, drops a carriage return and a line feed" do
+        # <pre>\r\nx</pre>
+        assert child_texts(unquote(tag_name), [{:text, "\r\nx"}]) == ["x"]
+      end
+
+      test "#{tag_name}, drops a carriage return" do
+        # <pre>\rx</pre>
+        assert child_texts(unquote(tag_name), [{:text, "\rx"}]) == ["x"]
+      end
+    end
+
+    test "drops only the first line break" do
+      assert child_texts("pre", [{:text, "\n\nx\n"}]) == ["\nx\n"]
+      assert child_texts("pre", [{:text, "\r\n\r\nx"}]) == ["\r\nx"]
+      assert child_texts("pre", [{:text, "\r\rx"}]) == ["\rx"]
+      assert child_texts("pre", [{:text, "\n&#10;x"}]) == ["\nx"]
+    end
+
+    test "text that is only a line break leaves no node" do
+      for line_break <- ["\n", "\r\n", "\r", "&#10;"] do
+        # <pre>\n</pre>
+        assert children("pre", [{:text, line_break}]) == []
+
+        # <pre>\n{c}</pre>
+        assert [{:expression, _value}] =
+                 children("pre", [{:text, line_break}, {:expression, "{c}"}])
+      end
+    end
+
+    test "keeps a line break after spaces" do
+      assert child_texts("pre", [{:text, " \nx"}]) == [" \nx"]
+    end
+
+    test "keeps a line break after an expression" do
+      # <pre>{c}\nx</pre>
+      assert child_texts("pre", [{:expression, "{c}"}, {:text, "\nx"}]) == ["\nx"]
+    end
+
+    test "keeps a line break after a dropped one and an expression" do
+      # <pre>\n{c}\nx</pre>
+      tags = [{:text, "\n"}, {:expression, "{c}"}, {:text, "\nx"}]
+
+      assert child_texts("pre", tags) == ["\nx"]
+    end
+
+    test "keeps a line break after a comment" do
+      # <pre><!--a-->\nx</pre>
+      tags = [:public_comment_start, {:text, "a"}, :public_comment_end, {:text, "\nx"}]
+
+      assert child_texts("pre", tags) == ["a", "\nx"]
+    end
+
+    test "keeps a line break in and after a child element" do
+      # <pre><b>\na</b>\nx</pre>
+      tags = [{:start_tag, {"b", []}}, {:text, "\na"}, {:end_tag, "b"}, {:text, "\nx"}]
+
+      assert child_texts("pre", tags) == ["\na", "\nx"]
+    end
+
+    test "keeps a line break after a self-closing child element" do
+      # <pre><br />\nx</pre>
+      assert child_texts("pre", [{:self_closing_tag, {"br", []}}, {:text, "\nx"}]) == ["\nx"]
+    end
+
+    test "keeps a line break in each branch of an if block and after the block" do
+      # <pre>{%if @a}\nx{%else}\ny{/if}\nz</pre>
+      tags = [
+        {:block_start, {"if", "{ @a}"}},
+        {:text, "\nx"},
+        {:block_start, "else"},
+        {:text, "\ny"},
+        {:block_end, "if"},
+        {:text, "\nz"}
+      ]
+
+      assert child_texts("pre", tags) == ["\nx", "\ny", "\nz"]
+    end
+
+    test "keeps a line break after an empty if block" do
+      # <pre>{%if @a}{/if}\nx</pre>
+      tags = [{:block_start, {"if", "{ @a}"}}, {:block_end, "if"}, {:text, "\nx"}]
+
+      assert child_texts("pre", tags) == ["\nx"]
+    end
+
+    test "keeps a line break in a for block and after the block" do
+      # <pre>{%for a <- @b}\nx{/for}\ny</pre>
+      tags = [
+        {:block_start, {"for", "{ a <- @b}"}},
+        {:text, "\nx"},
+        {:block_end, "for"},
+        {:text, "\ny"}
+      ]
+
+      assert child_texts("pre", tags) == ["\nx", "\ny"]
+    end
+
+    test "drops a line break in a raw block" do
+      # <pre>{%raw}\nx{/raw}\ny</pre>
+      tags = [
+        {:block_start, "raw"},
+        {:text, "\nx"},
+        {:block_end, "raw"},
+        {:text, "\ny"}
+      ]
+
+      assert child_texts("pre", tags) == ["x", "\ny"]
+    end
+
+    test "drops a line break after an empty raw block" do
+      # <pre>{%raw}{/raw}\nx</pre>
+      tags = [{:block_start, "raw"}, {:block_end, "raw"}, {:text, "\nx"}]
+
+      assert child_texts("pre", tags) == ["x"]
+    end
+
+    test "drops an encoded line feed" do
+      assert child_texts("pre", [{:text, "&#10;x"}]) == ["x"]
+      assert child_texts("pre", [{:text, "&#xA;x"}]) == ["x"]
+    end
+
+    test "keeps an encoded carriage return" do
+      assert child_texts("pre", [{:text, "&#13;x"}]) == ["\rx"]
+      assert child_texts("pre", [{:text, "&#13;&#10;x"}]) == ["\r\nx"]
+    end
+
+    test "decodes the HTML entities in the rest of the text once" do
+      assert child_texts("pre", [{:text, "\n&amp;lt;"}]) == ["&lt;"]
+      assert child_texts("pre", [{:text, "&#10;&amp;lt;"}]) == ["&lt;"]
+    end
+
+    for tag_name <- ["math", "svg"] do
+      test "keeps a line break in textarea in #{tag_name}" do
+        # <svg><textarea>\nx</textarea></svg>
+        tags = [{:start_tag, {"textarea", []}}, {:text, "\nx"}, {:end_tag, "textarea"}]
+
+        assert child_texts(unquote(tag_name), tags) == ["\nx"]
+      end
+    end
+
+    test "drops a line break in textarea in foreignObject" do
+      # <svg><foreignObject><textarea>\nx</textarea></foreignObject></svg>
+      tags = [
+        {:start_tag, {"foreignObject", []}},
+        {:start_tag, {"textarea", []}},
+        {:text, "\nx"},
+        {:end_tag, "textarea"},
+        {:end_tag, "foreignObject"}
+      ]
+
+      assert child_texts("svg", tags) == ["x"]
+    end
+
+    test "keeps a line break in other elements and in components" do
+      assert child_texts("div", [{:text, "\nx"}]) == ["\nx"]
+      assert child_texts("Pre", [{:text, "\nx"}]) == ["\nx"]
+    end
+
+    test "keeps a line break in a component in pre" do
+      # <pre><MyComponent>\nx</MyComponent></pre>
+      tags = [{:start_tag, {"MyComponent", []}}, {:text, "\nx"}, {:end_tag, "MyComponent"}]
+
+      assert child_texts("pre", tags) == ["\nx"]
+    end
+
+    test "drops a line break in each of two elements, and keeps the one between them" do
+      # <div><pre>\na</pre>\n<pre>\nb</pre></div>
+      tags = [
+        {:start_tag, {"pre", []}},
+        {:text, "\na"},
+        {:end_tag, "pre"},
+        {:text, "\n"},
+        {:start_tag, {"pre", []}},
+        {:text, "\nb"},
+        {:end_tag, "pre"}
+      ]
+
+      assert child_texts("div", tags) == ["a", "\n", "b"]
+    end
+
+    test "the element's key is the one of the template as written" do
+      tags = [{:start_tag, {"pre", []}}, {:text, "\nx"}, {:end_tag, "pre"}]
+
+      assert build_ast(tags) == [
+               {:{}, [line: 1], [:element, "pre", [key(tags, 0)], [text: "x"]]}
+             ]
+    end
+
+    test "a dropped line break moves the line of the code that follows" do
+      for line_break <- ["\n", "\r\n"] do
+        # <pre>\n{c}</pre>
+        assert [{:expression, {:{}, [line: 2], [{:c, [line: 2], nil}]}}] =
+                 children("pre", [{:text, line_break}, {:expression, "{c}"}])
+
+        # <pre>\na\n{c}</pre>
+        assert [{:text, "a\n"}, {:expression, {:{}, [line: 3], [{:c, [line: 3], nil}]}}] =
+                 children("pre", [{:text, line_break <> "a\n"}, {:expression, "{c}"}])
+      end
+    end
+
+    # Builds the given tags inside the given tag, and returns the tag's children in the AST.
+    defp children(tag_name, tags) do
+      [{:{}, _meta, [_type, _name, _attributes, children]}] =
+        build_ast(wrap(tag_name, tags))
+
+      children
+    end
+
+    # Builds the given tags inside the given tag, and returns the texts in it, in source order.
+    defp child_texts(tag_name, tags) do
+      built_texts(wrap(tag_name, tags))
+    end
+
+    defp wrap(tag_name, tags) do
+      Enum.concat([[{:start_tag, {tag_name, []}}], tags, [{:end_tag, tag_name}]])
+    end
+  end
+
   describe "build_ast/1, public comment node" do
     test "empty" do
       # "<!---->"

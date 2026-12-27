@@ -44,6 +44,7 @@ defmodule Hologram.Sync.Live do
   @type part :: %{
           checked: %{module => binary},
           final_seq: non_neg_integer,
+          log_seq: non_neg_integer,
           moved: %{module => binary},
           overtaking_seqs: %{String.t() => non_neg_integer},
           own_creates: %{String.t() => %{module => binary}},
@@ -77,6 +78,9 @@ defmodule Hologram.Sync.Live do
     place's: every effect at or below it is in this batch or went out before it, so a client told
     the batch holds every row numbered at or below it, and a number above it in the rows may still
     be passed by a save that hasn't ended (see `Hologram.Sync.Dispatcher`)
+  - `log_seq` - the highest seq in the log as the part was read (see
+    `Hologram.DB.Oplog.last_seq/0`): every logged change in its rows, pairs and verdicts is at or
+    below it
   - `checked` - every row the batch may have changed for anyone, per entity type: its own ids, both
     ends of each pair, and the rows the backwards search reaches along the given edges - the read
     rules', and the verdicts' in a build checking permissions on the client - packed (see
@@ -141,8 +145,9 @@ defmodule Hologram.Sync.Live do
   Only the given synced types are asked about: a row of another type is never sent, and the
   backwards search follows only the edges of synced types. An effect of an entity type this node
   does not know is passed over, as the search passes it over - bar the batch it came from, which
-  still counts towards its replica's number. The search, the recheck, the pairs and the batches
-  that overtook the effects read in one snapshot, so they agree on what the tables hold.
+  still counts towards its replica's number. The search, the recheck, the pairs, the batches
+  that overtook the effects and the log's last seq are read in one snapshot, so they agree on what
+  the tables hold.
   """
   @spec parts(
           list(map),
@@ -273,6 +278,8 @@ defmodule Hologram.Sync.Live do
     shared = %{
       checked: Map.new(checked, fn {entity_type, ids} -> {entity_type, PackedIds.pack(ids)} end),
       final_seq: final_seq || place_seq,
+      # Read last, so it covers everything read above also in a transaction that isn't one snapshot.
+      log_seq: Oplog.last_seq(),
       moved: Map.new(moved, fn {entity_type, ids} -> {entity_type, PackedIds.pack(ids)} end),
       overtaking_seqs: overtaking_seqs,
       own_creates: own_creates(effects, synced),

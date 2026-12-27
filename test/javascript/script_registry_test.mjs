@@ -665,7 +665,7 @@ describe("ScriptRegistry", () => {
     });
 
     // The runtime marks the document's own scripts failed from listeners of its own, which run
-    // before the script element's (see Hologram.trackInitialScripts).
+    // before the script element's (see InitialScripts.track).
     it("a script that ran without announcing itself is reported to the failure handler with that reason when it was marked failed before its load event", () => {
       const failureHandler = sinon.spy();
       ScriptRegistry.failureHandler = failureHandler;

@@ -61,7 +61,7 @@ defmodule Hologram do
   Enabling it outside of `:dev`/`:test` has trade-offs: argument values appear
   in stacktrace frames and can leave the device via screenshots, support tickets
   or pasted console output, source paths reveal the project's file layout, and
-  the compiled Elixir in a bundle is roughly a third larger over the wire.
+  the compiled Elixir in a bundle is roughly a quarter larger over the wire.
 
   The value is read at compile time, so changing it requires recompiling the
   bundles.
@@ -176,18 +176,6 @@ defmodule Hologram do
   @spec pausable_execution?() :: boolean
   def pausable_execution? do
     Application.get_env(:hologram, :pausable_execution, false)
-  end
-
-  # The Elixir modules whose JavaScript is made from their BEAM files rather than from their IR.
-  # Internal: it picks the compiler per module while both exist. A listed module that doesn't exist
-  # or that nothing reaches has no effect. Read when called, not at compile time, so that tests can
-  # change it.
-  # TODO: in #2300, when every module compiles from bytecode, remove this setting with
-  # everything that reads it.
-  @doc false
-  @spec bytecode_elixir_modules() :: [module]
-  def bytecode_elixir_modules do
-    Application.get_env(:hologram, :bytecode_elixir_modules, [])
   end
 
   @doc """

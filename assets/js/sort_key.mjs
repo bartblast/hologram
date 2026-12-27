@@ -1,5 +1,7 @@
 "use strict";
 
+import {downcaseText} from "./elixir/string/unicode.mjs";
+
 // IMPORTANT!
 // This module has a twin in lib/hologram/db/sort_key.ex, and their suites mirror each other case
 // for case (test/javascript/sort_key_test.mjs and test/elixir/hologram/db/sort_key_test.exs).
@@ -13,11 +15,10 @@
 // reference implementation: the version 1 rules are frozen, and a version bump regenerates every
 // stored key from source values on both tiers.
 //
-// Where the tiers cannot be made to agree: the two runtimes carry Unicode case tables of different
-// vintages, so a handful of very recently assigned codepoints (measured at 28 in V8 under Node 23
-// against OTP 28 - three in Latin Extended-D, the rest in the 0x16EA0 run) downcase on one tier and
-// not the other. Nothing here can close that without shipping our own case tables, and it resolves
-// as the runtimes catch up.
+// Both tiers downcase alike, since the browser does it with the port of String.Unicode, which knows
+// the letters up to Unicode 17. Where they still differ: a browser with a newer Unicode also
+// downcases the letters added since, and a runtime with Unicode 15 doesn't decompose 20 letters
+// added in Unicode 16. Both resolve as the runtimes catch up.
 
 export default class SortKey {
   // The pinned strip ranges cover marks that dictionaries ignore: general combining diacritics,
@@ -37,11 +38,8 @@ export default class SortKey {
 
   // Letters NFD cannot decompose, folded to their dictionary neighbors.
   //
-  // Greek sigma is here for two reasons at once. It is one letter with two lowercase spellings, so
-  // folding them together is what puts ΑΘΗΝΑΣ beside αθηνας the way a dictionary does. It is ALSO
-  // what makes the tiers agree: toLowerCase applies Unicode's Final_Sigma mapping and Elixir's
-  // String.downcase/1 does not, so the same word reaches this fold spelled differently on each
-  // side - and leaves it spelled the same.
+  // Greek sigma is one letter with two lowercase spellings, so folding them together is what puts
+  // ΑΘΗΝΑΣ beside αθηνας the way a dictionary does.
   static #foldMap = {
     ß: "ss",
     æ: "ae",
@@ -72,7 +70,7 @@ export default class SortKey {
   // decomposed, with ignorable combining marks stripped and non-decomposable letters folded - and
   // keeps all of it. A loose search compares two strings by this.
   static fold(value) {
-    const decomposed = value.toLowerCase().normalize("NFD");
+    const decomposed = downcaseText(value, "default").normalize("NFD");
     const stripped = SortKey.#stripCombiningMarks(decomposed);
 
     return SortKey.#foldLetters(stripped);

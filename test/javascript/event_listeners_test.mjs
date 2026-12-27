@@ -127,12 +127,17 @@ describe("EventListeners", () => {
       clientWidth: 0,
       // An empty style resolves to a top-left scroll origin.
       computedStyle: {},
+      getElementsByTagName: () => [],
       scrollHeight: 0,
       scrollLeft: 0,
       scrollTop: 0,
       scrollWidth: 0,
       ...metrics,
     });
+
+    const setElementCount = (element, count) => {
+      element.getElementsByTagName = () => new Array(count);
+    };
 
     const flushFrames = () => {
       const callbacks = [...rafCallbacks.values()];
@@ -631,6 +636,93 @@ describe("EventListeners", () => {
       flushFrames();
 
       sinon.assert.calledOnce(dispatcher);
+    });
+
+    it("re-fires when elements are added while the content does not overflow", () => {
+      // Content that does not overflow reports the container's own size as its scroll size.
+      const cases = [
+        ["bottom", {clientHeight: 100, scrollHeight: 100}],
+        ["right", {clientWidth: 100, scrollWidth: 100}],
+      ];
+
+      cases.forEach(([edge, metrics]) => {
+        const element = mockElement(metrics);
+        setElementCount(element, 2);
+
+        const dispatcher = sinon.spy();
+        EventListeners.scrollEdge(element, edge).attach(dispatcher);
+        flushFrames();
+        sinon.assert.calledOnce(dispatcher);
+
+        setElementCount(element, 4);
+        EventListeners.recheckScrollEdges();
+        flushFrames();
+        sinon.assert.calledTwice(dispatcher);
+
+        EventListeners.recheckScrollEdges();
+        flushFrames();
+        sinon.assert.calledTwice(dispatcher);
+      });
+    });
+
+    it("does not re-fire when elements are added to overflowing content of the same size", () => {
+      const element = mockElement({clientHeight: 100, scrollHeight: 150});
+      setElementCount(element, 2);
+
+      const dispatcher = sinon.spy();
+      EventListeners.scrollEdge(element, "bottom").attach(dispatcher);
+      flushFrames();
+      sinon.assert.calledOnce(dispatcher);
+
+      setElementCount(element, 3);
+      EventListeners.recheckScrollEdges();
+      flushFrames();
+
+      sinon.assert.calledOnce(dispatcher);
+    });
+
+    it("fires once for a spinner repeatedly added to content that does not overflow", () => {
+      const element = mockElement({clientHeight: 100, scrollHeight: 100});
+      setElementCount(element, 2);
+
+      const dispatcher = sinon.spy();
+      EventListeners.scrollEdge(element, "bottom").attach(dispatcher);
+      flushFrames();
+      sinon.assert.calledOnce(dispatcher);
+
+      [3, 2, 3, 2, 3, 2].forEach((count) => {
+        setElementCount(element, count);
+        EventListeners.recheckScrollEdges();
+        flushFrames();
+
+        sinon.assert.calledTwice(dispatcher);
+      });
+    });
+
+    it("does not keep firing when a list and placeholders with more elements replace each other", () => {
+      // The list overflows the container slightly, the placeholders fit in it.
+      const list = {count: 3, scrollHeight: 150};
+      const placeholders = {count: 6, scrollHeight: 100};
+
+      const element = mockElement({
+        clientHeight: 100,
+        scrollHeight: list.scrollHeight,
+      });
+      setElementCount(element, list.count);
+
+      const dispatcher = sinon.spy();
+      EventListeners.scrollEdge(element, "bottom").attach(dispatcher);
+      flushFrames();
+      sinon.assert.calledOnce(dispatcher);
+
+      [placeholders, list, placeholders, list].forEach((content) => {
+        element.scrollHeight = content.scrollHeight;
+        setElementCount(element, content.count);
+        EventListeners.recheckScrollEdges();
+        flushFrames();
+
+        sinon.assert.calledTwice(dispatcher);
+      });
     });
 
     it("re-syncs the observed children on recheckScrollEdges", () => {

@@ -40,6 +40,90 @@ defmodule HologramFeatureTests.EtsTest do
     |> assert_text(css("#result"), inspect(Page1.use_single_objects(), limit: :infinity))
   end
 
+  feature "selecting objects gives the same results as on the server", %{session: session} do
+    session
+    |> visit(Page1)
+    |> click(button("Select objects"))
+    |> assert_text(css("#result"), inspect(Page1.select_objects(), limit: :infinity))
+  end
+
+  feature "selecting objects raises the same errors as on the server", %{session: session} do
+    # The browser shows repeated spaces as one.
+    expected =
+      Page1.test_select_errors()
+      |> inspect()
+      |> String.replace("  ", " ")
+
+    session
+    |> visit(Page1)
+    |> click(button("Test select errors"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "matching objects gives the same results as on the server", %{session: session} do
+    session
+    |> visit(Page1)
+    |> click(button("Match objects"))
+    |> assert_text(css("#result"), inspect(Page1.match_objects(), limit: :infinity))
+  end
+
+  feature "matching objects raises the same errors as on the server", %{session: session} do
+    # The browser shows repeated spaces as one.
+    expected =
+      Page1.test_match_errors()
+      |> inspect()
+      |> String.replace("  ", " ")
+
+    session
+    |> visit(Page1)
+    |> click(button("Test match errors"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "selecting in batches gives the same results as on the server", %{session: session} do
+    session
+    |> visit(Page1)
+    |> click(button("Select in batches"))
+    |> assert_text(css("#result"), inspect(Page1.select_in_batches(), limit: :infinity))
+  end
+
+  feature "selecting in batches raises the same errors as on the server", %{session: session} do
+    # The browser shows repeated spaces as one.
+    expected =
+      Page1.test_batch_errors()
+      |> inspect(limit: :infinity)
+      |> String.replace("  ", " ")
+
+    session
+    |> visit(Page1)
+    |> click(button("Test batch errors"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "deleting and replacing objects gives the same results as on the server", %{
+    session: session
+  } do
+    session
+    |> visit(Page1)
+    |> click(button("Delete and replace objects"))
+    |> assert_text(css("#result"), inspect(Page1.delete_and_replace_objects(), limit: :infinity))
+  end
+
+  feature "deleting and replacing objects raises the same errors as on the server", %{
+    session: session
+  } do
+    # The browser shows repeated spaces as one.
+    expected =
+      Page1.test_delete_and_replace_errors()
+      |> inspect()
+      |> String.replace("  ", " ")
+
+    session
+    |> visit(Page1)
+    |> click(button("Test delete and replace errors"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "a named table can be found and renamed as on the server", %{session: session} do
     session
     |> visit(Page1)

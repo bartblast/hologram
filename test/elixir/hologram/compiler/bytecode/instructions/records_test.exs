@@ -146,7 +146,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
 
       assert compile(body, {~c"m.erl", 5}) =~
                ~s/\nInterpreter.setFrameLocation("m.erl", 5);\n/ <>
-                 ~s/x0 = Interpreter.createNativeRecord(m, "point", false, ["x", "y"], [c0, x0]);\n/
+                 ~s/x0 = Interpreter.createNativeRecord(m, "point", false, ["x", "y"], [c0, x0], true);\n/
     end
 
     test "put_record external create" do
@@ -154,7 +154,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
                {:put_record, {:f, 0}, {:literal, {:other, :pt}}, nil, {:x, 1},
                 {:list, [atom: :a, x: 0]}}
              ]) =~
-               ~s/\nx1 = Interpreter.createNativeRecord("other", "pt", true, ["a"], [x0]);\n/
+               ~s/\nx1 = Interpreter.createNativeRecord("other", "pt", true, ["a"], [x0], true);\n/
     end
 
     test "put_record local update raises from the function's frame" do
@@ -165,20 +165,57 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
 
       assert compile(body, {~c"m.erl", 5}) =~
                ~s/\nInterpreter.setFrameLocation("m.erl", 5);\n/ <>
-                 ~s/x0 = Interpreter.updateNativeRecord(x0, ["x", "y"], [x1, x0]);\n/
+                 ~s/x0 = Interpreter.updateNativeRecord(x0, ["x", "y"], [x1, x0], true);\n/
     end
 
     test "put_record anonymous update" do
       assert compile([
                {:put_record, {:f, 0}, {:atom, :_}, {:x, 0}, {:x, 1}, {:list, [atom: :x, x: 2]}}
-             ]) =~ ~s/\nx1 = Interpreter.updateNativeRecord(x0, ["x"], [x2]);\n/
+             ]) =~ ~s/\nx1 = Interpreter.updateNativeRecord(x0, ["x"], [x2], true);\n/
     end
 
     test "put_record external update" do
       assert compile([
                {:put_record, {:f, 0}, {:literal, {:other, :pt}}, {:x, 0}, {:x, 0},
                 {:list, [atom: :a, x: 1]}}
-             ]) =~ ~s/\nx0 = Interpreter.updateNativeRecord(x0, ["a"], [x1]);\n/
+             ]) =~ ~s/\nx0 = Interpreter.updateNativeRecord(x0, ["a"], [x1], true);\n/
+    end
+
+    test "put_record create with a fail label jumps on failure" do
+      body = [
+        {:put_record, {:f, 3}, {:atom, :point}, nil, {:x, 0}, {:list, [atom: :x, integer: 1]}}
+      ]
+
+      js = compile(body, {~c"m.erl", 5})
+
+      assert js =~
+               ~s/\n{\nconst v = Interpreter.createNativeRecord(m, "point", false, ["x"], [c0], false);\n/ <>
+                 "if (v === undefined) {label = 3; continue body;}\nx0 = v;\n}\n"
+
+      refute js =~ "setFrameLocation"
+    end
+
+    test "put_record update with a fail label writes the source register only on success" do
+      body = [
+        {:put_record, {:f, 3}, {:atom, :point}, {:x, 0}, {:x, 0}, {:list, [atom: :x, x: 1]}}
+      ]
+
+      js = compile(body, {~c"m.erl", 5})
+
+      assert js =~
+               ~s/\n{\nconst v = Interpreter.updateNativeRecord(x0, ["x"], [x1], false);\n/ <>
+                 "if (v === undefined) {label = 3; continue body;}\nx0 = v;\n}\n"
+
+      refute js =~ "setFrameLocation"
+    end
+
+    test "put_record with the fail label at the func_info label raises function_clause" do
+      assert compile([
+               {:put_record, {:f, 1}, {:atom, :point}, {:x, 0}, {:x, 0},
+                {:list, [atom: :x, x: 1]}}
+             ]) =~
+               "\nif (v === undefined) " <>
+                 ~s/return Interpreter.raiseFunctionClause(m, "f", [x0]);\nx0 = v;\n/
     end
   end
 
@@ -187,6 +224,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
     import Hologram.Test.BytecodeRunner
 
     defp bodies(binary), do: Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+
+    defp put_record_with_fail_label?(body),
+      do: Enum.any?(body, &match?({:put_record, {:f, label}, _, _, _, _} when label != 0, &1))
 
     defp record(module, name, exported?, pairs),
       do: Hologram.NativeRecord.from_parts(module, name, exported?, pairs)
@@ -447,6 +487,93 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
           {:remote, [unexported_pt, 9]},
           {:remote, [own_pt, 9]},
           {:remote, [{:pt, 1}, 9]}
+        ]
+
+        assert_runs_like_beam(source, calls, tmp_dir,
+          other_modules: [compile_erlang(@other_source)]
+        )
+      end
+
+      test "creates in a try whose catch ignores the error", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_try_create).
+        -export([local/0, exported/1, unexported/1, not_loaded/1, novalue/0, badfield/1]).
+        -record #point{x, y = 0}.
+        local() -> [try #point{x = 1} catch _:_ -> true end].
+        exported(A) -> [try #records_test_other:pt{a = A} catch _:_ -> true end].
+        unexported(A) -> [try #records_test_other:hidden{a = A} catch _:_ -> true end].
+        not_loaded(A) -> [try #records_test_not_loaded:pt{a = A} catch _:_ -> true end].
+        novalue() -> [try #records_test_other:pt{} catch _:_ -> true end].
+        badfield(B) -> [try #records_test_other:pt{b = B} catch _:_ -> true end].
+        """
+
+        bodies = bodies(compile_erlang(source))
+
+        calls = [
+          {:local, []},
+          {:exported, [1]},
+          {:unexported, [1]},
+          {:not_loaded, [1]},
+          {:novalue, []},
+          {:badfield, [1]}
+        ]
+
+        for {fun, _args} <- calls do
+          assert bodies
+                 |> Map.fetch!(fun)
+                 |> put_record_with_fail_label?()
+        end
+
+        assert_runs_like_beam(source, calls, tmp_dir,
+          other_modules: [compile_erlang(@other_source)]
+        )
+      end
+
+      test "updates in a try whose catch ignores the error", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(records_test_try_update).
+        -export([local/2, anon/2, remote/2, source_read_after/1]).
+        -record #point{x, y}.
+        local(T, X) -> [try T#point{x = X} catch _:_ -> true end].
+        anon(T, X) -> [try T#_{x = X} catch _:_ -> true end].
+        remote(T, A) -> [try T#records_test_other:pt{a = A} catch _:_ -> true end].
+        source_read_after(P) -> [try P#point{x = 1} catch _:_ -> true end | P].
+        """
+
+        bodies = bodies(compile_erlang(source))
+
+        for fun <- [:local, :anon, :remote, :source_read_after] do
+          assert bodies
+                 |> Map.fetch!(fun)
+                 |> put_record_with_fail_label?()
+        end
+
+        own = record(:records_test_try_update, :point, false, x: 5, y: 2)
+        own_without_x = record(:records_test_try_update, :point, false, y: 2)
+        own_pt = record(:records_test_try_update, :pt, false, x: 5)
+        other_point = record(:records_test_other, :point, false, x: 5, y: 2)
+        exported_pt = record(:records_test_other, :pt, true, a: 5)
+        exported_pt_without_a = record(:records_test_other, :pt, true, b: 5)
+        unexported_pt = record(:records_test_other, :pt, false, a: 5)
+
+        calls = [
+          {:local, [own, 9]},
+          {:local, [own_without_x, 9]},
+          {:local, [own_pt, 9]},
+          {:local, [other_point, 9]},
+          {:local, [{:point, 5, 2}, 9]},
+          {:anon, [own, 9]},
+          {:anon, [own_without_x, 9]},
+          {:anon, [own_pt, 9]},
+          {:anon, [other_point, 9]},
+          {:anon, [%{x: 5}, 9]},
+          {:remote, [exported_pt, 9]},
+          {:remote, [exported_pt_without_a, 9]},
+          {:remote, [unexported_pt, 9]},
+          {:remote, [own_pt, 9]},
+          {:remote, [{:pt, 5}, 9]},
+          {:source_read_after, [own]},
+          {:source_read_after, [own_without_x]}
         ]
 
         assert_runs_like_beam(source, calls, tmp_dir,

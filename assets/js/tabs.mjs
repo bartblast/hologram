@@ -1428,7 +1428,7 @@ export default class Tabs {
           // How far their numbers are final is the store's too, written down with them.
           LocalDatabase.takeStoredFinal(base.finalSeq);
 
-          for (const {facts, id, row, type, waiting} of base.records) {
+          for (const {facts, id, logSeq, row, type, waiting} of base.records) {
             if (row === null) {
               continue;
             }
@@ -1451,6 +1451,8 @@ export default class Tabs {
             for (const [relationship, targetIds] of Object.entries(facts)) {
               LocalDatabase.replaceFacts(type, relationship, id, targetIds);
             }
+
+            LocalDatabase.noteFiledLogSeq(type, id, logSeq, facts);
           }
 
           // Ahead of the place taken up, which it's told from.

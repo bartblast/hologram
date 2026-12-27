@@ -771,6 +771,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
+    test "ets internal_delete_all: the table's cause" do
+      for {cause, message} <- [
+            access: "the table identifier refers to an ETS table with insufficient access rights",
+            id: "the table identifier does not refer to an existing ETS table",
+            type: "not an atom or a table identifier"
+          ] do
+        stacktrace = [{:ets, :internal_delete_all, [1, :undefined], ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => message}
+      end
+    end
+
     test "ets lookup: access cause" do
       stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info(:access)}]
 
@@ -974,13 +986,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
-    test "ets info, safe_fixtable, setopts and slot: a bad second argument, or only the table for a table cause" do
+    test "ets info, internal_select_delete, safe_fixtable, select_replace, setopts and slot: a bad second argument, or only the table for a table cause" do
       args = [:my_table, -1]
       id_message = "the table identifier does not refer to an existing ETS table"
 
       for {fun, message} <- [
             info: "not a valid info item",
+            internal_select_delete: "not a valid match specification",
             safe_fixtable: "not a boolean value",
+            select_replace: "not a valid match specification",
             setopts: "invalid options",
             slot: "out of range"
           ],
@@ -992,6 +1006,137 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
         stacktrace = [{:ets, fun, args_or_arity, error_info}]
 
         assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets match, match_object, select and select_reverse with 1 arg: a bad continuation, whatever the cause" do
+      for fun <- [:match, :match_object, :select, :select_reverse],
+          error_info <- [@error_info | Enum.map([:access, :id, :type, :abc], &ets_error_info/1)] do
+        stacktrace = [{:ets, fun, [:a], error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+                 1 => "invalid continuation"
+               }
+      end
+    end
+
+    test "ets match, match_object, select and select_reverse with 1 or 3 args: an arity or improper arguments without a cause give no fragments" do
+      for fun <- [:match, :match_object, :select, :select_reverse],
+          args <- [1, 3, [:a, :a | :a]] do
+        stacktrace = [{:ets, fun, args, @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+      end
+    end
+
+    test "ets match, match_object, select and select_reverse with 3 args: the table's cause and a bad limit" do
+      access_message =
+        "the table identifier refers to an ETS table with insufficient access rights"
+
+      id_message = "the table identifier does not refer to an existing ETS table"
+      type_message = "not an atom or a table identifier"
+      spec = [{:_, [], [:"$_"]}]
+
+      # For match and match_object the second argument is a pattern, which can be any term.
+      for {table, limit, error_info, expected} <- [
+            {:my_table, 1, @error_info, %{}},
+            {:my_table, 0, @error_info, %{3 => "out of range"}},
+            {:my_table, -1, @error_info, %{3 => "out of range"}},
+            {:my_table, 1.5, @error_info, %{3 => "not an integer"}},
+            {:my_table, :a, @error_info, %{3 => "not an integer"}},
+            {:my_table, 2 ** 64, @error_info, %{}},
+            {:my_table, 1, ets_error_info(:access), %{1 => access_message}},
+            {:my_table, 1, ets_error_info(:id), %{1 => id_message}},
+            {1, 1, ets_error_info(:type), %{1 => type_message}},
+            {:my_table, 0, ets_error_info(:id), %{1 => id_message, 3 => "out of range"}}
+          ],
+          {fun, second_arg} <- [match: :a, match_object: :a, select: spec, select_reverse: spec] do
+        stacktrace = [{:ets, fun, [table, second_arg, limit], error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets match_spec_compile: a bad match spec" do
+      for {args_or_arity, expected} <- [
+            {[:a], %{1 => "not a valid match specification"}},
+            {1, %{}},
+            {[:a, :a], %{}}
+          ],
+          reason <- [:badarg, :system_limit] do
+        stacktrace = [{:ets, :match_spec_compile, args_or_arity, @error_info}]
+
+        assert :erl_stdlib_errors.format_error(reason, stacktrace) == expected
+      end
+    end
+
+    test "ets select, select_count and select_reverse: a bad match spec, or only the table for a table cause" do
+      args = [:my_table, :a]
+      id_message = "the table identifier does not refer to an existing ETS table"
+
+      for {args_or_arity, error_info, expected} <- [
+            {args, @error_info, %{2 => "not a valid match specification"}},
+            {args, ets_error_info(:id), %{1 => id_message}},
+            {2, @error_info, %{}},
+            {[:my_table | :a], @error_info, %{}}
+          ],
+          fun <- [:select, :select_count, :select_reverse],
+          reason <- [:badarg, :system_limit] do
+        stacktrace = [{:ets, fun, args_or_arity, error_info}]
+
+        assert :erl_stdlib_errors.format_error(reason, stacktrace) == expected
+      end
+    end
+
+    test "ets select and select_reverse with 3 args, the match spec: a bad one" do
+      for spec <- [:a, [], [:a], [{:_, [], [:"$_"]} | :a], [{:_, [], []}], make_ref()],
+          fun <- [:select, :select_reverse] do
+        stacktrace = [{:ets, fun, [:my_table, spec, 1], @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+                 2 => "not a valid match specification"
+               }
+      end
+    end
+
+    test "ets select and select_reverse with 3 args, the match spec: a compiled one is fine" do
+      compiled_spec = :ets.match_spec_compile([{:_, [], [:"$_"]}])
+
+      for {limit, expected} <- [{1, %{}}, {0, %{3 => "out of range"}}],
+          fun <- [:select, :select_reverse] do
+        stacktrace = [{:ets, fun, [:my_table, compiled_spec, limit], @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets select and select_reverse with 3 args, the match spec: a bad one with other bad arguments" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+      spec_message = "not a valid match specification"
+
+      for {limit, error_info, expected} <- [
+            {0, @error_info, %{2 => spec_message, 3 => "out of range"}},
+            {1, ets_error_info(:id), %{1 => id_message, 2 => spec_message}},
+            {1.5, ets_error_info(:id),
+             %{1 => id_message, 2 => spec_message, 3 => "not an integer"}}
+          ],
+          fun <- [:select, :select_reverse] do
+        stacktrace = [{:ets, fun, [:my_table, :a, limit], error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    # The client gives an empty map here.
+    test "ets select and select_reverse with 3 args, the match spec: one past the system limit raises" do
+      deep = Enum.reduce(1..50_000, [], fn _index, list -> [list] end)
+
+      for fun <- [:select, :select_reverse] do
+        stacktrace = [{:ets, fun, [:my_table, [{:_, [], [deep]}], 0], ets_error_info(:id)}]
+
+        assert_raise SystemLimitError, fn ->
+          :erl_stdlib_errors.format_error(:badarg, stacktrace)
+        end
       end
     end
 
@@ -1602,6 +1747,142 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
     test "io put_chars: bad characters for the user device" do
       assert_raise ArgumentError, fn ->
         format_io_error(:put_chars, [:my_device, [:x]], {:device, {:put_chars, :unicode, [:x]}})
+      end
+    end
+
+    # The functions with the device given.
+    @io_calls_with_device [
+      format: [:my_device, "a", []],
+      fwrite: [:my_device, "a", []],
+      nl: [:my_device],
+      put_chars: [:my_device, "a"],
+      write: [:my_device, 1]
+    ]
+
+    @io_calls_without_device [
+      format: ["a", []],
+      fwrite: ["a", []],
+      nl: [],
+      put_chars: ["a"],
+      write: [1]
+    ]
+
+    @no_translation {:device, {:no_translation, :unicode, :latin1}}
+    @no_translation_text "device failed to transcode string from unicode to latin1"
+
+    # What io_lib:format("~ts (~tp)", ...) gives.
+    @posix_text "operation not supported (enotsup)"
+
+    test "io: reasons of a device process: failed translation, with the device given" do
+      for {name, args} <- @io_calls_with_device do
+        assert format_io_error(name, args, @no_translation) == %{1 => @no_translation_text}
+      end
+    end
+
+    test "io: reasons of a device process: failed translation, without the device" do
+      for {name, args} <- @io_calls_without_device do
+        assert format_io_error(name, args, @no_translation) == %{general: @no_translation_text}
+      end
+    end
+
+    test "io: reasons of a device process: failed translation, another function" do
+      assert format_io_error(:get_line, [:my_device], @no_translation) == %{
+               general: @no_translation_text
+             }
+    end
+
+    test "io: reasons of a device process: failed translation, encodings that aren't plain atoms" do
+      long_list = Enum.to_list(1000..1030)
+
+      test_cases = [
+        {"é", :"Ã©", ~s(device failed to transcode string from <<"Ã©">> to 'Ã©')},
+        {long_list, :latin1,
+         "device failed to transcode string from [1000,1001,1002,1003,1004,1005,1006,\n" <>
+           "                                        1007,1008,1009,1010,1011,1012,1013,\n" <>
+           "                                        1014,1015,1016,1017,1018,1019,1020,\n" <>
+           "                                        1021,1022,1023,1024,1025,1026,1027,\n" <>
+           "                                        1028,1029,1030] to latin1"},
+        {:unicode, long_list,
+         "device failed to transcode string from unicode to [1000,1001,1002,1003,1004,\n" <>
+           "                                                   1005,1006,1007,1008,1009,\n" <>
+           "                                                   1010,1011,1012,1013,1014,\n" <>
+           "                                                   1015,1016,1017,1018,1019,\n" <>
+           "                                                   1020,1021,1022,1023,1024,\n" <>
+           "                                                   1025,1026,1027,1028,1029,\n" <>
+           "                                                   1030]"},
+        {long_list, long_list,
+         "device failed to transcode string from [1000,1001,1002,1003,1004,1005,1006,\n" <>
+           "                                        1007,1008,1009,1010,1011,1012,1013,\n" <>
+           "                                        1014,1015,1016,1017,1018,1019,1020,\n" <>
+           "                                        1021,1022,1023,1024,1025,1026,1027,\n" <>
+           "                                        1028,1029,1030] to [1000,1001,1002,\n" <>
+           "                                                            1003,1004,1005,\n" <>
+           "                                                            1006,1007,1008,\n" <>
+           "                                                            1009,1010,1011,\n" <>
+           "                                                            1012,1013,1014,\n" <>
+           "                                                            1015,1016,1017,\n" <>
+           "                                                            1018,1019,1020,\n" <>
+           "                                                            1021,1022,1023,\n" <>
+           "                                                            1024,1025,1026,\n" <>
+           "                                                            1027,1028,1029,\n" <>
+           "                                                            1030]"}
+      ]
+
+      for {from, to, text} <- test_cases do
+        cause = {:device, {:no_translation, from, to}}
+
+        assert format_io_error(:nl, [:my_device], cause) == %{1 => text}
+      end
+    end
+
+    test "io: reasons of a device process: POSIX error, with the device given" do
+      for {name, args} <- @io_calls_with_device do
+        assert format_io_error(name, args, {:device, :enotsup}) == %{1 => @posix_text}
+      end
+    end
+
+    test "io: reasons of a device process: POSIX error, without the device" do
+      for {name, args} <- @io_calls_without_device do
+        assert format_io_error(name, args, {:device, :enotsup}) == %{general: @posix_text}
+      end
+    end
+
+    test "io: reasons of a device process: POSIX error, put_chars with bad characters" do
+      bad_char_data = "not valid character data (an iodata term)"
+
+      assert format_io_error(:put_chars, [:my_device, [:x]], {:device, :enotsup}) == %{
+               1 => @posix_text,
+               2 => bad_char_data
+             }
+
+      assert format_io_error(:put_chars, [[:x]], {:device, :enotsup}) == %{
+               :general => @posix_text,
+               1 => bad_char_data
+             }
+    end
+
+    test "io: reasons of a device process: POSIX error, another function" do
+      assert format_io_error(:get_line, [:my_device], {:device, :enotsup}) == %{}
+    end
+
+    # The JavaScript test also covers format and fwrite, which OTP explains by the format string.
+    test "io: reasons of a device process: another atom, quoted when Erlang quotes it" do
+      for {reason, text} <- [
+            {:"Foo bar", "unknown error: 'Foo bar'"},
+            {:zażółć, "unknown error: 'zażółć'"}
+          ],
+          {name, args} <- @io_calls_with_device ++ @io_calls_without_device,
+          name not in [:format, :fwrite] do
+        assert format_io_error(name, args, {:device, reason}) == %{general: text}
+      end
+    end
+
+    # OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
+    test "io: reasons of a device process: a reason that isn't an atom" do
+      for {name, args} <- @io_calls_with_device ++ @io_calls_without_device do
+        assert_raise ArgumentError, fn ->
+          format_io_error(name, args, {:device, {:foo, 1}})
+        end
       end
     end
 

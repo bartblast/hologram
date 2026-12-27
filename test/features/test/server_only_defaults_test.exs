@@ -58,6 +58,15 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsTest do
     |> assert_text(css("#result"), ~r/^erlang_named_server_only_alpha$/)
   end
 
+  feature "a struct literal that sets a date to its default shows the field as server-only", %{
+    session: session
+  } do
+    session
+    |> visit(ServerOnlyDefaultsPage)
+    |> click(button("Build with the same date"))
+    |> assert_text(css("#result"), ~r/^date_server_only$/)
+  end
+
   feature "a row created in the browser holds the default on the server", %{session: session} do
     session
     |> visit(ServerOnlyDefaultsPage)
@@ -65,6 +74,24 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsTest do
     |> assert_text(css("#result"), ~r/^created_server_only_alpha$/)
 
     assert [%Voucher{code: @default, name: "alpha"}] = await_server_vouchers()
+  end
+
+  feature "the attribute list in the browser shows the default as server-only", %{
+    session: session
+  } do
+    session
+    |> visit(ServerOnlyDefaultsPage)
+    |> click(button("Read the attribute list"))
+    |> assert_text(css("#result"), ~r/^list_server_only$/)
+  end
+
+  feature "a copy of the attribute list made at compile time shows the default as server-only", %{
+    session: session
+  } do
+    session
+    |> visit(ServerOnlyDefaultsPage)
+    |> click(button("Read a copied list"))
+    |> assert_text(css("#result"), ~r/^copy_server_only$/)
   end
 
   # The type and its page are in the build, so the default is missing because it stays on the

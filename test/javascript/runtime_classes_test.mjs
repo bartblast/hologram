@@ -34,7 +34,12 @@ function boundLines(source) {
 // A bundle takes the static methods compiled code calls off their classes and calls them on their
 // own (see Hologram.Compiler.Bytecode.SharedNames), so "this" would be undefined in them.
 describe("runtime classes called by compiled code", () => {
-  for (const file of ["bitstring", "interpreter", "type"]) {
+  for (const file of [
+    "bitstring",
+    "errors/boxed_error",
+    "interpreter",
+    "type",
+  ]) {
     it(`${file}.mjs has no static method that uses "this"`, () => {
       const url = new URL(`../../assets/js/${file}.mjs`, import.meta.url);
 

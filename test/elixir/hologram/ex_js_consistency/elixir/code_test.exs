@@ -3,6 +3,9 @@ defmodule Hologram.ExJsConsistency.Elixir.CodeTest do
   IMPORTANT!
   Each Elixir consistency test has a related JavaScript test in test/javascript/elixir/code_test.mjs
   Always update both together.
+
+  The ensure_loaded/1 tests have none, since the function is compiled from its BEAM file.
+  Hologram.Compiler.Bytecode.DifferentialTest compares the compiled function with the BEAM.
   """
 
   use Hologram.Test.BasicCase, async: true

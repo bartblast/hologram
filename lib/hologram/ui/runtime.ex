@@ -10,15 +10,16 @@ defmodule Hologram.UI.Runtime do
 
   # The client render leaves out everything this template renders, so the first render takes it
   # out of the page before it mirrors the page. The inline script removes itself as it runs. The
-  # boot data block, the runtime bundle script, the data model bundle script, the chunk scripts and
-  # the page bundle script are removed by #removeBootNodes() in assets/js/hologram.mjs.
+  # boot data block is removed by BootData.removeBlock() in assets/js/boot_data.mjs. The runtime
+  # bundle script, the data model bundle script, the chunk scripts and the page bundle script are
+  # removed by InitialScripts.remove() in assets/js/initial_scripts.mjs.
   #
   # The inline script also records, from the start, the URLs of the scripts that fail to load and
   # of the ones that finished running, since the document's own scripts can do either before the
-  # runtime runs and has listeners of its own (see trackInitialScripts() in
-  # assets/js/hologram.mjs). A script's error and load events don't bubble, so they are caught in
-  # the capture phase, and a load event never reaches the window. The runtime removes these
-  # listeners and the recorded URLs once it has listeners of its own and has replayed them.
+  # runtime runs and has listeners of its own (see InitialScripts.track() in
+  # assets/js/initial_scripts.mjs). A script's error and load events don't bubble, so they are
+  # caught in the capture phase, and a load event never reaches the window. The runtime removes
+  # these listeners and the recorded URLs once it has listeners of its own and has replayed them.
   #
   # It also records the history entry the browser is on as it runs, which is the one the document
   # was loaded for unless the browser left it before, and the last popstate before the runtime

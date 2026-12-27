@@ -11,6 +11,8 @@ defmodule Hologram.WriteBatch.OldModelContentionTest do
   alias Hologram.DB
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
+  alias Hologram.DB.ModelHistory
+  alias Hologram.DB.Oplog
   alias Hologram.DB.SchemaReconciler
   alias Hologram.Entity
   alias Hologram.Entity.Model
@@ -95,6 +97,69 @@ defmodule Hologram.WriteBatch.OldModelContentionTest do
     key = {History, :history, Model.digest()}
     :persistent_term.put(key, {:ok, %{history | data_model_digest: Model.digest()}})
   end
+
+  # The city and the code of a visit merged into its title ten minutes ago, with a log that starts long
+  # before.
+  defp stand_merge do
+    added = [
+      %{op: :create_entity_type, entity_type: Visit},
+      member(:add_attribute, Visit, :city, :string),
+      member(:add_attribute, Visit, :code, :string),
+      member(:add_attribute, Visit, :open, :boolean, default: true)
+    ]
+
+    term = {:concat, [name: [:city], value: " ", name: [:code]]}
+
+    merged = [
+      member(:add_attribute, Visit, :title, :string,
+        backfill: %Value{term: term},
+        optional: true
+      ),
+      %{op: :delete_attribute, entity_type: Visit, name: :city},
+      %{op: :delete_attribute, entity_type: Visit, name: :code}
+    ]
+
+    history =
+      History.build(
+        %{"20260101000000000" => @old_digest, "20260201000000000" => Model.digest()},
+        [
+          %{ops: added, version: "20260101000000000"},
+          %{ops: merged, version: "20260201000000000"}
+        ],
+        %{"20260101000000000" => minutes_ago(170), "20260201000000000" => minutes_ago(10)}
+      )
+
+    Lens.reset_cache()
+
+    key = {History, :history, Model.digest()}
+    :persistent_term.put(key, {:ok, %{history | data_model_digest: Model.digest()}})
+
+    ModelHistory.record_model(@old_digest, Model.empty(), "0.5.0")
+
+    # The rows the setup made logged entries already, and the log has to start with an old one.
+    {:ok, _result} = Connection.query(~s(DELETE FROM "hologram_system"."oplog"))
+    insert_oplog_row(%{server_written_at: minutes_ago(180)})
+  end
+
+  # What the merging file logged of the visit.
+  defp log_merge(visit) do
+    effect = %{
+      entity_id: visit.id,
+      entity_type: Visit,
+      new_data: %{},
+      old_data: %{"city" => "Oslo", "code" => "N1"},
+      op: :update,
+      server_written_at: minutes_ago(10),
+      written_at: minutes_ago(10)
+    }
+
+    filled = %{effect | new_data: %{"title" => "Oslo N1"}, old_data: nil}
+
+    Oplog.append_encoded([effect], @old_digest)
+    Oplog.append_encoded([filled], Model.digest())
+  end
+
+  defp minutes_ago(minutes), do: DateTime.add(DateTime.utc_now(), -minutes, :minute)
 
   defp on_own_session(scratch_opts, fun) do
     Task.async(fn ->
@@ -308,6 +373,40 @@ defmodule Hologram.WriteBatch.OldModelContentionTest do
       assert kept_stop.keeper_id == user.id
       assert %Visit{stop_id: stop_id} = EntityOperations.get(Visit, visit.id)
       assert stop_id == stop.id
+    end)
+  end
+
+  test "keeps a merged field another save changed after an old update of a part of it was rewritten",
+       %{scratch: scratch, scratch_opts: scratch_opts} do
+    visit =
+      route(scratch, fn ->
+        stand_merge()
+        visit = create!(Visit, %{title: "Oslo N1"})
+        log_merge(visit)
+
+        visit
+      end)
+
+    holder =
+      start_holder(scratch_opts, visit, fn -> DB.update!(Visit, visit.id, title: "Edited") end)
+
+    stamp = visit.__meta__.revisions.title - @minute
+
+    log =
+      capture_log(fn ->
+        batch = start_batch(scratch_opts, visit, %{"city" => "Moss"}, stamp)
+        wait_for_blocked_sessions(scratch_opts, 1)
+        release(holder)
+
+        assert {:ok,
+                %{"untranslated_values" => %{"0" => %{"city" => "Moss"}}, "status" => "confirmed"}} =
+                 Task.await(batch)
+      end)
+
+    assert log =~ "left out city"
+
+    route(scratch, fn ->
+      assert EntityOperations.get(Visit, visit.id).title == "Edited"
     end)
   end
 end

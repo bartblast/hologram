@@ -5,14 +5,17 @@ import {
   assert,
   assertBoxedError,
   buildCantWaitErrorMsg,
+  clauseFunFixture,
   contextFixture,
   deepTermFixture,
+  defineFunctionFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
   setDataLayer,
   sinon,
 } from "./support/helpers.mjs";
 
+import ActionRunner from "../../assets/js/action_runner.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
@@ -21,6 +24,7 @@ import Interpreter from "../../assets/js/interpreter.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/hologram/query/stage.mjs";
 import Model from "../../assets/js/model.mjs";
+import PageRender from "../../assets/js/page_render.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -94,7 +98,7 @@ describe("Renderer derived fields", () => {
 
   // A function as transpiled app code, boxed the way a capture in __derived__/0 is.
   const fun = (arity, body) =>
-    Type.anonymousFunction(
+    clauseFunFixture(
       arity,
       [
         {
@@ -128,7 +132,7 @@ describe("Renderer derived fields", () => {
     Type.tuple([Type.atom(name), Type.atom("any"), Type.keywordList(opts)]);
 
   const defineFunction = (moduleName, name, arity, body) =>
-    Interpreter.defineElixirFunction(moduleName, name, arity, "public", [
+    defineFunctionFixture(moduleName, name, arity, "public", [
       {
         params: (_context) =>
           Array.from({length: arity}, (_item, index) =>
@@ -159,12 +163,12 @@ describe("Renderer derived fields", () => {
       return init ? init(initProps, component) : component;
     });
 
-    Interpreter.defineElixirFunction(moduleName, "template", 0, "public", [
+    defineFunctionFixture(moduleName, "template", 0, "public", [
       {
         params: (_context) => [],
         guards: [],
         body: (moduleContext) =>
-          Type.anonymousFunction(
+          clauseFunFixture(
             1,
             [
               {
@@ -539,7 +543,7 @@ describe("Renderer derived fields", () => {
       assert.deepStrictEqual(renderedVar("double"), Type.integer(10));
     });
 
-    // What tells executeAction the render reached it, so that it reads the fields as computed.
+    // What tells ActionRunner.execute the render reached it, so that it reads the fields as computed.
     it("marks the fields current on a render, also for a component that declares none", () => {
       defineComponent("MyApp.Plain", {});
 
@@ -2341,9 +2345,9 @@ describe("Renderer derived fields", () => {
             return actionStruct;
           });
 
-        sinon.stub(Hologram, "render").callsFake(() => null);
+        sinon.stub(PageRender, "render").callsFake(() => null);
 
-        Hologram.executeAction(
+        ActionRunner.execute(
           Type.actionStruct({
             name: Type.atom("pick"),
             params: Type.map(),
@@ -3276,10 +3280,10 @@ describe("Renderer derived fields", () => {
           return putState(actionStruct, "step", Type.integer(5));
         });
 
-      sinon.stub(Hologram, "render").callsFake(() => null);
+      sinon.stub(PageRender, "render").callsFake(() => null);
 
-      Hologram.executeAction(action);
-      Hologram.executeAction(action);
+      ActionRunner.execute(action);
+      ActionRunner.execute(action);
 
       assert.deepStrictEqual(
         fieldOf(fieldOf(actionStruct, "derived"), "double"),
@@ -3309,9 +3313,9 @@ describe("Renderer derived fields", () => {
           return actionStruct;
         });
 
-      sinon.stub(Hologram, "render").callsFake(() => null);
+      sinon.stub(PageRender, "render").callsFake(() => null);
 
-      Hologram.executeAction(action);
+      ActionRunner.execute(action);
 
       assert.deepStrictEqual(
         names(fieldOf(fieldOf(actionStruct, "derived"), "ripe")),
@@ -3337,9 +3341,9 @@ describe("Renderer derived fields", () => {
           return actionStruct;
         });
 
-      sinon.stub(Hologram, "render").callsFake(() => null);
+      sinon.stub(PageRender, "render").callsFake(() => null);
 
-      Hologram.executeAction(
+      ActionRunner.execute(
         Type.actionStruct({
           name: Type.atom("pick"),
           params: Type.map(),
@@ -3504,7 +3508,7 @@ describe("Renderer derived fields", () => {
       let actionStruct;
 
       const execute = () =>
-        Hologram.executeAction(
+        ActionRunner.execute(
           Type.actionStruct({
             name: Type.atom("my_action"),
             params: Type.map(),
@@ -3517,7 +3521,7 @@ describe("Renderer derived fields", () => {
 
         DataLayer.isRenderedForPreviousUser = true;
 
-        sinon.stub(Hologram, "render").callsFake(() => {
+        sinon.stub(PageRender, "render").callsFake(() => {
           ComponentRegistry.resetCurrentDerived();
           throw new Error("boom");
         });
@@ -3593,7 +3597,7 @@ describe("Renderer derived fields", () => {
       it("leaves the props alone when the render finished with the target", () => {
         putActionTarget();
 
-        Hologram.render.callsFake(() => {
+        PageRender.render.callsFake(() => {
           ComponentRegistry.unmarkForPreviousUser(CID);
           ComponentRegistry.putComponentDerived(CID, Type.map());
           throw new Error("boom");
@@ -3628,7 +3632,7 @@ describe("Renderer derived fields", () => {
         putActionTarget();
         Renderer.refreshSessionUser(CID);
 
-        Hologram.render.callsFake(() => {
+        PageRender.render.callsFake(() => {
           DataLayer.isRenderedForPreviousUser = false;
           ComponentRegistry.unmarkForPreviousUser(CID);
         });
@@ -3639,7 +3643,7 @@ describe("Renderer derived fields", () => {
 
       describe("when the render didn't raise, and the target left the page", () => {
         beforeEach(() => {
-          Hologram.render.callsFake(() => {
+          PageRender.render.callsFake(() => {
             ComponentRegistry.resetCurrentDerived();
             DataLayer.isRenderedForPreviousUser = false;
           });
@@ -3804,7 +3808,7 @@ describe("Renderer derived fields", () => {
       defineComponent("MyApp.WaitingTemplateFunction", {});
 
       // The template/0 of a template that awaits is itself a function that waits.
-      Interpreter.defineElixirFunction(
+      defineFunctionFixture(
         "MyApp.WaitingTemplateFunction",
         "template",
         0,
@@ -3814,7 +3818,7 @@ describe("Renderer derived fields", () => {
             params: (_context) => [],
             guards: [],
             body: async (moduleContext) =>
-              Type.anonymousFunction(
+              clauseFunFixture(
                 1,
                 [
                   {

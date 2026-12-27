@@ -14,14 +14,14 @@ defmodule Hologram.Compiler.Bytecode.ErrorInfoFormatters do
   # found, as in Hologram.Compiler.CallGraph.
 
   alias Hologram.Compiler.Bytecode.BeamFile
-  alias Hologram.Compiler.Bytecode.NamedTargets
+  alias Hologram.Compiler.Bytecode.RegisterValues
 
   # The calls that return to the function. They can overwrite each x register, but no y register.
   @call_opcodes [:apply, :call, :call_ext, :call_fun, :call_fun2]
 
   @formatter_keys [:function, :module]
 
-  @no_writes NamedTargets.no_writes()
+  @no_writes RegisterValues.no_writes()
 
   # A map that may have a module and a function of its own, like one the function got as an arg.
   @unknown_map %{function: :unknown, module: :unknown}

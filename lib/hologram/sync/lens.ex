@@ -165,8 +165,9 @@ defmodule Hologram.Sync.Lens do
 
   # Changes of an attribute's options that leave every row's shape as an old tab expects it:
   # defaults and bounds are checked on writes, and a column made unique or required keeps the
-  # values it held. A fill of the NULLs a required column held changes rows at rest, with nothing
-  # in the log to say so, which is the caller's to answer by filling the tab again.
+  # values it held. A fill of the NULLs a required column held changes rows at rest, which the
+  # migration logs, and the caller fills the tab again after any migration (see
+  # `Hologram.Sync.Cursor.types_digest/4`).
   @attribute_keys_kept [
     :backfill,
     :default,

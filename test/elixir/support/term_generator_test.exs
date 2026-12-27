@@ -88,7 +88,7 @@ defmodule Hologram.Test.TermGeneratorTest do
            mandatory_atom_key/1, any_fun/1, any_function/1, any_arity_fun/1,
            no_arg_fun/1, boolean_fun/1, order_fun/1, filtermap_fun/1, tuple_fun/1,
            var_fun/1, free_var_fun/1, pid_arg_fun/1, large_fun/1, pid_fun/1,
-           fun_or_pid/1, fun_clauses/1]).
+           fun_or_pid/1, fun_clauses/1, struct_key/1]).
   -record(point, {x :: integer(), y = 0, z :: atom()}).
   -type pair(A, B) :: {A, B}.
   -type tree() :: leaf | {node, tree(), tree()}.
@@ -172,6 +172,8 @@ defmodule Hologram.Test.TermGeneratorTest do
   fun_or_pid(_) -> ok.
   -spec fun_clauses(fun((term()) -> integer())) -> ok; (atom()) -> ok.
   fun_clauses(_) -> ok.
+  -spec struct_key(\#{'__struct__' := no_module, atom() => integer()}) -> ok.
+  struct_key(_) -> ok.
   """
 
   @forms_binary compile_erlang(@forms_source, [:debug_info])
@@ -690,6 +692,13 @@ defmodule Hologram.Test.TermGeneratorTest do
            end)
   end
 
+  test "a map with a __struct__ key that names no struct module is drawn" do
+    maps = values(:struct_key)
+
+    assert maps != []
+    assert Enum.all?(maps, &(&1 == %{__struct__: :no_module}))
+  end
+
   test "some calls get a wrong arg by default" do
     calls = generate!({:f7, 1}, 200, 2284)
 
@@ -701,6 +710,44 @@ defmodule Hologram.Test.TermGeneratorTest do
 
     assert_raise ArgumentError, "can't read the specs of the binary, it has no debug info", fn ->
       generate_args(binary, {:two, 2}, 10, 2284)
+    end
+  end
+
+  test "args of several functions are the same as generated one by one" do
+    functions = [
+      {:two, 2},
+      {:chardata, 1},
+      {:set, 1},
+      {:pid_arg, 1},
+      {:unknown_remote, 1},
+      {:no_spec, 3},
+      {:point, 1},
+      {:tree, 1},
+      {:qualified, 1}
+    ]
+
+    for opts <- [[], [wrong_args: false]] do
+      expected =
+        Map.new(functions, &{&1, generate_args(@forms_binary, &1, 50, 2284, opts)})
+
+      assert {:ok, [_args | _rest]} = expected[{:chardata, 1}]
+      assert expected[{:pid_arg, 1}] == {:unsupported, :pid}
+
+      assert generate_args_by_function(@forms_binary, functions, 50, 2284, opts) == expected
+    end
+  end
+
+  test "no functions give an empty map, also for a module without debug info" do
+    binary = compile_erlang(@forms_source)
+
+    assert generate_args_by_function(binary, [], 10, 2284) == %{}
+  end
+
+  test "generating args of several functions of a module without debug info raises" do
+    binary = compile_erlang(@forms_source)
+
+    assert_raise ArgumentError, "can't read the specs of the binary, it has no debug info", fn ->
+      generate_args_by_function(binary, [{:two, 2}, {:chardata, 1}], 10, 2284)
     end
   end
 

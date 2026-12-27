@@ -22,7 +22,6 @@ defmodule Hologram.Migration.Diff do
   the :attributes it moves. The value is {:create, pairs}, the target's members with the field of
   the source row each takes, or {:path, names}, what a field reads through a to-one. Its :notes say
   what the op needs besides: {:gives, names}, target members the create has to give too,
-  {:values_first, names}, enums gaining values here that a create can't write yet,
   {:nils_refused, names}, required target members a create gives a nil some rows hold, :nil_refused,
   a required attribute a path gives a nil, and {:name_taken, name}, a to-one the path reads through
   whose name a new attribute takes. A :move question, unlike the others, withholds nothing: its op
@@ -276,17 +275,15 @@ defmodule Hologram.Migration.Diff do
       else: [nils_refused: names]
   end
 
-  # What a create with the given pairs needs besides them. A create can't write an enum value that
-  # the file adds, as a value it gives or as the default of an attribute it leaves out, so the values
-  # have to be in the history first.
-  defp create_notes(pairs, source_members, old_target, new_target) do
+  # What a create with the given pairs needs besides them.
+  defp create_notes(pairs, target) do
     required =
-      for {name, _type, opts} <- new_target.attributes,
+      for {name, _type, opts} <- target.attributes,
           opts[:optional] != true and not Keyword.has_key?(opts, :default),
           do: name
 
     required_links =
-      for {name, type, opts} <- new_target.relationships,
+      for {name, type, opts} <- target.relationships,
           not is_list(type) and opts[:optional] != true,
           do: name
 
@@ -294,22 +291,7 @@ defmodule Hologram.Migration.Diff do
 
     gives = Enum.reject(required ++ required_links, &(&1 in given))
 
-    given_enums =
-      for {name, :enum, opts} <- source_members, name in given, do: {name, opts[:values]}
-
-    default_enums =
-      for {name, :enum, opts} <- new_target.attributes,
-          name not in given and opts[:default] != nil,
-          do: {name, [opts[:default]]}
-
-    values_first =
-      for {name, written} <- given_enums ++ default_enums,
-          old_target != nil,
-          {_name, :enum, old_opts} <- [List.keyfind(old_target.attributes, name, 0)],
-          written -- Keyword.fetch!(old_opts, :values) != [],
-          do: name
-
-    Enum.reject([gives: gives, values_first: values_first], &match?({_note, []}, &1))
+    if gives == [], do: [], else: [gives: gives]
   end
 
   defp diff_entity_members(entity_type, replayed, current) do
@@ -601,14 +583,7 @@ defmodule Hologram.Migration.Diff do
       links = back_links(entity_type, target, replayed, current)
       pairs = Enum.map(names, &{&1, &1}) ++ Enum.map(links, &{&1, :id})
 
-      notes =
-        create_notes(
-          pairs,
-          deleted_members,
-          replayed.entity_types[target],
-          current.entity_types[target]
-        )
-
+      notes = create_notes(pairs, current.entity_types[target])
       nil_notes = create_nil_notes(op, pairs, notes, deleted_members, target_members)
 
       [

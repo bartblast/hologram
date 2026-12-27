@@ -480,7 +480,7 @@ defmodule Hologram.Migration.BackfillTest do
 
     # PostgreSQL refuses a value ALTER TYPE added in the same transaction, even as the
     # parameter of an UPDATE that matches no row - so a tightening with nothing to fill runs
-    # no fill at all.
+    # no fill at all, and leaves the type as it is.
     test "makes a column required with a default the same file adds to its enum, on an empty table",
          %{chain: [create | _rest], first_model: first_model, scratch: scratch} do
       {add_status, tighten} = status_migrations()
@@ -2454,11 +2454,11 @@ defmodule Hologram.Migration.BackfillTest do
     end
 
     # The function a compiled migration's fn becomes, with the term its op would carry.
-    defp elixir_fn(body) do
+    defp elixir_fn(body, type \\ ":string") do
       module =
         compile_migration("20260813091559000", """
         update_entity_type MyApp.Trip do
-          add_attribute :value, :string, backfill: #{body}
+          add_attribute :value, #{type}, backfill: #{body}
         end
         """)
 
@@ -3056,6 +3056,275 @@ defmodule Hologram.Migration.BackfillTest do
 
         assert rows_of("my_app_task", ["title", "copy"]) == [["Paris, FR", "FR"], ["Porto", nil]]
       end)
+    end
+  end
+
+  # PostgreSQL refuses a value ALTER TYPE added until the transaction commits, so the type is
+  # rebuilt before the op using it.
+  describe "run/3, an enum value the same file adds" do
+    setup do
+      enum = fn entity, name, values, opts, line ->
+        %{
+          op: :add_attribute,
+          entity_type: entity,
+          name: name,
+          type: :enum,
+          opts: [{:values, values} | opts],
+          line: line
+        }
+      end
+
+      create =
+        migration("20260813091522000", [
+          %{op: :create_entity_type, entity_type: MyApp.Address, line: 2},
+          enum.(MyApp.Address, :kind, [:home, :work], [], 3),
+          %{op: :create_entity_type, entity_type: MyApp.Task, line: 4},
+          %{
+            op: :add_attribute,
+            entity_type: MyApp.Task,
+            name: :code,
+            type: :string,
+            opts: [optional: true],
+            line: 5
+          },
+          enum.(MyApp.Task, :kind, [:home, :other, :work], [optional: true], 6),
+          enum.(MyApp.Task, :status, [:done, :todo], [optional: true], 7),
+          %{
+            op: :add_unique,
+            entity_type: MyApp.Task,
+            fields: [:code, :status],
+            opts: [],
+            line: 8
+          }
+        ])
+
+      [create: create, first_model: Model.fold(Model.empty(), create.ops)]
+    end
+
+    defp add_value(entity, attribute, value, opts \\ []) do
+      %{
+        op: :add_enum_value,
+        entity_type: entity,
+        attribute: attribute,
+        value: value,
+        opts: opts,
+        line: 2
+      }
+    end
+
+    defp add_unknown, do: add_value(MyApp.Task, :status, :unknown, after: :done)
+
+    # The enum types of the data schema with their values in order.
+    defp enum_types do
+      {:ok, %{rows: rows}} =
+        Connection.query("""
+        SELECT t.typname::text, array_agg(e.enumlabel::text ORDER BY e.enumsortorder)
+        FROM pg_catalog.pg_type t
+        JOIN pg_catalog.pg_enum e ON e.enumtypid = t.oid
+        JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+        WHERE n.nspname = 'hologram_data' AND t.typname LIKE 'my_app_%'
+        GROUP BY t.typname
+        """)
+
+      Map.new(rows, fn [name, values] -> {name, values} end)
+    end
+
+    # Changes with a rewrite of the table.
+    defp task_filenode do
+      {:ok, %{rows: [[filenode]]}} =
+        Connection.query(
+          ~s|SELECT pg_relation_filenode('"hologram_data"."my_app_task"'::regclass)::bigint|
+        )
+
+      filenode
+    end
+
+    defp insert_statuses do
+      insert_row("my_app_task", code: "a", status: "done")
+      insert_row("my_app_task", code: "b")
+      insert_row("my_app_task", code: "c", status: "todo")
+    end
+
+    defp status_required(changes) do
+      %{
+        op: :update_attribute,
+        entity_type: MyApp.Task,
+        name: :status,
+        changes: [{:optional, false} | changes],
+        line: 3
+      }
+    end
+
+    for {label, changes} <- [
+          {"declared default", quote(do: [default: :unknown])},
+          {"constant backfill", quote(do: [backfill: :unknown])},
+          {"computed backfill", quote(do: [backfill: %Value{term: {:value, :unknown}}])},
+          {"fn backfill",
+           quote(
+             do: [
+               backfill:
+                 elixir_fn("fn code -> if code, do: :unknown end", ":enum, values: [:unknown]")
+             ]
+           )}
+        ] do
+      test "fills the rows holding nil with it by a #{label} on a tightening",
+           %{scratch: scratch} = context do
+        apply_scenario(context, &insert_statuses/0, [
+          add_unknown(),
+          status_required(unquote(changes))
+        ])
+
+        route(scratch, fn ->
+          assert rows_by_code(["status"]) == [["done"], ["unknown"], ["todo"]]
+          assert column_flags("my_app_task", "status").not_null
+
+          assert enum_types() == %{
+                   "my_app_address_kind_$enum" => ["home", "work"],
+                   "my_app_task_kind_$enum" => ["home", "other", "work"],
+                   "my_app_task_status_$enum" => ["done", "unknown", "todo"]
+                 }
+        end)
+      end
+    end
+
+    test "leaves a unique index over the column standing", %{scratch: scratch} = context do
+      apply_scenario(context, &insert_statuses/0, [
+        add_unknown(),
+        status_required(default: :unknown)
+      ])
+
+      route(scratch, fn ->
+        {:ok, %{rows: rows}} =
+          Connection.query("""
+          SELECT i.indisvalid
+          FROM pg_catalog.pg_index i
+          JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+          WHERE i.indrelid = '"hologram_data"."my_app_task"'::regclass
+            AND i.indisunique AND a.attname = 'status'
+          """)
+
+        assert rows == [[true]]
+      end)
+    end
+
+    test "fills an added attribute giving it in place of another one's nil",
+         %{scratch: scratch} = context do
+      copy =
+        computed_add(
+          :copy,
+          :enum,
+          {:coalesce, [{:name, [:status]}, {:value, :unknown}]},
+          values: [:done, :todo, :unknown]
+        )
+
+      apply_scenario(context, &insert_statuses/0, [add_unknown(), copy])
+
+      route(scratch, fn ->
+        assert rows_by_code(["status", "copy"]) ==
+                 [["done", "done"], [nil, "unknown"], ["todo", "todo"]]
+      end)
+    end
+
+    test "moves an attribute holding it to the rows of a create backfill",
+         %{scratch: scratch} = context do
+      ops = [
+        add_value(MyApp.Address, :kind, :other),
+        %{
+          op: :add_relationship,
+          entity_type: MyApp.Task,
+          name: :address,
+          type: MyApp.Address,
+          opts: [
+            backfill: %Value{
+              term: {:create, [kind: {:coalesce, [{:name, [:kind]}, {:value, :other}]}]}
+            }
+          ],
+          line: 3
+        },
+        %{op: :delete_attribute, entity_type: MyApp.Task, name: :kind, line: 4}
+      ]
+
+      rows = fn ->
+        insert_row("my_app_task", code: "a", kind: "home")
+        insert_row("my_app_task", code: "b", kind: "other")
+        insert_row("my_app_task", code: "c")
+      end
+
+      apply_scenario(context, rows, ops)
+
+      route(scratch, fn ->
+        {:ok, %{rows: kinds}} =
+          Connection.query("""
+          SELECT a."kind"
+          FROM "hologram_data"."my_app_task" t
+          JOIN "hologram_data"."my_app_address" a ON a."id" = t."address_id"
+          ORDER BY t."code"
+          """)
+
+        assert kinds == [["home"], ["other"], ["other"]]
+      end)
+    end
+
+    for {label, status, filled} <- [{"runs", nil, "unknown"}, {"is skipped", "done", "done"}] do
+      test "fills with it again after a tightening whose rebuild #{label}",
+           %{scratch: scratch} = context do
+        copy =
+          computed_add(
+            :copy,
+            :enum,
+            {:coalesce, [{:name, [:status]}, {:value, :unknown}]},
+            values: [:done, :todo, :unknown]
+          )
+
+        rows = fn -> insert_row("my_app_task", code: "a", status: unquote(status)) end
+        ops = [add_unknown(), status_required(default: :unknown), copy]
+
+        apply_scenario(context, rows, ops)
+
+        route(scratch, fn ->
+          assert rows_by_code(["status", "copy"]) == [[unquote(filled), unquote(filled)]]
+        end)
+      end
+    end
+
+    for {label, ops} <- [
+          {"no op uses it", quote(do: [add_unknown()])},
+          {"no row holds nil for a fn backfill to fill",
+           quote(
+             do: [
+               add_unknown(),
+               status_required(
+                 backfill:
+                   elixir_fn("fn code -> if code, do: :unknown end", ":enum, values: [:unknown]")
+               )
+             ]
+           )},
+          {"no row holds nil for a default to fill",
+           quote(do: [add_unknown(), status_required(default: :unknown)])},
+          {"no row holds nil for a computed backfill to fill",
+           quote(
+             do: [
+               add_unknown(),
+               status_required(backfill: %Value{term: {:value, :unknown}})
+             ]
+           )}
+        ] do
+      test "doesn't rewrite the table when #{label}", %{
+        create: create,
+        first_model: first_model,
+        scratch: scratch
+      } do
+        route(scratch, fn ->
+          assert run([create], first_model, @context) == :ok
+
+          insert_row("my_app_task", code: "a", status: "done")
+          filenode = task_filenode()
+
+          assert apply_file(unquote(ops), create, first_model) == :ok
+          assert task_filenode() == filenode
+          assert enum_types()["my_app_task_status_$enum"] == ["done", "unknown", "todo"]
+        end)
+      end
     end
   end
 

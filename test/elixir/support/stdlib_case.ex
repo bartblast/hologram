@@ -10,13 +10,17 @@ defmodule Hologram.Test.StdlibCase do
   alias Hologram.Test.StdlibSources
   alias Hologram.Test.StdlibSuite
 
-  # Names of cases, grouped by the reason they're listed for. A name covers the case in all the
+  # Entries for cases, grouped by the reason they're listed for. An entry covers the case in all the
   # groups it's in.
-  @type case_list :: [{String.t(), [atom]}]
+  @type case_list :: [{String.t(), [StdlibRunner.case_entry()]}]
+
+  # Where a suite comes from: Elixir's own tests, the tests of OTP's emulator (ERTS) or the ones of
+  # its stdlib.
+  @type suite_kind :: :elixir | :erts | :otp
 
   using do
     quote do
-      import Hologram.Test.StdlibCase, only: [assert_suite_passes: 3]
+      import Hologram.Test.StdlibCase, only: [assert_suite_passes: 3, before_otp: 2, from_otp: 2]
 
       @moduletag :stdlib
       # Covers the download, Chrome's slow first start on a fresh machine and the cases.
@@ -26,30 +30,38 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   @doc """
-  Runs the suite, like `{:otp, "proplists_SUITE"}` or `{:elixir, "tuple_test"}`, in headless Chrome
-  and flunks with every problem `problems/3` finds. Prints how many cases passed, failed, were
-  skipped and weren't run, the reason of each skipped one, how many callbacks of the suite and its
-  groups failed, and which end callbacks were never called because of a new browser.
+  Runs the suite, like `{:otp, "proplists_SUITE"}`, `{:erts, "tuple_SUITE"}` or
+  `{:elixir, "tuple_test"}`, in headless Chrome and flunks with every problem `problems/3` finds.
+  Prints how many cases passed, failed, were skipped and weren't run, the reason of each skipped
+  one, how many callbacks of the suite, its groups and its ExUnit modules failed, and which end
+  callbacks were never called because of a new browser.
+
+  The lists of cases hold their names. A name that several modules of the suite have goes there with
+  its module, like `{EnumTest.Range, :"test slice/2"}`.
 
   ## Options
 
-    * `:case_timeout` - how long a case, or a callback of the suite or of a group, may run, in ms
-      (default: the one of `StdlibRunner.run/4`, whose limits apply)
+    * `:called` - the modules the suite calls by a name known only at run time, whose exported
+      functions all go on the page (default: none)
+    * `:case_timeout` - how long a case, or a callback of the suite, of a group or of an ExUnit
+      module, may run, in ms (default: the one of `StdlibRunner.run/4`, whose limits apply)
     * `:failing` - the cases that fail on the client. They run all the same, so that the list
-      shrinks once they pass (default: none)
-    * `:not_run` - the cases that never start, for the ones that run too long (default: none)
+      shrinks once they pass. One that times out belongs in `:not_run` instead (default: none)
+    * `:not_run` - the cases that never start, for the ones that run too long, and the ones of a
+      group whose init callback can't run on the client (default: none)
   """
-  @spec assert_suite_passes({StdlibSources.kind(), String.t()}, Path.t(), keyword) :: :ok
+  @spec assert_suite_passes({suite_kind, String.t()}, Path.t(), keyword) :: :ok
   def assert_suite_passes({kind, name}, tmp_dir, opts) do
-    opts = Keyword.validate!(opts, [:case_timeout, failing: [], not_run: []])
+    opts = Keyword.validate!(opts, [:case_timeout, called: [], failing: [], not_run: []])
 
-    suite = compile!(kind, name, Path.join(tmp_dir, "beams"))
+    compiled = compile!(kind, name, Path.join(tmp_dir, "beams"))
+    suite = %{compiled | called: opts[:called]}
     on_exit(fn -> StdlibSuite.unload(suite) end)
 
     static_dir = Path.join(tmp_dir, "static")
     page = StdlibPage.build!(suite, static_dir)
 
-    runner_opts = [not_run: names(opts[:not_run])] ++ Keyword.take(opts, [:case_timeout])
+    runner_opts = [not_run: entries(opts[:not_run])] ++ Keyword.take(opts, [:case_timeout])
     results = StdlibRunner.run(suite, page, static_dir, runner_opts)
 
     # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
@@ -62,11 +74,37 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   @doc """
-  Returns a message for each case that failed without being listed, name listed as failing that
-  has a result but didn't fail in any of its groups, listed name no case has, and name listed more
-  than once, and one for a suite without cases. A failed callback of the suite or of a group always
-  gets a message, since the lists hold only cases. Takes the suite's cases, the results of the run,
-  and the lists as in `assert_suite_passes/3`.
+  Returns the case list when the running OTP is earlier than the given release, and an empty list
+  otherwise, for the cases that behave differently on an earlier release.
+  """
+  @spec before_otp(pos_integer, case_list) :: case_list
+  def before_otp(release, case_list) do
+    if String.to_integer(System.otp_release()) < release, do: case_list, else: []
+  end
+
+  @doc """
+  Returns the case list when the running OTP is the given release or a later one, and an empty list
+  otherwise, for the cases an earlier release doesn't have, or that behave differently on it. The
+  release is a major one, like `29`, or a full version, like `"28.5.0.9"`, for a change that came in
+  a patch release.
+  """
+  @spec from_otp(pos_integer | String.t(), case_list) :: case_list
+  def from_otp(release, case_list) when is_integer(release) do
+    if String.to_integer(System.otp_release()) >= release, do: case_list, else: []
+  end
+
+  def from_otp(version, case_list) do
+    running_version = StdlibSources.version(:otp)
+    if version_parts(running_version) >= version_parts(version), do: case_list, else: []
+  end
+
+  @doc """
+  Returns a message for each case that failed without being listed, case listed as failing that timed
+  out, case listed as failing that has a result but didn't fail in any of its groups, name listed
+  without its module that several modules have, listed entry that isn't a case, and case listed more
+  than once, and one for a suite without cases. A failed callback of the suite, of a group or
+  of an ExUnit module always gets a message, since the lists hold only cases. Takes the suite's
+  cases, the results of the run, and the lists as in `assert_suite_passes/3`.
   """
   @spec problems([StdlibSuite.suite_case()], [StdlibRunner.result()],
           failing: case_list,
@@ -74,53 +112,70 @@ defmodule Hologram.Test.StdlibCase do
         ) ::
           [String.t()]
   def problems(cases, results, opts) do
-    failing = names(opts[:failing])
-    listed = failing ++ names(opts[:not_run])
+    case_keys =
+      cases
+      |> Enum.map(&case_key/1)
+      |> Enum.uniq()
+
+    failing = covered_keys(opts[:failing], case_keys)
+    listed = failing ++ covered_keys(opts[:not_run], case_keys)
     unique = Enum.uniq(listed)
-    case_names = Enum.map(cases, & &1.name)
 
     failed =
-      for %{status: {:failed, message}} = result <- results,
-          result.callback? or result.name not in failing,
-          do: "#{label(result, cases)} failed: #{message}"
+      for %{status: {:failed, failure}} = result <- results,
+          result.callback? or case_key(result) not in failing,
+          do: "#{label(result, cases)} failed: #{StdlibRunner.failure_text(failure)}"
 
     case_results = Enum.reject(results, & &1.callback?)
 
-    result_names =
+    # A timeout says nothing about the reason the case is listed for, and takes long.
+    timed_out =
+      for %{status: {:failed, {:timeout, _timeout_ms} = failure}} = result <- case_results,
+          case_key(result) in failing,
+          do:
+            "#{label(result, cases)} is listed as failing, but it timed out, so list it as not run: " <>
+              StdlibRunner.failure_text(failure)
+
+    result_keys =
       case_results
-      |> Enum.map(& &1.name)
+      |> Enum.map(&case_key/1)
       |> Enum.uniq()
 
-    failed_names = for %{name: name, status: {:failed, _message}} <- case_results, do: name
+    failed_keys =
+      for %{status: {:failed, _failure}} = result <- case_results, do: case_key(result)
 
     not_failed =
-      for name <- result_names,
-          name in failing,
-          name not in failed_names,
-          do: "#{inspect(name)} is listed as failing, but it didn't fail"
+      for key <- result_keys,
+          key in failing,
+          key not in failed_keys,
+          do: "#{key_label(key, case_keys)} is listed as failing, but it didn't fail"
 
-    unknown = for name <- unique -- case_names, do: "#{inspect(name)} is listed, but isn't a case"
+    unknown =
+      for key <- unique -- case_keys,
+          do: "#{key_label(key, case_keys)} is listed, but isn't a case"
 
     repeated =
-      for name <- Enum.uniq(listed -- unique), do: "#{inspect(name)} is listed more than once"
+      for key <- Enum.uniq(listed -- unique),
+          do: "#{key_label(key, case_keys)} is listed more than once"
 
+    ambiguous = ambiguous_names(entries(opts[:failing]) ++ entries(opts[:not_run]), case_keys)
     no_cases = if cases == [], do: ["the suite has no cases"], else: []
 
-    no_cases ++ failed ++ not_failed ++ unknown ++ repeated
+    no_cases ++ failed ++ timed_out ++ not_failed ++ ambiguous ++ unknown ++ repeated
   end
 
   @doc """
-  Returns how many cases passed, failed, were skipped and weren't run, how many callbacks of the suite
-  and its groups failed when some did, a line with the reason for each skipped case, and a line for
-  each end callback that was never called because of a new browser. Takes the suite's cases and the
-  results of the run.
+  Returns how many cases passed, failed, were skipped and weren't run, how many callbacks of the suite,
+  its groups and its ExUnit modules failed when some did, a line with the reason for each skipped
+  case, and a line for each end callback that was never called because of a new browser. Takes the
+  suite's cases and the results of the run.
   """
   @spec summary([StdlibSuite.suite_case()], [StdlibRunner.result()]) :: String.t()
   def summary(cases, results) do
     {callback_results, case_results} = Enum.split_with(results, & &1.callback?)
 
     passed = Enum.count(case_results, &(&1.status == :passed))
-    failed = Enum.count(case_results, &match?({:failed, _message}, &1.status))
+    failed = Enum.count(case_results, &match?({:failed, _failure}, &1.status))
 
     skipped =
       for %{status: {:skipped, reason}} = result <- case_results,
@@ -149,11 +204,27 @@ defmodule Hologram.Test.StdlibCase do
     "#{counts}#{callback_count}#{skipped_lines}#{not_called_lines}"
   end
 
+  # A message for each name that several modules have, since it would also cover the cases of modules
+  # nobody meant to list.
+  defp ambiguous_names(entries, case_keys) do
+    for name <- Enum.uniq(entries),
+        [key, _other_key | _rest] <- [entry_keys(name, case_keys)],
+        do:
+          "#{inspect(name)} is in several modules, so list it with its module, like #{inspect(key)}"
+  end
+
   defp compile!(:elixir, name, beam_dir) do
     :elixir
     |> StdlibSources.fetch!()
     |> Path.join("lib/elixir/test/elixir/#{name}.exs")
     |> StdlibSuite.compile_elixir!(beam_dir)
+  end
+
+  defp compile!(:erts, name, beam_dir) do
+    :otp
+    |> StdlibSources.fetch!()
+    |> Path.join("erts/emulator/test/#{name}.erl")
+    |> StdlibSuite.compile_otp!(beam_dir)
   end
 
   defp compile!(:otp, name, beam_dir) do
@@ -163,12 +234,66 @@ defmodule Hologram.Test.StdlibCase do
     |> StdlibSuite.compile_otp!(beam_dir)
   end
 
-  # Names a case's groups only when they tell apart its places, for a case that is in several.
-  defp label(%{name: name, groups: groups} = result, cases) do
-    if result.callback? or Enum.count(cases, &(&1.name == name)) > 1,
-      do: StdlibRunner.label(name, groups),
-      else: StdlibRunner.label(name, [])
+  # Names a case's module only when several modules have a case of that name, and its groups only when
+  # they tell apart its places, for a case that is in several. A callback's module is named whenever the
+  # suite has several.
+  defp label(%{callback?: true, module: module, name: name, groups: groups}, cases) do
+    modules = Enum.uniq_by(cases, & &1.module)
+    module_part = if length(modules) > 1, do: [module], else: []
+
+    StdlibRunner.label(name, module_part ++ groups)
   end
 
-  defp names(case_list), do: Enum.flat_map(case_list, fn {_reason, names} -> names end)
+  defp label(%{module: module, name: name, groups: groups} = result, cases) do
+    key = case_key(result)
+    keys = Enum.map(cases, &case_key/1)
+
+    module_part = if in_several_modules?(name, keys), do: [module], else: []
+    groups_part = if Enum.count(keys, &(&1 == key)) > 1, do: groups, else: []
+
+    StdlibRunner.label(name, module_part ++ groups_part)
+  end
+
+  defp case_key(%{module: module, name: name}), do: {module, name}
+
+  # The keys of the cases the list covers, once per entry that covers them. An entry that isn't a case
+  # stands for itself.
+  defp covered_keys(case_list, case_keys) do
+    case_list
+    |> entries()
+    |> Enum.flat_map(fn entry ->
+      case entry_keys(entry, case_keys) do
+        [] -> [entry]
+        keys -> keys
+      end
+    end)
+  end
+
+  defp entries(case_list), do: Enum.flat_map(case_list, fn {_reason, entries} -> entries end)
+
+  defp entry_keys(entry, case_keys),
+    do: Enum.filter(case_keys, fn {_module, name} = key -> entry in [key, name] end)
+
+  defp in_several_modules?(name, case_keys) do
+    modules = for {module, ^name} <- case_keys, uniq: true, do: module
+    length(modules) > 1
+  end
+
+  # An entry that isn't a case is shown as it's listed.
+  defp key_label({module, name} = key, case_keys) do
+    cond do
+      key not in case_keys -> inspect(key)
+      in_several_modules?(name, case_keys) -> StdlibRunner.label(name, [module])
+      true -> StdlibRunner.label(name, [])
+    end
+  end
+
+  defp key_label(name, _case_keys), do: inspect(name)
+
+  # Lists compare part by part, so "28.5.0.11" comes after "28.5.0.9", and "29.0" after both.
+  defp version_parts(version) do
+    version
+    |> String.split(".")
+    |> Enum.map(&String.to_integer/1)
+  end
 end

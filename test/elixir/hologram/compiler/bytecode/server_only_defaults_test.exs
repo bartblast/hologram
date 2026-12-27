@@ -7,18 +7,13 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     only: [
       compile_erlang: 1,
       compile_erlang: 2,
-      ir_js: 1,
-      ir_js: 2,
       load_beam: 1,
       run_beam: 3,
       run_js: 4
     ]
 
   alias Hologram.Auth.RoleGrant
-  alias Hologram.Compiler
   alias Hologram.Compiler.Bytecode.BeamFile
-  alias Hologram.Compiler.Bytecode.Constant
-  alias Hologram.Compiler.IR
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Entity.ServerOnly
@@ -157,9 +152,9 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     new_beam
   end
 
-  # The modules the compiled test modules call, given to both sides of run_both/4 as the IR compiler
-  # gives them.
-  @ir_deps [Access, Date, Enum, Kernel, Keyword, List, Map]
+  # The modules the compiled test modules call. Kernel.struct/2 calls functions of :lists with no
+  # port.
+  @client_deps [:lists, Access, Date, Enum, Kernel, Keyword, List, Map]
 
   @run_source """
   -module(server_only_defaults_test_run).
@@ -170,105 +165,65 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
   # The texts of the defaults in @type_attributes that a function's code can spell.
   @default_texts ["token-default", "4242", "2031"]
 
-  # Runs each {module, function, args} call under node on the JS of the given beams, once as the
-  # bytecode compiler gives it from the hidden beams and once as the IR compiler gives it with
-  # Compiler.hide_server_only_defaults/2, with the same extra JS run after the modules' JS. Both
-  # sides get :lists from bytecode, since Kernel.struct/2 calls functions of it with no port. Returns
-  # the results of both sides, with each error normalized by Exception.normalize/3, since the IR
-  # side raises Elixir exceptions and the bytecode side raw Erlang errors. Nothing is loaded into
-  # the VM, so the server's entity types stay loaded for the hiding of later modules.
-  defp run_both(beams, calls, tmp_dir, extra_js \\ "") do
-    run = compile_erlang(@run_source)
-    deps_js = ir_js(@ir_deps)
-    {:lists, lists, _path} = :code.get_object_code(:lists)
+  # Hides the defaults in each of the beams and runs each {module, function, args} call under node on
+  # the JS of the hidden beams, with the extra JS run after the modules' JS. Nothing is loaded into the
+  # VM, so the server's entity types stay loaded for the hiding of later modules.
+  defp run_hidden_js(beams, calls, tmp_dir, extra_js \\ "") do
     run_calls = Enum.map(calls, fn {module, name, args} -> {:run, [module, name, args]} end)
     hidden = for {_module, beam} <- beams, do: hide(beam)
 
-    modules_ir_js =
-      ir_js(Enum.to_list(beams), transform: &Compiler.hide_server_only_defaults/1)
-
-    [bytecode_dir, ir_dir] =
-      for name <- ["bytecode", "ir"] do
-        dir = Path.join(tmp_dir, name)
-        File.mkdir_p!(dir)
-        dir
+    deps =
+      for module <- @client_deps do
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
       end
 
-    tasks = [
-      Task.async(fn ->
-        run_js(run, run_calls, bytecode_dir,
-          other_modules: [lists | hidden],
-          setup_js: Enum.join([deps_js, extra_js], "\n")
-        )
-      end),
-      Task.async(fn ->
-        run_js(run, run_calls, ir_dir,
-          other_modules: [lists],
-          setup_js: Enum.join([deps_js, modules_ir_js, extra_js], "\n")
-        )
-      end)
-    ]
-
-    [bytecode_results, ir_results] = Task.await_many(tasks, 120_000)
-
-    for results <- [bytecode_results, ir_results], result <- results do
-      assert match?({:ok, _value}, result) or match?({:error, _kind, _reason}, result),
-             "a call didn't run: #{inspect(result)}"
-    end
-
-    {Enum.map(bytecode_results, &normalize_result/1), Enum.map(ir_results, &normalize_result/1)}
+    # The hand port of Kernel.inspect/1,2 runs, as in a build.
+    @run_source
+    |> compile_erlang()
+    |> run_js(run_calls, tmp_dir,
+      other_modules: deps ++ hidden,
+      ported: [{Kernel, :inspect, 1}, {Kernel, :inspect, 2}],
+      setup_js: extra_js
+    )
   end
 
-  # A function clause error is compared by its type alone, since only the IR side's names the
-  # function.
-  defp normalize_result({:error, kind, reason}) do
-    case Exception.normalize(kind, reason, []) do
-      %FunctionClauseError{} -> {:error, kind, FunctionClauseError}
-      error -> {:error, kind, error}
-    end
-  end
+  # Runs the calls with run_hidden_js/4 and returns the {call, expected value, result} of each one
+  # that didn't return its expected value.
+  defp mismatches(beams, expected_by_call, tmp_dir) do
+    {calls, _expected} = Enum.unzip(expected_by_call)
 
-  defp normalize_result(result), do: result
+    for {{call, value}, result} <-
+          Enum.zip(expected_by_call, run_hidden_js(beams, calls, tmp_dir)),
+        result != {:ok, value},
+        do: {call, value, result}
+  end
 
   # JS that defines the given Elixir function to return the given JS expression, which can read
-  # the args as context.vars.a0, context.vars.a1 and so on.
+  # the args as a0, a1 and so on.
   defp stub_js(module, name, arity, body_js) do
-    params_js = Enum.map_join(0..(arity - 1)//1, ", ", &~s/Type.variablePattern("a#{&1}")/)
+    params_js = Enum.map_join(0..(arity - 1)//1, ", ", &"a#{&1}")
 
-    "Interpreter.defineElixirFunction(#{Jason.encode!(inspect(module))}, " <>
-      "#{Jason.encode!(Atom.to_string(name))}, #{arity}, \"public\", [{params: (context) => " <>
-      "[#{params_js}], guards: [], body: (context) => #{body_js}, " <>
-      "blame: {params: [], guards: []}}]);"
+    "Interpreter.defineManuallyPortedFunction(#{Jason.encode!(inspect(module))}, " <>
+      "#{Jason.encode!("#{name}/#{arity}")}, \"public\", (#{params_js}) => #{body_js});"
   end
 
-  # The names and arities of the functions of the given module that spell any of the given texts:
-  # those of the hidden beam, and those of the IR compiler's definition with the defaults hidden.
-  defp spelling_functions(module, beam, texts) do
+  # The names and arities of the functions of the given beam that spell any of the given texts once
+  # its defaults are hidden.
+  defp spelling_functions(beam, texts) do
     hidden_beam_file =
       beam
       |> hide()
       |> BeamFile.read()
 
-    bytecode =
+    functions =
       for function <- hidden_beam_file.functions,
           function.name not in [:__info__, :module_info],
           spells_any_text?(function.body, texts),
           uniq: true,
           do: {function.name, function.arity}
 
-    ir_definition =
-      module
-      |> IR.for_module(beam)
-      |> Compiler.hide_server_only_defaults()
-
-    ir =
-      for %IR.FunctionDefinition{name: name, arity: arity} = definition <-
-            ir_definition.body.expressions,
-          spells_any_text?(definition, texts),
-          uniq: true,
-          do: {name, arity}
-
-    {Enum.sort(bytecode), Enum.sort(ir)}
+    Enum.sort(functions)
   end
 
   # The source of a module whose functions build, update, match and compare the given entity type's
@@ -333,6 +288,106 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     """
   end
 
+  # The source of an entity type and of a module whose functions hold copies of its attribute list.
+  defp copies_source(declared, user) do
+    """
+    defmodule #{inspect(declared)} do
+      use Hologram.Entity
+
+      attribute :code, :string, default: "code-default", max_length: 20, server_only: true
+      attribute :kind, :enum, default: :a, server_only: true, values: [:a, :b]
+      attribute :label, :string, default: "label-default", max_length: 30, server_only: false
+      attribute :note, :string, default: "note-default", max_length: 40
+    end
+
+    defmodule #{inspect(user)} do
+      @attributes #{inspect(declared)}.__attributes__()
+      @opts_by_name Map.new(@attributes, fn {name, _type, opts} -> {name, opts} end)
+      @opts_maps_by_name Map.new(@opts_by_name, fn {name, opts} -> {name, Map.new(opts)} end)
+      @code @opts_by_name.code
+      @capture Keyword.put(@code, :check, &String.valid?/1)
+
+      def bitstring, do: [default: <<1::3>>, max: 1, server_only: true]
+      def capture, do: Keyword.keys(@capture)
+      def capture_default, do: @capture[:default]
+      def consed(x), do: [{:extra, x} | @code]
+      def first_false, do: [server_only: false, default: 1, max: 2, server_only: true]
+      def first_true, do: [server_only: true, default: 1, max: 2, server_only: false]
+      def list, do: @attributes
+      def local_capture, do: Keyword.keys(default: 1, max: &local/1, server_only: true)
+      def opts_by_name, do: @opts_by_name
+      def opts_maps_by_name, do: @opts_maps_by_name
+      def tuple_ast_pairs, do: unquote([{:{}, [], [:server_only, true]}, {:{}, [], [:max, 2]}])
+      def updated_map, do: %{%{default: 1, max: 2, server_only: true} | server_only: 3}
+
+      def list_head(@attributes), do: :copy
+      def list_head(_other), do: :other
+      def opts_head(@opts_by_name), do: :copy
+      def opts_head(_other), do: :other
+      def opts_maps_head(@opts_maps_by_name), do: :copy
+      def opts_maps_head(_other), do: :other
+
+      defp local(x), do: x
+    end
+    """
+  end
+
+  # The source of a module whose functions hold options and other code that stay as they are.
+  defp kept_source(user) do
+    """
+    defmodule #{inspect(user)} do
+      defstruct [:default, :max, :server_only]
+
+      def anonymous_function, do: Keyword.keys(default: 1, max: fn -> 1 end, server_only: true)
+      def comprehension, do: [default: 1, max: for(1 <- [1], do: 1), server_only: true]
+      def segment(x), do: [default: <<x::8>>, max: 1, server_only: true]
+      def segment_size(x), do: [default: <<1::size(x)>>, max: 1, server_only: true]
+      def variable(x), do: [default: 1, max: x, server_only: true]
+      def variable_map(x), do: %{default: 1, max: x, server_only: true}
+      def variable_tuple(x), do: {:code, :integer, [default: 1, max: x, server_only: true]}
+
+      def stacktrace do
+        :erlang.error(:my_error)
+      rescue
+        ErlangError -> Keyword.keys(default: 1, max: __STACKTRACE__, server_only: true)
+      end
+
+      def try_after do
+        [default: 1, max: try do 1 after 2 end, server_only: true]
+      end
+
+      def with_else do
+        [default: 1, max: with(1 <- :erlang.abs(1), do: 1, else: (2 -> 2)), server_only: true]
+      end
+
+      def bind([default: default, max: 2, server_only: true]), do: default
+      def bind(_other), do: :other
+      def pin(x, y) do
+        case x do
+          [default: ^y, max: 2, server_only: true] -> :match
+          _other -> :other
+        end
+      end
+      def skip([default: 1, max: _, server_only: true]), do: :match
+      def skip(_other), do: :other
+
+      def fun_params do
+        (fn {:server_only, true}, {:max, x} -> x end).({:server_only, true}, {:max, 1})
+      end
+      def params({:server_only, true}, {:max, 1}), do: :match
+      def params(_a, _b), do: :other
+      def tuple, do: {{:server_only, true}, {:default, 1}, {:max, 2}}
+
+      def struct_call, do: #{inspect(user)}.__struct__(default: 1, max: 2, server_only: true)
+      def struct_literal, do: %__MODULE__{default: 1, max: 2, server_only: true}
+      def struct_pattern(%__MODULE__{default: 1, max: 2, server_only: true}), do: :match
+      def struct_pattern(_other), do: :other
+      def struct_update(x), do: %__MODULE__{x | default: 1, max: 2, server_only: true}
+      def update(x), do: %{x | default: 1, max: 2, server_only: true}
+    end
+    """
+  end
+
   defp enforced_source(enforced) do
     """
     defmodule #{inspect(enforced)} do
@@ -342,6 +397,145 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
       attribute :secret, :string, default: "token-default", server_only: true
     end
     """
+  end
+
+  describe "hidden_match?/3" do
+    @hidden [{Module1, @defaults}, {Module2, %{count: 7}}]
+
+    test "matches equal terms" do
+      for term <- [5, nil, "abc", [a: 1], {1, [2 | 3]}, %{a: 1}, sentinel(:count), %ServerOnly{}] do
+        assert hidden_match?(term, term, [])
+      end
+    end
+
+    test "doesn't match terms that differ in a value that isn't hidden" do
+      refute hidden_match?(1, 2, @hidden)
+      refute hidden_match?(1, 1.0, @hidden)
+      refute hidden_match?(0.0, -0.0, @hidden)
+      refute hidden_match?([1, 2], [1], @hidden)
+      refute hidden_match?([1], [1, 2], @hidden)
+      refute hidden_match?({1, 2}, {1, 2, 3}, @hidden)
+      refute hidden_match?({1, 2}, [1, 2], @hidden)
+      refute hidden_match?(%{a: 1}, %{b: 1}, @hidden)
+      refute hidden_match?(%{a: 1}, %{a: 1, b: 2}, @hidden)
+      refute hidden_match?(%{1 => :a}, %{1.0 => :a}, @hidden)
+    end
+
+    test "matches a struct with the default of a server-only field hidden" do
+      original = %{__struct__: Module1, count: 4242, label: "x", note: nil}
+      rewritten = %{original | count: sentinel(:count), note: sentinel(:note)}
+
+      assert hidden_match?(original, rewritten, @hidden)
+      refute hidden_match?(original, %{rewritten | label: "y"}, @hidden)
+    end
+
+    test "matches a field's placeholder with the default any of the types has for it" do
+      assert hidden_match?(4242, sentinel(:count), @hidden)
+      assert hidden_match?(7, sentinel(:count), @hidden)
+      assert hidden_match?(nil, sentinel(:note), @hidden)
+      assert hidden_match?(~D[2031-02-03], sentinel(:expires_on), @hidden)
+    end
+
+    test "doesn't match a field's placeholder with another value" do
+      refute hidden_match?(4243, sentinel(:count), @hidden)
+      refute hidden_match?(4242.0, sentinel(:count), @hidden)
+      refute hidden_match?(-0.0, sentinel(:ratio), @hidden)
+      refute hidden_match?(4242, sentinel(:token), @hidden)
+      refute hidden_match?(nil, sentinel(:label), @hidden)
+      refute hidden_match?(4242, sentinel(:count), [])
+      refute hidden_match?(sentinel(:count), 4242, @hidden)
+    end
+
+    test "doesn't match a value that isn't the default in a server-only field" do
+      original = %{__struct__: Module1, count: 1}
+
+      refute hidden_match?(original, %{original | count: sentinel(:count)}, @hidden)
+    end
+
+    test "matches options hidden in a list and in a map" do
+      original = [default: 5, max: 9, server_only: true, values: [1]]
+      rewritten = [default: %ServerOnly{}, server_only: true, values: [1]]
+
+      assert hidden_match?(original, rewritten, [])
+      assert hidden_match?(Map.new(original), Map.new(rewritten), [])
+    end
+
+    test "matches options hidden in an attribute's tuple, which its placeholder names" do
+      original = {:code, :string, [default: "a", max_length: 9, server_only: true]}
+
+      assert hidden_match?(
+               original,
+               {:code, :string, [default: sentinel(:code), server_only: true]},
+               []
+             )
+
+      refute hidden_match?(
+               original,
+               {:code, :string, [default: sentinel(:other), server_only: true]},
+               []
+             )
+
+      refute hidden_match?(
+               original,
+               {:code, :string, [default: %ServerOnly{}, server_only: true]},
+               []
+             )
+    end
+
+    test "doesn't match options with another value changed" do
+      original = [default: 5, max: 9, server_only: true, values: [1]]
+
+      refute hidden_match?(
+               original,
+               [default: %ServerOnly{}, server_only: true, values: [2]],
+               []
+             )
+
+      refute hidden_match?(original, [default: %ServerOnly{}, server_only: true], [])
+      refute hidden_match?(original, [default: 6, max: 9, server_only: true, values: [1]], [])
+    end
+
+    test "doesn't match options without server_only: true" do
+      refute hidden_match?([default: 5], [default: %ServerOnly{}], [])
+      refute hidden_match?([max: 9, server_only: false], [server_only: false], [])
+    end
+
+    test "doesn't match an option's placeholder outside of options" do
+      refute hidden_match?(5, %ServerOnly{}, @hidden)
+      refute hidden_match?(4242, %ServerOnly{}, @hidden)
+    end
+
+    test "matches hidden values nested in other terms" do
+      original =
+        {:ok, [%{a: {%{__struct__: Module1, count: 4242}, [default: 5, server_only: true]}}, 1]}
+
+      rewritten =
+        {:ok,
+         [
+           %{
+             a:
+               {%{__struct__: Module1, count: sentinel(:count)},
+                [default: %ServerOnly{}, server_only: true]}
+           },
+           1
+         ]}
+
+      assert hidden_match?(original, rewritten, @hidden)
+      refute hidden_match?(original, put_elem(rewritten, 0, :error), @hidden)
+    end
+
+    test "matches hidden values in an improper list" do
+      assert hidden_match?([1, 4242 | 7], [1, sentinel(:count) | sentinel(:count)], @hidden)
+
+      assert hidden_match?(
+               [1 | %{default: 5, server_only: true}],
+               [1 | %{default: %ServerOnly{}, server_only: true}],
+               @hidden
+             )
+
+      refute hidden_match?([1, 2 | 3], [1, 2 | 4], @hidden)
+      refute hidden_match?([1, 2 | 3], [1, 2], @hidden)
+    end
   end
 
   describe "hide/1" do
@@ -378,17 +572,19 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
           do: assert(defaults[name] == sentinel(name))
     end
 
-    test "puts the sentinel as the default of each server-only attribute in __attributes__/0" do
+    test "hides the options of each server-only attribute in __attributes__/0" do
       type = unique_module("Type")
       beams = compile_modules(entity_source(type))
 
       # Built before the hidden beam replaces the loaded type.
       expected =
         Enum.map(type.__attributes__(), fn {name, attr_type, opts} ->
+          visible_opts = if opts[:server_only], do: Keyword.delete(opts, :optional), else: opts
+
           if opts[:server_only] == true and Keyword.has_key?(opts, :default) do
-            {name, attr_type, Keyword.put(opts, :default, sentinel(name))}
+            {name, attr_type, Keyword.put(visible_opts, :default, sentinel(name))}
           else
-            {name, attr_type, opts}
+            {name, attr_type, visible_opts}
           end
         end)
 
@@ -401,6 +597,48 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
       refute Keyword.has_key?(attributes_by_name.note, :default)
       assert attributes_by_name.token[:default] == sentinel(:token)
       refute spells?(hide(beams[type]), "token-default")
+    end
+
+    test "hides the options copied to a struct field's default, in __info__(:struct) too" do
+      user = unique_module("User")
+
+      code = """
+      defmodule #{inspect(user)} do
+        @opts [default: "token-default", max: 4242, server_only: true]
+
+        defstruct improper: [@opts | :tail],
+                  list: @opts,
+                  map: %{default: 1, max: 2, server_only: true},
+                  nested: %{opts: {1, [@opts]}},
+                  public: [default: 1, max: 2, server_only: false],
+                  range: 1..2,
+                  tuple: {:token, :string, @opts}
+      end
+      """
+
+      beams = compile_modules(code)
+
+      hidden_opts = [default: %ServerOnly{}, server_only: true]
+
+      expected = %{
+        __struct__: user,
+        improper: [hidden_opts | :tail],
+        list: hidden_opts,
+        map: %{default: %ServerOnly{}, server_only: true},
+        nested: %{opts: {1, [hidden_opts]}},
+        public: [default: 1, max: 2, server_only: false],
+        range: 1..2,
+        tuple: {:token, :string, [default: sentinel(:token), server_only: true]}
+      }
+
+      assert [{:ok, ^expected}, {:ok, fields}] =
+               run_hidden(beams, user, [{:__struct__, []}, {:__info__, [:struct]}])
+
+      assert Enum.any?(fields, &Map.has_key?(&1, :default))
+
+      for %{default: default, field: name} <- fields do
+        assert default == Map.fetch!(expected, name)
+      end
     end
 
     test "hides the defaults of an entity type with an Erlang name" do
@@ -725,6 +963,9 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
         @blank %#{inspect(plain)}{}
         def lit, do: {%#{inspect(plain)}{}, %#{inspect(public)}{}}
         def whole(@blank), do: :whole
+
+        # Options a macro can give, with no default and no validation option.
+        def tuple_ast_pairs, do: unquote([{:{}, [], [:server_only, true]}])
       end
       """
 
@@ -832,6 +1073,16 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
       end
     end
 
+    test "raises when the binary is an entity type and the loaded module isn't" do
+      type = unique_module("Type")
+      beams = compile_modules(entity_source(type))
+      compile_modules("defmodule #{inspect(type)} do\n  defstruct [:token]\nend")
+
+      assert_raise UndefinedFunctionError, ~r/#{inspect(type)}\.__attributes__\/0/, fn ->
+        hide(beams[type])
+      end
+    end
+
     test "raises when the rewritten forms fail to compile" do
       type = unique_module("Type")
       beams = compile_modules(entity_source(type))
@@ -865,36 +1116,47 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     end
   end
 
-  describe "hide/1 against the IR compiler" do
+  describe "hide/1 on the client" do
     @describetag :tmp_dir
 
-    test "an entity type's struct functions and attribute list give what the IR compiler's do", %{
+    test "an entity type's struct functions and attribute list give the hidden defaults", %{
       tmp_dir: tmp_dir
     } do
       type = unique_module("Type")
       enforced = unique_module("Enforced")
       beams = compile_modules(entity_source(type) <> enforced_source(enforced))
       blank = browser_struct(type)
+      blank_enforced = browser_struct(enforced)
 
-      calls = [
-        {type, :__struct__, []},
-        {type, :__struct__, [[label: "x"]]},
-        {type, :__struct__, [[token: "set"]]},
-        {type, :__struct__, [[token: "token-default"]]},
-        {type, :__attributes__, []},
-        {enforced, :__struct__, []},
-        {enforced, :__struct__, [[secret: "s", name: "x"]]},
-        {enforced, :__attributes__, []}
+      expected_by_call = [
+        {{type, :__struct__, []}, blank},
+        {{type, :__struct__, [[label: "x"]]}, %{blank | label: "x"}},
+        {{type, :__struct__, [[token: "set"]]}, %{blank | token: "set"}},
+        {{type, :__struct__, [[token: "token-default"]]}, %{blank | token: "token-default"}},
+        {{type, :__attributes__, []},
+         [
+           {:count, :integer, default: sentinel(:count), server_only: true},
+           {:expires_on, :date, default: sentinel(:expires_on), server_only: true},
+           {:flag, :boolean, default: sentinel(:flag), server_only: true},
+           {:label, :string, default: "label-default"},
+           {:note, :string, server_only: true},
+           {:ratio, :float, default: sentinel(:ratio), server_only: true},
+           {:token, :string, default: sentinel(:token), server_only: true}
+         ]},
+        {{enforced, :__struct__, []}, blank_enforced},
+        {{enforced, :__struct__, [[secret: "s", name: "x"]]},
+         %{blank_enforced | name: "x", secret: "s"}},
+        {{enforced, :__attributes__, []},
+         [
+           {:name, :string, []},
+           {:secret, :string, default: sentinel(:secret), server_only: true}
+         ]}
       ]
 
-      {bytecode, ir} = run_both(beams, calls, tmp_dir)
-
-      assert bytecode == ir
-      assert Enum.all?(bytecode, &match?({:ok, _value}, &1))
-      assert [{:ok, ^blank} | _rest] = bytecode
+      assert mismatches(beams, expected_by_call, tmp_dir) == []
     end
 
-    test "a derived Inspect implementation gives what the IR compiler's does", %{tmp_dir: tmp_dir} do
+    test "a derived Inspect implementation lists the fields with a value set", %{tmp_dir: tmp_dir} do
       for optional <- [[:count, :expires_on, :flag, :label, :note, :ratio, :token], :all] do
         type = unique_module("Type")
 
@@ -907,24 +1169,12 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
         blank = browser_struct(type)
         server = type.__struct__()
 
-        [_info | _rest] = server_infos = type.__info__(:struct)
-
-        # The type's fields as the browser's __info__/1 lists them, since the IR compiler leaves the
-        # function out.
-        infos =
-          for info <- server_infos do
-            if Map.has_key?(info, :default) and Map.has_key?(@defaults, info.field),
-              do: %{info | default: sentinel(info.field)},
-              else: info
-          end
-
         # The stub of inspect_as_struct/4 returns the fields the implementation lists.
         stubs_js =
           Enum.join(
             [
-              stub_js(type, :__info__, 1, Constant.encode(infos)),
-              stub_js(Macro, :inspect_atom, 2, "context.vars.a1"),
-              stub_js(Inspect.Map, :inspect_as_struct, 4, "context.vars.a2")
+              stub_js(Macro, :inspect_atom, 2, "a1"),
+              stub_js(Inspect.Map, :inspect_as_struct, 4, "a2")
             ],
             "\n"
           )
@@ -933,20 +1183,20 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
           for value <- [blank, server, %{blank | label: "x", token: "set"}],
               do: {impl, :inspect, [value, %Inspect.Opts{}]}
 
-        {bytecode, ir} = run_both(beams, calls, tmp_dir, stubs_js)
-
-        assert bytecode == ir
-        assert [{:ok, blank_infos}, {:ok, server_infos}, {:ok, _set_infos}] = bytecode
+        assert [{:ok, blank_infos}, {:ok, server_infos}, {:ok, set_infos}] =
+                 run_hidden_js(beams, calls, tmp_dir, stubs_js)
 
         for name <- Map.keys(@defaults) do
           refute Enum.any?(blank_infos, &(&1.field == name))
         end
 
-        assert Enum.any?(server_infos, &(&1.field == :token))
+        for infos <- [server_infos, set_infos] do
+          assert Enum.any?(infos, &(&1.field == :token))
+        end
       end
     end
 
-    test "struct literals, updates, patterns and comparisons give what the IR compiler's do", %{
+    test "struct literals, updates, patterns and comparisons use the hidden defaults", %{
       tmp_dir: tmp_dir
     } do
       type = unique_module("Type")
@@ -960,82 +1210,155 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
 
       blank = browser_struct(type)
       server = type.__struct__()
-      values = [blank, server, %{blank | token: "other"}, nil]
+      other = %{blank | token: "other"}
+      token = sentinel(:token)
 
-      # The field reads are left out for nil: the IR side fails the call on one in a guard (#1310),
-      # and the test runner lacks the Erlang module the bytecode of one outside a guard calls. So is
-      # the struct update, which raises BadStructError for nil in the bytecode of Elixir 1.19 but
-      # BadMapError on the IR side.
-      calls =
-        Enum.map(
-          [
-            :lit,
-            :attr,
-            :same_token,
-            :date,
-            :negative_zero,
-            :in_fun,
-            :read_lit,
-            :missing_keys,
-            :computed
-          ],
-          &{user, &1, []}
-        ) ++
-          Enum.map(
-            [
-              :set,
-              :set_token,
-              :nested,
-              :folded,
-              :put_lit,
-              :struct_new,
-              :extra_keys,
-              :enforced,
-              :update_lit
+      # What each function returns for the browser's struct, the server's one, one with another token
+      # and nil. The runner lacks the Erlang module that the field read of compare/1 calls for nil,
+      # and the error of the struct update for nil depends on the Elixir version.
+      expected_by_value =
+        for {name, expected} <- [
+              blank?: [true, false, false, false],
+              compare: [false, true, false],
+              field_guard: [:other, :default, :other, :other],
+              guard: [:blank, :other, :other, :other],
+              in_case: [:whole, :partial, "other", :other],
+              in_list: [true, false, false, true],
+              param: [:whole, :other, :other, :other],
+              partial: [:other, :partial, :other, :other],
+              strict_guard: [:blank, :other, :other, :other],
+              update: [
+                %{blank | token: "token-default"},
+                server,
+                %{blank | token: "token-default"}
+              ]
             ],
-            &{user, &1, ["x"]}
-          ) ++
-          [{user, :two, ["p", "q"]}] ++
-          for(
-            name <- [
-              :param,
-              :in_case,
-              :partial,
-              :guard,
-              :strict_guard,
-              :blank?,
-              :in_list
-            ],
-            value <- values,
-            do: {user, name, [value]}
-          ) ++
-          for(value <- values, do: {user, :match, [{1, value}]}) ++
-          for(value <- values, do: {user, :nested_pattern, [{1, [value, 2]}]}) ++
-          for(
-            name <- [:update, :field_guard, :compare],
-            value <- Enum.reject(values, &is_nil/1),
-            do: {user, name, [value]}
-          )
+            {value, result} <- Enum.zip([blank, server, other, nil], expected),
+            do: {{user, name, [value]}, result}
 
-      {bytecode, ir} = run_both(beams, calls, tmp_dir)
+      expected_by_call = [
+        {{user, :attr, []}, blank},
+        {{user, :computed, []}, Map.from_struct(server)},
+        {{user, :date, []}, blank},
+        {{user, :enforced, ["x"]}, %{browser_struct(enforced) | name: "x"}},
+        {{user, :extra_keys, ["x"]}, %{__struct__: type, token: token, z: "x"}},
+        {{user, :folded, ["x"]}, token},
+        {{user, :in_fun, []}, [blank]},
+        {{user, :lit, []}, blank},
+        {{user, :match, [{1, blank}]}, :whole},
+        {{user, :missing_keys, []}, %{__struct__: type, token: token}},
+        {{user, :negative_zero, []}, %{blank | ratio: -0.0}},
+        {{user, :nested, ["x"]}, {"x", [blank, 1]}},
+        {{user, :nested_pattern, [{1, [blank, 2]}]}, :whole},
+        {{user, :nested_pattern, [{1, [server, 2]}]}, :other},
+        {{user, :nested_pattern, [{1, [other, 2]}]}, :other},
+        {{user, :nested_pattern, [{1, [nil, 2]}]}, :other},
+        {{user, :put_lit, ["x"]}, %{blank | label: "x"}},
+        {{user, :read_lit, []}, token},
+        {{user, :same_token, []}, %{blank | label: "q"}},
+        {{user, :set, ["x"]}, %{blank | label: "x"}},
+        {{user, :set_token, ["x"]}, %{blank | token: "x"}},
+        {{user, :struct_new, ["x"]}, %{blank | label: "x"}},
+        {{user, :two, ["p", "q"]}, [%{blank | label: "p"}, %{blank | label: "q", token: "p"}]},
+        {{user, :update_lit, ["x"]}, %{blank | label: "x"}}
+      ]
 
-      mismatches =
-        for {call, bytecode_result, ir_result} <- Enum.zip([calls, bytecode, ir]),
-            bytecode_result != ir_result,
-            do: {call, bytecode_result, ir_result}
+      assert mismatches(beams, expected_by_call ++ expected_by_value, tmp_dir) == []
 
-      # The IR compiler keeps a date the code spells that equals the default: it compares the IR of
-      # the two, and the date's is a Date.__struct__/1 call (#2562). The merge that brings that fix in
-      # has to change this to expect no mismatches.
-      assert mismatches == [
-               {{user, :date, []}, {:ok, blank}, {:ok, %{blank | expires_on: ~D[2031-02-03]}}}
-             ]
+      no_match_values = [server, other, nil]
+      calls = for value <- no_match_values, do: {user, :match, [{1, value}]}
 
-      assert {:ok, blank} in bytecode
-      assert {:ok, :whole} in bytecode
+      assert run_hidden_js(beams, calls, tmp_dir) ==
+               for(value <- no_match_values, do: {:error, :error, {:badmatch, {1, value}}})
     end
 
-    test "a rewritten function spells a default only where the IR compiler's function does" do
+    test "attribute options are hidden where they're an attribute's and kept elsewhere", %{
+      tmp_dir: tmp_dir
+    } do
+      copies = unique_module("Copies")
+      declared = unique_module("Declared")
+      kept = unique_module("Kept")
+
+      beams = compile_modules(copies_source(declared, copies) <> kept_source(kept))
+
+      server_list = declared.__attributes__()
+
+      hidden_list = [
+        {:code, :string, default: sentinel(:code), server_only: true},
+        {:kind, :enum, default: sentinel(:kind), server_only: true, values: [:a, :b]},
+        {:label, :string, default: "label-default", max_length: 30, server_only: false},
+        {:note, :string, default: "note-default", max_length: 40}
+      ]
+
+      opts_by_name = fn list -> Map.new(list, fn {name, _type, opts} -> {name, opts} end) end
+
+      opts_maps_by_name = fn opts_by_name ->
+        Map.new(opts_by_name, fn {name, opts} -> {name, Map.new(opts)} end)
+      end
+
+      server_opts = opts_by_name.(server_list)
+
+      # Only the options in a {name, type, opts} tuple have the attribute's name next to them.
+      hidden_opts =
+        hidden_list
+        |> opts_by_name.()
+        |> put_in([:code, :default], %ServerOnly{})
+        |> put_in([:kind, :default], %ServerOnly{})
+
+      hidden_code = hidden_opts.code
+      kept_opts = [default: 1, max: 2, server_only: true]
+      kept_struct = struct!(kept, kept_opts)
+      hidden_kept_opts = [default: %ServerOnly{}, server_only: true]
+
+      expected_by_call = [
+        {{copies, :bitstring, []}, hidden_kept_opts},
+        {{copies, :capture, []}, [:check, :default, :server_only]},
+        {{copies, :capture_default, []}, %ServerOnly{}},
+        {{copies, :consed, [1]}, [{:extra, 1} | hidden_code]},
+        {{copies, :first_false, []}, [server_only: false, default: 1, max: 2, server_only: true]},
+        {{copies, :first_true, []},
+         [server_only: true, default: %ServerOnly{}, server_only: false]},
+        {{copies, :list, []}, hidden_list},
+        {{copies, :list_head, [hidden_list]}, :copy},
+        {{copies, :list_head, [server_list]}, :other},
+        {{copies, :local_capture, []}, [:default, :server_only]},
+        {{copies, :opts_by_name, []}, hidden_opts},
+        {{copies, :opts_head, [hidden_opts]}, :copy},
+        {{copies, :opts_head, [server_opts]}, :other},
+        {{copies, :opts_maps_by_name, []}, opts_maps_by_name.(hidden_opts)},
+        {{copies, :opts_maps_head, [opts_maps_by_name.(hidden_opts)]}, :copy},
+        {{copies, :opts_maps_head, [opts_maps_by_name.(server_opts)]}, :other},
+        {{copies, :tuple_ast_pairs, []}, [server_only: true]},
+        {{copies, :updated_map, []}, %{default: %ServerOnly{}, server_only: 3}},
+        {{kept, :anonymous_function, []}, [:default, :max, :server_only]},
+        {{kept, :bind, [kept_opts]}, 1},
+        {{kept, :bind, [hidden_kept_opts]}, :other},
+        {{kept, :comprehension, []}, [default: 1, max: [1], server_only: true]},
+        {{kept, :fun_params, []}, 1},
+        {{kept, :params, [{:server_only, true}, {:max, 1}]}, :match},
+        {{kept, :pin, [kept_opts, 1]}, :match},
+        {{kept, :segment, [1]}, [default: <<1>>, max: 1, server_only: true]},
+        {{kept, :segment_size, [8]}, [default: <<1>>, max: 1, server_only: true]},
+        {{kept, :skip, [kept_opts]}, :match},
+        {{kept, :stacktrace, []}, [:default, :max, :server_only]},
+        {{kept, :struct_call, []}, kept_struct},
+        {{kept, :struct_literal, []}, kept_struct},
+        {{kept, :struct_pattern, [kept_struct]}, :match},
+        {{kept, :struct_update, [struct!(kept, [])]}, kept_struct},
+        {{kept, :try_after, []}, [default: 1, max: 1, server_only: true]},
+        {{kept, :tuple, []}, {{:server_only, true}, {:default, 1}, {:max, 2}}},
+        {{kept, :update, [Map.new(kept_opts, fn {name, _value} -> {name, nil} end)]},
+         Map.new(kept_opts)},
+        {{kept, :variable, [2]}, kept_opts},
+        {{kept, :variable_map, [2]}, Map.new(kept_opts)},
+        {{kept, :variable_tuple, [2]}, {:code, :integer, kept_opts}},
+        {{kept, :with_else, []}, [default: 1, max: 1, server_only: true]}
+      ]
+
+      assert mismatches(beams, expected_by_call, tmp_dir) == []
+    end
+
+    test "a rewritten function spells a default only where its code does" do
       type = unique_module("Type")
       enforced = unique_module("Enforced")
       user = unique_module("User")
@@ -1047,23 +1370,11 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
       beams = compile_modules(code)
 
       for module <- [type, enforced, Module.safe_concat(Inspect, type)] do
-        assert spelling_functions(module, beams[module], @default_texts) == {[], []}
+        assert spelling_functions(beams[module], @default_texts) == []
       end
 
-      # The IR compiler also keeps the date date/0 spells (#2562), see the test above. The merge that
-      # brings that fix in has to drop date: 0 from the IR's list.
-      assert spelling_functions(user, beams[user], @default_texts) == {
-               [compare: 1, computed: 0, field_guard: 1, in_case: 1, partial: 1, update: 1],
-               [
-                 compare: 1,
-                 computed: 0,
-                 date: 0,
-                 field_guard: 1,
-                 in_case: 1,
-                 partial: 1,
-                 update: 1
-               ]
-             }
+      assert spelling_functions(beams[user], @default_texts) ==
+               [compare: 1, computed: 0, field_guard: 1, in_case: 1, partial: 1, update: 1]
     end
   end
 
@@ -1122,5 +1433,182 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
 
       assert list_hidden(binary) == []
     end
+  end
+
+  describe "list_hidden_of_types/1" do
+    test "lists the entity types with their server-only attributes, sorted" do
+      base = random_module()
+      type_a = unique_module("A", base)
+      type_b = unique_module("B", base)
+
+      compile_modules("""
+      #{entity_source(type_a)}
+
+      defmodule #{inspect(type_b)} do
+        use Hologram.Entity
+        attribute :secret, :string, server_only: true
+      end
+      """)
+
+      assert list_hidden_of_types([type_b, type_a]) == [
+               {type_a, @defaults},
+               {type_b, %{secret: nil}}
+             ]
+    end
+
+    test "leaves out a type that isn't an entity type or has no server-only attribute" do
+      missing = unique_module("Missing")
+      no_server_only = unique_module("NoServerOnly")
+      plain = unique_module("Plain")
+
+      compile_modules("""
+      defmodule #{inspect(no_server_only)} do
+        use Hologram.Entity
+        attribute :name, :string, default: "x"
+      end
+
+      defmodule #{inspect(plain)} do
+        defstruct token: "token-default"
+      end
+      """)
+
+      assert list_hidden_of_types([missing, no_server_only, plain]) == []
+    end
+
+    test "leaves out the grant type without reading the data model" do
+      on_exit(&Model.release/0)
+
+      # A read of the data model under a hold refuses.
+      Model.hold()
+
+      assert list_hidden_of_types([RoleGrant]) == []
+    end
+  end
+
+  describe "list_named_types/1" do
+    test "lists the types of struct literals in an expression, a guard and a pattern" do
+      type = unique_module("Type")
+      expression_user = unique_module("ExpressionUser")
+      guard_user = unique_module("GuardUser")
+      pattern_user = unique_module("PatternUser")
+
+      code = """
+      defmodule #{inspect(type)} do
+        defstruct [:token]
+      end
+
+      defmodule #{inspect(expression_user)} do
+        def lit(x), do: {x, [%#{inspect(type)}{token: x}]}
+      end
+
+      defmodule #{inspect(guard_user)} do
+        @blank %#{inspect(type)}{}
+        def guard(x) when x == @blank, do: :blank
+      end
+
+      defmodule #{inspect(pattern_user)} do
+        def partial(%#{inspect(type)}{token: t}), do: t
+      end
+      """
+
+      beams = compile_modules(code)
+
+      for user <- [expression_user, guard_user, pattern_user] do
+        assert list_named_types(beams[user]) == [type]
+      end
+    end
+
+    test "lists each type once, sorted, also one that isn't an entity type" do
+      base = random_module()
+      entity_type = unique_module("B", base)
+      plain = unique_module("A", base)
+      user = unique_module("User")
+
+      code = """
+      #{entity_source(entity_type)}
+
+      defmodule #{inspect(plain)} do
+        defstruct [:x]
+      end
+
+      defmodule #{inspect(user)} do
+        def lit, do: {%#{inspect(plain)}{x: 1}, %#{inspect(plain)}{x: 2}}
+        def partial(%#{inspect(entity_type)}{token: t}), do: t
+      end
+      """
+
+      beams = compile_modules(code)
+
+      assert list_named_types(beams[user]) == [plain, entity_type]
+    end
+
+    test "lists an entity type itself, with the types of the structs in its defaults" do
+      type = unique_module("Type")
+      beams = compile_modules(entity_source(type))
+
+      assert list_named_types(beams[type]) == Enum.sort([Date, Entity.Metadata, type])
+    end
+
+    test "lists the target of an Inspect implementation" do
+      type = unique_module("Type")
+
+      code = """
+      defmodule #{inspect(type)} do
+        defstruct [:x]
+      end
+
+      defimpl Inspect, for: #{inspect(type)} do
+        def inspect(_struct, _opts), do: "x"
+      end
+      """
+
+      beams = compile_modules(code)
+
+      assert list_named_types(beams[Module.safe_concat(Inspect, type)]) == [type]
+    end
+
+    test "returns [] for an Erlang module" do
+      binary =
+        compile_erlang(
+          """
+          -module(server_only_defaults_test_erlang_named).
+          -export([lit/0]).
+          lit() -> \#{'__struct__' => 'Elixir.Date'}.
+          """,
+          [:debug_info]
+        )
+
+      assert list_named_types(binary) == []
+    end
+
+    test "returns [] for the grant type" do
+      {:module, RoleGrant} = Code.ensure_loaded(RoleGrant)
+      {_module, grant_beam, _path} = :code.get_object_code(RoleGrant)
+
+      assert list_named_types(grant_beam) == []
+    end
+
+    test "raises for an Elixir module without debug info" do
+      user = unique_module("User")
+      beams = compile_modules("defmodule #{inspect(user)} do\nend", false)
+
+      assert_raise Hologram.CompileError, ~r/#{inspect(user)} has no debug info/, fn ->
+        list_named_types(beams[user])
+      end
+    end
+  end
+
+  test "validation_opts/0" do
+    assert validation_opts() == [
+             :format,
+             :in,
+             :length,
+             :max,
+             :max_length,
+             :min,
+             :min_length,
+             :optional,
+             :unique
+           ]
   end
 end

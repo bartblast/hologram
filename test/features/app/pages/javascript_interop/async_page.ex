@@ -136,6 +136,9 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
       <button $click="callback_uri_encode"> Callback URI.encode </button>
     </p>
     <p>
+      <button $click="callback_warn_once"> Callback IO.warn_once </button>
+    </p>
+    <p>
       <button $click="store_task_fun"> Store task fun </button>
     </p>
     <p>
@@ -438,9 +441,17 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     put_state(component, :result, result)
   end
 
-  # URI.encode/2 is ported by hand and calls the callback without waiting for it.
+  # The compiled URI.encode/2 calls the callback for each byte of a binary comprehension, and keeps
+  # the byte for any truthy result.
   def action(:callback_uri_encode, _params, component) do
-    result = URI.encode("ab", fn char -> await_sum(char, 0) > 0 end)
+    result = URI.encode("é b", fn char -> if await_sum(char, 0) != ?\s, do: :keep end)
+
+    put_state(component, :result, result)
+  end
+
+  # IO.warn_once/3 is ported by hand and calls the callback without waiting for it.
+  def action(:callback_warn_once, _params, component) do
+    result = IO.warn_once(:my_key, fn -> "sum: #{await_sum(1, 2)}" end, 0)
 
     put_state(component, :result, result)
   end

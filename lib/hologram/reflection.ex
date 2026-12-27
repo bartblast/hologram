@@ -3,6 +3,7 @@ defmodule Hologram.Reflection do
 
   alias Hologram.Commons.PLT
   alias Hologram.Commons.TaskUtils
+  alias Hologram.Compiler.OtpBehaviours
   alias Hologram.Query.Shape
 
   @beam_info_keys [
@@ -31,7 +32,9 @@ defmodule Hologram.Reflection do
     :protocol_functions,
     :implementation_for,
     :implemented_protocol,
-    :query_shapes
+    :query_shapes,
+    :otp_callbacks,
+    :child_spec?
   ]
 
   # Functions that broadcast action params from arbitrary server code to connected clients.
@@ -122,6 +125,8 @@ defmodule Hologram.Reflection do
   `broadcast_mfas/0`), read from the BEAM's import table, which lists every remote function it calls.
   `query_shapes` holds the shapes of the queries the module writes on an entity type, which the query
   stages record into a persisted attribute (see `Hologram.Query.Shape`).
+  `otp_callbacks` holds the exported functions that the module's OTP behaviours, like `GenServer`, call
+  (see `Hologram.Compiler.OtpBehaviours`), and `child_spec?` says whether it exports `child_spec/1`.
   The route is recorded as written: a route built at runtime (with interpolation, say) is nil here, and
   `Hologram.Compiler.validate_page_modules/2` checks that every page other than an error page has a route,
   that it is a string and that it has no empty segment (a leading slash and one trailing slash are fine).
@@ -158,7 +163,9 @@ defmodule Hologram.Reflection do
         protocol_functions: nil,
         implementation_for: nil,
         implemented_protocol: nil,
-        query_shapes: []
+        query_shapes: [],
+        otp_callbacks: [],
+        child_spec?: false
       }
   """
   # WARNING: a change in what this records about a module needs a bump of the call graph's
@@ -196,7 +203,9 @@ defmodule Hologram.Reflection do
             protocol_functions: list({atom, arity}) | nil,
             implementation_for: module | nil,
             implemented_protocol: module | nil,
-            query_shapes: list(Shape.t())
+            query_shapes: list(Shape.t()),
+            otp_callbacks: list({atom, arity}),
+            child_spec?: boolean
           }
           | nil
   def beam_info(beam_source) do
@@ -257,7 +266,12 @@ defmodule Hologram.Reflection do
         protocol_functions: literal_return(definitions, :__protocol__, [:functions]),
         implementation_for: literal_return(definitions, :__impl__, [:for]),
         implemented_protocol: literal_return(definitions, :__impl__, [:protocol]),
-        query_shapes: Keyword.get(attributes, Shape.attribute(), [])
+        query_shapes: Keyword.get(attributes, Shape.attribute(), []),
+        otp_callbacks:
+          attributes
+          |> Keyword.get(:behaviour, [])
+          |> OtpBehaviours.callbacks(exports),
+        child_spec?: {:child_spec, 1} in exports
       }
     end
   end
@@ -275,7 +289,7 @@ defmodule Hologram.Reflection do
   Returns the given module's BEAM code in a form accepted by BeamFile - the beam
   file path in the common case, or the module's object code found in the code
   path when the module was loaded from a consolidated protocol beam that no
-  longer exists. Returns nil when the BEAM code can't be located at all.
+  longer exists, or was compiled in memory. Returns nil when the BEAM code can't be located at all.
 
   The fallback matters during dev-time recompiles: Phoenix's code reloader purges
   stale consolidated protocol beams while the modules stay loaded, with
@@ -288,7 +302,7 @@ defmodule Hologram.Reflection do
     beam_path = :code.which(module)
 
     cond do
-      not is_list(beam_path) ->
+      not is_list(beam_path) or beam_path == [] ->
         object_code(module)
 
       consolidated_beam_removed?(beam_path) ->
@@ -946,6 +960,25 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Lists the OTP applications that are the project's own code: the project's application, and in an
+  umbrella every child application, or the ones the child at hand depends on when only that child is
+  compiled. A path dependency isn't one, and neither is Hologram, which a project can have as a path
+  dependency. Requires a Mix project context.
+  """
+  @spec list_own_apps() :: list(atom)
+  def list_own_apps do
+    umbrella_apps =
+      case Mix.Project.apps_paths() do
+        nil -> for dep <- Mix.Dep.cached(), dep.opts[:in_umbrella], do: dep.app
+        apps_paths -> Map.keys(apps_paths)
+      end
+
+    [otp_app() | umbrella_apps]
+    |> Enum.uniq()
+    |> List.delete(:hologram)
+  end
+
+  @doc """
   Lists the Hologram page modules of the loaded OTP applications used by the project (except :hex),
   sorted by name: the modules whose beam in an application's ebin directory exports
   `__is_hologram_page__/0`. The beams are read, not loaded, and the code server is not asked about any
@@ -1314,48 +1347,6 @@ defmodule Hologram.Reflection do
   @spec queries_plt_dump_file_name() :: String.t()
   def queries_plt_dump_file_name do
     @queries_plt_dump_file_name
-  end
-
-  @doc """
-  Returns the given module's source file path in the form stacktraces render:
-  relative to the root of the code that compiled it. Project modules are
-  relative to the project root, dep modules to their dep's root, and Elixir
-  standard library modules to Elixir's own source root. When no source root
-  is recognized, the file name alone is returned, so absolute build-machine
-  paths are never exposed.
-  """
-  @spec relative_source_path(module) :: String.t()
-  def relative_source_path(module) do
-    relative_source_path(source_path(module), root_dir())
-  end
-
-  @doc """
-  The path form of relative_source_path/1, for callers that have the source path and the project
-  root already and need the relative path of many modules.
-  """
-  @spec relative_source_path(String.t(), String.t()) :: String.t()
-  def relative_source_path(source_path, root_dir) do
-    root_prefix = root_dir <> "/"
-    deps_prefix = root_prefix <> "deps/"
-
-    cond do
-      String.starts_with?(source_path, deps_prefix) ->
-        source_path
-        |> String.replace_prefix(deps_prefix, "")
-        |> String.split("/", parts: 2)
-        |> List.last()
-
-      String.starts_with?(source_path, root_prefix) ->
-        String.replace_prefix(source_path, root_prefix, "")
-
-      String.contains?(source_path, "/lib/elixir/") ->
-        source_path
-        |> String.split("/lib/elixir/", parts: 2)
-        |> List.last()
-
-      true ->
-        Path.basename(source_path)
-    end
   end
 
   @doc """

@@ -93,6 +93,35 @@ describe("UncaughtErrorOverlay", () => {
       ]);
     });
 
+    it("shows a malformed frame as the term it is", () => {
+      const malformed = Type.tuple([
+        Type.alias("MyModule"),
+        Type.atom("my_fun"),
+        Type.atom("abc"),
+        Type.list(),
+      ]);
+
+      assert.deepStrictEqual(contentOf(errorWith([malformed]))[1], [
+        {text: "    {MyModule, :my_fun, :abc, []}", tone: "body"},
+      ]);
+    });
+
+    it("lists all the frames, also equal ones in a row", () => {
+      const error = errorWith([]);
+
+      error.stacktrace = Array.from({length: 12}, () => ({
+        module: "MyModule",
+        function: "my_fun",
+        arityOrArgs: 1,
+        file: "lib/my_module.ex",
+        line: 11,
+        errorInfo: null,
+      }));
+
+      // The message comes before the frames.
+      assert.equal(contentOf(error).length, 13);
+    });
+
     it("sets a frame's source location apart from what was running", () => {
       const frames = [
         frame(Type.alias("MyModule"), "my_fun", 1, [
@@ -109,7 +138,7 @@ describe("UncaughtErrorOverlay", () => {
     });
 
     it("names the application a frame the app owns came from", () => {
-      ERTS.moduleMetadata = {MyModule: {app: "my_app", file: null}};
+      ERTS.moduleMetadata = {MyModule: {app: "my_app"}};
       ERTS.appVersions = {my_app: "1.2.3"};
 
       const frames = [
@@ -127,7 +156,7 @@ describe("UncaughtErrorOverlay", () => {
     });
 
     it("reads a frame from outside the app in one tone throughout", () => {
-      ERTS.moduleMetadata = {"Hologram.Runtime": {app: "hologram", file: null}};
+      ERTS.moduleMetadata = {"Hologram.Runtime": {app: "hologram"}};
       ERTS.appVersions = {hologram: "0.9.3"};
 
       const frames = [

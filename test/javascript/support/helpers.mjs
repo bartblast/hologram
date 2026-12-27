@@ -1,5 +1,9 @@
 "use strict";
 
+import {setTimeout as delay} from "node:timers/promises";
+import v8 from "node:v8";
+import vm from "node:vm";
+
 import {assert} from "../../../assets/node_modules/chai/index.js";
 
 import Batches from "../../../assets/js/batches.mjs";
@@ -40,6 +44,10 @@ export {JSDOM};
 import * as sinon from "../../../assets/node_modules/sinon/pkg/sinon-esm.js";
 export {sinon};
 export {h as vnode} from "../../../assets/js/vendor/snabbdom/build/index.js";
+
+// Node defines gc() only in contexts created after the flag is set.
+v8.setFlagsFromString("--expose-gc");
+const runGarbageCollector = vm.runInNewContext("gc");
 
 export const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -177,6 +185,34 @@ export function assertCallbackCantWaitError(callable, caller = null) {
   );
 }
 
+// Asserts that an error raised in the JS a page replaced a console function with has its report, also
+// when the call that prints runs under a catcher that puts reports off. The stub is the one of the
+// console function.
+export function assertConsoleErrorReported(consoleStub, callable) {
+  const errors = [];
+
+  consoleStub.callsFake(() => {
+    try {
+      Interpreter.raiseArgumentError("my message");
+    } catch (error) {
+      errors.push(error);
+    }
+  });
+
+  HologramBoxedError.deferring = true;
+
+  try {
+    callable();
+    assert.isTrue(HologramBoxedError.deferring);
+  } finally {
+    HologramBoxedError.deferring = false;
+  }
+
+  assert.lengthOf(errors, 1);
+  assert.isTrue(Object.hasOwn(errors[0], "message"));
+  assert.include(errors[0].message, "(ArgumentError) my message");
+}
+
 function assertCapturedBoxedError(
   error,
   expectedErrorType,
@@ -308,7 +344,7 @@ export function assertRegexParseError(source, message, position, opts = {}) {
 // An anonymous function whose body waits without setting a timer, for tests
 // that check code which can't wait raises and so never waits for the fun.
 export function waitingFunFixture(paramNames, body) {
-  return Type.anonymousFunction(
+  return clauseFunFixture(
     paramNames.length,
     [
       {
@@ -330,7 +366,7 @@ export function waitingFunFixture(paramNames, body) {
 // port that doesn't wait for each callback before the next one gets the order
 // wrong. Each call logs its start and end to calls.
 export function asyncFunFixture(paramNames, body, calls = []) {
-  return Type.anonymousFunction(
+  return clauseFunFixture(
     paramNames.length,
     [
       {
@@ -430,11 +466,6 @@ export function buildMatchErrorMsg(right) {
   );
 }
 
-// Keep this message in sync with build_try_clause_error_msg in Hologram.Commons.TestUtils.
-export function buildTryClauseErrorMsg(arg) {
-  return "no try clause matching:\n\n    " + Interpreter.inspect(arg) + "\n";
-}
-
 // Keep this message in sync with build_undefined_function_error_msg in Hologram.Commons.TestUtils.
 export function buildUndefinedFunctionErrorMsg(
   module,
@@ -449,11 +480,6 @@ export function buildUndefinedFunctionErrorMsg(
   }
 
   return `function ${moduleName}.${functionName}/${arity} is undefined (module ${moduleName} is not available). Make sure the module name is correct and has been specified in full (or that an alias has been defined)`;
-}
-
-// Keep this message in sync with build_with_clause_error_msg in Hologram.Commons.TestUtils.
-export function buildWithClauseErrorMsg(arg) {
-  return "no with clause matching:\n\n    " + Interpreter.inspect(arg) + "\n";
 }
 
 export function callsInOrder(elems) {
@@ -473,6 +499,41 @@ export async function catchAsync(callable) {
   return null;
 }
 
+// Each fun clauseFunFixture() makes gets an index of its own, so no two of them are equal.
+let clauseFunCount = 0;
+
+// Builds an anonymous function that runs the first of the given clauses whose params and guards
+// match the args. The clauses get a copy of the given context for each call. The name is what the
+// compiler gives the fun, like "-my_fun/0-fun-0-".
+export function clauseFunFixture(arity, clauses, context, name = null) {
+  const lambda = (...args) => {
+    const match = matchClause(clauses, args, () =>
+      Interpreter.buildContext({...context, vars: {...context.vars}}),
+    );
+
+    if (match !== null) {
+      return match.clause.body(match.context);
+    }
+
+    Interpreter.raiseFunctionClauseError(
+      Interpreter.moduleExName(context.module),
+      name,
+      arity,
+      args,
+    );
+  };
+
+  return Type.compiledFunction(
+    context.module,
+    name,
+    arity,
+    clauseFunCount++,
+    0,
+    [],
+    lambda,
+  );
+}
+
 // Undoes IdentityTracker.init(), so that a test that started the tracker leaves no period behind
 // for the next one.
 export function clearIdentityTracker() {
@@ -480,6 +541,38 @@ export function clearIdentityTracker() {
   IdentityTracker.period = null;
   IdentityTracker.periods = new Set();
   IdentityTracker.tag = null;
+}
+
+// Collects garbage and waits until the FinalizationRegistry callbacks for it have run. Values that
+// should be collected must be created in a function of their own, so no local variable holds them.
+export async function collectGarbage() {
+  // The target of a WeakRef can't be collected until the job that created or read it ends.
+  await delay(1);
+
+  // V8 runs the callbacks of registries in the order in which their targets were collected, which
+  // the JavaScript spec doesn't promise. So when the second round's callback has run, all the
+  // callbacks for the first round's garbage have too.
+  await collectSentinel();
+  await collectSentinel();
+}
+
+async function collectSentinel() {
+  let isCollected = false;
+
+  const registry = new FinalizationRegistry(() => {
+    isCollected = true;
+  });
+
+  (() => registry.register({}, null))();
+
+  runGarbageCollector();
+
+  for (let i = 0; i < 1000 && !isCollected; i++) {
+    await delay(1);
+  }
+
+  // Reading the registry here also keeps it alive, a collected one wouldn't run its callback.
+  assert.isTrue(isCollected, `${registry} didn't run its callback after a GC`);
 }
 
 // The real ScriptEvaluator.compile, which defineRuntimeGlobals replaces with compileInTestRealm.
@@ -499,7 +592,7 @@ export function componentRegistryEntryFixture(data = {}) {
 }
 
 export function contextFixture(data = {}) {
-  let {module, stacktrace, vars} = data;
+  let {module, vars} = data;
 
   if (typeof module === "undefined") {
     module = "MyModule";
@@ -511,7 +604,6 @@ export function contextFixture(data = {}) {
 
   return Interpreter.buildContext({
     module: module,
-    stacktrace: stacktrace,
     vars: vars,
   });
 }
@@ -586,6 +678,40 @@ export function countDecodeCalls(fun) {
   } finally {
     decodeSpy.restore();
   }
+}
+
+// Defines a function of an Elixir module that runs the first of the given clauses whose params and
+// guards match the args. The visibility is "public" or "private".
+export function defineFunctionFixture(
+  moduleExName,
+  functionName,
+  arity,
+  visibility,
+  clauses,
+) {
+  const fun = (...args) => {
+    const match = matchClause(clauses, args, () =>
+      Interpreter.buildContext({module: moduleExName}),
+    );
+
+    if (match !== null) {
+      return match.clause.body(match.context);
+    }
+
+    Interpreter.raiseFunctionClauseError(
+      moduleExName,
+      functionName,
+      arity,
+      args,
+    );
+  };
+
+  Interpreter.defineManuallyPortedFunction(
+    moduleExName,
+    `${functionName}/${arity}`,
+    visibility,
+    fun,
+  );
 }
 
 export function encodedSubscriptionReceiptKey(channel, cid) {
@@ -716,6 +842,28 @@ export function installOpfs({holdCommits = false} = {}) {
   return opfs;
 }
 
+// Returns the first of the given clauses whose params and guards match the args, with the context
+// they bound the variables in, or null when none matches. Each clause gets a context of its own.
+function matchClause(clauses, args, buildContext) {
+  for (const clause of clauses) {
+    const context = buildContext();
+    const pattern = Type.list(clause.params(context));
+
+    if (Interpreter.isMatched(pattern, Type.list(args), context)) {
+      Interpreter.updateVarsToMatchedValues(context);
+
+      if (
+        clause.guards.length === 0 ||
+        clause.guards.some((guard) => Type.isTrue(guard(context)))
+      ) {
+        return {clause, context};
+      }
+    }
+  }
+
+  return null;
+}
+
 // The given query with the given relationship included, its sub-term narrowed by the given function
 // over the plain term - a sub-term built directly, as an executor may receive one, which an include
 // written in a query never builds.
@@ -834,6 +982,17 @@ export function raiseWithFrames(fun) {
   assert.fail("nothing was raised");
 }
 
+// The registries are cleared too, since the keys of their entries hold IDs that the node table gave.
+export function resetNodeTable() {
+  ERTS.nodeTable.reset();
+
+  ERTS.binaryPatternRegistry.clear();
+  ERTS.matchSpecRegistry.clear();
+  ERTS.nativeObjectRegistry.clear();
+  ERTS.promiseRegistry.clear();
+  ERTS.regexPatternRegistry.clear();
+}
+
 // Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.
 export function setDataLayer() {
   Hologram.dataLayer = DataLayer;
@@ -845,7 +1004,7 @@ export function snapshotKeyOf(historyId) {
 }
 
 export function syncFunFixture(paramNames, body) {
-  return Type.anonymousFunction(
+  return clauseFunFixture(
     paramNames.length,
     [
       {

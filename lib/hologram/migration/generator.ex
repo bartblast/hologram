@@ -395,7 +395,7 @@ defmodule Hologram.Migration.Generator do
     Enum.concat([
       [
         "rename_entity_type MyApp.Old, MyApp.New    - the table is renamed, its rows kept",
-        "delete_entity_type MyApp.Old               - the table and its rows are dropped"
+        "delete_entity_type MyApp.Old               - the table, its rows and its grants are dropped"
       ],
       old_value_entries(question),
       ["create_entity_type MyApp.New do ... end    - a new table"]
@@ -1591,10 +1591,6 @@ defmodule Hologram.Migration.Generator do
 
       {:name_taken, name} ->
         ", above the add_attribute of #{inspect(name)} when that's another line"
-
-      {:values_first, names} ->
-        ", once an earlier file adds the new values of #{name_list(names)} on " <>
-          "#{inspect(move.target)}, unless they're renamed here"
     end)
   end
 

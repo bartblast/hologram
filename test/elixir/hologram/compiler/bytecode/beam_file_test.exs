@@ -28,6 +28,16 @@ defmodule Hologram.Compiler.Bytecode.BeamFileTest do
         do: {function.name, instruction}
   end
 
+  # The functions with a nif_start instruction in the BEAM file itself, in BEAM order.
+  defp nif_starts(binary) do
+    {:beam_file, _module, _exports, _attributes, _compile_info, code} =
+      :beam_disasm.file(binary)
+
+    for {:function, name, arity, _entry, instructions} <- code,
+        :nif_start in instructions,
+        do: {name, arity}
+  end
+
   defp replace_line_chunk(binary, line_chunk) do
     {:ok, _module, chunks} = :beam_lib.all_chunks(binary)
 
@@ -59,6 +69,21 @@ defmodule Hologram.Compiler.Bytecode.BeamFileTest do
 
     test "module", %{beam_file: beam_file} do
       assert %BeamFile{module: :beam_file_fixture} = beam_file
+    end
+
+    test "attributes, both spellings of behaviour included" do
+      source = """
+      -module(beam_file_attributes).
+      -behaviour(gen_server).
+      -behavior(supervisor).
+      """
+
+      attributes = read(compile_erlang(source)).attributes
+
+      assert Keyword.take(attributes, [:behavior, :behaviour]) == [
+               behavior: [:supervisor],
+               behaviour: [:gen_server]
+             ]
     end
 
     test "exports, module_info included", %{beam_file: beam_file} do
@@ -186,6 +211,47 @@ defmodule Hologram.Compiler.Bytecode.BeamFileTest do
                {:reverse_length, {:line, []}},
                {:reverse_length, {:line, []}}
              ]
+    end
+
+    test "nif_start is dropped in a module that calls load_nif without a -nifs list" do
+      binary =
+        compile_erlang("""
+        -module(beam_file_fixture).
+        -export([load/0, ok/0]).
+        load() -> erlang:load_nif("path", 0).
+        ok() -> ok.
+        """)
+
+      # Without this, the test would pass if erlc stopped adding the instruction.
+      assert nif_starts(binary) == [load: 0, ok: 0, module_info: 0, module_info: 1]
+
+      beam_file = read(binary)
+
+      refute Enum.any?(beam_file.functions, &(:nif_start in &1.body))
+      assert find_function(beam_file, :ok, 0).body == [{:move, {:atom, :ok}, {:x, 0}}, :return]
+    end
+
+    test "nif_start is kept in the functions of a -nifs list" do
+      beam_file =
+        """
+        -module(beam_file_fixture).
+        -export([declared/0, load/0]).
+        -nifs([declared/0]).
+        load() -> erlang:load_nif("path", 0).
+        declared() -> ok.
+        """
+        |> compile_erlang()
+        |> read()
+
+      assert find_function(beam_file, :declared, 0).body == [
+               :nif_start,
+               {:move, {:atom, :ok}, {:x, 0}},
+               :return
+             ]
+
+      for function <- beam_file.functions, function.name != :declared do
+        refute :nif_start in function.body
+      end
     end
 
     test "module without records", %{beam_file: beam_file} do

@@ -563,7 +563,7 @@ const Erlang_Binary = {
     try {
       return Erlang["list_to_binary/1"](ioList);
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "binary", "list_to_bin", [ioList]);
@@ -649,7 +649,7 @@ const Erlang_Binary = {
     } catch (error) {
       // Re-raise with this arity's own identity - the BEAM reports the
       // called function's frame, not the delegate's.
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         Interpreter.raiseBifError("badarg", "binary", "match", [
           subject,
           pattern,
@@ -726,7 +726,7 @@ const Erlang_Binary = {
         : Erlang_Binary["compile_pattern/1"](pattern);
     } catch (error) {
       // Re-raise pattern compilation errors with this function's identity
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         raiseBadarg();
       }
 
@@ -794,7 +794,7 @@ const Erlang_Binary = {
     } catch (error) {
       // Re-raise with this arity's own identity - the BEAM reports the
       // called function's frame, not the delegate's.
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         Interpreter.raiseBifError("badarg", "binary", "matches", [
           subject,
           pattern,
@@ -853,7 +853,7 @@ const Erlang_Binary = {
         : Erlang_Binary["compile_pattern/1"](pattern);
     } catch (error) {
       // Re-raise pattern compilation errors with this function's identity
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         raiseBadarg();
       }
 
@@ -939,7 +939,7 @@ const Erlang_Binary = {
         Type.tupleGet(posLen, 1),
       );
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "binary", "part", [
@@ -959,7 +959,7 @@ const Erlang_Binary = {
     try {
       return Erlang["binary_part/3"](subject, pos, len);
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "binary", "part", [
@@ -1007,7 +1007,7 @@ const Erlang_Binary = {
         return isCompiled ? pat : Erlang_Binary["compile_pattern/1"](pat);
       } catch (error) {
         // Re-raise pattern compilation errors with this function's identity
-        if (error.struct) {
+        if (HologramBoxedError.isError(error)) {
           raiseBadarg();
         }
 
@@ -1231,8 +1231,9 @@ const Erlang_Binary = {
           if (
             error instanceof HologramBoxedError &&
             !(
-              error.struct &&
-              Type.isStruct(error.struct, "Hologram.MisuseError")
+              HologramBoxedError.isError(error) &&
+              // eslint-disable-next-line hologram/no-term-field-access -- not a term
+              Type.isStruct(error.value, "Hologram.MisuseError")
             )
           ) {
             if (
@@ -1431,22 +1432,20 @@ const Erlang_Binary = {
 
     // A first run of the sync version, with a stand-in for the replacement
     // fun that records each match, lists the matches in the order the sync
-    // version calls the fun. The stand-in is a plain fun of arity 1 in the
-    // fun's context, so it runs its own clause even when the fun is compiled.
+    // version calls the fun. A stand-in is a compiled fun with a negative
+    // index, which no fun of a module has, so it equals none of them.
     // Whatever the first run raises comes from checking the args, before any
     // call of the fun, so a run with the fun itself raises it too, with the
     // fun in the error frame. A second run puts the awaited results in.
-    const standIn = (body) =>
-      Type.anonymousFunction(
+    const standIn = (index, lambda) =>
+      Type.compiledFunction(
+        Type.atom("binary"),
+        "-replace/4-fun-0-",
         1,
-        [
-          {
-            params: (_context) => [Type.variablePattern("matched")],
-            guards: [],
-            body: (context) => body(context.vars.matched),
-          },
-        ],
-        replacement.context,
+        index,
+        0,
+        [],
+        lambda,
       );
 
     const matches = [];
@@ -1455,7 +1454,7 @@ const Erlang_Binary = {
       Erlang_Binary["replace/4"](
         subject,
         pattern,
-        standIn((matched) => {
+        standIn(-1, (matched) => {
           matches.push(matched);
           return matched;
         }),
@@ -1504,7 +1503,11 @@ const Erlang_Binary = {
         // error, as in the sync version.
         if (
           error instanceof HologramBoxedError &&
-          !(error.struct && Type.isStruct(error.struct, "Hologram.MisuseError"))
+          !(
+            HologramBoxedError.isError(error) &&
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            Type.isStruct(error.value, "Hologram.MisuseError")
+          )
         ) {
           if (
             Interpreter.isStrictlyEqual(error.kind, Type.atom("throw")) &&
@@ -1529,7 +1532,7 @@ const Erlang_Binary = {
       return Erlang_Binary["replace/4"](
         subject,
         pattern,
-        standIn((_matched) => results[index++]),
+        standIn(-2, (_matched) => results[index++]),
         options,
       );
     } catch (error) {
@@ -1551,7 +1554,7 @@ const Erlang_Binary = {
     } catch (error) {
       // Re-raise with this arity's own identity - the BEAM reports the
       // called function's frame, not the delegate's.
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         Interpreter.raiseBifError("badarg", "binary", "split", [
           subject,
           pattern,

@@ -70,21 +70,49 @@ defmodule Hologram.Test.TermGenerator do
   """
   @spec generate_args(module | binary, {atom, arity}, non_neg_integer, integer, keyword) ::
           {:ok, [[term]]} | {:unsupported, atom}
-  def generate_args(module_or_binary, {_name, arity} = function, count, seed, opts \\ []) do
+  def generate_args(module_or_binary, function, count, seed, opts \\ []) do
+    module_or_binary
+    |> generate_args_by_function([function], count, seed, opts)
+    |> Map.fetch!(function)
+  end
+
+  @doc """
+  Returns a map of each of the functions to what `generate_args/5` returns for it, reading the
+  module's debug info once. Reads nothing and returns an empty map when there are no functions.
+  """
+  @spec generate_args_by_function(
+          module | binary,
+          [{atom, arity}],
+          non_neg_integer,
+          integer,
+          keyword
+        ) :: %{{atom, arity} => {:ok, [[term]]} | {:unsupported, atom}}
+  def generate_args_by_function(module_or_binary, functions, count, seed, opts \\ [])
+
+  def generate_args_by_function(_module_or_binary, [], _count, _seed, _opts), do: %{}
+
+  def generate_args_by_function(module_or_binary, functions, count, seed, opts) do
     specs = fetch_specs!(module_or_binary)
     {module, own_defs} = fetch_defs!(module_or_binary)
-    clauses = spec_clauses(specs, function)
-    {defs, _seen} = load_defs(clauses, module, {%{module => own_defs}, MapSet.new()})
-
-    ctx = %{module: module, env: %{}, stack: [], defs: defs, nodes: nil}
-
-    state = %{
-      atoms: Enum.uniq(@atoms ++ literal_atoms(specs)),
-      rand: :rand.seed_s(:exsss, {seed, :erlang.phash2(function), 0})
-    }
-
+    atoms = Enum.uniq(@atoms ++ literal_atoms(specs))
     wrong_args? = Keyword.get(opts, :wrong_args, true)
 
+    # The loaded definitions are passed on, so a remote module's debug info is read once too.
+    {generated, _acc} =
+      Enum.map_reduce(functions, {%{module => own_defs}, MapSet.new()}, fn function, acc ->
+        clauses = spec_clauses(specs, function)
+        {defs, _seen} = acc = load_defs(clauses, module, acc)
+
+        ctx = %{module: module, env: %{}, stack: [], defs: defs, nodes: nil}
+        state = %{atoms: atoms, rand: :rand.seed_s(:exsss, {seed, :erlang.phash2(function), 0})}
+
+        {{function, draw_calls(clauses, function, count, wrong_args?, ctx, state)}, acc}
+      end)
+
+    Map.new(generated)
+  end
+
+  defp draw_calls(clauses, {_name, arity}, count, wrong_args?, ctx, state) do
     with {:ok, clause_gens} <- arg_gens(clauses, arity, ctx) do
       {calls, _state} =
         Enum.map_reduce(1..count//1, state, fn _index, state ->
@@ -768,11 +796,14 @@ defmodule Hologram.Test.TermGenerator do
 
   # The BEAM lists a map's atom keys in the order of its atom table, which the client can't see, so
   # two atom keys could come out in another order there. An optional atom key is left out when the
-  # map already holds another one, unless the type names the key itself.
+  # map already holds another one, unless the type names the key itself. The map is listed by :maps,
+  # since one with a drawn __struct__ key isn't enumerable.
   defp put_entry(map, {key, value}, _kind, {:literal, _key}), do: Map.put(map, key, value)
 
   defp put_entry(map, {key, value}, :assoc, _key_gen) when is_atom(key) do
-    if Enum.any?(map, fn {held_key, _value} -> is_atom(held_key) and held_key != key end),
+    held_keys = :maps.keys(map)
+
+    if Enum.any?(held_keys, &(is_atom(&1) and &1 != key)),
       do: map,
       else: Map.put(map, key, value)
   end
