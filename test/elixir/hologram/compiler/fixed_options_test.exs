@@ -275,6 +275,39 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       refute Enum.any?(instructions_before ++ other_instructions, by_name_call?)
     end
 
+    test "in the functions of a file device" do
+      for {function, arity} <- [
+            get_chars_apply: 7,
+            get_chars_empty: 6,
+            get_chars_notempty: 6,
+            invalid_unicode_error: 4,
+            io_request: 2,
+            put_chars: 3
+          ] do
+        from = {:file_io_server, function, arity}
+
+        assert {from, call_signs(from, :unknown, {:fixed, :format}, :unknown)} == {from, []}
+
+        assert {from, named_call_signs(from, {:unknown, :unknown, :unknown}, [:write])} ==
+                 {from, []}
+
+        assert {from, module_signs(from, :io_lib)} == {from, []}
+
+        # A call with the module written out still counts.
+        assert {from, call_signs(from, {:fixed, :io_lib}, {:fixed, :format}, :unknown)} ==
+                 {from, [option: :pretty_print]}
+      end
+    end
+
+    test "not in another function of file_io_server" do
+      from = {:file_io_server, :io_request, 3}
+      by_name = [option_by_name: :pretty_print]
+
+      assert call_signs(from, :unknown, {:fixed, :format}, :unknown) == by_name
+      assert named_call_signs(from, {:unknown, :unknown, :unknown}, [:write]) == by_name
+      assert module_signs(from, :io_lib) == by_name
+    end
+
     test "in the dispatch of a protocol" do
       from = {MyProtocol, :format, 2}
       args = [:unknown, :unknown]
