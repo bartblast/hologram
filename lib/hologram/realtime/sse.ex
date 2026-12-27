@@ -482,7 +482,7 @@ defmodule Hologram.Realtime.SSE do
 
         {:cont, conn, new_session_id, new_user_id, %{filter | user: {:only, new_user_id}}}
 
-      {:replace_subscriptions, new_sub_keys, _authorizing_user_id, switch_number, _last_grant} ->
+      {:replace_subscriptions, subscriptions, _authorizing_user_id, switch_number, _last_grant} ->
         conn = Plug.Conn.fetch_query_params(conn)
 
         known_numbers = [
@@ -496,7 +496,7 @@ defmodule Hologram.Realtime.SSE do
         else
           new_filter = %{
             filter
-            | page_keys: MapSet.new(new_sub_keys),
+            | page_keys: unrefused_page_keys(subscriptions),
               switch_number: switch_number
           }
 
@@ -2460,6 +2460,12 @@ defmodule Hologram.Realtime.SSE do
     bindings = SubscriptionRegistry.bindings_of(instance_id) || %{}
 
     Enum.reject(sub_keys, &is_map_key(bindings, &1))
+  end
+
+  # The keys of a page switch's `{sub_key, valid_from}` pairs, without the refused ones, whose time is
+  # nil (see switch_subscriptions/6).
+  defp unrefused_page_keys(subscriptions) do
+    for {sub_key, valid_from} <- subscriptions, valid_from != nil, into: MapSet.new(), do: sub_key
   end
 
   defp warn_unowned do

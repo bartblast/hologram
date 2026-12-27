@@ -1093,7 +1093,7 @@ defmodule Hologram.Realtime.SSETest do
       test "delivers only on the bindings of the page switched to, #{describe_bindings}",
            context do
         for message <- [
-              {:replace_subscriptions, [{{:room, 1}, "chat"}], "new-user", 10, nil},
+              {:replace_subscriptions, [{{{:room, 1}, "chat"}, 0}], "new-user", 10, nil},
               {:replace_subscriptions, [{{:room, 1}, "chat"}], "new-user"}
             ] do
           filter = drain_filter_after(context, message)
@@ -1101,6 +1101,21 @@ defmodule Hologram.Realtime.SSETest do
           assert drain_delivers?(context, filter, {:room, 1})
           refute drain_delivers?(context, filter, {:room, 2})
         end
+      end
+
+      @tag source: source
+      test "delivers no more on a binding the page switch refused, #{describe_bindings}",
+           context do
+        subscriptions = [{{{:room, 1}, "chat"}, 0}, {{{:room, 2}, "chat"}, nil}]
+
+        filter =
+          drain_filter_after(
+            context,
+            {:replace_subscriptions, subscriptions, "new-user", 10, nil}
+          )
+
+        assert drain_delivers?(context, filter, {:room, 1})
+        refute drain_delivers?(context, filter, {:room, 2})
       end
 
       @tag source: source
@@ -1116,7 +1131,7 @@ defmodule Hologram.Realtime.SSETest do
                  )
 
         filter = drain_filter_after(context, {:replace_subscriptions, [], "new-user", 20, nil})
-        send(self(), {:replace_subscriptions, [{{:room, 1}, "chat"}], "new-user", 15, nil})
+        send(self(), {:replace_subscriptions, [{{{:room, 1}, "chat"}, 0}], "new-user", 15, nil})
 
         assert {:cont, _conn} =
                  process_drain_message(context.conn, "my-session", "new-user", [
