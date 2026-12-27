@@ -10706,6 +10706,80 @@ describe("Interpreter", () => {
         assert.isFalse(result);
       });
 
+      describe("literal integer segment", () => {
+        const matchLiteral = (right, value, opts) =>
+          Interpreter.matchOperator(
+            right,
+            Type.bitstringPattern([
+              Type.bitstringSegment(Type.integer(value), {
+                type: "integer",
+                ...opts,
+              }),
+            ]),
+            context,
+            false,
+          );
+
+        // <<5::2>> = <<1::2>>
+        it("value that doesn't fit the segment", () => {
+          const result = matchLiteral(Type.bitstring([0, 1]), 5, {
+            size: Type.integer(2),
+          });
+
+          assert.isFalse(result);
+        });
+
+        // <<-1::8>> = <<255>>
+        it("negative value in an unsigned segment", () => {
+          const result = matchLiteral(Bitstring.fromBytes([255]), -1, {});
+
+          assert.isFalse(result);
+        });
+
+        // <<-1::signed-8>> = <<255>>
+        it("negative value in a signed segment", () => {
+          const right = Bitstring.fromBytes([255]);
+          const result = matchLiteral(right, -1, {signedness: "signed"});
+
+          assertBoxedStrictEqual(result, right);
+        });
+
+        // <<255::signed-8>> = <<255>>
+        it("value past the largest one of a signed segment", () => {
+          const result = matchLiteral(Bitstring.fromBytes([255]), 255, {
+            signedness: "signed",
+          });
+
+          assert.isFalse(result);
+        });
+
+        // <<1::little-16>> = <<1, 0>>
+        it("little-endian segment", () => {
+          const right = Bitstring.fromBytes([1, 0]);
+
+          const result = matchLiteral(right, 1, {
+            size: Type.integer(16),
+            endianness: "little",
+          });
+
+          assertBoxedStrictEqual(result, right);
+        });
+
+        // <<0::size(4_194_241)>> = <<-1::size(4_194_241)>>
+        it("chunk whose integer is too big for the BEAM", () => {
+          const right = Bitstring.fromBytes(
+            new Uint8Array(524_281).fill(0xff),
+            1,
+          );
+
+          const result = matchLiteral(right, 0, {
+            size: Type.integer(4_194_241),
+          });
+
+          assert.isTrue(result === false);
+        });
+      });
+
       describe("pinned value the BEAM can't build into the segment", () => {
         const matchPinned = (right, segmentValue, opts) =>
           Interpreter.matchOperator(
@@ -11252,6 +11326,70 @@ describe("Interpreter", () => {
             __matched__: {
               rest: context.vars.__matched__.rest,
             },
+          });
+        });
+
+        describe("rest that isn't a whole number of units", () => {
+          const matchRest = (right, opts) =>
+            Interpreter.matchOperator(
+              right,
+              Type.bitstringPattern([
+                Type.bitstringSegment(Type.matchPlaceholder(), {
+                  type: "integer",
+                }),
+                Type.bitstringSegment(Type.variablePattern("rest"), opts),
+              ]),
+              context,
+              false,
+            );
+
+          // <<1, 2, 1::1>>
+          const offByte = Type.bitstring([
+            Type.bitstringSegment(Type.integer(1), {type: "integer"}),
+            Type.bitstringSegment(Type.integer(2), {type: "integer"}),
+            Type.bitstringSegment(Type.integer(1), {
+              type: "integer",
+              size: Type.integer(1),
+            }),
+          ]);
+
+          // <<_, rest::binary>> = <<1, 2, 1::1>>
+          it("binary", () => {
+            assert.isFalse(matchRest(offByte, {type: "binary"}));
+          });
+
+          // <<_, rest::binary-unit(16)>> = <<1, 2>>
+          it("binary with a unit of 16", () => {
+            const result = matchRest(Bitstring.fromBytes([1, 2]), {
+              type: "binary",
+              unit: 16n,
+            });
+
+            assert.isFalse(result);
+          });
+
+          // <<_, rest::binary-unit(16)>> = <<1, 2, 3>>
+          it("binary with a unit of 16, whole number of units", () => {
+            const right = Bitstring.fromBytes([1, 2, 3]);
+            const result = matchRest(right, {type: "binary", unit: 16n});
+
+            assertBoxedStrictEqual(result, right);
+
+            assertBoxedStrictEqual(
+              context.vars.__matched__.rest,
+              Bitstring.fromBytes([2, 3]),
+            );
+          });
+
+          // <<_, rest::bitstring>> = <<1, 2, 1::1>>
+          it("bitstring", () => {
+            const result = matchRest(offByte, {type: "bitstring"});
+
+            assertBoxedStrictEqual(result, offByte);
+            assert.equal(
+              Bitstring.calculateBitCount(context.vars.__matched__.rest),
+              9,
+            );
           });
         });
 

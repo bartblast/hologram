@@ -3457,6 +3457,11 @@ export default class Interpreter {
         segment.size === null
       ) {
         chunkBitCount = rightBitCount - chunkOffset;
+
+        // The rest has to be a whole number of units, like whole bytes for a binary.
+        if (chunkBitCount % Bitstring.resolveSegmentUnit(segment) !== 0) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else {
         chunkBitCount = Bitstring.calculateSegmentBitCount(segment);
 
@@ -3537,9 +3542,21 @@ export default class Interpreter {
         ) {
           return $.#handleMatchFail(right, raiseMatchError);
         }
+      } else if (segmentType === "integer") {
+        // The BEAM decodes the chunk and compares the integer with =:=, so a literal that doesn't
+        // fit the segment, or a negative one in an unsigned segment, never matches. Neither does
+        // a chunk whose integer is too big for the BEAM.
+        const decodedInteger = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        if (
+          decodedInteger === null ||
+          !Interpreter.isStrictlyEqual(decodedInteger, segmentValue)
+        ) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else {
-        // A pinned value the BEAM can't build into the segment, like a float in an integer
-        // segment, fails the match on the BEAM instead of raising.
+        // A pinned value the BEAM can't build into the segment, like an atom in a utf8 segment,
+        // fails the match on the BEAM instead of raising.
         if (Bitstring.findSegmentFailure(segment) !== null) {
           return $.#handleMatchFail(right, raiseMatchError);
         }

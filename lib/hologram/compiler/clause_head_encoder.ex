@@ -83,6 +83,8 @@ defmodule Hologram.Compiler.ClauseHeadEncoder do
         %IR.BitstringSegment{value: %IR.StringType{value: value}, modifiers: modifiers},
         context
       ) do
+    {value, modifiers} = encode_utf_literal(value, modifiers)
+
     # Text goes as a string; bytes that are not text go as a bitstring, which the client splices
     # in whole. See encode_bytes/1.
     value_str =
@@ -308,6 +310,11 @@ defmodule Hologram.Compiler.ClauseHeadEncoder do
     |> StringUtils.wrap("{", "}")
   end
 
+  # Browsers run on little-endian hardware, so that's what native means on the client.
+  defp encode_bitstring_modifier({:endianness, :native}, _context) do
+    ~s(endianness: "little")
+  end
+
   defp encode_bitstring_modifier({:size, size}, context) do
     "size: #{encode_ir(size, context)}"
   end
@@ -510,6 +517,23 @@ defmodule Hologram.Compiler.ClauseHeadEncoder do
       {_function, []} -> last_js
       {:andalso, _tested} -> "(#{tests_js} ? #{last_js} : Type.boolean(false))"
       {:orelse, _tested} -> "(#{tests_js} ? Type.boolean(true) : #{last_js})"
+    end
+  end
+
+  # A text literal in a utf8, utf16 or utf32 segment stands for one segment per code point, and its
+  # bytes are known at build time, so it's encoded as a binary segment holding them.
+  defp encode_utf_literal(value, modifiers) do
+    endianness = if modifiers[:endianness] in [:little, :native], do: :little, else: :big
+
+    case modifiers[:type] do
+      :utf8 ->
+        {value, [type: :binary]}
+
+      type when type in [:utf16, :utf32] ->
+        {:unicode.characters_to_binary(value, :utf8, {type, endianness}), [type: :binary]}
+
+      _type ->
+        {value, modifiers}
     end
   end
 

@@ -211,10 +211,54 @@ defmodule Hologram.Compiler.ClauseHeadEncoderTest do
 
     test "from string type" do
       # <<"abc">>
-      ir = %IR.BitstringSegment{value: %IR.StringType{value: "abc"}, modifiers: [type: "utf8"]}
+      ir = %IR.BitstringSegment{value: %IR.StringType{value: "abc"}, modifiers: [type: :binary]}
 
       assert encode_ir(ir) ==
-               ~s/Type.bitstringSegment(Type.string(\"abc\"), {type: "utf8"})/
+               ~s/Type.bitstringSegment(Type.string("abc"), {type: "binary"})/
+    end
+
+    test "from string type, utf8" do
+      # <<"aé"::utf8>>
+      ir = %IR.BitstringSegment{value: %IR.StringType{value: "aé"}, modifiers: [type: :utf8]}
+
+      assert encode_ir(ir) ==
+               ~s/Type.bitstringSegment(Type.string("aé"), {type: "binary"})/
+    end
+
+    for {type, endianness, hex} <- [
+          {:utf16, nil, "006100e9"},
+          {:utf16, :big, "006100e9"},
+          {:utf16, :little, "6100e900"},
+          {:utf16, :native, "6100e900"},
+          {:utf32, nil, "00000061000000e9"},
+          {:utf32, :big, "00000061000000e9"},
+          {:utf32, :little, "61000000e9000000"},
+          {:utf32, :native, "61000000e9000000"}
+        ] do
+      test "from string type, #{type}, #{endianness || "default"} endianness" do
+        # <<"aé"::utf16>> and the like
+        endianness_modifiers =
+          if unquote(endianness), do: [endianness: unquote(endianness)], else: []
+
+        ir = %IR.BitstringSegment{
+          value: %IR.StringType{value: "aé"},
+          modifiers: [{:type, unquote(type)} | endianness_modifiers]
+        }
+
+        assert encode_ir(ir) ==
+                 ~s/Type.bitstringSegment(Type.bitstring("#{unquote(hex)}", "hex"), {type: "binary"})/
+      end
+    end
+
+    test "native endianness" do
+      # <<123::native>>
+      ir = %IR.BitstringSegment{
+        value: %IR.IntegerType{value: 123},
+        modifiers: [type: :integer, endianness: :native]
+      }
+
+      assert encode_ir(ir) ==
+               ~s/Type.bitstringSegment(Type.integer(123n), {type: "integer", endianness: "little"})/
     end
 
     test "from string type that is not valid UTF-8" do
