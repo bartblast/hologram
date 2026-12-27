@@ -277,16 +277,17 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   @doc false
   # Raises Hologram.CompileError when one of Mix's own compilers comes after :hologram in the given
-  # :compilers list of a project (nil for none). The first :hologram counts, since Mix runs a task
-  # once. A list without :hologram passes: live reload and the tests call the task on their own.
+  # :compilers list of a project (nil for none). Only the first entry of a compiler counts, since Mix
+  # runs a task once. A list without :hologram passes: live reload and the tests call the task on
+  # their own.
   @spec validate_compilers_order!(list(atom) | nil) :: :ok
   def validate_compilers_order!(compilers) do
     late_compilers =
       compilers
       |> List.wrap()
+      |> Enum.uniq()
       |> Enum.drop_while(&(&1 != :hologram))
       |> Enum.filter(&(&1 in Mix.compilers()))
-      |> Enum.uniq()
 
     if late_compilers != [] do
       raise Hologram.CompileError,

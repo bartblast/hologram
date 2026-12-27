@@ -3116,6 +3116,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert validate_compilers_order!(compilers) == :ok
     end
 
+    test "goes by the first of Mix's own compilers when it's listed twice" do
+      compilers = [:erlang, :elixir, :app, :hologram, :elixir]
+
+      assert validate_compilers_order!(compilers) == :ok
+    end
+
     test "passes without Hologram" do
       assert validate_compilers_order!([:erlang, :elixir, :app]) == :ok
     end
