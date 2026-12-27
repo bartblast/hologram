@@ -1474,6 +1474,21 @@ describe("RegexInterpreter", () => {
         );
       });
 
+      it("counts the bytes left from each start, not from the start of the subject", () => {
+        assert.isNull(matchUnicode("(aaa|b\\1?)\\C*", "ééb"));
+        assert.isNull(matchUnicode("(aaa|b\\1?)\\C*", "éba"));
+
+        assert.deepEqual(matchUnicode("(aaa|b\\1?)\\C*", "éb😀"), {
+          start: 1,
+          end: 4,
+        });
+
+        assert.deepEqual(matchUnicode("\\C{4}", "€€", {startPosition: 0.5}), {
+          start: 0.5,
+          end: 2,
+        });
+      });
+
       it("matches the rest of the character with items that match everything", () => {
         for (const item of [
           ".",

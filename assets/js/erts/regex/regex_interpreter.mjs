@@ -30,9 +30,9 @@ import {
 
 import {
   byteAt,
-  bytesLeft,
   characterEnd,
   isTorn,
+  lastPositionWithBytes,
   nextBytePosition,
   previousCharacterStart,
 } from "./regex_torn_positions.mjs";
@@ -252,6 +252,9 @@ export default class RegexInterpreter {
       unicode: opts.unicode === true || settings.unicode === true,
     };
 
+    // The last start with enough bytes left for a match, worked out when first needed
+    let lastStart = null;
+
     let neededPosition = -1;
     let start = startPosition;
 
@@ -268,7 +271,9 @@ export default class RegexInterpreter {
       // putMinimumLength(). Without unicode each character of the subject is one byte.
       if (
         subject.length - start < settings.minLength &&
-        (!state.unicode || bytesLeft(subject, start) < settings.minLength)
+        (!state.unicode ||
+          start >
+            (lastStart ??= lastPositionWithBytes(subject, settings.minLength)))
       ) {
         return null;
       }
