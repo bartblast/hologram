@@ -62,7 +62,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 45
-    name: Lib Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Lib Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
     strategy:
       fail-fast: false
       # Each supported Elixir version is tested against every Erlang/OTP major it supports
@@ -81,10 +81,11 @@ jobs:
       # - Elixir is pinned to its exact latest patch release. Erlang/OTP is written as the
       #   major.minor of its latest minor release, and setup-beam installs that minor's latest
       #   patch package, so CI can run a newer OTP patch release than .tool-versions.
-      # - Hologram builds without Node.js. Only the JavaScript tests and the apps that import npm
-      #   packages still use it, so we pin the latest LTS only, matching .tool-versions for
-      #   dev/prod/CI parity. Floor rationale: the Web Crypto API requires Node 19+, and a few JS
-      #   libs used by the JavaScript tests require Node 20+.
+      # - Node.js isn't in the matrix: the jobs that need it install the version in .tool-versions,
+      #   the latest LTS, for dev/prod/CI parity. Hologram builds without Node.js, and only the
+      #   JavaScript tests and the apps that import npm packages still use it. Floor rationale:
+      #   the Web Crypto API requires Node 19+, and a few JS libs used by the JavaScript tests
+      #   require Node 20+.
       # - Windows only smoke-tests the newest Elixir on the newest OTP: Windows failures are
       #   OS-specific (paths, shell), not Elixir- or OTP-version-specific, so Ubuntu carries full
       #   coverage.
@@ -94,19 +95,15 @@ jobs:
           - os: ubuntu-latest
             elixir: "1.19.7"
             otp: "28.5"
-            node: "24.13.0"
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "28.5"
-            node: "24.13.0"
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "29.2"
-            node: "24.13.0"
           - os: windows-2022
             elixir: "1.20.5"
             otp: "29.2"
-            node: "24.13.0"
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
@@ -128,7 +125,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version-file: .tool-versions
 
       ### LIB CHECKS ###
 
@@ -775,7 +772,7 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 25
-    name: Lib Checks on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Lib Checks on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
     strategy:
       fail-fast: false
       # Everything that inspects the codebase rather than running it gives the same answer on
@@ -790,9 +787,6 @@ jobs:
           - "1.20.5"
         otp:
           - "29.2"
-        node:
-          # Must match .tool-versions for dev/prod/CI parity.
-          - "24.13.0"
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
@@ -815,7 +809,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version-file: .tool-versions
 
       ### LIB CHECKS ###
 
@@ -954,7 +948,7 @@ jobs:
     runs-on: ubuntu-latest
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 35
-    name: Feature Tests (partition ${{ matrix.partition }}) on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Feature Tests (partition ${{ matrix.partition }}) on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
         working-directory: test/features
@@ -969,10 +963,6 @@ jobs:
         otp:
           # Run feature tests on latest pinned stable OTP version only
           - "29.2"
-        node:
-          # Run feature tests on latest LTS version only.
-          # Must match .tool-versions for dev/prod/CI parity.
-          - "24.13.0"
         # The suite is split across runners rather than run concurrently within one,
         # because a browser-driven suite is what exhausted a single runner before -
         # see the max_cases note in test/features/test/test_helper.exs. Each partition
@@ -1018,7 +1008,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version-file: .tool-versions
 
       # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
       # Sets HOLOGRAM_GIT for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
@@ -1195,7 +1185,7 @@ jobs:
         if: ${{ !cancelled() && steps.postgres-diagnostics.outputs.upload == 'true' }}
         uses: actions/upload-artifact@v7
         with:
-          name: database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
+          name: database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/diagnostics
 
       # Step: Archive the browser screenshots of tests that failed.
@@ -1204,7 +1194,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
-          name: fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}-partition-${{ matrix.partition }}
+          name: fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}-partition-${{ matrix.partition }}
           path: test/features/tmp/screenshots
 
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
@@ -1213,7 +1203,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || hashFiles('test/features/tmp/chromedriver/**/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
-          name: chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}-partition-${{ matrix.partition }}
+          name: chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-partition-${{ matrix.partition }}
           path: test/features/tmp/chromedriver
 
   feature_tests_https:
@@ -1224,7 +1214,7 @@ jobs:
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     timeout-minutes: 20
-    name: Feature Tests over HTTPS on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Feature Tests over HTTPS on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
         working-directory: test/features
@@ -1239,10 +1229,6 @@ jobs:
         otp:
           # Run feature tests on latest pinned stable OTP version only
           - "29.2"
-        node:
-          # Run feature tests on latest LTS version only.
-          # Must match .tool-versions for dev/prod/CI parity.
-          - "24.13.0"
     env:
       # Serves the app over TLS, where Chrome negotiates HTTP/2 - see config/test.exs.
       HOLOGRAM_FEATURE_TESTS_HTTPS: "1"
@@ -1267,7 +1253,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version-file: .tool-versions
 
       # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
       # Sets HOLOGRAM_GIT for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
@@ -1366,7 +1352,7 @@ jobs:
         if: ${{ !cancelled() && steps.postgres-diagnostics.outputs.upload == 'true' }}
         uses: actions/upload-artifact@v7
         with:
-          name: https-database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}-attempt-${{ github.run_attempt }}
+          name: https-database-diagnostics-${{ matrix.elixir }}-${{ matrix.otp }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/diagnostics
 
       # Step: Archive the browser screenshots of tests that failed.
@@ -1375,7 +1361,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
-          name: https-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: https-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/features/tmp/screenshots
 
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
@@ -1384,7 +1370,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || hashFiles('test/features/tmp/chromedriver/**/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
-          name: https-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: https-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/features/tmp/chromedriver
 
   cluster_tests:
@@ -2313,7 +2299,7 @@ jobs:
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     timeout-minutes: 25
-    name: Umbrella Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    name: Umbrella Tests on ubuntu-latest, Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     defaults:
       run:
         working-directory: test/umbrella
@@ -2328,10 +2314,6 @@ jobs:
         otp:
           # Run umbrella tests on latest pinned stable OTP version only
           - "29.2"
-        node:
-          # Run umbrella tests on latest LTS version only.
-          # Must match .tool-versions for dev/prod/CI parity.
-          - "24.13.0"
     env:
       IS_HIGHEST_MATRIX_COMBINATION: "true"
     steps:
@@ -2356,7 +2338,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version-file: .tool-versions
 
       # Step: Unpack the Hex package of the checked out Hologram, which the app uses as its dep.
       # Sets HOLOGRAM_GIT for Mix and HOLOGRAM_PACKAGE_HASH for the cache keys below.
@@ -2482,7 +2464,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
-          name: umbrella-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: umbrella-fail-screenshots-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/umbrella/apps/app_1/tmp/screenshots
 
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
@@ -2491,5 +2473,5 @@ jobs:
         if: ${{ !cancelled() && (failure() || hashFiles('test/umbrella/apps/app_1/tmp/chromedriver/**/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
-          name: umbrella-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: umbrella-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}
           path: test/umbrella/apps/app_1/tmp/chromedriver
