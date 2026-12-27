@@ -194,10 +194,7 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
   end
 
   # IMPORTANT!
-  # Keep consistent with:
-  # * guard tests in test/javascript/interpreter_test.mjs (asyncCase(), defineElixirFunction()
-  #   and guardDotOperator() sections)
-  # * feature tests in test/features/test/guards_test.exs
+  # Keep consistent with feature tests in test/features/test/guards_test.exs
   # Failing guards of with, try and comprehensions are covered in with_test.exs, try_test.exs
   # and comprehension_test.exs in test/features/test/control_flow.
   describe "guards" do
