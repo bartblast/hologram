@@ -861,6 +861,74 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       assert Kernel.inspect([1, 2, 3], limit: 2, pretty: true, width: 6) == "[1, 2,\n ...]"
     end
 
+    test "base option, prints integers in the base" do
+      for {base, positive, zero, negative} <- [
+            {:binary, "0b11111111", "0b0", "-0b11111111"},
+            {:decimal, "255", "0", "-255"},
+            {:hex, "0xFF", "0x0", "-0xFF"},
+            {:octal, "0o377", "0o0", "-0o377"}
+          ] do
+        assert Kernel.inspect(255, base: base) == positive
+        assert Kernel.inspect(0, base: base) == zero
+        assert Kernel.inspect(-255, base: base) == negative
+      end
+    end
+
+    test "base option, prints an integer past 2^53" do
+      assert Kernel.inspect(0x123456789ABCDEF01, base: :hex) == "0x123456789ABCDEF01"
+      assert Kernel.inspect(-0x123456789ABCDEF01, base: :hex) == "-0x123456789ABCDEF01"
+    end
+
+    test "base option, prints the bounds and the step of a range" do
+      assert Kernel.inspect(1..255, base: :hex) == "0x1..0xFF"
+      assert Kernel.inspect(255..-1//-16, base: :hex) == "0xFF..-0x1//-0x10"
+    end
+
+    test "base option, prints nested integers" do
+      assert Kernel.inspect([10, %{a: 11}, {12, <<200>>}], base: :hex) ==
+               "[0xA, %{a: 0xB}, {0xC, <<0xC8>>}]"
+    end
+
+    test "base option, prints the bytes of a binary" do
+      assert Kernel.inspect(<<200, 1>>, base: :binary) == "<<0b11001000, 0b1>>"
+      assert Kernel.inspect(<<200, 1>>, base: :decimal) == "<<200, 1>>"
+      assert Kernel.inspect(<<200, 1>>, base: :hex) == "<<0xC8, 0x1>>"
+      assert Kernel.inspect(<<200, 1>>, base: :octal) == "<<0o310, 0o1>>"
+    end
+
+    test "base option, prints the leftover bits of a bitstring, and their size in decimal" do
+      assert Kernel.inspect(<<200, 85::size(7)>>, base: :hex) == "<<0xC8, 0x55::size(7)>>"
+      assert Kernel.inspect(<<3::size(2)>>, base: :binary) == "<<0b11::size(2)>>"
+    end
+
+    test "base option, prints a string as bytes, unless :decimal" do
+      assert Kernel.inspect("aé", base: :hex) == "<<0x61, 0xC3, 0xA9>>"
+      assert Kernel.inspect("", base: :hex) == "<<>>"
+      assert Kernel.inspect("aé", base: :decimal) == ~s'"aé"'
+      assert Kernel.inspect("", base: :decimal) == ~s'""'
+    end
+
+    test "base option, doesn't change floats and charlists" do
+      assert Kernel.inspect(10.0, base: :hex) == "10.0"
+      assert Kernel.inspect(~c"abc", base: :hex) == ~s'~c"abc"'
+    end
+
+    test "base option, with limit" do
+      assert Kernel.inspect([14, 15, 16], base: :hex, limit: 2) == "[0xE, 0xF, ...]"
+      assert Kernel.inspect("abc", base: :hex, limit: 2) == "<<0x61, 0x62, ...>>"
+
+      # The bytes of a string count against the limit, but an empty one takes nothing of it
+      assert Kernel.inspect(["abc", 1, 2], base: :hex, limit: 5) ==
+               "[<<0x61, 0x62, 0x63>>, 0x1, ...]"
+
+      assert Kernel.inspect(["", 1, 2], base: :hex, limit: 2) == "[<<>>, 0x1, ...]"
+    end
+
+    test "base option, with pretty and width" do
+      assert Kernel.inspect(["abc", <<200>>], base: :hex, pretty: true, width: 16) ==
+               "[\n  <<0x61, 0x62,\n    0x63>>,\n  <<0xC8>>\n]"
+    end
+
     test "custom_options option, any truthy sort_maps sorts" do
       term = %{__struct__: 2, __exception__: 1}
 
@@ -914,6 +982,33 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       assert Kernel.inspect(1, limit: wrap_term(:abc)) == "1"
       assert Kernel.inspect([], limit: wrap_term(:abc)) == "[]"
       assert Kernel.inspect("abc", limit: wrap_term(:abc)) == ~s'"abc"'
+    end
+
+    test "refused options, raises CaseClauseError if the base is unknown and an integer or a byte is printed" do
+      for base <- [:abc, 16], term <- [1, [1], 1..2, <<255>>, <<3::size(2)>>, "abc"] do
+        assert_error CaseClauseError, build_case_clause_error_msg(base), fn ->
+          Kernel.inspect(term, base: wrap_term(base))
+        end
+      end
+    end
+
+    test "refused options, doesn't read the base when no integer or byte is printed" do
+      base = wrap_term(:abc)
+
+      assert Kernel.inspect(:abc, base: base) == ":abc"
+      assert Kernel.inspect("", base: base) == "<<>>"
+      assert Kernel.inspect([1], base: base, limit: 0) == "[...]"
+      assert Kernel.inspect("abc", base: base, limit: 0) == "<<...>>"
+      assert Kernel.inspect(<<3::size(2)>>, base: base, limit: 0) == "<<...>>"
+
+      # An empty binary doesn't read the limit either
+      assert Kernel.inspect("", base: base, limit: wrap_term(:abc)) == "<<>>"
+    end
+
+    test "refused options, raises for the base before the limit, bitstring" do
+      assert_error CaseClauseError, build_case_clause_error_msg(:abc), fn ->
+        Kernel.inspect(<<255, 254>>, base: wrap_term(:abc), limit: wrap_term(:abc))
+      end
     end
 
     test "refused options, raises CaseClauseError if pretty isn't a boolean" do

@@ -8033,6 +8033,154 @@ describe("Interpreter", () => {
       });
     });
 
+    describe("base option", () => {
+      const inspectInBase = (term, base, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries({base: Type.atom(base), ...opts}).map(
+              ([name, value]) => [Type.atom(name), value],
+            ),
+          ),
+        );
+
+      const integers = (...values) =>
+        values.map((value) => Type.integer(value));
+
+      it("prints integers in the base", () => {
+        for (const [base, positive, zero, negative] of [
+          ["binary", "0b11111111", "0b0", "-0b11111111"],
+          ["decimal", "255", "0", "-255"],
+          ["hex", "0xFF", "0x0", "-0xFF"],
+          ["octal", "0o377", "0o0", "-0o377"],
+        ]) {
+          assert.equal(inspectInBase(Type.integer(255), base), positive);
+          assert.equal(inspectInBase(Type.integer(0), base), zero);
+          assert.equal(inspectInBase(Type.integer(-255), base), negative);
+        }
+      });
+
+      it("prints an integer past 2^53", () => {
+        assert.equal(
+          inspectInBase(Type.integer(0x123456789abcdef01n), "hex"),
+          "0x123456789ABCDEF01",
+        );
+
+        assert.equal(
+          inspectInBase(Type.integer(-0x123456789abcdef01n), "hex"),
+          "-0x123456789ABCDEF01",
+        );
+      });
+
+      it("prints the bounds and the step of a range", () => {
+        assert.equal(inspectInBase(Type.range(1, 255, 1), "hex"), "0x1..0xFF");
+
+        assert.equal(
+          inspectInBase(Type.range(255, -1, -16), "hex"),
+          "0xFF..-0x1//-0x10",
+        );
+      });
+
+      it("prints nested integers", () => {
+        const term = Type.list([
+          Type.integer(10),
+          Type.map([[Type.atom("a"), Type.integer(11)]]),
+          Type.tuple([Type.integer(12), Bitstring.fromBytes([200])]),
+        ]);
+
+        assert.equal(
+          inspectInBase(term, "hex"),
+          "[0xA, %{a: 0xB}, {0xC, <<0xC8>>}]",
+        );
+      });
+
+      it("prints the bytes of a binary", () => {
+        const term = Bitstring.fromBytes([200, 1]);
+
+        assert.equal(inspectInBase(term, "binary"), "<<0b11001000, 0b1>>");
+        assert.equal(inspectInBase(term, "decimal"), "<<200, 1>>");
+        assert.equal(inspectInBase(term, "hex"), "<<0xC8, 0x1>>");
+        assert.equal(inspectInBase(term, "octal"), "<<0o310, 0o1>>");
+      });
+
+      it("prints the leftover bits of a bitstring, and their size in decimal", () => {
+        // <<200, 85::size(7)>>
+        const term = Type.bitstring([
+          1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1,
+        ]);
+
+        assert.equal(inspectInBase(term, "hex"), "<<0xC8, 0x55::size(7)>>");
+
+        assert.equal(
+          inspectInBase(Type.bitstring([1, 1]), "binary"),
+          "<<0b11::size(2)>>",
+        );
+      });
+
+      it("prints a string as bytes, unless :decimal", () => {
+        assert.equal(
+          inspectInBase(Type.bitstring("aé"), "hex"),
+          "<<0x61, 0xC3, 0xA9>>",
+        );
+
+        assert.equal(inspectInBase(Type.bitstring(""), "hex"), "<<>>");
+        assert.equal(inspectInBase(Type.bitstring("aé"), "decimal"), '"aé"');
+        assert.equal(inspectInBase(Type.bitstring(""), "decimal"), '""');
+      });
+
+      it("doesn't change floats and charlists", () => {
+        assert.equal(inspectInBase(Type.float(10.0), "hex"), "10.0");
+        assert.equal(inspectInBase(Type.charlist("abc"), "hex"), '~c"abc"');
+      });
+
+      it("with limit", () => {
+        const binary = Type.bitstring("abc");
+        const limit = Type.integer(2);
+
+        assert.equal(
+          inspectInBase(Type.list(integers(14, 15, 16)), "hex", {limit}),
+          "[0xE, 0xF, ...]",
+        );
+
+        assert.equal(
+          inspectInBase(binary, "hex", {limit}),
+          "<<0x61, 0x62, ...>>",
+        );
+
+        // The bytes of a string count against the limit, but an empty one takes nothing of it
+        assert.equal(
+          inspectInBase(Type.list([binary, ...integers(1, 2)]), "hex", {
+            limit: Type.integer(5),
+          }),
+          "[<<0x61, 0x62, 0x63>>, 0x1, ...]",
+        );
+
+        assert.equal(
+          inspectInBase(
+            Type.list([Type.bitstring(""), ...integers(1, 2)]),
+            "hex",
+            {limit},
+          ),
+          "[<<>>, 0x1, ...]",
+        );
+      });
+
+      it("with pretty and width", () => {
+        const term = Type.list([
+          Type.bitstring("abc"),
+          Bitstring.fromBytes([200]),
+        ]);
+
+        assert.equal(
+          inspectInBase(term, "hex", {
+            pretty: Type.boolean(true),
+            width: Type.integer(16),
+          }),
+          "[\n  <<0x61, 0x62,\n    0x63>>,\n  <<0xC8>>\n]",
+        );
+      });
+    });
+
     describe("custom_options option", () => {
       const inspectSorted = (sortMaps) =>
         Interpreter.inspect(
@@ -8140,6 +8288,62 @@ describe("Interpreter", () => {
         assert.equal(inspectWith(Type.integer(1), opts), "1");
         assert.equal(inspectWith(Type.list(), opts), "[]");
         assert.equal(inspectWith(Type.bitstring("abc"), opts), '"abc"');
+      });
+
+      it("raises CaseClauseError if the base is unknown and an integer or a byte is printed", () => {
+        for (const base of [Type.atom("abc"), Type.integer(16)]) {
+          for (const term of [
+            Type.integer(1),
+            list,
+            Type.range(1, 2, 1),
+            Bitstring.fromBytes([255]),
+            Type.bitstring([1, 1]),
+            Type.bitstring("abc"),
+          ]) {
+            assertBoxedError(
+              () => inspectWith(term, {base}),
+              "CaseClauseError",
+              buildCaseClauseErrorMsg(base),
+            );
+          }
+        }
+      });
+
+      it("doesn't read the base when no integer or byte is printed", () => {
+        const base = Type.atom("abc");
+        const limit = Type.integer(0);
+
+        assert.equal(inspectWith(Type.atom("abc"), {base}), ":abc");
+        assert.equal(inspectWith(Type.bitstring(""), {base}), "<<>>");
+        assert.equal(inspectWith(list, {base, limit}), "[...]");
+
+        assert.equal(
+          inspectWith(Type.bitstring("abc"), {base, limit}),
+          "<<...>>",
+        );
+
+        assert.equal(
+          inspectWith(Type.bitstring([1, 1]), {base, limit}),
+          "<<...>>",
+        );
+
+        // An empty binary doesn't read the limit either
+        assert.equal(
+          inspectWith(Type.bitstring(""), {base, limit: Type.atom("abc")}),
+          "<<>>",
+        );
+      });
+
+      it("raises for the base before the limit, bitstring", () => {
+        assertBoxedError(
+          () =>
+            inspectWith(Bitstring.fromBytes([255, 254]), {
+              base: Type.atom("abc"),
+              limit: Type.atom("abc"),
+            }),
+          "CaseClauseError",
+          buildCaseClauseErrorMsg(Type.atom("abc")),
+        );
       });
 
       it("raises CaseClauseError if pretty isn't a boolean", () => {

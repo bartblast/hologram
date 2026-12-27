@@ -16,6 +16,14 @@ import Utils from "./utils.mjs";
 // dot-separated segments, each starting with an uppercase letter.
 const ALIAS_REGEX = /^Elixir(\.[A-Z][a-zA-Z0-9_]*)*$/;
 
+// The radix and the prefix of each value of the base option.
+const INTEGER_BASES = new Map([
+  ["binary", {prefix: "0b", radix: 2}],
+  ["decimal", {prefix: "", radix: 10}],
+  ["hex", {prefix: "0x", radix: 16}],
+  ["octal", {prefix: "0o", radix: 8}],
+]);
+
 // The characters printable text shows as an escape sequence instead of itself:
 // the control characters that have a letter escape, and the quote and backslash
 // that would otherwise close or escape the literal. Anything the regex below
@@ -106,15 +114,17 @@ export default class Inspector {
 
   // Returns the document of a bitstring with what is left of the limit. A string takes nothing of
   // the limit, the bytes of any other bitstring count against it.
-  // Based on Inspect.BitString.inspect_bitstring/2
-  static #bitstringDoc(term, limit) {
-    if (Bitstring.isPrintableText(term)) {
+  // Based on Inspect.BitString.inspect/2
+  static #bitstringDoc(term, limit, {base}) {
+    if (Bitstring.isPrintableText(term) && Type.atomText(base) === "decimal") {
       const text = Inspector.#escapeText(Bitstring.cachedText(term));
 
       return {doc: Type.bitstring(`"${text}"`), limit};
     }
 
-    Inspector.#assertNumericLimit(limit);
+    if (Bitstring.isEmpty(term)) {
+      return {doc: Type.bitstring("<<>>"), limit};
+    }
 
     const bytes = Bitstring.toBytes(term);
 
@@ -122,16 +132,23 @@ export default class Inspector {
     const isCut = Number.isInteger(limit) && limit >= 0 && limit < bytes.length;
 
     const shownBytes = isCut ? bytes.subarray(0, limit) : bytes;
-    const itemTexts = Array.from(shownBytes, String);
     const leftoverBitCount = Bitstring.leftoverBitCount(term);
+
+    const itemTexts = Array.from(shownBytes, (byte) =>
+      Inspector.#integerText(byte, base),
+    );
+
+    // Elixir prints a byte before it subtracts from the limit, so a refused base raises first
+    Inspector.#assertNumericLimit(limit);
 
     if (isCut) {
       itemTexts.push("...");
     } else if (leftoverBitCount > 0) {
-      const leftoverBits = Number(itemTexts.at(-1)) >>> (8 - leftoverBitCount);
+      const leftoverBits = bytes.at(-1) >>> (8 - leftoverBitCount);
+      const leftoverText = Inspector.#integerText(leftoverBits, base);
 
       itemTexts[itemTexts.length - 1] =
-        `${leftoverBits}::size(${leftoverBitCount})`;
+        `${leftoverText}::size(${leftoverBitCount})`;
     }
 
     const itemsDoc = Inspector.#joinDocs(
@@ -342,6 +359,21 @@ export default class Inspector {
     }
   }
 
+  // Spells a JS integer, a number or a BigInt, in the given base. The minus goes before the prefix.
+  // Based on Inspect.Integer.inspect/2
+  static #integerText(value, base) {
+    const integerBase = INTEGER_BASES.get(Type.atomText(base));
+
+    if (integerBase === undefined) {
+      Interpreter.raiseCaseClauseError(base);
+    }
+
+    const {prefix, radix} = integerBase;
+    const text = value.toString(radix).toUpperCase();
+
+    return value < 0 ? `-${prefix}${text.slice(1)}` : `${prefix}${text}`;
+  }
+
   // Mirrors Inspect.List.keyword?/1: an alias key keeps the whole map in the
   // "key => value" form, since Foo: would read as the atom :Foo, not Foo.
   static #isAtomKeyMapPairs(pairs) {
@@ -437,14 +469,16 @@ export default class Inspector {
   }
 
   // Returns the document of a term, other than a bitstring, that is printed as a whole.
-  static #leafDoc(term) {
+  static #leafDoc(term, {base}) {
     // Cases ordered by expected frequency (most common first)
     switch (Type.typeOf(term)) {
       case "atom":
         return Type.bitstring(Inspector.inspectAtom(term));
 
       case "integer":
-        return Type.bitstring(Type.integerToBigInt(term).toString());
+        return Type.bitstring(
+          Inspector.#integerText(Type.integerToBigInt(term), base),
+        );
 
       case "list":
         return Type.bitstring(Inspector.#inspectLeafList(term));
@@ -578,10 +612,12 @@ export default class Inspector {
   // Returns the options the printer reads. The last one with a given key counts, and the unknown
   // ones are ignored. The limit is a JS number, or the term itself when it isn't one: Elixir
   // compares the limit with 0 and raises only when it subtracts from it. A float is moved to half
-  // below the next integer, which shows as many items and stays distinct from an integer limit.
+  // below the next integer, which shows as many items and stays distinct from an integer limit. The
+  // base isn't checked: Elixir raises for it only when it prints an integer or a byte.
   // Based on Inspect.Opts.new/1, Kernel.inspect/2 and IO.inspect/3
   static #parseOptions(opts, followsWidthAlways) {
     const values = {
+      base: Type.atom("decimal"),
       custom_options: Type.list(),
       limit: Type.integer(Config.inspectLimit()),
       pretty: Type.boolean(false),
@@ -625,6 +661,7 @@ export default class Inspector {
     }
 
     return {
+      base: values.base,
       customOptions: values.custom_options,
       limit,
       width:
@@ -685,8 +722,11 @@ export default class Inspector {
       if (generator === null) {
         result =
           Type.typeOf(request.term) === "bitstring"
-            ? Inspector.#bitstringDoc(request.term, request.limit)
-            : {doc: Inspector.#leafDoc(request.term), limit: request.limit};
+            ? Inspector.#bitstringDoc(request.term, request.limit, options)
+            : {
+                doc: Inspector.#leafDoc(request.term, options),
+                limit: request.limit,
+              };
       } else {
         generators.push(generator);
       }
