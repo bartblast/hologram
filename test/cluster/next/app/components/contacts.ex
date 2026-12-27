@@ -14,7 +14,9 @@ defmodule HologramClusterTests.Components.Contacts do
   end
 
   def action(:add, _params, component) do
-    DB.create!(Contact.new(%{display_name: "Ann Lee"}))
+    %{display_name: "Ann Lee"}
+    |> Contact.new()
+    |> DB.create!()
 
     component
   end
