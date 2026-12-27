@@ -17,6 +17,8 @@ defmodule HologramSyncTests.Entities.Board do
   allow :read,
     when: archived == false and any(member <- space.members, member.user_id == user_id())
 
+  allow :read_roles, to: :viewer
+
   allow :update,
     as: :rename,
     only: [name],

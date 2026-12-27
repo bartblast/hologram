@@ -164,7 +164,7 @@ defmodule HologramSyncTests.Consistency.Model do
   defp readable_row?(_state, nil, _type, _id, _row), do: false
 
   defp readable_row?(state, user_id, Board, id, row) do
-    MapSet.member?(state.grants, {user_id, id}) or MapSet.member?(state.grants, {user_id, :all}) or
+    viewer?(state, user_id, id) or
       (row["archived"] == false and member?(state, row["space_id"], user_id))
   end
 
@@ -178,13 +178,18 @@ defmodule HologramSyncTests.Consistency.Model do
     |> Enum.all?(fn {_id, block} -> block["notice_id"] != id or block["user_id"] != user_id end)
   end
 
+  # A grant on a board is read by its holder and by the board's viewers, a type-wide one by its
+  # holder alone, other type-wide viewers left out.
+  defp readable_row?(state, user_id, RoleGrant, _id, row) do
+    row["user_id"] == user_id or
+      (row["entity_id"] != nil and viewer?(state, user_id, row["entity_id"]))
+  end
+
   defp readable_row?(state, user_id, Space, id, _row), do: member?(state, id, user_id)
 
   defp readable_row?(_state, user_id, User, id, _row), do: id == user_id
 
-  # No type here has an `allow :read_roles` line, so a grant is read by its holder alone.
-  defp readable_row?(_state, user_id, type, _id, row)
-       when type in [NoticeBlock, RoleGrant, SpaceMember] do
+  defp readable_row?(_state, user_id, type, _id, row) when type in [NoticeBlock, SpaceMember] do
     row["user_id"] == user_id
   end
 
@@ -239,6 +244,11 @@ defmodule HologramSyncTests.Consistency.Model do
   end
 
   defp tags_table, do: DB.join_table_name(Card, :tags)
+
+  defp viewer?(state, user_id, board_id) do
+    MapSet.member?(state.grants, {user_id, board_id}) or
+      MapSet.member?(state.grants, {user_id, :all})
+  end
 
   defp wire_fields(type, entity) do
     type

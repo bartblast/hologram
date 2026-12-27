@@ -856,6 +856,51 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     assert Client.failures(client) == []
   end
 
+  test "a client receives another viewer's grant once granted the role and drops both on revoke",
+       %{users: [_member, viewer, _wide_viewer, outsider]} do
+    client = start_client(outsider.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, outsider.id, 5_000) == :ok
+    assert Client.store(client)[RoleGrant] == %{}
+
+    [board] = read_where(Board, :name, "archived")
+    Auth.grant_role(outsider, :viewer, board)
+
+    assert Checks.await_converged(client, outsider.id, 5_000) == :ok
+    assert grant_holders(client) == Enum.sort([outsider.id, viewer.id])
+
+    Auth.revoke_role(outsider, :viewer, board)
+
+    assert Checks.await_converged(client, outsider.id, 5_000) == :ok
+    assert Client.store(client)[RoleGrant] == %{}
+    assert resync_reasons(client) == []
+    assert Client.failures(client) == []
+  end
+
+  test "a client whose user lost a role while it was away drops the other viewer's grant too", %{
+    users: [_member, viewer, _wide_viewer, outsider]
+  } do
+    [board] = read_where(Board, :name, "archived")
+    Auth.grant_role(outsider, :viewer, board)
+
+    client = start_client(outsider.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, outsider.id, 5_000) == :ok
+    assert grant_holders(client) == Enum.sort([outsider.id, viewer.id])
+
+    Client.cut(client)
+    Auth.revoke_role(outsider, :viewer, board)
+    Client.connect(client)
+
+    assert Checks.await_converged(client, outsider.id, 5_000) == :ok
+    assert Client.store(client)[RoleGrant] == %{}
+    assert {"keep_hashed", wire_type(RoleGrant)} in received_ops(client)
+    assert resync_reasons(client) == []
+    assert Client.failures(client) == []
+  end
+
   # Once the type-wide grant is gone, the replay names the card only by the keep list.
   test "a client cut inside a batch drops a pair naming a row a grant had reached", %{
     users: [_member, _viewer, _wide_viewer, outsider]
@@ -1229,6 +1274,14 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     %{replica_id: replica_id} = Client.batches(client)
 
     {client, board, card, replica_id}
+  end
+
+  defp grant_holders(client) do
+    client
+    |> Client.store()
+    |> Map.fetch!(RoleGrant)
+    |> Enum.map(fn {_id, grant} -> grant["user_id"] end)
+    |> Enum.sort()
   end
 
   defp landings_since(client, landed) do

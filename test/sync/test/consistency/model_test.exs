@@ -6,12 +6,16 @@ defmodule HologramSyncTests.Consistency.ModelTest do
   import Hologram.Test, only: [as_user: 2]
   import HologramSyncTests.Helpers
 
+  alias Hologram.Auth
+  alias Hologram.Auth.RoleGrant
   alias Hologram.DB
   alias Hologram.Sync.Fill
   alias Hologram.Sync.WireData
   alias HologramSyncTests.Consistency.Model
+  alias HologramSyncTests.Entities.Board
   alias HologramSyncTests.Entities.Card
   alias HologramSyncTests.Entities.Tag
+  alias HologramSyncTests.Entities.User
 
   setup do
     truncate_tables()
@@ -56,6 +60,50 @@ defmodule HologramSyncTests.Consistency.ModelTest do
         end)
 
       assert expected == read, "#{user.name} is given other #{inspect(type)} #{set}"
+    end
+  end
+
+  test "a board's viewers read each other's grants, and a type-wide grant only its holder", %{
+    users: [_member, viewer, wide_viewer, outsider]
+  } do
+    [other_viewer, other_wide_viewer] =
+      Enum.map(~w(other_viewer other_wide_viewer), &create!(User, name: &1))
+
+    [board] =
+      Board
+      |> DB.read()
+      |> Enum.filter(&(&1.name == "archived"))
+
+    Auth.grant_role(other_viewer, :viewer, board)
+    Auth.grant_role(other_wide_viewer, :viewer, Board)
+
+    [viewer_grant, other_viewer_grant] =
+      Enum.map([viewer, other_viewer], &RoleGrant.derive_id(&1.id, Board, board.id, :viewer))
+
+    [wide_grant, other_wide_grant] =
+      Enum.map([wide_viewer, other_wide_viewer], &RoleGrant.derive_id(&1.id, Board, nil, :viewer))
+
+    on_board = [viewer_grant, other_viewer_grant]
+    state = Model.snapshot()
+
+    for {user, grants} <- [
+          {viewer, on_board},
+          {other_viewer, on_board},
+          {wide_viewer, [wide_grant | on_board]},
+          {other_wide_viewer, [other_wide_grant | on_board]},
+          {outsider, []}
+        ] do
+      expected =
+        state
+        |> Model.expected(user.id)
+        |> Map.fetch!(RoleGrant)
+        |> Map.keys()
+        |> Enum.sort()
+
+      read = as_user(user, fn -> ids(DB.read(RoleGrant)) end)
+
+      assert expected == Enum.sort(grants), "#{user.name} is expected to read other grants"
+      assert read == expected, "#{user.name} reads other grants"
     end
   end
 

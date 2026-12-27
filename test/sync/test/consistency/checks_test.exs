@@ -668,6 +668,56 @@ defmodule HologramSyncTests.Consistency.ChecksTest do
       assert Checks.below_final([view], [created, granted, floor], @member, 20) == []
     end
 
+    # The grant is another user's, on a board a type-wide grant lets the member view.
+    test "passes a grant a type-wide grant above the limit lets its user read" do
+      grant = %{"entity_id" => "b-1", "user_id" => "u-2"}
+
+      state =
+        []
+        |> card_state()
+        |> put_in([:rows, RoleGrant], %{"g-1" => grant})
+        |> put_in([:seqs, RoleGrant], %{"g-1" => {5, 5}})
+
+      granted = %{
+        after_lock_at: 0,
+        committed_at: 1,
+        max_seq: 5,
+        min_seq: 5,
+        ops: ["grant_viewer u-2 b-1"],
+        state: state
+      }
+
+      wide_state = %{state | grants: MapSet.new([{@member, :all}])}
+
+      granted_wide = %{
+        after_lock_at: 2,
+        committed_at: 4,
+        max_seq: 20,
+        min_seq: 20,
+        ops: ["grant_wide #{@member}"],
+        state: wide_state
+      }
+
+      floor = %{
+        after_lock_at: 3,
+        committed_at: 5,
+        max_seq: 7,
+        min_seq: 7,
+        ops: ["create_tag t-1 t-1"],
+        state: wide_state
+      }
+
+      view = %{at: 20, finals: %{RoleGrant => 10}, rows: %{RoleGrant => %{}}}
+
+      assert Checks.below_final([view], [granted, granted_wide, floor], @member, 20) == []
+
+      # Naming another user, the type-wide grant explains nothing.
+      elsewhere = %{granted_wide | ops: ["grant_wide u-3"]}
+
+      assert [%{id: "g-1", problem: :missing, type: RoleGrant}] =
+               Checks.below_final([view], [granted, elsewhere, floor], @member, 20)
+    end
+
     test "judges a row a commit above the limit names only its user beside" do
       created = %{
         after_lock_at: 0,
