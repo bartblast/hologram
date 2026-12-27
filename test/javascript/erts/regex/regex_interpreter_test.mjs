@@ -147,6 +147,29 @@ describe("RegexInterpreter", () => {
     });
 
     describe("backreferences", () => {
+      it("doesn't start with fewer characters left than PCRE2 thinks a match has", () => {
+        assert.isNull(match("(aa|b\\1?)", "b"));
+        assert.isNull(match("(aa|b\\1?)", "xb"));
+        assert.isNull(match("(aa|b\\1?)", "b", {anchored: true}));
+        assert.isNull(match("(aa|b\\1?)", "b", {notempty: true}));
+        assert.isNull(match("(aa|b\\1?)", "bb", {startPosition: 1}));
+        assert.deepEqual(match("(aa|b\\1?)", "bb"), {start: 0, end: 1});
+
+        assert.deepEqual(match("(aa|b\\1?)", "b", {no_start_optimize: true}), {
+          start: 0,
+          end: 1,
+        });
+      });
+
+      it("counts the characters left in bytes with unicode only", () => {
+        assert.isNull(match("(aa|é\\1?)", "é"));
+
+        assert.deepEqual(match("(aa|é\\1?)", "é", {unicode: true}), {
+          start: 0,
+          end: 1,
+        });
+      });
+
       it("matches captured text", () => {
         assert.deepEqual(match("(a)\\1", "aa"), {start: 0, end: 2});
       });
@@ -649,6 +672,153 @@ describe("RegexInterpreter", () => {
         assert.deepEqual(match("(?<=(?=ab)a)b", "ab"), {start: 1, end: 2});
       });
 
+      it("matches a lookbehind near the subject start", () => {
+        assert.deepEqual(match("(?<=a{1,3})b", "ab"), {start: 1, end: 2});
+        assert.isNull(match("(?<=a{2})b", "ab"));
+        assert.isNull(match("(?<=a{2,3})b", "ab"));
+      });
+
+      it("matches a lookbehind longer than 510 characters", () => {
+        const subject = `x${"a".repeat(600)}b`;
+
+        assert.deepEqual(match("(?<=xa{600})b", subject), {
+          start: 601,
+          end: 602,
+        });
+      });
+
+      it("doesn't try the starts that a lookbehind can't have", () => {
+        const manyChars = `${"a".repeat(600)}b`;
+        const manyMatches = `${"ab".repeat(20000)}aab`;
+
+        assert.deepEqual(match("(?<=a{100})b", manyChars), {
+          start: 600,
+          end: 601,
+        });
+
+        assert.deepEqual(matchFull("(?<=(a)\\1)b", manyMatches), {
+          start: 40002,
+          end: 40003,
+          captures: [null, {start: 40000, end: 40001}],
+        });
+      });
+
+      it("goes back by whole characters at each position in unicode mode", () => {
+        const opts = {unicode: true};
+
+        assert.deepEqual(match("(?<=.{3})[bc]", "é😀b😀c", opts), {
+          start: 6,
+          end: 7,
+        });
+
+        assert.deepEqual(match("(?<=^😀a.{0,2})b", "😀a😀b", opts), {
+          start: 5,
+          end: 6,
+        });
+
+        assert.deepEqual(match("(?<=bé)c", "😀béc", opts), {start: 4, end: 5});
+        assert.isNull(match("(?<=b)b", "aab", opts));
+        assert.deepEqual(match("b(?<=ab)", "bcab", opts), {start: 3, end: 4});
+      });
+
+      it("tries the branches of a lookbehind in order", () => {
+        assert.deepEqual(matchFull("(?<=(a)|(ba))c", "bac"), {
+          start: 2,
+          end: 3,
+          captures: [null, {start: 1, end: 2}, null],
+        });
+
+        assert.deepEqual(matchFull("(?<=(ba)|(a))c", "bac"), {
+          start: 2,
+          end: 3,
+          captures: [null, {start: 0, end: 2}, null],
+        });
+      });
+
+      it("tries the longest length of a lookbehind branch first", () => {
+        for (const source of ["(?<=(a|ba))c", "(?<=(b??a))c"]) {
+          assert.deepEqual(matchFull(source, "bac"), {
+            start: 2,
+            end: 3,
+            captures: [null, {start: 0, end: 2}],
+          });
+        }
+      });
+
+      it("lets a later (*THEN) go on inside a non-atomic lookahead", () => {
+        assert.deepEqual(match("a??(?*a)(*THEN)ab", "aab"), {start: 0, end: 3});
+        assert.deepEqual(match("(?:(?*)(*THEN)x)?b", "ab"), {start: 1, end: 2});
+      });
+
+      it("backtracks into the starts of a non-atomic lookbehind", () => {
+        assert.deepEqual(matchFull("(?<*(b??a))c\\1b", "bacbab"), {
+          start: 2,
+          end: 6,
+          captures: [null, {start: 0, end: 2}],
+        });
+
+        assert.deepEqual(matchFull("(?<*(a)|(ba))c\\2", "bacba"), {
+          start: 2,
+          end: 5,
+          captures: [null, null, {start: 0, end: 2}],
+        });
+      });
+
+      it("skips to the next branch of a lookbehind with (*THEN)", () => {
+        for (const source of [
+          "(?<=a(*THEN)x|(ba))c",
+          "(?<=b?a(*THEN)x|(ba))c",
+        ]) {
+          assert.deepEqual(matchFull(source, "bac"), {
+            start: 2,
+            end: 3,
+            captures: [null, {start: 0, end: 2}],
+          });
+        }
+      });
+
+      it("applies an option set in a lookbehind branch to the next ones", () => {
+        assert.deepEqual(match("(?<=(?i)A|B)c", "bc"), {start: 1, end: 2});
+      });
+
+      it("doesn't check where a fixed-length lookbehind ends", () => {
+        assert.deepEqual(match("(z)?(?<=(?(1)ab))c", "qqc"), {
+          start: 2,
+          end: 3,
+        });
+
+        assert.isNull(match("(z)?(?<=(?(1)ab))c", "qc"));
+      });
+
+      it("matches a lookbehind without lengths forward", () => {
+        const source = "(?<=(?(DEFINE)(?<n>(?<=ab))))(?&n)ab";
+
+        assert.deepEqual(match(source, "xab"), {start: 1, end: 3});
+      });
+
+      it("goes back by whole characters in unicode mode", () => {
+        const opts = {unicode: true};
+
+        assert.deepEqual(match("(?<=.{2})b", "😀😀b", opts), {
+          start: 4,
+          end: 5,
+        });
+
+        assert.isNull(match("(?<=.{3})b", "😀😀b", opts));
+
+        assert.deepEqual(matchFull("(?<=(.{1,2}?))b", "a😀😀b", opts), {
+          start: 5,
+          end: 6,
+          captures: [null, {start: 1, end: 5}],
+        });
+
+        assert.deepEqual(matchFull("(?<=(😀|x😀))b", "a😀b", opts), {
+          start: 3,
+          end: 4,
+          captures: [null, {start: 1, end: 3}],
+        });
+      });
+
       it("matches non-atomic lookahead", () => {
         assert.deepEqual(match("(?*a)a", "a"), {start: 0, end: 1});
       });
@@ -670,6 +840,105 @@ describe("RegexInterpreter", () => {
       it("keeps \\K applied from inside an option scope", () => {
         assert.deepEqual(match("(?i)a\\Kb", "ab"), {start: 1, end: 2});
       });
+
+      it("discards \\K from an abandoned atomic group", () => {
+        assert.deepEqual(match("(?>a\\Kb)c|ab", "ab"), {start: 0, end: 2});
+        assert.deepEqual(match("(?:a\\K)++b|ac", "ac"), {start: 0, end: 2});
+      });
+
+      it("discards \\K from an abandoned lookaround", () => {
+        assert.deepEqual(match("(a\\K){0}(?=(?1))x|ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(match("(a\\K){0}(?*(?1))x|ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(match("(a\\K){0}a(?<=(?1))x|ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+      });
+
+      it("keeps \\K run in a positive lookaround", () => {
+        assert.deepEqual(match("(a\\K){0}(?=(?1))ab", "ab"), {
+          start: 1,
+          end: 2,
+        });
+      });
+
+      it("discards \\K run in a negative lookaround", () => {
+        assert.deepEqual(match("(a\\K){0}(?!(?1))x|ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(match("(a\\K){0}(?!(?!(?1)))ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+      });
+
+      it("discards \\K run in an assertion condition", () => {
+        assert.deepEqual(match("(a\\K){0}(?(?=(?1))ab|x)", "ab"), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(match("(a\\K){0}(?(?!(?1))x|ab)", "ab"), {
+          start: 0,
+          end: 2,
+        });
+      });
+
+      it("keeps \\K run in a non-atomic lookaround before a later (*ACCEPT)", () => {
+        assert.deepEqual(match("(a\\K){0}(?*(?1))ab(*ACCEPT)", "ab"), {
+          start: 1,
+          end: 2,
+        });
+        assert.deepEqual(match("(a\\K){0}a(?<*(?1))b(*ACCEPT)", "ab"), {
+          start: 1,
+          end: 2,
+        });
+      });
+
+      it("discards \\K run in a group call that a verb fails", () => {
+        for (const verb of ["PRUNE", "SKIP", "COMMIT", "THEN"]) {
+          assert.deepEqual(
+            match(`(a\\K(*${verb})x){0}(?:(?1)|ab)`, "ab"),
+            {start: 0, end: 2},
+            verb,
+          );
+        }
+      });
+
+      it("discards \\K run in an abandoned group call that (*ACCEPT) ends", () => {
+        assert.deepEqual(match("(a\\K(*ACCEPT)){0}(?:(?1)x|ab)", "ab"), {
+          start: 0,
+          end: 2,
+        });
+      });
+
+      it("discards \\K run in a lookaround that a verb fails", () => {
+        assert.deepEqual(match("(a\\K){0}(?:(?=(?1)(*THEN)x)|ab)", "ab"), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(match("(a\\K){0}(?:(?*(?1)(*THEN)x)|ab)", "ab"), {
+          start: 0,
+          end: 2,
+        });
+      });
+
+      it("discards \\K run in a lookaround that (*ACCEPT) ends", () => {
+        assert.deepEqual(match("(a\\K){0}(?=(?1)(*ACCEPT))ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(match("(a\\K){0}(?*(?1)(*ACCEPT))ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+      });
     });
 
     describe("match limits", () => {
@@ -678,11 +947,11 @@ describe("RegexInterpreter", () => {
       });
 
       it("reports no match when match_limit is exceeded", () => {
-        assert.isNull(match("a+b", "aaab", {matchLimit: 3}));
+        assert.isNull(match("a+b", "aaab", {matchLimit: 2}));
       });
 
       it("counts steps inside option scopes toward match_limit", () => {
-        assert.isNull(match("(?:(?i)ab)+$", "ab".repeat(30), {matchLimit: 50}));
+        assert.isNull(match("(?:(?i)ab)+$", "ab".repeat(30), {matchLimit: 31}));
       });
 
       it("reports no match when match_limit_recursion is exceeded", () => {
@@ -691,7 +960,7 @@ describe("RegexInterpreter", () => {
 
       it("names the exceeded match_limit when errors are reported", () => {
         assert.deepEqual(
-          matchFull("a+b", "aaab", {matchLimit: 3, reportErrors: true}),
+          matchFull("a+b", "aaab", {matchLimit: 2, reportErrors: true}),
           {limitError: "match_limit"},
         );
       });
@@ -715,7 +984,7 @@ describe("RegexInterpreter", () => {
 
       it("names match_limit when recursion that moves forward is too deep for the JS stack and errors are reported", () => {
         assert.deepEqual(
-          matchFull("a(?R)?b", "a".repeat(50_000), {reportErrors: true}),
+          matchFull("a(?R)?b", "a".repeat(50_000) + "b", {reportErrors: true}),
           {limitError: "match_limit"},
         );
       });
@@ -735,7 +1004,7 @@ describe("RegexInterpreter", () => {
       });
 
       it("caps the limit with the LIMIT_MATCH start verb", () => {
-        assert.isNull(match("(*LIMIT_MATCH=3)a+b", "aaab"));
+        assert.isNull(match("(*LIMIT_MATCH=2)a+b", "aaab"));
       });
 
       it("caps the recursion limit with the obsolete LIMIT_RECURSION verb", () => {
@@ -744,6 +1013,231 @@ describe("RegexInterpreter", () => {
 
       it("reports no match on runaway recursion", () => {
         assert.isNull(match("(?R)", "a"));
+      });
+
+      it("counts the steps of each start position on its own", () => {
+        assert.deepEqual(match("b", "aaaaab", {matchLimit: 2}), {
+          start: 5,
+          end: 6,
+        });
+      });
+
+      // The lowest limits that PCRE2 matches with, and the matched text when it isn't the
+      // whole subject
+      for (const [
+        source,
+        subject,
+        matchLimit,
+        matchLimitRecursion,
+        matched = subject,
+      ] of [
+        ["a{3}b", "aaab", 2, 2],
+        ["a++b", "aaab", 2, 2],
+        ["a+b", "aaab", 3, 3],
+        ["a+?b", "aaab", 5, 3],
+        ["[a]*b", "aaab", 3, 3],
+        ["[a-c]*b", "aaab", 4, 3],
+        ["(a)*b", "aaab", 10, 10],
+        ["(a)*?b", "aaab", 9, 6],
+        ["(a)\\1*b", "aaab", 4, 4],
+        ["(a)\\1?b", "aab", 4, 4],
+        ["(a)\\1{0,2}?b", "aaab", 6, 4],
+        ["(a)\\1*+b", "aaab", 3, 3],
+        ["(a)\\1{2}b", "aaab", 3, 3],
+        ["(c?)\\1*b", "b", 3, 3],
+        ["(c)?\\1*b", "b", 4, 4],
+        ["(?:ab|a)*b", "aaab", 12, 8],
+        ["(?:ab|a)*b(*THEN)", "aaab", 18, 10],
+        ["(?>a+)b", "aaab", 4, 4],
+        ["x|y|ab", "ab", 4, 2],
+        ["(*UTF)x|y|ab", "ab", 4, 2],
+        ["(?=ab)a", "ab", 3, 3, "a"],
+        ["(?!b)a", "ab", 3, 3, "a"],
+        ["(?<=a)b", "ab", 3, 3, "b"],
+        ["(?<=a?)b", "ab", 5, 5, "b"],
+        ["(a)(?1)b", "aab", 4, 4],
+        ["(?(?=a)a|b)", "ab", 3, 3, "a"],
+        ["a(*PRUNE)(*MARK:x)b", "ab", 4, 4],
+      ]) {
+        it(`needs the same limits as PCRE2 for ${source}`, () => {
+          const limitError = (opts) =>
+            matchFull(source, subject, {...opts, reportErrors: true})
+              ?.limitError;
+
+          const {start, end} = match(source, subject, {
+            matchLimit,
+            matchLimitRecursion,
+          });
+
+          assert.equal(subject.slice(start, end), matched);
+
+          assert.equal(limitError({matchLimit: matchLimit - 1}), "match_limit");
+
+          assert.equal(
+            limitError({matchLimitRecursion: matchLimitRecursion - 1}),
+            "match_limit_recursion",
+          );
+        });
+      }
+    });
+
+    it("raises on an unsupported node at the end of the subject", () => {
+      const ast = {
+        type: "scriptRun",
+        content: {type: "literal", codePoint: 97},
+      };
+
+      assert.throws(
+        () => RegexInterpreter.match(ast, ""),
+        "unsupported AST node for interpretation: scriptRun",
+      );
+    });
+
+    describe("needed character", () => {
+      // With this limit any search ends in an error
+      const opts = {matchLimit: 1, reportErrors: true};
+      const error = {limitError: "match_limit"};
+
+      it("doesn't search a subject without the character", () => {
+        assert.isNull(match("\\w+@", "aaaa", opts));
+        assert.isNull(match("\\w+😀", "aaaa", {...opts, unicode: true}));
+        assert.deepEqual(matchFull("\\w+@", "aa@", opts), error);
+
+        assert.deepEqual(
+          matchFull("\\w+@", "aaaa", {...opts, no_start_optimize: true}),
+          error,
+        );
+      });
+
+      it("looks for the character only from the start position on", () => {
+        assert.isNull(match("\\w+@", "a@aaa", {...opts, startPosition: 2}));
+
+        assert.deepEqual(
+          matchFull("\\w+@", "a@aaa", {...opts, startPosition: 1}),
+          error,
+        );
+      });
+
+      it("stops the search after the last such character", () => {
+        const matchAll = (subject, matchLimit) =>
+          match("(?:b|\\w+)@1", subject, {matchLimit, reportErrors: true});
+
+        // The starts after the @ would exceed the limit
+        assert.isNull(matchAll("!@" + "ab".repeat(50), 4));
+      });
+
+      it("looks for every case variant with a caseless character", () => {
+        const caseless = {caseless: true, unicode: true};
+
+        assert.isNull(match("a+k", "aaaa", {...opts, ...caseless}));
+        assert.deepEqual(match("a+k", "aaK", caseless), {start: 0, end: 3});
+        assert.deepEqual(match("a+k", "aa\u212a", caseless), {
+          start: 0,
+          end: 3,
+        });
+        assert.deepEqual(match("a+(?i)s", "aaſ"), {start: 0, end: 3});
+        assert.isNull(match("a+k", "aaK", {...opts, unicode: true}));
+      });
+
+      it("finds a character that is matched before the reported start", () => {
+        assert.deepEqual(match("a+b\\K", "aab"), {start: 3, end: 3});
+      });
+
+      it("fails fast in a long subject", () => {
+        const flags = {ucp: true, unicode: true};
+
+        assert.isNull(match("\\w+@", "a".repeat(50_000), flags));
+        assert.isNull(match(".*b", "a".repeat(50_000), flags));
+      });
+    });
+
+    describe("repeats in a loop", () => {
+      const letters = "a".repeat(20_000);
+      const unicode = {unicode: true};
+
+      for (const [source, subject, start, end, opts] of [
+        ["a*b", letters + "b", 0, 20_001],
+        ["a*?b", letters + "b", 0, 20_001],
+        ["a*+b", letters + "b", 0, 20_001],
+        ["a{20000}b", letters + "b", 0, 20_001],
+        ["a{600}b", letters + "b", 19_400, 20_001],
+        [".*b\\K$", letters + "b", 20_001, 20_001],
+        ["[a-c]*c", letters + "c", 0, 20_001],
+        [".*\\X", letters, 0, 20_000],
+        ["\\X*b", letters + "b", 0, 20_001],
+        ["\\R*b", "\r\n".repeat(10_000) + "b", 0, 20_001],
+        ["\\C*b", letters + "b", 0, 20_001],
+        ["\\w+@\\w+", letters + "@" + letters, 0, 40_001, unicode],
+        ["😀*b", "😀".repeat(10_000) + "b", 0, 20_001, unicode],
+        ["^(\\w+) (?1)$", letters + " " + letters, 0, 40_001],
+        ["(a)\\1*b", letters + "b", 0, 20_001],
+        ["(a)\\1*?b", letters + "b", 0, 20_001],
+        ["(a)\\1*+b", letters + "b", 0, 20_001],
+      ]) {
+        it(`matches ${source}`, () => {
+          assert.deepEqual(match(source, subject, opts), {start, end});
+        }).timeout(10_000);
+      }
+
+      it("gives back whole characters", () => {
+        assert.deepEqual(match("😀*😀b", "😀😀b", unicode), {start: 0, end: 5});
+      });
+
+      it("gives back whole clusters", () => {
+        assert.deepEqual(match("\\X*e", "e\u0301e\u0301e"), {
+          start: 0,
+          end: 5,
+        });
+
+        assert.isNull(match("^\\X*\\x{301}", "e\u0301e\u0301", unicode));
+      });
+
+      it("gives back joined characters together, like PCRE2", () => {
+        assert.deepEqual(match("\\X*\\X", "🇫🇷🇩🇪", unicode), {
+          start: 0,
+          end: 4,
+        });
+
+        assert.isNull(match("^\\X*🇩", "🇫🇷🇩🇪", unicode));
+        assert.isNull(match("^\\X*👦", "a\u200d👦", unicode));
+
+        assert.deepEqual(match("^\\X*त", "क्त", unicode), {start: 0, end: 3});
+      });
+
+      it("gives back a CRLF cluster whole", () => {
+        assert.deepEqual(match("\\X*\\X", "a\r\n"), {start: 0, end: 3});
+        assert.isNull(match("^\\X*\\n", "a\r\n"));
+      });
+
+      it("gives back repeats of a backreference one by one", () => {
+        assert.deepEqual(match("(ab)\\1*abc", "abababc"), {start: 0, end: 7});
+
+        // The Kelvin sign takes another number of bytes than k
+        assert.deepEqual(
+          match("(k)\\1*\\x{212a}k", "kk\u212ak", {
+            caseless: true,
+            unicode: true,
+          }),
+          {start: 0, end: 4},
+        );
+      });
+
+      it("repeats a backreference to an unset or empty group", () => {
+        assert.deepEqual(match("(c)?\\1*b", "b"), {start: 0, end: 1});
+        assert.isNull(match("(c)?\\1+b", "b"));
+        assert.deepEqual(match("(c?)\\1+b", "b"), {start: 0, end: 1});
+      });
+
+      it("gives back CRLF pairs whole", () => {
+        assert.deepEqual(match("\\R*\\r", "\r\n\r\n"), {start: 0, end: 3});
+        assert.isNull(match("^\\R*\\n", "\r\n\r\n"));
+      });
+
+      it("stays within the bounds of the repeat", () => {
+        assert.deepEqual(match("a{1,2}", "aaa"), {start: 0, end: 2});
+        assert.deepEqual(match("a{1,2}?a", "aaa"), {start: 0, end: 2});
+        assert.isNull(match("^a{1,2}?b", "aaab"));
+        assert.isNull(match("a{4,}", "aaa"));
       });
     });
 
@@ -756,11 +1250,33 @@ describe("RegexInterpreter", () => {
         assert.deepEqual(match(".", "\n", {dotall: true}), {start: 0, end: 1});
       });
 
-      it("matches CR with dot under the crlf convention", () => {
-        assert.deepEqual(match(".", "\r", {newline: "crlf"}), {
+      it("matches a lone CR or LF with dot under the crlf convention", () => {
+        const opts = {newline: "crlf"};
+
+        assert.deepEqual(match(".", "\r", opts), {start: 0, end: 1});
+        assert.deepEqual(match(".*", "\ra\n", opts), {start: 0, end: 3});
+      });
+
+      it("excludes a CR before an LF from dot under the crlf convention", () => {
+        const opts = {newline: "crlf"};
+
+        assert.deepEqual(match("a.*", "ab\r\nc", opts), {start: 0, end: 2});
+
+        assert.deepEqual(match("a.*", "ab\r\nc", {...opts, dotall: true}), {
           start: 0,
-          end: 1,
+          end: 5,
         });
+      });
+
+      it("excludes a CR before an LF from \\N under the crlf convention", () => {
+        assert.deepEqual(
+          match("a\\N+", "ab\r\nc", {dotall: true, newline: "crlf"}),
+          {start: 0, end: 2},
+        );
+      });
+
+      it("matches a CR before an LF with dot under the lf convention", () => {
+        assert.deepEqual(match("a.*", "ab\r\nc"), {start: 0, end: 3});
       });
 
       it("excludes the convention newline from \\N regardless of dotall", () => {
@@ -774,9 +1290,60 @@ describe("RegexInterpreter", () => {
         );
       });
 
-      it("does not match multiline ^ between CR and LF under anycrlf", () => {
+      it("matches multiline ^ between CR and LF under anycrlf", () => {
+        assert.deepEqual(
+          match("\\r^\\nb", "a\r\nb", {multiline: true, newline: "anycrlf"}),
+          {start: 1, end: 4},
+        );
+      });
+
+      it("does not match multiline ^ between CR and LF under crlf", () => {
         assert.isNull(
-          match("^\\n", "a\r\n", {multiline: true, newline: "anycrlf"}),
+          match("\\r^\\nb", "a\r\nb", {multiline: true, newline: "crlf"}),
+        );
+      });
+
+      it("matches multiline ^ after a CRLF pair under crlf", () => {
+        assert.deepEqual(
+          match("^b", "a\r\nb", {multiline: true, newline: "crlf"}),
+          {start: 3, end: 4},
+        );
+      });
+
+      it("does not match multiline ^ after a newline at the subject end", () => {
+        assert.isNull(match("\\n^", "a\n", {multiline: true}));
+
+        assert.isNull(
+          match("\\n^", "a\r\n", {multiline: true, newline: "crlf"}),
+        );
+      });
+
+      it("matches multiline ^ in an empty subject", () => {
+        assert.deepEqual(match("^", "", {multiline: true}), {start: 0, end: 0});
+      });
+
+      it("does not start a match between CR and LF", () => {
+        assert.isNull(match("[^a]b", "a\r\nb", {newline: "crlf"}));
+        assert.isNull(match("(*CRLF)[^a]b", "a\r\nb"));
+      });
+
+      it("starts a match between CR and LF at the start position", () => {
+        assert.deepEqual(
+          match("[^a]b", "a\r\nb", {newline: "crlf", startPosition: 2}),
+          {start: 2, end: 4},
+        );
+      });
+
+      it("starts a match between CR and LF for an explicit newline", () => {
+        assert.deepEqual(match("[^a]b|\\n", "a\r\nb", {newline: "crlf"}), {
+          start: 2,
+          end: 4,
+        });
+      });
+
+      it("does not start a match between CR and LF after a skip", () => {
+        assert.isNull(
+          match("[\\x0b-\\x20](*SKIP)x|[^a]b", "a\r\nb", {newline: "crlf"}),
         );
       });
 
@@ -829,7 +1396,423 @@ describe("RegexInterpreter", () => {
       });
     });
 
+    // A position inside a character is the character's index plus a quarter per
+    // UTF-8 byte. The results were checked against :re.run/2.
+    describe("\\C in unicode mode", () => {
+      const matchUnicode = (source, subject, opts = {}) =>
+        match(source, subject, {unicode: true, ...opts});
+
+      const matchGroups = (source, subject, opts = {}) =>
+        matchFull(source, subject, {unicode: true, ...opts}).captures.slice(1);
+
+      it("matches one byte of a character", () => {
+        assert.deepEqual(matchUnicode("\\C", "é"), {start: 0, end: 0.25});
+        assert.deepEqual(matchUnicode("\\C{2}", "\u2028a"), {
+          start: 0,
+          end: 0.5,
+        });
+        assert.deepEqual(matchUnicode("\\C{3}", "😀a"), {start: 0, end: 0.75});
+      });
+
+      it("goes on to the next character after the last byte", () => {
+        assert.deepEqual(matchUnicode("\\C", "a"), {start: 0, end: 1});
+        assert.deepEqual(matchUnicode("\\C\\Ca", "éa"), {start: 0, end: 2});
+        assert.deepEqual(matchUnicode("\\C{4}a", "😀a"), {start: 0, end: 3});
+      });
+
+      it("matches one byte with the UTF start verb", () => {
+        assert.deepEqual(match("(*UTF)\\C", "é"), {start: 0, end: 0.25});
+      });
+
+      it("captures single bytes", () => {
+        assert.deepEqual(matchGroups("(\\C)(\\C)", "é"), [
+          {start: 0, end: 0.25},
+          {start: 0.25, end: 1},
+        ]);
+      });
+
+      it("goes on with the start scan from the next character", () => {
+        assert.deepEqual(matchUnicode("a|\\Cb", "éb", {startPosition: 0.25}), {
+          start: 0.25,
+          end: 2,
+        });
+        assert.deepEqual(matchUnicode("a", "😀a", {startPosition: 0.25}), {
+          start: 2,
+          end: 3,
+        });
+      });
+
+      it("doesn't start inside a character that can't start a match", () => {
+        const startPosition = 0.25;
+
+        assert.deepEqual(matchUnicode("\\S\\C", "éab", {startPosition}), {
+          start: 1,
+          end: 3,
+        });
+
+        assert.isNull(matchUnicode("\\S\\C", "€", {startPosition}));
+
+        assert.deepEqual(
+          matchUnicode("\\S\\C", "€", {startPosition, no_start_optimize: true}),
+          {start: 0.25, end: 1},
+        );
+
+        assert.isNull(
+          matchUnicode("\\S\\C", "éab", {startPosition, anchored: true}),
+        );
+      });
+
+      it("doesn't start inside a character after a (*SKIP) to there", () => {
+        assert.isNull(matchUnicode("\\S\\C(*SKIP)\\Cb", "€€ab"));
+
+        assert.deepEqual(
+          matchUnicode("\\S\\C(*SKIP)\\Cb", "€€ab", {no_start_optimize: true}),
+          {start: 1.25, end: 4},
+        );
+      });
+
+      it("doesn't start with fewer bytes left than a match has characters", () => {
+        assert.isNull(matchUnicode("\\S*\\C{2}", "a"));
+        assert.isNull(matchUnicode("(aaa|b\\1?)\\C*", "b"));
+
+        assert.deepEqual(matchUnicode("(aaa|b\\1?)\\C*", "bé"), {
+          start: 0,
+          end: 2,
+        });
+
+        assert.deepEqual(
+          matchUnicode("(aaa|b\\1?)\\C*", "b", {no_start_optimize: true}),
+          {start: 0, end: 1},
+        );
+      });
+
+      it("counts the bytes left from each start, not from the start of the subject", () => {
+        assert.isNull(matchUnicode("(aaa|b\\1?)\\C*", "ééb"));
+        assert.isNull(matchUnicode("(aaa|b\\1?)\\C*", "éba"));
+
+        assert.deepEqual(matchUnicode("(aaa|b\\1?)\\C*", "éb😀"), {
+          start: 1,
+          end: 4,
+        });
+
+        assert.deepEqual(matchUnicode("\\C{4}", "€€", {startPosition: 0.5}), {
+          start: 0.5,
+          end: 2,
+        });
+      });
+
+      it("matches the rest of the character with items that match everything", () => {
+        for (const item of [
+          ".",
+          "\\N",
+          "\\p{Any}",
+          "[\\s\\S]",
+          "[\\p{Any}]",
+          "[^\\P{Any}]",
+        ]) {
+          assert.deepEqual(
+            matchUnicode(`\\C${item}`, "😀a"),
+            {start: 0, end: 2},
+            item,
+          );
+        }
+      });
+
+      it("matches one byte with a class that leaves out some characters", () => {
+        for (const item of [
+          "[^\\P{Any}a]",
+          "[^a]",
+          "[\\x{0}-\\x{fff}\\x{1001}-\\x{10ffff}]",
+        ]) {
+          assert.deepEqual(
+            matchUnicode(`\\C${item}`, "😀b"),
+            {start: 0, end: 0.5},
+            item,
+          );
+        }
+      });
+
+      it("matches one byte with a class that matches everything through a property", () => {
+        assert.deepEqual(matchUnicode("\\C[\\p{L}\\P{L}]", "😀b"), {
+          start: 0,
+          end: 0.5,
+        });
+      });
+
+      it("counts what a caseless class matches by folding", () => {
+        // U+212A folds to k and U+212B to å, but U+212C folds to nothing
+        const opts = {caseless: true};
+        const end = "\\x{10ffff}]";
+
+        assert.deepEqual(
+          matchUnicode(`\\C[\\x{0}-\\x{2129}\\x{212b}-${end}`, "😀", opts),
+          {start: 0, end: 2},
+        );
+        assert.deepEqual(
+          matchUnicode(`\\C[\\x{0}-\\x{2129}\\x{212e}-${end}`, "😀", opts),
+          {start: 0, end: 0.5},
+        );
+      });
+
+      it("takes shorthands and POSIX classes in a class for properties with ucp", () => {
+        const opts = {ucp: true};
+
+        for (const item of ["[\\s\\S]", "[[:alpha:][:^alpha:]]"]) {
+          assert.deepEqual(
+            matchUnicode(`\\C${item}`, "😀", opts),
+            {start: 0, end: 0.5},
+            item,
+          );
+        }
+
+        for (const item of [
+          "[\\h\\H]",
+          "[[:ascii:][:^ascii:]]",
+          "[[:blank:][:^blank:]]",
+        ]) {
+          assert.deepEqual(
+            matchUnicode(`\\C${item}`, "😀", opts),
+            {start: 0, end: 2},
+            item,
+          );
+        }
+      });
+
+      it("matches one byte by its value with shorthands and classes", () => {
+        assert.deepEqual(matchUnicode("\\C\\S", "😀"), {start: 0, end: 0.5});
+        assert.deepEqual(matchUnicode("\\C[\\x{80}-\\x{bf}]", "😀"), {
+          start: 0,
+          end: 0.5,
+        });
+        assert.isNull(matchUnicode("\\C[\\x{c0}-\\x{ff}]", "é"));
+      });
+
+      it("matches the rest of the character with a required repeat of \\S", () => {
+        assert.deepEqual(matchUnicode("\\C\\S+?", "😀x"), {start: 0, end: 2});
+        assert.deepEqual(matchUnicode("\\C\\S{2}", "😀x"), {start: 0, end: 3});
+        assert.deepEqual(matchUnicode("\\C\\S{1,2}", "😀x"), {
+          start: 0,
+          end: 0.75,
+        });
+        assert.deepEqual(matchUnicode("\\C(?:\\S)+?", "😀x"), {
+          start: 0,
+          end: 0.5,
+        });
+      });
+
+      it("matches one byte with a required repeat of \\S and ucp", () => {
+        const expected = {start: 0, end: 0.75};
+
+        assert.deepEqual(
+          matchUnicode("\\C\\S{2}", "😀x", {ucp: true}),
+          expected,
+        );
+        assert.deepEqual(matchUnicode("(*UCP)\\C\\S{2}", "😀x"), expected);
+      });
+
+      it("doesn't match a case-sensitive literal inside a character", () => {
+        // The second byte of é is 0xA9, the code point of ©
+        assert.isNull(matchUnicode("\\C©", "é"));
+        assert.isNull(matchUnicode("\\C[©]", "é"));
+      });
+
+      it("matches a caseless literal by the byte's value unless it's repeated", () => {
+        const opts = {caseless: true};
+
+        assert.deepEqual(matchUnicode("\\C©", "é", opts), {start: 0, end: 1});
+        assert.isNull(matchUnicode("\\C©+", "é", opts));
+      });
+
+      it("matches a repeated caseless literal with more than one other case by the byte's value", () => {
+        // The second byte of õ is 0xB5, the code point of µ
+        assert.deepEqual(matchUnicode("\\Cμ+", "õ", {caseless: true}), {
+          start: 0,
+          end: 1,
+        });
+      });
+
+      it("gives back whole characters with a greedy repeat", () => {
+        assert.deepEqual(matchGroups("(\\C*)\\C\\C", "éé"), [
+          {start: 0, end: 1},
+        ]);
+      });
+
+      it("gives back the start of the character that a greedy repeat started inside of", () => {
+        assert.deepEqual(matchUnicode("\\C[^x]*😀", "😀"), {start: 0, end: 2});
+        assert.deepEqual(matchUnicode("\\C[^x]*\\C", "😀"), {
+          start: 0,
+          end: 0.25,
+        });
+      });
+
+      it("gives back only the character that a repeat stopped inside of", () => {
+        // \C{0,3} stops after the first byte of the second é
+        assert.deepEqual(matchGroups("(\\C{0,3})é", "ééa"), [
+          {start: 0, end: 1},
+        ]);
+      });
+
+      it("doesn't give back anything with a possessive repeat", () => {
+        assert.isNull(matchUnicode("\\C[^x]*+😀", "😀"));
+      });
+
+      it("matches whole characters with a lazy repeat of \\C", () => {
+        assert.deepEqual(matchUnicode("\\C??b", "😅b"), {start: 0, end: 3});
+        assert.deepEqual(matchUnicode("\\C*?b", "éb"), {start: 0, end: 2});
+      });
+
+      it("doesn't give back a part of a character that \\R can't match", () => {
+        assert.isNull(matchUnicode("\\C\\C\\R?[^a].", "🅅"));
+      });
+
+      it("counts a back-reference that matches without moving on", () => {
+        const opts = {caseless: true, unicode: true};
+
+        // The group is empty and ends before its start
+        for (const source of ["^\\C(.*)\\1*éx", "^\\C(.*)\\1{2,}éx"]) {
+          assert.deepEqual(matchFull(source, "éx", opts), {
+            start: 0,
+            end: 2,
+            captures: [null, {start: 0.25, end: 0}],
+          });
+        }
+      });
+
+      it("compares bytes in a back-reference to a part of a character", () => {
+        assert.deepEqual(matchUnicode("(\\C)(\\C)\\1\\2", "éé"), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(matchUnicode("(\\C)\\C\\1", "éé"), {
+          start: 0,
+          end: 1.25,
+        });
+      });
+
+      it("compares characters in a caseless back-reference to a part of a character", () => {
+        const opts = {caseless: true};
+
+        assert.deepEqual(matchUnicode("(\\C)(\\C)\\1", "éÉ", opts), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(matchUnicode("\\C(\\C)\\1", "é©", opts), {
+          start: 0,
+          end: 2,
+        });
+        assert.isNull(matchUnicode("(\\C)(\\C)\\1\\2", "éé", opts));
+      });
+
+      it("looks at the whole character before the position in \\b and multiline ^", () => {
+        assert.isNull(matchUnicode("a\\C\\b", "aé"));
+        assert.isNull(matchUnicode("\\n\\C^", "\né", {multiline: true}));
+        assert.deepEqual(matchUnicode("\\C^", "\né", {multiline: true}), {
+          start: 0,
+          end: 1,
+        });
+      });
+
+      it("takes the byte 0x85 for a newline", () => {
+        // The bytes of ą are 0xC4 and 0x85
+        assert.deepEqual(matchUnicode("\\C\\R", "ą"), {start: 0, end: 1});
+        assert.isNull(matchUnicode("\\C\\R", "\u2028"));
+        assert.isNull(matchUnicode("\\C.", "ą", {newline: "any"}));
+      });
+
+      it("takes the byte 0x85 for the final newline when one byte follows", () => {
+        // The bytes of ⅀ are 0xE2, 0x85 and 0x80
+        const opts = {newline: "any"};
+
+        assert.deepEqual(matchUnicode("\\C$", "⅀", opts), {
+          start: 0,
+          end: 0.25,
+        });
+        assert.deepEqual(matchUnicode("\\C$", "⅀a", opts), {start: 1, end: 2});
+        assert.isNull(matchUnicode("\\C$", "ą", opts));
+      });
+
+      it("matches a grapheme cluster by the byte's value", () => {
+        assert.deepEqual(matchUnicode("\\C\\X", "é\u0301a"), {
+          start: 0,
+          end: 2,
+        });
+
+        // The second byte of ŀ is 0x80, a control character
+        assert.deepEqual(matchUnicode("\\C\\X", "ŀ\u0301a"), {
+          start: 0,
+          end: 1,
+        });
+      });
+
+      it("matches a long grapheme cluster that starts inside a character", () => {
+        const marks = "\u0301".repeat(100);
+
+        assert.deepEqual(matchUnicode("\\C\\X", `é${marks}a`), {
+          start: 0,
+          end: 101,
+        });
+      });
+
+      it("matches a grapheme cluster whose surrogate pair is where the first read ends", () => {
+        const subject = `é${"\u0301".repeat(31)}\u{e0067}a`;
+
+        assert.deepEqual(matchUnicode("\\C\\X", subject), {start: 0, end: 34});
+      });
+
+      it("counts the character as whole in a lookbehind", () => {
+        assert.deepEqual(matchUnicode("\\C(?<=é)", "é"), {start: 0, end: 0.25});
+        assert.deepEqual(matchUnicode("\\C(?<=)", "é"), {start: 0, end: 0.25});
+        assert.isNull(matchUnicode("\\C(?<!é)", "é"));
+      });
+
+      it("never holds a lookbehind branch of variable length inside a character", () => {
+        for (const source of ["\\C(?<=é?)", "\\C(*plb:é?)", "\\C(?<*é?)"]) {
+          assert.deepEqual(matchUnicode(source, "éa"), {start: 1, end: 2});
+        }
+
+        for (const source of [
+          "x\\C(?<=(?:é|xé))",
+          "x\\C(?<=(?:é|xé)|q)",
+          "x\\C(?<=.{1,2})",
+        ]) {
+          assert.isNull(matchUnicode(source, "xéa"));
+        }
+
+        assert.deepEqual(matchUnicode("\\C(?<!é?)", "éa"), {
+          start: 0,
+          end: 0.25,
+        });
+
+        assert.deepEqual(matchUnicode("x\\C(?<!.{1,2})", "xéa"), {
+          start: 0,
+          end: 1.25,
+        });
+      });
+
+      it("holds a lookbehind branch of fixed length next to one of another length inside a character", () => {
+        for (const source of ["\\C(?<=|é)", "\\C(?<=é|)"]) {
+          assert.deepEqual(matchUnicode(source, "éa"), {start: 0, end: 0.25});
+        }
+
+        for (const source of [
+          "x\\C(?<=\\R|é)",
+          "x\\C(?<=é|xé)",
+          "x\\C(?<=.{2})",
+        ]) {
+          assert.deepEqual(matchUnicode(source, "xéa"), {start: 0, end: 1.25});
+        }
+      });
+    });
+
     describe("subroutine calls", () => {
+      it("discards captures set in a call that a verb fails", () => {
+        assert.deepEqual(matchFull("((a)(*PRUNE)x){0}(?:(?1)|ab)", "ab"), {
+          start: 0,
+          end: 2,
+          captures: [null, null, null],
+        });
+      });
+
       it("matches the called group content", () => {
         assert.deepEqual(match("(a)(?1)", "aa"), {start: 0, end: 2});
       });
@@ -865,6 +1848,173 @@ describe("RegexInterpreter", () => {
         });
       });
 
+      describe("loops", () => {
+        // Without the loop check these run into the limit
+        for (const [description, source, subject] of [
+          ["a group that calls itself", "(.|(?1)a*)[xy]", "aaaa"],
+          ["a named group that calls itself", "(?<n>.|(?&n)a*)[xy]", "aaaa"],
+          ["the whole pattern", "(?:.|(?R)a*)[xy]", "aaaa"],
+          [
+            "two groups that call each other",
+            "(?:(.|(?2)a*)|(b|(?1)a*))[xy]",
+            "aaaa",
+          ],
+          ["a group with a (*THEN)", "(a|(?1)(*THEN)c|(?1)a*)[xy]", "aaaaaaaa"],
+          ["a lookahead", "(?=(.|(?1)a*)[xy])a", "aaaa"],
+          ["a negative lookahead", "(?!(.|(?1)a*)[xy])a", "aaaa"],
+        ]) {
+          it(`reports no match on a loop in ${description}`, () => {
+            const opts = {matchLimit: 500, reportErrors: true};
+
+            assert.isNull(matchFull(source, subject, opts));
+          });
+        }
+
+        it("tries no later start position after a loop", () => {
+          assert.isNull(match("a|(?R)c", "ba"));
+          assert.isNull(match("(a|(?1)c)(?<=x)|c", "ac"));
+        });
+
+        // The server stops these at a loop that depends on how far the match has
+        // looked in the text
+        for (const [source, subject, opts] of [
+          ["(|.|(?1)\\na)(?1)$", "\na"],
+          ["^((?=.*)|(?1)a)b", "aab"],
+          ["((?<=b?a?)|(?1)b)$", "bb"],
+          ["^(|b\\1|(?1)(b)?\\1?)$", "bb"],
+          ["^(|é|(?1)[^é])$", "èa", {unicode: true}],
+          ["(|é|(?1).)(?1)$", "a", {unicode: true}],
+          ["(|s|(?1)[^a])$", "Kbb1k", {caseless: true, ucp: true}],
+          ["(|.{3}|(?1).{2})(?1)$", "baaa", {dotall: true}],
+        ]) {
+          it(`reports no match for ${source}`, () => {
+            assert.isNull(match(source, subject, opts));
+          });
+        }
+
+        // Each call looks further ahead in the text than the one before
+        for (const [source, subject, opts] of [
+          ["^(a|(?1)c)$", "acccc"],
+          ["^(?<n>a|(?&n)c)$", "acccc"],
+          ["(|(?1).)$", "ca"],
+          ["(|(?1)\\w)(a|(?1)b)$", "bbb", {caseless: true, unicode: true}],
+          ["(\n|b||(?1)(?:\\N\\B|b+?))$", "cbb\n"],
+          ["(\\D+||(?1)\\d)$", "11"],
+          ["(é+||(?1)[^é])$", "aaè", {unicode: true}],
+          ["(|[s]+|(?1)[1])b$", "11b", {caseless: true}],
+          ["([^k]+?|(?1)[^a])$", "a1kb", {caseless: true}],
+          ["(|(?1).)(?<=ab)", "abba"],
+          ["(|(?<!ab)|(?1).)(?<=ab)", "cbabc"],
+          ["^(a*|(?1)(c|(*ACCEPT))(?1)a)$", "cb"],
+        ]) {
+          it(`matches ${JSON.stringify(source)}`, () => {
+            assert.equal(match(source, subject, opts).start, 0);
+          });
+        }
+
+        it("counts an empty round of an optional call as looked at", () => {
+          assert.deepEqual(match("(|(?1)(*PRUNE)a(?1)?b)$", "aab"), {
+            start: 1,
+            end: 3,
+          });
+        });
+
+        it("doesn't count the end of the text as looked at by a word boundary", () => {
+          for (const [source, subject] of [
+            ["a\\b(?1)c|(|(?=(?1)))a", "a"],
+            ["-\\B(?1)c|(|(?=(?1)))-", "-"],
+          ]) {
+            assert.deepEqual(
+              match(source, subject),
+              {start: 0, end: 1},
+              source,
+            );
+          }
+        });
+
+        it("counts an empty match that notempty rejects as looked at", () => {
+          const opts = {notempty: true};
+
+          assert.deepEqual(match("(\\K|(?1)b)a(?1)", "ab", opts), {
+            start: 1,
+            end: 2,
+          });
+
+          assert.deepEqual(match("(a?|(?=(?1)))\\K(?1)", "a", opts), {
+            start: 0,
+            end: 1,
+          });
+        });
+
+        it("compares a literal with a character byte by byte in unicode mode", () => {
+          assert.deepEqual(
+            match("(\\w|(c|a*?)|\\b|(?1).a*?)(b|(?1)c)", "aécbb", {
+              unicode: true,
+            }),
+            {start: 0, end: 3},
+          );
+        });
+      });
+
+      it("doesn't end a call at a verb that runs after it", () => {
+        for (const verb of ["(*COMMIT)", "(*PRUNE)", "(*SKIP)"]) {
+          assert.isNull(match(`(b)(?1)${verb}c|b$`, "bb", {anchored: true}));
+        }
+
+        assert.isNull(match("(b)(?1)(*COMMIT)c|b", "bbb"));
+      });
+
+      it("ignores a named (*SKIP) when its mark is in a part that has ended", () => {
+        for (const source of [
+          "(a)(?1)(*SKIP:x)(?>(*:x))c|aa",
+          "(a)(?1)(*SKIP:x)(?=(*:x))c|aa",
+          "(a)(?1)(?>(*:x))(*SKIP:x)c|aa",
+          "(a)(?1)(?=(*:x))(*SKIP:x)c|aa",
+          "(a)(?1)(?:(*:x)(?>(*:y))c|(*SKIP:x)c)|aa",
+          "(a)(?1)(?:(*:x)(*THEN)c|(*SKIP:x)c)|aa",
+          "(a)(?1)(?!(*:x)(*PRUNE)c)(*SKIP:x)c|aa",
+        ]) {
+          assert.deepEqual(match(source, "aa"), {start: 0, end: 2}, source);
+        }
+
+        assert.deepEqual(match("a(*SKIP:x)(?>(*:x))c|ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+      });
+
+      it("skips to a mark set in a call that has ended", () => {
+        assert.deepEqual(match("((*:x)a)(?1)(*SKIP:x)c|aa|a", "aa"), {
+          start: 1,
+          end: 2,
+        });
+      });
+
+      it("restores the captures and the reported start of a branch that (*THEN) ends", () => {
+        assert.deepEqual(matchFull("(a)(?:(?1)\\K(*THEN)b|ac)", "aac"), {
+          start: 0,
+          end: 3,
+          captures: [null, {start: 0, end: 1}],
+        });
+
+        assert.deepEqual(matchFull("(a)(?:(?1)(b)(*THEN)c|ab)", "aab"), {
+          start: 0,
+          end: 3,
+          captures: [null, {start: 0, end: 1}, null],
+        });
+
+        assert.deepEqual(matchFull("(?:(a)(*THEN)b|ac)", "ac"), {
+          start: 0,
+          end: 2,
+          captures: [null, null],
+        });
+      });
+
+      // Like the server, which only compares the numbers of the called groups
+      it("ends a call at a verb in an outer call of the same group", () => {
+        assert.isNull(match("(?1)c|(a(?1)(*COMMIT)b|a)", "aaac"));
+      });
+
       it("matches named call", () => {
         assert.deepEqual(match("(?<x>a)(?&x)", "aa"), {start: 0, end: 2});
       });
@@ -879,6 +2029,59 @@ describe("RegexInterpreter", () => {
           end: 3,
           captures: [null, {start: 0, end: 1}, {start: 0, end: 1}],
         });
+      });
+    });
+
+    describe("options in a subroutine call", () => {
+      const assertMatches = (cases) => {
+        for (const [source, subject, expected, opts] of cases) {
+          assert.deepEqual(match(source, subject, opts), expected, source);
+        }
+      };
+
+      it("matches with the options at the group, not at the call", () => {
+        assertMatches([
+          ["(\\w+)-(?U:(?1))", "aaa-Aaa", {start: 0, end: 7}],
+          ["(a)(?!)|(?i:(?1))", "A\na\na", {start: 2, end: 3}],
+          ["(a.)(?!)|(?s:(?1))", "A\na\na", null],
+          ["(^a)(?!)|\\n(?m:(?1))", "A\na\na", null],
+          ["(?i)(a)(?-i:(?1))", "AA", {start: 0, end: 2}],
+        ]);
+      });
+
+      it("applies to every form of a call", () => {
+        assertMatches([
+          ["(?<n>a)(?i:(?&n))", "aA", null],
+          ["(a)(?i:(?-1))", "aA", null],
+          ["(?i:(?+1))(a)", "Aa", null],
+          ["(?i:(?1))(a)", "Aa", null],
+          ["a(?i:(?R)?)", "aA", {start: 0, end: 1}],
+        ]);
+      });
+
+      it("starts from the compile options", () => {
+        assertMatches([
+          ["(a)(?-i:(?1))", "AA", {start: 0, end: 2}, {caseless: true}],
+          ["(?-i:(a))(?1)", "aA", null, {caseless: true}],
+          ["a(?-i)(?:b(?R))?", "abA", {start: 0, end: 3}, {caseless: true}],
+        ]);
+      });
+
+      it("follows option settings to the end of their group", () => {
+        assertMatches([
+          ["(?:(?i)x|(a))(?-i:(?1))", "aA", {start: 0, end: 2}],
+          ["(?:(?i)x)?(a)(?i:(?1))", "aA", null],
+          ["(x)?(?(1)(?i)y|(a))(?-i:(?2))", "aA", {start: 0, end: 2}],
+          ["(?(?=(?i)a)(a)|b)(?i:(?1))", "aA", null],
+          ["(?|(a)|(?i)(b))(?i:(?1))", "aA", null],
+        ]);
+      });
+
+      it("goes on with the options at the call after it", () => {
+        assertMatches([
+          ["(a)(?i:(?1)A)", "aaa", {start: 0, end: 3}],
+          ["((?i)a)(?1)a", "AAA", null],
+        ]);
       });
     });
 

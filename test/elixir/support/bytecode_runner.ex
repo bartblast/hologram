@@ -226,18 +226,18 @@ defmodule Hologram.Test.BytecodeRunner do
     * `:families` - the instruction families to compile with (default: `families/0`, which
       has every family)
     * `:functions`, `:skip`, `:async_mfas`, `:copy_mfas` - the options of
-      `Hologram.Compiler.Bytecode.compile/3` for the main module (default: compile all functions,
-      skip none, none async, no copies). A call whose function name ends in `@async`, like
-      `{:"f@async", [1]}`, calls the waiting copy of f. The result of a call to a function of the
-      async set or to a copy is awaited, so it gives the value the function waits for. Any other
-      function returning a promise crashes its call
+      `Hologram.Compiler.Bytecode.compile/3` for the main module, and `:copy_mfas` for the other
+      modules too (default: compile all functions, skip none, none async, no copies). A call whose
+      function name ends in `@async`, like `{:"f@async", [1]}`, calls the waiting copy of f. The
+      result of a call to a function of the async set or to a copy is awaited, so it gives the value
+      the function waits for. Any other function returning a promise crashes its call
     * `:stacktraces?` - the option of `Hologram.Compiler.Bytecode.compile/3`, for the main module
       and the other modules (default: `true`). `:stacktraces` turns on the runtime's own
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
       compiled with the same families and put before the main module's JS (default: none)
     * `:prepared_other_modules` - what `prepare_other_modules/2` gives for the other modules and the
-      run's `:families`, in place of `:other_modules`. Raises together with `:other_modules`,
-      `:pausable`, `:ported` or `:stacktraces?` (default: none)
+      run's `:families`, in place of `:other_modules`. Raises together with `:copy_mfas`,
+      `:other_modules`, `:pausable`, `:ported` or `:stacktraces?` (default: none)
     * `:ported` - `{module, function, arity}` functions of the other modules to leave out of their
       compiled JS, so the runtime's hand ports of them run, as in a build (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
@@ -352,7 +352,10 @@ defmodule Hologram.Test.BytecodeRunner do
   defp validate_prepared_other_modules!(opts, pausables) do
     if opts[:prepared_other_modules] do
       given =
-        Enum.filter([:other_modules, :ported, :stacktraces?], &Keyword.has_key?(opts, &1)) ++
+        Enum.filter(
+          [:copy_mfas, :other_modules, :ported, :stacktraces?],
+          &Keyword.has_key?(opts, &1)
+        ) ++
           if(Enum.any?(pausables), do: [:pausable], else: [])
 
       if given != [] do
@@ -374,8 +377,11 @@ defmodule Hologram.Test.BytecodeRunner do
     beam_files = [beam_file | Enum.concat(made_fun_beam_files, other_beam_files)]
     pausable_mfas = pausable_mfas(pausable, beam_files, opts)
 
-    other_opts = [{:pausable_mfas, pausable_mfas} | Keyword.take(opts, [:stacktraces?])]
-    main_opts = other_opts ++ Keyword.take(opts, [:functions, :skip, :async_mfas, :copy_mfas])
+    other_opts = [
+      {:pausable_mfas, pausable_mfas} | Keyword.take(opts, [:copy_mfas, :stacktraces?])
+    ]
+
+    main_opts = other_opts ++ Keyword.take(opts, [:functions, :skip, :async_mfas])
 
     # The module of made-up funs is compiled with the real families whatever :families says, since
     # it isn't under test. Its imports get no stubs, so they don't change what the tested module
@@ -435,8 +441,8 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @doc """
   Does the part of a `run_js/4` run that depends only on its `:other_modules`, when it has no
-  `:pausable`, `:ported` or `:stacktraces?` option, for the `:prepared_other_modules` option of several
-  runs with the same modules.
+  `:copy_mfas`, `:pausable`, `:ported` or `:stacktraces?` option, for the `:prepared_other_modules`
+  option of several runs with the same modules.
   """
   @spec prepare_other_modules([BeamFile.t()], [module]) :: prepared_other_modules
   def prepare_other_modules(beam_files, families) do

@@ -114,7 +114,7 @@ defmodule Hologram.Compiler do
 
   # The private functions the manually ported Elixir functions raise a FunctionClauseError for, as the
   # server does. Their clause heads are rendered too.
-  @clause_error_private_functions [{String.Tokenizer, :continue}]
+  @clause_error_private_functions [{String, :list_contains?}, {String.Tokenizer, :continue}]
 
   # The manually ported modules whose clause heads aren't rendered. The ones of String.Unicode take
   # 0.8 KB on every page, and its callers only give it binaries, which its functions always take.
@@ -674,9 +674,9 @@ defmodule Hologram.Compiler do
 
   It registers the atoms that its function bodies name (see `Hologram.Compiler.BodyAtoms.list/1`),
   whether or not a page looks up atoms: a chunk can load long after the page, whose list can't know
-  of it.
+  of it. The atoms the runtime names are in a chunk of their own (see `build_runtime_atoms_js/1`).
 
-  Takes the options `build_page_js/4` takes, but for `:list_atoms?` and `:shared_body_atoms`.
+  Takes the options `build_page_js/4` takes, but for `:list_atoms?`.
 
   The regex chunks are built by `build_regex_engine_js/1` and `build_regex_compiler_js/1` instead.
   """
@@ -685,10 +685,15 @@ defmodule Hologram.Compiler do
     %{defs: defs, import_statements: import_statements} =
       render_script_parts(mfas, ir_plt, mfa_sets, opts)
 
+    atom_list =
+      defs
+      |> BodyAtoms.list()
+      |> render_atom_list()
+
     """
     "use strict";#{import_statements}
 
-    #{render_script_announcement(defs <> render_atom_list(BodyAtoms.list(defs)))}\
+    #{render_script_announcement(defs <> atom_list)}\
     """
   end
 
@@ -716,15 +721,17 @@ defmodule Hologram.Compiler do
   its dump in the `:build_dir` opt:
 
     * `{:type, type}` - the digests of the chunks a struct type needs, sorted: every chunk whose
-      signature holds the type, and the regex chunks those need. A type no chunk's signature holds
-      has no entry. `Regex` needs the regex engine's too, since the client runs the regexes the
-      server sends it. They come parsed, so it doesn't need the regex compiler's.
+      signature holds the type, and the regex chunks and the chunk of the runtime's atoms when those
+      need them. A type no chunk's signature holds has no entry. `Regex` needs the regex engine's
+      too, since the client runs the regexes the server sends it. They come parsed, so it doesn't
+      need the regex compiler's.
 
     * `{:page, page}` - the digests of the chunks a page preloads, sorted: the ones its own types
       need and the ones the given shared types need. A page that preloads none has an empty list.
       `Regex` among those types doesn't bring the engine: a page's code can name it, to match on
       it say, and never hold a regex. The page's types hold `:regex_engine` when its code makes one,
-      and `:regex_compiler` when its code compiles one from a string.
+      and `:regex_compiler` when its code compiles one from a string. They hold `:runtime_atoms` when
+      its code looks up atoms.
 
     * `:chunks_digest` - a digest of the build's chunks: the first 16 bytes of the SHA-256 of
       their digests, sorted and joined with commas, as lowercase hex. It changes when any chunk's
@@ -739,7 +746,8 @@ defmodule Hologram.Compiler do
   on synced rows (see `merge_held_chunks/2`) and the regex scripts every page needs (see
   `list_shared_regex_scripts/3`). The types whose chunks make regex patterns are the
   `:pattern_making_types` opt, each with the regex scripts it needs (see
-  `list_pattern_making_types/2`).
+  `list_pattern_making_types/2`), and the ones whose chunks look up atoms are the
+  `:atom_lookup_types` opt (see `list_atom_lookup_types/1`).
   """
   @spec build_chunk_registry_plt(
           %{MapSet.t(module) => map},
@@ -753,6 +761,8 @@ defmodule Hologram.Compiler do
         shared_types,
         opts
       ) do
+    atom_scripts_by_type = Map.new(opts[:atom_lookup_types] || [], &{&1, [:runtime_atoms]})
+
     digests_by_type =
       bundle_infos_by_signature
       |> Enum.flat_map(fn {signature, bundle_info} ->
@@ -760,7 +770,8 @@ defmodule Hologram.Compiler do
       end)
       |> Enum.sort()
       |> Enum.group_by(fn {type, _digest} -> type end, fn {_type, digest} -> digest end)
-      |> put_regex_script_digests(opts[:pattern_making_types] || %{})
+      |> put_script_digests(opts[:pattern_making_types] || %{})
+      |> put_script_digests(atom_scripts_by_type)
 
     page_items =
       Enum.map(chunk_types_by_page, fn {page, types} ->
@@ -1295,8 +1306,10 @@ defmodule Hologram.Compiler do
   function definitions, with its own digest, for the runtime to define. Its digest is in its file
   name too (see `Hologram.Router.Helpers.page_bundle_path/2`).
 
-  A page that can look up atoms (see `looks_up_atoms?/1`) registers the atoms that its function bodies
-  name, with the ones the runtime names, so that the lookup finds them before that code runs.
+  When code on the page can look up atoms (see `looks_up_atoms?/1`), the page registers the atoms that
+  its function bodies name, so that the lookup finds them before that code runs. The ones the runtime
+  names are in a chunk of their own, which a page whose own MFAs hold the lookup preloads (see
+  `build_runtime_atoms_js/1`).
 
   ## Options
 
@@ -1321,8 +1334,6 @@ defmodule Hologram.Compiler do
     * `:runtime_js_binding_modules` - modules whose JS imports are skipped when the imports are
       aggregated, because the runtime script, which every page loads, already registers their
       bindings (default: none).
-    * `:shared_body_atoms` - the names the runtime brings to the page's atoms, as
-      `list_runtime_body_atoms/2` returns them (default: none).
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_page_js_4/README.md
   """
@@ -1337,7 +1348,6 @@ defmodule Hologram.Compiler do
       if opts[:list_atoms?] || looks_up_atoms?(mfas) do
         defs
         |> BodyAtoms.list()
-        |> Enum.concat(opts[:shared_body_atoms] || [])
         |> render_atom_list()
       else
         ""
@@ -1418,6 +1428,24 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Builds the JavaScript source of the script that registers the atoms with the given names, the ones
+  the runtime names (see `list_runtime_body_atoms/2`), so that a lookup finds them before the runtime's
+  code makes them. It's a chunk of its own (see `put_runtime_atoms_chunk/2`), which only the pages and
+  the types whose code looks up atoms load, so the names are downloaded once and cached. Like
+  `build_chunk_js/4`, it leaves its code for the runtime to define.
+  """
+  @spec build_runtime_atoms_js([String.t()]) :: String.t()
+  def build_runtime_atoms_js(names) do
+    atom_list = render_atom_list(names)
+
+    """
+    "use strict";
+
+    #{render_script_announcement(atom_list)}\
+    """
+  end
+
+  @doc """
   Builds Hologram runtime JavaScript source code. A build that ships the data layer sets the
   client's data layer constants in the data model bundle (see `build_data_model_js/1`), so the
   runtime script carries none of the app's data model and a data model edit leaves it as it is. A
@@ -1426,6 +1454,9 @@ defmodule Hologram.Compiler do
   The script starts the runtime once it has run. It waits for no page script: the runtime mounts
   the page when the scripts the page needs have announced themselves (see
   `assets/js/script_registry.mjs`).
+
+  A runtime that looks up atoms (see `looks_up_atoms?/1`) registers the ones it names (see
+  `list_runtime_body_atoms/2`), and there is no chunk of them then (see `put_runtime_atoms_chunk/2`).
 
   ## Options
 
@@ -1512,6 +1543,15 @@ defmodule Hologram.Compiler do
       |> Enum.map_join("\n", &"#{&1.owner}.#{&1.handle} = #{&1.class};")
       |> render_block()
 
+    defs = function_defs <> manually_ported_clause_heads
+
+    atom_list =
+      if looks_up_atoms?(runtime_mfas) do
+        render_atom_list(BodyAtoms.list(defs) ++ list_own_js_atoms(js_dir))
+      else
+        ""
+      end
+
     """
     "use strict";
 
@@ -1525,7 +1565,7 @@ defmodule Hologram.Compiler do
 
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
 
-    ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};#{module_metadata_registration}#{js_bindings_registration_call}#{subsystem_handles}#{function_defs}#{manually_ported_clause_heads}
+    ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};#{module_metadata_registration}#{js_bindings_registration_call}#{subsystem_handles}#{defs}#{atom_list}
 
     Hologram.run();
 
@@ -1830,10 +1870,12 @@ defmodule Hologram.Compiler do
   @doc """
   Creates the chunk bundle entry files, one per signature of the given folded chunks (see
   `fold_chunks/4`), and returns each signature with its digest (see `chunk_signature_digest/1`) and
-  its entry file's path, sorted by digest. The regex chunks, which have no functions, are rendered
-  by `build_regex_engine_js/1` and `build_regex_compiler_js/1`. Takes the options
-  `create_page_entry_files/5` takes, with the modules whose JS bindings the runtime script registers
-  as the `runtime_js_binding_modules:` opt.
+  its entry file's path, sorted by digest. The chunks with no functions are rendered by
+  `build_regex_engine_js/1`, `build_regex_compiler_js/1` and `build_runtime_atoms_js/1`. Takes the
+  options `create_page_entry_files/5` takes, with the modules whose JS bindings the runtime script
+  registers as the `runtime_js_binding_modules:` opt, and the names of the runtime's atoms (see
+  `list_runtime_body_atoms/2`) as the `runtime_body_atoms:` opt, which is required when the chunk of
+  those is among the given ones.
   """
   @spec create_chunk_entry_files(
           %{MapSet.t(module) => [mfa]},
@@ -1852,6 +1894,7 @@ defmodule Hologram.Compiler do
         case MapSet.to_list(signature) do
           [:regex_compiler] -> build_regex_compiler_js(opts[:js_dir])
           [:regex_engine] -> build_regex_engine_js(opts[:js_dir])
+          [:runtime_atoms] -> build_runtime_atoms_js(Keyword.fetch!(opts, :runtime_body_atoms))
           _types -> build_chunk_js(mfas, ir_plt, mfa_sets, script_opts)
         end
 
@@ -1868,8 +1911,7 @@ defmodule Hologram.Compiler do
   opt, as `check_template_refs/2` returns them. Each page holds the waiting copies its own waiting
   code reaches in the `waiting_graph:` opt (see `list_page_copy_mfas/3`), or every copy of its
   functions without one. The `erlang_info_plt:` opt, which is required, and the
-  `compiled_erlang_plt:` opt are the ones `build_page_js/4` takes, and so are the `list_atoms?:` and
-  `shared_body_atoms:` opts.
+  `compiled_erlang_plt:` opt are the ones `build_page_js/4` takes, and so is the `list_atoms?:` opt.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/create_page_entry_files_5/README.md
   """
@@ -1903,8 +1945,7 @@ defmodule Hologram.Compiler do
           module_info_plt: opts[:module_info_plt],
           module_metadata: opts[:module_metadata],
           ref_names: {page_module, Map.get(ref_names_by_page, page_module, [])},
-          runtime_js_binding_modules: runtime_js_binding_modules,
-          shared_body_atoms: opts[:shared_body_atoms]
+          runtime_js_binding_modules: runtime_js_binding_modules
         )
         |> create_entry_file(entry_name, opts[:tmp_dir])
 
@@ -2147,7 +2188,9 @@ defmodule Hologram.Compiler do
   A chunk is folded only into a chunk that needs every regex script it needs itself (see
   `list_regex_scripts/2`, which the pattern makers are for): each type of a chunk loads the regex
   scripts the chunk needs, which are far bigger than what a folded chunk saves. A chunk that needs
-  none is folded into any, since its types load the superset, and its regex scripts, anyway.
+  none is folded into any, since its types load the superset, and its regex scripts, anyway. In the
+  same way, a chunk that looks up atoms (see `looks_up_atoms?/1`) is folded only into one that does
+  too, since each type of such a chunk loads the chunk of the runtime's atoms.
 
   ## Examples
 
@@ -2717,6 +2760,23 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Returns the sorted types whose chunks look up atoms (see `looks_up_atoms?/1`): every type of each
+  signature whose chunk does, since a type loads the whole chunk. Takes the chunks as bundled, folded
+  (see `fold_chunks/4`).
+  """
+  @spec list_atom_lookup_types(%{MapSet.t(module) => [mfa]}) :: [module]
+  def list_atom_lookup_types(mfas_by_signature) do
+    types =
+      for {signature, mfas} <- mfas_by_signature,
+          looks_up_atoms?(mfas),
+          type <- signature,
+          uniq: true,
+          do: type
+
+    Enum.sort(types)
+  end
+
+  @doc """
   Returns the types whose chunks hold a function that makes regex patterns, each with the sorted
   list of the regex scripts it needs (see `list_regex_scripts/2`): the ones each chunk whose
   signature holds the type needs, since a type loads the whole chunk. Takes the chunks as bundled,
@@ -2802,35 +2862,18 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Returns the sorted names of the atoms that the runtime bundle brings to the atom list of a page (see
-  `build_page_js/4`): the ones the function bodies in its entry file name (see
-  `Hologram.Compiler.BodyAtoms.list/1`), and the ones Hologram's own JavaScript in the given dir
-  makes when it runs. The dir's `erlang` folder is left out: its functions are rendered into the
-  bundles that need them.
+  Returns the sorted names of the runtime's atoms, which the runtime registers when it looks up
+  atoms, and a chunk of their own otherwise (see `put_runtime_atoms_chunk/2`): the ones the function
+  bodies in its entry file name (see `Hologram.Compiler.BodyAtoms.list/1`), and the ones Hologram's
+  own JavaScript in the given dir makes when it runs. The dir's `erlang` folder is left out: its
+  functions are rendered into the bundles that need them.
   """
   @spec list_runtime_body_atoms(T.file_path(), T.file_path()) :: [String.t()]
   def list_runtime_body_atoms(entry_file_path, js_dir) do
-    # The dir is passed apart from the pattern, so that glob characters in its own path, a project dir
-    # named like "[work]" say, aren't read as a pattern. The wildcard also matches hidden files, like
-    # the dangling link an editor leaves as a lock, so only the regular files are read.
-    own_atoms =
-      ~c"**/*.mjs"
-      |> :filelib.wildcard(String.to_charlist(js_dir))
-      |> Enum.map(&List.to_string/1)
-      |> Enum.reject(&String.starts_with?(&1, "erlang/"))
-      |> Enum.map(&Path.join(js_dir, &1))
-      |> Enum.filter(&File.regular?/1)
-      |> TaskUtils.map_concurrently(fn path ->
-        path
-        |> File.read!()
-        |> BodyAtoms.list_literals()
-      end)
-      |> Enum.concat()
-
     entry_file_path
     |> File.read!()
     |> BodyAtoms.list()
-    |> Enum.concat(own_atoms)
+    |> Enum.concat(list_own_js_atoms(js_dir))
     |> Enum.uniq()
     |> Enum.sort()
   end
@@ -3313,9 +3356,6 @@ defmodule Hologram.Compiler do
     * `:list_atoms?` - whether every page's bundle must have the atom list, because the runtime or a
       chunk looks up atoms (see `looks_up_atoms?/1`). An otherwise kept page is rebuilt when its
       bundle has the list and shouldn't, or the other way round. Defaults to false.
-    * `:runtime_bundle_kept?` - whether this compile keeps the runtime bundle. When it doesn't, the
-      names the runtime brings to the atom lists can differ, so every page whose bundle has the list
-      is rebuilt. Defaults to true.
     * `:static_dir` - the dir this compile writes its bundles to; a kept bundle must live there.
     * `:relist_all?` - when the runtime bundle's MFA set, what its dynamic calls open or its
       indirect calls (see `Hologram.Compiler.CallGraph.runtime_dynamic_calls/3`) changed, or the option
@@ -3381,8 +3421,7 @@ defmodule Hologram.Compiler do
     {atom_list_changed_pages, unchanged_pages} =
       partition_atom_list_changed_pages(
         copy_unchanged_pages,
-        Keyword.get(opts, :list_atoms?, false),
-        Keyword.get(opts, :runtime_bundle_kept?, true)
+        Keyword.get(opts, :list_atoms?, false)
       )
 
     rebuilt_pages =
@@ -3530,6 +3569,22 @@ defmodule Hologram.Compiler do
     mfas_by_signature
     |> Map.put_new(MapSet.new([:regex_compiler]), [])
     |> Map.put_new(MapSet.new([:regex_engine]), [])
+  end
+
+  @doc """
+  Puts the chunk that registers the runtime's atoms among the given folded chunks (see
+  `fold_chunks/4`), unless the given runtime MFAs look up atoms: the runtime registers its atoms itself
+  then. The chunk's signature holds `:runtime_atoms` in place of a struct type, and it has no MFAs (see
+  `build_runtime_atoms_js/1`). Like the regex chunks, it's never folded with another.
+  """
+  @spec put_runtime_atoms_chunk(%{MapSet.t(module) => [mfa]}, [mfa]) ::
+          %{MapSet.t(module) => [mfa]}
+  def put_runtime_atoms_chunk(mfas_by_signature, runtime_mfas) do
+    if looks_up_atoms?(runtime_mfas) do
+      mfas_by_signature
+    else
+      Map.put_new(mfas_by_signature, MapSet.new([:runtime_atoms]), [])
+    end
   end
 
   @doc """
@@ -4886,15 +4941,19 @@ defmodule Hologram.Compiler do
 
   # The signature a small chunk is folded into: its strict superset with the fewest types, the
   # first by its sorted types among several, leaving out the chunk every page preloads and the chunks
-  # that don't need every regex script the small one needs. Nil when no signature is left.
+  # that don't need every regex script the small one needs, or look up no atoms while the small one
+  # does. Nil when no signature is left.
   defp fold_target(signature, mfas_by_signature, held_types, pattern_makers) do
-    regex_scripts = list_regex_scripts(mfas_by_signature[signature], pattern_makers)
+    small_chunk_mfas = mfas_by_signature[signature]
+    looks_up_atoms? = looks_up_atoms?(small_chunk_mfas)
+    regex_scripts = list_regex_scripts(small_chunk_mfas, pattern_makers)
 
     mfas_by_signature
     |> Enum.filter(fn {candidate, mfas} ->
       candidate != signature and MapSet.subset?(signature, candidate) and
         MapSet.disjoint?(candidate, held_types) and
-        Enum.all?(regex_scripts, &needs_regex_script?(mfas, pattern_makers[&1]))
+        Enum.all?(regex_scripts, &needs_regex_script?(mfas, pattern_makers[&1])) and
+        (not looks_up_atoms? or looks_up_atoms?(mfas))
     end)
     |> Enum.map(fn {candidate, _mfas} -> candidate end)
     |> Enum.min_by(&{MapSet.size(&1), Enum.sort(&1)}, fn -> nil end)
@@ -5642,6 +5701,26 @@ defmodule Hologram.Compiler do
     |> Enum.sort()
   end
 
+  # The names of the atoms that Hologram's own JavaScript in the given dir makes when it runs, without
+  # the ports (see list_runtime_body_atoms/2).
+  defp list_own_js_atoms(js_dir) do
+    # The dir is passed apart from the pattern, so that glob characters in its own path, a project dir
+    # named like "[work]" say, aren't read as a pattern. The wildcard also matches hidden files, like
+    # the dangling link an editor leaves as a lock, so only the regular files are read.
+    ~c"**/*.mjs"
+    |> :filelib.wildcard(String.to_charlist(js_dir))
+    |> Enum.map(&List.to_string/1)
+    |> Enum.reject(&String.starts_with?(&1, "erlang/"))
+    |> Enum.map(&Path.join(js_dir, &1))
+    |> Enum.filter(&File.regular?/1)
+    |> TaskUtils.map_concurrently(fn path ->
+      path
+      |> File.read!()
+      |> BodyAtoms.list_literals()
+    end)
+    |> Enum.concat()
+  end
+
   # The templates that render one another, directly or through others, each with its cycle: the
   # cycle's templates, sorted, the shortest chain of templates it renders each of the others through,
   # and the templates it renders itself through. A template that renders itself is a cycle of one.
@@ -6010,13 +6089,12 @@ defmodule Hologram.Compiler do
 
   defp parts_text(part_count), do: "#{part_count} parts"
 
-  # The kept pages whose bundle has an atom list it shouldn't have, lacks one, or has one with the
-  # names of a runtime bundle that is being replaced, and the rest with their states.
-  defp partition_atom_list_changed_pages(kept_pages, list_atoms?, runtime_bundle_kept?) do
+  # The kept pages whose bundle has an atom list it shouldn't have or lacks one, and the rest with
+  # their states.
+  defp partition_atom_list_changed_pages(kept_pages, list_atoms?) do
     {changed_pages, unchanged_pages} =
       Enum.split_with(kept_pages, fn {_page_module, page_state} ->
-        page_state.lists_atoms? != (list_atoms? or page_state.looks_up_atoms?) or
-          (page_state.lists_atoms? and not runtime_bundle_kept?)
+        page_state.lists_atoms? != (list_atoms? or page_state.looks_up_atoms?)
       end)
 
     changed_page_modules =
@@ -7860,10 +7938,11 @@ defmodule Hologram.Compiler do
   # stacktraces off the errors report none, so nothing is rendered. A protocol's dispatcher heads name
   # none of the given dropped implementations, like its compiled code.
   #
-  # A function with a pattern the client can't match gets none (see unmatchable_segment?/1): trying to
-  # match it would fail, and the error report would lose the message and the arguments too.
-  # TODO: in #2484 (sizes) and #866 (computed sizes, UTF-16 and UTF-32), render these heads too, and give
-  # their functions edges to what the sizes call (see CallGraph.build_beam_module/4).
+  # A function with a pattern the clause head matcher of the error reports can't match gets none (see
+  # unmatchable_segment?/1): trying to match it would fail, and the error report would lose the message
+  # and the arguments too. The compiled code itself matches these patterns.
+  # TODO: in #3020, render these heads too, and give their functions edges to what the sizes call (see
+  # CallGraph.build_beam_module/4).
   defp render_compiled_clause_heads(module, functions, dropped_impls, ir_plt) do
     with true <- Reflection.alias?(module) and Hologram.client_stacktraces?(),
          {:ok, module_def} <- PLT.get(ir_plt, module) do
@@ -7998,9 +8077,10 @@ defmodule Hologram.Compiler do
     end
   end
 
+  # Gives each type the digests of the scripts it needs besides its own chunks, like the regex engine's.
   # Only for the types with a chunk: one whose chunk is not built yet has no entry.
-  defp put_regex_script_digests(digests_by_type, pattern_making_types) do
-    pattern_making_types
+  defp put_script_digests(digests_by_type, scripts_by_type) do
+    scripts_by_type
     |> Enum.filter(fn {type, _scripts} -> Map.has_key?(digests_by_type, type) end)
     |> Enum.reduce(digests_by_type, fn {type, scripts}, acc ->
       script_digests = Enum.flat_map(scripts, &Map.get(digests_by_type, &1, []))
@@ -8421,8 +8501,9 @@ defmodule Hologram.Compiler do
   defp template_ref_components({_kind, parts}),
     do: Enum.flat_map(parts, &template_ref_components/1)
 
-  # Whether a bitstring pattern anywhere in the given IR has a segment the client can't match yet: one
-  # with a size that isn't a literal, or a UTF-16 or UTF-32 one.
+  # Whether a bitstring pattern anywhere in the given IR has a segment the clause head matcher of the
+  # error reports can't match yet: one with a size that isn't a literal, or a UTF-16 or UTF-32 one. The
+  # compiled code itself matches them.
   defp unmatchable_segment?(%IR.BitstringSegment{value: value, modifiers: modifiers}) do
     size = modifiers[:size]
 

@@ -173,6 +173,125 @@ const Erlang_Erts_Internal = {
   // End cmp_term/2
   // Deps: []
 
+  // Start counters_add/3
+  "counters_add/3": (ref, index, increment) => {
+    const counter = Erlang_Atomics["_get_atomic/3"](ref, index, "counters");
+    const value = Erlang_Atomics["_get_increment/1"](increment);
+
+    if (counter === null || value === null) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "counters_add", [
+        ref,
+        index,
+        increment,
+      ]);
+    }
+
+    counter.array[counter.offset] += value;
+
+    return Type.atom("ok");
+  },
+  // End counters_add/3
+  // Deps: [:atomics._get_atomic/3, :atomics._get_increment/1]
+
+  // Start counters_get/2
+  "counters_get/2": (ref, index) => {
+    const counter = Erlang_Atomics["_get_atomic/3"](ref, index, "counters");
+
+    if (counter === null) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "counters_get", [
+        ref,
+        index,
+      ]);
+    }
+
+    return Type.integer(counter.array[counter.offset]);
+  },
+  // End counters_get/2
+  // Deps: [:atomics._get_atomic/3]
+
+  // Start counters_info/1
+  "counters_info/1": (ref) => {
+    const array = Erlang_Atomics["_get_array/2"](ref, "counters");
+
+    if (array === null) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "counters_info", [
+        ref,
+      ]);
+    }
+
+    // What the BEAM takes with one scheduler: 32 bytes for the array itself, and two cache lines of 64
+    // bytes for each 8 counters, as it keeps one more copy of them than there are schedulers
+    const memory = 32 + 128 * Math.ceil(array.length / 8);
+
+    return Type.map([
+      [Type.atom("memory"), Type.integer(memory)],
+      [Type.atom("size"), Type.integer(array.length)],
+    ]);
+  },
+  // End counters_info/1
+  // Deps: [:atomics._get_array/2]
+
+  // The BEAM keeps a copy of the counters for each scheduler. The client has one array, as all Elixir
+  // code runs on the main thread.
+  // Start counters_new/1
+  "counters_new/1": (size) => {
+    const raise = (reason) =>
+      Interpreter.raiseBifError(reason, "erts_internal", "counters_new", [
+        size,
+      ]);
+
+    if (!Type.isInteger(size) || size <= 0) {
+      raise("badarg");
+    }
+
+    // The most counters the BEAM takes with one scheduler
+    if (size > (2n ** 64n - 1n) / 32n) {
+      raise("system_limit");
+    }
+
+    let array;
+
+    // The BEAM itself aborts when it can't allocate the array. What is thrown isn't checked, as it
+    // differs between browsers.
+    try {
+      array = new BigInt64Array(Number(size));
+    } catch {
+      raise("system_limit");
+    }
+
+    // The registry also holds other native objects, so the functions that take the reference check
+    // the kind.
+    array[Symbol.for("hologram.atomic_array")] = "counters";
+
+    return ERTS.registerNativeObject(array);
+  },
+  // End counters_new/1
+  // Deps: []
+
+  // Start counters_put/3
+  "counters_put/3": (ref, index, term) => {
+    const counter = Erlang_Atomics["_get_atomic/3"](ref, index, "counters");
+
+    const value =
+      counter === null
+        ? null
+        : Erlang_Atomics["_get_value/2"](counter.array, term);
+
+    if (value === null) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "counters_put", [
+        ref,
+        index,
+        term,
+      ]);
+    }
+
+    counter.array[counter.offset] = value;
+
+    return Type.atom("ok");
+  },
+  // End counters_put/3
+  // Deps: [:atomics._get_atomic/3, :atomics._get_value/2]
+
   // The client never has distribution started, so there's no node to create a channel from.
   // Start create_dist_channel/3
   "create_dist_channel/3": (_node, _controller, _opts) => {

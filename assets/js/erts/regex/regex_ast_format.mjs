@@ -123,6 +123,7 @@ const NODE_SPECS = [
       ["negated", BOOL],
       ["atomic", BOOL],
       ["content", NODE],
+      ["lengths", VALUE],
     ],
   ],
   [

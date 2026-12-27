@@ -46,7 +46,7 @@ describe("RegexTranslator", () => {
 
       it("translates multiline ^ and $ via rewrites", () => {
         assert.deepEqual(translate("^a$", {multiline: true}), {
-          source: "(?:^|(?<=\\n))a(?=\\n|$)",
+          source: "(?:^|(?<=\\n)(?!$))a(?=\\n|$)",
           flags: "",
         });
       });
@@ -339,7 +339,7 @@ describe("RegexTranslator", () => {
 
       it("rewrites \\R to the newline sequence alternation", () => {
         assert.deepEqual(translate("\\R"), {
-          source: "(?:\\r\\n|[\\x0a-\\x0d\u0085\u2028-\u2029])",
+          source: "(?:\\r\\n|(?!\\r\\n)[\\x0a-\\x0d\u0085\u2028-\u2029])",
           flags: "",
         });
       });
@@ -369,7 +369,7 @@ describe("RegexTranslator", () => {
 
       it("translates multiline option group via anchor rewrites", () => {
         assert.deepEqual(translate("(?m:^a)$"), {
-          source: "(?:(?:^|(?<=\\n))a)(?=\\n?$)",
+          source: "(?:(?:^|(?<=\\n)(?!$))a)(?=\\n?$)",
           flags: "",
         });
       });
@@ -425,9 +425,9 @@ describe("RegexTranslator", () => {
         });
       });
 
-      it("excludes nothing from dot under crlf", () => {
+      it("excludes only a CR before an LF from dot under crlf", () => {
         assert.deepEqual(translate(".", {newline: "crlf"}), {
-          source: "[\\s\\S]",
+          source: "(?:(?!\\r\\n)[\\s\\S])",
           flags: "",
         });
       });
@@ -448,7 +448,7 @@ describe("RegexTranslator", () => {
 
       it("applies the convention to \\N regardless of dotall", () => {
         assert.deepEqual(translate("\\N", {dotall: true, newline: "crlf"}), {
-          source: "[\\s\\S]",
+          source: "(?:(?!\\r\\n)[\\s\\S])",
           flags: "",
         });
       });
@@ -457,7 +457,7 @@ describe("RegexTranslator", () => {
         assert.deepEqual(
           translate("^a$", {multiline: true, newline: "anycrlf"}),
           {
-            source: "(?:^|(?<=\\n)|(?<=\\r)(?!\\n))a(?=\\r|\\n|$)",
+            source: "(?:^|(?<=[\\r\\n])(?!$))a(?=\\r|\\n|$)",
             flags: "",
           },
         );
@@ -479,7 +479,7 @@ describe("RegexTranslator", () => {
 
       it("restricts \\R with bsr_anycrlf", () => {
         assert.deepEqual(translate("\\R", {bsr_anycrlf: true}), {
-          source: "(?:\\r\\n|[\\r\\n])",
+          source: "(?:\\r\\n|(?!\\r\\n)[\\r\\n])",
           flags: "",
         });
       });
@@ -493,7 +493,7 @@ describe("RegexTranslator", () => {
 
       it("applies bsr start verb", () => {
         assert.deepEqual(translate("(*BSR_ANYCRLF)\\R"), {
-          source: "(?:\\r\\n|[\\r\\n])",
+          source: "(?:\\r\\n|(?!\\r\\n)[\\r\\n])",
           flags: "",
         });
       });

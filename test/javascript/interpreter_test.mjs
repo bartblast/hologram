@@ -5290,6 +5290,22 @@ describe("Interpreter", () => {
       );
     });
 
+    it("registers the waiting version under the async key when there is one", async () => {
+      Interpreter.defineManuallyPortedFunction(
+        "MyModuleExName",
+        "my_defined_fun/3",
+        "public",
+        () => "plain result",
+        async () => "waiting result",
+      );
+
+      const proxy = globalThis.Elixir_MyModuleExName;
+
+      assert.equal(proxy["my_defined_fun/3"](), "plain result");
+      assert.equal(await proxy["my_defined_fun@async/3"](), "waiting result");
+      assert.deepStrictEqual(proxy.__exports__, new Set(["my_defined_fun/3"]));
+    });
+
     it("keeps the other functions of the module", () => {
       const define = (functionArityStr) =>
         Interpreter.defineManuallyPortedFunction(
@@ -5475,6 +5491,32 @@ describe("Interpreter", () => {
 
         const resultPromise =
           globalThis.Elixir_MyModuleExName["my_defined_fun/0"]();
+
+        assert.deepStrictEqual(CallStack.snapshot(), [liveFrame]);
+
+        assert.deepStrictEqual(await resultPromise, Type.atom("ok"));
+
+        assert.deepStrictEqual(framesAfterAwait, [liveFrame]);
+        assert.deepStrictEqual(CallStack.snapshot(), []);
+      });
+
+      it("keeps the function's own frame until the waiting version settles", async () => {
+        let framesAfterAwait;
+
+        Interpreter.defineManuallyPortedFunction(
+          "MyModuleExName",
+          "my_defined_fun/0",
+          "public",
+          () => Type.atom("plain"),
+          async () => {
+            await Promise.resolve();
+            framesAfterAwait = CallStack.snapshot();
+            return Type.atom("ok");
+          },
+        );
+
+        const resultPromise =
+          globalThis.Elixir_MyModuleExName["my_defined_fun@async/0"]();
 
         assert.deepStrictEqual(CallStack.snapshot(), [liveFrame]);
 
@@ -5981,6 +6023,8 @@ describe("Interpreter", () => {
         globalThis.Hologram.config.stacktraces = false;
       }
 
+      globalThis.Hologram.config.stacktraces = true;
+
       try {
         fun.entry(stack);
 
@@ -5988,6 +6032,7 @@ describe("Interpreter", () => {
         assert.strictEqual(stack.length, 1);
         sinon.assert.calledOnceWithExactly(code, stack);
       } finally {
+        globalThis.Hologram.config.stacktraces = false;
         CallStack.reset();
       }
     });

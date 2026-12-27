@@ -11,11 +11,10 @@ defmodule Hologram.Conformance.OTP.UnicodeSuiteTest do
       case_timeout: 50_000,
       failing:
         [
-          {"asks for the number of schedulers, which the client can't answer yet (#2312), and past " <>
-             "that spawns processes, which it can't do yet either (#2304)",
-           [:roundtrips, :utf8_illegal_sequences_bif]},
           {"overflows the browser's stack until compiled code can pause (#2304)",
-           [:ex_binaries_errors_utf16_big, :ex_binaries_errors_utf16_little]}
+           [:ex_binaries_errors_utf16_big, :ex_binaries_errors_utf16_little]},
+          {"spawns processes, which the client can't do yet (#2304)",
+           [:roundtrips, :utf8_illegal_sequences_bif]}
         ] ++
           from_otp(29, [
             {"reads a file of the suite, which the client can't do yet (#1532)",

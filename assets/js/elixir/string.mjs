@@ -1,7 +1,6 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
-import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -25,6 +24,81 @@ function includes(subject, pattern) {
   }
 
   return Bitstring.indexOfBytes(subject, pattern, 0) !== -1;
+}
+
+// Whether the subject binary contains any of the patterns, checked in the order the server's private
+// String.list_contains?/4 checks them.
+function listContains(subject, patterns) {
+  const caller = {function: "list_contains?", arityOrArgs: 4};
+  const items = [];
+  let rest = patterns;
+
+  for (; Type.isNonemptyList(rest); rest = Type.listTail(rest)) {
+    const pattern = Type.listHead(rest);
+
+    // The server sizes each pattern first, so a non-bitstring fails in the byte_size BIF.
+    if (!Type.isBitstring(pattern)) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "byte_size",
+        [pattern],
+        "erl_erts_errors",
+        null,
+        caller,
+      );
+    }
+
+    // The server doesn't look at the patterns after an empty one.
+    if (Bitstring.isEmpty(pattern)) {
+      return true;
+    }
+
+    items.push(pattern);
+  }
+
+  const isProper = Type.isList(rest);
+
+  // Sizing encodes text to bytes, so it's left to the calls whose result depends on it.
+  if (isProper && items.every((item) => Type.isBinary(item))) {
+    return items.some((item) => includes(subject, item));
+  }
+
+  // The server skips the patterns larger than the subject and collects the others in reverse order.
+  const subjectSize = Bitstring.byteCount(subject);
+
+  const kept = items
+    .filter((item) => Bitstring.byteCount(item) <= subjectSize)
+    .reverse();
+
+  if (!isProper) {
+    Interpreter.raiseFunctionClauseError("String", "list_contains?", 4, [
+      subject,
+      Type.integer(subjectSize),
+      rest,
+      Type.list(kept),
+    ]);
+  }
+
+  // The server searches with binary:match/2, which takes only binaries.
+  if (!kept.every((item) => Type.isBinary(item))) {
+    raiseInvalidPatternError(subject, Type.list(kept), caller);
+  }
+
+  return kept.some((item) => includes(subject, item));
+}
+
+// Raises the error of :binary.match/2 for an invalid pattern, called by the given function of String.
+function raiseInvalidPatternError(subject, pattern, caller) {
+  Interpreter.raiseBifError(
+    "badarg",
+    "binary",
+    "match",
+    [subject, pattern],
+    "erl_stdlib_errors",
+    null,
+    caller,
+  );
 }
 
 // Replaces every non-overlapping occurrence of the non-empty pattern in the subject, left to right,
@@ -53,6 +127,16 @@ function replaceBytes(subject, pattern, replacement) {
   return Bitstring.concat(parts);
 }
 
+// Whether String.replace/3 with these args is one for the compiled String.replace/4: any but a
+// non-empty binary pattern with a binary replacement.
+function needsCompiledReplace(pattern, replacement) {
+  return (
+    !Type.isBinary(pattern) ||
+    Bitstring.isEmpty(pattern) ||
+    !Type.isBinary(replacement)
+  );
+}
+
 // Removes the characters Elixir takes for whitespace from the end of the text.
 function trimEnd(text) {
   let end = text.length;
@@ -77,6 +161,7 @@ function trimStart(text) {
 
 const Elixir_String = {
   // Hand-ported, not compiled: Elixir's version was 37 to 63 times slower when measured.
+  // Deps: [:binary.match/2]
   "contains?/2": (subject, patternOrPatterns) => {
     if (!Type.isBinary(subject)) {
       Interpreter.raiseFunctionClauseError("String", "contains?", 2, [
@@ -90,47 +175,25 @@ const Elixir_String = {
     }
 
     if (Type.isList(patternOrPatterns)) {
-      let result = false;
-
-      for (const pattern of Type.listItems(patternOrPatterns)) {
-        // The server sizes each pattern element first, so a non-bitstring
-        // fails in the byte_size BIF.
-        if (!Type.isBitstring(pattern)) {
-          Interpreter.raiseBifError("badarg", "erlang", "byte_size", [pattern]);
-        }
-
-        // The server searches with binary:match/2, so an invalid pattern
-        // reports that identity with the whole pattern list.
-        if (!Type.isBinary(pattern)) {
-          Interpreter.raiseBifError("badarg", "binary", "match", [
-            subject,
-            patternOrPatterns,
-          ]);
-        }
-
-        if (includes(subject, pattern)) {
-          result = true;
-        }
-      }
-
-      return Type.boolean(result);
+      return Type.boolean(listContains(subject, patternOrPatterns));
     }
 
     if (Type.isCompiledPattern(patternOrPatterns)) {
-      throw new HologramInterpreterError(
-        "String.contains?/2 with compiled patterns is not yet implemented in Hologram",
+      return Type.boolean(
+        Type.isTuple(Erlang_Binary["match/2"](subject, patternOrPatterns)),
       );
     }
 
     // The server searches with binary:match/2, so an invalid pattern
     // reports that identity.
-    Interpreter.raiseBifError("badarg", "binary", "match", [
-      subject,
-      patternOrPatterns,
-    ]);
+    raiseInvalidPatternError(subject, patternOrPatterns, {
+      function: "contains?",
+      arityOrArgs: 2,
+    });
   },
 
   // Hand-ported, not compiled: Elixir's version was 13 to 42 times slower when measured.
+  // Deps: [String.replace/4]
   "replace/3": function (subject, pattern, replacement) {
     if (!Type.isBinary(subject)) {
       Interpreter.raiseFunctionClauseError("String", "replace", 4, [
@@ -141,15 +204,16 @@ const Elixir_String = {
       ]);
     }
 
-    if (!Type.isBinary(pattern) || Bitstring.isEmpty(pattern)) {
-      throw new HologramInterpreterError(
-        "using String.replace/3 pattern argument other than non-empty binary is not yet implemented in Hologram",
-      );
-    }
+    // The compiled function takes the other patterns and replacements, and raises for the wrong ones.
+    // It's on the global, which this module's constant hides.
+    if (needsCompiledReplace(pattern, replacement)) {
+      Interpreter.markTailCall();
 
-    if (!Type.isBinary(replacement)) {
-      throw new HologramInterpreterError(
-        "using String.replace/3 replacement argument other than binary is not yet implemented in Hologram",
+      return globalThis.Elixir_String["replace/4"](
+        subject,
+        pattern,
+        replacement,
+        Type.list(),
       );
     }
 
@@ -167,6 +231,25 @@ const Elixir_String = {
     }
 
     return replaceBytes(subject, pattern, replacement);
+  },
+
+  // What waiting code calls in place of replace/3, so a replacement function that waits is waited for.
+  "replace@async/3": async function (subject, pattern, replacement) {
+    if (
+      !Type.isBinary(subject) ||
+      !needsCompiledReplace(pattern, replacement)
+    ) {
+      return Elixir_String["replace/3"](subject, pattern, replacement);
+    }
+
+    Interpreter.markTailCall();
+
+    return globalThis.Elixir_String["replace@async/4"](
+      subject,
+      pattern,
+      replacement,
+      Type.list(),
+    );
   },
 
   // Hand-ported, not compiled: Elixir's version was 3 to 44 times slower when measured, except on

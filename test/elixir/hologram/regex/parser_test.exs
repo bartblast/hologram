@@ -7,6 +7,15 @@ defmodule Hologram.Regex.ParserTest do
 
   defp concat(items), do: {:concatenation, items}
 
+  defp mode(source, opts) do
+    {:ok, {:concatenation, items}} = parse(source, opts)
+    {:quantifier, _min, _max, mode, _item} = List.keyfind(items, :quantifier, 0)
+
+    mode
+  end
+
+  defp needed(code_point), do: {:start_option, "neededCharacter", code_point}
+
   defp quantifier(min, max, mode, item), do: {:quantifier, min, max, mode, item}
 
   test "a lone item" do
@@ -49,6 +58,58 @@ defmodule Hologram.Regex.ParserTest do
     test "before one item" do
       assert parse("(*UCP)a", []) == {:ok, concat([{:start_option, "UCP", nil}, lit(?a)])}
     end
+
+    test "in front when a match can't start inside a CRLF pair" do
+      option = {:start_option, "skipsStartInsideCrlf", nil}
+
+      assert parse("(*CRLF)ab", []) ==
+               {:ok, concat([option, {:start_option, "CRLF", nil}, lit(?a), lit(?b)])}
+
+      assert parse("a", newline: :any) == {:ok, concat([option, lit(?a)])}
+
+      assert parse("(*LF)a", newline: :crlf) ==
+               {:ok, concat([{:start_option, "LF", nil}, lit(?a)])}
+    end
+
+    test "in front for the skipped starts of a pattern with \\C" do
+      assert {:ok, {:concatenation, items}} = parse("(*UTF)a\\C{2}", newline: :crlf)
+
+      assert Enum.take(items, 4) == [
+               {:start_option, "skipsTornStart", nil},
+               {:start_option, "minLength", 3},
+               {:start_option, "skipsStartInsideCrlf", nil},
+               {:start_option, "UTF", nil}
+             ]
+    end
+
+    test "in front for the least length of a pattern with a backreference in its group" do
+      assert parse("(aa|b\\1?)", []) ==
+               {:ok,
+                concat([
+                  {:start_option, "minLength", 2},
+                  {:group, 1, nil,
+                   {:alternation,
+                    [
+                      concat([lit(?a), lit(?a)]),
+                      concat([
+                        lit(?b),
+                        {:quantifier, 0, 1, "greedy", {:backreference, 1, nil}}
+                      ])
+                    ]}}
+                ])}
+    end
+
+    test "in front with the needed character" do
+      assert parse("(*CRLF)a*b", []) ==
+               {:ok,
+                concat([
+                  needed(?b),
+                  {:start_option, "skipsStartInsideCrlf", nil},
+                  {:start_option, "CRLF", nil},
+                  quantifier(0, nil, "greedy", lit(?a)),
+                  lit(?b)
+                ])}
+    end
   end
 
   describe "quantifiers" do
@@ -63,7 +124,7 @@ defmodule Hologram.Regex.ParserTest do
 
     test "a quoted ? after a quantifier" do
       assert parse("a*\\Q?\\E", []) ==
-               {:ok, concat([quantifier(0, nil, "greedy", lit(?a)), lit(??)])}
+               {:ok, concat([needed(??), quantifier(0, nil, "greedy", lit(?a)), lit(??)])}
     end
 
     test "lazy" do
@@ -92,6 +153,10 @@ defmodule Hologram.Regex.ParserTest do
 
     test "a { that isn't a quantifier" do
       assert parse("a{x}", []) == {:ok, concat([lit(?a), lit(?{), lit(?x), lit(?})])}
+    end
+
+    test "{n m} without a comma isn't a quantifier" do
+      assert parse("a{2 3}", []) == {:ok, concat(Enum.map(~c"a{2 3}", &lit/1))}
     end
 
     test "applies to the last item only" do
@@ -137,6 +202,109 @@ defmodule Hologram.Regex.ParserTest do
 
   test "a lone \\E" do
     assert parse("a\\Eb", []) == {:ok, concat([lit(?a), lit(?b)])}
+  end
+
+  describe "auto-possessification" do
+    test "a repeat after \\C that can't match the next item" do
+      assert parse("\\Ca*b", [:unicode]) ==
+               {:ok, concat([{:single_byte}, quantifier(0, nil, "possessive", lit(?a)), lit(?b)])}
+    end
+
+    test "a repeat before an item that PCRE2 wrongly takes for disjoint" do
+      expected =
+        {:ok,
+         concat([
+           quantifier(0, nil, "possessive", {:newline_sequence}),
+           {:shorthand, "s", false}
+         ])}
+
+      assert parse("\\R*\\s", [:unicode]) == expected
+      assert parse("\\R*\\s", []) == expected
+    end
+
+    test "without \\C" do
+      assert parse("a*b", [:unicode]) ==
+               {:ok, concat([needed(?b), quantifier(0, nil, "greedy", lit(?a)), lit(?b)])}
+    end
+
+    test "outside Unicode mode" do
+      assert parse("\\Ca*b", []) ==
+               {:ok, concat([{:single_byte}, quantifier(0, nil, "greedy", lit(?a)), lit(?b)])}
+    end
+
+    test "with (*NO_AUTO_POSSESS)" do
+      assert parse("(*UTF)(*NO_AUTO_POSSESS)\\Ca*b", []) ==
+               {:ok,
+                concat([
+                  {:start_option, "UTF", nil},
+                  {:start_option, "NO_AUTO_POSSESS", nil},
+                  {:single_byte},
+                  quantifier(0, nil, "greedy", lit(?a)),
+                  lit(?b)
+                ])}
+    end
+
+    test "the options and the start option verbs" do
+      assert mode("(*UTF)\\Ca*A", []) == "possessive"
+      assert mode("(*UTF)\\Ca*A", [:caseless]) == "greedy"
+      assert mode("(*UTF)\\C\\R*.", [:dotall]) == "greedy"
+      assert mode("(*UTF)\\C\\h*$", [:multiline]) == "greedy"
+      assert mode("(*UTF)\\Ca*", [:ungreedy]) == "greedy"
+      assert mode("(*UTF)\\C\\W*é", []) == "greedy"
+      assert mode("(*UTF)\\C\\W*é", [:ucp]) == "possessive"
+      assert mode("\\x00*$", []) == "greedy"
+      assert mode("\\x00*$", newline: :nul) == "possessive"
+      assert mode("(*NUL)\\x00*$", []) == "possessive"
+      assert mode("(*UTF)(*UCP)\\x{301}*\\w", []) == "possessive"
+      assert mode("(*NO_AUTO_POSSESS)\\R*\\s", []) == "greedy"
+      assert mode("(*UTF)(*UCP)\\C\\W*é", []) == "possessive"
+    end
+
+    test "an atomic group and a possessive repeat of a group" do
+      for source <- [
+            "a*(?>b?|c)a",
+            "a*(*atomic:b?|c)a",
+            "a*(?:b?|c)?+a",
+            "a*(?i:b?|c)?+a",
+            "a*(b)?+a"
+          ] do
+        assert {source, mode(source, [])} == {source, "possessive"}
+      end
+
+      assert mode("a*(?:b)? + a", [:extended]) == "possessive"
+      assert mode("a*(?>c|b?)a", []) == "greedy"
+    end
+
+    test "the check's items and calls in the source" do
+      for source <- [
+            ".*\\R",
+            "\\S*\\v",
+            "\\P{L}*\\P{N}",
+            "\\p{Beng}*\\p{Deva}",
+            "a*b(?R)?",
+            "a*b(?0)?",
+            "a*b()(?1)?",
+            "a*b()(?-1)?",
+            "a*b(?+1)?()",
+            "a*b(?<x>)(?&x)?",
+            "a*b(?<x>)(?P>x)?",
+            "a*b()\\g<1>?"
+          ] do
+        assert {source, mode(source, [])} == {source, "possessive"}
+      end
+    end
+
+    test "the check's characters past U+00FF in the source" do
+      for source <- [
+            "[ab]*[^\\x{100}\\x{200}]?+c",
+            "[ab]*[^\\o{400}\\o{401}]?+c",
+            "[ab]*[^\\400\\401]?+c",
+            "[ab]*[^\\N{U+100}\\N{U+200}]?+c",
+            "[ab]*[^ĀȀ]?+c"
+          ] do
+        assert {source, mode(source, [:unicode])} == {source, "possessive"}
+      end
+    end
   end
 
   describe "extended" do
@@ -208,6 +376,10 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("\\x{1F600}", [:unicode]) == {:ok, lit(0x1F600)}
     end
 
+    test "\\x{} with spaces and tabs around the digits" do
+      assert parse("\\x{ \t41 \t}", []) == {:ok, lit(?A)}
+    end
+
     test "\\101" do
       assert parse("\\101", []) == {:ok, lit(?A)}
     end
@@ -218,6 +390,10 @@ defmodule Hologram.Regex.ParserTest do
 
     test "\\o{101}" do
       assert parse("\\o{101}", []) == {:ok, lit(?A)}
+    end
+
+    test "\\o{} with spaces around the digits" do
+      assert parse("\\o{ 101 }", []) == {:ok, lit(?A)}
     end
 
     test "\\1 after a group" do
@@ -246,6 +422,20 @@ defmodule Hologram.Regex.ParserTest do
       assert List.last(items) == {:backreference, 12, nil}
     end
 
+    test "\\10 before its group is an octal escape" do
+      pattern = "\\10" <> String.duplicate("(a)", 10)
+
+      assert {:ok, {:concatenation, items}} = parse(pattern, [])
+      assert hd(items) == lit(8)
+    end
+
+    test "\\10 in a branch reset counts the groups of the current branch only" do
+      pattern = "(?|" <> String.duplicate("(a)", 10) <> "|\\10)"
+
+      assert {:ok, {:branch_reset_group, {:alternation, [_branch, branch]}}} = parse(pattern, [])
+      assert branch == lit(8)
+    end
+
     test "\\8 is a backreference" do
       pattern = String.duplicate("(a)", 8) <> "\\8"
 
@@ -261,9 +451,21 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("\\N{U+41}", [:unicode]) == {:ok, lit(?A)}
     end
 
-    # The client's parser refuses a brace after \N unless it's \N{U+...}, so this stays a gap
+    test "\\N{U+41} with spaces" do
+      assert parse("\\N{ U+41 }", [:unicode]) == {:ok, lit(?A)}
+    end
+
+    test "\\N{U+ } without digits" do
+      assert parse("\\N{U+ }", [:unicode]) == {:ok, lit(0)}
+    end
+
+    test "\\N{U+41} in a class" do
+      assert parse("[\\N{U+41}-\\N{U+43}]", [:unicode]) ==
+               {:ok, {:class, false, [{:range, ?A, ?C}]}}
+    end
+
     test "\\N with a brace quantifier" do
-      assert parse("\\N{2}", []) == :error
+      assert parse("\\N{2}", []) == {:ok, quantifier(2, 2, "greedy", {:not_newline})}
     end
 
     test "\\pL" do
@@ -542,7 +744,7 @@ defmodule Hologram.Regex.ParserTest do
                {:ok,
                 concat([
                   {:anchor, "wordBoundary"},
-                  {:lookaround, "ahead", false, true, {:shorthand, "w", false}}
+                  {:lookaround, "ahead", false, true, {:shorthand, "w", false}, nil}
                 ])}
     end
 
@@ -551,7 +753,7 @@ defmodule Hologram.Regex.ParserTest do
                {:ok,
                 concat([
                   {:anchor, "wordBoundary"},
-                  {:lookaround, "behind", false, true, {:shorthand, "w", false}}
+                  {:lookaround, "behind", false, true, {:shorthand, "w", false}, [1]}
                 ])}
     end
 
@@ -565,7 +767,7 @@ defmodule Hologram.Regex.ParserTest do
                     0,
                     1,
                     "greedy",
-                    {:lookaround, "ahead", false, true, {:shorthand, "w", false}}
+                    {:lookaround, "ahead", false, true, {:shorthand, "w", false}, nil}
                   ),
                   lit(?b)
                 ])}
@@ -576,7 +778,7 @@ defmodule Hologram.Regex.ParserTest do
                {:ok,
                 concat([
                   {:anchor, "wordBoundary"},
-                  {:lookaround, "ahead", false, true, {:unicode_property, "Xwd", false}}
+                  {:lookaround, "ahead", false, true, {:unicode_property, "Xwd", false}, nil}
                 ])}
     end
 
@@ -586,7 +788,7 @@ defmodule Hologram.Regex.ParserTest do
                 concat([
                   {:start_option, "UCP", nil},
                   {:anchor, "wordBoundary"},
-                  {:lookaround, "behind", false, true, {:unicode_property, "Xwd", false}}
+                  {:lookaround, "behind", false, true, {:unicode_property, "Xwd", false}, [1]}
                 ])}
     end
   end
@@ -642,7 +844,7 @@ defmodule Hologram.Regex.ParserTest do
                {:ok,
                 concat([
                   {:lookaround, "ahead", false, true,
-                   concat([{:option_setting, false, "x", ""}, lit(?a)])},
+                   concat([{:option_setting, false, "x", ""}, lit(?a)]), nil},
                   lit(?\s),
                   lit(?b)
                 ])}
@@ -654,7 +856,7 @@ defmodule Hologram.Regex.ParserTest do
                 {:conditional,
                  {:assertion_condition,
                   {:lookaround, "ahead", false, true,
-                   concat([{:option_setting, false, "x", ""}, lit(?a)])}},
+                   concat([{:option_setting, false, "x", ""}, lit(?a)]), nil}},
                  concat([lit(?\s), lit(?b)]), nil}}
     end
 
@@ -717,37 +919,37 @@ defmodule Hologram.Regex.ParserTest do
 
   describe "lookarounds" do
     test "positive lookahead" do
-      assert parse("(?=a)", []) == {:ok, {:lookaround, "ahead", false, true, lit(?a)}}
+      assert parse("(?=a)", []) == {:ok, {:lookaround, "ahead", false, true, lit(?a), nil}}
     end
 
     test "negative lookahead" do
-      assert parse("(?!a)", []) == {:ok, {:lookaround, "ahead", true, true, lit(?a)}}
+      assert parse("(?!a)", []) == {:ok, {:lookaround, "ahead", true, true, lit(?a), nil}}
     end
 
     test "non-atomic positive lookahead" do
-      assert parse("(?*a)", []) == {:ok, {:lookaround, "ahead", false, false, lit(?a)}}
+      assert parse("(?*a)", []) == {:ok, {:lookaround, "ahead", false, false, lit(?a), nil}}
     end
 
     test "positive lookbehind" do
-      assert parse("(?<=a)", []) == {:ok, {:lookaround, "behind", false, true, lit(?a)}}
+      assert parse("(?<=a)", []) == {:ok, {:lookaround, "behind", false, true, lit(?a), [1]}}
     end
 
     test "negative lookbehind" do
-      assert parse("(?<!a)", []) == {:ok, {:lookaround, "behind", true, true, lit(?a)}}
+      assert parse("(?<!a)", []) == {:ok, {:lookaround, "behind", true, true, lit(?a), [1]}}
     end
 
     test "non-atomic positive lookbehind" do
-      assert parse("(?<*a)", []) == {:ok, {:lookaround, "behind", false, false, lit(?a)}}
+      assert parse("(?<*a)", []) == {:ok, {:lookaround, "behind", false, false, lit(?a), [1]}}
     end
   end
 
   describe "alpha assertions" do
     test "a lookaround" do
-      assert parse("(*pla:a)", []) == {:ok, {:lookaround, "ahead", false, true, lit(?a)}}
+      assert parse("(*pla:a)", []) == {:ok, {:lookaround, "ahead", false, true, lit(?a), nil}}
     end
 
     test "a non-atomic lookbehind" do
-      assert parse("(*naplb:a)", []) == {:ok, {:lookaround, "behind", false, false, lit(?a)}}
+      assert parse("(*naplb:a)", []) == {:ok, {:lookaround, "behind", false, false, lit(?a), [1]}}
     end
 
     test "an atomic group" do
@@ -824,6 +1026,37 @@ defmodule Hologram.Regex.ParserTest do
                {:ok, concat([{:group, 1, "n", lit(?a)}, {:backreference, nil, "n"}])}
     end
 
+    test "\\g with a relative number without delimiters" do
+      assert parse("(a)(b)\\g-1", []) ==
+               {:ok,
+                concat([
+                  {:group, 1, nil, lit(?a)},
+                  {:group, 2, nil, lit(?b)},
+                  {:backreference, 2, nil}
+                ])}
+    end
+
+    test "\\g with a relative number in a branch reset" do
+      assert parse("(?|(a)(b)|(c)\\g-1)", []) ==
+               {:ok,
+                {:branch_reset_group,
+                 {:alternation,
+                  [
+                    concat([{:group, 1, nil, lit(?a)}, {:group, 2, nil, lit(?b)}]),
+                    concat([{:group, 1, nil, lit(?c)}, {:backreference, 1, nil}])
+                  ]}}}
+    end
+
+    test "\\g with spaces and tabs around a braced number" do
+      assert parse("(a)\\g{ \t1\t }", []) ==
+               {:ok, concat([{:group, 1, nil, lit(?a)}, {:backreference, 1, nil}])}
+    end
+
+    test "\\g with spaces around a braced name" do
+      assert parse("(?<n>a)\\g{ n }", []) ==
+               {:ok, concat([{:group, 1, "n", lit(?a)}, {:backreference, nil, "n"}])}
+    end
+
     test "\\g with an angle-bracketed number" do
       assert parse("(a)\\g<1>", []) ==
                {:ok, concat([{:group, 1, nil, lit(?a)}, {:subroutine, 1, nil}])}
@@ -846,6 +1079,11 @@ defmodule Hologram.Regex.ParserTest do
 
     test "\\k with a braced name" do
       assert parse("(?<n>a)\\k{n}", []) ==
+               {:ok, concat([{:group, 1, "n", lit(?a)}, {:backreference, nil, "n"}])}
+    end
+
+    test "\\k with spaces and tabs around a braced name" do
+      assert parse("(?<n>a)\\k{ n\t}", []) ==
                {:ok, concat([{:group, 1, "n", lit(?a)}, {:backreference, nil, "n"}])}
     end
 
@@ -876,7 +1114,7 @@ defmodule Hologram.Regex.ParserTest do
 
     test "a forward relative subroutine call" do
       assert parse("(?+1)(a)", []) ==
-               {:ok, concat([{:subroutine, 1, nil}, {:group, 1, nil, lit(?a)}])}
+               {:ok, concat([needed(?a), {:subroutine, 1, nil}, {:group, 1, nil, lit(?a)}])}
     end
 
     test "a backward relative subroutine call" do
@@ -960,7 +1198,7 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("(?(?=a)ab|c)", []) ==
                {:ok,
                 {:conditional,
-                 {:assertion_condition, {:lookaround, "ahead", false, true, lit(?a)}},
+                 {:assertion_condition, {:lookaround, "ahead", false, true, lit(?a), nil}},
                  concat([lit(?a), lit(?b)]), lit(?c)}}
     end
 

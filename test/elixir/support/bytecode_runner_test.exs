@@ -555,6 +555,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       tmp_dir: tmp_dir
     } do
       for {name, value} <- [
+            copy_mfas: MapSet.new([{:bytecode_runner_test_prepared, :f, 1}]),
             other_modules: [other_binary],
             pausable: :all,
             ported: [{:bytecode_runner_test_prepared, :f, 1}],

@@ -63,14 +63,15 @@ import Type from "../type.mjs";
 //    that was above it and the error, with its frame on top of the stack as after a return. The
 //    registers hold nothing it may use then. It handles the error or throws it again, and then the
 //    loop looks further down.
-// 8. With client stacktraces on, the entry block of a compiled function is the one tracedEntry()
-//    makes, and a non-tail call in compiled code enters a function, itself included, through it. It
-//    pushes a copy of the function's call stack frame on the call stack and a frame marker on the
-//    process's stack, and goes on in the function. The marker is a block that pops the call stack
-//    frame and returns to the caller, so a return needs no code for it. Before a tail call to
-//    another function, with nothing of its own left on the stack, the function calls
-//    Scheduler.dropFrame(), which takes both away. A tail call to itself jumps to its own entry and
-//    keeps them. With client stacktraces off there are no markers.
+// 8. The entry block of a compiled function defined with client stacktraces on is the one
+//    tracedEntry() makes, and a non-tail call in compiled code enters a function, itself included,
+//    through it. When client stacktraces are on at the call, it pushes a copy of the function's call
+//    stack frame on the call stack and a frame marker on the process's stack. Then it goes on in the
+//    function. The marker is a block that pops the call stack frame and returns to the caller, so a
+//    return needs no code for it. Before a tail call to another function, with nothing of its own
+//    left on the stack, the function calls Scheduler.dropFrame(), which takes both away. A tail call
+//    to itself jumps to its own entry and keeps them. A call made with client stacktraces off has no
+//    marker, and neither has any call of a function defined with them off.
 // 9. A call whose target is known only at run time pushes what the caller needs after it, and
 //    returns what callFun(), applyFun() or apply() returns: the target's entry block, or, for a
 //    target that can't pause, the caller's continuation, with the result of the plain call in x[0].
@@ -1913,12 +1914,15 @@ export default class Scheduler {
 
   // Returns the entry block of a compiled function for client stacktraces: it puts a copy of the
   // frame on the call stack until the function returns, makes a tail call or throws, and goes on in
-  // the given block. See Interpreter.definePausableFunction().
+  // the given block. With client stacktraces off at the call, it only goes on in the block. See
+  // Interpreter.definePausableFunction().
   static tracedEntry(frame, block) {
     return (stack) => {
-      // A copy, since each call has its own line and hidden flag.
-      CallStack.push({...frame});
-      stack.push(frameMarker);
+      if (globalThis.Hologram.config.stacktraces) {
+        // A copy, since each call has its own line and hidden flag.
+        CallStack.push({...frame});
+        stack.push(frameMarker);
+      }
 
       return block(stack);
     };

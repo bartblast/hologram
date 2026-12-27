@@ -26,6 +26,25 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> assert_text(css("#result"), inspect(["bb"]))
   end
 
+  feature "escapes and group references", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='escapes and group references']"))
+    |> assert_text(
+      css("#result"),
+      inspect([
+        {:match, [{0, 11}]},
+        [{0, 11}],
+        {:match, [{0, 1}]},
+        {:match, [{0, 3}, {0, 1}, {1, 1}]},
+        {:match, [{0, 2}]},
+        [[<<195>>], [<<169>>], ["a"]],
+        [[{1, 0}], [{2, 0}], [{3, 0}], [{4, 0}]],
+        "> a\n> b\n"
+      ])
+    )
+  end
+
   feature "initial state regex", %{session: session} do
     session
     |> visit(RegularExpressionsPage)

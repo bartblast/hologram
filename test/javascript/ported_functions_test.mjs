@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
 
 import PortedFunctions from "../../assets/js/ported_functions.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -54,6 +54,30 @@ describe("PortedFunctions", () => {
       assert.deepStrictEqual(
         globalThis.Elixir_String["trim/1"](Type.bitstring(" abc ")),
         Type.bitstring("abc"),
+      );
+    });
+
+    it("makes the waiting version of a ported function callable through its async key", async () => {
+      PortedFunctions.define();
+
+      const compiledReplace = sinon.stub().resolves(Type.bitstring("a-c"));
+      globalThis.Elixir_String["replace@async/4"] = compiledReplace;
+
+      const args = [
+        Type.bitstring("abc"),
+        Type.list([Type.bitstring("b")]),
+        Type.bitstring("-"),
+      ];
+
+      assert.deepStrictEqual(
+        await globalThis.Elixir_String["replace@async/3"](...args),
+        Type.bitstring("a-c"),
+      );
+
+      sinon.assert.calledOnceWithExactly(compiledReplace, ...args, Type.list());
+
+      assert.isFalse(
+        globalThis.Elixir_String.__exports__.has("replace@async/3"),
       );
     });
   });

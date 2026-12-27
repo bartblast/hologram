@@ -20,6 +20,7 @@ defmodule HologramFeatureTests.OsPage do
       <button $click="put_and_get_env_var"> Put and get env var </button>
       <button $click="delete_env_var"> Delete env var </button>
       <button $click="get_pid"> Get pid </button>
+      <button $click="get_schedulers"> Get schedulers </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -44,5 +45,9 @@ defmodule HologramFeatureTests.OsPage do
 
   def action(:get_pid, _params, component) do
     put_state(component, :result, System.pid())
+  end
+
+  def action(:get_schedulers, _params, component) do
+    put_state(component, :result, {System.schedulers(), System.schedulers_online()})
   end
 end

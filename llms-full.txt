@@ -10175,7 +10175,7 @@ In an app with a data layer, any entity the browser holds can reach client code,
 
 The regex engine, the code that runs regexes in the browser, is a chunk too. A page loads it when its client code can make a regex, with `~r` or `Regex.compile!/1` for example, or when the server sends it one. If an entity attribute the browser gets has a `format:`, every page loads the engine.
 
-The regex compiler, the code that turns a string into a regex in the browser, is a separate chunk of about 38 KB, 10 KB gzipped. A page loads it, next to the engine, only when its client code can make a regex from a string: with `Regex.compile!/1`, with a `~r` that has interpolation, or with a string pattern passed to `:re.run/2`. Any other `~r`, a regex the server sends and a `format:` reach the browser already parsed, so they need only the engine. The browser can't run a few rare regexes that the server can, like one with a callout, `~r/a(?C1)b/`. Using one there raises an error.
+The regex compiler, the code that turns a string into a regex in the browser, is a separate chunk of about 69 KB, 21 KB gzipped. A page loads it, next to the engine, only when its client code can make a regex from a string: with `Regex.compile!/1`, with a `~r` that has interpolation, or with a string pattern passed to `:re.run/2`. Any other `~r`, a regex the server sends and a `format:` reach the browser already parsed, so they need only the engine. The browser can't run a few rare regexes that the server can, like one with a callout, `~r/a(?C1)b/`. Using one there raises an error.
 
 Hologram doesn't detect a call on `:re` through a module known only at runtime, like `module.compile(source)` where `module` is `:re`. If nothing else makes the page load the regex compiler, the call raises "The regex compiler is not loaded", even on a page that has the engine. Write `:re` in the call, or use `Regex.compile!/1`.
 
@@ -10325,7 +10325,9 @@ ETS tables work in the browser. A table created in an action stays when the user
 
 An `:ordered_set` table has its keys and objects in the same order in the browser as on the server. In a table of any other type the order can differ, so don't rely on the order `:ets.select/2` or `:ets.first/1` gives you.
 
-`:atomics` arrays work in the browser. Browser and server arrays are separate, so a reference made on one side can't be used on the other.
+`:atomics` and `:counters` arrays work in the browser. Browser and server arrays are separate, so a reference made on one side can't be used on the other.
+
+`System.schedulers/0` and `System.schedulers_online/0` return 1 in the browser, because all Elixir code runs on the main thread there.
 
 A match spec with a guard or body nested too deep gives an error in the browser, as it does on the server, but the limits differ. The browser's limit is always 8,000 levels. The server's depends on its stack size, platform and OTP version. With the default settings, it starts at about 1,300 levels on macOS and is estimated to stay under 5,000 on Linux. Each list element counts as one level, and what's inside `{:const, term}` doesn't count. A match spec nested deeper than the server's limit but within the browser's works in the browser and fails on the server.
 
@@ -10439,7 +10441,7 @@ Comprehensive overview of all Hologram features organized by area. Each feature 
 
 **Comprehensions:** Bitstring Generator (done), Enumerable Generator (done), Filter (done), :into Option (done), :reduce Option (done), :uniq Option (done)
 
-**Bitstrings:** Computed-Size Matching (todo), Construction (done), Dynamic-Size Matching (todo), Fixed-Size Matching (done), UTF8 Segments (done), UTF16 Segments (todo), UTF32 Segments (todo)
+**Bitstrings:** Computed-Size Matching (done), Construction (done), Dynamic-Size Matching (done), Fixed-Size Matching (done), UTF8 Segments (done), UTF16 Segments (done), UTF32 Segments (done)
 
 **Other:** Behaviours (done), Bitwise Module Operators (done), Error Handling (done), Error Stacktraces (done), Essential Stdlib Functions (done), Processes (todo), Protocols (done), Regular Expressions (done)
 
@@ -10461,7 +10463,6 @@ Our development roadmap is organized by timeline, with colors representing proxi
 
 #### Medium-Term Goals - Advanced Features & Enhanced DX
 
-- **Advanced Bitstring Support** - Add support for the remaining bitstring capabilities: dynamic and computed segment sizes in patterns, UTF pattern matching, and UTF16/UTF32 encodings.
 - **Advanced Routing** - Add support for multi-tenant routing (subdomain-based), catch-all (wildcard) routes for dynamic path segments of arbitrary depth, and mapping multiple routes to a single page.
 - **Bundle Size Optimization** - Reduce the size of the compiled JavaScript bundle shipped to the client for faster page loads.
 - **Client MFAs Whitelisting** - Create a mechanism to explicitly whitelist Module-Function-Arity combinations that should be compiled for client-side execution when not automatically detected by the compiler.

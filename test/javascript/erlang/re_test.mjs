@@ -2406,6 +2406,62 @@ describe("Erlang_Re", () => {
       ]);
     });
 
+    it("matches a subroutine call with the options where the group is written", () => {
+      const result = run(
+        Type.bitstring("aaa-Aaa"),
+        Type.bitstring("(\\w+)-(?U:(?1))"),
+        [],
+      );
+
+      assertMatchResult(result, [
+        [0, 7],
+        [0, 3],
+      ]);
+    });
+
+    it("matches a subroutine call in a case-sensitive group to a caseless one", () => {
+      const result = run(
+        Type.bitstring("AA"),
+        Type.bitstring("(a)(?-i:(?1))"),
+        [Type.atom("caseless")],
+      );
+
+      assertMatchResult(result, [
+        [0, 2],
+        [0, 1],
+      ]);
+    });
+
+    it("matches recursion with the options of the whole pattern", () => {
+      const result = run(
+        Type.bitstring("aA"),
+        Type.bitstring("a(?i:(?R)?)"),
+        [],
+      );
+
+      assertMatchResult(result, [[0, 1]]);
+    });
+
+    it("doesn't give back to a repeat before an atomic group that PCRE2 forgets it entered", () => {
+      const result = run(
+        Type.bitstring("aa"),
+        Type.bitstring("a*(?>b?|c)a"),
+        [],
+      );
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("doesn't give back to a repeat before a possessive group that PCRE2 forgets it entered", () => {
+      const result = run(
+        Type.bitstring("aa"),
+        Type.bitstring("a*(?:b?|c)?+a"),
+        [],
+      );
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
     it("matches with a long fixed-length lookbehind", () => {
       const result = run(
         Type.bitstring("x".repeat(300) + "y"),
@@ -2474,6 +2530,23 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("returns the bytes of a part of a character with the binary type in unicode mode", () => {
+      const result = run(
+        Type.bitstring("aéb"),
+        Type.bitstring("(a\\C)(\\Cb)"),
+        [Type.atom("unicode"), captureOption(Type.atom("all"), "binary")],
+      );
+
+      assert.deepEqual(
+        result,
+        matchTuple([
+          Type.bitstring("aéb"),
+          Bitstring.fromBytes([97, 195]),
+          Bitstring.fromBytes([169, 98]),
+        ]),
+      );
+    });
+
     it("returns raw bytes with the binary type in byte mode", () => {
       const result = run(
         Bitstring.fromBytes([97, 233]),
@@ -2529,6 +2602,46 @@ describe("Erlang_Re", () => {
         matchTuple([
           Type.list([Type.integer(128_512)]),
           Type.list([Type.integer(128_512)]),
+        ]),
+      );
+    });
+
+    it("returns a tuple for a part of a character with the list type in unicode mode", () => {
+      const result = run(
+        Type.bitstring("aéb"),
+        Type.bitstring("(a\\C)(\\Cb)"),
+        [Type.atom("unicode"), captureOption(Type.atom("all"), "list")],
+      );
+
+      assert.deepEqual(
+        result,
+        matchTuple([
+          Type.list([Type.integer(97), Type.integer(233), Type.integer(98)]),
+          Type.tuple([
+            Type.atom("incomplete"),
+            Type.list([Type.integer(97)]),
+            Bitstring.fromBytes([195]),
+          ]),
+          Type.tuple([
+            Type.atom("error"),
+            Type.list(),
+            Bitstring.fromBytes([169, 98]),
+          ]),
+        ]),
+      );
+    });
+
+    it("returns an empty list for an empty capture inside a character with the list type in unicode mode", () => {
+      const result = run(Type.bitstring("éa"), Type.bitstring("\\C()\\Ca"), [
+        Type.atom("unicode"),
+        captureOption(Type.atom("all"), "list"),
+      ]);
+
+      assert.deepEqual(
+        result,
+        matchTuple([
+          Type.list([Type.integer(233), Type.integer(97)]),
+          Type.list(),
         ]),
       );
     });
@@ -3011,6 +3124,156 @@ describe("Erlang_Re", () => {
       assert.deepEqual(result, Type.atom("nomatch"));
     });
 
+    it("multiline ^ does not match after a newline at the subject end", () => {
+      const result = run(Type.bitstring("a\nb\n"), Type.bitstring("^"), [
+        Type.atom("global"),
+        Type.atom("multiline"),
+      ]);
+
+      assertGlobalMatchResult(result, [[[0, 0]], [[2, 0]]]);
+    });
+
+    it("multiline ^ does not match after a newline at the subject end when interpreted", () => {
+      const result = run(
+        Type.bitstring("a\nb\n"),
+        Type.bitstring("(*LIMIT_MATCH=1000)^"),
+        [Type.atom("global"), Type.atom("multiline")],
+      );
+
+      assertGlobalMatchResult(result, [[[0, 0]], [[2, 0]]]);
+    });
+
+    it("multiline ^ matches between CR and LF under the anycrlf convention", () => {
+      const result = run(Type.bitstring("a\r\nb"), Type.bitstring("\\r^\\nb"), [
+        Type.atom("multiline"),
+        Type.tuple([Type.atom("newline"), Type.atom("anycrlf")]),
+      ]);
+
+      assertMatchResult(result, [[1, 3]]);
+    });
+
+    it("multiline ^ matches between CR and LF under the anycrlf convention when interpreted", () => {
+      const result = run(
+        Type.bitstring("a\r\nb"),
+        Type.bitstring("(*LIMIT_MATCH=1000)\\r^\\nb"),
+        [
+          Type.atom("multiline"),
+          Type.tuple([Type.atom("newline"), Type.atom("anycrlf")]),
+        ],
+      );
+
+      assertMatchResult(result, [[1, 3]]);
+    });
+
+    it("does not start a match between CR and LF under the crlf convention", () => {
+      const result = run(Type.bitstring("a\r\nb"), Type.bitstring("[^a]b"), [
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("does not start a match between CR and LF under the crlf convention when interpreted", () => {
+      const result = run(
+        Type.bitstring("a\r\nb"),
+        Type.bitstring("(*LIMIT_MATCH=1000)[^a]b"),
+        [Type.tuple([Type.atom("newline"), Type.atom("crlf")])],
+      );
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("starts a match between CR and LF at the offset", () => {
+      const result = run(Type.bitstring("a\r\nb"), Type.bitstring("[^a]b"), [
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+        Type.tuple([Type.atom("offset"), Type.integer(2)]),
+      ]);
+
+      assertMatchResult(result, [[2, 2]]);
+    });
+
+    it("starts a match between CR and LF at the offset when interpreted", () => {
+      const result = run(
+        Type.bitstring("a\r\nb"),
+        Type.bitstring("(*LIMIT_MATCH=1000)[^a]b"),
+        [
+          Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+          Type.tuple([Type.atom("offset"), Type.integer(2)]),
+        ],
+      );
+
+      assertMatchResult(result, [[2, 2]]);
+    });
+
+    it("starts a match between CR and LF for an explicit newline", () => {
+      const result = run(Type.bitstring("a\r\nb"), Type.bitstring("\\nb"), [
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
+
+      assertMatchResult(result, [[2, 2]]);
+    });
+
+    it("starts a match between CR and LF for an explicit newline when interpreted", () => {
+      const result = run(
+        Type.bitstring("a\r\nb"),
+        Type.bitstring("(*LIMIT_MATCH=1000)\\nb"),
+        [Type.tuple([Type.atom("newline"), Type.atom("crlf")])],
+      );
+
+      assertMatchResult(result, [[2, 2]]);
+    });
+
+    it(". stops before CRLF under the crlf convention", () => {
+      const result = run(Type.bitstring("ab\r\nc"), Type.bitstring("a.*"), [
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
+
+      assertMatchResult(result, [[0, 2]]);
+    });
+
+    it(". stops before CRLF under the crlf convention when interpreted", () => {
+      const result = run(
+        Type.bitstring("ab\r\nc"),
+        Type.bitstring("(*LIMIT_MATCH=1000)a.*"),
+        [Type.tuple([Type.atom("newline"), Type.atom("crlf")])],
+      );
+
+      assertMatchResult(result, [[0, 2]]);
+    });
+
+    it("\\N stops before CRLF under the crlf convention", () => {
+      const result = run(Type.bitstring("ab\r\nc"), Type.bitstring("a\\N+"), [
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
+
+      assertMatchResult(result, [[0, 2]]);
+    });
+
+    it("\\N stops before CRLF under the crlf convention when interpreted", () => {
+      const result = run(
+        Type.bitstring("ab\r\nc"),
+        Type.bitstring("(*LIMIT_MATCH=1000)a\\N+"),
+        [Type.tuple([Type.atom("newline"), Type.atom("crlf")])],
+      );
+
+      assertMatchResult(result, [[0, 2]]);
+    });
+
+    it("\\R never gives back the LF of a CRLF", () => {
+      const result = run(Type.bitstring("\r\n"), Type.bitstring("\\R\\n"));
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("\\R never gives back the LF of a CRLF when interpreted", () => {
+      const result = run(
+        Type.bitstring("\r\n"),
+        Type.bitstring("(*LIMIT_MATCH=1000)\\R\\n"),
+      );
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
     it("notempty backtracks to a non-empty match", () => {
       const result = run(Type.bitstring("a"), Type.bitstring("|a"), [
         Type.atom("notempty"),
@@ -3050,6 +3313,33 @@ describe("Erlang_Re", () => {
       ]);
 
       assertMatchResult(result, [[2, 0]]);
+    });
+
+    it("notempty rejects an empty match reported after \\K", () => {
+      const result = run(Type.bitstring("aa"), Type.bitstring("a\\K"), [
+        Type.atom("notempty"),
+      ]);
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    // PCRE2 makes the last repeat possessive. Without that it fails with an internal error here.
+    it("notempty rejects an empty match before a repeat that PCRE2 makes possessive", () => {
+      const result = run(
+        Type.bitstring("aa"),
+        Type.bitstring("(a\\K|b)(?=(?1))a?"),
+        [Type.atom("notempty")],
+      );
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("notempty_atstart allows an empty match reported past the offset after \\K", () => {
+      const result = run(Type.bitstring("aa"), Type.bitstring("a\\K"), [
+        Type.atom("notempty_atstart"),
+      ]);
+
+      assertMatchResult(result, [[1, 0]]);
     });
 
     it("firstline rejects a match past the first newline", () => {
@@ -3323,6 +3613,15 @@ describe("Erlang_Re", () => {
       assertGlobalMatchResult(result, [[[0, 0]], [[4, 0]]]);
     });
 
+    it("global doesn't match inside a character in unicode mode", () => {
+      const result = run(Type.bitstring("b😀"), Type.bitstring("(?<!b)"), [
+        Type.atom("global"),
+        Type.atom("unicode"),
+      ]);
+
+      assertGlobalMatchResult(result, [[[0, 0]], [[5, 0]]]);
+    });
+
     it("global reports byte offsets of captures before the match start in unicode mode", () => {
       const result = run(
         Type.bitstring("aé😀b"),
@@ -3337,6 +3636,154 @@ describe("Erlang_Re", () => {
           [1, 6],
         ],
       ]);
+    });
+
+    it("global reports byte offsets inside characters in unicode mode", () => {
+      const result = run(Type.bitstring("a😀b"), Type.bitstring("(\\C)(\\C)"), [
+        Type.atom("global"),
+        Type.atom("unicode"),
+      ]);
+
+      assertGlobalMatchResult(result, [
+        [
+          [0, 2],
+          [0, 1],
+          [1, 1],
+        ],
+        [
+          [2, 2],
+          [2, 1],
+          [3, 1],
+        ],
+        [
+          [4, 2],
+          [4, 1],
+          [5, 1],
+        ],
+      ]);
+    });
+
+    it("global returns the bytes of parts of characters with the binary type in unicode mode", () => {
+      const result = run(Type.bitstring("a😀b"), Type.bitstring("(\\C)(\\C)"), [
+        Type.atom("global"),
+        Type.atom("unicode"),
+        captureOption(Type.atom("all"), "binary"),
+      ]);
+
+      assert.deepEqual(
+        result,
+        Type.tuple([
+          Type.atom("match"),
+          Type.list([
+            Type.list([
+              Bitstring.fromBytes([97, 240]),
+              Type.bitstring("a"),
+              Bitstring.fromBytes([240]),
+            ]),
+            Type.list([
+              Bitstring.fromBytes([159, 152]),
+              Bitstring.fromBytes([159]),
+              Bitstring.fromBytes([152]),
+            ]),
+            Type.list([
+              Bitstring.fromBytes([128, 98]),
+              Bitstring.fromBytes([128]),
+              Type.bitstring("b"),
+            ]),
+          ]),
+        ]),
+      );
+    });
+
+    it("global returns the span of a capture with a negative length", () => {
+      const result = run(
+        Type.bitstring("éx"),
+        Type.bitstring("^\\C(.*)\\1{0,3}éx"),
+        [Type.atom("global"), Type.atom("unicode"), Type.atom("caseless")],
+      );
+
+      assertGlobalMatchResult(result, [
+        [
+          [0, 3],
+          [1, -1],
+        ],
+      ]);
+    });
+
+    it("raises MatchError on a capture with a negative length with the binary and list types", () => {
+      for (const type of ["binary", "list"]) {
+        assertBoxedError(
+          () =>
+            run(Type.bitstring("éx"), Type.bitstring("^\\C(.*)\\1{0,3}éx"), [
+              Type.atom("global"),
+              Type.atom("unicode"),
+              Type.atom("caseless"),
+              captureOption(Type.list([Type.integer(1)]), type),
+            ]),
+          "MatchError",
+          'no match of right hand side value:\n\n    "éx"\n',
+        );
+      }
+    });
+
+    it("global returns tuples for parts of characters with the list type in unicode mode", () => {
+      const result = run(Type.bitstring("a😀b"), Type.bitstring("(\\C)(\\C)"), [
+        Type.atom("global"),
+        Type.atom("unicode"),
+        captureOption(Type.atom("all"), "list"),
+      ]);
+
+      assert.deepEqual(
+        result,
+        Type.tuple([
+          Type.atom("match"),
+          Type.list([
+            Type.list([
+              Type.tuple([
+                Type.atom("incomplete"),
+                Type.list([Type.integer(97)]),
+                Bitstring.fromBytes([240]),
+              ]),
+              Type.list([Type.integer(97)]),
+              Type.tuple([
+                Type.atom("incomplete"),
+                Type.list(),
+                Bitstring.fromBytes([240]),
+              ]),
+            ]),
+            Type.list([
+              Type.tuple([
+                Type.atom("error"),
+                Type.list(),
+                Bitstring.fromBytes([159, 152]),
+              ]),
+              Type.tuple([
+                Type.atom("error"),
+                Type.list(),
+                Bitstring.fromBytes([159]),
+              ]),
+              Type.tuple([
+                Type.atom("error"),
+                Type.list(),
+                Bitstring.fromBytes([152]),
+              ]),
+            ]),
+            Type.list([
+              Type.tuple([
+                Type.atom("error"),
+                Type.list(),
+                Bitstring.fromBytes([128, 98]),
+              ]),
+              Type.tuple([
+                Type.atom("error"),
+                Type.list(),
+                Bitstring.fromBytes([128]),
+              ]),
+              Type.list([Type.integer(98)]),
+            ]),
+          ]),
+        ]),
+      );
     });
 
     it("global converts byte offsets in one pass over a unicode subject", () => {
@@ -3453,6 +3900,76 @@ describe("Erlang_Re", () => {
       assertGlobalMatchResult(result, [[[0, 1]]]);
     });
 
+    it("global finds every empty match reported after \\K", () => {
+      const result = run(Type.bitstring("aaaa"), Type.bitstring("a\\K"), [
+        Type.atom("global"),
+      ]);
+
+      assertGlobalMatchResult(result, [[[1, 0]], [[2, 0]], [[3, 0]], [[4, 0]]]);
+    });
+
+    it("global advances over a CRLF pair after an empty match reported after \\K", () => {
+      const result = run(Type.bitstring("aa\r\n"), Type.bitstring("a?\\K"), [
+        Type.atom("global"),
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
+
+      assertGlobalMatchResult(result, [[[1, 0]], [[2, 0]], [[4, 0]]]);
+    });
+
+    it("global moves on by the length of a retry reported later after \\K", () => {
+      const result = run(Type.bitstring("ab"), Type.bitstring("|a\\Kb"), [
+        Type.atom("global"),
+      ]);
+
+      assertGlobalMatchResult(result, [[[0, 0]], [[1, 1]], [[1, 0]], [[2, 0]]]);
+    });
+
+    it("global compares a match found again by the captures the capture option selects", () => {
+      const runGlobal = (...options) =>
+        run(Type.bitstring("ab"), Type.bitstring("(?<x>a)\\K|(?=b)"), [
+          Type.atom("global"),
+          ...options,
+        ]);
+
+      assertGlobalMatchResult(runGlobal(), [
+        [
+          [1, 0],
+          [0, 1],
+        ],
+        [[1, 0]],
+      ]);
+
+      assertGlobalMatchResult(runGlobal(captureOption(Type.atom("first"))), [
+        [[1, 0]],
+      ]);
+
+      assertGlobalMatchResult(
+        runGlobal(captureOption(Type.atom("all_but_first"))),
+        [[[0, 1]], []],
+      );
+
+      assertGlobalMatchResult(
+        runGlobal(captureOption(Type.list([Type.integer(0)]))),
+        [[[1, 0]]],
+      );
+
+      assertGlobalMatchResult(
+        runGlobal(captureOption(Type.list([Type.integer(1)]))),
+        [[[0, 1]], [[-1, 0]]],
+      );
+
+      assertGlobalMatchResult(
+        runGlobal(captureOption(Type.list([Type.integer(5)]))),
+        [[[-1, 0]]],
+      );
+
+      assertGlobalMatchResult(
+        runGlobal(captureOption(Type.atom("all_names"))),
+        [[[0, 1]], [[-1, 0]]],
+      );
+    });
+
     it("global returns nomatch without a match", () => {
       const result = run(Type.bitstring("ab"), Type.bitstring("x"), [
         Type.atom("global"),
@@ -3543,6 +4060,372 @@ describe("Erlang_Re", () => {
       );
 
       assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("the match limit counts from zero at each start position", () => {
+      const runWithLimit = (limit) =>
+        run(Type.bitstring("aaaaab"), Type.bitstring("(*NO_START_OPT)b"), [
+          limitOption("match_limit", limit),
+        ]);
+
+      assertMatchResult(runWithLimit(2), [[5, 1]]);
+      assert.deepEqual(runWithLimit(1), Type.atom("nomatch"));
+    });
+
+    it("the lowest match limits that a pattern matches with", () => {
+      const subject = Type.bitstring("a".repeat(50) + "b");
+
+      for (const [pattern, limit] of [
+        ["a{10}b(*THEN)", 3],
+        ["a+?b(*THEN)", 53],
+        ["[a-c]*b(*THEN)", 5],
+        ["(a)*b(*THEN)", 105],
+        ["(?:ab|a)*b(*THEN)", 159],
+        ["x|y|a+b(*THEN)", 6],
+        ["(a)\\1*b(*THEN)", 5],
+      ]) {
+        const compiled = compilePattern("(*NO_AUTO_POSSESS)" + pattern, [
+          Type.atom("no_start_optimize"),
+        ]);
+
+        const runWithLimit = (limit, ...opts) =>
+          run(subject, compiled, [limitOption("match_limit", limit), ...opts]);
+
+        const reportErrors = Type.atom("report_errors");
+
+        assert.deepEqual(
+          Type.tupleGet(runWithLimit(limit, reportErrors), 0),
+          Type.atom("match"),
+        );
+
+        assert.deepEqual(
+          runWithLimit(limit - 1, reportErrors),
+          Type.tuple([Type.atom("error"), Type.atom("match_limit")]),
+        );
+
+        assert.deepEqual(runWithLimit(limit - 1), Type.atom("nomatch"));
+      }
+    });
+
+    it("long repeats of a single character stay within the limits", () => {
+      const letters = "a".repeat(20_000);
+      const unicode = [Type.atom("unicode"), Type.atom("ucp")];
+
+      for (const [subject, pattern, opts, expected] of [
+        [letters + "b", "a*b(*THEN)", [], [[0, 20_001]]],
+        [letters + "b", "a{600}b(*THEN)", [], [[19_400, 601]]],
+        [letters + "b", ".*b\\K$", [], [[20_001, 0]]],
+        [letters + "b", ".*b", unicode, [[0, 20_001]]],
+        [letters + "b", ".*?b", unicode, [[0, 20_001]]],
+        [letters + "@" + letters, "\\w+@\\w+", unicode, [[0, 40_001]]],
+        [letters, ".*\\X", [], [[0, 20_000]]],
+        ["😀".repeat(5_000) + "b", "😀*b", unicode, [[0, 20_001]]],
+        [
+          letters + "b",
+          "(a)\\1*b",
+          [Type.atom("ucp")],
+          [
+            [0, 20_001],
+            [0, 1],
+          ],
+        ],
+        [
+          letters + " " + letters,
+          "^(\\w+) (?1)$",
+          [],
+          [
+            [0, 40_001],
+            [0, 20_000],
+          ],
+        ],
+      ]) {
+        for (const allOpts of [opts, [Type.atom("report_errors"), ...opts]]) {
+          assertMatchResult(
+            run(Type.bitstring(subject), Type.bitstring(pattern), allOpts),
+            expected,
+          );
+        }
+      }
+    }).timeout(10_000);
+
+    it("a pattern isn't searched for in a text without a character that it needs", () => {
+      const runWithLimit = (subject, pattern, ...opts) =>
+        run(Type.bitstring(subject), Type.bitstring(pattern), [
+          ...opts.map((opt) => Type.atom(opt)),
+          Type.atom("report_errors"),
+          limitOption("match_limit", 1),
+        ]);
+
+      const nomatch = Type.atom("nomatch");
+
+      const error = Type.tuple([Type.atom("error"), Type.atom("match_limit")]);
+
+      assert.deepEqual(runWithLimit("aaaa", "\\w+@"), nomatch);
+      assert.deepEqual(runWithLimit("aaaB", "a+b"), nomatch);
+      assert.deepEqual(runWithLimit("aaab", "a+c", "caseless"), nomatch);
+      assert.deepEqual(runWithLimit("aaab", "a+(?i)c", "unicode"), nomatch);
+      assert.deepEqual(runWithLimit("aa@", "\\w+@"), error);
+      assert.deepEqual(runWithLimit("aaaB", "a+b", "caseless"), error);
+      assert.deepEqual(
+        runWithLimit("aaaa", "\\w+@", "no_start_optimize"),
+        error,
+      );
+      assert.deepEqual(runWithLimit("aaaa", "(*NO_START_OPT)\\w+@"), error);
+
+      // An anchored run doesn't look for it in a long text
+      const text = "a".repeat(4_999);
+
+      assert.deepEqual(runWithLimit(text, "\\w+@", "anchored"), nomatch);
+      assert.deepEqual(runWithLimit(text + "a", "\\w+@", "anchored"), error);
+      assert.deepEqual(runWithLimit(text + "a", "\\w+@"), nomatch);
+    });
+
+    it("a needed character can be any case variant", () => {
+      const opts = [Type.atom("unicode"), Type.atom("caseless")];
+
+      const runCaseless = (subject, pattern) =>
+        run(Type.bitstring(subject), Type.bitstring(pattern), opts);
+
+      assertMatchResult(runCaseless("aaK", "a+k"), [[0, 3]]);
+      assertMatchResult(runCaseless("aa\u212a", "a+k"), [[0, 5]]);
+      assertMatchResult(runCaseless("aak", "a+\u212a"), [[0, 3]]);
+      assertMatchResult(runCaseless("aaſ", "a+S"), [[0, 4]]);
+      assertMatchResult(runCaseless("aaẞ", "a+ß"), [[0, 5]]);
+      assertMatchResult(runCaseless("aa\u1fd3", "a+\u0390"), [[0, 5]]);
+      assertMatchResult(runCaseless("aa\u03b0", "a+\u1fe3"), [[0, 4]]);
+      assertMatchResult(runCaseless("aa\ufb06", "a+\ufb05"), [[0, 5]]);
+    });
+
+    it("a repeat after \\C gives back only what matched", () => {
+      const runUnicode = (subject, pattern, ...opts) =>
+        run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+          ...opts.map((opt) => Type.atom(opt)),
+        ]);
+
+      const nomatch = Type.atom("nomatch");
+
+      assert.deepEqual(runUnicode("🅅", "\\C\\C\\R?[^a]."), nomatch);
+      assertMatchResult(runUnicode("éx", "^\\C(.*)\\1{0,3}éx", "caseless"), [
+        [0, 3],
+        [1, -1],
+      ]);
+    });
+
+    it("doesn't start inside a character that can't start a match", () => {
+      const runGlobal = (subject, pattern, ...opts) =>
+        run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+          Type.atom("global"),
+          ...opts.map((opt) => Type.atom(opt)),
+        ]);
+
+      const matches = (...indexes) =>
+        Type.tuple([
+          Type.atom("match"),
+          Type.list(
+            indexes.map(([start, length]) =>
+              Type.list([
+                Type.tuple([Type.integer(start), Type.integer(length)]),
+              ]),
+            ),
+          ),
+        ]);
+
+      assert.deepEqual(runGlobal("€€", "\\S\\C"), matches([0, 4]));
+
+      assert.deepEqual(
+        runGlobal("€€", "\\S\\C", "no_start_optimize"),
+        matches([0, 4], [4, 2]),
+      );
+
+      assert.deepEqual(runGlobal("€", "(?=\\S)\\C"), matches([0, 1]));
+
+      assert.deepEqual(
+        runGlobal("€", "(?=\\S)\\C", "no_start_optimize"),
+        matches([0, 1], [1, 1], [2, 1]),
+      );
+
+      assert.deepEqual(runGlobal("€", "\\C"), matches([0, 1], [1, 1], [2, 1]));
+    });
+
+    it("doesn't match when fewer bytes are left than a match has characters", () => {
+      const runUnicode = (subject, pattern, ...opts) =>
+        run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+          ...opts.map((opt) => Type.atom(opt)),
+        ]);
+
+      const nomatch = Type.atom("nomatch");
+
+      assert.deepEqual(runUnicode("b", "(aaa|b\\1?)\\C*"), nomatch);
+
+      assertMatchResult(
+        runUnicode("b", "(aaa|b\\1?)\\C*", "no_start_optimize"),
+        [
+          [0, 1],
+          [0, 1],
+        ],
+      );
+    });
+
+    it("doesn't match a text too short for a backreference inside its own group", () => {
+      const runText = (subject, pattern, ...opts) =>
+        run(
+          Type.bitstring(subject),
+          Type.bitstring(pattern),
+          opts.map((opt) => Type.atom(opt)),
+        );
+
+      const pattern = "(aa|b\\1?)";
+      const nomatch = Type.atom("nomatch");
+
+      assert.deepEqual(runText("b", pattern), nomatch);
+      assert.deepEqual(runText("b", pattern, "unicode"), nomatch);
+      assert.deepEqual(runText("b", "(?<x>aa|b\\k<x>?)"), nomatch);
+      assert.deepEqual(runText("b", "(aa|b\\g{-1}?)"), nomatch);
+      assert.deepEqual(runText("bdb", "(aa|b\\2?)(ccc|d\\1)"), nomatch);
+
+      assertMatchResult(runText("bb", pattern), [
+        [0, 1],
+        [0, 1],
+      ]);
+
+      assertMatchResult(runText("b", pattern, "no_start_optimize"), [
+        [0, 1],
+        [0, 1],
+      ]);
+    });
+
+    it("matches a group that calls itself after a word boundary at the end of the text", () => {
+      const result = run(
+        Type.bitstring("a"),
+        Type.bitstring("a\\b(?1)c|(|(?=(?1)))a"),
+        [],
+      );
+
+      assertMatchResult(result, [
+        [0, 1],
+        [0, 0],
+      ]);
+    });
+
+    it("matches a group that calls itself after an empty match that notempty rejects", () => {
+      const runNotempty = (subject, pattern) =>
+        run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("notempty"),
+        ]);
+
+      assertMatchResult(runNotempty("ab", "(\\K|(?1)b)a(?1)"), [
+        [1, 1],
+        [0, 0],
+      ]);
+
+      assertMatchResult(runNotempty("a", "(a?|(?=(?1)))\\K(?1)"), [
+        [0, 1],
+        [0, 0],
+      ]);
+    });
+
+    it("ignores a named (*SKIP) when its mark is in an atomic group or a lookahead", () => {
+      for (const [subject, pattern] of [
+        ["aa", "(a)(?1)(*SKIP:x)(?>(*:x))c|aa"],
+        ["aa", "(a)(?1)(*SKIP:x)(?=(*:x))c|aa"],
+        ["ab", "a(*SKIP:x)(?>(*:x))c|ab"],
+      ]) {
+        const result = run(
+          Type.bitstring(subject),
+          Type.bitstring(pattern),
+          [],
+        );
+
+        assertMatchResult(result, [[0, 2]]);
+      }
+    });
+
+    it("doesn't match a text too short for a call to a group around it that the match isn't in", () => {
+      const runText = (subject, pattern, ...opts) =>
+        run(
+          Type.bitstring(subject),
+          Type.bitstring(pattern),
+          opts.map((opt) => Type.atom(opt)),
+        );
+
+      const pattern = "(?2)(x|(bbbb|c(?1)))";
+      const nomatch = Type.atom("nomatch");
+
+      assert.deepEqual(runText("cxx", pattern), nomatch);
+      assert.deepEqual(runText("cxx", pattern, "unicode"), nomatch);
+      assert.deepEqual(runText("xcx", "(x|(bbbb|c(?1)))(?2)"), nomatch);
+
+      assertMatchResult(runText("cxx", pattern, "no_start_optimize"), [
+        [0, 3],
+        [2, 1],
+      ]);
+    });
+
+    it("counts the bytes left for a backreference inside its own group", () => {
+      const unicode = [Type.atom("unicode")];
+      const nomatch = Type.atom("nomatch");
+
+      assert.deepEqual(
+        run(Bitstring.fromBytes([0xe9]), Type.bitstring("(aa|\\xE9\\1?)"), []),
+        nomatch,
+      );
+
+      assertMatchResult(
+        run(Type.bitstring("é"), Type.bitstring("(aa|é\\1?)"), unicode),
+        [
+          [0, 2],
+          [0, 2],
+        ],
+      );
+
+      assert.deepEqual(
+        run(Type.bitstring("é"), Type.bitstring("(aaa|é\\1?)"), unicode),
+        nomatch,
+      );
+    });
+
+    it("doesn't match the rest of a text too short for a backreference inside its own group", () => {
+      const runText = (subject, ...opts) =>
+        run(Type.bitstring(subject), Type.bitstring("(aa|b\\1?)"), opts);
+
+      const nomatch = Type.atom("nomatch");
+      const offset = Type.tuple([Type.atom("offset"), Type.integer(1)]);
+      const index = Type.tuple([Type.integer(0), Type.integer(1)]);
+
+      assert.deepEqual(
+        runText("bab", Type.atom("global")),
+        Type.tuple([
+          Type.atom("match"),
+          Type.list([Type.list([index, index])]),
+        ]),
+      );
+
+      assert.deepEqual(runText("xb", offset), nomatch);
+
+      assertMatchResult(runText("xbx", offset), [
+        [1, 1],
+        [1, 1],
+      ]);
+
+      assert.deepEqual(runText("b", Type.atom("anchored")), nomatch);
+      assert.deepEqual(runText("b", Type.atom("notempty")), nomatch);
+    });
+
+    it("a repeated \\X gives back joined characters together", () => {
+      const runUnicode = (subject, pattern) =>
+        run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+        ]);
+
+      const nomatch = Type.atom("nomatch");
+
+      assertMatchResult(runUnicode("🇫🇷🇩🇪", "\\X*\\X"), [[0, 8]]);
+      assert.deepEqual(runUnicode("🇫🇷🇩🇪", "^\\X*🇩"), nomatch);
+      assert.deepEqual(runUnicode("a\u200d👦", "^\\X*👦"), nomatch);
+      assertMatchResult(runUnicode("क्त", "^\\X*त"), [[0, 9]]);
     });
 
     it("uses the last match limit option", () => {
@@ -3650,6 +4533,27 @@ describe("Erlang_Re", () => {
       ]);
 
       assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("returns nomatch instead of a limit on a group that calls itself at the same position", () => {
+      const result = run(
+        Type.bitstring("aaaa"),
+        Type.bitstring("(.|(?1)a*)[xy]"),
+        [Type.atom("report_errors"), limitOption("match_limit", 500)],
+      );
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("matches a group that calls itself at the same position but looks further ahead each time", () => {
+      const result = run(Type.bitstring("acc"), Type.bitstring("^(a|(?1)c)$"), [
+        Type.atom("report_errors"),
+      ]);
+
+      assertMatchResult(result, [
+        [0, 3],
+        [0, 3],
+      ]);
     });
 
     it("matches with report_errors", () => {
@@ -4533,6 +5437,30 @@ describe("Erlang_Re", () => {
     });
 
     describe("client-only behaviour", () => {
+      // The server's process exits here, which a consistency test can't catch
+      it("raises when a match ends before its start", () => {
+        assertBoxedError(
+          () =>
+            run(Type.bitstring("😀"), Type.bitstring("\\C\\K[^x]*(?=😀)"), [
+              Type.atom("unicode"),
+            ]),
+          "ErlangError",
+          "Erlang error: :internal_error",
+        );
+      });
+
+      it("raises when a global match starts before the previous match end", () => {
+        assertBoxedError(
+          () =>
+            run(Type.bitstring("é"), Type.bitstring(".?\\K\\C"), [
+              Type.atom("global"),
+              Type.atom("unicode"),
+            ]),
+          "ErlangError",
+          "Erlang error: :internal_error",
+        );
+      });
+
       const runForBinaries = (subject, pattern) =>
         Type.listItems(
           Type.tupleGet(

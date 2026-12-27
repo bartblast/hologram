@@ -3,8 +3,9 @@
 // Shared oracle for the regex case folding scripts. Groups all code points
 // into Unicode simple case folding equivalence classes: candidate classes
 // come from connecting each code point to its toLowerCase/toUpperCase
-// mappings, then each candidate class is split into true folding classes
-// with the JS /iu canonicalizer as the oracle.
+// mappings and to the code points with the same full uppercase text, then each
+// candidate class is split into true folding classes with the JS /iu
+// canonicalizer as the oracle.
 
 const MAX_CODE_POINT = 0x10ffff;
 
@@ -13,6 +14,9 @@ const MAX_CODE_POINT = 0x10ffff;
 export function buildTrueVariantsMap() {
   // Union-find over toLowerCase/toUpperCase edges gives candidate classes
   const parent = new Map();
+
+  // The first code point with each uppercase text of more than one character
+  const byUpperCase = new Map();
 
   const find = (codePoint) => {
     while (parent.get(codePoint) !== codePoint) {
@@ -35,6 +39,16 @@ export function buildTrueVariantsMap() {
 
   for (let codePoint = 0; codePoint <= MAX_CODE_POINT; codePoint++) {
     for (const variant of naiveVariants(codePoint)) union(codePoint, variant);
+
+    // Pairs like {U+FB05, U+FB06} have no mapping to a single code point, but
+    // both have the uppercase text "ST"
+    const upperCase = String.fromCodePoint(codePoint).toUpperCase();
+
+    if (singleCodePoint(upperCase) === null) {
+      if (!byUpperCase.has(upperCase)) byUpperCase.set(upperCase, codePoint);
+
+      union(codePoint, byUpperCase.get(upperCase));
+    }
   }
 
   const candidateClasses = new Map();

@@ -54,13 +54,15 @@ export default class RegexCompiler {
 
   // Compiles a PCRE2 pattern from a JS string, converting error positions
   // from UTF-16 indices to UTF-8 byte offsets. Each unit of a position past
-  // the end of the pattern counts as one byte.
+  // the end of the pattern counts as one byte. The part of a position above 32
+  // bits isn't an index, see RegexParser's #checkLookbehind(), so it's kept.
   static compileText(text, opts) {
     const compiled = $.compile(text, opts);
 
     if (compiled.error) {
       const offsetMap = ERTS.regex.textOffsetMap(text);
-      const position = compiled.error.position;
+      const position = compiled.error.position % 2 ** 32;
+      const highPart = compiled.error.position - position;
 
       const byteOffset =
         position > text.length
@@ -68,7 +70,10 @@ export default class RegexCompiler {
           : offsetMap.toByteOffset(position);
 
       return {
-        error: {message: compiled.error.message, position: byteOffset},
+        error: {
+          message: compiled.error.message,
+          position: highPart + byteOffset,
+        },
       };
     }
 

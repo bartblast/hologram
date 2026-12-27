@@ -22725,6 +22725,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert List.to_integer(result) <= 29
     end
 
+    # Note: JS test is named "returns one scheduler"
+    # The BEAM's number depends on the machine, while the client has one.
+    test "returns the number of schedulers" do
+      result = :erlang.system_info(:schedulers)
+
+      assert is_integer(result)
+      assert result >= 1
+    end
+
+    # Note: JS test is named "returns one online scheduler"
+    # The BEAM's number depends on the machine, while the client has one.
+    test "returns the number of online schedulers" do
+      result = :erlang.system_info(:schedulers_online)
+
+      assert is_integer(result)
+      assert result >= 1
+    end
+
     test "returns the word size" do
       assert :erlang.system_info(:wordsize) == 8
     end

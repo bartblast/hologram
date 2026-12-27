@@ -29,10 +29,11 @@ const Erlang_Atomics = {
   // End _get_array/2
   // Deps: []
 
-  // Returns the {array, offset} of an atomic, or null when the reference or the index is wrong.
-  // Start _get_atomic/2
-  "_get_atomic/2": (ref, index) => {
-    const array = Erlang_Atomics["_get_array/2"](ref, "atomics");
+  // Returns the {array, offset} of an atomic, or null when the index is wrong or the reference isn't one
+  // of an array of the kind.
+  // Start _get_atomic/3
+  "_get_atomic/3": (ref, index, kind) => {
+    const array = Erlang_Atomics["_get_array/2"](ref, kind);
 
     if (
       array === null ||
@@ -45,7 +46,7 @@ const Erlang_Atomics = {
 
     return {array, offset: Number(index) - 1};
   },
-  // End _get_atomic/2
+  // End _get_atomic/3
   // Deps: [:atomics._get_array/2]
 
   // Returns the increment as a bigint, or null when it's neither a signed nor an unsigned 64-bit
@@ -87,7 +88,7 @@ const Erlang_Atomics = {
 
   // Start add/3
   "add/3": (ref, index, increment) => {
-    const atomic = Erlang_Atomics["_get_atomic/2"](ref, index);
+    const atomic = Erlang_Atomics["_get_atomic/3"](ref, index, "atomics");
     const value = Erlang_Atomics["_get_increment/1"](increment);
 
     if (atomic === null || value === null) {
@@ -103,11 +104,11 @@ const Erlang_Atomics = {
     return Type.atom("ok");
   },
   // End add/3
-  // Deps: [:atomics._get_atomic/2, :atomics._get_increment/1]
+  // Deps: [:atomics._get_atomic/3, :atomics._get_increment/1]
 
   // Start add_get/3
   "add_get/3": (ref, index, increment) => {
-    const atomic = Erlang_Atomics["_get_atomic/2"](ref, index);
+    const atomic = Erlang_Atomics["_get_atomic/3"](ref, index, "atomics");
     const value = Erlang_Atomics["_get_increment/1"](increment);
 
     if (atomic === null || value === null) {
@@ -125,11 +126,11 @@ const Erlang_Atomics = {
     return Type.integer(array[offset]);
   },
   // End add_get/3
-  // Deps: [:atomics._get_atomic/2, :atomics._get_increment/1]
+  // Deps: [:atomics._get_atomic/3, :atomics._get_increment/1]
 
   // Start compare_exchange/4
   "compare_exchange/4": (ref, index, expected, desired) => {
-    const atomic = Erlang_Atomics["_get_atomic/2"](ref, index);
+    const atomic = Erlang_Atomics["_get_atomic/3"](ref, index, "atomics");
     let expectedValue = null;
     let desiredValue = null;
 
@@ -159,11 +160,11 @@ const Erlang_Atomics = {
     return Type.atom("ok");
   },
   // End compare_exchange/4
-  // Deps: [:atomics._get_atomic/2, :atomics._get_value/2]
+  // Deps: [:atomics._get_atomic/3, :atomics._get_value/2]
 
   // Start exchange/3
   "exchange/3": (ref, index, desired) => {
-    const atomic = Erlang_Atomics["_get_atomic/2"](ref, index);
+    const atomic = Erlang_Atomics["_get_atomic/3"](ref, index, "atomics");
 
     const value =
       atomic === null
@@ -185,11 +186,11 @@ const Erlang_Atomics = {
     return Type.integer(oldValue);
   },
   // End exchange/3
-  // Deps: [:atomics._get_atomic/2, :atomics._get_value/2]
+  // Deps: [:atomics._get_atomic/3, :atomics._get_value/2]
 
   // Start get/2
   "get/2": (ref, index) => {
-    const atomic = Erlang_Atomics["_get_atomic/2"](ref, index);
+    const atomic = Erlang_Atomics["_get_atomic/3"](ref, index, "atomics");
 
     if (atomic === null) {
       Interpreter.raiseBifError("badarg", "atomics", "get", [ref, index]);
@@ -198,7 +199,7 @@ const Erlang_Atomics = {
     return Type.integer(atomic.array[atomic.offset]);
   },
   // End get/2
-  // Deps: [:atomics._get_atomic/2]
+  // Deps: [:atomics._get_atomic/3]
 
   // Start info/1
   "info/1": (ref) => {
@@ -223,7 +224,7 @@ const Erlang_Atomics = {
 
   // Start put/3
   "put/3": (ref, index, term) => {
-    const atomic = Erlang_Atomics["_get_atomic/2"](ref, index);
+    const atomic = Erlang_Atomics["_get_atomic/3"](ref, index, "atomics");
 
     const value =
       atomic === null
@@ -239,7 +240,7 @@ const Erlang_Atomics = {
     return Type.atom("ok");
   },
   // End put/3
-  // Deps: [:atomics._get_atomic/2, :atomics._get_value/2]
+  // Deps: [:atomics._get_atomic/3, :atomics._get_value/2]
 };
 
 export default Erlang_Atomics;

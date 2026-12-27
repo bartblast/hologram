@@ -4,12 +4,15 @@ import {
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
+  sinon,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Elixir_String from "../../../assets/js/elixir/string.mjs";
+import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
-import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 
 defineRuntimeGlobals();
 
@@ -287,6 +290,85 @@ describe("Elixir_String", () => {
 
         assert.deepStrictEqual(result, expected);
       });
+
+      it("doesn't check the patterns after an empty one", () => {
+        const patterns = Type.list([Type.bitstring(""), Type.atom("a")]);
+
+        const result = contains(Type.bitstring("abc"), patterns);
+
+        assert.deepStrictEqual(result, Type.boolean(true));
+      });
+
+      it("skips a pattern longer than the subject", () => {
+        const patterns = Type.list([
+          Type.bitstring("abcd"),
+          Type.bitstring("b"),
+        ]);
+
+        const result = contains(Type.bitstring("abc"), patterns);
+
+        assert.deepStrictEqual(result, Type.boolean(true));
+      });
+
+      it("skips a non-binary bitstring longer than the subject", () => {
+        const patterns = Type.list([
+          Type.bitstring([1, 0, 1, 0, 1, 0, 1, 0, 1]),
+          Type.bitstring("a"),
+        ]);
+
+        const result = contains(Type.bitstring("a"), patterns);
+
+        assert.deepStrictEqual(result, Type.boolean(true));
+      });
+
+      it("returns false when every pattern is longer than the subject", () => {
+        const patterns = Type.list([
+          Type.bitstring([1, 0, 1, 0, 1, 0, 1, 0, 1]),
+          Type.bitstring("ab"),
+        ]);
+
+        const result = contains(Type.bitstring("a"), patterns);
+
+        assert.deepStrictEqual(result, Type.boolean(false));
+      });
+    });
+
+    describe("with a compiled pattern", () => {
+      const compile = Erlang_Binary["compile_pattern/1"];
+
+      it("returns true when a pattern of one string is found", () => {
+        const pattern = compile(Type.bitstring("world"));
+        const result = contains(Type.bitstring("hello world"), pattern);
+
+        assert.deepStrictEqual(result, Type.boolean(true));
+      });
+
+      it("returns false when a pattern of one string is not found", () => {
+        const pattern = compile(Type.bitstring("xyz"));
+        const result = contains(Type.bitstring("hello world"), pattern);
+
+        assert.deepStrictEqual(result, Type.boolean(false));
+      });
+
+      it("returns true when a pattern of several strings is found", () => {
+        const pattern = compile(
+          Type.list([Type.bitstring("xyz"), Type.bitstring("world")]),
+        );
+
+        const result = contains(Type.bitstring("hello world"), pattern);
+
+        assert.deepStrictEqual(result, Type.boolean(true));
+      });
+
+      it("returns false when a pattern of several strings is not found", () => {
+        const pattern = compile(
+          Type.list([Type.bitstring("xyz"), Type.bitstring("abc")]),
+        );
+
+        const result = contains(Type.bitstring("hello world"), pattern);
+
+        assert.deepStrictEqual(result, Type.boolean(false));
+      });
     });
 
     describe("error cases", () => {
@@ -370,18 +452,48 @@ describe("Elixir_String", () => {
         );
       });
 
-      it("raises HologramInterpreterError for compiled patterns", () => {
-        const subject = Type.bitstring("hello world");
+      // The attempted function clauses come from the clause heads the runtime script
+      // registers at bundle load, which unit tests don't run, so this twin asserts
+      // the message without them.
+      it("raises FunctionClauseError when pattern list is improper", () => {
+        const subject = Type.bitstring("abc");
 
-        const compiledPattern = Type.tuple([
-          Type.atom("bm"),
-          Type.reference("my_node", [0, 1, 2, 3]),
+        const patterns = Type.improperList([
+          Type.bitstring("a"),
+          Type.bitstring("b"),
         ]);
 
-        assert.throw(
-          () => contains(subject, compiledPattern),
-          HologramInterpreterError,
-          "String.contains?/2 with compiled patterns is not yet implemented in Hologram",
+        assertBoxedError(
+          () => contains(subject, patterns),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg("String.list_contains?/4", [
+            subject,
+            Type.integer(3),
+            Type.bitstring("b"),
+            Type.list([Type.bitstring("a")]),
+          ]),
+        );
+      });
+
+      it("raises FunctionClauseError when the tail of the pattern list is not a bitstring", () => {
+        const subject = Type.bitstring("abc");
+
+        const patterns = Type.improperList([
+          Type.bitstring("x"),
+          Type.bitstring("longer"),
+          Type.bitstring("y"),
+          Type.atom("b"),
+        ]);
+
+        assertBoxedError(
+          () => contains(subject, patterns),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg("String.list_contains?/4", [
+            subject,
+            Type.integer(3),
+            Type.atom("b"),
+            Type.list([Type.bitstring("y"), Type.bitstring("x")]),
+          ]),
         );
       });
     });
@@ -433,6 +545,46 @@ describe("Elixir_String", () => {
       ]);
     });
 
+    it("error frame carries the patterns that fit in the subject, reversed, for an invalid pattern element", () => {
+      const invalidPattern = Type.bitstring([0, 0, 1]);
+      let caught;
+
+      try {
+        Elixir_String["contains?/2"](
+          Type.bitstring("abc"),
+          Type.list([
+            Type.bitstring("longer"),
+            Type.bitstring("a"),
+            invalidPattern,
+            Type.bitstring("yy"),
+          ]),
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      const [frame] = caught.stacktrace;
+
+      const expectedArgs = Type.list([
+        Type.bitstring("abc"),
+        Type.list([Type.bitstring("yy"), invalidPattern, Type.bitstring("a")]),
+      ]);
+
+      assert.equal(caught.stacktrace.length, 1);
+      assert.equal(frame.module, "binary");
+      assert.equal(frame.function, "match");
+
+      // The port has read the bytes of the strings, so they aren't deeply equal to new ones.
+      assert.isTrue(
+        Interpreter.isStrictlyEqual(frame.arityOrArgs, expectedArgs),
+      );
+
+      assert.deepStrictEqual(
+        frame.errorInfo,
+        Type.map([[Type.atom("module"), Type.atom("erl_stdlib_errors")]]),
+      );
+    });
+
     it("error frame carries args and error_info for an invalid pattern type", () => {
       let caught;
 
@@ -454,6 +606,85 @@ describe("Elixir_String", () => {
           ]),
         },
       ]);
+    });
+
+    describe("error has the frames of the functions that led to it", () => {
+      // Runs contains?/2 as a call from my_fun/0 and returns the error's frames, without their
+      // args and locations.
+      const stacktraceFrames = (patterns) => {
+        const frame = {file: null, line: null, errorInfo: null};
+
+        CallStack.reset();
+        CallStack.push({
+          ...frame,
+          module: "MyModule",
+          function: "my_fun",
+          arityOrArgs: 0,
+        });
+
+        CallStack.push({
+          ...frame,
+          module: "String",
+          function: "contains?",
+          arityOrArgs: 2,
+        });
+
+        try {
+          contains(Type.bitstring("abc"), patterns);
+        } catch (error) {
+          return error.stacktrace.map(({module, function: name}) => [
+            module,
+            name,
+          ]);
+        } finally {
+          CallStack.reset();
+        }
+
+        throw new Error("expected contains?/2 to raise");
+      };
+
+      it("invalid pattern", () => {
+        assert.deepStrictEqual(stacktraceFrames(Type.integer(1)), [
+          ["binary", "match"],
+          ["String", "contains?"],
+          ["MyModule", "my_fun"],
+        ]);
+      });
+
+      it("non-bitstring pattern element", () => {
+        const patterns = Type.list([Type.bitstring("a"), Type.atom("b")]);
+
+        assert.deepStrictEqual(stacktraceFrames(patterns), [
+          ["erlang", "byte_size"],
+          ["String", "list_contains?"],
+          ["MyModule", "my_fun"],
+        ]);
+      });
+
+      it("non-binary bitstring pattern element", () => {
+        const patterns = Type.list([
+          Type.bitstring("a"),
+          Type.bitstring([0, 0, 1]),
+        ]);
+
+        assert.deepStrictEqual(stacktraceFrames(patterns), [
+          ["binary", "match"],
+          ["String", "list_contains?"],
+          ["MyModule", "my_fun"],
+        ]);
+      });
+
+      it("improper pattern list", () => {
+        const patterns = Type.improperList([
+          Type.bitstring("a"),
+          Type.atom("b"),
+        ]);
+
+        assert.deepStrictEqual(stacktraceFrames(patterns), [
+          ["String", "list_contains?"],
+          ["MyModule", "my_fun"],
+        ]);
+      });
     });
   });
 
@@ -646,36 +877,131 @@ describe("Elixir_String", () => {
       });
     });
 
-    // TODO: remove when String.replace/3 is fully implemented.
-    describe("client-only behaviour", () => {
-      it("non-binary pattern arg", () => {
-        const pattern = Type.atom("ab");
+    // Client-only, on the server String.replace/3 always calls String.replace/4. The unit tests load
+    // no compiled code, so what the compiled String.replace/4 returns and raises is covered by the
+    // differential test of String.
+    describe("hand-over to the compiled String.replace/4", () => {
+      const returned = Type.bitstring("returned");
+      let compiledReplace, originalGlobal;
 
-        assert.throw(
-          () => replace(subject, pattern, replacement),
-          HologramInterpreterError,
-          "using String.replace/3 pattern argument other than non-empty binary is not yet implemented in Hologram",
+      beforeEach(() => {
+        originalGlobal = globalThis.Elixir_String;
+        compiledReplace = sinon.stub().returns(returned);
+        globalThis.Elixir_String = {"replace/4": compiledReplace};
+      });
+
+      afterEach(() => {
+        CallStack.reset();
+
+        if (originalGlobal === undefined) {
+          delete globalThis.Elixir_String;
+        } else {
+          globalThis.Elixir_String = originalGlobal;
+        }
+      });
+
+      const assertHandedOver = (pattern, replacement) => {
+        assert.equal(replace(subject, pattern, replacement), returned);
+
+        sinon.assert.calledOnceWithExactly(
+          compiledReplace,
+          subject,
+          pattern,
+          replacement,
+          Type.list(),
+        );
+      };
+
+      it("empty pattern", () => {
+        assertHandedOver(Type.bitstring(""), replacement);
+      });
+
+      it("list pattern", () => {
+        assertHandedOver(Type.list([pattern]), replacement);
+      });
+
+      it("compiled pattern", () => {
+        assertHandedOver(
+          Erlang_Binary["compile_pattern/1"](pattern),
+          replacement,
         );
       });
 
-      it("empty binary pattern arg", () => {
-        const pattern = Type.bitstring("");
+      it("struct pattern", () => {
+        assertHandedOver(Type.struct("Regex", []), replacement);
+      });
 
-        assert.throw(
-          () => replace(subject, pattern, replacement),
-          HologramInterpreterError,
-          "using String.replace/3 pattern argument other than non-empty binary is not yet implemented in Hologram",
+      it("invalid pattern", () => {
+        assertHandedOver(Type.atom("ab"), replacement);
+      });
+
+      it("non-binary bitstring pattern", () => {
+        assertHandedOver(Type.bitstring([1, 0, 1]), replacement);
+      });
+
+      it("function replacement", () => {
+        assertHandedOver(
+          pattern,
+          Type.compiledFunction(
+            Type.atom("my_module"),
+            "-my_fun/0-fun-0-",
+            1,
+            0,
+            0,
+            [],
+            (match) => match,
+          ),
         );
       });
 
-      it("non-binary replacement arg", () => {
-        const replacement = Type.atom("xy");
+      it("invalid replacement", () => {
+        assertHandedOver(pattern, Type.atom("xy"));
+      });
 
-        assert.throw(
-          () => replace(subject, pattern, replacement),
-          HologramInterpreterError,
-          "using String.replace/3 replacement argument other than binary is not yet implemented in Hologram",
+      it("non-binary bitstring replacement", () => {
+        assertHandedOver(pattern, Type.bitstring([1, 0, 1]));
+      });
+
+      it("hides the frame of String.replace/3", () => {
+        CallStack.reset();
+
+        CallStack.push({
+          module: "String",
+          function: "replace",
+          arityOrArgs: 3,
+          file: null,
+          line: null,
+          errorInfo: null,
+        });
+
+        replace(subject, Type.list([pattern]), replacement);
+
+        assert.isTrue(CallStack.peek().hidden);
+      });
+
+      it("isn't made for a non-empty binary pattern and a binary replacement", () => {
+        replace(subject, pattern, replacement);
+        replace(Bitstring.fromBytes([255]), pattern, replacement);
+
+        sinon.assert.notCalled(compiledReplace);
+      });
+
+      it("isn't made for a non-binary subject", () => {
+        const subject = Type.atom("abc");
+        const patterns = Type.list([pattern]);
+
+        assertBoxedError(
+          () => replace(subject, patterns, replacement),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg("String.replace/4", [
+            subject,
+            patterns,
+            replacement,
+            Type.list(),
+          ]),
         );
+
+        sinon.assert.notCalled(compiledReplace);
       });
     });
 
@@ -703,6 +1029,134 @@ describe("Elixir_String", () => {
           errorInfo: null,
         },
       ]);
+    });
+  });
+
+  // Client-only, waiting code calls it in place of String.replace/3.
+  describe("replace@async/3", () => {
+    const replace = Elixir_String["replace@async/3"];
+
+    const subject = Type.bitstring("abcabc");
+    const pattern = Type.bitstring("ab");
+    const replacement = Type.bitstring("xy");
+    const returned = Type.bitstring("returned");
+
+    let compiledReplace, originalGlobal, plainCompiledReplace;
+
+    beforeEach(() => {
+      CallStack.reset();
+      originalGlobal = globalThis.Elixir_String;
+
+      compiledReplace = sinon.stub().callsFake(async () => {
+        await Promise.resolve();
+        return returned;
+      });
+
+      plainCompiledReplace = sinon.stub();
+
+      globalThis.Elixir_String = {
+        "replace/4": plainCompiledReplace,
+        "replace@async/4": compiledReplace,
+      };
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+
+      if (originalGlobal === undefined) {
+        delete globalThis.Elixir_String;
+      } else {
+        globalThis.Elixir_String = originalGlobal;
+      }
+    });
+
+    const assertAwaited = async (pattern, replacement) => {
+      assert.equal(await replace(subject, pattern, replacement), returned);
+
+      sinon.assert.calledOnceWithExactly(
+        compiledReplace,
+        subject,
+        pattern,
+        replacement,
+        Type.list(),
+      );
+
+      sinon.assert.notCalled(plainCompiledReplace);
+    };
+
+    it("awaits the compiled function for a function replacement", async () => {
+      await assertAwaited(
+        pattern,
+        Type.compiledFunction(
+          Type.atom("my_module"),
+          "-my_fun/0-fun-0-",
+          1,
+          0,
+          0,
+          [],
+          (match) => match,
+        ),
+      );
+    });
+
+    it("awaits the compiled function for an empty pattern", async () => {
+      await assertAwaited(Type.bitstring(""), replacement);
+    });
+
+    it("awaits the compiled function for a list pattern", async () => {
+      await assertAwaited(Type.list([pattern]), replacement);
+    });
+
+    it("replaces a non-empty binary pattern with a binary itself", async () => {
+      assert.deepStrictEqual(
+        await replace(subject, pattern, replacement),
+        Type.bitstring("xycxyc"),
+      );
+
+      sinon.assert.notCalled(compiledReplace);
+      sinon.assert.notCalled(plainCompiledReplace);
+    });
+
+    it("rejects for a non-binary subject", async () => {
+      const subject = Type.atom("abc");
+      const patterns = Type.list([pattern]);
+      let caught;
+
+      try {
+        await replace(subject, patterns, replacement);
+      } catch (e) {
+        caught = e;
+      }
+
+      assertBoxedError(
+        () => {
+          throw caught;
+        },
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("String.replace/4", [
+          subject,
+          patterns,
+          replacement,
+          Type.list(),
+        ]),
+      );
+
+      sinon.assert.notCalled(compiledReplace);
+    });
+
+    it("hides the frame of String.replace/3 when it calls the compiled function", async () => {
+      CallStack.push({
+        module: "String",
+        function: "replace",
+        arityOrArgs: 3,
+        file: null,
+        line: null,
+        errorInfo: null,
+      });
+
+      await replace(subject, Type.list([pattern]), replacement);
+
+      assert.isTrue(CallStack.peek().hidden);
     });
   });
 
