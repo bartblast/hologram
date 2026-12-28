@@ -10140,7 +10140,7 @@ To report a security vulnerability in Hologram, see the Reporting Vulnerabilitie
 
 The compiler builds one runtime bundle, which every page loads, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, another holds the regex compiler, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
 
-The compiler writes the bundles to Hologram's build dir, `_build/<env>/lib/hologram/priv/static`, so each build environment has its own. `Hologram.Router` serves them under `/hologram/`, and sends a gzip copy to browsers that accept one. A bundle's file name carries a hash of its content, so the browser downloads each bundle once and then uses its cached copy.
+The compiler writes the bundles to Hologram's build dir, `_build/<env>/lib/hologram/priv/static`, so each build environment has its own. `Hologram.Router` serves them under `/hologram/`, and sends a gzip copy to browsers that accept one. A bundle's file name carries a hash of its content, so the browser downloads each bundle once and then uses its cached copy. `mix clean` removes the bundles with the rest of Hologram's build, in every environment even when you pass `--only`, so Hologram's next compile is a full one. In `dev` and `test`, that's the next one with `HOLOGRAM_START=1` set, like when you run `mix holo`.
 
 #### The Data Model Bundle
 

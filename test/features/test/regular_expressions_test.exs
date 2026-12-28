@@ -12,6 +12,21 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     )
   end
 
+  feature "client run options", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='client run options']"))
+    |> assert_text(
+      css("#result"),
+      inspect([
+        {:match, [[~c"a"]]},
+        {:match, [{0, 2}]},
+        "argument error",
+        :nomatch
+      ])
+    )
+  end
+
   feature "client-sent regex", %{session: session} do
     session
     |> visit(RegularExpressionsPage)
@@ -50,6 +65,16 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> visit(RegularExpressionsPage)
     |> click(css("button[id='initial state regex']"))
     |> assert_text(css("#result"), inspect(["iij"]))
+  end
+
+  feature "inline case changes", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='inline case changes']"))
+    |> assert_text(
+      css("#result"),
+      inspect([["FOO"], [".JPG", "JPG"], ["xB", "B"], ["a"]])
+    )
   end
 
   feature "long texts", %{session: session} do

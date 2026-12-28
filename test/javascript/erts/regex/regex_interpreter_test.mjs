@@ -353,6 +353,56 @@ describe("RegexInterpreter", () => {
         );
       });
 
+      it("matches all ASCII letters with an upper or lower POSIX class member under caseless", () => {
+        const opts = {caseless: true};
+
+        for (const name of ["lower", "upper"]) {
+          for (const letter of ["a", "A"]) {
+            assert.deepEqual(
+              match(`[[:${name}:]]`, letter, opts),
+              {start: 0, end: 1},
+              `${name} ${letter}`,
+            );
+          }
+
+          assert.isNull(match(`[[:${name}:]]`, "1", opts), name);
+        }
+      });
+
+      it("rejects all ASCII letters with a negated upper or lower POSIX class member under caseless", () => {
+        const opts = {caseless: true};
+
+        for (const name of ["lower", "upper"]) {
+          for (const source of [`[[:^${name}:]]`, `[^[:${name}:]]`]) {
+            assert.deepEqual(
+              match(source, "aA1", opts),
+              {start: 2, end: 3},
+              source,
+            );
+          }
+
+          assert.deepEqual(
+            match(`[^[:^${name}:]]`, "1aA", opts),
+            {start: 1, end: 2},
+            name,
+          );
+        }
+      });
+
+      it("keeps the case of upper and lower POSIX class members under caseless with ucp", () => {
+        const opts = {caseless: true, ucp: true};
+
+        assert.deepEqual(match("[[:upper:]]", "aA", opts), {start: 1, end: 2});
+        assert.deepEqual(match("[[:lower:]]", "Aa", opts), {start: 1, end: 2});
+        assert.deepEqual(match("[[:^upper:]]", "Aa", opts), {start: 1, end: 2});
+        assert.deepEqual(match("[[:^lower:]]", "aA", opts), {start: 1, end: 2});
+      });
+
+      it("matches an upper POSIX class member after an inline caseless setting", () => {
+        assert.deepEqual(match("(?i)[[:upper:]]|x", "a"), {start: 0, end: 1});
+        assert.isNull(match("(?i:x)|[[:upper:]]", "a"));
+      });
+
       it("matches any cased letter with an Lu class member under caseless", () => {
         assert.deepEqual(
           match("[\\p{Lu}]", "a", {caseless: true, unicode: true}),
@@ -1033,6 +1083,64 @@ describe("RegexInterpreter", () => {
         });
       });
 
+      it("finds a match after the starts where none can begin", () => {
+        for (const [source, subject, opts, start, end] of [
+          ["a", "eeba", {}, 3, 4],
+          ["\\na", "x\r\n\r\na", {newline: "crlf"}, 4, 6],
+          ["[^a]b|\\nb", "\r\n\nb", {newline: "crlf"}, 2, 4],
+          ["b", "é😀ab", {unicode: true}, 4, 5],
+          ["(?i)k", "é\u212a", {unicode: true}, 1, 2],
+          ["(?:(?i)A|C)", "ec", {}, 1, 2],
+          ["(?<=b)a(*COMMIT)c", "aabac", {}, 3, 5],
+          ["(?=.c)(?>x|a)", "xeac", {}, 2, 3],
+          ["(-?)\\d", "e-1", {}, 1, 3],
+          ["\\bfoo", "xfoo foo", {}, 5, 8],
+          ["\\Gb", "ab", {startPosition: 1}, 1, 2],
+          ["(?m)^b", "a\nb", {}, 2, 3],
+        ]) {
+          assert.deepEqual(
+            match(source, subject, {...opts, matchLimit: 100}),
+            {start, end},
+            source,
+          );
+
+          assert.deepEqual(match(source, subject, opts), {start, end}, source);
+        }
+      });
+
+      it("counts no steps at the starts where no match can begin", () => {
+        for (const source of [
+          "\\ba",
+          "\\Ka",
+          "(?<=e)a",
+          "(?>a)",
+          "(?|a|c)",
+          "(?i:A)",
+          "(?:(?i)A|C)",
+          "x{0}a",
+          "\\Ga",
+        ]) {
+          assert.isNull(
+            matchFull(source, "eb", {matchLimit: 0, reportErrors: true}),
+            source,
+          );
+        }
+
+        for (const [source, subject] of [
+          ["(?:(?i)A|C)", "ec"],
+          ["\\Ga", "ab"],
+          ["$", "eb"],
+          ["(*FAIL)", "eb"],
+          ["(?<=x)+\\d", "ae"],
+        ]) {
+          assert.deepEqual(
+            matchFull(source, subject, {matchLimit: 0, reportErrors: true}),
+            {limitError: "match_limit"},
+            source,
+          );
+        }
+      });
+
       // The lowest limits that PCRE2 matches with, and the matched text when it isn't the
       // whole subject
       for (const [
@@ -1320,10 +1428,10 @@ describe("RegexInterpreter", () => {
       });
 
       it("looks for the character only from the start position on", () => {
-        assert.isNull(match("\\w+@", "a@aaa", {...opts, startPosition: 2}));
+        assert.isNull(match("\\w+@", "aa@aaa", {...opts, startPosition: 3}));
 
         assert.deepEqual(
-          matchFull("\\w+@", "a@aaa", {...opts, startPosition: 1}),
+          matchFull("\\w+@", "aa@aaa", {...opts, startPosition: 1}),
           error,
         );
       });

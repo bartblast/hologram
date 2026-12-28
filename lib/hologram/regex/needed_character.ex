@@ -3,8 +3,11 @@ defmodule Hologram.Regex.NeededCharacter do
   Works out the last character that every match of a parsed pattern has.
 
   The client's engine doesn't search a text that has no such character, which for `\\w+@` would take
-  time quadratic to the text's length. It's PCRE2's required code unit, one of its start
-  optimizations.
+  time quadratic to the text's length.
+
+  It's like PCRE2's required code unit, one of its start optimizations. But PCRE2 keeps none for a
+  caseless character above U+007F in UTF mode, or a caseless `k` or `s` in UTF mode or with `:ucp`,
+  so where the client finds no match there, the server can give a match limit error.
 
   WARNING: must give the same tree as the client's `putNeededCharacter()` in
   `regex_needed_character.mjs`.
@@ -14,10 +17,10 @@ defmodule Hologram.Regex.NeededCharacter do
   Returns the given tree, with a start option in front that holds the needed character, when knowing
   it can save work.
 
-  Only a character after an unlimited repeat counts, since without one a search that finds nothing
-  ends soon anyway. A call counts as such a repeat. The option's name tells whether the case variants
-  count too. The client's engine adds them, since they depend on the browser's Unicode version. No
-  verb has these names.
+  Only a character after a repeat that can vary in length counts, like `a+`, `a?` or `a{1,9}`, since
+  without one a search that finds nothing usually ends soon anyway. A call counts as such a repeat.
+  The option's name tells whether the case variants count too. The client's engine adds them, since
+  they depend on the browser's Unicode version. No verb has these names.
 
   Reads the `:caseless` and `:no_start_optimize` options and ignores the others.
   """
@@ -109,7 +112,7 @@ defmodule Hologram.Regex.NeededCharacter do
   defp visit({:quantifier, min, max, _mode, item}, required?, state) do
     new_state = visit(item, required? and min > 0, state)
 
-    %{new_state | repeat?: new_state.repeat? or max == nil}
+    %{new_state | repeat?: new_state.repeat? or max != min}
   end
 
   defp visit({:script_run, _atomic?, content}, _required?, state) do

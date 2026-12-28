@@ -5053,6 +5053,262 @@ describe("Erlang", () => {
     });
   });
 
+  describe("adler32/1", () => {
+    const adler32 = Erlang["adler32/1"];
+
+    it("sums iodata", () => {
+      const cases = [
+        [Type.bitstring("Wikipedia"), 300286872],
+        [Type.bitstring(""), 1],
+        [Type.list(), 1],
+        [
+          Type.improperList([
+            Type.bitstring("he"),
+            Type.list([Type.integer(108), Type.list([Type.bitstring("lo")])]),
+            Type.integer(32),
+            Type.bitstring("world"),
+          ]),
+          436929629,
+        ],
+        [
+          Bitstring.fromBytes(
+            Uint8Array.from({length: 10_000}, (_byte, i) => i % 251),
+          ),
+          3514368882,
+        ],
+        [Bitstring.fromBytes(new Uint8Array(10_000).fill(255)), 3055807275],
+      ];
+
+      for (const [data, checksum] of cases) {
+        assertBoxedStrictEqual(adler32(data), Type.integer(checksum));
+      }
+    });
+
+    it("raises ArgumentError if the argument is not iodata", () => {
+      const cases = [
+        Type.atom("abc"),
+        Type.bitstring([1, 0, 1]),
+        Type.list([Type.bitstring([1, 0, 1])]),
+        Type.list([Type.integer(256)]),
+        Type.improperList([Type.bitstring("a"), Type.integer(1)]),
+      ];
+
+      for (const data of cases) {
+        assertBoxedError(
+          () => adler32(data),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not an iodata term"),
+        );
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        adler32(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("adler32", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("adler32/2", () => {
+    const adler32 = Erlang["adler32/2"];
+
+    it("goes on from the start sum", () => {
+      const start = Erlang["adler32/1"](Type.bitstring("Wiki"));
+
+      const cases = [
+        [start, Type.bitstring("pedia"), 300286872],
+        [
+          start,
+          Type.list([Type.bitstring("pe"), Type.bitstring("dia")]),
+          300286872,
+        ],
+        [Type.integer(5), Type.bitstring("abc"), 39387435],
+        [Type.integer(5), Type.bitstring(""), 5],
+        [Type.integer(0), Type.list(), 0],
+      ];
+
+      for (const [startSum, data, checksum] of cases) {
+        assertBoxedStrictEqual(adler32(startSum, data), Type.integer(checksum));
+      }
+    });
+
+    it("reduces a start sum with halves over 65520, unless the data is a list with nothing in it", () => {
+      const empty = Type.bitstring("");
+
+      const cases = [
+        [4294967295, Type.bitstring("abc"), 42074420],
+        [
+          4294967295,
+          Bitstring.fromBytes(new Uint8Array(10_000).fill(255)),
+          2988436280,
+        ],
+        [4294967280, Type.list(), 4294967280],
+        [4294967280, Type.list([Type.list()]), 4294967280],
+        [4294967280, empty, 983024],
+        [4294967280, Type.list([empty]), 983024],
+        [4294967280, Type.list([Type.list([empty])]), 983024],
+        [4294967280, Type.improperList([Type.list(), empty]), 983024],
+      ];
+
+      for (const [start, data, checksum] of cases) {
+        assertBoxedStrictEqual(
+          adler32(Type.integer(start), data),
+          Type.integer(checksum),
+        );
+      }
+    });
+
+    it("raises ArgumentError if an argument is invalid", () => {
+      const data = Type.bitstring("a");
+
+      const cases = [
+        [Type.integer(-1), data, [[1, "out of range"]]],
+        [Type.integer(4294967296), data, [[1, "out of range"]]],
+        [Type.float(1.0), data, [[1, "not an integer"]]],
+        [Type.integer(1), Type.atom("abc"), [[2, "not an iodata term"]]],
+        [
+          Type.integer(-1),
+          Type.atom("abc"),
+          [
+            [1, "out of range"],
+            [2, "not an iodata term"],
+          ],
+        ],
+      ];
+
+      for (const [start, iodata, errors] of cases) {
+        assertBoxedError(
+          () => adler32(start, iodata),
+          "ArgumentError",
+          buildMultiArgumentErrorMsg(errors),
+        );
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        adler32(Type.integer(1), Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "adler32",
+          Type.list([Type.integer(1), Type.atom("abc")]),
+        ),
+      ]);
+    });
+  });
+
+  describe("adler32_combine/3", () => {
+    const adler32 = Erlang["adler32/1"];
+    const adler32_combine = Erlang["adler32_combine/3"];
+
+    it("gives the sum of the joined data", () => {
+      const first = "abc".repeat(5_000);
+      const second = "xyz".repeat(30_000);
+
+      assertBoxedStrictEqual(
+        adler32_combine(
+          adler32(Type.bitstring(first)),
+          adler32(Type.bitstring(second)),
+          Type.integer(90_000),
+        ),
+        adler32(Type.bitstring(first + second)),
+      );
+    });
+
+    it("combines any 32-bit integers", () => {
+      const cases = [
+        [5, 7, 0, 5],
+        [4294967295, 4294967295, 0, 4294967295],
+        [4294967295, 4294967295, 1, 2686988],
+        [4294967280, 4294967260, 1, 786394],
+        [4294967295, 4294967295, 4294967295, 192741388],
+        [1, 4294967295, 1, 917518],
+      ];
+
+      for (const [first, second, size, checksum] of cases) {
+        assertBoxedStrictEqual(
+          adler32_combine(
+            Type.integer(first),
+            Type.integer(second),
+            Type.integer(size),
+          ),
+          Type.integer(checksum),
+        );
+      }
+    });
+
+    it("raises ArgumentError if an argument is invalid", () => {
+      const valid = Type.integer(1);
+
+      const invalid = [
+        [Type.integer(-1), "out of range"],
+        [Type.integer(4294967296), "out of range"],
+        [Type.float(1.0), "not an integer"],
+      ];
+
+      for (const [term, message] of invalid) {
+        assertBoxedError(
+          () => adler32_combine(term, valid, valid),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+
+        assertBoxedError(
+          () => adler32_combine(valid, term, valid),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, message),
+        );
+      }
+
+      assertBoxedError(
+        () => adler32_combine(valid, valid, Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+
+      assertBoxedError(
+        () => adler32_combine(valid, valid, Type.float(1.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not an integer"),
+      );
+
+      assertBoxedError(
+        () => adler32_combine(valid, valid, Type.integer(4294967296)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.integer(1), Type.integer(2), Type.atom("abc")];
+      let caught;
+
+      try {
+        adler32_combine(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("adler32_combine", Type.list(args)),
+      ]);
+    });
+  });
+
   describe("alias/1", () => {
     const alias = Erlang["alias/1"];
     const send = Erlang["send/2"];
@@ -13739,6 +13995,270 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("ceil", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("crc32/1", () => {
+    const crc32 = Erlang["crc32/1"];
+
+    it("sums iodata", () => {
+      const cases = [
+        [Type.bitstring("Wikipedia"), 2913648686],
+        [Type.bitstring(""), 0],
+        [Type.list(), 0],
+        [
+          Type.improperList([
+            Type.bitstring("he"),
+            Type.list([Type.integer(108), Type.list([Type.bitstring("lo")])]),
+            Type.integer(32),
+            Type.bitstring("world"),
+          ]),
+          222957957,
+        ],
+        [
+          Bitstring.fromBytes(
+            Uint8Array.from({length: 10_000}, (_byte, i) => i % 251),
+          ),
+          2780508273,
+        ],
+        [Bitstring.fromBytes(new Uint8Array(10_000).fill(255)), 322730253],
+      ];
+
+      for (const [data, checksum] of cases) {
+        assertBoxedStrictEqual(crc32(data), Type.integer(checksum));
+      }
+    });
+
+    it("raises ArgumentError if the argument is not iodata", () => {
+      const cases = [
+        Type.atom("abc"),
+        Type.bitstring([1, 0, 1]),
+        Type.list([Type.bitstring([1, 0, 1])]),
+        Type.list([Type.integer(256)]),
+        Type.improperList([Type.bitstring("a"), Type.integer(1)]),
+      ];
+
+      for (const data of cases) {
+        assertBoxedError(
+          () => crc32(data),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not an iodata term"),
+        );
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        crc32(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("crc32", Type.list([Type.atom("abc")])),
+      ]);
+    });
+
+    // Client-only: the BEAM has no JavaScript failures.
+    it("passes on a JavaScript failure", () => {
+      const failure = new RangeError("Array buffer allocation failed");
+      const stub = sinon.stub(Bitstring, "concat").throws(failure);
+
+      try {
+        assert.throws(
+          () => crc32(Type.list([Type.bitstring("a"), Type.bitstring("b")])),
+          failure,
+        );
+      } finally {
+        stub.restore();
+      }
+    });
+  });
+
+  describe("crc32/2", () => {
+    const crc32 = Erlang["crc32/2"];
+
+    it("goes on from the start sum", () => {
+      const start = Erlang["crc32/1"](Type.bitstring("Wiki"));
+
+      const cases = [
+        [start, Type.bitstring("pedia"), 2913648686],
+        [
+          start,
+          Type.list([Type.bitstring("pe"), Type.bitstring("dia")]),
+          2913648686,
+        ],
+        [Type.integer(5), Type.bitstring("a"), 2564639436],
+        [Type.integer(5), Type.bitstring("abc"), 871334697],
+        [Type.integer(4294967295), Type.bitstring("abc"), 899311407],
+        [Type.integer(5), Type.bitstring(""), 5],
+        [Type.integer(4294967295), Type.list(), 4294967295],
+      ];
+
+      for (const [startSum, data, checksum] of cases) {
+        assertBoxedStrictEqual(crc32(startSum, data), Type.integer(checksum));
+      }
+    });
+
+    it("raises ArgumentError if an argument is invalid", () => {
+      const data = Type.bitstring("a");
+
+      const cases = [
+        [Type.integer(-1), data, [[1, "out of range"]]],
+        [Type.integer(4294967296), data, [[1, "out of range"]]],
+        [Type.float(1.0), data, [[1, "not an integer"]]],
+        [Type.integer(1), Type.atom("abc"), [[2, "not an iodata term"]]],
+        [
+          Type.integer(-1),
+          Type.atom("abc"),
+          [
+            [1, "out of range"],
+            [2, "not an iodata term"],
+          ],
+        ],
+      ];
+
+      for (const [start, iodata, errors] of cases) {
+        assertBoxedError(
+          () => crc32(start, iodata),
+          "ArgumentError",
+          buildMultiArgumentErrorMsg(errors),
+        );
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        crc32(Type.integer(1), Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("crc32", Type.list([Type.integer(1), Type.atom("abc")])),
+      ]);
+    });
+
+    // Client-only: the BEAM has no JavaScript failures.
+    it("passes on a JavaScript failure", () => {
+      const failure = new RangeError("Array buffer allocation failed");
+      const stub = sinon.stub(Bitstring, "concat").throws(failure);
+
+      try {
+        assert.throws(
+          () =>
+            crc32(
+              Type.integer(1),
+              Type.list([Type.bitstring("a"), Type.bitstring("b")]),
+            ),
+          failure,
+        );
+      } finally {
+        stub.restore();
+      }
+    });
+  });
+
+  describe("crc32_combine/3", () => {
+    const crc32 = Erlang["crc32/1"];
+    const crc32_combine = Erlang["crc32_combine/3"];
+
+    it("gives the sum of the joined data", () => {
+      const first = "abc".repeat(5_000);
+      const second = "xyz".repeat(30_000);
+
+      assertBoxedStrictEqual(
+        crc32_combine(
+          crc32(Type.bitstring(first)),
+          crc32(Type.bitstring(second)),
+          Type.integer(90_000),
+        ),
+        crc32(Type.bitstring(first + second)),
+      );
+    });
+
+    it("combines any 32-bit integers", () => {
+      const cases = [
+        [5, 7, 0, 2],
+        [4294967295, 4294967295, 0, 0],
+        [4294967295, 4294967295, 1, 3523407757],
+        [4294967280, 4294967260, 1, 1119744575],
+        [4294967295, 4294967295, 4294967295, 0],
+        [305419896, 7, 2147483648, 3969631808],
+        [1, 4294967295, 1, 2298007401],
+      ];
+
+      for (const [first, second, size, checksum] of cases) {
+        assertBoxedStrictEqual(
+          crc32_combine(
+            Type.integer(first),
+            Type.integer(second),
+            Type.integer(size),
+          ),
+          Type.integer(checksum),
+        );
+      }
+    });
+
+    it("raises ArgumentError if an argument is invalid", () => {
+      const valid = Type.integer(1);
+
+      const invalid = [
+        [Type.integer(-1), "out of range"],
+        [Type.integer(4294967296), "out of range"],
+        [Type.float(1.0), "not an integer"],
+      ];
+
+      for (const [term, message] of invalid) {
+        assertBoxedError(
+          () => crc32_combine(term, valid, valid),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+
+        assertBoxedError(
+          () => crc32_combine(valid, term, valid),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, message),
+        );
+      }
+
+      assertBoxedError(
+        () => crc32_combine(valid, valid, Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+
+      assertBoxedError(
+        () => crc32_combine(valid, valid, Type.float(1.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not an integer"),
+      );
+
+      assertBoxedError(
+        () => crc32_combine(valid, valid, Type.integer(4294967296)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.integer(1), Type.integer(2), Type.atom("abc")];
+      let caught;
+
+      try {
+        crc32_combine(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("crc32_combine", Type.list(args)),
       ]);
     });
   });

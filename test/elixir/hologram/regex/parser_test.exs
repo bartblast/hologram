@@ -761,6 +761,7 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("a[[:<:]]?b", []) ==
                {:ok,
                 concat([
+                  needed(?b),
                   lit(?a),
                   {:anchor, "wordBoundary"},
                   quantifier(
