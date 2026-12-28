@@ -50,6 +50,12 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
     |> Map.new()
   end
 
+  @doc """
+  Returns the signs of the given function for the given funs it can give, which can get any args.
+  """
+  @spec list_fun_signs([mfa], mfa) :: [FixedOptions.sign()]
+  def list_fun_signs(funs, from), do: Enum.flat_map(funs, &fun_signs(&1, from))
+
   defp args(known, arity), do: Enum.map(0..(arity - 1)//1, &value({:x, &1}, known))
 
   defp collect_literal(term, {atoms, funs}) when is_atom(term),
@@ -123,7 +129,7 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
     from = {module, function.name, function.arity}
 
     module_signs = Enum.flat_map(own_atoms, &FixedOptions.module_signs(from, &1))
-    fun_signs = Enum.flat_map(funs, &fun_signs(&1, from))
+    fun_signs = list_fun_signs(funs, from)
 
     {call_signs, _known} =
       Enum.flat_map_reduce(function.body, %{}, fn instruction, known ->
