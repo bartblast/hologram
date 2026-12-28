@@ -1189,7 +1189,8 @@ defmodule Hologram.Compiler.CallGraph do
         {:erl_stdlib_errors, :format_error, 2},
         {:erlang, :error, 1},
         {:erlang, :length, 1},
-        {:lists, :keydelete, 3}
+        {:lists, :keydelete, 3},
+        {:lists, :keyfind, 3}
       ] ++
         for(
           module <- @erlang_error_exceptions,

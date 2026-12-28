@@ -1434,7 +1434,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         end
       )
 
-    ported =
+    string_unicode_mfas =
       for {String.Unicode, _fun, _arity} = mfa <- CallGraph.manually_ported_elixir_mfas(), do: mfa
 
     port_url = BytecodeRunner.import_url("assets/js/elixir/string/unicode.mjs")
@@ -1449,7 +1449,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
       other_modules: other_modules,
-      ported: ported,
+      ported: [{:unicode_util, :gc, 1} | string_unicode_mfas],
       setup_js: setup_js,
       timeout: 120_000
     )
