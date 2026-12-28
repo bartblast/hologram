@@ -319,8 +319,9 @@ export default class RegexInterpreter {
     let neededPosition = -1;
 
     while (start <= maxStartPosition) {
-      // A start is inside a character when the last match ended there, or after a (*SKIP) to
-      // there. PCRE2 skips it when it knows what a match can start with, see putTornStarts().
+      // A start is inside a character when the last match ended there, when a global run stepped
+      // there by a byte after an empty match, or after a (*SKIP) to there. PCRE2 skips it when
+      // it knows what a match can start with, see putTornStarts().
       if (settings.skipsTornStart && isTorn(start)) {
         if (opts.anchored === true) return null;
 

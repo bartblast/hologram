@@ -1,11 +1,12 @@
 "use strict";
 
 // In unicode mode \C takes one UTF-8 byte, so it can stop inside a character.
-// Such a torn position is the character's JS string index plus a quarter per
-// byte: in a 4-byte character at index 5 the bytes start at 5, 5.25, 5.5 and
-// 5.75, and the next character is at 7. JS string methods drop the fraction
-// without an error, so code that can get a torn position reads the subject
-// through these functions.
+// A global run can also step into one after an empty match, see
+// RegexEngine.matchGlobal(). Such a torn position is the character's JS string
+// index plus a quarter per byte: in a 4-byte character at index 5 the bytes
+// start at 5, 5.25, 5.5 and 5.75, and the next character is at 7. JS string
+// methods drop the fraction without an error, so code that can get a torn
+// position reads the subject through these functions.
 
 // Returns the UTF-8 byte at the position.
 export function byteAt(text, position) {

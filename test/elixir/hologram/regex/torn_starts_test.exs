@@ -56,6 +56,8 @@ defmodule Hologram.Regex.TornStartsTest do
 
     test "reads the UTF start verb" do
       assert skips?("(*UTF)\\S\\C", [])
+      assert skips?("(*UTF)(?=\\W)", [])
+      refute skips?("(*UTF)x*", [])
     end
 
     test "puts nothing without start optimizations" do

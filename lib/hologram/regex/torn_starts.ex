@@ -1,7 +1,9 @@
 defmodule Hologram.Regex.TornStarts do
   @moduledoc """
-  Works out for a parsed Unicode pattern with `\\C` whether PCRE2 skips the starts inside a character.
-  After a match that ends inside one, the next run starts there.
+  Works out for a parsed Unicode pattern with `\\C` or a UTF verb whether PCRE2 skips the starts
+  inside a character. After a match that ends inside one, which takes a `\\C`, the next run starts
+  there. With a UTF verb and no `:unicode` option, the run after an empty match can start inside one
+  too, since the server then steps by a byte.
 
   When PCRE2 knows what a match can start with, it jumps to the next character, since what's left of
   this one can't be the start of any. So `\\S\\C` matches once in `"€€"`, though the `\\S` could take

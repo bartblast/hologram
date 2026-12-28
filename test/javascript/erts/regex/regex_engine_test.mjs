@@ -541,6 +541,21 @@ describe("RegexEngine", () => {
       sinon.assert.notCalled(exec);
     });
 
+    it("doesn't run the native engine from a start inside a character", () => {
+      const compiled = RegexCompiler.compile("x*", {unicode: true});
+
+      assert.equal(compiled.strategy, "native");
+
+      const exec = sinon.spy(compiled.regexp, "exec");
+
+      assert.deepEqual(
+        RegexEngine.match(compiled, "é", {startPosition: 0.25}),
+        {start: 0.25, end: 0.25, captures: [null]},
+      );
+
+      sinon.assert.notCalled(exec);
+    });
+
     it("doesn't look for a needed character in a long text of an anchored run", () => {
       const compiled = RegexCompiler.compile("\\d+C");
       const {neededCharacter} = compiled.startOptionSettings;
@@ -1866,6 +1881,36 @@ describe("RegexEngine", () => {
         {start: 0.75, end: 0.75, captures: [null]},
         {start: 2, end: 2, captures: [null]},
       ]);
+    });
+
+    it("steps by one byte after an empty match with stepsByByte in unicode mode", () => {
+      const starts = (subject, opts, runOpts) =>
+        matchGlobal("x*", subject, opts, runOpts).map(({start}) => start);
+
+      const unicode = {unicode: true};
+      const stepsByByte = {stepsByByte: true};
+
+      assert.deepEqual(starts("é", unicode, stepsByByte), [0, 0.25, 1]);
+
+      assert.deepEqual(
+        starts("a😀", unicode, stepsByByte),
+        [0, 1, 1.25, 1.5, 1.75, 3],
+      );
+
+      assert.deepEqual(starts("a😀", unicode, {}), [0, 1, 3]);
+      assert.deepEqual(starts("é", {}, stepsByByte), [0, 1]);
+    });
+
+    it("steps over a CRLF pair as one newline with stepsByByte", () => {
+      assert.deepEqual(
+        matchGlobal(
+          "x*",
+          "é\r\na",
+          {newline: "crlf", unicode: true},
+          {stepsByByte: true},
+        ).map(({start}) => start),
+        [0, 0.25, 1, 3, 4],
+      );
     });
 
     it("fails on a match that ends before its start", () => {
