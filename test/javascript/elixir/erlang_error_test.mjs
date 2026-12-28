@@ -745,7 +745,7 @@ describe("Elixir_ErlangError", () => {
         );
       });
 
-      it("a module and a function of the error_info", () => {
+      it("a module and a function of the first error_info", () => {
         const errorInfoKey = Type.atom("error_info");
         const lineOpt = Type.tuple([Type.atom("line"), int2]);
 
@@ -773,6 +773,8 @@ describe("Elixir_ErlangError", () => {
             Type.list([
               lineOpt,
               Type.tuple([errorInfoKey, Type.map(errorInfoPairs)]),
+              Type.tuple([errorInfoKey, int1]),
+              Type.tuple([errorInfoKey, int2]),
             ]),
           ),
           outerFrame,

@@ -29,7 +29,7 @@ defmodule Hologram.ExJsConsistency.Elixir.ErlangErrorTest do
     def my_format(reason, [{module, function, args, opts} | rest]) do
       printer = opts[:error_info][:pretty_printer]
 
-      %{1 => printer.({reason, module, function, args, Keyword.delete(opts, :error_info), rest})}
+      %{1 => printer.({reason, module, function, args, tl(opts), rest})}
     end
   end
 
@@ -362,11 +362,12 @@ defmodule Hologram.ExJsConsistency.Elixir.ErlangErrorTest do
              }
     end
 
-    test "a module and a function of the error_info" do
+    test "a module and a function of the first error_info" do
       error_info = %{module: Formatter, function: :my_format}
 
       stacktrace = [
-        {:my_module, :my_fun, [1], [line: 2, error_info: error_info]},
+        {:my_module, :my_fun, [1],
+         [line: 2, error_info: error_info, error_info: 1, error_info: 2]},
         {:x, :y, 3, []}
       ]
 

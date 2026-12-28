@@ -101,9 +101,21 @@ const errorDetails = (reason, stacktrace, frame) => {
     ),
   );
 
+  let otherOptions = location;
+
+  do {
+    otherOptions = Erlang_Lists["keydelete/3"](
+      errorInfoKey,
+      Type.integer(1),
+      otherOptions,
+    );
+  } while (
+    Interpreter.accessKeywordListElement(otherOptions, errorInfoKey) !== null
+  );
+
   const fullLocation = Type.cons(
     Type.tuple([errorInfoKey, fullErrorInfo]),
-    Erlang_Lists["keydelete/3"](errorInfoKey, Type.integer(1), location),
+    otherOptions,
   );
 
   const fullStacktrace = Type.cons(
