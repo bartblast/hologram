@@ -10171,6 +10171,10 @@ Where a struct comes from makes no difference. One read from the database or rec
 
 A module atom counts too. When `init/3` puts `type: User` into the state, or a command sends it in an action's params, the browser loads `User`'s chunks, so `struct(type, name: "Ada")` in an action works. A module the client builds itself from a string, with `String.to_existing_atom/1` or `Module.concat/2`, loads nothing.
 
+An exception struct the server sent can be raised again with `raise error`, and `Exception.blame/3` runs its `blame/2`. To let client code build a new exception, send the module. When `init/3` puts `error_type: PaymentError` into the state, `raise error_type, code: 42` in an action works, because the browser loads the module's `exception/1` too. A struct alone doesn't bring `exception/1`, so `raise error.__struct__, code: 42` fails unless the server also sent the module or the page's client code names it.
+
+An exception that client code names brings its `exception/1` and `blame/2` with that code. `KeyError` is different, since its `blame/2` would make the runtime bundle larger for every page. `Exception.blame/3` adds the "did you mean" hint to a `KeyError` only on pages the server sent one to. It never adds hints to an `UndefinedFunctionError`, whose `blame/2` can't run in the browser.
+
 A struct that client code builds never passes through the server. A page therefore preloads the chunks of the struct types its own client code names, in its template or in its actions. Every page also preloads the chunks of the few struct types the runtime bundle's own code builds, like `Range` and `MapSet`.
 
 In an app with a data layer, any entity the browser holds can reach client code, so every page loads the protocol implementations of every entity type, and of `Date`, `DateTime` and `Time` for the fields that hold them, in one chunk. Every entity has `DateTime` fields, so client code that calls a protocol like `String.Chars` loads `DateTime`'s implementation. The three date and time types add about 31 KB, 4.5 KB gzipped.
