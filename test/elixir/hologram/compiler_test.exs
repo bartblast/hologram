@@ -7271,6 +7271,19 @@ defmodule Hologram.CompilerTest do
       assert CallGraph.has_vertex?(call_graph, {Enumerable, :reduce, 3})
       refute PLT.member?(call_graph.erlang_info_plt, Enumerable)
     end
+
+    # Two modules, since a single one is built in the caller and not in a task.
+    test "waits until the graph holds the modules", %{call_graph: call_graph} do
+      ir_plt = PLT.start()
+      modules = [CallGraphModule45, CallGraphModule46]
+
+      change = fn -> build_graph_modules!(call_graph, ir_plt, modules) end
+      assert_waits_for_agent(call_graph, change, 2)
+
+      assert CallGraph.modules(call_graph) == MapSet.new(modules)
+      assert CallGraph.has_vertex?(call_graph, {CallGraphModule45, :my_fun_3, 0})
+      assert CallGraph.has_vertex?(call_graph, {CallGraphModule46, :my_fun, 1})
+    end
   end
 
   describe "build_index_needs/3" do
