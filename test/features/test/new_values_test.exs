@@ -1,5 +1,5 @@
 defmodule HologramFeatureTests.NewValuesTest do
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.Auth
   alias Hologram.DB
@@ -8,10 +8,7 @@ defmodule HologramFeatureTests.NewValuesTest do
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.NewValuesPage
 
-  # Other tables reference the user table, so every table truncates with it.
   setup do
-    truncate_every_entity_table()
-
     [start, joined, other] = Enum.map(~w(start joined other), &create_squad/1)
 
     {:ok, joined: joined, other: other, start: start}

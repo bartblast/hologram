@@ -4,7 +4,6 @@ defmodule HologramFeatureTests.Jobs.UpdateMemo do
 
   alias HologramFeatureTests.Entities.Memo
 
-  # A plain id rather than a relationship, so other tests can truncate the memo table alone.
   attribute :memo_id, :id
 
   allow :create

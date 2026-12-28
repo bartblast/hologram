@@ -1,6 +1,7 @@
 "use strict";
 
 import App from "./app.mjs";
+import AwaitedReplies from "./awaited_replies.mjs";
 import BackForward from "./back_forward.mjs";
 import Bitstring from "./bitstring.mjs";
 import BrowserLocation from "./browser_location.mjs";
@@ -16,6 +17,10 @@ import Type from "./type.mjs";
 
 // Gets the next page and decides whether the app or the browser shows it.
 export default class Navigation {
+  // How long, in milliseconds, waitToRecover waits before it checks again whether the visitor is
+  // still leaving the document.
+  static #LEAVING_CHECK_INTERVAL = 5_000;
+
   // A redirect can point at a page that redirects again, so a cycle would fetch forever without a
   // limit. Browsers stop at 20; this is lower because these hops are page renders, not lookups.
   static #MAX_REDIRECT_HOPS = 10;
@@ -116,11 +121,7 @@ export default class Navigation {
       return;
     }
 
-    if (pagePath === null) {
-      BrowserLocation.reload();
-    } else {
-      BrowserLocation.handOver(pagePath, isInEntry);
-    }
+    $.#handOver(pagePath, isInEntry);
   }
 
   // Takes the page the server described, or where it says to go instead. A redirect is followed by
@@ -144,29 +145,43 @@ export default class Navigation {
       return $.loadAfresh(navigation, pagePath, historyEntryId !== null);
     }
 
-    // Ahead of the redirect's check, since where a kept redirect leads was the server's answer for
-    // the previous identity too.
-    if (PageUser.isOfEndedIdentity(payload)) {
-      return $.#fetchForCurrentIdentity(
-        payload,
-        pagePath,
-        hopCount,
-        historyEntryId,
-        navigation,
-      );
-    }
+    // The requests are awaited here so that their failures reach the catch. A redirect's hop or a
+    // page asked for again loads under a navigation of its own, so when that one failed, it has
+    // recovered the entry already, and this one is taken over.
+    try {
+      // Ahead of the redirect's check, since where a kept redirect leads was the server's answer for
+      // the previous identity too.
+      if (PageUser.isOfEndedIdentity(payload)) {
+        return await $.#fetchForCurrentIdentity(
+          payload,
+          pagePath,
+          hopCount,
+          historyEntryId,
+          navigation,
+        );
+      }
 
-    if (payload.type === "redirect") {
-      return $.#followRedirect(payload, hopCount, historyEntryId, navigation);
-    }
+      if (payload.type === "redirect") {
+        return await $.#followRedirect(
+          payload,
+          hopCount,
+          historyEntryId,
+          navigation,
+        );
+      }
 
-    const pageModule = Deserializer.deserialize(payload.pageModule);
+      const pageModule = Deserializer.deserialize(payload.pageModule);
 
-    // The tab holds this page's code from an earlier visit, and a live reload has rebuilt it since.
-    // Running the held copy would show the page as it was before the edit, so the browser loads
-    // the page afresh instead.
-    if (LiveReload.holdsOldPageBundle(pageModule, payload.pageDigest)) {
-      return $.loadAfresh(navigation, pagePath, historyEntryId !== null);
+      // The tab holds this page's code from an earlier visit, and a live reload has rebuilt it since.
+      // Running the held copy would show the page as it was before the edit, so the browser loads
+      // the page afresh instead.
+      if (LiveReload.holdsOldPageBundle(pageModule, payload.pageDigest)) {
+        return $.loadAfresh(navigation, pagePath, historyEntryId !== null);
+      }
+    } catch (error) {
+      $.#recoverUnlessTakenOver(navigation, pagePath, historyEntryId);
+
+      throw error;
     }
 
     // A page going into an entry the browser went to saves nothing here: the page being left was
@@ -198,6 +213,26 @@ export default class Navigation {
     );
   }
 
+  // Hands the history entry the browser went back or forward to over to the browser, when its page
+  // can't be had. The page on screen counts as left since that Back or Forward was decided on, so
+  // it runs no actions and can't stay. The browser then shows the entry's page, or its own error
+  // page when there is no connection.
+  //
+  // Given the path of the page asked for last, that page is loaded in the entry. Given none, the
+  // entry is reloaded as it stands. The caller checks first that no later navigation took over,
+  // since the latest epoch is then that navigation's. Callers don't await it, so that they can
+  // report their error at once.
+  static async recoverEntry(navigation, pagePath = null) {
+    // The mount that would have closed the transition is never going to run.
+    PageEpochs.markDead(PageEpochs.latest());
+
+    // Not through loadAfresh, which would wait for the store again: a hung write would hold the entry
+    // back twice, and a leaving that starts during the second wait would be cancelled.
+    if (await $.waitToRecover(navigation)) {
+      $.#handOver(pagePath, true);
+    }
+  }
+
   // A fetched page that won't be mounted lets go of the receipts its request claimed, which the
   // registry would otherwise keep updating until the next mount.
   static releaseClaimOf(payload) {
@@ -206,6 +241,30 @@ export default class Navigation {
     if (claim) {
       App.subscriptionReceiptRegistry.releaseClaim(claim);
     }
+  }
+
+  // Waits until the browser can load a history entry whose page can't be had (see recoverEntry),
+  // and answers whether it still should: not when a later navigation took over meanwhile.
+  //
+  // What the person wrote is saved first. The page can also have failed because the visitor is
+  // leaving the document (see AwaitedReplies.hasRecentBeforeunload), and loading the entry would
+  // then cancel that, so it waits for as long as beforeunload keeps firing. The document is usually
+  // gone by then, unless the leaving was cancelled, the link was a download or the document came
+  // back from the browser's back/forward cache. The save comes before that, since the visitor can
+  // start to leave during it.
+  static async waitToRecover(navigation) {
+    await Hologram.dataLayer?.saved();
+
+    while (
+      !$.isTakenOver(navigation) &&
+      AwaitedReplies.hasRecentBeforeunload()
+    ) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, $.#LEAVING_CHECK_INTERVAL),
+      );
+    }
+
+    return !$.isTakenOver(navigation);
   }
 
   // Asks again for a page that was described for an identity that has since changed, once it's
@@ -304,6 +363,16 @@ export default class Navigation {
     );
   }
 
+  // Hands the page to the browser, or has it reload the entry it is on when given no path (see
+  // loadAfresh).
+  static #handOver(pagePath, isInEntry) {
+    if (pagePath === null) {
+      BrowserLocation.reload();
+    } else {
+      BrowserLocation.handOver(pagePath, isInEntry);
+    }
+  }
+
   // Puts the page just shown into a new history entry, or into the entry it was meant for.
   static #putInHistory(pagePath, historyEntryId) {
     if (historyEntryId === null) {
@@ -315,6 +384,14 @@ export default class Navigation {
 
     BackForward.pagePath = window.location.pathname;
     BackForward.markPageAtLocation();
+  }
+
+  // Recovers the entry a page that can't be had was meant for (see recoverEntry). A page meant for a
+  // new entry leaves the page on screen working, so there is nothing to recover then.
+  static #recoverUnlessTakenOver(navigation, pagePath, historyEntryId) {
+    if (historyEntryId !== null && !$.isTakenOver(navigation)) {
+      $.recoverEntry(navigation, pagePath);
+    }
   }
 
   // The part of loadNewPage that runs in the page's frame. What was checked when the page was asked
@@ -350,7 +427,11 @@ export default class Navigation {
         hopCount,
         historyEntryId,
         navigation,
-      );
+      ).catch((error) => {
+        $.#recoverUnlessTakenOver(navigation, pagePath, historyEntryId);
+
+        throw error;
+      });
 
       return;
     }

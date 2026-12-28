@@ -241,13 +241,13 @@ describe("Tabs", () => {
 
       Tabs.dissolve();
 
-      assert.isTrue(Replica.awaitingMint);
+      assert.isTrue(Replica.awaitingOwn);
       assert.isTrue(disowning.calledOnce);
     });
 
     // Asked before the reconnect, whose handshake is what carries the request.
     it("asks for the identity ahead of the stream it opens", async () => {
-      const asking = sinon.spy(Replica, "requestMint");
+      const asking = sinon.spy(Replica, "requestOwn");
       const group = nextGroup();
 
       await holdLeaderLock(group);
@@ -263,7 +263,7 @@ describe("Tabs", () => {
 
       Tabs.dissolve();
 
-      assert.isFalse(Replica.awaitingMint);
+      assert.isFalse(Replica.awaitingOwn);
     });
 
     // The frames it was being handed stop here, so it needs a stream the server serves sync on.
@@ -457,12 +457,12 @@ describe("Tabs", () => {
 
       Tabs.stepDown();
 
-      assert.isTrue(Replica.awaitingMint);
+      assert.isTrue(Replica.awaitingOwn);
       assert.isTrue(disowning.calledOnce);
     });
 
     it("opens a stream of its own", async () => {
-      const asking = sinon.spy(Replica, "requestMint");
+      const asking = sinon.spy(Replica, "requestOwn");
 
       await lead();
 
@@ -4176,7 +4176,7 @@ describe("Tabs", () => {
         const detaching = sinon.stub(Durability, "detach");
         const disowning = sinon.stub(Batches, "disown");
         const reconnecting = sinon.stub(Sse, "reconnect");
-        const asking = sinon.stub(Replica, "requestMint");
+        const asking = sinon.stub(Replica, "requestOwn");
         const wasStarted = Sse.isStarted;
 
         Sse.isStarted = true;

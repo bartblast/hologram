@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.ServerOnlyDefaultsTest do
-  # async: false - each test truncates a shared table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias Hologram.Reflection
@@ -9,12 +8,6 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsTest do
 
   @default "default-value-kept-on-server"
   @rule_value "rule-value-kept-on-server"
-
-  setup do
-    truncate_entity_tables([Voucher])
-
-    :ok
-  end
 
   defp await_server_vouchers(attempts_left \\ 100) do
     case DB.read(Voucher) do

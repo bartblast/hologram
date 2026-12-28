@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.NilOrderTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   require Hologram.Query
 
@@ -8,12 +7,6 @@ defmodule HologramFeatureTests.NilOrderTest do
   alias Hologram.Query
   alias HologramFeatureTests.Entities.Event
   alias HologramFeatureTests.NilOrderPage
-
-  setup do
-    truncate_every_entity_table()
-
-    :ok
-  end
 
   # Two of the four events have no day. A descending sort still puts them last, so the newest two
   # days are the two dated events - on the server and over the browser's own rows alike.

@@ -1,13 +1,11 @@
 defmodule HologramFeatureTests.OtherCalendarTest do
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Kiosk
   alias HologramFeatureTests.OtherCalendarPage
 
   setup do
-    truncate_every_entity_table()
-
     %{name: "the kiosk"}
     |> Kiosk.new()
     |> DB.create!()

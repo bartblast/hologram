@@ -1,6 +1,5 @@
 defmodule HologramNoUserTests.RelatedRulesTest do
-  # async: false - each test truncates the shared tables.
-  use HologramNoUserTests.TestCase, async: false
+  use HologramNoUserTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramNoUserTests.Entities.Album
@@ -13,9 +12,6 @@ defmodule HologramNoUserTests.RelatedRulesTest do
   # it from the server's verdict on each project. An album's update rule reads its tracks, which
   # every browser may hold, so the browser answers it from the tracks it was sent. Both the verdicts
   # and the tracks have to come even though the app declares no user entity type.
-  setup do
-    truncate_every_entity_table()
-  end
 
   defp create_album(title) do
     %{title: title}

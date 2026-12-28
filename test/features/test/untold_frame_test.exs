@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.UntoldFrameTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   import Hologram.DB.EntityOperations, only: [update: 3]
 
@@ -13,11 +12,6 @@ defmodule HologramFeatureTests.UntoldFrameTest do
   # the two leaves the store with rows no other tab heard of. A frame that names no place, like the
   # earlier frames of a batch, leaves the stored place standing as well, so the place can't tell the
   # store from what the other tabs hold.
-  setup do
-    truncate_every_entity_table()
-
-    :ok
-  end
 
   # Stands in for a leading tab whose every frame from here on names no place and is told to nobody:
   # the rows are stored, the stored place stays, and no other tab hears of them.

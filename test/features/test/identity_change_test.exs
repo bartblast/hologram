@@ -1,5 +1,6 @@
 defmodule HologramFeatureTests.IdentityChangeTest do
-  # async: false - each test truncates the shared tables.
+  # async: false - `live_stream_pids/0` lists every live stream of the node, so a stream another
+  # running test opens could be taken for the held one.
   use HologramFeatureTests.TestCase, async: false
 
   alias Hologram.DB
@@ -17,8 +18,6 @@ defmodule HologramFeatureTests.IdentityChangeTest do
 
   # Each user reads only the memos they wrote, so what a tab lists says whose rows it holds.
   setup do
-    truncate_every_entity_table()
-
     ann = create_user("ann@example.com")
     bob = create_user("bob@example.com")
 
@@ -112,8 +111,8 @@ defmodule HologramFeatureTests.IdentityChangeTest do
   # A stream held before it subscribes to the announcements has joined the live reload topic but
   # isn't in the subscription registry yet, which it joins only after it subscribes. The killed
   # stream it replaces can stay on the topic for a moment after it's down, since the registry drops
-  # it asynchronously, so it's left out by being dead and, with every stream an earlier test left
-  # behind, by being one of those that were there before it was killed.
+  # it asynchronously, so it's left out by being dead and by being one of those that were there
+  # before it was killed.
   defp await_held_stream(session, earlier_pids, attempts_left \\ 200)
 
   defp await_held_stream(_session, _earlier_pids, 0) do

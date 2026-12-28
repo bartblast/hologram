@@ -8,6 +8,7 @@ import {
 } from "../support/helpers.mjs";
 
 import Erlang_Application from "../../../assets/js/erlang/application.mjs";
+import ApplicationEnv from "../../../assets/js/erts/application_env.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -68,6 +69,136 @@ describe("Erlang_Application", () => {
           Type.integer(123),
         ]),
       );
+    });
+  });
+
+  describe("get_env/2", () => {
+    const get_env = Erlang_Application["get_env/2"];
+
+    beforeEach(() => {
+      ApplicationEnv.clear();
+    });
+
+    after(() => {
+      ApplicationEnv.clear();
+    });
+
+    it("key is set", () => {
+      ApplicationEnv.put(
+        Type.atom("my_erlang_get_env_app"),
+        Type.atom("my_key"),
+        Type.integer(42),
+      );
+
+      const result = get_env(
+        Type.atom("my_erlang_get_env_app"),
+        Type.atom("my_key"),
+      );
+
+      const expected = Type.tuple([Type.atom("ok"), Type.integer(42)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("key is set to nil", () => {
+      ApplicationEnv.put(
+        Type.atom("my_erlang_get_env_app"),
+        Type.atom("my_nil_key"),
+        Type.nil(),
+      );
+
+      const result = get_env(
+        Type.atom("my_erlang_get_env_app"),
+        Type.atom("my_nil_key"),
+      );
+
+      const expected = Type.tuple([Type.atom("ok"), Type.nil()]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("key is not set", () => {
+      ApplicationEnv.put(
+        Type.atom("my_erlang_get_env_app"),
+        Type.atom("my_other_key"),
+        Type.integer(1),
+      );
+
+      const result = get_env(
+        Type.atom("my_erlang_get_env_app"),
+        Type.atom("my_key_not_set"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("app is not set", () => {
+      const result = get_env(
+        Type.atom("my_erlang_get_env_app_not_set"),
+        Type.atom("my_key"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("app is not an atom", () => {
+      const result = get_env(
+        Type.bitstring("elixir"),
+        Type.atom("time_zone_database"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("key is not an atom", () => {
+      const result = get_env(
+        Type.atom("elixir"),
+        Type.bitstring("time_zone_database"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("default :ansi_syntax_colors of :elixir", () => {
+      const result = get_env(
+        Type.atom("elixir"),
+        Type.atom("ansi_syntax_colors"),
+      );
+
+      const expected = Type.tuple([
+        Type.atom("ok"),
+        Type.keywordList([
+          [Type.atom("atom"), Type.atom("cyan")],
+          [Type.atom("binary"), Type.atom("default_color")],
+          [Type.atom("boolean"), Type.atom("magenta")],
+          [Type.atom("charlist"), Type.atom("yellow")],
+          [Type.atom("list"), Type.atom("default_color")],
+          [Type.atom("map"), Type.atom("default_color")],
+          [Type.atom("nil"), Type.atom("magenta")],
+          [Type.atom("number"), Type.atom("yellow")],
+          [Type.atom("string"), Type.atom("green")],
+          [Type.atom("tuple"), Type.atom("default_color")],
+          [Type.atom("variable"), Type.atom("light_cyan")],
+          [Type.atom("call"), Type.atom("default_color")],
+          [Type.atom("operator"), Type.atom("default_color")],
+        ]),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("default :time_zone_database of :elixir", () => {
+      const result = get_env(
+        Type.atom("elixir"),
+        Type.atom("time_zone_database"),
+      );
+
+      const expected = Type.tuple([
+        Type.atom("ok"),
+        Type.alias("Calendar.UTCOnlyTimeZoneDatabase"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
     });
   });
 

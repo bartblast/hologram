@@ -51,13 +51,20 @@ defmodule Hologram.WriteBatch.Translation do
   @made_namespace <<0x42, 0xD1, 0xE8, 0xF0, 0xE9, 0xB2, 0x44, 0x76, 0x8D, 0xB9, 0x10, 0xB7, 0x37,
                     0x48, 0x4F, 0x79>>
 
+  # What a write rewritten the way of each name goes without. The way that goes without nothing has no name.
+  @ways_go_without %{
+    "log" => [:log, :other_rows, :settling],
+    "other_rows" => [:other_rows],
+    "other_rows_and_settling" => [:other_rows, :settling],
+    "settling" => [:settling]
+  }
+
   # Keyed by the index of the write as the batch spelled it, written as a string, the way every
   # answer keys its writes, but for what is keyed by a rewritten write's own index.
   @type info :: %{
           leads: %{non_neg_integer => non_neg_integer},
           filled: %{String.t() => list(String.t())},
           holds: %{String.t() => %{String.t() => list(String.t())}},
-          isolated?: boolean,
           late_edits: list(%{String.t() => any}),
           logs_elsewhere?: boolean,
           made: %{non_neg_integer => %{String.t() => String.t()}},
@@ -70,12 +77,14 @@ defmodule Hologram.WriteBatch.Translation do
           },
           moved: %{String.t() => %{String.t() => list(String.t())}},
           names: %{String.t() => %{String.t() => String.t()}},
+          next_ways: %{String.t() => String.t()},
           positions: list(non_neg_integer),
           settled: %{String.t() => %{String.t() => pos_integer}},
           superseded: %{String.t() => list(String.t())},
           unchanged: %{String.t() => list(String.t())},
           untranslated_values: %{String.t() => %{String.t() => any}},
-          unwritten: %{String.t() => %{String.t() => any}}
+          unwritten: %{String.t() => %{String.t() => any}},
+          ways: %{String.t() => String.t()} | nil
         }
 
   @doc """
@@ -95,8 +104,6 @@ defmodule Hologram.WriteBatch.Translation do
   - `holds` - per write a fill gave a field, each of its fields under its current name, mapped to the
     fields the write sent that it holds or was made from, spelled as it spelled them, without those a
     link of the write holds, as a link is never kept out by a newer edit
-  - `isolated?` - whether some write was rewritten taking less from the oplog than the others could, so the
-    batch can still be rewritten as a whole
   - `late_edits` - the settled fields, each by its row's type and id and its name, with the edits of deleted
     fields the batch made it from as `sources` (see `Hologram.WriteBatch.Translation.Past.late_edit/3`)
     and the version of the file filling it as `filled_by`. They're recorded for an old batch that lands
@@ -114,6 +121,10 @@ defmodule Hologram.WriteBatch.Translation do
   - `moved` - per rewritten write updating the row a value moved to, or a link of that row, by its own
     index as a string, each of its fields, or the relationship, mapped to the fields the write it came of
     sent that it holds, spelled as it spelled them
+  - `next_ways` - per write as it arrived, the name of the way it can be rewritten next when it's refused as
+    the batch is applied, when there is one. Rewriting it without the oplog isn't one when an update of the
+    batch sets a field deleted since, as an outdated value would land over a newer edit then. Empty when the
+    batch was rewritten as a whole
   - `settled` - per rewritten update, by its own index as a string, each field a fill gave it that wins over
     the revision the row holds of it, mapped to that revision, as the row held what the migration gave it
     and what the value was made from has already been weighed against newer edits
@@ -131,6 +142,9 @@ defmodule Hologram.WriteBatch.Translation do
     spelled as `untranslated_values` spells it: a nil set over nil in a reference widened since, one in a
     reference a row was made for, by the update or one before it, and the target of a link removed from a
     relationship deleted since
+  - `ways` - per write as it arrived that was rewritten taking less from the oplog than the batch could, the
+    name of the way it was rewritten (see the `ways` option below), or nil when the batch was rewritten as a
+    whole
 
   A value an update sends back unchanged is taken out before anything else, so it's neither cast nor
   checked, and nothing is filled for it (see `Hologram.WriteBatch.Translation.Unchanged`). A fill some
@@ -159,6 +173,18 @@ defmodule Hologram.WriteBatch.Translation do
 
   With the `isolates?` option set to false, all the writes take the same from the oplog. Otherwise a write
   that can't do with what it says takes less alone, and the whole batch does only when that isn't enough.
+
+  The `ways` option has such writes take less from the start, by the index of the write as it arrived, each
+  given the name of a way, which says what the write goes without:
+
+  - `"settling"` - settling its fields
+  - `"other_rows"` - what the oplog says of deleted fields of other rows, unless it settles the field filled
+  - `"other_rows_and_settling"` - both
+  - `"log"` - all the oplog says
+
+  A write given a way the batch doesn't have starts at the first one that goes without as much. A name that
+  is none of these is ignored, and so is an index no write has. With `isolates?` set to false, all are, and
+  so they are when the batch has to be rewritten as a whole after all.
 
   A write left with nothing to write is dropped, and so is a delete or a cancel of a type deleted
   since, or a revocation of a role deleted since. Any other write of a deleted type, or grant of a
@@ -282,7 +308,8 @@ defmodule Hologram.WriteBatch.Translation do
               | {:ok, %{earlier: list(String.t()), points: list(History.point())}}),
           as_filled: %{String.t() => list(String.t())} | nil,
           isolates?: boolean,
-          logs_elsewhere?: boolean
+          logs_elsewhere?: boolean,
+          ways: %{String.t() => String.t()}
         ) ::
           {:ok, map, info}
           | {:rejected, non_neg_integer,
@@ -297,7 +324,7 @@ defmodule Hologram.WriteBatch.Translation do
         opts \\ []
       ) do
     valid_opts =
-      Keyword.validate!(opts, as_filled: %{}, isolates?: true, logs_elsewhere?: true)
+      Keyword.validate!(opts, as_filled: %{}, isolates?: true, logs_elsewhere?: true, ways: %{})
 
     case Map.get(raw, "writes") do
       sent when is_list(sent) ->
@@ -330,6 +357,7 @@ defmodule Hologram.WriteBatch.Translation do
           moves: moves(entries, steps, earlier_steps),
           originals: List.to_tuple(entries),
           outdated: %{},
+          placed: nil,
           read: %{},
           refused: nil,
           relocated: MapSet.new(),
@@ -352,7 +380,7 @@ defmodule Hologram.WriteBatch.Translation do
           writes: Enum.with_index(entries)
         }
 
-        walked = walk(walked, steps, call_starts, valid_opts[:isolates?])
+        walked = walk(walked, steps, call_starts, valid_opts)
 
         case walked.refused do
           {index, reason} ->
@@ -372,7 +400,6 @@ defmodule Hologram.WriteBatch.Translation do
          %{
            filled: %{},
            holds: %{},
-           isolated?: false,
            late_edits: [],
            leads: %{},
            logs_elsewhere?: false,
@@ -380,12 +407,14 @@ defmodule Hologram.WriteBatch.Translation do
            made_for: %{},
            moved: %{},
            names: %{},
+           next_ways: %{},
            positions: [],
            settled: %{},
            superseded: %{},
            unchanged: %{},
            untranslated_values: %{},
-           unwritten: %{}
+           unwritten: %{},
+           ways: nil
          }}
     end
   end
@@ -402,12 +431,15 @@ defmodule Hologram.WriteBatch.Translation do
   # rule its field checks on the value alone, as no deploy checked it there. The write is rewritten the next way
   # in each case, and the others as they were. When the batch is refused all the same, or too many of its writes
   # wait on each other, it's rewritten the next way as a whole, and the last one's answer stands. The first way
-  # was tried by then.
-  defp walk(start, steps, call_starts, isolates?) do
+  # was tried by then, or a write was given a further one, which it only is once the first was tried.
+  defp walk(start, steps, call_starts, opts) do
     ways = ways_to_walk(start)
 
-    if isolates? and length(ways) > 1 do
-      walk_isolated(start, ways, steps, call_starts) || walk_whole(tl(ways), steps, call_starts)
+    if opts[:isolates?] and length(ways) > 1 do
+      placed = {ways, places(start, ways, opts[:ways])}
+
+      walk_isolated(start, placed, steps, call_starts, 2 * length(ways)) ||
+        walk_whole(tl(ways), steps, call_starts)
     else
       walk_whole(ways, steps, call_starts)
     end
@@ -425,9 +457,6 @@ defmodule Hologram.WriteBatch.Translation do
 
   # Nil when the batch can't be rewritten so. A write can have to go down only once another one did, so the
   # walks are bounded by the ways, or a batch could ask for as many as it has writes.
-  defp walk_isolated(start, ways, steps, call_starts),
-    do: walk_isolated(start, {ways, %{}}, steps, call_starts, 2 * length(ways))
-
   defp walk_isolated(_start, _placed, _steps, _call_starts, 0), do: nil
 
   defp walk_isolated(start, {ways, places}, steps, call_starts, left) do
@@ -449,11 +478,23 @@ defmodule Hologram.WriteBatch.Translation do
         walk_isolated(start, {ways, places}, steps, call_starts, left - 1)
 
       walked.refused == nil ->
-        walked
+        %{walked | placed: {ways, places}}
 
       true ->
         nil
     end
+  end
+
+  # How far down the ways each write given one starts, by its index in the batch as it arrived, but for those
+  # that start with the first one anyway.
+  defp places(start, ways, given_ways) do
+    for index <- arrived_indexes(start),
+        {:ok, name} <- [Map.fetch(given_ways, Integer.to_string(index))],
+        {:ok, without} <- [Map.fetch(@ways_go_without, name)],
+        place = Enum.find_index(ways, &(without -- goes_without(&1) == [])),
+        place > 0,
+        into: %{},
+        do: {index, place}
   end
 
   defp move_down(index, places), do: Map.update(places, index, 1, &(&1 + 1))
@@ -480,7 +521,8 @@ defmodule Hologram.WriteBatch.Translation do
   # Settling fields, then without settling any, then both again with the fills that don't settle not reading
   # what other rows' deleted fields held, when an update sets a deleted field to ask the oplog about, and then
   # without the oplog. Each write goes down them on its own first (see `walk_isolated/5`), and the whole batch
-  # does only when that gives no batch or it's to be rewritten as a whole.
+  # does only when that gives no batch or it's to be rewritten as a whole. A way is told by what it goes without
+  # and not by its place (see `way_name/1`), as a batch doesn't have them all.
   defp ways_to_walk(%{log: nil} = start), do: [start]
 
   defp ways_to_walk(start) do
@@ -492,6 +534,19 @@ defmodule Hologram.WriteBatch.Translation do
 
     Enum.concat(ways, [%{start | as_filled: nil, log: nil, logs_elsewhere?: false}])
   end
+
+  # Nil for the way that goes without nothing.
+  defp way_name(%{log: nil}), do: "log"
+
+  defp way_name(%{as_filled: nil, logs_elsewhere?: false}), do: "other_rows_and_settling"
+
+  defp way_name(%{logs_elsewhere?: false}), do: "other_rows"
+
+  defp way_name(%{as_filled: nil}), do: "settling"
+
+  defp way_name(_way), do: nil
+
+  defp goes_without(way), do: Map.get(@ways_go_without, way_name(way), [])
 
   defp walk_steps(start, steps, call_starts) do
     steps
@@ -641,7 +696,6 @@ defmodule Hologram.WriteBatch.Translation do
     %{
       filled: filled_fields(walked),
       holds: held_fields(walked),
-      isolated?: walked.ways != %{},
       late_edits: late_edits(walked),
       leads: leads,
       logs_elsewhere?: any_logs_elsewhere?(walked),
@@ -649,17 +703,43 @@ defmodule Hologram.WriteBatch.Translation do
       made_for: made_for(walked),
       moved: moved_names(walked),
       names: names,
+      next_ways: next_ways(walked),
       positions: Enum.map(walked.writes, fn {_entry, index} -> arrival(index) end),
       settled: settled_fields(walked),
       superseded: walked.superseded,
       unchanged: walked.unchanged,
       untranslated_values: walked.untranslated_values,
-      unwritten: walked.unwritten
+      unwritten: walked.unwritten,
+      ways: taken_ways(walked)
     }
   end
 
   defp any_logs_elsewhere?(walked) do
-    Enum.any?(0..(tuple_size(walked.originals) - 1)//1, &logs_elsewhere?(way(walked, &1)))
+    walked
+    |> arrived_indexes()
+    |> Enum.any?(&logs_elsewhere?(way(walked, &1)))
+  end
+
+  defp arrived_indexes(walked), do: 0..(tuple_size(walked.originals) - 1)//1
+
+  defp taken_ways(%{placed: nil}), do: nil
+
+  defp taken_ways(%{placed: {ways, places}}) do
+    Map.new(places, fn {index, place} ->
+      {Integer.to_string(index), way_name(Enum.at(ways, place))}
+    end)
+  end
+
+  # Without the oplog, nothing says that a newer edit replaced a value an update sends of a deleted field, so no
+  # write goes that way for a refusal the oplog may have no part in.
+  defp next_ways(%{placed: nil}), do: %{}
+
+  defp next_ways(%{placed: {ways, places}, sets_deleted?: sets_deleted?} = walked) do
+    for index <- arrived_indexes(walked),
+        next = Enum.at(ways, Map.get(places, index, 0) + 1),
+        next.log != nil or not sets_deleted?,
+        into: %{},
+        do: {Integer.to_string(index), way_name(next)}
   end
 
   defp settled_fields(walked) do

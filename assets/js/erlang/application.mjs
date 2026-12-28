@@ -34,6 +34,20 @@ const Erlang_Application = {
   // End get_application/1
   // Deps: []
 
+  // There are no guards, same as on the BEAM, where this is a plain table lookup -
+  // an app or key that isn't an atom is :undefined.
+  // Start get_env/2
+  "get_env/2": (app, key) => {
+    // null is no boxed term, so it can't be mistaken for a stored value, like a stored nil.
+    const value = ERTS.applicationEnv.get(app, key, null);
+
+    return value === null
+      ? Type.atom("undefined")
+      : Type.tuple([Type.atom("ok"), value]);
+  },
+  // End get_env/2
+  // Deps: []
+
   // Only :vsn is answered - the client carries each application's version, but
   // none of the rest of its specification. Every other key is :undefined, which
   // is what the BEAM answers for a key an application doesn't define, and for

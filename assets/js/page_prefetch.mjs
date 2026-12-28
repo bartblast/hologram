@@ -4,6 +4,7 @@ import App from "./app.mjs";
 import Client from "./client.mjs";
 import Config from "./config.mjs";
 import Navigation from "./navigation.mjs";
+import PageEpochs from "./page_epochs.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
 
@@ -99,7 +100,7 @@ export default class PagePrefetch {
     const toParam = $.#getToParam(action);
     const pagePath = Navigation.pagePath(toParam);
 
-    if (Navigation.isStopped()) {
+    if ($.#isLoadedAfresh()) {
       Navigation.loadAfresh(Navigation.begin(), pagePath);
       return;
     }
@@ -147,7 +148,7 @@ export default class PagePrefetch {
   // With isPrefetch false the fetch is the one of a click that found nothing prefetched (see load).
   static prefetch(action, node, isPrefetch = true) {
     // The page will be loaded afresh rather than from what a prefetch would bring.
-    if (Navigation.isStopped()) {
+    if ($.#isLoadedAfresh()) {
       return;
     }
 
@@ -218,6 +219,14 @@ export default class PagePrefetch {
       Type.atom("to"),
       Erlang_Maps["get/2"](Type.atom("params"), dispatch),
     );
+  }
+
+  // Whether the browser loads a link's page rather than the app. It does in a tab the server
+  // stopped serving, and when a Back or Forward has left the page on screen. The click takes over
+  // from that Back or Forward, so if the link's own request failed too, nothing would replace the
+  // left page, which runs no actions any more.
+  static #isLoadedAfresh() {
+    return Navigation.isStopped() || PageEpochs.isPageOnScreenLeft();
   }
 
   static #isTimedOut(mapKey) {
