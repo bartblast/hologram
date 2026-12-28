@@ -757,7 +757,7 @@ function describeClass({items, negated}, flags) {
 // The ranges are the ones PCRE2 keeps for a member past the low characters, left
 // out for a property
 function describeClassMember(item, flags) {
-  const {POSIX_SETS, SHORTHAND_SETS} = ERTS.regex;
+  const {posixSet, SHORTHAND_SETS} = ERTS.regex;
   const {negated} = item;
 
   if (item.type === "literal" || item.type === "range") {
@@ -786,7 +786,8 @@ function describeClassMember(item, flags) {
     return {matches: (codePoint) => matches(codePoint) !== negated};
   }
 
-  let {letter, name} = item;
+  const {name} = item;
+  let {letter} = item;
 
   if (isReadWithUcp(item, flags)) {
     const content = UCP_POSIX_CONTENTS[name ?? UCP_SHORTHAND_CLASSES[letter]];
@@ -798,11 +799,13 @@ function describeClassMember(item, flags) {
     }
 
     if (name === "blank") letter = "h";
-  } else if (flags.caseless && (name === "lower" || name === "upper")) {
-    name = "alpha";
   }
 
-  const set = letter === undefined ? POSIX_SETS[name] : SHORTHAND_SETS[letter];
+  const set =
+    letter === undefined
+      ? posixSet(name, flags.caseless)
+      : SHORTHAND_SETS[letter];
+
   const ranges = negated ? complement(set) : set;
 
   return {matches: (codePoint) => isInRanges(ranges, codePoint), ranges};

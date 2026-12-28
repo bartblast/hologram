@@ -96,6 +96,71 @@ describe("RegexEngine", () => {
       assert.isTrue(RegexEngine.charDataToText(charData) === expected);
     });
 
+    it("joins a character split between binaries", () => {
+      const first = Bitstring.fromBytes([0xc3]);
+      const second = Bitstring.fromBytes([0xa9]);
+
+      const calls = [
+        [Type.list([first, second]), "é"],
+        [Type.list([first, Type.list(), Type.bitstring(""), second]), "é"],
+        [Type.list([Type.list([first]), Type.list([second])]), "é"],
+        [Type.improperList([first, second]), "é"],
+        [Type.improperList([Type.list([first]), second]), "é"],
+        [
+          Type.list([
+            Bitstring.fromBytes([0xe2]),
+            Bitstring.fromBytes([0x82]),
+            Bitstring.fromBytes([0xac]),
+          ]),
+          "€",
+        ],
+        [
+          Type.list([
+            Bitstring.fromBytes([0xf0]),
+            Bitstring.fromBytes([0x9f]),
+            Type.list([Bitstring.fromBytes([0x98])]),
+            Bitstring.fromBytes([0x80]),
+          ]),
+          "😀",
+        ],
+        [
+          Type.list([
+            Type.bitstring("a"),
+            first,
+            Bitstring.fromBytes([0xa9, 0x62, 0xc3]),
+            second,
+            Type.bitstring("c"),
+            Type.integer(233),
+            first,
+            second,
+          ]),
+          "aébécéé",
+        ],
+      ];
+
+      for (const [charData, expected] of calls) {
+        assert.equal(RegexEngine.charDataToText(charData), expected);
+      }
+    });
+
+    it("returns null on a character that the binaries don't complete", () => {
+      const first = Bitstring.fromBytes([0xc3]);
+      const second = Bitstring.fromBytes([0xa9]);
+
+      const calls = [
+        Type.list([first]),
+        Type.list([first, Type.integer(0xa9)]),
+        Type.list([first, Type.integer(0xa9), second]),
+        Type.list([first, Type.bitstring("a")]),
+        Type.list([first, Type.bitstring([1])]),
+        Type.improperList([first, Type.bitstring([1])]),
+      ];
+
+      for (const charData of calls) {
+        assert.isNull(RegexEngine.charDataToText(charData));
+      }
+    });
+
     it("returns null on an invalid code point at the bottom of deeply nested char data", () => {
       const charData = deepIolistFixture({
         leaf: Type.list([Type.integer(0xd800)]),
@@ -468,10 +533,12 @@ describe("RegexEngine", () => {
       assert.equal(compiled.strategy, "native");
       assert.equal(RegexEngine.match(compiled, "aa@").end, 3);
 
-      compiled.regexp.exec = () => assert.fail("the native engine ran");
+      const exec = sinon.spy(compiled.regexp, "exec");
 
       assert.isNull(RegexEngine.match(compiled, "aaaa"));
       assert.isNull(RegexEngine.match(compiled, "aa@a", {startPosition: 3}));
+
+      sinon.assert.notCalled(exec);
     });
 
     it("doesn't look for a needed character in a long text of an anchored run", () => {
@@ -925,6 +992,151 @@ describe("RegexEngine", () => {
       );
     });
 
+    it("matches upper and lower POSIX classes caselessly on both routes", () => {
+      // A match limit forces the interpreter
+      for (const runOpts of [{}, {matchLimit: 1000}]) {
+        for (const [source, subject, start] of [
+          ["[[:upper:]]", "1a", 1],
+          ["[[:lower:]]", "1A", 1],
+          ["[[:^upper:]]", "aA1", 2],
+          ["[[:^lower:]]", "aA1", 2],
+          ["[^[:upper:]]", "aA1", 2],
+          ["[^[:^lower:]]", "1A", 1],
+        ]) {
+          assert.deepEqual(
+            match(source, subject, {caseless: true}, runOpts),
+            {start: start, end: start + 1, captures: [null]},
+            source,
+          );
+        }
+
+        assert.deepEqual(match("(?i)[[:upper:]]|x", "a", {}, runOpts), {
+          start: 0,
+          end: 1,
+          captures: [null],
+        });
+      }
+    });
+
+    it("matches patterns with inline case changes caselessly on the native engine", () => {
+      for (const [source, subject, start, end, opts = {}] of [
+        ["(?i:foo|bar)", "FOO", 0, 3],
+        ["(?i:foo|bar)", "xBar", 1, 4],
+        ["(?i)\\.(jpg|png)$", "a.JPG", 1, 5],
+        ["(?i:x|[a-c])", "B", 0, 1],
+        ["x(?i)(1|[a-c])", "xB", 0, 2],
+        ["(?i:jpe?g|[a-z]{3})$", "x.PNG", 2, 5],
+        ["(?i:\\d+|[a-f]+)", "FF", 0, 2],
+        ["(?i:ſ)", "s", 0, 1, {unicode: true}],
+        ["(?-i:a)b", "ABaB", 2, 4, {caseless: true}],
+      ]) {
+        const compiled = RegexCompiler.compile(source, opts);
+
+        assert.equal(compiled.strategy, "native", source);
+
+        const result = RegexEngine.match(compiled, subject);
+
+        assert.isNotNull(result, source);
+        assert.equal(result.start, start, source);
+        assert.equal(result.end, end, source);
+      }
+    });
+
+    it("keeps the case outside the caseless part of a pattern", () => {
+      assert.isNull(match("(?i:foo|bar)x", "FOOX"));
+      assert.isNull(match("x(?i)(1|[a-c])", "XB"));
+      assert.isNull(match("(?-i:a)b", "AB", {caseless: true}));
+    });
+
+    it("matches a caseless backreference after an inline case change", () => {
+      assert.deepEqual(match("(a)(?i)\\1", "AAaA"), {
+        start: 2,
+        end: 4,
+        captures: [null, {start: 2, end: 3}],
+      });
+    });
+
+    it("matches many rounds of a group after an inline case change", () => {
+      const subject = `x${"FOObar".repeat(2500)}Y`;
+
+      assert.deepEqual(match("x(?i)(?:foo|bar)+y", subject), {
+        start: 0,
+        end: subject.length,
+        captures: [null],
+      });
+    });
+
+    describe("when the native engine throws", () => {
+      const compileThrowing = (regexpKey, source, opts = {}) => {
+        const compiled = RegexCompiler.compile(source, opts);
+        assert.equal(compiled.strategy, "native");
+
+        compiled[regexpKey] = {
+          exec: () => {
+            throw new RangeError("Maximum call stack size exceeded");
+          },
+        };
+
+        return compiled;
+      };
+
+      it("matches on the interpreter", () => {
+        const compiled = compileThrowing("regexp", "(a|c)*(d)?b");
+
+        assert.deepEqual(RegexEngine.match(compiled, "xacb"), {
+          start: 1,
+          end: 4,
+          captures: [null, {start: 2, end: 3}, null],
+        });
+      });
+
+      it("matches on the interpreter when anchored", () => {
+        const compiled = compileThrowing("regexpSticky", "(a|c)*b");
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "xacb", {
+            anchored: true,
+            startPosition: 1,
+          }),
+          {start: 1, end: 4, captures: [null, {start: 2, end: 3}]},
+        );
+
+        assert.isNull(RegexEngine.match(compiled, "xacb", {anchored: true}));
+      });
+
+      it("matches on the interpreter when a later search throws", () => {
+        const compiled = RegexCompiler.compile("(?<!b)", {unicode: true});
+        const regexp = compiled.regexp;
+        const exec = sinon.stub();
+
+        exec.onFirstCall().callsFake((subject) => {
+          regexp.lastIndex = compiled.regexp.lastIndex;
+          return regexp.exec(subject);
+        });
+
+        exec.onSecondCall().throws(new RangeError());
+        compiled.regexp = {exec: exec};
+
+        // The first search matches between the halves of the emoji
+        assert.deepEqual(
+          RegexEngine.match(compiled, "b😀", {startPosition: 1}),
+          {start: 3, end: 3, captures: [null]},
+        );
+
+        sinon.assert.calledTwice(exec);
+      });
+
+      it("matches a text too long for the native engine", () => {
+        const length = 12_000_000;
+
+        assert.deepEqual(match(".*", "a".repeat(length), {newline: "crlf"}), {
+          start: 0,
+          end: length,
+          captures: [null],
+        });
+      }).timeout(30_000);
+    });
+
     it("doesn't match inside a surrogate pair on the native engine", () => {
       const compiled = RegexCompiler.compile("(?<!b)(?!b)", {unicode: true});
 
@@ -959,6 +1171,90 @@ describe("RegexEngine", () => {
       assert.isNull(RegexEngine.match(compiled, "b😀\nc", {firstline: true}));
     });
   });
+
+  // A match limit forces the interpreter
+  for (const [route, runOpts] of [
+    ["native", {}],
+    ["interpreted", {matchLimit: 1000}],
+  ]) {
+    // PCRE2 misses these matches, see putLaterCharacter()
+    describe(`later character on the ${route} route`, () => {
+      const span = (source, subject, extraRunOpts = {}, opts = {}) => {
+        const compiled = RegexCompiler.compile(source, {
+          caseless: true,
+          ...opts,
+        });
+
+        assert.equal(compiled.strategy, "native");
+
+        const result = RegexEngine.match(compiled, subject, {
+          ...runOpts,
+          ...extraRunOpts,
+        });
+
+        return result === null ? null : [result.start, result.end];
+      };
+
+      it("misses a match when the letter doesn't come again", () => {
+        assert.isNull(span("(?=m)\\w*M", "m"));
+        assert.isNull(span("(?=a)b?A", "xa"));
+        assert.isNull(span("(?=a)b?A", "aba", {startPosition: 1}));
+      });
+
+      it("finds a match when the letter comes again", () => {
+        assert.deepEqual(span("(?=m)\\w*M", "mM"), [0, 2]);
+        assert.deepEqual(span("(?=a)b?A", "a a"), [0, 1]);
+      });
+
+      it("finds a match when PCRE2 looks for another letter", () => {
+        assert.deepEqual(span("(?=a)b?A(?=bc)", "abc"), [0, 1]);
+        assert.deepEqual(span("(?=a)b?As?", "a", {}, {unicode: true}), [0, 1]);
+      });
+
+      it("looks for any character when the pattern is compiled as anchored", () => {
+        const run = {anchored: true};
+
+        assert.isNull(span("(?=a)(?:|b)A", "ab", run));
+
+        assert.isNull(span("(?=a)(?:|b)A", "a", run, {anchored: true}));
+
+        assert.deepEqual(
+          span("(?=a)(?:|b)A", "a\n", run, {anchored: true}),
+          [0, 1],
+        );
+      });
+
+      it("looks for the letter only in the last 5,000 bytes of an anchored run", () => {
+        const anchored = {anchored: true};
+        const unicode = {unicode: true};
+
+        assert.isNull(span("(?=a)b?A", "a" + "x".repeat(4_998), anchored));
+
+        assert.deepEqual(
+          span("(?=a)b?A", "a" + "x".repeat(4_999), anchored),
+          [0, 1],
+        );
+
+        // é is 2 bytes with unicode and 1 byte without it
+        assert.isNull(span("(?=a)b?A", "a" + "é".repeat(2_500), anchored));
+
+        assert.isNull(
+          span("(?=a)b?A", "a" + "é".repeat(2_499), anchored, unicode),
+        );
+
+        assert.deepEqual(
+          span("(?=a)b?A", "a" + "é".repeat(2_500), anchored, unicode),
+          [0, 1],
+        );
+      });
+
+      it("looks for the letter only in the last 5,000,000 bytes of any other run", () => {
+        assert.isNull(span("(?=a)b?A", "a" + "x".repeat(4_999_998)));
+
+        assert.deepEqual(span("(?=a)b?A", "a" + "x".repeat(4_999_999)), [0, 1]);
+      });
+    });
+  }
 
   // A match limit forces the interpreter
   for (const [route, runOpts] of [
@@ -1457,7 +1753,7 @@ describe("RegexEngine", () => {
 
       assert.equal(kind, "anchored");
       assert.isTrue(acc.anchored);
-      assert.deepEqual(acc.engineOpts, {});
+      assert.deepEqual(acc.engineOpts, {anchored: true});
     });
 
     it("classifies firstline as compile and sets the firstline flag", () => {
@@ -1554,7 +1850,7 @@ describe("RegexEngine", () => {
 
       assert.deepEqual(RegexEngine.parseCompileOptions(options), {
         anchored: true,
-        engineOpts: {caseless: true},
+        engineOpts: {anchored: true, caseless: true},
         export: false,
         firstline: true,
         unicodeOption: true,

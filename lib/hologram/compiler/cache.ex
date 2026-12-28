@@ -33,6 +33,7 @@ defmodule Hologram.Compiler.Cache do
   alias Hologram.Commons.SerializationUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.QueryChains
   alias Hologram.Compiler.Tracer
 
   # Bumped when the compile state's shape changes, the shape of the parts forget_bundles/0 forgets
@@ -90,7 +91,7 @@ defmodule Hologram.Compiler.Cache do
   # What the data layer was derived from and what it rendered: the definitions of its derived
   # fields, the walks of the implementations of the types each page holds through rows, what every
   # page's walk of the implementations started with, what the data layer read of each page's reach
-  # before those walks were folded in, the shapes of the queries server code writes by module, the
+  # before those walks were folded in, the shapes of the queries the code writes by module, the
   # struct types a synced row can hold, and the statement the data model bundle sets the client's
   # data layer constants with.
   @type data_layer_state :: %{
@@ -98,7 +99,7 @@ defmodule Hologram.Compiler.Cache do
           held_impl_walks: Compiler.held_impl_walks(),
           impl_seeds: CallGraph.page_impl_seeds(),
           pages: %{module => Compiler.kept_page_reach()},
-          query_shapes: %{module => list(Hologram.Query.Shape.t())},
+          query_shapes: %{module => [QueryChains.shape(), ...]},
           row_types: MapSet.t(module),
           sync_constants_js: String.t()
         }

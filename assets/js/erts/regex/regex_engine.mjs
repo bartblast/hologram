@@ -3,7 +3,7 @@
 import RegexAnalyzer from "./regex_analyzer.mjs";
 import RegexAstFormat from "./regex_ast_format.mjs";
 import {caseVariants} from "./regex_case_folding.mjs";
-import {POSIX_SETS, SHORTHAND_SETS} from "./regex_char_sets.mjs";
+import {posixSet, SHORTHAND_SETS} from "./regex_char_sets.mjs";
 import {Bitstring, ERTS, provideDeps, Type} from "./regex_deps.mjs";
 import RegexInterpreter from "./regex_interpreter.mjs";
 
@@ -18,6 +18,7 @@ import {
 import RegexOffsetMap from "./regex_offset_map.mjs";
 import {
   applyOptionSetting,
+  isFoundByServer,
   neededCharacterPosition,
   startOptionSettings,
 } from "./regex_options.mjs";
@@ -65,7 +66,7 @@ export default class RegexEngine {
   // the option letters and the version conditions here, for the same reason.
   static applyOptionSetting = applyOptionSetting;
   static caseVariants = caseVariants;
-  static POSIX_SETS = POSIX_SETS;
+  static posixSet = posixSet;
   static SHORTHAND_SETS = SHORTHAND_SETS;
   static unicodePropertyAtoms = unicodePropertyAtoms;
   static versionHolds = RegexInterpreter.versionHolds;
@@ -98,7 +99,8 @@ export default class RegexEngine {
 
   // Converts char data (a binary or a possibly nested list of code points
   // and binaries, with an improper binary tail allowed) to a JS string,
-  // decoding binaries from UTF-8. Returns null on any failure, leaving the
+  // decoding binaries from UTF-8. A character can be split between binaries
+  // with no code point between them. Returns null on any failure, leaving the
   // raise (with the caller's own identity) to the caller.
   static charDataToText(charData) {
     if (Type.isBitstring(charData)) return Bitstring.wellFormedText(charData);
@@ -255,9 +257,10 @@ export default class RegexEngine {
   // matches (everywhere or at the start position only). matchLimit and
   // matchLimitRecursion bound the matching work - a limit verb in the
   // pattern wins when lower. An exceeded limit returns null, or {limitError}
-  // with the limit's name when reportErrors is true. The native route has no
-  // limits to exceed. A match that PCRE2 fails on returns {internalError: true},
-  // see RegexInterpreter.match().
+  // with the limit's name when reportErrors is true. The native route doesn't
+  // count towards the limits, but a match that JS engines give up on goes on to
+  // the interpreter, which can exceed them. A match that PCRE2 fails on returns
+  // {internalError: true}, see RegexInterpreter.match().
   //
   // runOpts.firstNewlinePosition, when given with firstline, is the first
   // newline position at or after the start position (Infinity when there is
@@ -299,7 +302,7 @@ export default class RegexEngine {
 
       regexp.lastIndex = startPosition;
 
-      let jsMatch = regexp.exec(subject);
+      let jsMatch = $.#execNative(regexp, subject);
 
       // Without \K on the native route the reported match start is also the
       // attempt start. A match found at a start that PCRE2 skips doesn't count,
@@ -309,34 +312,48 @@ export default class RegexEngine {
       // match can be empty there: /(?<!b)/gu on "b😀" also matches at 2, between
       // the two halves of the emoji.
       while (
-        jsMatch !== null &&
+        jsMatch &&
         jsMatch.index > startPosition &&
         (subject.codePointAt(jsMatch.index - 1) > 0xffff ||
           (settings.skipsStartInsideCrlf &&
             isInsideCrlf(subject, jsMatch.index)))
       ) {
         regexp.lastIndex = jsMatch.index + 1;
-        jsMatch = regexp.exec(subject);
+        jsMatch = $.#execNative(regexp, subject);
       }
 
-      if (jsMatch === null || jsMatch.index > maxStartPosition) return null;
+      if (jsMatch !== undefined) {
+        if (jsMatch === null || jsMatch.index > maxStartPosition) return null;
 
-      const captures = [null];
+        if (
+          !isFoundByServer(
+            settings,
+            subject,
+            jsMatch.index,
+            anchored,
+            compiled.opts.unicode === true,
+          )
+        ) {
+          return null;
+        }
 
-      for (let number = 1; number <= compiled.groupMap.count; number++) {
-        const jsNumber = compiled.groupMapping.get(number);
-        const indices = jsMatch.indices[jsNumber];
+        const captures = [null];
 
-        captures.push(
-          indices === undefined ? null : {start: indices[0], end: indices[1]},
-        );
+        for (let number = 1; number <= compiled.groupMap.count; number++) {
+          const jsNumber = compiled.groupMapping.get(number);
+          const indices = jsMatch.indices[jsNumber];
+
+          captures.push(
+            indices === undefined ? null : {start: indices[0], end: indices[1]},
+          );
+        }
+
+        return {
+          start: jsMatch.indices[0][0],
+          end: jsMatch.indices[0][1],
+          captures: captures,
+        };
       }
-
-      return {
-        start: jsMatch.indices[0][0],
-        end: jsMatch.indices[0][1],
-        captures: captures,
-      };
     }
 
     return RegexInterpreter.match(compiled.ast, subject, {
@@ -492,6 +509,10 @@ export default class RegexEngine {
       switch (name) {
         case "anchored":
           acc.anchored = true;
+
+          // The compiler reads it too, and match() takes the run option instead
+          acc.engineOpts.anchored = true;
+
           return "anchored";
 
         case "bsr_anycrlf":
@@ -669,6 +690,17 @@ export default class RegexEngine {
     return ~crc;
   }
 
+  // Runs a JS regexp, returning undefined when the engine throws. V8 runs out of
+  // stack on a repeated group in a text of millions of characters. The error is
+  // not checked, since engines may name it differently.
+  static #execNative(regexp, subject) {
+    try {
+      return regexp.exec(subject);
+    } catch {
+      return undefined;
+    }
+  }
+
   // Returns the position where the first newline sequence at or after the
   // given position starts, or Infinity when there is none.
   static #firstNewlinePosition(newlineType, subject, fromPosition) {
@@ -800,7 +832,44 @@ export default class RegexEngine {
     // doesn't recurse, as char data can nest deeper than the JS stack allows.
     const pending = [list];
 
+    // The binaries since the first one that isn't valid UTF-8 on its own, as a
+    // character can be split between binaries. They're joined only once, when an
+    // integer or the end of the data comes after them.
+    let splitBinaries = [];
+
     let text = "";
+
+    // Returns false when the bitstring isn't a binary.
+    const addBitstring = (bitstring) => {
+      if (!Type.isBinary(bitstring)) return false;
+
+      const bitstringText =
+        splitBinaries.length === 0 ? Bitstring.wellFormedText(bitstring) : null;
+
+      if (bitstringText === null) {
+        splitBinaries.push(bitstring);
+      } else {
+        text += bitstringText;
+      }
+
+      return true;
+    };
+
+    // Returns false when the joined binaries aren't valid UTF-8.
+    const joinSplitBinaries = () => {
+      if (splitBinaries.length === 0) return true;
+
+      const joinedText = Bitstring.wellFormedText(
+        Bitstring.concat(splitBinaries),
+      );
+
+      if (joinedText === null) return false;
+
+      splitBinaries = [];
+      text += joinedText;
+
+      return true;
+    };
 
     while (pending.length > 0) {
       let rest = pending.pop();
@@ -815,20 +884,15 @@ export default class RegexEngine {
           if (
             codePoint < 0 ||
             codePoint > 0x10ffff ||
-            (codePoint >= 0xd800 && codePoint <= 0xdfff)
+            (codePoint >= 0xd800 && codePoint <= 0xdfff) ||
+            !joinSplitBinaries()
           ) {
             return null;
           }
 
           text += String.fromCodePoint(codePoint);
         } else if (Type.isBitstring(item)) {
-          const itemText = Bitstring.wellFormedText(item);
-
-          if (itemText === null) {
-            return null;
-          }
-
-          text += itemText;
+          if (!addBitstring(item)) return null;
         } else if (Type.isList(item)) {
           pending.push(rest);
           rest = item;
@@ -838,20 +902,10 @@ export default class RegexEngine {
       }
 
       // An improper list's tail is never a list, so only a binary is allowed there.
-      if (!Type.isList(rest)) {
-        const tailText = Type.isBitstring(rest)
-          ? Bitstring.wellFormedText(rest)
-          : null;
-
-        if (tailText === null) {
-          return null;
-        }
-
-        text += tailText;
-      }
+      if (!Type.isList(rest) && !addBitstring(rest)) return null;
     }
 
-    return text;
+    return joinSplitBinaries() ? text : null;
   }
 
   // Decoded from UTF-8, or null when the binary isn't valid UTF-8.

@@ -298,6 +298,26 @@ describe("ActionScheduler", () => {
       ]);
     });
 
+    it("queues an action any user may run after the logged-in user changed", () => {
+      const entry = PendingActions.add(0, action1, null, 100, true);
+      clock.tick(100);
+      sinon.stub(PageUser, "actorKeyChanges").returns(1);
+
+      ActionScheduler.queuePendingActions(0);
+
+      assert.deepStrictEqual(ActionQueue.entries, [
+        {
+          action: action1,
+          epoch: 0,
+          actorKeyChanges: null,
+          isPushed: true,
+          pendingEntry: entry,
+        },
+      ]);
+
+      sinon.assert.notCalled(warnStub);
+    });
+
     it("runs an action whose delay hasn't run out after what is left of it", () => {
       addEntry(action1, 100);
       clock.tick(30);
@@ -1152,6 +1172,7 @@ describe("ActionScheduler", () => {
           3,
           0,
           true,
+          null,
         );
       } finally {
         Hologram.dataLayer = null;
@@ -1174,6 +1195,7 @@ describe("ActionScheduler", () => {
         3,
         0,
         true,
+        null,
       );
     });
 
@@ -1188,6 +1210,7 @@ describe("ActionScheduler", () => {
         3,
         0,
         true,
+        null,
       );
       assert.deepStrictEqual(chunkScripts(), []);
     });
@@ -1242,6 +1265,7 @@ describe("ActionScheduler", () => {
         7,
         0,
         true,
+        null,
       );
     });
 
@@ -1259,14 +1283,73 @@ describe("ActionScheduler", () => {
         7,
         0,
         true,
+        null,
       );
     });
 
-    it("drops the action, and says so, when one of its chunks fails to load", async () => {
+    // A broadcast authorized by nobody is for whoever is logged in once its chunks are in.
+    it("schedules an action for any user, with its callback, once its chunks have loaded", async () => {
+      const onRun = () => {};
+
+      ActionScheduler.schedulePushed(action, ["AAAAAAAA"], 3, null, onRun);
+
+      announce("AAAAAAAA");
+      await flushPromises();
+
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        action,
+        3,
+        null,
+        true,
+        onRun,
+      );
+    });
+
+    it("calls the callback for a scheduled action right before it schedules the action", () => {
+      const onScheduled = sinon.spy();
+
+      ActionScheduler.schedulePushed(action, [], 3, null, null, onScheduled);
+
+      sinon.assert.calledOnce(onScheduled);
+      sinon.assert.callOrder(onScheduled, scheduleActionStub);
+    });
+
+    it("calls the callback for a scheduled action only once its chunks have loaded", async () => {
+      const onScheduled = sinon.spy();
+
+      ActionScheduler.schedulePushed(
+        action,
+        ["AAAAAAAA"],
+        3,
+        null,
+        null,
+        onScheduled,
+      );
+
+      await flushPromises();
+      sinon.assert.notCalled(onScheduled);
+
+      announce("AAAAAAAA");
+      await flushPromises();
+
+      sinon.assert.calledOnce(onScheduled);
+      sinon.assert.callOrder(onScheduled, scheduleActionStub);
+    });
+
+    it("drops the action, says so and calls no callback, when one of its chunks fails to load", async () => {
+      const onScheduled = sinon.spy();
       const warnStub = sinon.stub(console, "warn");
 
       try {
-        ActionScheduler.schedulePushed(action, ["AAAAAAAA"]);
+        ActionScheduler.schedulePushed(
+          action,
+          ["AAAAAAAA"],
+          3,
+          null,
+          null,
+          onScheduled,
+        );
 
         const [script] = chunkScripts();
 
@@ -1277,6 +1360,7 @@ describe("ActionScheduler", () => {
         await flushPromises();
 
         sinon.assert.notCalled(scheduleActionStub);
+        sinon.assert.notCalled(onScheduled);
 
         sinon.assert.calledOnceWithExactly(
           warnStub,

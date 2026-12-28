@@ -1363,7 +1363,8 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   end
 
   # The ids of the rows at rest the row has by the given relationship, its own to-many or a to-one
-  # pointing at it. Nothing at rest is linked to a row the batch makes.
+  # pointing at it. Nothing at rest is linked to a row the batch makes. No test covers a row gone since it
+  # was loaded, as it can't go within the one snapshot a fill reads from (see `read_row/4`).
   defp stored_ids(%{life: %{base: :created}}, _entity_type, _relationship, _context),
     do: {:ok, []}
 
@@ -1435,7 +1436,8 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # What the batch leaves of the given row at rest, unless the acting user may not read it. The
   # write's own row is filled whether they may or not, as the rows at rest were. Only a write of the
   # row's fields merges with the revisions it holds. A row gone between the two reads of it counts as
-  # missing.
+  # missing. No test covers that, as both reads are from the one snapshot a fill reads from (see
+  # `read_row/4`), which a row can't go from.
   defp permitted_sources(row, life, {entity_type, current_type}, context) do
     own? = own?({row.id, life}, entity_type, context)
     merges? = Enum.any?(life.changes, &changes_fields?/1)

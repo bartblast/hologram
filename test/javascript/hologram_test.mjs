@@ -17,9 +17,11 @@ import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
+import AwaitedReplies from "../../assets/js/awaited_replies.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import BootData from "../../assets/js/boot_data.mjs";
 import BootState from "../../assets/js/boot_state.mjs";
+import BrowserLocation from "../../assets/js/browser_location.mjs";
 import ClickHold from "../../assets/js/click_hold.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
@@ -96,13 +98,16 @@ describe("Hologram", () => {
   });
 
   describe("handlePageshowEvent()", () => {
-    let calls;
+    let calls, clock;
 
     beforeEach(() => {
+      clock = sinon.useFakeTimers({toFake: ["performance"]});
+
       calls = {
         check: sinon.stub(PageUser, "checkIdentity").resolves(),
         connect: sinon.stub(Client, "connect"),
         isConnected: sinon.stub(Client, "isConnected").returns(true),
+        reload: sinon.stub(BrowserLocation, "reload"),
         resumeBroadcast: sinon.stub(IdentityBroadcast, "resume"),
         resumeStream: sinon.stub(Sse, "resume"),
       };
@@ -110,6 +115,123 @@ describe("Hologram", () => {
 
     afterEach(() => {
       Object.values(calls).forEach((stub) => stub.restore());
+      clock.restore();
+    });
+
+    const failFromLeaving = (epoch) => {
+      const entry = AwaitedReplies.add(epoch, "my_command");
+
+      AwaitedReplies.noteBeforeunload();
+      AwaitedReplies.markFailed(entry);
+    };
+
+    // A leave prompt of the app's can stop the reload, and the page then stays.
+    it("resumes the page before it loads it afresh when leaving it failed a command", () => {
+      failFromLeaving(PageEpochs.componentsEpoch);
+
+      Hologram.handlePageshowEvent({persisted: true});
+
+      sinon.assert.calledOnce(calls.reload);
+
+      for (const name of [
+        "resumeBroadcast",
+        "check",
+        "resumeStream",
+        "connect",
+      ]) {
+        sinon.assert.calledOnce(calls[name]);
+        sinon.assert.callOrder(calls[name], calls.reload);
+      }
+    });
+
+    it("loads the page afresh when a command failed long after the beforeunload of the leaving", () => {
+      const entry = AwaitedReplies.add(
+        PageEpochs.componentsEpoch,
+        "my_command",
+      );
+
+      AwaitedReplies.noteBeforeunload();
+      clock.tick(5_001);
+      AwaitedReplies.markFailed(entry);
+
+      Hologram.handlePageshowEvent({persisted: true});
+
+      sinon.assert.calledOnce(calls.reload);
+    });
+
+    it("loads the page afresh when a command failed and beforeunload never fired", () => {
+      AwaitedReplies.markFailed(
+        AwaitedReplies.add(PageEpochs.componentsEpoch, "my_command"),
+      );
+
+      clock.tick(60_000);
+
+      Hologram.handlePageshowEvent({persisted: true});
+
+      sinon.assert.calledOnce(calls.reload);
+    });
+
+    for (const [state, prepare] of [
+      ["with no command", () => null],
+      [
+        "with a command in flight",
+        () => AwaitedReplies.add(PageEpochs.componentsEpoch, "my_command"),
+      ],
+      [
+        "with a command that failed before the leaving",
+        () => {
+          AwaitedReplies.markFailed(
+            AwaitedReplies.add(PageEpochs.componentsEpoch, "my_command"),
+          );
+
+          clock.tick(1);
+          AwaitedReplies.noteBeforeunload();
+        },
+      ],
+      [
+        "when the leaving failed only a command of another page",
+        () => failFromLeaving(PageEpochs.componentsEpoch + 1),
+      ],
+    ]) {
+      it(`resumes a page from the cache ${state}`, () => {
+        prepare();
+
+        Hologram.handlePageshowEvent({persisted: true});
+
+        sinon.assert.notCalled(calls.reload);
+        sinon.assert.calledOnce(calls.check);
+        sinon.assert.calledOnce(calls.resumeStream);
+      });
+    }
+
+    // The browser can go back past the page on screen, to another page of the same document, whose
+    // own snapshot its popstate restores.
+    it("doesn't load another page's entry afresh when leaving failed a command", () => {
+      const originalHistoryId = BackForward.historyId;
+      const originalState = history.state;
+
+      BackForward.historyId = "hologram-page-on-screen";
+      history.replaceState("hologram-other-page", null);
+
+      try {
+        failFromLeaving(PageEpochs.componentsEpoch);
+
+        Hologram.handlePageshowEvent({persisted: true});
+
+        sinon.assert.notCalled(calls.reload);
+        sinon.assert.calledOnce(calls.resumeStream);
+      } finally {
+        BackForward.historyId = originalHistoryId;
+        history.replaceState(originalState, null);
+      }
+    });
+
+    it("doesn't load a page that was not in the cache afresh when leaving failed a command", () => {
+      failFromLeaving(PageEpochs.componentsEpoch);
+
+      Hologram.handlePageshowEvent({persisted: false});
+
+      sinon.assert.notCalled(calls.reload);
     });
 
     // A login another tab posts must be either heard or in the cookie the two requests carry.

@@ -3,6 +3,7 @@
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
 import RegexAnalyzer, {
+  patternCaseless,
   resolveGroupNumbers,
   walkAst,
 } from "../../../../assets/js/erts/regex/regex_analyzer.mjs";
@@ -223,6 +224,47 @@ describe("RegexAnalyzer", () => {
       assert.equal(route("(?i)a(?m:b)"), "native");
     });
 
+    it("routes caseless backreference in a pattern with one case mode to native", () => {
+      assert.equal(route("(a)\\1", {caseless: true}), "native");
+      assert.equal(route("(?i)(a)\\1"), "native");
+      assert.equal(route("(?i)(?<n>a)\\k<n>"), "native");
+    });
+
+    it("routes caseless backreference in a pattern that changes the case mode to interpreted", () => {
+      for (const source of [
+        "(a)(?i)\\1",
+        "(a)(?i:\\1)",
+        "(?<n>a)(?i)\\k<n>",
+        "(a)(?i)(?:b(?s:\\1))",
+        "(a)(?i)(?<=\\1)",
+        "(a)(?<=(?i)\\1)",
+        "(?i)(a)\\1(?-i)b",
+        "(?i)(a)(?:(?-i))\\1",
+        "(?i)(a)((?-i))\\1",
+        "(?i)(a)(?=(?-i))\\1",
+      ]) {
+        assert.equal(route(source), "interpreted", source);
+      }
+
+      assert.equal(route("(a)\\1(?-i)b", {caseless: true}), "interpreted");
+    });
+
+    it("routes case-sensitive backreference in a pattern that changes the case mode to native", () => {
+      for (const source of [
+        "(a)\\1(?i)b",
+        "(a)(?i:b)\\1",
+        "(a)(?:(?i)b)\\1",
+        "(a)(?<=(?i)a)\\1",
+        "(a)(?i)b(?-i)\\1",
+        "(a)(?i)b(?-i:\\1)",
+        "(a)(?:(?i))\\1",
+        "(a)((?i))\\1",
+        "(a)(?=(?i))\\1",
+      ]) {
+        assert.equal(route(source), "native", source);
+      }
+    });
+
     it("routes recursion to interpreted", () => {
       assert.equal(route("a(?R)?"), "interpreted");
     });
@@ -357,6 +399,56 @@ describe("RegexAnalyzer", () => {
       assert.equal(route("(?<=(ba|a))c"), "native");
       assert.equal(route("a+(?<=(ba|a))c"), "native");
       assert.equal(route("(*CRLF)(?<=(ba|a))c"), "native");
+    });
+  });
+
+  describe("patternCaseless()", () => {
+    const mode = (source, opts = {}) =>
+      patternCaseless(RegexParser.parse(source, opts), opts);
+
+    it("returns the compile option's mode for a pattern without settings", () => {
+      assert.isFalse(mode("ab"));
+      assert.isTrue(mode("ab", {caseless: true}));
+    });
+
+    it("returns the mode of the settings that open the pattern", () => {
+      assert.isTrue(mode("(?i)ab"));
+      assert.isTrue(mode("(?m)(?i)ab"));
+      assert.isFalse(mode("(?i)(?-i)ab"));
+      assert.isFalse(mode("(?-i)ab", {caseless: true}));
+      assert.isFalse(mode("(?^)ab", {caseless: true}));
+    });
+
+    it("skips the start options before the opening settings", () => {
+      assert.isTrue(mode("(*UTF)(*CRLF)(?i)ab"));
+    });
+
+    it("returns the mode of a pattern that is only a setting", () => {
+      assert.isTrue(mode("(?i)"));
+      assert.isFalse(mode("(?-i)", {caseless: true}));
+    });
+
+    it("returns the shared mode when later settings don't change it", () => {
+      assert.isTrue(mode("(?i)a(?i)b(?i:c)(?s)."));
+      assert.isFalse(mode("a(?-i)b(?^:c)(?m:^)"));
+    });
+
+    it("returns null when a later setting changes the mode", () => {
+      assert.isNull(mode("a(?i)b"));
+      assert.isNull(mode("(?:(?i)a)b"));
+      assert.isNull(mode("(?i)a(?-i)b"));
+      assert.isNull(mode("(?i)a(?^)b"));
+      assert.isNull(mode("a(?-i)b", {caseless: true}));
+    });
+
+    it("returns null when a setting opens one of the top-level branches", () => {
+      assert.isNull(mode("(?i)a|b"));
+    });
+
+    it("returns null when an option group changes the mode", () => {
+      assert.isNull(mode("(?i:a)"));
+      assert.isNull(mode("(?i)(?-i:a)b"));
+      assert.isNull(mode("(?^:a)b", {caseless: true}));
     });
   });
 

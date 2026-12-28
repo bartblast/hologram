@@ -577,6 +577,16 @@ defmodule Hologram.Query.StageTest do
       assert query.filter == [{:b, :in, [{:placeholder, :bound}, 1]}]
     end
 
+    test "accepts a placeholder sentinel as an end of a range" do
+      placeholder = %Placeholder{name: :bound}
+
+      pinned_first = filter(Module2, b: {:in, %Range{first: placeholder, last: 5, step: 1}})
+      assert pinned_first.filter == [{:b, :>=, {:placeholder, :bound}}, {:b, :<=, 5}]
+
+      pinned_last = filter(Module2, b: %Range{first: 1, last: placeholder, step: 1})
+      assert pinned_last.filter == [{:b, :>=, 1}, {:b, :<=, {:placeholder, :bound}}]
+    end
+
     test "accepts a placeholder sentinel as an attribute name" do
       query = filter(Module2, [{%Placeholder{name: :field}, 5}])
 
@@ -1242,6 +1252,19 @@ defmodule Hologram.Query.StageTest do
       assert_error MisuseError, expected_msg, fn ->
         filter(Module2, b: {:in, [1..3, 5]})
       end
+    end
+
+    test "raises on a range with a placeholder end on a non-integer attribute" do
+      expected_msg =
+        "range ^first..^(...) requires an integer attribute - attribute :d in Hologram.Test.Fixtures.Entity.Module4 has type :float"
+
+      range = %Range{
+        first: %Placeholder{name: :first},
+        last: %Placeholder{name: :pinned},
+        step: 1
+      }
+
+      assert_error MisuseError, expected_msg, fn -> filter(Module4, d: {:in, range}) end
     end
 
     test "raises on a range on a non-integer attribute" do

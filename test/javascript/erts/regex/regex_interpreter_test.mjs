@@ -144,6 +144,31 @@ describe("RegexInterpreter", () => {
       it("matches possessive quantifier and continues", () => {
         assert.deepEqual(match("a*+b", "aab"), {start: 0, end: 3});
       });
+
+      it("keeps the captures of an empty round that ends a possessive repeat", () => {
+        for (const source of ["(a|)++b", "(a*)++b"]) {
+          assert.deepEqual(
+            matchFull(source, "aaab"),
+            {start: 0, end: 4, captures: [null, {start: 3, end: 3}]},
+            source,
+          );
+        }
+      });
+
+      it("goes back into the required calls of a possessive repeat", () => {
+        assert.deepEqual(match("(a|ab)x(?1){2,}+c", "axaabc"), {
+          start: 0,
+          end: 6,
+        });
+      });
+
+      it("drops a verb in a possessive repeat once its round has ended", () => {
+        assert.deepEqual(matchFull("((*SKIP))*+ab", "bab"), {
+          start: 1,
+          end: 3,
+          captures: [null, {start: 1, end: 1}],
+        });
+      });
     });
 
     describe("backreferences", () => {
@@ -326,6 +351,56 @@ describe("RegexInterpreter", () => {
         assert.isNull(
           match("[[:alpha:]]", "ſ", {caseless: true, unicode: true}),
         );
+      });
+
+      it("matches all ASCII letters with an upper or lower POSIX class member under caseless", () => {
+        const opts = {caseless: true};
+
+        for (const name of ["lower", "upper"]) {
+          for (const letter of ["a", "A"]) {
+            assert.deepEqual(
+              match(`[[:${name}:]]`, letter, opts),
+              {start: 0, end: 1},
+              `${name} ${letter}`,
+            );
+          }
+
+          assert.isNull(match(`[[:${name}:]]`, "1", opts), name);
+        }
+      });
+
+      it("rejects all ASCII letters with a negated upper or lower POSIX class member under caseless", () => {
+        const opts = {caseless: true};
+
+        for (const name of ["lower", "upper"]) {
+          for (const source of [`[[:^${name}:]]`, `[^[:${name}:]]`]) {
+            assert.deepEqual(
+              match(source, "aA1", opts),
+              {start: 2, end: 3},
+              source,
+            );
+          }
+
+          assert.deepEqual(
+            match(`[^[:^${name}:]]`, "1aA", opts),
+            {start: 1, end: 2},
+            name,
+          );
+        }
+      });
+
+      it("keeps the case of upper and lower POSIX class members under caseless with ucp", () => {
+        const opts = {caseless: true, ucp: true};
+
+        assert.deepEqual(match("[[:upper:]]", "aA", opts), {start: 1, end: 2});
+        assert.deepEqual(match("[[:lower:]]", "Aa", opts), {start: 1, end: 2});
+        assert.deepEqual(match("[[:^upper:]]", "Aa", opts), {start: 1, end: 2});
+        assert.deepEqual(match("[[:^lower:]]", "aA", opts), {start: 1, end: 2});
+      });
+
+      it("matches an upper POSIX class member after an inline caseless setting", () => {
+        assert.deepEqual(match("(?i)[[:upper:]]|x", "a"), {start: 0, end: 1});
+        assert.isNull(match("(?i:x)|[[:upper:]]", "a"));
       });
 
       it("matches any cased letter with an Lu class member under caseless", () => {
@@ -975,20 +1050,6 @@ describe("RegexInterpreter", () => {
         );
       });
 
-      it("names match_limit when the subject is too deep for the JS stack and errors are reported", () => {
-        assert.deepEqual(
-          matchFull("(?:a\\Kb)+$", "ab".repeat(50_000), {reportErrors: true}),
-          {limitError: "match_limit"},
-        );
-      });
-
-      it("names match_limit when recursion that moves forward is too deep for the JS stack and errors are reported", () => {
-        assert.deepEqual(
-          matchFull("a(?R)?b", "a".repeat(50_000) + "b", {reportErrors: true}),
-          {limitError: "match_limit"},
-        );
-      });
-
       it("reports no match on runaway recursion when errors are reported", () => {
         assert.isNull(matchFull("(?R)", "a", {reportErrors: true}));
       });
@@ -1020,6 +1081,64 @@ describe("RegexInterpreter", () => {
           start: 5,
           end: 6,
         });
+      });
+
+      it("finds a match after the starts where none can begin", () => {
+        for (const [source, subject, opts, start, end] of [
+          ["a", "eeba", {}, 3, 4],
+          ["\\na", "x\r\n\r\na", {newline: "crlf"}, 4, 6],
+          ["[^a]b|\\nb", "\r\n\nb", {newline: "crlf"}, 2, 4],
+          ["b", "é😀ab", {unicode: true}, 4, 5],
+          ["(?i)k", "é\u212a", {unicode: true}, 1, 2],
+          ["(?:(?i)A|C)", "ec", {}, 1, 2],
+          ["(?<=b)a(*COMMIT)c", "aabac", {}, 3, 5],
+          ["(?=.c)(?>x|a)", "xeac", {}, 2, 3],
+          ["(-?)\\d", "e-1", {}, 1, 3],
+          ["\\bfoo", "xfoo foo", {}, 5, 8],
+          ["\\Gb", "ab", {startPosition: 1}, 1, 2],
+          ["(?m)^b", "a\nb", {}, 2, 3],
+        ]) {
+          assert.deepEqual(
+            match(source, subject, {...opts, matchLimit: 100}),
+            {start, end},
+            source,
+          );
+
+          assert.deepEqual(match(source, subject, opts), {start, end}, source);
+        }
+      });
+
+      it("counts no steps at the starts where no match can begin", () => {
+        for (const source of [
+          "\\ba",
+          "\\Ka",
+          "(?<=e)a",
+          "(?>a)",
+          "(?|a|c)",
+          "(?i:A)",
+          "(?:(?i)A|C)",
+          "x{0}a",
+          "\\Ga",
+        ]) {
+          assert.isNull(
+            matchFull(source, "eb", {matchLimit: 0, reportErrors: true}),
+            source,
+          );
+        }
+
+        for (const [source, subject] of [
+          ["(?:(?i)A|C)", "ec"],
+          ["\\Ga", "ab"],
+          ["$", "eb"],
+          ["(*FAIL)", "eb"],
+          ["(?<=x)+\\d", "ae"],
+        ]) {
+          assert.deepEqual(
+            matchFull(source, subject, {matchLimit: 0, reportErrors: true}),
+            {limitError: "match_limit"},
+            source,
+          );
+        }
       });
 
       // The lowest limits that PCRE2 matches with, and the matched text when it isn't the
@@ -1058,6 +1177,18 @@ describe("RegexInterpreter", () => {
         ["(a)(?1)b", "aab", 4, 4],
         ["(?(?=a)a|b)", "ab", 3, 3, "a"],
         ["a(*PRUNE)(*MARK:x)b", "ab", 4, 4],
+        ["(?:ab)++$", "ababab", 6, 3],
+        ["(ab)++$", "ababab", 6, 3],
+        ["(?:ab)*+$", "ababab", 6, 3],
+        ["(?:ab|cd)++$", "abcdab", 8, 3],
+        ["(?(?=a)ab|cd)++$", "ababcd", 10, 4],
+        ["(?:ab){2,}+$", "ababab", 6, 4],
+        ["(a)(?1){2,}+$", "aaa", 7, 7],
+        ["(?(DEFINE)(a)){2,}+(?1)", "a", 3, 3],
+        ["(?(VERSION>=99.0)a)?+b", "b", 2, 2],
+        ["(?:ab){0,40}+$", "ababab", 7, 7],
+        ["(?:ab)?+ab", "abab", 4, 4],
+        ["(?:ab){0}+ab", "ab", 2, 2],
       ]) {
         it(`needs the same limits as PCRE2 for ${source}`, () => {
           const limitError = (opts) =>
@@ -1079,6 +1210,193 @@ describe("RegexInterpreter", () => {
           );
         });
       }
+    });
+
+    describe("long texts", () => {
+      const rounds = 100_000;
+      const letters = "a".repeat(rounds);
+      const flags = {ucp: true, unicode: true};
+
+      const lastRound = {start: rounds - 1, end: rounds};
+
+      for (const [description, source, subject, start, end, captures, opts] of [
+        ["a repeated group", "(?:\\w|-)+", letters, 0, rounds, [null], flags],
+        [
+          "a repeated capturing group",
+          "(a|c)*b",
+          letters + "b",
+          0,
+          rounds + 1,
+          [null, lastRound],
+          flags,
+        ],
+        [
+          "a repeated group with repeats in it",
+          "^(\\w+\\s?)+$",
+          "ab ".repeat(rounds),
+          0,
+          3 * rounds,
+          [null, {start: 3 * rounds - 3, end: 3 * rounds}],
+          flags,
+        ],
+        [
+          "a repeated group in a group that calls itself",
+          "(\\((?:[^()]|(?1))*\\))",
+          "(" + letters + ")",
+          0,
+          rounds + 2,
+          [null, {start: 0, end: rounds + 2}],
+        ],
+        [
+          "deeply nested calls",
+          "(\\((?:[^()]++|(?1))*+\\))",
+          "(".repeat(rounds) + ")".repeat(rounds),
+          0,
+          2 * rounds,
+          [null, {start: 0, end: 2 * rounds}],
+        ],
+        [
+          "deep recursion of the whole pattern",
+          "a(?R)?b",
+          "a".repeat(50_000) + "b".repeat(50_000),
+          0,
+          100_000,
+          [null],
+        ],
+        [
+          "a lazy group repeat",
+          "(a|c)*?b",
+          letters + "b",
+          0,
+          rounds + 1,
+          [null, lastRound],
+        ],
+        [
+          "a possessive group repeat",
+          "(a|c)*+b",
+          letters + "b",
+          0,
+          rounds + 1,
+          [null, lastRound],
+        ],
+        [
+          "a group repeat in a lookahead",
+          "(?=(a|c)*b)a",
+          letters + "b",
+          0,
+          1,
+          [null, lastRound],
+        ],
+        [
+          "a group repeat in an atomic group",
+          "(?>(a|c)*)b",
+          letters + "b",
+          0,
+          rounds + 1,
+          [null, lastRound],
+        ],
+        [
+          "a repeated match start reset",
+          "(?:a\\Kb)+$",
+          "ab".repeat(50_000),
+          99_999,
+          100_000,
+          [null],
+        ],
+      ]) {
+        it(`matches ${description}`, () => {
+          assert.deepEqual(
+            matchFull(source, subject, {...opts, reportErrors: true}),
+            {start, end, captures},
+          );
+        }).timeout(10_000);
+      }
+
+      // At two match frames a round, a repeat that isn't possessive exceeds the
+      // default match_limit here
+      it("matches a possessive group repeat with millions of rounds", () => {
+        const end = 12_000_000;
+
+        assert.deepEqual(
+          matchFull("(ab)++$", "ab".repeat(end / 2), {reportErrors: true}),
+          {start: 0, end, captures: [null, {start: end - 2, end}]},
+        );
+      }).timeout(30_000);
+
+      it("needs the same limits as PCRE2", () => {
+        const matchWith = (matchLimit, matchLimitRecursion) =>
+          matchFull("(a|c)*b", letters + "b", {
+            ...flags,
+            matchLimit,
+            matchLimitRecursion,
+            reportErrors: true,
+          });
+
+        assert.deepEqual(matchWith(200_005, 200_004), {
+          start: 0,
+          end: rounds + 1,
+          captures: [null, lastRound],
+        });
+
+        assert.deepEqual(matchWith(200_004, 200_004), {
+          limitError: "match_limit",
+        });
+
+        assert.deepEqual(matchWith(200_005, 200_003), {
+          limitError: "match_limit_recursion",
+        });
+      }).timeout(10_000);
+    });
+
+    describe("captures with verbs", () => {
+      it("captures only the groups open at an (*ACCEPT)", () => {
+        assert.deepEqual(matchFull("(?1)(*ACCEPT)(a)", "aa"), {
+          start: 0,
+          end: 1,
+          captures: [null, null],
+        });
+
+        assert.deepEqual(matchFull("(?1)x(a(*ACCEPT))", "axa"), {
+          start: 0,
+          end: 3,
+          captures: [null, {start: 2, end: 3}],
+        });
+      });
+
+      it("captures the last round of a group that (*ACCEPT) ends", () => {
+        assert.deepEqual(matchFull("(a|b(*ACCEPT)c)+", "ab"), {
+          start: 0,
+          end: 2,
+          captures: [null, {start: 1, end: 2}],
+        });
+      });
+
+      it("doesn't capture the groups around an assertion that (*ACCEPT) ends", () => {
+        assert.deepEqual(matchFull("(?:(a|b(?=(*ACCEPT))\\1))+", "aba"), {
+          start: 0,
+          end: 3,
+          captures: [null, {start: 1, end: 3}],
+        });
+
+        for (const assertion of ["(?=(*ACCEPT))", "(*napla:(*ACCEPT))"]) {
+          assert.deepEqual(matchFull(`(a${assertion}\\1)|a`, "aa"), {
+            start: 0,
+            end: 1,
+            captures: [null, null],
+          });
+        }
+      });
+
+      it("drops the captures of an assertion that a verb made fail", () => {
+        for (const source of [
+          "(?=(a)(*PRUNE)b)?\\1",
+          "(?(?=(a)(*PRUNE)b)x|\\1)",
+          "(?:(?=(a)(*THEN)b)|a)\\1",
+          "(?=(a)(*PRUNE)b)?(?(1)a|b)",
+        ]) {
+          assert.isNull(match(source, "aa"), source);
+        }
+      });
     });
 
     it("raises on an unsupported node at the end of the subject", () => {
@@ -1110,10 +1428,10 @@ describe("RegexInterpreter", () => {
       });
 
       it("looks for the character only from the start position on", () => {
-        assert.isNull(match("\\w+@", "a@aaa", {...opts, startPosition: 2}));
+        assert.isNull(match("\\w+@", "aa@aaa", {...opts, startPosition: 3}));
 
         assert.deepEqual(
-          matchFull("\\w+@", "a@aaa", {...opts, startPosition: 1}),
+          matchFull("\\w+@", "aa@aaa", {...opts, startPosition: 1}),
           error,
         );
       });

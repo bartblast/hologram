@@ -7,6 +7,8 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module1 do
   alias Hologram.Test.Fixtures.Entity.Module1, as: Entity1
   alias Hologram.Test.Fixtures.Entity.Module15, as: Entity15
   alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
+  alias Hologram.Test.Fixtures.Entity.Module24, as: Entity24
+  alias Hologram.Test.Fixtures.Entity.Module26, as: Entity26
 
   # string_sort/0 hands sort a spec its spec refuses on purpose, for the build check to refuse, and
   # rollback_sorted_secret/0 never returns, as a rollback doesn't.
@@ -165,6 +167,78 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module1 do
   defp entity_type, do: Entity2
 
   def dead, do: filter(Entity1, id != nil)
+
+  def pinned_include(spec) do
+    Entity26
+    |> include(^spec)
+    |> take(5)
+  end
+
+  def pinned_include_entry(name) do
+    Entity26
+    |> include([topic, ^name])
+    |> take(5)
+  end
+
+  def pinned_include_entries(name, spec) do
+    Entity26
+    |> include([^name, messages: ^spec])
+    |> take(5)
+  end
+
+  def pinned_include_path_end(name) do
+    Entity26
+    |> Stage.include(messages: [:labels, name], topic: [:channel])
+    |> take(5)
+  end
+
+  def pinned_include_before_cut(name, predicates) do
+    Entity26
+    |> include(^name)
+    |> take(5)
+    |> Stage.filter(predicates)
+    |> sort(name)
+  end
+
+  def pinned_include_beside_unknown(name), do: include(Entity26, [nonexistent, ^name])
+
+  def empty_include, do: Stage.include(Entity26, [])
+
+  def sorted_after_pinned_include(name) do
+    Entity26
+    |> include(^name)
+    |> sort(missing)
+  end
+
+  def pinned_range(first, last), do: filter(Entity2, b in ^first..^last)
+
+  def pinned_range_end(last), do: filter(Entity2, b in 1..^last)
+
+  def pinned_range_step_1(first, last), do: filter(Entity2, b in ^first..^last//1)
+
+  def pinned_range_step_2(first, last), do: filter(Entity2, b in ^first..^last//2)
+
+  def pinned_range_alternative(first), do: filter(Entity2, a == true or b in ^first..5)
+
+  def bare_pinned_range(first, last), do: Stage.filter(Entity2, b: first..last)
+
+  def pinned_whole_range(range), do: filter(Entity2, b in ^range)
+
+  def pinned_range_on_boolean(last), do: filter(Entity2, a in 1..^last)
+
+  def pinned_range_on_date(period) do
+    Entity24
+    |> sort(starts_on)
+    |> filter(starts_on in ^period.first..^period.last)
+  end
+
+  def pinned_range_on_string(first, last), do: filter(Entity2, c in ^first..^last)
+
+  def pinned_pagination(opts) do
+    Entity2
+    |> sort(c)
+    |> paginate(^opts)
+  end
 
   def trusted, do: trust(filter(Entity15, label == "x"))
 end

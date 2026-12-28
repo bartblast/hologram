@@ -125,7 +125,8 @@ defmodule HologramFeatureTests.FunctionCalls.FunctionCapturePage do
 
   def action(:partially_applied_remote_erlang_function_capture, _params, component) do
     fun = &:lists.member(&1, [:a, :b])
-    result = fun.(wrap_term(:b))
+    value = wrap_term(:b)
+    result = fun.(value)
 
     put_state(component, :result, result)
   end
@@ -158,6 +159,7 @@ defmodule HologramFeatureTests.FunctionCalls.FunctionCapturePage do
   end
 
   def action(:passed_next_to_match, _params, component) do
+    # credo:disable-for-next-line Credo.Check.Readability.NestedFunctionCalls
     result = Enum.map(items = wrap_term([5, 6]), &(&1 + 1))
 
     put_state(component, :result, {result, items})

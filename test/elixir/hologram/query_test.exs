@@ -5,6 +5,7 @@ defmodule Hologram.QueryTest do
 
   alias Hologram.Query
   alias Hologram.Query.Stage
+  alias Hologram.Reflection
   alias Hologram.Runtime.Cookie
   alias Hologram.Runtime.Deserializer
   alias Hologram.Sync.Request
@@ -573,6 +574,27 @@ defmodule Hologram.QueryTest do
       assert_error Hologram.CompileError,
                    "nofile:2: take takes an integer or a pinned expression, got: page_size - a value from the surrounding code is pinned: ^page_size",
                    fn -> Code.eval_string(code) end
+    end
+  end
+
+  describe "marking the module a stage is called in" do
+    test "marks it once, however many stages it calls" do
+      attributes = __MODULE__.__info__(:attributes)
+
+      assert Keyword.get_values(attributes, Reflection.query_stages_attribute()) == [[true]]
+    end
+
+    test "a stage called outside a module builds its query" do
+      code = """
+      import Hologram.Query
+      take(Hologram.Test.Fixtures.Entity.Module2, 1)
+      """
+
+      assert {%Query{take: 1}, _bindings} = Code.eval_string(code)
+    end
+
+    test "a stage expanded into a module no longer open builds its query" do
+      assert {%Query{take: 1}, _bindings} = Code.eval_string("take(Module2, 1)", [], __ENV__)
     end
   end
 end
