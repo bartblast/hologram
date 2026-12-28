@@ -9507,6 +9507,64 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert recorded_ways(batch) == %{"0" => "other_rows"}
   end
 
+  test "lands a date an old batch sent for another row without the same one deleted from another row before it" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    optional = &visit_member(&1, &2, &3, optional: true)
+    date = &%{optional.(&1, &2, :string) | type: :date}
+    filled = &visit_member(&1, &2, &3, backfill: %Value{term: &4}, optional: true)
+
+    stand_logged(
+      Enum.concat(base, [
+        optional.(Stop, :code, :string),
+        date.(Stop, :day),
+        optional.(Visit, :spot, Stop),
+        %{op: :create_entity_type, entity_type: Project},
+        optional.(Project, :spot, Stop),
+        %{op: :create_entity_type, entity_type: Todo},
+        date.(Todo, :day)
+      ]),
+      [
+        filled.(Visit, :title, :string, {:name, [:spot, :code]}),
+        %{filled.(Project, :due_on, :string, {:name, [:spot, :day]}) | type: :date},
+        filled.(Todo, :project, Project, {:create, [due_on: {:name, [:day]}]}),
+        visit_delete(:delete_attribute, Todo, :day, [:project, :due_on]),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_attribute, entity_type: Stop, name: :day},
+        %{op: :delete_relationship, entity_type: Project, name: :spot},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+
+    stop = create_removed_stop(%{"code" => "N1", "day" => "2026-03-01"})
+
+    project =
+      %{due_on: ~D[2026-01-01]}
+      |> Project.new()
+      |> DB.create!()
+
+    set_revisions(Project, project.id, %{"due_on" => stamp_ago(60)})
+
+    todo =
+      %{project_id: project.id}
+      |> Todo.new()
+      |> DB.create!()
+
+    [logged, filled_visit] = for _place <- 1..2, do: Entity.generate_id()
+    new_data = %{"spot_id" => stop.id}
+
+    batch =
+      land_twice([
+        typed_write("create", Project, logged, new_data, stamp: stamp_ago(29)),
+        typed_write("update", Todo, todo.id, %{"day" => "2026-03-01"}, stamp: stamp_ago(29)),
+        spot_create(filled_visit, stop)
+      ])
+
+    assert EntityOperations.get(Project, logged).due_on == nil
+    assert EntityOperations.get(Project, project.id).due_on == ~D[2026-03-01]
+    assert EntityOperations.get(Visit, filled_visit).title == "N1"
+    assert recorded_ways(batch) == %{"0" => "other_rows"}
+  end
+
   # The todo's label is made of what it sent and the code of its stop, and moves to its project's code.
   test "lands an old batch without another row's deleted value in a moved one when a row before it has the same" do
     base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))

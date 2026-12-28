@@ -1429,12 +1429,13 @@ defmodule Hologram.WriteBatch do
   defp moved_as_sent?(%{info: info, sent: sent}, write, index, keys) do
     moved = Map.get(info.moved, Integer.to_string(index), %{})
     sent_data = sent_write(sent, position_key(info.positions, index))["new_data"] || %{}
+    types = field_types(write.entity_type)
 
     Enum.any?(keys, fn fields ->
       Enum.all?(fields, fn field ->
-        names = Map.get(moved, Atom.to_string(field), [])
-
-        Enum.any?(names, &(Map.fetch(sent_data, &1) == Map.fetch(write.new_data, field)))
+        moved
+        |> Map.get(Atom.to_string(field), [])
+        |> Enum.any?(&sent_as?(sent_data, &1, types[field], Map.fetch(write.new_data, field)))
       end)
     end)
   end
@@ -2372,6 +2373,17 @@ defmodule Hologram.WriteBatch do
       is_map_key(write.new_data, field) and is_map_key(other.new_data, field) and
         write.new_data[field] == other.new_data[field]
     end)
+  end
+
+  # Whether the given sent data has the given fetched value under the given name. It's read as the type first,
+  # as some values, like a date, are sent as text.
+  defp sent_as?(sent_data, name, type, fetched) do
+    with {:ok, sent} <- Map.fetch(sent_data, name),
+         {:ok, _value} = decoded <- Codec.decode_wire(sent, type) do
+      decoded == fetched
+    else
+      :error -> false
+    end
   end
 
   # The batch as a resend has it is whatever its sender chose, so the write may not be there.
