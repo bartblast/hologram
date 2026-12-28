@@ -560,10 +560,18 @@ defmodule Hologram.Template.DOM do
     )
   end
 
-  defp extract_expression_content(expr_str) do
+  # The whitespace at the end stays: the newline there may be what ends a comment, and without it the
+  # code that follows the content would be part of the comment.
+  defp extract_block_expression_content(expr_str) do
     expr_str
     |> String.slice(1, String.length(expr_str) - 2)
-    |> String.trim()
+    |> String.trim_leading()
+  end
+
+  defp extract_expression_content(expr_str) do
+    expr_str
+    |> extract_block_expression_content()
+    |> String.trim_trailing()
   end
 
   # The generator's pattern is matched against the item as before, and the item is bound whole
@@ -1194,7 +1202,7 @@ defmodule Hologram.Template.DOM do
   # still renders as a loop item, so that an enclosing item's key stays an outer part, and a source
   # that doesn't parse fails the build as it did before.
   defp render_code({:block_start, {"for", expr_str}}) do
-    content = extract_expression_content(expr_str)
+    content = extract_block_expression_content(expr_str)
 
     case keyed_for_qualifiers(content) do
       {:ok, qualifiers} ->
@@ -1210,7 +1218,7 @@ defmodule Hologram.Template.DOM do
   end
 
   defp render_code({:block_start, {"if", expr_str}}) do
-    "(if #{extract_expression_content(expr_str)} do ["
+    "(if #{extract_block_expression_content(expr_str)} do ["
   end
 
   defp render_code({:block_end, "if"}) do

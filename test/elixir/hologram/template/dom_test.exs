@@ -4292,6 +4292,38 @@ defmodule Hologram.Template.DOMTest do
       assert outer_item == {:{}, [line: 1], [loop_item_var()]}
       assert inner_loop_item == loop_item(text: "abc")
     end
+
+    test "with a comment before the closing brace on the next line" do
+      tags = Parser.parse_markup("{%for item <- @items # note\n}abc{/for}")
+      ast = build_ast(tags)
+
+      assert ast == build_ast(Parser.parse_markup("{%for item <- @items}abc{/for}"))
+
+      assert [{:for, _meta, [_generator, [do: {:__block__, [], [loop_item]}]]}] = ast
+      assert loop_item == loop_item(text: "abc")
+    end
+
+    test "giving no item, with a comment before the closing brace on the next line" do
+      tags = Parser.parse_markup("{%for x <- @xs, y <- @ys # note\n}abc{/for}")
+      expected_tags = Parser.parse_markup("{%for x <- @xs, y <- @ys\n}abc{/for}")
+
+      assert build_ast(tags) == build_ast(expected_tags)
+    end
+
+    test "with a hash in a string at the end" do
+      qualifiers = ~s'x = holo_loop_item <- vars.items, x != "#"'
+
+      expected =
+        AST.for_code(
+          "[(for #{qualifiers} do {:loop_item, {holo_loop_item}, [{:text, \"abc\"}]} end)]"
+        )
+
+      for closing <- ["}", "\n}"] do
+        tags = Parser.parse_markup(~s'{%for x <- @items, x != "#"#{closing}abc{/for}')
+
+        assert build_ast(tags) == expected, inspect(closing)
+      end
+    end
   end
 
   describe "build_ast/1, $key attribute" do
@@ -4881,6 +4913,21 @@ defmodule Hologram.Template.DOMTest do
                   ]
                 ]}
              ]
+    end
+
+    test "with a comment before the closing brace on the next line" do
+      tags = Parser.parse_markup("{%if @a # note\n}abc{/if}")
+
+      assert build_ast(tags) == build_ast(Parser.parse_markup("{%if @a}abc{/if}"))
+    end
+
+    test "with a hash in a string at the end" do
+      for closing <- ["}", "\n}"] do
+        tags = Parser.parse_markup(~s'{%if @a == "#"#{closing}abc{/if}')
+
+        assert build_ast(tags) == AST.for_code(~s'[(if vars.a == "#" do [{:text, "abc"}] end)]'),
+               inspect(closing)
+      end
     end
   end
 
