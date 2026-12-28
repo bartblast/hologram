@@ -1,0 +1,42 @@
+defmodule HologramFeatureTests.DeepRecursionTest do
+  use HologramFeatureTests.TestCase, async: true
+
+  alias HologramFeatureTests.DeepRecursionPage
+
+  feature "Enum functions give the server's results on 50,000 items", %{session: session} do
+    session
+    |> visit(DeepRecursionPage)
+    |> click(button("Run Enum"))
+    |> assert_text(css("#result"), DeepRecursionPage.enum_result())
+  end
+
+  feature "List functions give the server's results on 50,000 items", %{session: session} do
+    session
+    |> visit(DeepRecursionPage)
+    |> click(button("Run List"))
+    |> assert_text(css("#result"), DeepRecursionPage.list_result())
+  end
+
+  feature "Map functions give the server's results on 50,000 items", %{session: session} do
+    session
+    |> visit(DeepRecursionPage)
+    |> click(button("Run Map"))
+    |> assert_text(css("#result"), DeepRecursionPage.map_result())
+  end
+
+  feature "the page's own recursive functions give the server's results on 50,000 items", %{
+    session: session
+  } do
+    session
+    |> visit(DeepRecursionPage)
+    |> click(button("Run own functions"))
+    |> assert_text(css("#result"), DeepRecursionPage.own_functions_result())
+  end
+
+  feature "String functions give the server's results on 50,000 characters", %{session: session} do
+    session
+    |> visit(DeepRecursionPage)
+    |> click(button("Run String"))
+    |> assert_text(css("#result"), DeepRecursionPage.string_result())
+  end
+end

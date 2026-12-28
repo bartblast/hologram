@@ -1497,6 +1497,91 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # As plain functions, these run out of the JS stack here, so only the pausable ones run. The module
+  # builds the nested data itself, since node can't parse a literal this deep.
+  #
+  # filename picks its path rules by os:type/0, which is win32 on a Windows BEAM and {:unix, :web} on
+  # the client.
+  @tag :skip_on_windows
+  test ":filename functions, on 50,000 characters", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(deep_filename).
+    -export([run/3]).
+
+    run(Function, Kind, Count) -> filename:Function(input(Kind, Count)).
+
+    input(flat, Count) -> lists:duplicate(Count, $a);
+    input(flat_path, Count) -> "/dir/" ++ lists:duplicate(Count, $a) ++ "/file.erl";
+    input(flat_segments, Count) -> lists:append(lists:duplicate(Count div 2, "/a"));
+    input(parts, Count) -> lists:duplicate(Count, ["/", [$a, b]]);
+    input(nested_first, Count) -> nest("dir", fun(Name) -> [Name, "/a"] end, Count);
+    input(nested_last, Count) -> nest("file", fun(Name) -> [$a, $/, Name] end, Count).
+
+    nest(Name, _Wrap, 0) -> Name;
+    nest(Name, Wrap, Count) -> nest(Wrap(Name), Wrap, Count - 1).
+    """
+
+    calls =
+      for function <- [:basename, :dirname, :flatten],
+          kind <- [:flat, :flat_path, :flat_segments, :parts, :nested_first, :nested_last],
+          do: {:run, [function, kind, 50_000]}
+
+    assert_pausable_code_runs_like_beam(source, calls, [:filename, :lists, :os], tmp_dir)
+  end
+
+  # As plain functions, these run out of the JS stack here, so only the pausable ones run.
+  test ":maps.to_list/1 on an iterator, on 50,000 entries", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(deep_maps).
+    -export([ordered/2, unordered/1]).
+
+    ordered(Map, Order) -> maps:to_list(maps:iterator(Map, Order)).
+
+    unordered(Map) -> lists:sort(maps:to_list(maps:iterator(Map))).
+    """
+
+    map = Map.new(1..50_000, &{&1, -&1})
+    calls = [ordered: [map, :ordered], ordered: [map, :reversed], unordered: [map]]
+
+    assert_pausable_code_runs_like_beam(source, calls, [:lists, :maps], tmp_dir)
+  end
+
+  # As plain functions, these run out of the JS stack here, so only the pausable ones run.
+  test "String functions, on 50,000 characters or matches", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(deep_string).
+    -export([downcase/1, replace/4, replace_fun/3, upcase/1]).
+
+    downcase(String) -> 'Elixir.String':downcase(String, ascii).
+
+    replace(Subject, Pattern, Replacement, Options) ->
+      'Elixir.String':replace(Subject, Pattern, Replacement, Options).
+
+    replace_fun(Subject, Pattern, Options) ->
+      Fun = fun(Match) -> <<"<", Match/binary, ">">> end,
+      'Elixir.String':replace(Subject, Pattern, Fun, Options).
+
+    upcase(String) -> 'Elixir.String':upcase(String, ascii).
+    """
+
+    count = 50_000
+    letters = String.duplicate("aB", div(count, 2))
+    subject = String.duplicate("ab", count)
+
+    calls = [
+      downcase: [letters],
+      replace: [subject, "b", "xy", []],
+      replace: [subject, "b", "xy", [global: true]],
+      replace: [subject, "b", "xy", [global: false]],
+      replace: [String.duplicate("a-B-", div(count, 2)), ["a", "B"], "xy", []],
+      replace_fun: [subject, "b", []],
+      upcase: [letters]
+    ]
+
+    modules = [:binary, :lists, IO, Keyword, String]
+    assert_pausable_code_runs_like_beam(source, calls, modules, tmp_dir)
+  end
+
   # String is compiled, and the functions of String.Unicode with the tables are hand ports, as in a
   # build. The characters from U+20000 up have no case. contexts/2 puts each character between a letter
   # and a sigma, then between a sigma and a letter. Takes several seconds, and much longer on a slow CI
@@ -1531,12 +1616,15 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     last = 0x1FFFF
     modes = [:default, :ascii, :greek, :turkic]
 
-    # The :ascii mode of Elixir recurses once for each character, which overflows the JS stack.
-    # TODO: in #2304, use the same characters for it.
     character_calls =
-      for function <- [:downcase, :upcase], mode <- modes do
-        {:characters, [function, if(mode == :ascii, do: 0xFF, else: last), mode]}
+      for function <- [:downcase, :upcase], mode <- modes -- [:ascii] do
+        {:characters, [function, last, mode]}
       end
+
+    # The :ascii mode of Elixir recurses once for each byte, which overflows the JS stack in plain
+    # functions, so these run only as pausable code.
+    ascii_character_calls =
+      for function <- [:downcase, :upcase], do: {:characters, [function, last, :ascii]}
 
     strings = [
       "",
@@ -1592,12 +1680,15 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     }
     """
 
-    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
-      other_modules: other_modules,
-      ported: ported,
-      setup_js: setup_js,
-      timeout: 120_000
-    )
+    opts = [other_modules: other_modules, ported: ported, setup_js: setup_js, timeout: 120_000]
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, opts)
+
+    binary = BytecodeRunner.compile_erlang(source)
+    pausable_opts = Keyword.put(opts, :pausable, :listed)
+
+    assert BytecodeRunner.run_js(binary, ascii_character_calls, tmp_dir, pausable_opts) ==
+             BytecodeRunner.run_beam(binary, ascii_character_calls)
   end
 
   # The functions of Elixir that replaced hand-written ports. An app env with a value isn't tested, since

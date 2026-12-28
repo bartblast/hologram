@@ -121,6 +121,9 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
       <button $click="callback_enum_reduce"> Callback Enum.reduce </button>
     </p>
     <p>
+      <button $click="callback_enum_sort_by"> Callback Enum.sort_by </button>
+    </p>
+    <p>
       <button $click="callback_js_in_waiting_action"> Callback JS in waiting action </button>
     </p>
     <p>
@@ -410,6 +413,12 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
 
   def action(:callback_enum_reduce, _params, component) do
     result = Enum.reduce([1, 2, 3], 100, fn x, acc -> await_sum(x, acc) end)
+
+    put_state(component, :result, result)
+  end
+
+  def action(:callback_enum_sort_by, _params, component) do
+    result = Enum.sort_by([2, 3, 1], fn x -> await_sum(-x, 10) end)
 
     put_state(component, :result, result)
   end
