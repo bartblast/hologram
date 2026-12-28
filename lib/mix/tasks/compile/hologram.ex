@@ -112,8 +112,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   in one env leaves the bundles another env serves alone.
 
   `mix clean` empties the build dir of every env, also with `--only`, so the next compile in each of
-  them is a full one. The esbuild binary, which is beside the build dir, stays: it isn't built from
-  the app's code. `mix clean --deps` removes it.
+  them is a full one. With `MIX_BUILD_PATH` set, it empties only the one in that path. The esbuild
+  binary, which is beside the build dir, stays: it isn't built from the app's code.
+  `mix clean --deps` removes it.
 
   ## Telemetry
 
@@ -193,13 +194,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   # clean every env. So with --only test the other envs' Hologram builds go too: each of them needs
   # one full build, and a server running in such an env has no bundles until its next compile.
   def clean do
-    # The way Mix.Tasks.Clean finds the app's build dirs. Reflection.build_dir/0 knows only the env of
-    # this VM.
-    Mix.Project.build_path()
-    |> Path.dirname()
-    |> Path.join("*/lib/hologram/priv")
-    |> Path.wildcard()
-    |> Enum.each(&clean_build_dir/1)
+    Enum.each(list_build_dirs(), &clean_build_dir/1)
 
     # Not Cache.reset/0: the modules of this VM's last compile are still loaded, and the next one has
     # to know that (see unload_replaced_modules/3).
@@ -2504,6 +2499,27 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   defp held_impls_changed?(_kept_data_layer, _kept_pages, _kept_walks, _new_impls), do: true
+
+  # Hologram's build dir of every env, found the way Mix.Tasks.Clean finds the app's.
+  # Reflection.build_dir/0 knows only the env of this VM. With MIX_BUILD_PATH every env builds into
+  # that path, and the ones beside it can be other projects', whose Hologram build dirs have the same
+  # name.
+  defp list_build_dirs do
+    build_path = Mix.Project.build_path()
+
+    envs_path =
+      if System.get_env("MIX_BUILD_PATH") do
+        build_path
+      else
+        build_path
+        |> Path.dirname()
+        |> Path.join("*")
+      end
+
+    envs_path
+    |> Path.join("lib/hologram/priv")
+    |> Path.wildcard()
+  end
 
   # The changed modules that are an entity type now or were one before this compile.
   defp list_changed_entity_types(

@@ -3102,6 +3102,33 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert Enum.filter(kept_paths, &File.exists?/1) == kept_paths
     end
 
+    test "keeps the builds beside the path MIX_BUILD_PATH names", %{build_path: build_path} do
+      [build_file_path, other_build_file_path] =
+        for dir <- ["app_a", "app_b"] do
+          file_path = Path.join([build_path, dir, "lib", "hologram", "priv", "dummy.txt"])
+          FileUtils.write_p!(file_path, "dummy")
+
+          file_path
+        end
+
+      original_build_path = System.get_env("MIX_BUILD_PATH")
+
+      on_exit(fn ->
+        if original_build_path do
+          System.put_env("MIX_BUILD_PATH", original_build_path)
+        else
+          System.delete_env("MIX_BUILD_PATH")
+        end
+      end)
+
+      System.put_env("MIX_BUILD_PATH", Path.join(build_path, "app_a"))
+
+      in_app_with_build_path(build_path, &clean/0)
+
+      refute File.exists?(build_file_path)
+      assert File.exists?(other_build_file_path)
+    end
+
     test "does nothing when there's no build dir", %{build_path: build_path} do
       in_app_with_build_path(build_path, &clean/0)
 
