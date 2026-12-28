@@ -925,6 +925,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
     pausable?
   end
 
+  # Puts a file into Hologram's build dir in each of the given dirs. Returns the files' paths.
+  defp write_build_files(root_path, dirs) do
+    for dir <- dirs do
+      file_path = Path.join([root_path, dir, "lib", "hologram", "priv", "dummy.txt"])
+      FileUtils.write_p!(file_path, "dummy")
+
+      file_path
+    end
+  end
+
   # Writes the BEAM file of the given module with the given definition of run/1.
   defp write_erlang_beam(module \\ @erlang_module, run_function) do
     binary =
@@ -1361,6 +1371,20 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # How many chunk bundles the last compile left.
   defp num_chunk_bundles do
     map_size(cache_state().chunks.bundle_infos)
+  end
+
+  defp put_build_path_env(build_path) do
+    original_build_path = System.get_env("MIX_BUILD_PATH")
+
+    on_exit(fn ->
+      if original_build_path do
+        System.put_env("MIX_BUILD_PATH", original_build_path)
+      else
+        System.delete_env("MIX_BUILD_PATH")
+      end
+    end)
+
+    System.put_env("MIX_BUILD_PATH", build_path)
   end
 
   # Puts the kept chunk bundle that carries the chunk-only implementation under another digest,
@@ -3141,27 +3165,33 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "keeps the builds beside the path MIX_BUILD_PATH names", %{build_path: build_path} do
-      [build_file_path, other_build_file_path] =
-        for dir <- ["app_a", "app_b"] do
-          file_path = Path.join([build_path, dir, "lib", "hologram", "priv", "dummy.txt"])
-          FileUtils.write_p!(file_path, "dummy")
-
-          file_path
-        end
-
-      original_build_path = System.get_env("MIX_BUILD_PATH")
-
-      on_exit(fn ->
-        if original_build_path do
-          System.put_env("MIX_BUILD_PATH", original_build_path)
-        else
-          System.delete_env("MIX_BUILD_PATH")
-        end
-      end)
-
-      System.put_env("MIX_BUILD_PATH", Path.join(build_path, "app_a"))
+      [build_file_path, other_build_file_path] = write_build_files(build_path, ["app_a", "app_b"])
+      put_build_path_env(Path.join(build_path, "app_a"))
 
       in_app_with_build_path(build_path, &clean/0)
+
+      refute File.exists?(build_file_path)
+      assert File.exists?(other_build_file_path)
+    end
+
+    # As a wildcard, app[1] matches app1.
+    test "takes the path MIX_BUILD_PATH names literally", %{build_path: build_path} do
+      [build_file_path, other_build_file_path] = write_build_files(build_path, ["app[1]", "app1"])
+      put_build_path_env(Path.join(build_path, "app[1]"))
+
+      in_app_with_build_path(build_path, &clean/0)
+
+      refute File.exists?(build_file_path)
+      assert File.exists?(other_build_file_path)
+    end
+
+    test "takes the build root literally", %{build_path: build_path} do
+      [build_file_path, other_build_file_path] =
+        write_build_files(build_path, ["root[1]/dev", "root1/dev"])
+
+      build_path
+      |> Path.join("root[1]")
+      |> in_app_with_build_path(&clean/0)
 
       refute File.exists?(build_file_path)
       assert File.exists?(other_build_file_path)

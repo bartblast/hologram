@@ -2521,18 +2521,22 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp list_build_dirs do
     build_path = Mix.Project.build_path()
 
-    envs_path =
+    # Not Path.wildcard/1, which reads characters like brackets in the path as a pattern.
+    build_paths =
       if System.get_env("MIX_BUILD_PATH") do
-        build_path
+        [build_path]
       else
-        build_path
-        |> Path.dirname()
-        |> Path.join("*")
+        build_root = Path.dirname(build_path)
+
+        case File.ls(build_root) do
+          {:ok, env_dirs} -> Enum.map(env_dirs, &Path.join(build_root, &1))
+          {:error, :enoent} -> []
+        end
       end
 
-    envs_path
-    |> Path.join("lib/hologram/priv")
-    |> Path.wildcard()
+    build_paths
+    |> Enum.map(&Path.join(&1, "lib/hologram/priv"))
+    |> Enum.filter(&File.dir?/1)
   end
 
   # The changed modules that are an entity type now or were one before this compile.
