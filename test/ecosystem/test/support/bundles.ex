@@ -1,9 +1,22 @@
 defmodule HologramEcosystemTests.Bundles do
   # Reads the JavaScript bundles the compiler wrote for the app, for the tests of what each holds.
 
+  alias Hologram.Assets.ChunkRegistry
   alias Hologram.Assets.PageDigestRegistry
   alias Hologram.Reflection
   alias Hologram.Router.Helpers, as: RouterHelpers
+
+  # The digests of the chunk bundles that load only for the exception/1 or the blame/2 of an exception
+  # type, and for no struct type or page.
+  def callback_chunk_digests do
+    {callback_entries, other_entries} =
+      ChunkRegistry.ets_table_name()
+      |> :ets.tab2list()
+      |> Enum.filter(&match?({{_kind, _module}, _digests}, &1))
+      |> Enum.split_with(fn {{kind, _module}, _digests} -> kind in [:exception, :blame] end)
+
+    list_digests(callback_entries) -- list_digests(other_entries)
+  end
 
   # The content of the chunk bundle with the given digest.
   def chunk(digest) do
@@ -87,5 +100,11 @@ defmodule HologramEcosystemTests.Bundles do
   # to.
   defp bundle_file_path(bundle_url) do
     Path.join(Reflection.bundles_dir(), Path.basename(bundle_url))
+  end
+
+  defp list_digests(registry_entries) do
+    registry_entries
+    |> Enum.flat_map(fn {_key, digests} -> digests end)
+    |> Enum.uniq()
   end
 end

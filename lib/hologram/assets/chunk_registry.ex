@@ -97,7 +97,6 @@ defmodule Hologram.Assets.ChunkRegistry do
   """
   @spec lookup_term(term) :: [String.t()]
   def lookup_term(term) do
-    plt = plt(impl().ets_table_name())
     {named_modules, held_modules} = collect_modules(term, {MapSet.new(), MapSet.new()})
 
     named_keys = Enum.flat_map(named_modules, &[{:type, &1}, {:blame, &1}])
@@ -105,7 +104,7 @@ defmodule Hologram.Assets.ChunkRegistry do
 
     named_keys
     |> Enum.concat(held_keys)
-    |> Enum.flat_map(&lookup_digests(plt, &1))
+    |> Enum.flat_map(&lookup_digests/1)
     |> Enum.uniq()
     |> Enum.sort()
   end
@@ -116,9 +115,7 @@ defmodule Hologram.Assets.ChunkRegistry do
   """
   @spec lookup_type(module) :: [String.t()]
   def lookup_type(type) do
-    impl().ets_table_name()
-    |> plt()
-    |> lookup_digests({:type, type})
+    lookup_digests({:type, type})
   end
 
   @doc """
@@ -202,7 +199,9 @@ defmodule Hologram.Assets.ChunkRegistry do
     Application.get_env(:hologram, :chunk_registry_impl, __MODULE__)
   end
 
-  defp lookup_digests(plt, key) do
+  defp lookup_digests(key) do
+    plt = plt(impl().ets_table_name())
+
     case PLT.get(plt, key) do
       {:ok, digests} -> digests
       :error -> []
