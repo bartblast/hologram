@@ -39,6 +39,16 @@ import {
 
 import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
 
+// The AST nodes of the groups whose content a possessive repeat matches directly. An
+// atomic group is one of them, since the repeat drops the choices of each round anyway.
+const GROUP_TYPES = new Set([
+  "atomicGroup",
+  "branchResetGroup",
+  "group",
+  "nonCapturingGroup",
+  "optionGroup",
+]);
+
 // The AST nodes that match one character, or one cluster or newline sequence, always
 // in the same way. PCRE2 repeats them without a group.
 const SINGLE_CHARACTER_TYPES = new Set([
@@ -1476,6 +1486,125 @@ export default class RegexInterpreter {
     }
   }
 
+  // Matches a possessive repeat of anything longer than one character, which never
+  // gives back a round. Like in PCRE2, it's an atomic group around the greedy repeat,
+  // but without a maximum the rounds past the required ones run in a loop, which
+  // needs no atomic group of its own. A lookaround never runs in a loop.
+  static #matchPossessiveRepeat(node, state, position, continuation) {
+    const {item, max, min} = node;
+    const isLookaround = item.type === "lookaround";
+    const isLoop = max === null && !isLookaround;
+
+    // PCRE2 ignores a quantifier on a group that's never entered, since its condition
+    // is always false and it has no other branch
+    if (
+      item.type === "conditional" &&
+      item.no === null &&
+      ["define", "version"].includes(item.condition.kind) &&
+      !$.#conditionHolds(item.condition, state)
+    ) {
+      return $.#continueAt(state, position, continuation);
+    }
+
+    const matchRounds = (requiredCount, canStop, roundsContinuation) =>
+      $.#matchRepetitions(
+        {...node, max: requiredCount, min: requiredCount},
+        state,
+        position,
+        0,
+        false,
+        (loopStart) =>
+          $.#matchPossessiveRounds(
+            node,
+            state,
+            loopStart,
+            canStop,
+            roundsContinuation,
+          ),
+      );
+
+    if (isLoop && min <= 1) return matchRounds(0, min === 0, continuation);
+
+    // PCRE2 writes out the required calls in front of the loop, without an atomic
+    // group, so they can still match in another way
+    if (isLoop && item.type === "subroutine") {
+      return matchRounds(min, true, continuation);
+    }
+
+    return $.#matchAtomically(
+      (matcherContinuation) => {
+        // PCRE2 has a frame for the atomic group, unless the maximum is 0. It has
+        // one around a lookaround too, which isn't counted here.
+        if (!isLookaround && max !== 0) $.#enterFrame(state);
+
+        // The last required round is the first one of the loop
+        return isLoop
+          ? matchRounds(min - 1, false, matcherContinuation)
+          : $.#matchRepetitions(
+              node,
+              state,
+              position,
+              0,
+              false,
+              matcherContinuation,
+            );
+      },
+      state,
+      continuation,
+    );
+  }
+
+  // Matches as many rounds of a possessive repeat as it can. Each round starts from
+  // the frame around the repeat, and nothing of it but its captures is kept when it
+  // ends, so the repeat takes no more memory or depth for more rounds.
+  static #matchPossessiveRounds(node, state, position, canStop, continuation) {
+    const {shared} = state;
+    const {item} = node;
+    const {depth} = shared;
+    const entry = $.#markEntry(state);
+
+    const roundState =
+      item.type === "optionGroup" ? applyOptionSetting(state, item) : state;
+
+    const matchRound = (start, canStopAtStart) => {
+      if (canStopAtStart) $.#pushChoice(state, start, continuation);
+
+      const endRound = (end) => {
+        if (item.type === "group") {
+          $.#setCapture(state, item.number, start, end);
+        }
+
+        $.#leave(state, entry);
+        shared.depth = depth;
+
+        // An empty round would repeat forever, so it ends the repeat, but unlike in
+        // other repeats it counts and keeps its captures
+        return end === start
+          ? $.#continueAt(state, end, continuation)
+          : matchRound(end, true);
+      };
+
+      if (!GROUP_TYPES.has(item.type)) {
+        $.#enterFrame(state);
+
+        return $.#matchNode(item, state, start, endRound);
+      }
+
+      // Track the open group so (*ACCEPT) can capture it mid-content
+      if (item.type === "group") {
+        shared.openGroups = {
+          number: item.number,
+          outer: entry.openGroups,
+          start,
+        };
+      }
+
+      return $.#matchGroupContent(item.content, roundState, start, endRound);
+    };
+
+    return matchRound(position, canStop);
+  }
+
   static #matchQuantifier(node, state, position, continuation) {
     if (SINGLE_CHARACTER_TYPES.has(node.item.type)) {
       return $.#matchCharacterRepeat(node, state, position, continuation);
@@ -1485,21 +1614,8 @@ export default class RegexInterpreter {
       return $.#matchReferenceRepeat(node, state, position, continuation);
     }
 
-    // A possessive quantifier is an atomic group around the greedy quantifier
     if (node.mode === "possessive") {
-      return $.#matchAtomically(
-        (matcherContinuation) =>
-          $.#matchRepetitions(
-            node,
-            state,
-            position,
-            0,
-            false,
-            matcherContinuation,
-          ),
-        state,
-        continuation,
-      );
+      return $.#matchPossessiveRepeat(node, state, position, continuation);
     }
 
     // The ungreedy option swaps the meaning of greedy and lazy

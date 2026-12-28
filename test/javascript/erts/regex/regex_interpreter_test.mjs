@@ -144,6 +144,31 @@ describe("RegexInterpreter", () => {
       it("matches possessive quantifier and continues", () => {
         assert.deepEqual(match("a*+b", "aab"), {start: 0, end: 3});
       });
+
+      it("keeps the captures of an empty round that ends a possessive repeat", () => {
+        for (const source of ["(a|)++b", "(a*)++b"]) {
+          assert.deepEqual(
+            matchFull(source, "aaab"),
+            {start: 0, end: 4, captures: [null, {start: 3, end: 3}]},
+            source,
+          );
+        }
+      });
+
+      it("goes back into the required calls of a possessive repeat", () => {
+        assert.deepEqual(match("(a|ab)x(?1){2,}+c", "axaabc"), {
+          start: 0,
+          end: 6,
+        });
+      });
+
+      it("drops a verb in a possessive repeat once its round has ended", () => {
+        assert.deepEqual(matchFull("((*SKIP))*+ab", "bab"), {
+          start: 1,
+          end: 3,
+          captures: [null, {start: 1, end: 1}],
+        });
+      });
     });
 
     describe("backreferences", () => {
@@ -1044,6 +1069,18 @@ describe("RegexInterpreter", () => {
         ["(a)(?1)b", "aab", 4, 4],
         ["(?(?=a)a|b)", "ab", 3, 3, "a"],
         ["a(*PRUNE)(*MARK:x)b", "ab", 4, 4],
+        ["(?:ab)++$", "ababab", 6, 3],
+        ["(ab)++$", "ababab", 6, 3],
+        ["(?:ab)*+$", "ababab", 6, 3],
+        ["(?:ab|cd)++$", "abcdab", 8, 3],
+        ["(?(?=a)ab|cd)++$", "ababcd", 10, 4],
+        ["(?:ab){2,}+$", "ababab", 6, 4],
+        ["(a)(?1){2,}+$", "aaa", 7, 7],
+        ["(?(DEFINE)(a)){2,}+(?1)", "a", 3, 3],
+        ["(?(VERSION>=99.0)a)?+b", "b", 2, 2],
+        ["(?:ab){0,40}+$", "ababab", 7, 7],
+        ["(?:ab)?+ab", "abab", 4, 4],
+        ["(?:ab){0}+ab", "ab", 2, 2],
       ]) {
         it(`needs the same limits as PCRE2 for ${source}`, () => {
           const limitError = (opts) =>
@@ -1166,6 +1203,17 @@ describe("RegexInterpreter", () => {
           );
         }).timeout(10_000);
       }
+
+      // At two match frames a round, a repeat that isn't possessive exceeds the
+      // default match_limit here
+      it("matches a possessive group repeat with millions of rounds", () => {
+        const end = 12_000_000;
+
+        assert.deepEqual(
+          matchFull("(ab)++$", "ab".repeat(end / 2), {reportErrors: true}),
+          {start: 0, end, captures: [null, {start: end - 2, end}]},
+        );
+      }).timeout(30_000);
 
       it("needs the same limits as PCRE2", () => {
         const matchWith = (matchLimit, matchLimitRecursion) =>
