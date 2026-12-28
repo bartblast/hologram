@@ -1921,6 +1921,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert run_with_limit.("aaaa", "\\w+@", [:no_start_optimize]) == {:error, :match_limit}
       assert run_with_limit.("aaaa", "(*NO_START_OPT)\\w+@", []) == {:error, :match_limit}
 
+      # A limited repeat counts too
+      letters = String.duplicate("a", 60)
+      opts = [:report_errors, {:match_limit, 1_000}]
+
+      assert :re.run(letters, "(\\w{1,9}){1,9}@", opts) == :nomatch
+
+      assert run_with_limit.("aaaa", "(a?){20}@", []) == :nomatch
+
       # An anchored run doesn't look for it in a long text
       text = String.duplicate("a", 4_999)
 

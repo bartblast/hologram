@@ -4419,6 +4419,18 @@ describe("Erlang_Re", () => {
       );
       assert.deepEqual(runWithLimit("aaaa", "(*NO_START_OPT)\\w+@"), error);
 
+      // A limited repeat counts too
+      assert.deepEqual(
+        run(
+          Type.bitstring("a".repeat(60)),
+          Type.bitstring("(\\w{1,9}){1,9}@"),
+          [Type.atom("report_errors"), limitOption("match_limit", 1_000)],
+        ),
+        nomatch,
+      );
+
+      assert.deepEqual(runWithLimit("aaaa", "(a?){20}@"), nomatch);
+
       // An anchored run doesn't look for it in a long text
       const text = "a".repeat(4_999);
 
