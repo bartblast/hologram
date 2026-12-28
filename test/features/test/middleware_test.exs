@@ -8,12 +8,26 @@ defmodule HologramFeatureTests.MiddlewareTest do
   alias HologramFeatureTests.Middleware.Page16
   alias HologramFeatureTests.Middleware.Page17
   alias HologramFeatureTests.Middleware.Page18
+  alias HologramFeatureTests.Middleware.Page19
+  alias HologramFeatureTests.Middleware.Page20
   alias HologramFeatureTests.Middleware.Page3
   alias HologramFeatureTests.Middleware.Page5
   alias HologramFeatureTests.Middleware.Page6
   alias HologramFeatureTests.Middleware.Page7
   alias HologramFeatureTests.Middleware.Page8
   alias HologramFeatureTests.Middleware.Page9
+  alias HologramFeatureTestsWeb.Endpoint
+
+  # Asserts that the middleware and init/3 of page 20 got a GET request for its URL.
+  defp assert_page_request(session, raw_query) do
+    path = "/middleware/20/1"
+    url = "#{Endpoint.url()}#{path}?#{raw_query}"
+    request = inspect({:get, path, raw_query, url})
+
+    session
+    |> assert_text(css("#middleware_request"), request)
+    |> assert_text(css("#init_request"), request)
+  end
 
   describe "page middleware" do
     feature "enriches the server struct before rendering", %{session: session} do
@@ -238,6 +252,47 @@ defmodule HologramFeatureTests.MiddlewareTest do
       |> click(link("Rendered link"))
       |> assert_page(Page15, a: 4, b: "link_stash")
       |> assert_text(css("#result"), inspect(%{a: 4, b: "link_stash"}))
+    end
+  end
+
+  describe "page URL in page middleware and init/3" do
+    feature "on a full page load", %{session: session} do
+      session
+      |> visit(Page20, a: 1, b: "my value")
+      |> assert_page_request("b=my%20value")
+    end
+
+    feature "after a link click", %{session: session} do
+      session
+      |> visit(Page19)
+      |> click(link("Page link"))
+      |> assert_page(Page20, a: 1, b: "my value")
+      |> assert_page_request("b=my%20value")
+    end
+
+    feature "after put_page", %{session: session} do
+      session
+      |> visit(Page19)
+      |> click(css("#put_page"))
+      |> assert_page(Page20, a: 1, b: "my value")
+      |> assert_page_request("b=my%20value")
+    end
+
+    # Visit by explicit path: a redirect mounts a different page, so the page-module
+    # form of visit would wait for this page to mount (it never does) until it times out.
+    feature "after a redirect on a full page load", %{session: session} do
+      session
+      |> visit("/middleware/21")
+      |> assert_page(Page20, a: 1, b: "my value")
+      |> assert_page_request("b=my+value&c=undeclared")
+    end
+
+    feature "after a redirect on navigation", %{session: session} do
+      session
+      |> visit(Page19)
+      |> click(link("Redirecting link"))
+      |> assert_page(Page20, a: 1, b: "my value")
+      |> assert_page_request("b=my+value&c=undeclared")
     end
   end
 
