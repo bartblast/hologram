@@ -154,37 +154,6 @@ defmodule Hologram.Compiler.StringUnicodeTest do
       assert code_points(runs, 0x03C2) == [0x03C3]
     end
 
-    test "is_control", %{answers: %{is_control: runs}} do
-      assert answer(runs, 0x00AD) == "true"
-      assert answer(runs, ?a) == "false"
-    end
-
-    test "is_ext_pict", %{answers: %{is_ext_pict: runs}} do
-      assert answer(runs, 0x1F600) == "true"
-      assert answer(runs, ?a) == "false"
-    end
-
-    test "is_extend", %{answers: %{is_extend: runs}} do
-      assert answer(runs, 0x0301) == "true"
-      assert answer(runs, 0x200D) == "zwj"
-      assert answer(runs, ?a) == "false"
-    end
-
-    test "is_indic_consonant", %{answers: %{is_indic_consonant: runs}} do
-      assert answer(runs, 0x0995) == "true"
-      assert answer(runs, ?a) == "false"
-    end
-
-    test "is_spacing_mark, when the server's OTP has it", %{answers: answers} do
-      has_lookup? = Map.has_key?(UnicodeTables.tables(), {:is_spacing_mark, 1})
-      assert Map.has_key?(answers, :is_spacing_mark) == has_lookup?
-
-      if has_lookup? do
-        assert answer(answers.is_spacing_mark, 0x0E33) == "true"
-        assert answer(answers.is_spacing_mark, ?a) == "false"
-      end
-    end
-
     test "is_wide_cp", %{answers: %{is_wide_cp: runs}} do
       assert answer(runs, 0x1F600) == "true"
       assert answer(runs, ?a) == "false"
@@ -203,10 +172,10 @@ defmodule Hologram.Compiler.StringUnicodeTest do
 
   describe "answers/1" do
     test "leaves out the questions whose lookups are missing" do
-      tables = %{{:is_control, 1} => runs_table([{0, true}, {32, false}])}
+      tables = %{{:is_wide_cp, 1} => runs_table([{0, true}, {32, false}])}
 
       assert answers(tables) == %{
-               is_control: [{0, 31, "true"}, {32, @max_code_point, "false"}]
+               is_wide_cp: [{0, 31, "true"}, {32, @max_code_point, "false"}]
              }
     end
 

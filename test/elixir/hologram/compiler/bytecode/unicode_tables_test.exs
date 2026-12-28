@@ -13,15 +13,6 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
 
   @max_code_point 0x10FFFF
 
-  @grapheme_lookups [
-    :is_control,
-    :is_ext_pict,
-    :is_extend,
-    :is_indic_consonant,
-    :is_spacing_mark,
-    :is_wide_cp
-  ]
-
   @lv_corners [{0x1100, 0x1161}, {0x1100, 0x1175}, {0x1112, 0x1161}, {0x1112, 0x1175}]
 
   @lvt_corners [{0xAC00, 0x11A8}, {0xAC00, 0x11C2}, {0xD788, 0x11A8}, {0xD788, 0x11C2}]
@@ -163,15 +154,15 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
     test "raises on a value that doesn't fit the function's shape and leaves no copy loaded" do
       text = """
       -module(unicode_util).
-      -export([is_control/1]).
-      is_control(_) -> 42.
+      -export([is_wide_cp/1]).
+      is_wide_cp(_) -> 42.
       """
 
       forms = :merl.quote(1, String.to_charlist(text))
       {:ok, :unicode_util, binary} = :compile.forms(forms, [:binary])
 
       assert_raise ArgumentError,
-                   "is_control/1 gives 42 for 0, which doesn't fit its boolean shape",
+                   "is_wide_cp/1 gives 42 for 0, which doesn't fit its boolean shape",
                    fn -> build(binary) end
 
       refute :code.is_loaded(:holo_uu_tabs)
@@ -212,12 +203,9 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
     test "each lookup" do
       assert function_js({:case_table, 1}) == "return unicode.caseTable(x0);\n"
       assert function_js({:compose_pair, 2}) == "return unicode.composePair(x0, x1);\n"
+      assert function_js({:is_wide_cp, 1}) == ~s'return unicode.is("is_wide_cp", x0);\n'
       assert function_js({:lookup_category, 1}) == "return unicode.lookupCategory(x0);\n"
       assert function_js({:unicode_table, 1}) == "return unicode.unicodeTable(x0);\n"
-
-      for name <- @grapheme_lookups do
-        assert function_js({name, 1}) == ~s'return unicode.is("#{name}", x0);\n'
-      end
     end
 
     test "raises for a function that isn't a table lookup" do
@@ -241,14 +229,9 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
              ]
 
       assert fields(compose_pair: 2) == [:compose, :unassigned]
+      assert fields(is_wide_cp: 1) == [:is_wide_cp]
       assert fields(lookup_category: 1) == [:categories, :category, :unassigned]
       assert fields(unicode_table: 1) == [:canonical, :ccc, :compat, :unassigned]
-    end
-
-    test "only its own field for a grapheme lookup", %{tables: tables} do
-      for name <- @grapheme_lookups, Map.has_key?(tables, {name, 1}) do
-        assert fields([{name, 1}]) == [name]
-      end
     end
 
     test "the tags of compatibility decompositions only for unicode_table/1 with lookup/1" do
@@ -284,9 +267,9 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
 
     test "only the ones the given functions have", %{binary: binary} do
       beam_file = BeamFile.read(binary)
-      functions = Enum.filter(beam_file.functions, &(&1.name in [:gc, :is_control]))
+      functions = Enum.filter(beam_file.functions, &(&1.name in [:gc, :is_wide_cp]))
 
-      assert lookups(%{beam_file | functions: functions}) == MapSet.new(is_control: 1)
+      assert lookups(%{beam_file | functions: functions}) == MapSet.new(is_wide_cp: 1)
     end
 
     test "none for :unicode_util without the table lookups", %{binary: binary} do
@@ -300,8 +283,8 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
       binary =
         compile_erlang("""
         -module(unicode_util).
-        -export([is_control/1]).
-        is_control(_) -> true.
+        -export([is_wide_cp/1]).
+        is_wide_cp(_) -> true.
         """)
 
       assert lookups(BeamFile.read(binary)) == MapSet.new()
@@ -391,7 +374,13 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
     test "a module with only some functions", %{binary: binary, tmp_dir: tmp_dir} do
       beam_file = BeamFile.read(binary)
       functions = MapSet.new(nfd: 1, uppercase: 1)
-      js = Bytecode.compile(beam_file, Bytecode.families(), functions: functions)
+
+      # As in a build, gc/1 is the hand port. The compiled one can call lookup/1.
+      js =
+        Bytecode.compile(beam_file, Bytecode.families(),
+          functions: functions,
+          skip: MapSet.new(gc: 1)
+        )
 
       assert [instance_js] = Regex.run(~r/^const unicode = .*$/m, js)
       assert instance_js =~ "canonical:"
@@ -401,7 +390,10 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
 
       calls = [{:nfd, [[0xE9, ?a]]}, {:nfd, [[0xAC01]]}, {:uppercase, [[?a, 0xDF]]}]
 
-      assert_same_as_beam(binary, calls, tmp_dir, functions: functions)
+      assert_same_as_beam(binary, calls, tmp_dir,
+        functions: functions,
+        ported: [{:unicode_util, :gc, 1}]
+      )
     end
 
     test "a module without a lookup", %{binary: binary} do
@@ -431,32 +423,19 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTablesTest do
   end
 
   describe "tables/0" do
-    test "has a table for every lookup the module defines", %{tables: tables} do
-      exports = @copy_module.module_info(:exports)
-
-      expected =
-        Enum.filter(
-          [
-            case_table: 1,
-            compose_pair: 2,
-            is_control: 1,
-            is_ext_pict: 1,
-            is_extend: 1,
-            is_indic_consonant: 1,
-            is_spacing_mark: 1,
-            is_wide_cp: 1,
-            lookup_category: 1,
-            unicode_table: 1
-          ],
-          &(&1 in exports)
-        )
-
+    test "has a table for every lookup", %{tables: tables} do
       functions =
         tables
         |> Map.keys()
         |> Enum.sort()
 
-      assert functions == expected
+      assert functions == [
+               case_table: 1,
+               compose_pair: 2,
+               is_wide_cp: 1,
+               lookup_category: 1,
+               unicode_table: 1
+             ]
     end
 
     test "each unary table gives the copy's value at every code point", %{tables: tables} do

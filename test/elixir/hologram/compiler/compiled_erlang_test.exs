@@ -32,11 +32,6 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   @table_functions [
     case_table: 1,
     compose_pair: 2,
-    is_control: 1,
-    is_ext_pict: 1,
-    is_extend: 1,
-    is_indic_consonant: 1,
-    is_spacing_mark: 1,
     is_wide_cp: 1,
     lookup_category: 1,
     unicode_table: 1
@@ -1398,13 +1393,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     test "the table lookups of :unicode_util are compiled and call nothing" do
       info = info(:unicode_util, @erlang_js_dir)
 
-      table_functions =
-        Enum.filter(@table_functions, &(MapSet.member?(info.skipped, &1) or compiled?(info, &1)))
-
-      # is_spacing_mark/1 is new in OTP 29.2.
-      assert (@table_functions -- table_functions) in [[], [is_spacing_mark: 1]]
-
-      for function <- table_functions do
+      for function <- @table_functions do
         assert info.compiled[function] == MapSet.new()
         assert info.pause_targets[function] == MapSet.new()
       end
