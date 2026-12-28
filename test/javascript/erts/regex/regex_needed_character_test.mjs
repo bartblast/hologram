@@ -44,12 +44,20 @@ describe("RegexNeededCharacter", () => {
       assert.equal(needed("a+[b]"), "b");
     });
 
-    it("finds nothing in a pattern without an unlimited repeat before the character", () => {
+    it("counts a limited repeat that can vary in length", () => {
+      assert.equal(needed("a?b"), "b");
+      assert.equal(needed("a??b"), "b");
+      assert.equal(needed("a{1,9}b"), "b");
+      assert.equal(needed("(a?){20}b"), "b");
+      assert.equal(needed("(\\w{1,9}){1,9}@"), "@");
+    });
+
+    it("finds nothing in a pattern without a repeat that can vary before the character", () => {
       assert.isNull(needed("ab"));
       assert.isNull(needed("ab+"));
       assert.isNull(needed("(?:ab+)+"));
-      assert.isNull(needed("a{1,9}b"));
-      assert.isNull(needed("a?b"));
+      assert.isNull(needed("a{9}b"));
+      assert.isNull(needed("(?:a{2}){3}b"));
     });
 
     it("counts a repeat in a part that a match can go without", () => {

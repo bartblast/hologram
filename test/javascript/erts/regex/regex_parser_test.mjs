@@ -1894,6 +1894,7 @@ describe("RegexParser", () => {
         assert.deepStrictEqual(
           RegexParser.parse("a[[:<:]]?b"),
           concat(
+            needed("b"),
             lit("a"),
             {type: "anchor", kind: "wordBoundary"},
             quant(0, 1, "greedy", {

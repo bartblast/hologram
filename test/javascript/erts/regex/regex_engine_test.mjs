@@ -96,6 +96,71 @@ describe("RegexEngine", () => {
       assert.isTrue(RegexEngine.charDataToText(charData) === expected);
     });
 
+    it("joins a character split between binaries", () => {
+      const first = Bitstring.fromBytes([0xc3]);
+      const second = Bitstring.fromBytes([0xa9]);
+
+      const calls = [
+        [Type.list([first, second]), "é"],
+        [Type.list([first, Type.list(), Type.bitstring(""), second]), "é"],
+        [Type.list([Type.list([first]), Type.list([second])]), "é"],
+        [Type.improperList([first, second]), "é"],
+        [Type.improperList([Type.list([first]), second]), "é"],
+        [
+          Type.list([
+            Bitstring.fromBytes([0xe2]),
+            Bitstring.fromBytes([0x82]),
+            Bitstring.fromBytes([0xac]),
+          ]),
+          "€",
+        ],
+        [
+          Type.list([
+            Bitstring.fromBytes([0xf0]),
+            Bitstring.fromBytes([0x9f]),
+            Type.list([Bitstring.fromBytes([0x98])]),
+            Bitstring.fromBytes([0x80]),
+          ]),
+          "😀",
+        ],
+        [
+          Type.list([
+            Type.bitstring("a"),
+            first,
+            Bitstring.fromBytes([0xa9, 0x62, 0xc3]),
+            second,
+            Type.bitstring("c"),
+            Type.integer(233),
+            first,
+            second,
+          ]),
+          "aébécéé",
+        ],
+      ];
+
+      for (const [charData, expected] of calls) {
+        assert.equal(RegexEngine.charDataToText(charData), expected);
+      }
+    });
+
+    it("returns null on a character that the binaries don't complete", () => {
+      const first = Bitstring.fromBytes([0xc3]);
+      const second = Bitstring.fromBytes([0xa9]);
+
+      const calls = [
+        Type.list([first]),
+        Type.list([first, Type.integer(0xa9)]),
+        Type.list([first, Type.integer(0xa9), second]),
+        Type.list([first, Type.bitstring("a")]),
+        Type.list([first, Type.bitstring([1])]),
+        Type.improperList([first, Type.bitstring([1])]),
+      ];
+
+      for (const charData of calls) {
+        assert.isNull(RegexEngine.charDataToText(charData));
+      }
+    });
+
     it("returns null on an invalid code point at the bottom of deeply nested char data", () => {
       const charData = deepIolistFixture({
         leaf: Type.list([Type.integer(0xd800)]),

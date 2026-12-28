@@ -263,6 +263,25 @@ describe("Erlang_Re", () => {
       assertOkResult(result, 0, 1, 0);
     });
 
+    it("joins a character split between the binaries of a list pattern in unicode mode", () => {
+      const pattern = Type.list([
+        Bitstring.fromBytes([195]),
+        Bitstring.fromBytes([169]),
+      ]);
+
+      const result = compileWithOpts(pattern, [Type.atom("unicode")]);
+
+      assertOkResult(result, 0, 1, 0);
+
+      const runResult = Erlang_Re["run/3"](
+        Type.bitstring("é"),
+        Type.tupleGet(result, 1),
+        Type.list(),
+      );
+
+      assertMatchResult(runResult, [[0, 2]]);
+    });
+
     it("sets the use_crlf flag with a crlf newline option", () => {
       const result = compileWithOpts(Type.bitstring("ab"), [
         Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
@@ -2250,6 +2269,27 @@ describe("Erlang_Re", () => {
       assertMatchResult(result, [[2, 1]]);
     });
 
+    it("joins a character split between the binaries of a list", () => {
+      const split = Type.list([
+        Bitstring.fromBytes([195]),
+        Bitstring.fromBytes([169]),
+      ]);
+
+      const unicode = Type.atom("unicode");
+
+      const calls = [
+        [split, Type.bitstring("é"), [unicode]],
+        [split, compilePattern("é", [unicode]), []],
+        [split, Type.bitstring("(*UTF)é"), []],
+        [Type.bitstring("é"), split, [unicode]],
+        [split, split, [unicode]],
+      ];
+
+      for (const [subject, pattern, opts] of calls) {
+        assertMatchResult(run(subject, pattern, opts), [[0, 2]]);
+      }
+    });
+
     it("caseless unicode matches a literal across a folding class", () => {
       // The subject is long s, which folds together with S and s
       const result = run(Type.bitstring("ſ"), Type.bitstring("s"), [
@@ -2742,6 +2782,104 @@ describe("Erlang_Re", () => {
       assert.deepEqual(result, matchTuple([Type.list([Type.integer(233)])]));
     });
 
+    it("returns bytes with the list type when only a UTF verb turns unicode mode on", () => {
+      const compiled = compilePattern("(*UTF)é");
+      const global = Type.atom("global");
+
+      const byteList = (bytes) =>
+        Type.list(bytes.map((byte) => Type.integer(byte)));
+
+      const assertCaptured = (subject, pattern, opts, expected) => {
+        const result = run(subject, pattern, [
+          captureOption(Type.atom("all"), "list"),
+          ...opts,
+        ]);
+
+        assert.deepEqual(result, matchTuple(expected));
+      };
+
+      assertCaptured(
+        Type.bitstring("aé😀"),
+        Type.bitstring("(*UTF)é(.)"),
+        [],
+        [
+          byteList([195, 169, 240, 159, 152, 128]),
+          byteList([240, 159, 152, 128]),
+        ],
+      );
+
+      assertCaptured(Type.bitstring("é"), compiled, [], [byteList([195, 169])]);
+
+      assertCaptured(
+        Type.list([Type.bitstring("a"), Type.bitstring("é")]),
+        Type.bitstring("(*UTF)é"),
+        [],
+        [byteList([195, 169])],
+      );
+
+      for (const pattern of [Type.bitstring("(*UTF)é"), compiled]) {
+        assertCaptured(
+          Type.bitstring("éaé"),
+          pattern,
+          [global],
+          [
+            Type.list([byteList([195, 169])]),
+            Type.list([byteList([195, 169])]),
+          ],
+        );
+      }
+
+      assertCaptured(
+        Type.bitstring("é"),
+        Type.bitstring("(*UTF)\\C"),
+        [],
+        [byteList([195])],
+      );
+
+      assertCaptured(
+        Type.bitstring("é"),
+        Type.bitstring("(*UTF)\\C"),
+        [global],
+        [Type.list([byteList([195])]), Type.list([byteList([169])])],
+      );
+
+      assertCaptured(
+        Type.bitstring("aéb"),
+        Type.bitstring("(*UTF)(a\\C)(\\Cb)"),
+        [],
+        [
+          byteList([97, 195, 169, 98]),
+          byteList([97, 195]),
+          byteList([169, 98]),
+        ],
+      );
+    });
+
+    it("returns code points with the list type when a UTF verb is given with the unicode option", () => {
+      const capture = captureOption(Type.atom("all"), "list");
+      const compiled = compilePattern("(*UTF)é", [Type.atom("unicode")]);
+      const expected = Type.list([Type.integer(233)]);
+      const subject = Type.bitstring("é");
+
+      assert.deepEqual(
+        run(subject, compiled, [capture]),
+        matchTuple([expected]),
+      );
+
+      assert.deepEqual(
+        run(subject, compiled, [Type.atom("global"), capture]),
+        matchTuple([Type.list([expected])]),
+      );
+
+      assert.deepEqual(
+        run(subject, Type.bitstring("(*UTF)é"), [
+          Type.atom("unicode"),
+          capture,
+        ]),
+        matchTuple([expected]),
+      );
+    });
+
     it("captures only the full match with the first spec", () => {
       const result = run(Type.bitstring("abbc"), Type.bitstring("a(b+)"), [
         captureOption(Type.atom("first")),
@@ -2912,6 +3050,65 @@ describe("Erlang_Re", () => {
       assertMatchResult(result, [[1, 2]]);
     });
 
+    it("reads a group name given as a list as bytes", () => {
+      const assertCaptured = (name, expected) => {
+        const result = run(Type.bitstring("a"), Type.bitstring("(?<é>a)"), [
+          Type.atom("unicode"),
+          captureOption(Type.list([name]), "binary"),
+        ]);
+
+        assert.deepEqual(result, matchTuple([Type.bitstring(expected)]));
+      };
+
+      const integers = (...values) =>
+        values.map((value) => Type.integer(value));
+
+      const first = Bitstring.fromBytes([195]);
+      const second = Bitstring.fromBytes([169]);
+
+      assertCaptured(Type.list(integers(195, 169)), "a");
+      assertCaptured(Type.list([first, Type.integer(169)]), "a");
+      assertCaptured(Type.list([first, second]), "a");
+      assertCaptured(Type.improperList([Type.integer(195), second]), "a");
+      assertCaptured(Type.list([first]), "");
+      assertCaptured(Type.list(integers(233)), "");
+      assertCaptured(Type.list([Type.list()]), "");
+    });
+
+    it("cuts a group name given as a binary or an atom at the first zero byte", () => {
+      const assertCaptured = (name, expected) => {
+        const result = run(Type.bitstring("a"), Type.bitstring("(?<é>a)"), [
+          Type.atom("unicode"),
+          captureOption(Type.list([name]), "binary"),
+        ]);
+
+        assert.deepEqual(result, matchTuple([Type.bitstring(expected)]));
+      };
+
+      assertCaptured(Bitstring.fromBytes([195, 169, 0, 98]), "a");
+      assertCaptured(Bitstring.fromBytes([195, 169, 0, 255]), "a");
+      assertCaptured(Bitstring.fromBytes([0, 195, 169]), "");
+      assertCaptured(Type.atom("é\0b"), "a");
+      assertCaptured(Type.atom("\0é"), "");
+    });
+
+    it("cuts a group name given as a list at the first zero byte", () => {
+      const assertCaptured = (bytes, expected) => {
+        const name = Type.list(bytes.map((byte) => Type.integer(byte)));
+
+        const result = run(Type.bitstring("a"), Type.bitstring("(?<é>a)"), [
+          Type.atom("unicode"),
+          captureOption(Type.list([name]), "binary"),
+        ]);
+
+        assert.deepEqual(result, matchTuple([Type.bitstring(expected)]));
+      };
+
+      assertCaptured([195, 169, 0, 98], "a");
+      assertCaptured([195, 169, 0, 255], "a");
+      assertCaptured([0, 195, 169], "");
+    });
+
     it("treats an unknown group name as unset", () => {
       const result = run(Type.bitstring("abbc"), Type.bitstring("(?<foo>b+)"), [
         captureOption(Type.list([Type.atom("bar")]), "binary"),
@@ -2969,6 +3166,107 @@ describe("Erlang_Re", () => {
       const result = run(Type.bitstring("a"), Type.bitstring("a"), [
         captureOption(Type.atom("none")),
         captureOption(Type.atom("first")),
+      ]);
+
+      assertMatchResult(result, [[0, 1]]);
+    });
+
+    it("keeps the capture type of an earlier capture option in a global run", () => {
+      const all = Type.atom("all");
+      const first = Type.atom("first");
+
+      const assertCaptured = (captureOptions, expected) => {
+        const result = run(Type.bitstring("ab"), Type.bitstring("a"), [
+          Type.atom("global"),
+          ...captureOptions,
+        ]);
+
+        assert.deepEqual(result, matchTuple([Type.list([expected])]));
+      };
+
+      assertCaptured(
+        [captureOption(all, "list"), captureOption(all)],
+        Type.charlist("a"),
+      );
+
+      assertCaptured(
+        [
+          captureOption(all, "binary"),
+          captureOption(first),
+          captureOption(all),
+        ],
+        Bitstring.fromBytes([97]),
+      );
+
+      assertCaptured(
+        [
+          captureOption(all, "binary"),
+          captureOption(all, "list"),
+          captureOption(first),
+        ],
+        Type.charlist("a"),
+      );
+
+      assertCaptured(
+        [
+          captureOption(all, "binary"),
+          captureOption(first, "index"),
+          captureOption(all),
+        ],
+        Type.tuple([Type.integer(0), Type.integer(1)]),
+      );
+    });
+
+    it("keeps the capture type of an earlier capture option with char data in unicode mode", () => {
+      const unicode = Type.atom("unicode");
+      const typed = captureOption(Type.atom("all"), "binary");
+      const untyped = captureOption(Type.atom("all"));
+
+      const compiled = compilePattern("a", [unicode]);
+
+      const calls = [
+        [Type.charlist("ab"), Type.bitstring("a"), [unicode, typed, untyped]],
+        [Type.bitstring("ab"), Type.charlist("a"), [unicode, typed, untyped]],
+        [Type.charlist("ab"), compiled, [typed, untyped]],
+        [
+          Type.charlist("ab"),
+          Type.bitstring("a"),
+          [unicode, captureOption(Type.atom("bogus"), "binary"), untyped],
+        ],
+      ];
+
+      for (const [subject, pattern, opts] of calls) {
+        assert.deepEqual(
+          run(subject, pattern, opts),
+          matchTuple([Type.bitstring("a")]),
+        );
+      }
+    });
+
+    it("ignores the capture type of an earlier capture option in other runs", () => {
+      const unicode = Type.atom("unicode");
+      const typed = captureOption(Type.atom("all"), "list");
+      const untyped = captureOption(Type.atom("all"));
+
+      const compiled = compilePattern("a", [unicode]);
+
+      const calls = [
+        [Type.bitstring("ab"), Type.bitstring("a"), [typed, untyped]],
+        [Type.charlist("ab"), Type.bitstring("a"), [typed, untyped]],
+        [Type.bitstring("ab"), Type.bitstring("a"), [unicode, typed, untyped]],
+        [Type.bitstring("ab"), compiled, [typed, untyped]],
+      ];
+
+      for (const [subject, pattern, opts] of calls) {
+        assertMatchResult(run(subject, pattern, opts), [[0, 1]]);
+      }
+    });
+
+    it("takes a bad capture type of an earlier capture option as index with char data in unicode mode", () => {
+      const result = run(Type.charlist("ab"), Type.bitstring("a"), [
+        Type.atom("unicode"),
+        captureOption(Type.atom("all"), "bogus"),
+        captureOption(Type.atom("all")),
       ]);
 
       assertMatchResult(result, [[0, 1]]);
@@ -3812,6 +4110,23 @@ describe("Erlang_Re", () => {
       }
     });
 
+    it("raises plain ArgumentError on a capture with a negative length with the list type when only a UTF verb turns unicode mode on", () => {
+      assertBoxedError(
+        () =>
+          run(
+            Type.bitstring("éx"),
+            Type.bitstring("(*UTF)^\\C(.*)\\1{0,3}éx"),
+            [
+              Type.atom("global"),
+              Type.atom("caseless"),
+              captureOption(Type.list([Type.integer(1)]), "list"),
+            ],
+          ),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
     it("global returns tuples for parts of characters with the list type in unicode mode", () => {
       const result = run(Type.bitstring("a😀b"), Type.bitstring("(\\C)(\\C)"), [
         Type.atom("global"),
@@ -3957,6 +4272,24 @@ describe("Erlang_Re", () => {
       ]);
 
       assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("global returns nomatch on offset beyond the subject with an invalid capture list", () => {
+      const valueSpecs = [
+        Type.list([Type.list()]),
+        Type.list([Type.integer(-1)]),
+        Type.improperList([Type.integer(1), Type.integer(2)]),
+      ];
+
+      for (const valueSpec of valueSpecs) {
+        const result = run(Type.bitstring("a"), Type.bitstring("a"), [
+          Type.atom("global"),
+          Type.tuple([Type.atom("offset"), Type.integer(5)]),
+          captureOption(valueSpec),
+        ]);
+
+        assert.deepEqual(result, Type.atom("nomatch"));
+      }
     });
 
     it("global anchored continues while matches are adjacent", () => {
@@ -4258,12 +4591,132 @@ describe("Erlang_Re", () => {
       );
       assert.deepEqual(runWithLimit("aaaa", "(*NO_START_OPT)\\w+@"), error);
 
+      // A limited repeat counts too
+      assert.deepEqual(
+        run(
+          Type.bitstring("a".repeat(60)),
+          Type.bitstring("(\\w{1,9}){1,9}@"),
+          [Type.atom("report_errors"), limitOption("match_limit", 1_000)],
+        ),
+        nomatch,
+      );
+
+      assert.deepEqual(runWithLimit("aaaa", "(a?){20}@"), nomatch);
+
       // An anchored run doesn't look for it in a long text
       const text = "a".repeat(4_999);
 
       assert.deepEqual(runWithLimit(text, "\\w+@", "anchored"), nomatch);
       assert.deepEqual(runWithLimit(text + "a", "\\w+@", "anchored"), error);
       assert.deepEqual(runWithLimit(text + "a", "\\w+@"), nomatch);
+    });
+
+    it("a start where no match can begin doesn't count towards a match limit", () => {
+      const limit = (value) => limitOption("match_limit", value);
+
+      for (const [subject, pattern, opts] of [
+        ["eb", "a", [limit(0)]],
+        ["eb", "a", [limit(1)]],
+        ["eb", "a", [limit(2)]],
+        ["eb", "a", [limitOption("match_limit_recursion", 0)]],
+        ["eb", "a", [Type.atom("anchored"), limit(0)]],
+        ["eb", "a", [Type.atom("global"), limit(0)]],
+        ["eb", "a", [Type.atom("firstline"), limit(0)]],
+        ["eb", "ab", [limit(0)]],
+        ["eb", "a|c", [limit(0)]],
+        ["eb", "(a)", [limit(0)]],
+        ["eb", "\\d", [limit(0)]],
+        ["eb", "[xyz]", [limit(0)]],
+        ["eb", "(?i)A", [limit(0)]],
+        ["eb", "^a", [limit(0)]],
+        ["eb", "^b", [limit(0)]],
+        ["ab", "^c", [offsetOption(1), limit(0)]],
+        ["eb", "\\Ab", [limit(0)]],
+        ["eb", "(?i)^a", [limit(0)]],
+        ["eb", "\\Kx", [limit(0)]],
+        ["eb", "(?:a|c)?d", [limit(0)]],
+        ["eb", "(-?)\\d", [limit(0)]],
+        ["eb", "(*LIMIT_MATCH=0)a", []],
+        ["e1", "^\\d+$", [limit(0)]],
+        ["éb", "a", [Type.atom("unicode"), limit(0)]],
+        ["e", "ab", [limit(0)]],
+      ]) {
+        assert.deepEqual(
+          run(Type.bitstring(subject), Type.bitstring(pattern), [
+            Type.atom("report_errors"),
+            ...opts,
+          ]),
+          Type.atom("nomatch"),
+          pattern,
+        );
+      }
+
+      assert.deepEqual(
+        run(Type.bitstring("eb"), compilePattern("a"), [
+          Type.atom("report_errors"),
+          limit(0),
+        ]),
+        Type.atom("nomatch"),
+      );
+    });
+
+    it("a start where a match may begin counts towards a match limit", () => {
+      for (const [subject, pattern, ...opts] of [
+        ["eb", "[ab]"],
+        ["eb", "a*"],
+        ["eb", "a?b"],
+        ["eb", "(*NO_START_OPT)a"],
+        ["eb", "a", Type.atom("no_start_optimize")],
+        ["\n", "."],
+        ["a", "[^a]"],
+        ["eb", "\\d", Type.atom("ucp")],
+        ["  ", "\\H"],
+        ["éĨ", "è", Type.atom("unicode")],
+        ["xa", "^a|b"],
+        ["ab", "^b", offsetOption(1)],
+        ["eb\na", "a", Type.atom("firstline")],
+        ["eb", "\\A\\d"],
+        ["eb", "\\G[xyz]"],
+        ["eb", "\\K\\d"],
+        ["ae", "(?=a)\\d"],
+        ["eb", "(?i)k?[xy]", Type.atom("unicode")],
+        ["", ".(*ACCEPT)"],
+        ["", "\\C", Type.atom("unicode")],
+      ]) {
+        assert.deepEqual(
+          run(Type.bitstring(subject), Type.bitstring(pattern), [
+            Type.atom("report_errors"),
+            limitOption("match_limit", 0),
+            ...opts,
+          ]),
+          Type.tuple([Type.atom("error"), Type.atom("match_limit")]),
+          pattern,
+        );
+      }
+
+      // Letters with a case variant above U+00FF
+      for (const [byte, pattern] of [
+        [0xff, "K"],
+        [0xff, "k"],
+        [0xff, "S"],
+        [0xff, "s"],
+        [0xff, "\\xb5"],
+        [0xff, "\\xc5"],
+        [0xff, "\\xe5"],
+        [0x9e, "\\xdf"],
+        [0x78, "\\xff"],
+      ]) {
+        assert.deepEqual(
+          run(Bitstring.fromBytes([byte]), Type.bitstring(pattern), [
+            Type.atom("report_errors"),
+            limitOption("match_limit", 0),
+            Type.atom("ucp"),
+            Type.atom("caseless"),
+          ]),
+          Type.tuple([Type.atom("error"), Type.atom("match_limit")]),
+          pattern,
+        );
+      }
     });
 
     it("a needed character can be any case variant", () => {
@@ -5332,6 +5785,17 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("raises plain ArgumentError on a character split between a binary and an integer with the unicode option", () => {
+      const subject = Type.list([
+        Bitstring.fromBytes([195]),
+        Type.integer(169),
+      ]);
+
+      assertPlainRunError(() =>
+        run(subject, Type.bitstring("a"), [Type.atom("unicode")]),
+      );
+    });
+
     it("raises plain ArgumentError on parse error with a charlist subject and the unicode option", () => {
       assertPlainRunError(() =>
         run(Type.charlist("a"), Type.bitstring("("), [Type.atom("unicode")]),
@@ -5539,6 +6003,26 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("raises plain ArgumentError on a name list that isn't a list of bytes", () => {
+      const names = [
+        Type.list(),
+        Type.list([Type.integer(256)]),
+        Type.list([Type.integer(-1)]),
+        Type.list([Type.integer(97), Type.integer(0), Type.integer(256)]),
+        Type.list([Type.atom("a")]),
+        Type.list([Type.bitstring([1])]),
+        Type.improperList([Type.integer(97), Type.bitstring([1])]),
+      ];
+
+      for (const name of names) {
+        assertPlainRunError(() =>
+          run(Type.bitstring("a"), Type.bitstring("a"), [
+            captureOption(Type.list([name])),
+          ]),
+        );
+      }
+    });
+
     it("raises plain ArgumentError on improper name charlist", () => {
       const name = Type.improperList([Type.integer(102), Type.integer(111)]);
 
@@ -5553,6 +6037,25 @@ describe("Erlang_Re", () => {
       assertPlainRunError(() =>
         run(Type.bitstring("z"), Type.bitstring("a"), [
           captureOption(Type.atom("bogus")),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on invalid capture spec atom in a global run with an offset beyond the subject", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("a"), Type.bitstring("a"), [
+          Type.atom("global"),
+          Type.tuple([Type.atom("offset"), Type.integer(5)]),
+          captureOption(Type.atom("bogus")),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on invalid capture list element in a global run without a match", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("b"), Type.bitstring("a"), [
+          Type.atom("global"),
+          captureOption(Type.list([Type.list()])),
         ]),
       );
     });
@@ -5903,6 +6406,90 @@ describe("Erlang_Re", () => {
           Type.atom("caseless"),
         ]),
       );
+    });
+
+    it("raises plain ArgumentError on newline or bsr option beaten by a verb in a global run", () => {
+      const bin = Type.bitstring;
+      const crlf = Type.tuple([Type.atom("newline"), Type.atom("crlf")]);
+      const offset = offsetOption(2);
+
+      const calls = [
+        [bin("a\r\nb"), bin("(*CR)a"), [crlf]],
+        [bin("ab"), bin("(*BSR_UNICODE)a"), [Type.atom("bsr_anycrlf")]],
+        [bin("b"), bin("(*CR)a"), [crlf]],
+        [
+          Type.charlist("ab"),
+          Type.charlist("(*CR)a"),
+          [Type.atom("unicode"), crlf],
+        ],
+        [bin("ab"), bin("(*CR)a"), [crlf, offset]],
+        [bin("ab"), bin("(*CR)a"), [Type.atom("report_errors"), crlf]],
+        [bin("ab"), compilePattern("(*CR)a"), [crlf]],
+      ];
+
+      for (const [subject, pattern, opts] of calls) {
+        assertPlainRunError(() =>
+          run(subject, pattern, [Type.atom("global"), ...opts]),
+        );
+      }
+    });
+
+    it("returns :nomatch on newline option beaten by a verb in a global run with offset past the subject", () => {
+      for (const pattern of [
+        Type.bitstring("(*CR)a"),
+        compilePattern("(*CR)a"),
+      ]) {
+        const result = run(Type.bitstring("ab"), pattern, [
+          Type.atom("global"),
+          Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+          offsetOption(5),
+        ]);
+
+        assert.deepEqual(result, Type.atom("nomatch"));
+      }
+    });
+
+    it("raises plain ArgumentError on compile option with a compiled pattern in a global run with offset past the subject", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("ab"), compilePattern("a"), [
+          Type.atom("global"),
+          Type.atom("caseless"),
+          offsetOption(5),
+        ]),
+      );
+    });
+
+    it("accepts newline or bsr option that agrees with the verb in a global run", () => {
+      const cr = Type.tuple([Type.atom("newline"), Type.atom("cr")]);
+      const crlf = Type.tuple([Type.atom("newline"), Type.atom("crlf")]);
+
+      const calls = [
+        ["(*CRLF)a", [crlf]],
+        ["(*BSR_ANYCRLF)a", [Type.atom("bsr_anycrlf")]],
+        ["(*CRLF)a", [cr, crlf]],
+      ];
+
+      for (const [pattern, opts] of calls) {
+        const result = run(Type.bitstring("ab"), Type.bitstring(pattern), [
+          Type.atom("global"),
+          ...opts,
+        ]);
+
+        assert.deepEqual(
+          result,
+          matchTuple([
+            Type.list([Type.tuple([Type.integer(0), Type.integer(1)])]),
+          ]),
+        );
+      }
+    });
+
+    it("accepts newline option beaten by a verb in a run that isn't global", () => {
+      const result = run(Type.bitstring("a\r\nb"), Type.bitstring("(*CR)a"), [
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
+
+      assertMatchResult(result, [[0, 1]]);
     });
 
     it("raises ArgumentError on invalid newline type with a compiled pattern", () => {
