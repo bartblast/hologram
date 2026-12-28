@@ -28,5 +28,10 @@ defmodule Hologram.ExJsConsistency.Elixir.ApplicationTest do
     after
       Application.delete_env(:my_app, :other_key)
     end
+
+    test "returns the default time zone database of :elixir" do
+      assert Application.get_env(:elixir, :time_zone_database, nil) ==
+               Calendar.UTCOnlyTimeZoneDatabase
+    end
   end
 end

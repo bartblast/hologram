@@ -4,8 +4,16 @@ defmodule HologramFeatureTests.TestCase do
   alias Hologram.Test.FeatureHelpers
 
   # Based on Wallaby.Feature.__using__/1
-  using do
+  using opts do
     quote do
+      # Every test needs a database of its own, also one that never uses DB: `visit/2,3` of the
+      # helpers reads the operations log before a browser's first page load. The case comes first,
+      # since the sessions the setup below starts take the test's marker from its context.
+      use Hologram.Test.E2ECase, unquote(opts)
+
+      # A session start that gets no answer is retried.
+      @moduletag create_session_fn: &Hologram.Test.BrowserSession.create_session/2
+
       ExUnit.Case.register_attribute(__MODULE__, :sessions)
 
       # Hologram.Commons.KernelUtils.inspect/1 is used instead of Kernel.inspect/1

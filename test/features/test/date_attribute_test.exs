@@ -1,21 +1,9 @@
 defmodule HologramFeatureTests.DateAttributeTest do
-  # async: false - each test truncates the shared table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
   use Hologram.DB
 
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.DateAttributePage
   alias HologramFeatureTests.Entities.Event
-
-  # Event references nothing, so it truncates alone - no other table's foreign keys reach it.
-  setup do
-    table = ~s("hologram_data"."#{Mapper.table_name(Event)}")
-
-    {:ok, _result} = Connection.query("TRUNCATE #{table}", [])
-
-    :ok
-  end
 
   # Polls the SERVER until it holds the given number of events, in the order it sorts them by.
   defp await_server_events(expected_count, order_by) do

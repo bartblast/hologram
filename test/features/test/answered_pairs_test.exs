@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.AnsweredPairsTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.AnsweredPairsPage
@@ -8,8 +7,6 @@ defmodule HologramFeatureTests.AnsweredPairsTest do
   alias HologramFeatureTests.Entities.Decal
 
   setup do
-    truncate_every_entity_table()
-
     binder =
       %{name: "main", note: "a"}
       |> Binder.new()

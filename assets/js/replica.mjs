@@ -31,15 +31,11 @@ export default class Replica {
   // Whether this tab is waiting for a handshake to bring a fresh pair (see requestFresh).
   static awaitingFresh = false;
 
-  // Whether this tab is waiting for the server to mint it a pair of its own (see requestMint).
-  static awaitingMint = false;
+  // Whether this tab is waiting for a handshake to bring it a pair of its own (see requestOwn).
+  static awaitingOwn = false;
 
   // Whether the pair in use is one the server minted for this tab alone.
   static minted = false;
-
-  // Whether the server refused to mint one, because the pair this tab showed it no longer holds
-  // for whoever is signed in (see refuseMint).
-  static mintRefused = false;
 
   static adopt(replica) {
     if (replica.id === Replica.fresh?.id) {
@@ -100,32 +96,14 @@ export default class Replica {
   // its page can't be that: a browser can serve one cached page to two tabs, or again on Back, and
   // each would count from 1 under it, so the server would refuse one of two batches. The
   // next stream handshake brings the pair, and nothing is sent until it has.
-  static requestMint() {
-    Replica.awaitingMint = true;
-  }
-
-  // The pair the server minted, put in use if this tab is still waiting for one, answering whether
-  // it was. The page's pair is let go of for good: refresh() going back to it would undo the point
-  // of asking.
-  static takeMinted(replica) {
-    if (!Replica.withoutIdentity() || !replica?.id) {
-      return false;
-    }
-
-    Replica.awaitingMint = false;
-    Replica.fresh = null;
-    Replica.minted = true;
-    Replica.mintRefused = false;
-
-    Replica.adopt(replica);
-
-    return true;
+  static requestOwn() {
+    Replica.awaitingOwn = true;
   }
 
   // Hands over a pair to number batches under apart from the pair in use, or null when there's none.
   // Only a pair a handshake minted for this tab, and never one put in use, since numbers may be spent
   // under it. The page's pair is never one: a browser can serve one cached page to two tabs (see
-  // requestMint). Handed over for good, so refresh() can't switch to it.
+  // requestOwn). Handed over for good, so refresh() can't switch to it.
   static takeSpare() {
     if (!Replica.fresh || !Replica.freshIsSpare) {
       return null;
@@ -139,58 +117,35 @@ export default class Replica {
     return spare;
   }
 
-  // The server won't mint for the owner of the pair this tab showed. A stored pair can simply be
-  // stale, from a session that has ended, so the page's own gets a turn. With that refused too,
-  // somebody else holds the session: nothing goes out, since the writes this tab holds are its
-  // owner's. It stops asking, and later handshakes still show the pair, so it recovers if its owner
-  // signs back in.
+  // Puts in use a pair the server minted for this tab alone, for a tab that waits for one or that is
+  // in no group and holds none (see DataLayer.takeHandshake). It counts its batches under it.
   //
-  // Only a refusal of the pair in use counts. Two handshakes can overlap and both show the stored
-  // pair, and the second refusal would otherwise end the asking before the page's pair was tried.
-  static refuseMint(presentedId = Replica.id) {
-    if (
-      !Replica.awaitingMint ||
-      presentedId !== Replica.id ||
-      Replica.refresh()
-    ) {
-      return;
-    }
-
-    Replica.awaitingMint = false;
-    Replica.mintRefused = true;
-  }
-
-  // A pair the server minted for this tab alone, taken up by a tab in no group, which counts its
-  // batches under it as under one it asked for (see DataLayer.takeHandshake).
+  // Any fresh pair is let go of. The page's can be in another tab too, so refresh() must not go back
+  // to it, and the pair now in use is no spare. With none left, a refusal of this one asks the next
+  // handshake for another (see Batches.flush).
   static adoptOwn(replica) {
-    Replica.awaitingMint = false;
+    Replica.awaitingOwn = false;
+    Replica.fresh = null;
+    Replica.freshIsSpare = false;
     Replica.minted = true;
-    Replica.mintRefused = false;
 
     Replica.adopt(replica);
   }
 
-  // Forgets the pair this tab asked for, and any refusal of it, for a tab that followed a change of
-  // user: both were about the previous owner (see DataLayer.followIdentity).
+  // Ends the wait for a pair of its own and forgets that the pair in use is one, for a tab that
+  // followed a change of user: both were about the previous owner (see DataLayer.followIdentity).
   static endMint() {
-    Replica.awaitingMint = false;
+    Replica.awaitingOwn = false;
     Replica.minted = false;
-    Replica.mintRefused = false;
-  }
-
-  // Whether this tab has no pair it may send under, for now or for good.
-  static withoutIdentity() {
-    return Replica.awaitingMint || Replica.mintRefused;
   }
 
   static reset() {
     Replica.awaitingFresh = false;
-    Replica.awaitingMint = false;
+    Replica.awaitingOwn = false;
     Replica.fresh = null;
     Replica.freshIsSpare = false;
     Replica.id = null;
     Replica.minted = false;
-    Replica.mintRefused = false;
     Replica.owner = undefined;
     Replica.token = null;
   }

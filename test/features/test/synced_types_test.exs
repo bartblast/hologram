@@ -1,16 +1,11 @@
 defmodule HologramFeatureTests.SyncedTypesTest do
-  # async: false - each test truncates shared tables, and one the operations log.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Bookmark
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.SyncedTypesCountPage
   alias HologramFeatureTests.SyncedTypesPage
-
-  setup do
-    truncate_entity_tables([Bookmark, Todo])
-  end
 
   # A count on a page the stream was not greeted with goes local as soon as the type it counts is
   # complete, rather than once everything is. The client is sent everything again with the marker
@@ -49,7 +44,7 @@ defmodule HologramFeatureTests.SyncedTypesTest do
     |> assert_no_place()
     |> assert_same_page_load()
 
-    # The write settles before the next test empties the table it lands in.
+    # The write settles before the test ends, and its database with it.
     assert [_alpha, _added] = await_server_todos(2)
   end
 

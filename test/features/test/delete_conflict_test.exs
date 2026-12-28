@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.DeleteConflictTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias Hologram.Query.Stage
@@ -9,8 +8,6 @@ defmodule HologramFeatureTests.DeleteConflictTest do
   alias HologramFeatureTests.Entities.Track
 
   setup do
-    truncate_every_entity_table()
-
     album =
       %{name: "a"}
       |> Album.new()

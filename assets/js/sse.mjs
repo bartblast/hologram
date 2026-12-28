@@ -97,16 +97,6 @@ export default class Sse {
 
   static reconnectAttempts = 0;
 
-  // How many times a refused tab asks for an identity after the signed-in user changed (see
-  // askForReplica). With the reconnect delays they span about 13 seconds.
-  static MAX_REPLICA_ASKS = 6;
-
-  // Tells apart the latest askForReplica() from one it replaced.
-  static replicaAskId = 0;
-
-  // Whether an askForReplica() is under way, or was when the page was left.
-  static isAskingForReplica = false;
-
   // How many handshakes in a row have put off a reload (see MAX_RELOAD_DEFERRALS).
   static reloadDeferrals = 0;
 
@@ -192,77 +182,7 @@ export default class Sse {
       [Type.bitstring("instance_token"), Type.bitstring(App.instanceToken)],
     ];
 
-    const presented = Hologram.dataLayer?.replicaToReplace();
-
-    if (presented) {
-      entries.push(
-        [Type.atom("replica_id"), Type.bitstring(presented.id ?? "")],
-        [Type.atom("replica_token"), Type.bitstring(presented.token ?? "")],
-      );
-    }
-
     return Type.map(entries);
-  }
-
-  // Asks for an identity again after the signed-in user changed, for a tab the server refused one.
-  // The stream hears of a sign-in before the response carrying the new session cookie reaches the
-  // browser, so the first answers can still be refusals under the old cookie. The open stream is
-  // left alone while asking: the server has already moved it to the new user, and a stream opened
-  // under the old cookie would serve the previous user's rows. It is replaced once a pair arrives,
-  // since its greeting names the identity it serves.
-  static async askForReplica() {
-    const askId = ++$.replicaAskId;
-
-    const isOver = () =>
-      askId !== $.replicaAskId || !Hologram.dataLayer?.replicaToReplace();
-
-    $.isAskingForReplica = true;
-
-    try {
-      for (let attempt = 1; attempt <= $.MAX_REPLICA_ASKS; attempt++) {
-        await new Promise((resolve) =>
-          setTimeout(resolve, $.computeReconnectDelay(attempt)),
-        );
-
-        if (isOver()) return;
-
-        // A request that never answers is given up on, or it would hold back the asks after it.
-        const controller = new AbortController();
-
-        const deadline = setTimeout(
-          () => controller.abort(),
-          Config.writeTimeoutMs,
-        );
-
-        try {
-          const response = await fetch($.HANDSHAKE_PATH, {
-            method: "POST",
-            headers: {"Content-Type": "application/json"},
-            body: Serializer.serialize($.buildHandshakePayload(), "server"),
-            signal: controller.signal,
-          });
-
-          if (!response.ok) continue;
-
-          const {replica} = await response.json();
-
-          if (isOver()) return;
-
-          if (replica) {
-            Hologram.dataLayer.takeReplica(replica);
-
-            return $.reconnect();
-          }
-        } catch {
-          // No answer is one more try gone, as a refusal is.
-        } finally {
-          clearTimeout(deadline);
-        }
-      }
-    } finally {
-      // An ask the page's leaving cut short stays marked, so resume() starts another.
-      if (askId === $.replicaAskId) $.isAskingForReplica = false;
-    }
   }
 
   // Closes the stream there is.
@@ -276,16 +196,14 @@ export default class Sse {
     const runId = $.runId;
     const isStale = () => runId !== $.runId;
 
-    // A tab with no identity to send under, waiting for one or refused one, one whose identity the
-    // server refused with none to switch to, one that followed a change of user and dropped the
-    // previous user's, or one whose last handshake came with a cookie behind the identity it
-    // follows, holds its writes until a handshake brings it. One holding unsent writes may have to
-    // put off a reload over this answer, and one that already has needs the answer to decide it.
-    // One catching up with a change of user hears of it only from this answer. For those, a
-    // handshake that never answers is given up on and tried again.
+    // A tab waiting for a pair of its own, one whose identity the server refused with none to
+    // switch to, one that followed a change of user and dropped the previous user's, or one whose
+    // last handshake came with a cookie behind the identity it follows, holds its writes until a
+    // handshake brings it. One holding unsent writes may have to put off a reload over this answer,
+    // and one that already has needs the answer to decide it. One catching up with a change of user
+    // hears of it only from this answer. For those, a handshake that never answers is given up on
+    // and tried again.
     const controller = new AbortController();
-
-    const presented = Hologram.dataLayer?.replicaToReplace();
 
     let deadline = null;
 
@@ -296,7 +214,7 @@ export default class Sse {
     $.#limitPending = limit;
 
     if (
-      presented ||
+      Hologram.dataLayer?.wantsReplica() ||
       Hologram.dataLayer?.awaitsPair() ||
       Hologram.dataLayer?.awaitsFreshPair() ||
       Hologram.dataLayer?.catchesUp() ||
@@ -340,8 +258,6 @@ export default class Sse {
         heartbeatIntervalMs,
         identityTag,
         refreshedReceipts: serializedRefreshed,
-        replica,
-        replicaRefused,
         sessionReplica,
       } = await response.json();
 
@@ -367,14 +283,9 @@ export default class Sse {
 
       const refreshed = Deserializer.deserialize(serializedRefreshed);
 
-      // Before the greeting, so the stream opens under the identity this tab will send with. The
-      // sender is woken here rather than when the stream opens: a proxy can block the stream while
-      // writes still get through.
-      const sending = Hologram.dataLayer?.takeReplica(
-        replica,
-        replicaRefused === true,
-        presented?.id,
-      );
+      // The sender is woken here rather than when the stream opens: a proxy can block the stream
+      // while writes still get through.
+      const sending = Hologram.dataLayer?.wakeSender();
 
       if (IdentityTracker.period !== receiptsPeriod) {
         $.#dropRefusedReceipts(presentedReceipts, refreshed);
@@ -410,17 +321,22 @@ export default class Sse {
 
         if (isStale()) return;
 
-        // A batch refused during the wait asked for a fresh pair, which only a handshake brings, and
+        // A batch refused during the wait asked for a fresh pair. Only a handshake brings one, and
         // this one was already over. Nothing failed, so there's no backoff. The new connect finds no
         // retired stream still connecting, so it doesn't wait here again.
-        if (Hologram.dataLayer?.awaitsFreshPair()) {
+        //
+        // The same for a tab that waits for a pair of its own. Whatever has it wait during this one
+        // also reconnects, which ends this connect, so this is a guard.
+        if (
+          Hologram.dataLayer?.awaitsFreshPair() ||
+          Hologram.dataLayer?.wantsReplica()
+        ) {
           return $.reconnect();
         }
       }
 
-      // Still waiting after an answer: it came from a node of an older build during a deploy, or
-      // from a handshake that started before this tab asked. Writes are held until one brings the
-      // identity, so this asks again.
+      // Still waiting after an answer, which then brought no pair. Writes are held until one does,
+      // so this tries again.
       if (Hologram.dataLayer?.wantsReplica()) {
         $.scheduleReconnect();
         return;
@@ -776,12 +692,6 @@ export default class Sse {
     if ($.isStarted) {
       $.connect();
     }
-
-    // The new cookie may still be on its way, and this handshake alone could be refused under the
-    // old one. The ask waits out a delay first, so the handshake goes before it.
-    if ($.isAskingForReplica) {
-      $.askForReplica();
-    }
   }
 
   // Bump the failure counter and re-run the handshake protocol from scratch
@@ -824,10 +734,9 @@ export default class Sse {
   // document open (https://issues.chromium.org/issues/358538891), and over HTTP/1.1 six such
   // streams use up the connections the browser allows per origin, so every further request
   // to it stalls. Everything that could reopen the stream is cancelled along with it: the
-  // timers, a handshake in flight (see runId), and an ask for an identity (see replicaAskId).
+  // timers and a handshake in flight (see runId).
   static suspend() {
     $.isSuspended = true;
-    $.replicaAskId++;
     $.runId++;
 
     clearTimeout($.reconnectTimer);

@@ -12,6 +12,7 @@ defmodule Hologram.Template.Parser do
   end
 
   alias Hologram.Commons.StringUtils
+  alias Hologram.Template.ExpressionScanner
   alias Hologram.Template.Helpers
   alias Hologram.Template.Parser
   alias Hologram.Template.Tokenizer
@@ -149,10 +150,8 @@ defmodule Hologram.Template.Parser do
 
     @type delimiter ::
             :backtick
-            | :curly_bracket
             | :double_quote
-            | :elixir_interpolation
-            | :javascript_interpolation
+            | :expression
             | :single_quote
 
     @type node_type ::
@@ -283,7 +282,7 @@ defmodule Hologram.Template.Parser do
     |> add_processed_token(token)
     |> set_prev_status(:attribute_assignment)
     |> push_delimiter_stack(:expression)
-    |> parse_tokens(:expression, rest)
+    |> parse_expression_content(rest)
   end
 
   def parse_tokens(context, :attribute_assignment, [{:symbol, symbol} = token | rest])
@@ -464,6 +463,8 @@ defmodule Hologram.Template.Parser do
 
   # --- EXPRESSION ---
 
+  # The content is read by parse_expression_content/2, so only its end is left to handle here.
+
   def parse_tokens(context, :expression, []) do
     details =
       StringUtils.normalize_newlines("""
@@ -475,92 +476,6 @@ defmodule Hologram.Template.Parser do
       """)
 
     raise_error(details, context, :expression, nil, [])
-  end
-
-  # Inside a string, backslashes pair up from the left, so the second backslash of a pair doesn't
-  # escape what follows it. The tokenizer can't tell, because it doesn't know what is a string.
-  def parse_tokens(%{delimiter_stack: [delimiter | _tail]} = context, :expression, [
-        {:symbol, "\\"} = token,
-        {:symbol, "\\"} = next_token | rest
-      ])
-      when delimiter in [:double_quote, :single_quote] do
-    context
-    |> buffer_token(token)
-    |> add_processed_token(token)
-    |> parse_expression(next_token, rest)
-  end
-
-  def parse_tokens(%{delimiter_stack: [delimiter | _tail]} = context, :expression, [
-        {:symbol, "\\"} = token,
-        {:symbol, "\\" <> char} | rest
-      ])
-      when delimiter in [:double_quote, :single_quote] do
-    context
-    |> buffer_token(token)
-    |> add_processed_token(token)
-    |> parse_expression(token, prepend_unescaped_char(char, rest))
-  end
-
-  def parse_tokens(%{delimiter_stack: [delimiter | _tail]} = context, :expression, [
-        {:symbol, "\#{"} = token | rest
-      ])
-      when delimiter in [:double_quote, :single_quote] do
-    context
-    |> push_delimiter_stack(:elixir_interpolation)
-    |> parse_expression(token, rest)
-  end
-
-  def parse_tokens(%{delimiter_stack: [:double_quote | _tail]} = context, :expression, [
-        {:symbol, "\""} = token | rest
-      ]) do
-    context
-    |> pop_delimiter_stack()
-    |> parse_expression(token, rest)
-  end
-
-  def parse_tokens(%{delimiter_stack: [:single_quote | _tail]} = context, :expression, [
-        {:symbol, "\""} = token | rest
-      ]) do
-    parse_expression(context, token, rest)
-  end
-
-  def parse_tokens(context, :expression, [{:symbol, "\""} = token | rest]) do
-    context
-    |> push_delimiter_stack(:double_quote)
-    |> parse_expression(token, rest)
-  end
-
-  def parse_tokens(%{delimiter_stack: [:double_quote | _tail]} = context, :expression, [
-        {:symbol, "'"} = token | rest
-      ]) do
-    parse_expression(context, token, rest)
-  end
-
-  def parse_tokens(%{delimiter_stack: [:single_quote | _tail]} = context, :expression, [
-        {:symbol, "'"} = token | rest
-      ]) do
-    context
-    |> pop_delimiter_stack()
-    |> parse_expression(token, rest)
-  end
-
-  def parse_tokens(context, :expression, [{:symbol, "'"} = token | rest]) do
-    context
-    |> push_delimiter_stack(:single_quote)
-    |> parse_expression(token, rest)
-  end
-
-  def parse_tokens(%{delimiter_stack: [delimiter | _tail]} = context, :expression, [
-        {:symbol, "{"} = token | rest
-      ])
-      when delimiter in [:double_quote, :single_quote] do
-    parse_expression(context, token, rest)
-  end
-
-  def parse_tokens(context, :expression, [{:symbol, "{"} = token | rest]) do
-    context
-    |> push_delimiter_stack(:curly_bracket)
-    |> parse_expression(token, rest)
   end
 
   def parse_tokens(
@@ -680,26 +595,6 @@ defmodule Hologram.Template.Parser do
     |> reset_token_buffer()
     |> set_prev_status(:expression)
     |> parse_tokens(:text, rest)
-  end
-
-  def parse_tokens(%{delimiter_stack: [:curly_bracket | _tail]} = context, :expression, [
-        {:symbol, "}"} = token | rest
-      ]) do
-    context
-    |> pop_delimiter_stack()
-    |> parse_expression(token, rest)
-  end
-
-  def parse_tokens(%{delimiter_stack: [:elixir_interpolation | _tail]} = context, :expression, [
-        {:symbol, "}"} = token | rest
-      ]) do
-    context
-    |> pop_delimiter_stack()
-    |> parse_expression(token, rest)
-  end
-
-  def parse_tokens(context, :expression, [token | rest]) do
-    parse_expression(context, token, rest)
   end
 
   # --- START TAG NAME ---
@@ -1479,7 +1374,7 @@ defmodule Hologram.Template.Parser do
     |> reset_token_buffer()
     |> buffer_token({:symbol, "{"})
     |> set_prev_status(:block_start)
-    |> parse_tokens(:expression, rest)
+    |> parse_expression_content(rest)
   end
 
   defp parse_dynamic_tag_name(context, node_type, token, expression_token, rest) do
@@ -1498,6 +1393,24 @@ defmodule Hologram.Template.Parser do
     context
     |> buffer_token(token)
     |> add_processed_token(token)
+    |> parse_expression_content(rest)
+  end
+
+  # Takes everything up to the "}" that closes the expression at once. When nothing closes it, that's
+  # all the tokens left.
+  defp parse_expression_content(context, tokens) do
+    {content_tokens, rest} =
+      case ExpressionScanner.split(tokens) do
+        {:ok, content_tokens, rest} -> {content_tokens, rest}
+        :error -> {tokens, []}
+      end
+
+    content_tokens
+    |> Enum.reduce(context, fn token, acc ->
+      acc
+      |> buffer_token(token)
+      |> add_processed_token(token)
+    end)
     |> parse_tokens(:expression, rest)
   end
 
@@ -1527,14 +1440,6 @@ defmodule Hologram.Template.Parser do
 
   defp pop_delimiter_stack(%{delimiter_stack: [_head | tail]} = context) do
     %{context | delimiter_stack: tail}
-  end
-
-  defp prepend_unescaped_char("#", [{:symbol, "{"} | rest]) do
-    [{:symbol, "\#{"} | rest]
-  end
-
-  defp prepend_unescaped_char(char, rest) do
-    [{:symbol, char} | rest]
   end
 
   defp push_delimiter_stack(context, delimiter) do
