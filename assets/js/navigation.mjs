@@ -1,6 +1,7 @@
 "use strict";
 
 import App from "./app.mjs";
+import AwaitedReplies from "./awaited_replies.mjs";
 import BackForward from "./back_forward.mjs";
 import Bitstring from "./bitstring.mjs";
 import BrowserLocation from "./browser_location.mjs";
@@ -16,6 +17,10 @@ import Type from "./type.mjs";
 
 // Gets the next page and decides whether the app or the browser shows it.
 export default class Navigation {
+  // How long, in milliseconds, recoverEntry waits before it checks again whether the visitor is
+  // still leaving the document.
+  static #LEAVING_CHECK_INTERVAL = 5_000;
+
   // A redirect can point at a page that redirects again, so a cycle would fetch forever without a
   // limit. Browsers stop at 20; this is lower because these hops are page renders, not lookups.
   static #MAX_REDIRECT_HOPS = 10;
@@ -219,11 +224,27 @@ export default class Navigation {
   //
   // Given the path of the page asked for last, that page is loaded in the entry. Given none, the
   // entry is reloaded as it stands. The caller checks first that no later navigation took over,
-  // since the latest epoch is then that navigation's. Not awaited, so that the caller can report
-  // its error at once.
-  static recoverEntry(navigation, pagePath = null) {
+  // since the latest epoch is then that navigation's. Callers don't await it, so that they can report
+  // their error at once.
+  //
+  // The page can have failed because the visitor is leaving the document (see
+  // AwaitedReplies.hasRecentBeforeunload), and loading the entry would then cancel that. So it waits
+  // for as long as beforeunload keeps firing. The document is usually gone by then, unless the leaving was
+  // cancelled, the link was a download or the document came back from the browser's back/forward
+  // cache.
+  static async recoverEntry(navigation, pagePath = null) {
     // The mount that would have closed the transition is never going to run.
     PageEpochs.markDead(PageEpochs.latest());
+
+    while (AwaitedReplies.hasRecentBeforeunload()) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, $.#LEAVING_CHECK_INTERVAL),
+      );
+
+      if ($.isTakenOver(navigation)) {
+        return;
+      }
+    }
 
     $.loadAfresh(navigation, pagePath, true);
   }

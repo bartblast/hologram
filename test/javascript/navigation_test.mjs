@@ -22,6 +22,7 @@ import {
 } from "./support/page_payloads.mjs";
 
 import App from "../../assets/js/app.mjs";
+import AwaitedReplies from "../../assets/js/awaited_replies.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
@@ -1825,6 +1826,98 @@ describe("Navigation", () => {
         assert.equal(pushStateStub.firstCall.args[2], "/second");
         assert.isNull(bundleScript("superseded-3"));
       });
+    });
+  });
+
+  // Loading the entry while the visitor is leaving the document would cancel the leaving.
+  describe("recoverEntry()", () => {
+    let clock, reloadStub;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({toFake: ["performance", "setTimeout"]});
+      reloadStub = sinon.stub(BrowserLocation, "reload");
+    });
+
+    afterEach(() => {
+      reloadStub.restore();
+      clock.restore();
+      PageEpochs.deadEpochs.clear();
+    });
+
+    it("reloads the entry at once when beforeunload never fired", async () => {
+      Navigation.recoverEntry(Navigation.begin());
+      await clock.tickAsync(0);
+
+      sinon.assert.calledOnce(reloadStub);
+      assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+    });
+
+    it("reloads the entry at once when beforeunload fired more than 5 seconds ago", async () => {
+      AwaitedReplies.noteBeforeunload();
+      clock.tick(5_001);
+
+      Navigation.recoverEntry(Navigation.begin());
+      await clock.tickAsync(0);
+
+      sinon.assert.calledOnce(reloadStub);
+    });
+
+    it("marks the epoch dead at once and reloads the entry 5 seconds later when beforeunload just fired", async () => {
+      AwaitedReplies.noteBeforeunload();
+      clock.tick(10);
+
+      Navigation.recoverEntry(Navigation.begin());
+      assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+
+      await clock.tickAsync(4_999);
+      sinon.assert.notCalled(reloadStub);
+
+      await clock.tickAsync(1);
+      sinon.assert.calledOnce(reloadStub);
+    });
+
+    it("loads the given path in the entry after the wait", async () => {
+      const replaceLocationStub = sinon.stub(BrowserLocation, "replace");
+
+      try {
+        AwaitedReplies.noteBeforeunload();
+        clock.tick(10);
+
+        Navigation.recoverEntry(Navigation.begin(), "/entry");
+        await clock.tickAsync(5_000);
+
+        sinon.assert.calledOnceWithExactly(replaceLocationStub, "/entry");
+        sinon.assert.notCalled(reloadStub);
+      } finally {
+        replaceLocationStub.restore();
+      }
+    });
+
+    it("waits another 5 seconds when beforeunload fires again during the wait", async () => {
+      AwaitedReplies.noteBeforeunload();
+      clock.tick(10);
+
+      Navigation.recoverEntry(Navigation.begin());
+      await clock.tickAsync(3_000);
+      AwaitedReplies.noteBeforeunload();
+
+      await clock.tickAsync(6_999);
+      sinon.assert.notCalled(reloadStub);
+
+      await clock.tickAsync(1);
+      sinon.assert.calledOnce(reloadStub);
+    });
+
+    it("doesn't reload the entry when a later navigation began during the wait", async () => {
+      AwaitedReplies.noteBeforeunload();
+      clock.tick(10);
+
+      Navigation.recoverEntry(Navigation.begin());
+      await clock.tickAsync(1_000);
+      Navigation.begin();
+      await clock.tickAsync(20_000);
+
+      sinon.assert.notCalled(reloadStub);
     });
   });
 
