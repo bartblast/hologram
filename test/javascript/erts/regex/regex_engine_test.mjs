@@ -925,6 +925,77 @@ describe("RegexEngine", () => {
       );
     });
 
+    describe("when the native engine throws", () => {
+      const compileThrowing = (regexpKey, source, opts = {}) => {
+        const compiled = RegexCompiler.compile(source, opts);
+        assert.equal(compiled.strategy, "native");
+
+        compiled[regexpKey] = {
+          exec: () => {
+            throw new RangeError("Maximum call stack size exceeded");
+          },
+        };
+
+        return compiled;
+      };
+
+      it("matches on the interpreter", () => {
+        const compiled = compileThrowing("regexp", "(a|c)*(d)?b");
+
+        assert.deepEqual(RegexEngine.match(compiled, "xacb"), {
+          start: 1,
+          end: 4,
+          captures: [null, {start: 2, end: 3}, null],
+        });
+      });
+
+      it("matches on the interpreter when anchored", () => {
+        const compiled = compileThrowing("regexpSticky", "(a|c)*b");
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "xacb", {
+            anchored: true,
+            startPosition: 1,
+          }),
+          {start: 1, end: 4, captures: [null, {start: 2, end: 3}]},
+        );
+
+        assert.isNull(RegexEngine.match(compiled, "xacb", {anchored: true}));
+      });
+
+      it("matches on the interpreter when a later search throws", () => {
+        const compiled = RegexCompiler.compile("(?<!b)", {unicode: true});
+        const regexp = compiled.regexp;
+        const exec = sinon.stub();
+
+        exec.onFirstCall().callsFake((subject) => {
+          regexp.lastIndex = compiled.regexp.lastIndex;
+          return regexp.exec(subject);
+        });
+
+        exec.onSecondCall().throws(new RangeError());
+        compiled.regexp = {exec: exec};
+
+        // The first search matches between the halves of the emoji
+        assert.deepEqual(
+          RegexEngine.match(compiled, "b😀", {startPosition: 1}),
+          {start: 3, end: 3, captures: [null]},
+        );
+
+        sinon.assert.calledTwice(exec);
+      });
+
+      it("matches a text too long for the native engine", () => {
+        const length = 12_000_000;
+
+        assert.deepEqual(match(".*", "a".repeat(length), {newline: "crlf"}), {
+          start: 0,
+          end: length,
+          captures: [null],
+        });
+      }).timeout(30_000);
+    });
+
     it("doesn't match inside a surrogate pair on the native engine", () => {
       const compiled = RegexCompiler.compile("(?<!b)(?!b)", {unicode: true});
 
