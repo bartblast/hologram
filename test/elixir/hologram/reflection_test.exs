@@ -269,6 +269,7 @@ defmodule Hologram.ReflectionTest do
                protocol_implementation?: false,
                struct?: false,
                exception?: false,
+               blame?: false,
                ecto_schema?: false,
                js_imports?: false,
                broadcast_caller?: false,
@@ -548,8 +549,14 @@ defmodule Hologram.ReflectionTest do
     end
 
     test "exception module" do
-      assert %{exception?: true, struct?: true} = beam_info(:code.which(ArgumentError))
+      assert %{exception?: true, blame?: false, struct?: true} =
+               beam_info(:code.which(ArgumentError))
+
       assert exception?(ArgumentError)
+    end
+
+    test "exception module with blame/2" do
+      assert %{exception?: true, blame?: true} = beam_info(:code.which(ArithmeticError))
     end
 
     test "Ecto schema module" do

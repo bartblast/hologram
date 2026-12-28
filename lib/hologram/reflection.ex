@@ -22,6 +22,7 @@ defmodule Hologram.Reflection do
     :protocol_implementation?,
     :struct?,
     :exception?,
+    :blame?,
     :ecto_schema?,
     :js_imports?,
     :broadcast_caller?,
@@ -129,6 +130,7 @@ defmodule Hologram.Reflection do
   `broadcast_mfas/0`), read from the BEAM's import table, which lists every remote function it calls.
   `operation_asker?` says the same of the functions that ask about an entity operation (see
   `operation_ask_mfas/0`).
+  `blame?` says whether the module exports `blame/2`, the optional callback of an exception.
   `query_shapes` holds the shapes of the queries the module writes on an entity type, which the query
   stages record into a persisted attribute (see `Hologram.Query.Shape`).
   `otp_callbacks` holds the exported functions that the module's OTP behaviours, like `GenServer`, call
@@ -159,6 +161,7 @@ defmodule Hologram.Reflection do
         protocol_implementation?: false,
         struct?: false,
         exception?: false,
+        blame?: false,
         ecto_schema?: false,
         js_imports?: false,
         broadcast_caller?: false,
@@ -200,6 +203,7 @@ defmodule Hologram.Reflection do
             protocol_implementation?: boolean,
             struct?: boolean,
             exception?: boolean,
+            blame?: boolean,
             ecto_schema?: boolean,
             js_imports?: boolean,
             broadcast_caller?: boolean,
@@ -264,6 +268,7 @@ defmodule Hologram.Reflection do
         protocol_implementation?: protocol_implementation?,
         struct?: {:__struct__, 0} in exports and {:__struct__, 1} in exports,
         exception?: {:exception, 1} in exports and {:message, 1} in exports,
+        blame?: {:blame, 2} in exports,
         ecto_schema?: {:__schema__, 1} in exports and {:__changeset__, 0} in exports,
         js_imports?: {:__js_imports__, 0} in exports,
         broadcast_caller?: Enum.any?(@broadcast_mfas, &(&1 in imports)),

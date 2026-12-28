@@ -3274,6 +3274,34 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "adds the edge of an exception's module vertex to its blame/2", %{
+      empty_call_graph: call_graph
+    } do
+      build_compiled_module(call_graph, ArithmeticError)
+
+      assert module_targets(call_graph, ArithmeticError) == [
+               {ArithmeticError, :__struct__, 0},
+               {ArithmeticError, :__struct__, 1},
+               {ArithmeticError, :blame, 2},
+               {ArithmeticError, :exception, 1},
+               {ArithmeticError, :message, 1}
+             ]
+    end
+
+    test "adds no edge to the blame/2 of the exceptions whose blame/2 the runtime leaves out", %{
+      empty_call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      for module <- [KeyError, UndefinedFunctionError] do
+        assert %{exception?: true, blame?: true} = PLT.get!(module_info_plt, module)
+
+        build_compiled_module(call_graph, module)
+
+        assert has_edge?(call_graph, module, {module, :exception, 1})
+        refute has_edge?(call_graph, module, {module, :blame, 2})
+      end
+    end
+
     test "adds the edges of a protocol's function to its implementations",
          %{empty_call_graph: call_graph} do
       build_compiled_module(call_graph, String.Chars)
@@ -8987,6 +9015,18 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {Hologram.WriteBatchTooLargeError, :message, 1} in result
       assert {Hologram.MisuseError, :message, 1} in result
       assert {Hologram.WriteError, :message, 1} in result
+    end
+
+    # The runtime names other exceptions too, so a blame/2 that a later Elixir adds to one of them
+    # ships on every page unless it's left out like that of KeyError. The blame/2 of FunctionClauseError
+    # ships as a port, which isn't listed.
+    test "includes the blame/2 of ArithmeticError alone, next to the ported one of FunctionClauseError",
+         %{bundle_runtime_mfas: result} do
+      assert Enum.filter(result, &match?({_module, :blame, 2}, &1)) == [
+               {ArithmeticError, :blame, 2}
+             ]
+
+      assert {FunctionClauseError, :blame, 2} in manually_ported_elixir_mfas()
     end
 
     # Only an app that calls IO.inspect/3, sets a group leader, unregisters a name or prints through

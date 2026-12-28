@@ -392,7 +392,8 @@ defmodule Hologram.Compiler.CallGraph do
   # format module only as data, and the format function name is implicit
   # (the :format_error default), so the MFA is not visible in the JS code.
   # Exception.blame/3 dispatches the same way, on the module of the exception
-  # struct it is given.
+  # struct it is given. The two exceptions here are the ones whose blame/2 the
+  # runtime always has: see @exceptions_without_blame_edge for those it leaves out.
   @edges_used_by_client_runtime [
     error_message_derivation: [
       {{ErlangError, :normalize, 2}, {:erl_erts_errors, :format_bs_fail, 2}},
@@ -406,6 +407,10 @@ defmodule Hologram.Compiler.CallGraph do
       {{:logger, :_format_gen_server_reason, 1}, {Exception, :format_exit, 1}}
     ]
   ]
+
+  # The exceptions whose module vertex gets no edge to their blame/2. The runtime names both, so the
+  # edge would add about 31 KB gzipped to it, for every page.
+  @exceptions_without_blame_edge [KeyError, UndefinedFunctionError]
 
   # TODO: Determine automatically based on deps annotations next to function implementations
   @erlang_mfa_edges [
@@ -4984,12 +4989,20 @@ defmodule Hologram.Compiler.CallGraph do
   # Exception.message/1 dispatches on the module of the struct it is given, and
   # raise/1,2 with the module in a variable calls its exception/1, so neither
   # callback is reachable from a call site - a reached exception module brings
-  # its own.
+  # its own. The same goes for the optional blame/2, which Exception.blame/3 calls
+  # when the module exports it.
   defp maybe_add_exception_call_graph_edges(call_graph, module) do
     if module_flag?(call_graph, module, :exception?) do
+      blame_edges =
+        if module_flag?(call_graph, module, :blame?) and
+             module not in @exceptions_without_blame_edge,
+           do: [{module, {module, :blame, 2}}],
+           else: []
+
       add_edges(call_graph, [
         {module, {module, :exception, 1}},
         {module, {module, :message, 1}}
+        | blame_edges
       ])
     end
 
