@@ -62,6 +62,22 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     )
   end
 
+  feature "long texts", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='long texts']"))
+    |> assert_text(
+      css("#result"),
+      inspect([
+        [{0, 1_000}],
+        [{0, 1_001}, {999, 1}],
+        [{0, 3_000}, {2_997, 3}],
+        [{0, 1_002}, {0, 1_002}],
+        [{0, 2_000}, {0, 2_000}]
+      ])
+    )
+  end
+
   feature "match operator", %{session: session} do
     session
     |> visit(RegularExpressionsPage)

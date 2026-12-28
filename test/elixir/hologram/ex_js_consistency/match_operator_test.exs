@@ -16,8 +16,8 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
     ^left = right
   end
 
-  # The variables are in macros, where the compiler doesn't warn about an unused variable or a read
-  # one with a leading underscore.
+  # The variable is in a macro, where the compiler doesn't warn about a read one with a leading
+  # underscore.
 
   defmacrop match_read_underscored_segment(right, size) do
     quote do
@@ -25,17 +25,6 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
 
       case unquote(right) do
         <<_h::size(^size), r::binary>> -> {_h > 0, r}
-        _fallback -> :no_match
-      end
-    end
-  end
-
-  defmacrop match_unused_segment(right, size) do
-    quote do
-      size = unquote(size)
-
-      case unquote(right) do
-        <<h::size(^size), r::binary>> -> r
         _fallback -> :no_match
       end
     end
@@ -198,31 +187,31 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       assert result == :no_match
     end
 
-    test "integer segment wider than the BEAM's integers, value past the limit, unused variable" do
-      size = wrap_term(4_194_248)
-      right = wrap_term(<<-1::size(4_194_248), 1, 2>>)
-
-      assert match_unused_segment(right, size) == <<1, 2>>
-    end
-
-    test "integer segment wider than the BEAM's integers, value past the limit, unused variable with a leading underscore" do
-      size = wrap_term(4_194_248)
-      right = wrap_term(<<-1::size(4_194_248), 1, 2>>)
-
-      result =
-        case right do
-          <<_h::size(^size), r::binary>> -> r
-          _fallback -> :no_match
-        end
-
-      assert result == <<1, 2>>
-    end
-
     test "integer segment wider than the BEAM's integers, value past the limit, read variable with a leading underscore" do
       size = wrap_term(4_194_248)
       right = wrap_term(<<-1::size(4_194_248), 1, 2>>)
 
       assert match_read_underscored_segment(right, size) == :no_match
+    end
+
+    test "integer segment wider than the BEAM's integers, value that fits, match placeholder" do
+      right = wrap_term(<<0::size(4_194_248), 1, 2>>)
+
+      {result, _binding} =
+        Code.eval_string("match?(<<_::size(4_194_248), _r::binary>>, right)", right: right)
+
+      assert result == true
+    end
+
+    # The JavaScript matcher reproduces the clauses blamed on the server, whose patterns are
+    # evaluated. Compiled code doesn't build an integer it doesn't need, so it matches here.
+    test "integer segment wider than the BEAM's integers, value past the limit, match placeholder" do
+      right = wrap_term(<<-1::size(4_194_248), 1, 2>>)
+
+      {result, _binding} =
+        Code.eval_string("match?(<<_::size(4_194_248), _r::binary>>, right)", right: right)
+
+      assert result == false
     end
 
     test "float segment with infinity bits at 64 bits" do
@@ -392,6 +381,45 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       refute match?({x, <<x::float>>}, wrap_term({+0.0, <<-0.0::float>>}))
     end
 
+    # The values that don't fit their segment are pinned, since the compiler warns about such literals.
+
+    test "literal integer segment, value that doesn't fit the segment" do
+      x = wrap_term(5)
+
+      refute match?(<<^x::size(2)>>, wrap_term(<<1::size(2)>>))
+    end
+
+    test "literal integer segment, negative value in an unsigned segment" do
+      x = wrap_term(-1)
+
+      refute match?(<<^x::size(8)>>, wrap_term(<<255>>))
+    end
+
+    test "literal integer segment, negative value in a signed segment" do
+      result = <<-1::signed-size(8)>> = wrap_term(<<255>>)
+
+      assert result == <<255>>
+    end
+
+    test "literal integer segment, value past the largest one of a signed segment" do
+      x = wrap_term(255)
+
+      refute match?(<<^x::signed-size(8)>>, wrap_term(<<255>>))
+    end
+
+    test "literal integer segment, little-endian segment" do
+      result = <<1::little-size(16)>> = wrap_term(<<1, 0>>)
+
+      assert result == <<1, 0>>
+    end
+
+    test "literal integer segment, chunk whose integer is too big for the BEAM" do
+      # Use `size` variable, since the BEAM doesn't check a literal size for an integer too big for it.
+      size = wrap_term(4_194_241)
+
+      refute match?(<<0::size(^size)>>, wrap_term(<<-1::size(4_194_241)>>))
+    end
+
     # x = 1.5; <<^x::integer>>, matched against <<1>> without raising
     test "pinned value the BEAM can't build into the segment, float value in an integer segment" do
       x = wrap_term(1.5)
@@ -530,6 +558,28 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
 
       assert result == ""
       assert rest == ""
+    end
+
+    test "rest that isn't a whole number of units, binary" do
+      refute match?(<<_first, _rest::binary>>, wrap_term(<<1, 2, 1::1>>))
+    end
+
+    test "rest that isn't a whole number of units, binary with a unit of 16" do
+      refute match?(<<_first, _rest::binary-unit(16)>>, wrap_term(<<1, 2>>))
+    end
+
+    test "rest that isn't a whole number of units, binary with a unit of 16, whole number of units" do
+      result = <<_first, rest::binary-unit(16)>> = wrap_term(<<1, 2, 3>>)
+
+      assert result == <<1, 2, 3>>
+      assert rest == <<2, 3>>
+    end
+
+    test "rest that isn't a whole number of units, bitstring" do
+      result = <<_first, rest::bitstring>> = wrap_term(<<1, 2, 1::1>>)
+
+      assert result == <<1, 2, 1::1>>
+      assert bit_size(rest) == 9
     end
 
     # This won't compile
@@ -1384,7 +1434,7 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
     end
 
     test "byte order mark after a byte" do
-      <<"a", x::utf8>> = wrap_term(<<"a", 0xEF, 0xBB, 0xBF>>)
+      <<?a::utf8, x::utf8>> = wrap_term(<<"a", 0xEF, 0xBB, 0xBF>>)
 
       assert x == 65_279
     end
@@ -1429,6 +1479,156 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       assert_error MatchError, build_match_error_msg("ab"), fn ->
         <<_x::utf8>> = wrap_term("ab")
       end
+    end
+  end
+
+  # Each test here has a related JavaScript test in test/javascript/interpreter_test.mjs
+  # ("utf16 type modifier" section).
+  describe "utf16 type modifier" do
+    test "variable" do
+      <<x::utf16, rest::binary>> = wrap_term(<<0, 97, 1>>)
+
+      assert x == 97
+      assert rest == <<1>>
+    end
+
+    test "literal code point that matches" do
+      <<?a::utf16, rest::binary>> = wrap_term(<<0, 97, 1>>)
+
+      assert rest == <<1>>
+    end
+
+    test "literal code point that doesn't match" do
+      assert_error MatchError, build_match_error_msg(<<0, 97, 1>>), fn ->
+        <<?z::utf16, _rest::binary>> = wrap_term(<<0, 97, 1>>)
+      end
+    end
+
+    test "little-endian" do
+      <<x::utf16-little, rest::binary>> = wrap_term(<<97, 0, 1>>)
+
+      assert x == 97
+      assert rest == <<1>>
+    end
+
+    test "surrogate pair" do
+      <<x::utf16, rest::binary>> = wrap_term(<<0xD8, 0x3D, 0xDE, 0x00, 1>>)
+
+      assert x == 128_512
+      assert rest == <<1>>
+    end
+
+    test "lone surrogate" do
+      assert_error MatchError, build_match_error_msg(<<0xD8, 0x3D, 0, 97>>), fn ->
+        <<_x::utf16, _rest::binary>> = wrap_term(<<0xD8, 0x3D, 0, 97>>)
+      end
+    end
+
+    test "too few bits" do
+      assert_error MatchError, build_match_error_msg(<<0>>), fn ->
+        <<_x::utf16, _rest::binary>> = wrap_term(<<0>>)
+      end
+    end
+
+    test "a code point needs no byte alignment" do
+      <<1::1, x::utf16, _rest::bitstring>> = wrap_term(<<1::1, 0, 97>>)
+
+      assert x == 97
+    end
+
+    test "placeholder" do
+      # credo:disable-for-next-line Credo.Check.Consistency.UnusedVariableNames
+      <<_::utf16, rest::binary>> = wrap_term(<<0, 97, 1>>)
+
+      assert rest == <<1>>
+    end
+  end
+
+  # Each test here has a related JavaScript test in test/javascript/interpreter_test.mjs
+  # ("utf32 type modifier" section).
+  describe "utf32 type modifier" do
+    test "variable" do
+      <<x::utf32, rest::binary>> = wrap_term(<<0, 0, 0, 97, 1>>)
+
+      assert x == 97
+      assert rest == <<1>>
+    end
+
+    test "literal code point that matches" do
+      <<?a::utf32, rest::binary>> = wrap_term(<<0, 0, 0, 97, 1>>)
+
+      assert rest == <<1>>
+    end
+
+    test "literal code point that doesn't match" do
+      assert_error MatchError, build_match_error_msg(<<0, 0, 0, 97, 1>>), fn ->
+        <<?z::utf32, _rest::binary>> = wrap_term(<<0, 0, 0, 97, 1>>)
+      end
+    end
+
+    test "little-endian" do
+      <<x::utf32-little, rest::binary>> = wrap_term(<<97, 0, 0, 0, 1>>)
+
+      assert x == 97
+      assert rest == <<1>>
+    end
+
+    test "code point past 0x10FFFF" do
+      assert_error MatchError, build_match_error_msg(<<0, 0x11, 0, 0>>), fn ->
+        <<_x::utf32, _rest::binary>> = wrap_term(<<0, 0x11, 0, 0>>)
+      end
+    end
+
+    test "too few bits" do
+      assert_error MatchError, build_match_error_msg(<<0, 0, 97>>), fn ->
+        <<_x::utf32, _rest::binary>> = wrap_term(<<0, 0, 97>>)
+      end
+    end
+  end
+
+  # Each test here has a related JavaScript test in test/javascript/interpreter_test.mjs
+  # ("bitstring pattern, computed segment size" section).
+  describe "bitstring pattern, computed segment size" do
+    test "variable of the same pattern, binary segment" do
+      <<n, x::binary-size(n), _rest::bitstring>> = wrap_term(<<2, 3, 4, 5>>)
+
+      assert x == <<3, 4>>
+    end
+
+    test "variable of the same pattern, integer segment with a unit" do
+      <<n, x::size(n)-unit(8), _rest::bitstring>> = wrap_term(<<2, 1, 2, 5>>)
+
+      assert x == 258
+    end
+
+    test "variable of the same pattern, float segment" do
+      <<n, x::float-size(n), _rest::bitstring>> = wrap_term(<<32, 1.0::float-size(32)>>)
+
+      assert x == 1.0
+    end
+
+    test "expression" do
+      <<n, x::binary-size(n + 1), _rest::bitstring>> = wrap_term(<<1, 3, 4, 5>>)
+
+      assert x == <<3, 4>>
+    end
+
+    test "fails the match when the size can't be used" do
+      right = wrap_term(<<1, 3, 4, 5>>)
+      zero = wrap_term(0)
+      float = wrap_term(1.0)
+
+      # raises
+      refute match?(<<n, _x::binary-size(div(n, ^zero)), _rest::bitstring>>, right)
+
+      # negative
+      refute match?(<<n, _x::binary-size(n - 2), _rest::bitstring>>, right)
+
+      # not an integer
+      refute match?(<<_n, _x::binary-size(^float), _rest::bitstring>>, right)
+
+      # past the end
+      refute match?(<<n, _x::binary-size(n + 3), _rest::bitstring>>, right)
     end
   end
 

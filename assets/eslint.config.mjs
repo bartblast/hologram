@@ -35,6 +35,7 @@ export default [
         Elixir_Enum: "readonly",
         Elixir_Exception: "readonly",
         Elixir_Hologram_Router_Helpers: "readonly",
+        Elixir_IO: "readonly",
         Elixir_Kernel: "readonly",
         Elixir_Macro: "readonly",
         Elixir_Map: "readonly",

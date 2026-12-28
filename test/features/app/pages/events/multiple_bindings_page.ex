@@ -57,14 +57,17 @@ defmodule HologramFeatureTests.Events.MultipleBindingsPage do
   end
 
   def action(:record_enter, _params, component) do
+    # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
     put_state(component, :filter_result, component.state.filter_result ++ [:enter_matched])
   end
 
   def action(:record_escape, _params, component) do
+    # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
     put_state(component, :filter_result, component.state.filter_result ++ [:escape_matched])
   end
 
   def action(:record_first, _params, component) do
+    # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
     put_state(component, :order_result, component.state.order_result ++ [:first])
   end
 
@@ -77,6 +80,7 @@ defmodule HologramFeatureTests.Events.MultipleBindingsPage do
   end
 
   def action(:record_second, _params, component) do
+    # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
     put_state(component, :order_result, component.state.order_result ++ [:second])
   end
 end

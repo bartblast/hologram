@@ -12,11 +12,14 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
       run_js: 4
     ]
 
+  require Hologram.NativeRecord
+
   alias Hologram.Auth.RoleGrant
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Entity.ServerOnly
+  alias Hologram.NativeRecord
   alias Hologram.Test.PolicyValues
 
   @type_attributes """
@@ -1211,6 +1214,219 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     end
   end
 
+  describe "hide_attributes/2" do
+    # The values of the persisted attribute :value of a module with the given body, as the client gets
+    # them, those of all its entries together. The attribute is registered with the given options.
+    defp hidden_values(body, register_opts \\ "persist: true") do
+      user = unique_module("User")
+
+      code = """
+      defmodule #{inspect(user)} do
+        Module.register_attribute(__MODULE__, :value, #{register_opts})
+        #{body}
+      end
+      """
+
+      beam = compile_modules(code)[user]
+      attributes = BeamFile.read(beam).info.attributes
+      hidden = hide_attributes(attributes, beam)
+
+      # The other attributes, like :vsn, stay.
+      assert Keyword.delete(hidden, :value) == Keyword.delete(attributes, :value)
+
+      case Keyword.get_values(hidden, :value) do
+        [values] -> values
+        entries -> Enum.concat(entries)
+      end
+    end
+
+    test "hides the options in an attribute's tuple, which its placeholder names" do
+      assert hidden_values(
+               ~s/@value {:code, :string, [default: "secret", max: 1, server_only: true]}/
+             ) == [{:code, :string, [default: sentinel(:code), server_only: true]}]
+    end
+
+    test "hides bare options" do
+      hidden_opts = [default: %ServerOnly{}, server_only: true]
+
+      assert hidden_values(~s/@value [default: "secret", max: 1, server_only: true]/) ==
+               hidden_opts
+
+      assert hidden_values(~s/@value %{default: "secret", max: 1, server_only: true}/) ==
+               [Map.new(hidden_opts)]
+
+      assert hidden_values(~s/@value {1, [[default: "secret", server_only: true] | :tail]}/) ==
+               [{1, [hidden_opts | :tail]}]
+    end
+
+    test "hides options accumulated next to other values" do
+      body = """
+      @value :first
+      @value [server_only: true, default: "secret-1"]
+      @value {1, 2}
+      @value {:code, :string, [server_only: true, default: "secret-2"]}
+      @value [server_only: false, default: "public"]
+      @value [server_only: true, default: "secret-3"]
+      """
+
+      assert hidden_values(body, "accumulate: true, persist: true") == [
+               :first,
+               {:server_only, true},
+               {:default, %ServerOnly{}},
+               {1, 2},
+               {:code, :string, [server_only: true, default: sentinel(:code)]},
+               {:server_only, false},
+               {:default, "public"},
+               {:server_only, true},
+               {:default, %ServerOnly{}}
+             ]
+    end
+
+    test "hides options accumulated one by one" do
+      register_opts = "accumulate: true, persist: true"
+      body = ~s/@value {:default, "secret"}\n@value {:max, 1}\n/
+
+      assert hidden_values(body <> "@value {:server_only, true}", register_opts) ==
+               [default: %ServerOnly{}, server_only: true]
+
+      assert hidden_values(body <> "@value {:server_only, false}", register_opts) ==
+               [default: "secret", max: 1, server_only: false]
+    end
+
+    test "takes the newest server_only: of options accumulated one by one, as code does" do
+      register_opts = "accumulate: true, persist: true"
+      default = ~s/@value {:default, "secret"}/
+
+      assert hidden_values(
+               "@value {:server_only, false}\n#{default}\n@value {:server_only, true}",
+               register_opts
+             ) == [server_only: false, default: %ServerOnly{}, server_only: true]
+
+      assert hidden_values(
+               "@value {:server_only, true}\n#{default}\n@value {:server_only, false}",
+               register_opts
+             ) == [server_only: true, default: "secret", server_only: false]
+    end
+
+    test "hides the values of policy rules and allow declarations" do
+      user = unique_module("User")
+
+      {beams, _declared} =
+        user
+        |> PolicyValues.rules_code("""
+        Module.register_attribute(__MODULE__, :value, persist: true)
+        @value @policies
+        """)
+        |> compile_policy_values()
+
+      attributes = BeamFile.read(beams[user]).info.attributes
+
+      assert hide_attributes(attributes, beams[user])[:value] == PolicyValues.hidden_policies()
+
+      assert hidden_values(~s/@value {:allow, :read, [when: [code: {:==, "secret"}]]}/) ==
+               [{:allow, :read, [when: [code: {:==, %ServerOnly{}}]]}]
+    end
+
+    test "hides the defaults in a struct of an entity type, nested or not" do
+      type = unique_module("Type")
+      compile_modules(entity_source(type))
+
+      struct_code = "%#{inspect(type)}{}"
+      browser_struct = browser_struct(type)
+
+      assert hidden_values("@value #{struct_code}") == [browser_struct]
+
+      assert hidden_values("@value [#{struct_code}, 1 | #{struct_code}]") ==
+               [browser_struct, 1 | browser_struct]
+
+      assert hidden_values("@value {:a, %{#{struct_code} => [b: #{struct_code}]}}") ==
+               [{:a, %{browser_struct => [b: browser_struct]}}]
+
+      assert hidden_values("@value %#{inspect(type)}{label: #{struct_code}}") ==
+               [%{browser_struct | label: browser_struct}]
+    end
+
+    test "keeps the values of a struct that aren't the default of a server-only attribute" do
+      type = unique_module("Type")
+      compile_modules(entity_source(type))
+
+      assert hidden_values(
+               ~s/@value %#{inspect(type)}{count: 4242.0, label: "token-default", token: "other"}/
+             ) == [
+               %{browser_struct(type) | count: 4242.0, label: "token-default", token: "other"}
+             ]
+    end
+
+    test "keeps the structs of a type that isn't an entity type" do
+      assert hidden_values("@value ~D[2031-02-03]") == [~D[2031-02-03]]
+      assert hidden_values(~s/@value %{__struct__: "token"}/) == [%{__struct__: "token"}]
+    end
+
+    if NativeRecord.supported?() do
+      test "hides the values in a native record" do
+        type = unique_module("Type")
+        beams = compile_modules(entity_source(type))
+        beam = beams[type]
+
+        record = fn struct, opts ->
+          NativeRecord.from_parts(:my_module, :my_record, true, struct: struct, opts: opts)
+        end
+
+        clear_record = record.(type.__struct__(), server_only: true, default: "secret")
+        attributes = [value: [clear_record]]
+
+        hidden_record =
+          type
+          |> browser_struct()
+          |> record.(server_only: true, default: %ServerOnly{})
+
+        assert hide_attributes(attributes, beam) == [value: [hidden_record]]
+      end
+    end
+
+    test "keeps the attributes with nothing to hide" do
+      assert hidden_values("@value [1 | 2]") == [1 | 2]
+
+      assert hidden_values(~s/@value [default: "public", max: 1, server_only: false]/) ==
+               [default: "public", max: 1, server_only: false]
+
+      assert hidden_values(~s/@value {:code, :string, [default: "public"]}/) ==
+               [{:code, :string, [default: "public"]}]
+    end
+
+    test "keeps the attributes of an Erlang module, also one that exports __info__/1" do
+      for {name, export} <- [{"plain", ""}, {"info", "-export(['__info__'/1])."}] do
+        binary =
+          compile_erlang(
+            """
+            -module(server_only_defaults_test_attributes_#{name}).
+            #{export}
+            -value([{server_only, true}, {default, 1}]).
+            -compile(nowarn_unused_function).
+            '__info__'(_Key) -> [].
+            """,
+            [:debug_info]
+          )
+
+        attributes = BeamFile.read(binary).info.attributes
+
+        assert attributes[:value] == [server_only: true, default: 1]
+        assert hide_attributes(attributes, binary) == attributes
+      end
+    end
+
+    test "raises only when there's something to hide in a module without debug info" do
+      user = unique_module("User")
+      beam = compile_modules("defmodule #{inspect(user)} do\nend", false)[user]
+
+      assert hide_attributes([value: [1]], beam) == [value: [1]]
+
+      assert_raise Hologram.CompileError, ~r/#{inspect(user)} has no debug info/, fn ->
+        hide_attributes([value: [server_only: true, default: 1]], beam)
+      end
+    end
+  end
+
   describe "hide/1 on the client" do
     @describetag :tmp_dir
 
@@ -1642,6 +1858,35 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
       beams = compile_modules(entity_source(type))
 
       assert list_named_types(beams[type]) == Enum.sort([Date, Entity.Metadata, type])
+    end
+
+    test "lists the types of the structs in persisted attributes, nested ones too" do
+      base = random_module()
+      [type_1, type_2, type_3] = Enum.map(["A", "B", "C"], &unique_module(&1, base))
+      user = unique_module("User")
+
+      type_sources =
+        Enum.map_join([type_1, type_2, type_3], fn type ->
+          "defmodule #{inspect(type)} do\n  defstruct [:x]\nend\n"
+        end)
+
+      code = """
+      #{type_sources}
+
+      defmodule #{inspect(user)} do
+        Module.register_attribute(__MODULE__, :value, accumulate: true, persist: true)
+
+        @value %#{inspect(type_1)}{x: %#{inspect(type_2)}{}}
+        @value {1, [%{a: %#{inspect(type_1)}{}} | %#{inspect(type_2)}{}]}
+        @not_persisted %#{inspect(type_3)}{}
+        def used?, do: @not_persisted.x == 1
+      end
+      """
+
+      beams = compile_modules(code)
+
+      assert type_1 in list_named_types(beams[user])
+      assert list_named_types(beams[user]) -- [type_3] == [type_1, type_2]
     end
 
     test "lists the target of an Inspect implementation" do

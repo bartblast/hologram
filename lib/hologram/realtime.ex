@@ -240,8 +240,13 @@ defmodule Hologram.Realtime do
   it too. The `"page"` cid means whichever page the tab shows, so the next page
   needs an action for the channel's broadcasts.
 
+  A user id has to have the type the user is logged in with: `7` and `"7"` are
+  two users. A `nil` user id is no user, so the call does nothing.
+
   When no live connection matches the identity, the call has no effect on
-  delivery. Returns `:ok`. Raises `ArgumentError` on an invalid channel.
+  delivery. Returns `:ok`. Raises `ArgumentError` on an invalid channel, and
+  `Hologram.MisuseError` on a user id that is not a UTF-8 string, an integer or
+  `nil`.
   """
   # Published on the identity's announce topic, which every matching connection
   # subscribes to at stream open - so the grant reaches them wherever in the cluster
@@ -255,13 +260,21 @@ defmodule Hologram.Realtime do
   # instance also the key made by Tombstone.revoked_key/1 - the re-grant supersedes any
   # prior revocation. The purge fires regardless of whether any connection is listening.
   @spec subscribe(
-          {:instance, String.t()} | {:session, term} | {:user, term},
+          {:instance, String.t()} | {:session, term} | {:user, String.t() | integer | nil},
           atom | tuple,
           String.t()
         ) :: :ok
+  def subscribe(identity, channel, cid)
+
+  def subscribe({:user, nil}, channel, cid) when is_binary(cid) do
+    Channel.validate!(channel)
+    :ok
+  end
+
   def subscribe({kind, id} = identity, channel, cid)
       when kind in [:instance, :session, :user] and is_binary(cid) do
     Channel.validate!(channel)
+    validate_identity!(identity)
 
     topic = announce_topic_for(kind, id)
     envelope = {:add_subscription, channel, cid}
@@ -292,16 +305,29 @@ defmodule Hologram.Realtime do
   @doc """
   Unsubscribes a `{channel, cid}` binding under `identity`.
 
-  Raises `ArgumentError` on an invalid channel.
+  A user id has to have the type the user is logged in with: `7` and `"7"` are
+  two users. A `nil` user id is no user, so the call does nothing.
+
+  Returns `:ok`. Raises `ArgumentError` on an invalid channel, and
+  `Hologram.MisuseError` on a user id that is not a UTF-8 string, an integer or
+  `nil`.
   """
   @spec unsubscribe(
-          {:instance, String.t()} | {:session, term} | {:user, term},
+          {:instance, String.t()} | {:session, term} | {:user, String.t() | integer | nil},
           atom | tuple,
           String.t()
         ) :: :ok
+  def unsubscribe(identity, channel, cid)
+
+  def unsubscribe({:user, nil}, channel, cid) when is_binary(cid) do
+    Channel.validate!(channel)
+    :ok
+  end
+
   def unsubscribe({kind, id} = identity, channel, cid)
       when kind in [:instance, :session, :user] and is_binary(cid) do
     Channel.validate!(channel)
+    validate_identity!(identity)
 
     removed_at = System.system_time(:millisecond)
 
@@ -331,15 +357,28 @@ defmodule Hologram.Realtime do
   @doc """
   Unsubscribes every cid binding under `identity` on `channel`.
 
-  Raises `ArgumentError` on an invalid channel.
+  A user id has to have the type the user is logged in with: `7` and `"7"` are
+  two users. A `nil` user id is no user, so the call does nothing.
+
+  Returns `:ok`. Raises `ArgumentError` on an invalid channel, and
+  `Hologram.MisuseError` on a user id that is not a UTF-8 string, an integer or
+  `nil`.
   """
   @spec unsubscribe_all(
-          {:instance, String.t()} | {:session, term} | {:user, term},
+          {:instance, String.t()} | {:session, term} | {:user, String.t() | integer | nil},
           atom | tuple
         ) :: :ok
+  def unsubscribe_all(identity, channel)
+
+  def unsubscribe_all({:user, nil}, channel) do
+    Channel.validate!(channel)
+    :ok
+  end
+
   def unsubscribe_all({kind, id} = identity, channel)
       when kind in [:instance, :session, :user] do
     Channel.validate!(channel)
+    validate_identity!(identity)
 
     removed_at = System.system_time(:millisecond)
     channel_key = {identity, channel}
@@ -364,10 +403,23 @@ defmodule Hologram.Realtime do
   # authenticated SSE process auto-subscribes to its user announce topic at
   # stream open and reconciles it on identity change. Not user-addressable.
   # Scoped to the calling process's database instance, as `channel_topic/1` is.
+  #
+  # `7` and `"7"` are two users, so a string that reads as an integer gets a topic
+  # of its own. Other strings can't collide with an integer and keep the plain
+  # topic, which nodes on an earlier release use for every id: during a rolling
+  # deploy the two hear each other only on a topic both of them use.
   @doc false
-  @spec user_announce_topic(term) :: String.t()
-  def user_announce_topic(user_id) do
+  @spec user_announce_topic(String.t() | integer) :: String.t()
+  def user_announce_topic(user_id) when is_integer(user_id) do
     scoped("hologram:announce:user:#{user_id}")
+  end
+
+  def user_announce_topic(user_id) when is_binary(user_id) do
+    if integer_text?(user_id) do
+      scoped("hologram:announce:user_text:#{user_id}")
+    else
+      scoped("hologram:announce:user:#{user_id}")
+    end
   end
 
   defp announce_topic_for(:instance, id), do: instance_announce_topic(id)
@@ -376,9 +428,24 @@ defmodule Hologram.Realtime do
 
   defp announce_topic_for(:user, id), do: user_announce_topic(id)
 
+  # Whether the text is exactly what an integer is written as: "7" and "-7" are, "007" isn't.
+  defp integer_text?(text) do
+    case Integer.parse(text) do
+      {integer, ""} -> Integer.to_string(integer) == text
+      _fallback -> false
+    end
+  end
+
+  # Each broadcast has an id of its own, by which a client that gets it on two streams runs it
+  # once. The id travels as the first of the excluded identities rather than in a slot of its own,
+  # because a node on an earlier release ignores a message of another shape, which would lose the
+  # broadcast during a rolling deploy. Such a node only looks for its connection's identities in
+  # the list, so the extra entry changes nothing there.
   defp publish(channel, action_name, params, excluded_identities) do
     topic = channel_topic(channel)
-    message = {:broadcast_action, channel, action_name, Map.new(params), excluded_identities}
+    exclusions = [{:broadcast, UUID.uuid4()} | excluded_identities]
+    message = {:broadcast_action, channel, action_name, Map.new(params), exclusions}
+
     Phoenix.PubSub.broadcast(Hologram.PubSub, topic, message)
   end
 
@@ -408,4 +475,9 @@ defmodule Hologram.Realtime do
       %Instance{id: id} -> "#{id}:#{topic}"
     end
   end
+
+  defp validate_identity!({:user, user_id}), do: Server.validate_user_id!(user_id)
+
+  # Hologram makes the instance and session ids itself.
+  defp validate_identity!(identity), do: identity
 end

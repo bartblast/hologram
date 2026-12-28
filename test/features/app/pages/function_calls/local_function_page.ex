@@ -125,6 +125,7 @@ defmodule HologramFeatureTests.FunctionCalls.LocalFunctionPage do
     :b
   end
 
+  # credo:disable-for-next-line Credo.Check.Consistency.ParameterPatternMatching
   def local_fun_8(x = 3, y = 4) do
     {x, y}
   end

@@ -15,6 +15,7 @@ import {
 
 import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
+import AwaitedReplies from "../../assets/js/awaited_replies.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import BootData from "../../assets/js/boot_data.mjs";
 import BootState from "../../assets/js/boot_state.mjs";
@@ -153,6 +154,7 @@ describe("BackForward", () => {
 
     // Taken by another document, for the identity and with the code the tests start with.
     const snapshot = (fields = {}) => ({
+      awaitedReplies: [],
       awaitingActions: [],
       chunkDigests: ["CHECKED-CHUNK"],
       chunksDigest: "CHUNKS1",
@@ -358,6 +360,39 @@ describe("BackForward", () => {
           sinon.assert.notCalled(restorePageStateStub);
           assert.deepStrictEqual(chunkScripts(), []);
           assertRefused();
+        });
+
+        for (const [state, entry] of [
+          ["before a command's reply", {command: "my_command"}],
+          [
+            "as a command's request failed",
+            {command: "my_command", failedAt: 1},
+          ],
+        ]) {
+          it(`passes over a snapshot of a page left ${state}, and asks for none of its chunks`, async () => {
+            await restore(snapshot({awaitedReplies: [entry]}));
+            await waitForEventLoop();
+
+            sinon.assert.notCalled(restorePageStateStub);
+            assert.deepStrictEqual(chunkScripts(), []);
+            assertRefused();
+          });
+        }
+
+        it("restores a snapshot taken before snapshots saved the awaited replies", async () => {
+          const oldSnapshot = snapshot();
+          delete oldSnapshot.awaitedReplies;
+
+          const restoring = restore(oldSnapshot);
+          await waitForEventLoop();
+
+          announce("CHECKED-CHUNK", "page-1");
+          await restoring;
+          await waitForEventLoop();
+
+          sinon.assert.calledOnce(restorePageStateStub);
+          sinon.assert.notCalled(fetchPageStub);
+          sinon.assert.notCalled(reloadStub);
         });
 
         for (const [changed, change, assertGivenWay] of [
@@ -5065,6 +5100,47 @@ describe("BackForward", () => {
     });
   });
 
+  describe("isOnOtherPageEntry()", () => {
+    let originalHistoryId;
+    let originalState;
+
+    beforeEach(() => {
+      originalHistoryId = BackForward.historyId;
+      originalState = history.state;
+
+      BackForward.historyId = "hologram-a";
+    });
+
+    afterEach(() => {
+      BackForward.historyId = originalHistoryId;
+      history.replaceState(originalState, null);
+    });
+
+    it("is false on the entry of the page on screen", () => {
+      history.replaceState("hologram-a", null);
+
+      assert.isFalse(BackForward.isOnOtherPageEntry());
+    });
+
+    it("is true on the entry of another page", () => {
+      history.replaceState("hologram-b", null);
+
+      assert.isTrue(BackForward.isOnOtherPageEntry());
+    });
+
+    it("is false on an entry with no state", () => {
+      history.replaceState(null, null);
+
+      assert.isFalse(BackForward.isOnOtherPageEntry());
+    });
+
+    it("is false on an entry with a state of the app's", () => {
+      history.replaceState({tab: 1}, null);
+
+      assert.isFalse(BackForward.isOnOtherPageEntry());
+    });
+  });
+
   describe("listenForEntryChange()", () => {
     let listener;
 
@@ -5895,27 +5971,7 @@ describe("BackForward", () => {
       originalInstanceToken,
       originalSwitchNumber;
 
-    beforeEach(() => {
-      originalHistoryId = BackForward.historyId;
-      originalInstanceId = App.instanceId;
-      originalInstanceToken = App.instanceToken;
-      originalSwitchNumber = Client.switchNumber;
-    });
-
-    afterEach(() => {
-      sessionStorage.removeItem(snapshotKeyOf("history-switch-number"));
-
-      BackForward.historyId = originalHistoryId;
-      App.instanceId = originalInstanceId;
-      App.instanceToken = originalInstanceToken;
-      Client.switchNumber = originalSwitchNumber;
-
-      ComponentRegistry.clear();
-      PageEpochs.domEpoch = 0;
-      PageEpochs.registryEpoch = 0;
-    });
-
-    it("saves the number of the last subscription switch", async () => {
+    const restoreSavedPage = () => {
       PageMount.restorePageState(
         {
           componentRegistryEntries: Type.map(),
@@ -5928,14 +5984,70 @@ describe("BackForward", () => {
         },
         null,
       );
+    };
 
-      BackForward.historyId = "history-switch-number";
+    beforeEach(() => {
+      originalHistoryId = BackForward.historyId;
+      originalInstanceId = App.instanceId;
+      originalInstanceToken = App.instanceToken;
+      originalSwitchNumber = Client.switchNumber;
+    });
+
+    afterEach(() => {
+      sessionStorage.removeItem(snapshotKeyOf("history-saved-page"));
+
+      BackForward.historyId = originalHistoryId;
+      App.instanceId = originalInstanceId;
+      App.instanceToken = originalInstanceToken;
+      Client.switchNumber = originalSwitchNumber;
+
+      ComponentRegistry.clear();
+      PageEpochs.domEpoch = 0;
+      PageEpochs.registryEpoch = 0;
+    });
+
+    it("drops the commands that failed more than 5 seconds ago from the replies the page waits for", async () => {
+      restoreSavedPage();
+
+      BackForward.historyId = "history-saved-page";
+
+      const epoch = PageEpochs.componentsEpoch;
+      const now = 1_000_000;
+      const nowStub = sinon.stub(performance, "now").returns(now);
+
+      try {
+        AwaitedReplies.add(epoch, "old_failure").failedAt = now - 5_001;
+        AwaitedReplies.add(epoch, "recent_failure").failedAt = now - 5_000;
+        AwaitedReplies.add(epoch, "in_flight");
+
+        await BackForward.savePageSnapshot(true);
+      } finally {
+        nowStub.restore();
+      }
+
+      const savedSnapshot = Deserializer.deserialize(
+        sessionStorage.getItem(snapshotKeyOf("history-saved-page")),
+      );
+
+      const expected = [
+        {command: "recent_failure", failedAt: now - 5_000},
+        {command: "in_flight"},
+      ];
+
+      assert.deepStrictEqual(savedSnapshot.awaitedReplies, expected);
+      assert.deepStrictEqual(AwaitedReplies.list(epoch), expected);
+    });
+
+    it("saves the number of the last subscription switch", async () => {
+      restoreSavedPage();
+
+      BackForward.historyId = "history-saved-page";
       Client.switchNumber = 3_000;
 
       await BackForward.savePageSnapshot(true);
 
       const savedSnapshot = Deserializer.deserialize(
-        sessionStorage.getItem(snapshotKeyOf("history-switch-number")),
+        sessionStorage.getItem(snapshotKeyOf("history-saved-page")),
       );
 
       assert.equal(savedSnapshot.switchNumber, 3_000);

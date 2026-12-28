@@ -58,9 +58,10 @@ defmodule Hologram.Compiler.IR do
   defmodule AnonymousFunctionCall do
     @moduledoc false
 
-    defstruct [:function, :args]
+    # See IR.Case about line.
+    defstruct [:function, :args, :line]
 
-    @type t :: %__MODULE__{function: IR.t(), args: list(IR.t())}
+    @type t :: %__MODULE__{function: IR.t(), args: list(IR.t()), line: integer | nil}
   end
 
   defmodule AnonymousFunctionType do
@@ -119,7 +120,7 @@ defmodule Hologram.Compiler.IR do
     @moduledoc false
 
     # line is the expression's line in the module's source file, or nil when the
-    # AST metadata carries none. The query extractor's errors point at it.
+    # AST metadata carries none. The errors about queries point at it.
     defstruct [:condition, :clauses, :line]
 
     @type t :: %__MODULE__{
@@ -224,9 +225,8 @@ defmodule Hologram.Compiler.IR do
   defmodule FunctionClause do
     @moduledoc false
 
-    # line is the line of an anonymous function's clause in the module's source
-    # file, or nil for a clause of a named function, whose line nothing reads, or
-    # when the AST metadata carries none.
+    # line is the clause's line in the module's source file, or nil when the AST
+    # metadata carries none.
     # blame is the clause head rendered for attempted-clause reporting, or nil
     # for an anonymous function clause, which the server doesn't report either.
     defstruct [:params, :guards, :body, :line, :blame]

@@ -872,7 +872,8 @@ defmodule Hologram.Test.DifferentialTest do
   test "a run gives the same with :other_modules and with :prepared_other_modules", %{
     tmp_dir: tmp_dir
   } do
-    other_modules = elixir_modules(Enum)
+    # Only the modules the calls reach, since compiling all of elixir_modules(Enum) twice is slow on CI.
+    other_modules = [:lists, :maps, Enumerable, Kernel, Protocol.UndefinedError, Range]
 
     opts = [
       args: %{{:to_list, 1} => [[1..3], [%{a: 1}], [1]]},

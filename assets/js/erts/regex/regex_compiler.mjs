@@ -28,11 +28,17 @@ export default class RegexCompiler {
 
   // Compiles a PCRE2 pattern from a binary: UTF-8 when opts.unicode is set
   // and latin-1 otherwise, switching to UTF-8 when the pattern enables UTF
-  // mode with a start option verb - unless UTF is disabled, then parsing
-  // raises the disabled error at the verb. Error positions are byte offsets.
+  // mode with a start option verb. With UTF disabled it's always latin-1,
+  // because parsing raises the disabled error before it reads any character
+  // past the verbs, and that error beats invalid UTF-8. Error positions are
+  // byte offsets.
   static compileBinary(binary, opts) {
     let effectiveOpts = opts;
-    let source = ERTS.regex.textFromBinary(binary, opts.unicode === true);
+
+    let source = ERTS.regex.textFromBinary(
+      binary,
+      opts.unicode === true && opts.never_utf !== true,
+    );
 
     if (
       opts.unicode !== true &&

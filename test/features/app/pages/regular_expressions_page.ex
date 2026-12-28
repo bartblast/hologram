@@ -29,6 +29,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="escapes and group references" $click="escapes and group references"> escapes and group references </button>
       <button id="initial state regex" $click="initial state regex"> initial state regex </button>
       <button id="inline case changes" $click="inline case changes"> inline case changes </button>
+      <button id="long texts" $click="long texts"> long texts </button>
       <button id="match operator" $click="match operator"> match operator </button>
       <button id="named captures" $click="named captures"> named captures </button>
       <button id="option scope and quantifier mode" $click="option scope and quantifier mode"> option scope and quantifier mode </button>
@@ -126,6 +127,22 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       Regex.run(~r/(?i)\.(jpg|png)$/, "a.JPG"),
       Regex.run(~r/x(?i)(1|[a-c])/, "xB"),
       Regex.run(~r/(?i)[[:upper:]]|x/, "a")
+    ]
+
+    put_state(component, :result, result)
+  end
+
+  def action(:"long texts", _params, component) do
+    brackets_regex = ~r/(\((?:[^()]|(?1))*\))/
+
+    result = [
+      Regex.run(~r/(?:\w|-)+/u, String.duplicate("a", 1_000), return: :index),
+      Regex.run(~r/(a|c)*b/u, String.duplicate("a", 1_000) <> "b", return: :index),
+      Regex.run(~r/^(\w+\s?)+$/u, String.duplicate("ab ", 1_000), return: :index),
+      Regex.run(brackets_regex, "(" <> String.duplicate("a", 1_000) <> ")", return: :index),
+      Regex.run(brackets_regex, String.duplicate("(", 1_000) <> String.duplicate(")", 1_000),
+        return: :index
+      )
     ]
 
     put_state(component, :result, result)

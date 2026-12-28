@@ -16,11 +16,22 @@ import Utils from "./utils.mjs";
 // dot-separated segments, each starting with an uppercase letter.
 const ALIAS_REGEX = /^Elixir(\.[A-Z][a-zA-Z0-9_]*)*$/;
 
-// The characters printable text shows as an escape sequence instead of itself:
-// the control characters that have a letter escape, and the quote and backslash
-// that would otherwise close or escape the literal. Anything the regex below
-// matches without an entry here is invisible and renders as \uXXXX.
+// The default of the printable_limit option, the same in every supported Elixir version.
+const DEFAULT_PRINTABLE_LIMIT = 4096;
+
+// The radix and the prefix of each value of the base option.
+const INTEGER_BASES = new Map([
+  ["binary", {prefix: "0b", radix: 2}],
+  ["decimal", {prefix: "", radix: 10}],
+  ["hex", {prefix: "0x", radix: 16}],
+  ["octal", {prefix: "0o", radix: 8}],
+]);
+
+// The characters with a short escape sequence: null, the control characters that
+// have a letter escape, and the quote and backslash that would otherwise close
+// or escape the literal.
 const TEXT_ESCAPES = {
+  0: "\\0",
   7: "\\a",
   8: "\\b",
   9: "\\t",
@@ -34,20 +45,29 @@ const TEXT_ESCAPES = {
   127: "\\d",
 };
 
-// What printable text doesn't spell as itself: the characters above, the
-// invisible codepoints - spaces other than the plain one, joiners, direction
-// marks and annotation controls, which String.printable?/2 still accepts - and
-// the interpolation opener, matched as a pair since a "#" alone stands for
-// itself.
+// What text doesn't spell as itself: the characters above, the ones that aren't
+// printable, the invisible codepoints - spaces other than the plain one,
+// joiners, direction marks and annotation controls, which String.printable?/2
+// still accepts - and the interpolation opener, matched as a pair since a "#"
+// alone stands for itself.
 const TEXT_ESCAPE_REGEX =
   // The control characters are matched on purpose, and every codepoint below
   // is written as an escape - so the pair the character class rule reads as one
   // combined character is two that the text really holds.
   // eslint-disable-next-line no-control-regex, no-misleading-character-class
-  /#\{|[\x07-\x0D\x1B"\\\x7F\u00A0\u034F\u061C\u2000-\u200F\u2028-\u202E\u205F-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFC]/g;
+  /#\{|[\x00-\x1F"\\\x7F-\u00A0\u034F\u061C\u2000-\u200F\u2028-\u202E\u205F-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFC\uFFFE\uFFFF]/g;
+
+// What counts as one character against the printable limit of a string: the interpolation opener or
+// a code point.
+const TEXT_UNIT_REGEX = /#\{|./gsu;
 
 // Prints terms the way Kernel.inspect/2 and IO.inspect/3 do.
 export default class Inspector {
+  // Converts a query term, the plain object the query stages build, to the boxed struct it prints
+  // as. It returns null for an object that isn't one. The data layer sets it, as an app with no
+  // data model has no query terms and ships no code for them.
+  static structFromQueryTerm = null;
+
   // TODO: use String.Chars (to_string/1) protocol for structs
   // Kernel.inspect/2 follows the width option only with pretty, and IO.inspect/3 always does, whatever
   // pretty is.
@@ -106,15 +126,18 @@ export default class Inspector {
 
   // Returns the document of a bitstring with what is left of the limit. A string takes nothing of
   // the limit, the bytes of any other bitstring count against it.
-  // Based on Inspect.BitString.inspect_bitstring/2
-  static #bitstringDoc(term, limit) {
-    if (Bitstring.isPrintableText(term)) {
-      const text = Inspector.#escapeText(Bitstring.cachedText(term));
-
-      return {doc: Type.bitstring(`"${text}"`), limit};
+  // Based on Inspect.BitString.inspect/2
+  static #bitstringDoc(term, limit, options) {
+    if (Inspector.#isPrintedAsString(term, options)) {
+      return {
+        doc: Type.bitstring(Inspector.#stringText(term, options)),
+        limit,
+      };
     }
 
-    Inspector.#assertNumericLimit(limit);
+    if (Bitstring.isEmpty(term)) {
+      return {doc: Type.bitstring("<<>>"), limit};
+    }
 
     const bytes = Bitstring.toBytes(term);
 
@@ -122,16 +145,23 @@ export default class Inspector {
     const isCut = Number.isInteger(limit) && limit >= 0 && limit < bytes.length;
 
     const shownBytes = isCut ? bytes.subarray(0, limit) : bytes;
-    const itemTexts = Array.from(shownBytes, String);
     const leftoverBitCount = Bitstring.leftoverBitCount(term);
+
+    const itemTexts = Array.from(shownBytes, (byte) =>
+      Inspector.#integerText(byte, options.base),
+    );
+
+    // Elixir prints a byte before it subtracts from the limit, so a refused base raises first
+    Inspector.#assertNumericLimit(limit);
 
     if (isCut) {
       itemTexts.push("...");
     } else if (leftoverBitCount > 0) {
-      const leftoverBits = Number(itemTexts.at(-1)) >>> (8 - leftoverBitCount);
+      const leftoverBits = bytes.at(-1) >>> (8 - leftoverBitCount);
+      const leftoverText = Inspector.#integerText(leftoverBits, options.base);
 
       itemTexts[itemTexts.length - 1] =
-        `${leftoverBits}::size(${leftoverBitCount})`;
+        `${leftoverText}::size(${leftoverBitCount})`;
     }
 
     const itemsDoc = Inspector.#joinDocs(
@@ -150,6 +180,91 @@ export default class Inspector {
     );
 
     return {doc, limit: Math.max(0, limit - bytes.length)};
+  }
+
+  // Spells a nonempty list the way a charlist literal does, up to the printable limit, or returns
+  // null for a list that isn't printed as a charlist. Only the items within the limit are checked, so
+  // the tail of an improper list counts only when it is reached. An unknown value of the charlists
+  // option acts as :as_lists, as in Elixir.
+  // Based on Inspect.List.inspect/2, List.ascii_printable?/2 and Enum.split/2
+  // Deps: [IO.warn/1]
+  static #charlistText(term, options) {
+    const {printableLimit, printableLimitTerm} = options;
+    const mode = Type.atomText(Inspector.#charlistsValue(options));
+
+    if (mode !== "infer" && mode !== "as_charlists") return null;
+
+    const isValidLimit = Inspector.#isValidPrintableLimit(printableLimit);
+
+    if (mode === "infer" && !isValidLimit) {
+      Interpreter.raiseFunctionClauseError("List", "ascii_printable?", 2, [
+        term,
+        printableLimitTerm,
+      ]);
+    }
+
+    const isCharlistItem =
+      mode === "infer"
+        ? Inspector.#isPrintableAsciiItem
+        : Inspector.#isCodePointItem;
+
+    // Elixir counts the limit down to exactly 0, which a negative limit or a float never gets to
+    const checkedCount = isValidLimit ? printableLimit : Infinity;
+
+    const isLimitNumeric =
+      printableLimit !== null || Type.isFloat(printableLimitTerm);
+
+    const chars = [];
+    let rest = term;
+
+    while (chars.length < checkedCount && !Type.isEmptyList(rest)) {
+      if (!Type.isList(rest)) return null;
+
+      const item = Type.listHead(rest);
+
+      if (!isCharlistItem(item)) return null;
+
+      // Elixir checks an item before it subtracts from the limit
+      if (!isLimitNumeric) Inspector.#assertNumericLimit(printableLimitTerm);
+
+      chars.push(String.fromCodePoint(Type.integerToNumber(item)));
+      rest = Type.listTail(rest);
+    }
+
+    // A negative limit leaves out that many items from the end
+    const isNegativeLimit = printableLimit !== null && printableLimit < 0;
+    const shownChars = isNegativeLimit ? chars.slice(0, printableLimit) : chars;
+    const isCut = isNegativeLimit || !Type.isEmptyList(rest);
+    const text = Inspector.#escapeText(shownChars.join(""));
+
+    return `~c"${text}"${isCut ? " ++ ..." : ""}`;
+  }
+
+  // Returns the value of the charlists option, or, with a warning, of the deprecated char_lists option
+  // when charlists is :infer and char_lists isn't. As in Elixir, each nonempty list printed warns.
+  // Based on Inspect.List.inspect/2
+  // Deps: [IO.warn/1]
+  static #charlistsValue({charLists, charlists}) {
+    if (
+      Type.atomText(charlists) !== "infer" ||
+      Type.atomText(charLists) === "infer"
+    ) {
+      return charlists;
+    }
+
+    const isOldValue = Type.atomText(charLists) === "as_char_lists";
+
+    // Called through the global, since importing the port would make an import cycle, and the port
+    // leaves its own frame, which only the global's function has, out of the stacktrace.
+    Elixir_IO["warn/1"](
+      Type.bitstring(
+        isOldValue
+          ? "the :char_lists inspect option and its :as_char_lists value are deprecated, use the :charlists option and its :as_charlists value instead"
+          : "the :char_lists inspect option is deprecated, use :charlists instead",
+      ),
+    );
+
+    return isOldValue ? Type.atom("as_charlists") : charLists;
   }
 
   // Prints the items until the limit runs out, each with what the ones before it left of the limit.
@@ -224,8 +339,14 @@ export default class Inspector {
     return limit <= 0 ? limit : limit - 1;
   }
 
-  // Spells printable text the way a string or charlist literal does: the
-  // characters that stand for themselves as they are, the rest as escapes.
+  // Spells a byte that isn't a part of a valid UTF-8 character, or a character below 0x100 that isn't
+  // printable.
+  static #escapeByte(byte) {
+    return `\\x${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+
+  // Spells text the way a string or charlist literal does: the characters that
+  // stand for themselves as they are, the rest as escapes.
   static #escapeText(text) {
     return text.replace(TEXT_ESCAPE_REGEX, (match) => {
       if (match === "#{") {
@@ -233,11 +354,18 @@ export default class Inspector {
       }
 
       const codePoint = match.codePointAt(0);
+      const shortEscape = TEXT_ESCAPES[codePoint];
 
-      return (
-        TEXT_ESCAPES[codePoint] ??
-        `\\u${codePoint.toString(16).toUpperCase().padStart(4, "0")}`
-      );
+      if (shortEscape !== undefined) return shortEscape;
+
+      // The no-break space is the first of the invisible characters
+      if (codePoint < 0xa0) return Inspector.#escapeByte(codePoint);
+
+      const hex = codePoint.toString(16).toUpperCase().padStart(4, "0");
+
+      return Bitstring.isPrintableCodePoint(codePoint)
+        ? `\\u${hex}`
+        : `\\x{${hex}}`;
     });
   }
 
@@ -286,16 +414,6 @@ export default class Inspector {
     );
   }
 
-  static #inspectLeafList(term) {
-    if (Type.isEmptyList(term)) return "[]";
-
-    const text = Array.from(Type.listItems(term), (item) =>
-      String.fromCodePoint(Type.integerToNumber(item)),
-    ).join("");
-
-    return `~c"${Inspector.#escapeText(text)}"`;
-  }
-
   static #inspectPid(term) {
     const [id, serial, creation] = term.segments;
 
@@ -327,10 +445,10 @@ export default class Inspector {
     return `#Reference<${localIncarnationId}.${term.idWords.toReversed().join(".")}>`;
   }
 
-  // A value no boxed type describes - a query term, which the query stages
-  // build as a plain object, passed where something else goes - prints as its
-  // JSON, so a message names what it was handed rather than "undefined", a
-  // BigInt as its digits. JSON answers undefined for a function, a symbol or
+  // A value no boxed type describes - a plain object that isn't a query term,
+  // or a query term that can't be converted to its struct - prints as its JSON,
+  // so a message names what it was handed rather than "undefined", a BigInt as
+  // its digits. JSON answers undefined for a function, a symbol or
   // undefined, which print as String spells them, and throws on a cycle, which
   // prints as its object tag ("[object Object]") - neither may lose the message
   // being built.
@@ -340,6 +458,21 @@ export default class Inspector {
     } catch {
       return Object.prototype.toString.call(term);
     }
+  }
+
+  // Spells a JS integer, a number or a BigInt, in the given base. The minus goes before the prefix.
+  // Based on Inspect.Integer.inspect/2
+  static #integerText(value, base) {
+    const integerBase = INTEGER_BASES.get(Type.atomText(base));
+
+    if (integerBase === undefined) {
+      Interpreter.raiseCaseClauseError(base);
+    }
+
+    const {prefix, radix} = integerBase;
+    const text = value.toString(radix).toUpperCase();
+
+    return value < 0 ? `-${prefix}${text.slice(1)}` : `${prefix}${text}`;
   }
 
   // Mirrors Inspect.List.keyword?/1: an alias key keeps the whole map in the
@@ -354,37 +487,48 @@ export default class Inspector {
     return true;
   }
 
-  // Mirrors List.ascii_printable?/1 on a proper, nonempty list: 7..13 are the
-  // characters "\a\b\t\n\v\f\r", 27 is "\e", and 32..126 are the printable
-  // ASCII ones. Such a list is what Elixir shows as a charlist.
-  static #isPrintableCharlist(term) {
-    if (!Type.isProperList(term) || Type.isEmptyList(term)) {
-      return false;
+  // Whether a list item is a code point that text can hold, which a surrogate isn't.
+  // Based on Inspect.List.unicode_list?/2
+  static #isCodePointItem(item) {
+    return (
+      Type.isInteger(item) &&
+      Bitstring.validateCodePoint(item) &&
+      !(item >= 0xd800 && item <= 0xdfff)
+    );
+  }
+
+  // Whether a map is a struct, one whose __struct__ is an atom, that the structs option doesn't turn
+  // into a plain map. Any other map doesn't read the option.
+  // Based on Inspect.Algebra.to_doc_with_opts/2
+  // Deps: [:erlang.error/1]
+  static #isFormattedStruct(term, {structs}) {
+    const module = Type.mapGet(term, Type.atom("__struct__"));
+
+    if (module === undefined || !Type.isAtom(module)) return false;
+
+    if (!Type.isBoolean(structs)) {
+      Erlang["error/1"](
+        Type.tuple([Type.atom("badbool"), Type.atom("and"), structs]),
+      );
     }
 
-    for (const item of Type.listItems(term)) {
-      if (!Type.isInteger(item)) {
-        return false;
-      }
+    return Type.isTrue(structs);
+  }
 
-      const value = Type.integerToBigInt(item);
-
-      if (!(
-        (value >= 7n && value <= 13n) ||
-        value === 27n ||
-        (value >= 32n && value <= 126n)
-      )) {
-        return false;
-      }
-    }
-
-    return true;
+  // Whether a list item is one of the characters List.ascii_printable?/2 accepts. Unlike
+  // String.printable?/2, it doesn't accept the delete character, 127.
+  static #isPrintableAsciiItem(item) {
+    return (
+      Type.isInteger(item) &&
+      item < 127 &&
+      Bitstring.isPrintableCodePoint(Type.integerToNumber(item))
+    );
   }
 
   // Mirrors Inspect.List.keyword?/1 on a nonempty list: an alias key keeps the whole list in the
   // "{key, value}" form, since Foo: would read as the atom :Foo, not Foo.
   static #isPrintedAsKeywordList(term) {
-    if (Type.isEmptyList(term) || !Type.isKeywordList(term)) {
+    if (!Type.isKeywordList(term)) {
       return false;
     }
 
@@ -397,6 +541,18 @@ export default class Inspector {
     return true;
   }
 
+  // A map that names Hologram.Query as its struct but has other keys than a query's prints as a map.
+  static #isPrintedAsQuery(term) {
+    if (!Type.isStruct(term, "Hologram.Query")) return false;
+
+    const fields = Inspector.#queryFields();
+
+    return (
+      Type.mapSize(term) === fields.length + 1 &&
+      fields.every(([name]) => Type.mapHas(term, Type.atom(name)))
+    );
+  }
+
   // A map that names Range as its struct but has other keys than a range's prints as a map.
   static #isPrintedAsRange(term) {
     return (
@@ -406,6 +562,67 @@ export default class Inspector {
         Type.mapHas(term, Type.atom(name)),
       )
     );
+  }
+
+  // Whether none of the first limit characters of a binary is an invalid byte or a character that
+  // isn't printable.
+  // Based on String.printable?/2
+  static #isPrintableBinary(binary, limit) {
+    const shortText = Inspector.#shortText(binary, limit);
+
+    const runs =
+      shortText === null
+        ? Bitstring.leadingUtf8Runs(binary, limit)
+        : [shortText];
+
+    let remaining = limit;
+
+    for (const run of runs) {
+      if (remaining === 0) return true;
+      if (typeof run !== "string") return false;
+
+      for (const char of run) {
+        if (remaining === 0) return true;
+        if (!Bitstring.isPrintableCodePoint(char.codePointAt(0))) return false;
+
+        --remaining;
+      }
+    }
+
+    return true;
+  }
+
+  // An unknown value of the binaries option acts as :as_binaries, as in Elixir.
+  static #isPrintedAsString(term, options) {
+    if (!Type.isBinary(term)) return false;
+
+    const {base, binaries, printableLimit, printableLimitTerm} = options;
+
+    switch (Type.atomText(binaries)) {
+      case "as_strings":
+        return true;
+
+      case "infer":
+        // Elixir reads the printable limit before the base
+        if (!Inspector.#isValidPrintableLimit(printableLimit)) {
+          Interpreter.raiseFunctionClauseError("String", "printable?", 2, [
+            term,
+            printableLimitTerm,
+          ]);
+        }
+
+        return (
+          Type.atomText(base) === "decimal" &&
+          Inspector.#isPrintableBinary(term, printableLimit)
+        );
+
+      default:
+        return false;
+    }
+  }
+
+  static #isValidPrintableLimit(printableLimit) {
+    return printableLimit !== null && printableLimit >= 0;
   }
 
   static #joinDocs(docs, isFlex, separator = ",") {
@@ -437,17 +654,20 @@ export default class Inspector {
   }
 
   // Returns the document of a term, other than a bitstring, that is printed as a whole.
-  static #leafDoc(term) {
+  static #leafDoc(term, {base}) {
     // Cases ordered by expected frequency (most common first)
     switch (Type.typeOf(term)) {
       case "atom":
         return Type.bitstring(Inspector.inspectAtom(term));
 
       case "integer":
-        return Type.bitstring(Type.integerToBigInt(term).toString());
+        return Type.bitstring(
+          Inspector.#integerText(Type.integerToBigInt(term), base),
+        );
 
+      // Any other list has a document of its own
       case "list":
-        return Type.bitstring(Inspector.#inspectLeafList(term));
+        return Type.bitstring("[]");
 
       case "anonymous_function":
         return Type.bitstring(Inspector.#inspectAnonymousFunction(term));
@@ -473,11 +693,17 @@ export default class Inspector {
     }
   }
 
-  static #listDoc(term, limit) {
+  static *#listDoc(term, limit, options) {
+    const charlistText = Inspector.#charlistText(term, options);
+
+    if (charlistText !== null) {
+      return {doc: Type.bitstring(charlistText), limit};
+    }
+
     const items = Type.listToArray(term);
 
     if (Inspector.#isPrintedAsKeywordList(term)) {
-      return Inspector.#containerDoc(items, limit, {
+      return yield* Inspector.#containerDoc(items, limit, {
         left: "[",
         right: "]",
         breakMode: "strict",
@@ -485,7 +711,7 @@ export default class Inspector {
       });
     }
 
-    return Inspector.#containerDoc(items, limit, {
+    return yield* Inspector.#containerDoc(items, limit, {
       left: "[",
       right: "]",
       breakMode: "maybe",
@@ -496,8 +722,14 @@ export default class Inspector {
 
   // TODO: inspect structs
   static #mapDoc(term, limit, options) {
-    if (Inspector.#isPrintedAsRange(term)) {
-      return Inspector.#rangeDoc(term, limit);
+    if (Inspector.#isFormattedStruct(term, options)) {
+      if (Inspector.#isPrintedAsRange(term)) {
+        return Inspector.#rangeDoc(term, limit);
+      }
+
+      if (Inspector.#isPrintedAsQuery(term)) {
+        return Inspector.#queryDoc(term, limit);
+      }
     }
 
     const pairs = Inspector.#mapPairs(term, options);
@@ -551,13 +783,14 @@ export default class Inspector {
 
   // Returns the generator that builds the document of a term with other terms in it, or null for a
   // term printed as a whole. The generator yields each nested term with the limit to print it with,
-  // and gets back its document with what is left of the limit. It returns the same for its term.
+  // and gets back its document with what is left of the limit. It returns the same for its term. A
+  // charlist has a generator too, which yields nothing.
   static #nestedDoc(term, limit, options) {
     switch (Type.typeOf(term)) {
       case "list":
-        return Type.isEmptyList(term) || Inspector.#isPrintableCharlist(term)
+        return Type.isEmptyList(term)
           ? null
-          : Inspector.#listDoc(term, limit);
+          : Inspector.#listDoc(term, limit, options);
 
       case "map":
         return Inspector.#mapDoc(term, limit, options);
@@ -570,21 +803,35 @@ export default class Inspector {
           itemDoc: Inspector.#termItemDoc,
         });
 
-      default:
-        return null;
+      default: {
+        const struct = Inspector.#queryStruct(term);
+
+        return struct === null
+          ? null
+          : Inspector.#mapDoc(struct, limit, options);
+      }
     }
   }
 
   // Returns the options the printer reads. The last one with a given key counts, and the unknown
   // ones are ignored. The limit is a JS number, or the term itself when it isn't one: Elixir
   // compares the limit with 0 and raises only when it subtracts from it. A float is moved to half
-  // below the next integer, which shows as many items and stays distinct from an integer limit.
+  // below the next integer, which shows as many items and stays distinct from an integer limit. The
+  // base isn't checked: Elixir raises for it only when it prints an integer or a byte. The printable
+  // limit isn't checked either: it is a JS number, or null when it isn't an integer or :infinity,
+  // next to its term. The structs option is checked only when a struct is printed.
   // Based on Inspect.Opts.new/1, Kernel.inspect/2 and IO.inspect/3
   static #parseOptions(opts, followsWidthAlways) {
     const values = {
+      base: Type.atom("decimal"),
+      binaries: Type.atom("infer"),
+      char_lists: Type.atom("infer"),
+      charlists: Type.atom("infer"),
       custom_options: Type.list(),
       limit: Type.integer(Config.inspectLimit()),
       pretty: Type.boolean(false),
+      printable_limit: Type.integer(DEFAULT_PRINTABLE_LIMIT),
+      structs: Type.boolean(true),
       width: Type.integer(80),
     };
 
@@ -624,14 +871,98 @@ export default class Inspector {
       limit = Infinity;
     }
 
+    let printableLimit = null;
+
+    if (Type.isInteger(values.printable_limit)) {
+      printableLimit = Number(Type.integerToBigInt(values.printable_limit));
+    } else if (Type.atomText(values.printable_limit) === "infinity") {
+      printableLimit = Infinity;
+    }
+
     return {
+      base: values.base,
+      binaries: values.binaries,
+      charLists: values.char_lists,
+      charlists: values.charlists,
       customOptions: values.custom_options,
       limit,
+      printableLimit,
+      printableLimitTerm: values.printable_limit,
+      structs: values.structs,
       width:
         followsWidthAlways || Type.isTrue(values.pretty)
           ? values.width
           : Type.atom("infinity"),
     };
+  }
+
+  // Mirrors Inspect.Hologram.Query: only the fields that differ from their default are printed, and
+  // they take nothing of the limit of what follows the query.
+  static *#queryDoc(term, limit) {
+    const shownFields = Inspector.#queryFields()
+      .map(([name, defaultValue]) => [
+        name,
+        Type.mapGet(term, Type.atom(name)),
+        defaultValue,
+      ])
+      .filter(
+        ([_name, value, defaultValue]) =>
+          !Interpreter.isStrictlyEqual(value, defaultValue),
+      );
+
+    const {doc} = yield* Inspector.#containerDoc(shownFields, limit, {
+      left: "%Hologram.Query{",
+      right: "}",
+      breakMode: "maybe",
+      itemDoc: Inspector.#queryFieldItemDoc,
+    });
+
+    return {doc, limit};
+  }
+
+  // What the value takes of the limit isn't passed on to the next field, as on the server.
+  static *#queryFieldItemDoc([name, value], limit) {
+    const result = yield {term: value, limit};
+
+    return {
+      doc: InspectAlgebra.concat(Type.bitstring(`${name}: `), result.doc),
+      limit,
+    };
+  }
+
+  // The fields of the Hologram.Query struct with their defaults, in the order they are printed in.
+  static #queryFields() {
+    return [
+      ["cardinality", Type.atom("set")],
+      ["entity", Type.nil()],
+      ["filter", Type.list()],
+      ["include", Type.map()],
+      ["skip", Type.nil()],
+      ["sort", Type.list()],
+      ["source", Type.nil()],
+      ["take", Type.nil()],
+      ["trust", Type.boolean(false)],
+    ];
+  }
+
+  // Returns the boxed struct of a query term, or null for any other value. A term the conversion
+  // raises for, like one with a name the model doesn't hold, counts as any other value, so that the
+  // message being built isn't lost.
+  static #queryStruct(term) {
+    if (
+      Inspector.structFromQueryTerm === null ||
+      term === null ||
+      typeof term !== "object" ||
+      !("entity" in term)
+    ) {
+      return null;
+    }
+
+    try {
+      return Inspector.structFromQueryTerm(term);
+    } catch {
+      return null;
+    }
   }
 
   // Mirrors Inspect.Range: the step is left out only when a range without it would get the same one,
@@ -667,6 +998,53 @@ export default class Inspector {
     };
   }
 
+  // The text of a binary that is valid UTF-8 and can't have more characters than the limit, null for
+  // any other. Such a binary needs no counting.
+  static #shortText(binary, limit) {
+    let text = Bitstring.cachedText(binary);
+
+    if (text === null && Bitstring.byteCount(binary) <= limit) {
+      text = Bitstring.toText(binary);
+    }
+
+    return typeof text === "string" && text.length <= limit ? text : null;
+  }
+
+  // Spells a binary the way a string literal does, up to the printable limit. It doesn't have to be
+  // valid UTF-8.
+  // Based on Inspect.BitString.inspect/2 and Code.Identifier.escape/4
+  static #stringText(binary, {printableLimit}) {
+    if (!Inspector.#isValidPrintableLimit(printableLimit)) {
+      Interpreter.raiseFunctionClauseError("Code.Identifier", "escape", 4);
+    }
+
+    const shortText = Inspector.#shortText(binary, printableLimit);
+
+    if (shortText !== null) return `"${Inspector.#escapeText(shortText)}"`;
+
+    // One character more than the limit tells whether something is left
+    const runs = Bitstring.leadingUtf8Runs(binary, printableLimit + 1);
+
+    let text = "";
+    let remaining = printableLimit;
+
+    for (const run of runs) {
+      const isText = typeof run === "string";
+      const units = isText ? run.match(TEXT_UNIT_REGEX) : Array.from(run);
+      const shownUnits = units.slice(0, remaining);
+
+      text += isText
+        ? Inspector.#escapeText(shownUnits.join(""))
+        : shownUnits.map((byte) => Inspector.#escapeByte(byte)).join("");
+
+      if (shownUnits.length < units.length) return `"${text}" <> ...`;
+
+      remaining -= shownUnits.length;
+    }
+
+    return `"${text}"`;
+  }
+
   // Returns the document of the term. The generators of the containers being printed are kept in an
   // array rather than on the JS stack, as terms can nest deeper than the stack allows.
   static #termDoc(term, options) {
@@ -685,8 +1063,11 @@ export default class Inspector {
       if (generator === null) {
         result =
           Type.typeOf(request.term) === "bitstring"
-            ? Inspector.#bitstringDoc(request.term, request.limit)
-            : {doc: Inspector.#leafDoc(request.term), limit: request.limit};
+            ? Inspector.#bitstringDoc(request.term, request.limit, options)
+            : {
+                doc: Inspector.#leafDoc(request.term, options),
+                limit: request.limit,
+              };
       } else {
         generators.push(generator);
       }

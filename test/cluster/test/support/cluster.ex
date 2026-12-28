@@ -4,7 +4,7 @@ defmodule HologramClusterTests.Cluster do
 
   The test runner itself serves no app traffic - every app instance lives on a
   peer node, so peers can be stopped, restarted or added mid-test. All peers run
-  on loopback from this project's own build.
+  on loopback, from this project's own build unless a test gives another one.
   """
 
   @app :hologram_cluster_tests
@@ -153,6 +153,9 @@ defmodule HologramClusterTests.Cluster do
       application env is copied over, so one peer can be pointed at a different
       database than the orchestrator without touching the orchestrator's own
       config.
+    * `:build_path` - the build the peer's code comes from, default this node's own
+      (`Mix.Project.build_path/0`). With another one the peer runs another version of
+      the app, as an instance does after a deploy.
     * `:boot_app` - whether to start the app, default `true`. With `false` the
       peer is ready but idle, and `boot_app/1` starts it later - which is what
       lets a test boot several peers at the same instant, or watch a boot fail.
@@ -291,12 +294,16 @@ defmodule HologramClusterTests.Cluster do
     end
   end
 
-  defp code_paths_without_mix do
-    Enum.reject(:code.get_path(), fn path ->
-      path
-      |> List.to_string()
-      |> String.ends_with?("/mix/ebin")
-    end)
+  defp code_paths_without_mix(build_path) do
+    own_build_path = Mix.Project.build_path()
+
+    for path <- :code.get_path(),
+        path_str = List.to_string(path),
+        not String.ends_with?(path_str, "/mix/ebin") do
+      path_str
+      |> String.replace_prefix(own_build_path <> "/", build_path <> "/")
+      |> String.to_charlist()
+    end
   end
 
   defp copy_app_env(node, port) do
@@ -402,7 +409,9 @@ defmodule HologramClusterTests.Cluster do
         ]
       })
 
-    rpc(node, :code, :add_paths, [code_paths_without_mix()])
+    build_path = Keyword.get_lazy(opts, :build_path, &Mix.Project.build_path/0)
+
+    rpc(node, :code, :add_paths, [code_paths_without_mix(build_path)])
     copy_app_env(node, port)
 
     for {app, key, value} <- Keyword.get(opts, :app_env, []) do

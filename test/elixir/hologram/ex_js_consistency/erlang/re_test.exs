@@ -225,6 +225,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:error, {~c"using UTF is disabled by the application", 6}}
     end
 
+    test "returns a disabled UTF error past the last start verb with never_utf option" do
+      assert :re.compile("(*UTF)(*CR)a", [:never_utf]) ==
+               {:error, {~c"using UTF is disabled by the application", 11}}
+    end
+
+    test "returns a disabled UTF error past the start verbs with unicode and never_utf options" do
+      assert :re.compile("(*CR)a", [:unicode, :never_utf]) ==
+               {:error, {~c"using UTF is disabled by the application", 5}}
+
+      assert :re.compile("(*UTF)a", [:unicode, :never_utf]) ==
+               {:error, {~c"using UTF is disabled by the application", 6}}
+
+      assert :re.compile("(*UCP)a", [:unicode, :never_utf]) ==
+               {:error, {~c"using UTF is disabled by the application", 6}}
+
+      assert :re.compile("(*CR)(*UTF)a", [:unicode, :never_utf]) ==
+               {:error, {~c"using UTF is disabled by the application", 11}}
+    end
+
+    test "returns a disabled UTF error past the start verbs of a charlist pattern with unicode and never_utf options" do
+      assert :re.compile(~c"(*CR)é", [:unicode, :never_utf]) ==
+               {:error, {~c"using UTF is disabled by the application", 5}}
+    end
+
+    test "disabled UTF error past the start verbs beats UTF-8 validation with unicode and never_utf options" do
+      assert :re.compile(<<"(*CR)", 255>>, [:unicode, :never_utf]) ==
+               {:error, {~c"using UTF is disabled by the application", 5}}
+    end
+
     test "disabled UTF error beats UTF-8 validation" do
       assert :re.compile(["(*UTF)" | <<255>>], [:never_utf]) ==
                {:error, {~c"using UTF is disabled by the application", 6}}
@@ -1972,6 +2001,198 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("abc", "x", [:global, :report_errors]) == :nomatch
     end
 
+    test "returns a compile error with report_errors" do
+      assert :re.run("", "(", [:report_errors]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "returns a compile error of a global run with report_errors" do
+      assert :re.run("", "(", [:report_errors, :global]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "returns a compile error with byte error position in unicode mode with report_errors" do
+      assert :re.run("", "é(", [:report_errors, :unicode]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 3}}}
+    end
+
+    test "returns a compile error of a charlist pattern in unicode mode with report_errors" do
+      assert :re.run("", ~c"é(", [:report_errors, :unicode]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 3}}}
+    end
+
+    test "compile error wins over subject error in byte mode with report_errors" do
+      assert :re.run(:x, "(", [:report_errors]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "compile error wins over invalid UTF-8 subject in unicode mode with report_errors" do
+      assert :re.run(<<255>>, "(", [:report_errors, :unicode]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "compile error wins over non-binary bitstring subject in unicode mode with report_errors" do
+      assert :re.run(<<1::1>>, "(", [:report_errors, :unicode]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "compile error wins over offset error with report_errors" do
+      assert :re.run("", "(", [:report_errors, {:offset, 5}]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "compile error wins over capture spec error with report_errors" do
+      assert :re.run("", "(", [:report_errors, {:capture, :bogus}]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "returns a compile error on UTF pattern verb with never_utf and report_errors" do
+      assert :re.run("", "(*UTF)a", [:report_errors, :never_utf]) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 6}}}
+    end
+
+    test "returns a compile error on never_utf and unicode option clash with report_errors" do
+      assert :re.run("", "a", [:report_errors, :never_utf, :unicode]) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 0}}}
+    end
+
+    test "never_utf and unicode option clash wins over invalid UTF-8 pattern with report_errors" do
+      assert :re.run("", <<255>>, [:report_errors, :never_utf, :unicode]) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 0}}}
+    end
+
+    test "never_utf and unicode option clash wins over invalid UTF-8 subject with report_errors" do
+      assert :re.run(<<255>>, "a", [:report_errors, :never_utf, :unicode]) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 0}}}
+    end
+
+    test "returns a disabled UTF error past the last start verb with never_utf and report_errors" do
+      assert :re.run("", "(*UTF)(*CR)a", [:report_errors, :never_utf]) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 11}}}
+    end
+
+    test "returns a disabled UTF error past the start verbs with never_utf, unicode and report_errors" do
+      opts = [:report_errors, :never_utf, :unicode]
+
+      assert :re.run("", "(*CR)a", opts) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 5}}}
+
+      assert :re.run("", "(*UTF)a", opts) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 6}}}
+
+      assert :re.run("", "(*UCP)a", opts) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 6}}}
+
+      assert :re.run("", "(*CR)(*UTF)a", opts) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 11}}}
+    end
+
+    test "returns a disabled UTF error past the start verbs of a charlist pattern with never_utf, unicode and report_errors" do
+      assert :re.run("", ~c"(*CR)é", [:report_errors, :never_utf, :unicode]) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 5}}}
+    end
+
+    test "disabled UTF error past the start verbs wins over invalid UTF-8 pattern with report_errors" do
+      assert :re.run("", <<"(*CR)", 255>>, [:report_errors, :never_utf, :unicode]) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 5}}}
+    end
+
+    test "invalid UTF-8 subject wins over compile error with capture type list and report_errors" do
+      for value_spec <- [:all, :none] do
+        opts = [:report_errors, :unicode, {:capture, value_spec, :list}]
+
+        assert_error ArgumentError, "argument error", fn -> :re.run(<<255>>, "(", opts) end
+      end
+    end
+
+    test "non-binary bitstring subject wins over compile error with capture type list and report_errors" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(<<1::1>>, "(", [:report_errors, :unicode, {:capture, :all, :list}])
+      end
+    end
+
+    test "invalid UTF-8 subject wins over never_utf and unicode option clash with capture type list and report_errors" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(<<255>>, "a", [:report_errors, :never_utf, :unicode, {:capture, :all, :list}])
+      end
+    end
+
+    test "returns a compile error of a valid subject with capture type list and report_errors" do
+      assert :re.run("é", "(", [:report_errors, :unicode, {:capture, :all, :list}]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "compile error wins over invalid UTF-8 subject in a global run with capture type list and report_errors" do
+      opts = [:report_errors, :unicode, :global, {:capture, :all, :list}]
+
+      assert :re.run(<<255>>, "(", opts) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "compile error wins over invalid UTF-8 subject when the last capture type isn't list with report_errors" do
+      opts = [:report_errors, :unicode, {:capture, :all, :list}, {:capture, :all}]
+
+      assert :re.run(<<255>>, "(", opts) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "returns a compile error on invalid UTF-8 pattern in unicode mode with report_errors" do
+      assert :re.run("", <<255>>, [:report_errors, :unicode]) ==
+               {:error, {:compile, {~c"UTF-8 error: illegal byte (0xfe or 0xff)", 0}}}
+    end
+
+    test "returns a compile error on invalid UTF-8 pattern with a charlist subject in unicode mode with report_errors" do
+      assert :re.run(~c"ab", <<255>>, [:report_errors, :unicode]) ==
+               {:error, {:compile, {~c"UTF-8 error: illegal byte (0xfe or 0xff)", 0}}}
+    end
+
+    test "matches in unicode mode with report_errors" do
+      assert :re.run("éb", "b", [:report_errors, :unicode]) == {:match, [{2, 1}]}
+    end
+
+    test "raises plain ArgumentError on non-chardata subject in unicode mode with report_errors" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(:x, "(", [:report_errors, :unicode])
+      end
+    end
+
+    test "raises plain ArgumentError on invalid UTF-8 subject in unicode mode with report_errors" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(<<255>>, "a", [:report_errors, :unicode])
+      end
+    end
+
+    test "invalid UTF-8 subject with a charlist pattern wins over never_utf and unicode option clash with report_errors" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(<<255>>, ~c"a", [:report_errors, :never_utf, :unicode])
+      end
+    end
+
+    test "raises plain ArgumentError on invalid UTF-8 in pattern char data with report_errors" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("", ["a" | <<255>>], [:report_errors, :unicode])
+      end
+    end
+
+    test "raises ArgumentError on invalid option with report_errors" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {2,
+                      "could not parse regular expression\nmissing closing parenthesis on character 1"},
+                     {3, "invalid options"}
+                   ]),
+                   fn -> :re.run("", "(", [:report_errors, {:newline, :bogus}]) end
+    end
+
+    test "raises ArgumentError on non-iodata pattern with report_errors" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     2,
+                     "neither an iodata term nor a compiled regular expression"
+                   ),
+                   fn -> :re.run("", :x, [:report_errors]) end
+    end
+
     test "raises ArgumentError on non-iodata subject" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an iodata term"),
@@ -2230,6 +2451,91 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       end
     end
 
+    test "raises plain ArgumentError on parse error with a charlist subject and the unicode option" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(~c"a", "(", [:unicode])
+      end
+    end
+
+    test "raises plain ArgumentError on parse error in a charlist pattern with the unicode option" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("a", ~c"(", [:unicode])
+      end
+    end
+
+    test "raises plain ArgumentError on invalid UTF-8 subject with a charlist pattern and the unicode option" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(<<255>>, ~c"(", [:unicode])
+      end
+    end
+
+    test "raises plain ArgumentError on non-binary bitstring subject with a charlist pattern and the unicode option" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(<<1::3>>, ~c"a", [:unicode])
+      end
+    end
+
+    test "raises plain ArgumentError on non-binary bitstring pattern with a charlist subject and the unicode option" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(~c"a", <<1::3>>, [:unicode])
+      end
+    end
+
+    test "raises plain ArgumentError on non-binary bitstring subject in a global run with the unicode option" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(<<1::3>>, "a", [:unicode, :global])
+      end
+    end
+
+    test "raises plain ArgumentError on non-iodata subject in a global run" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(:abc, "a", [:global])
+      end
+    end
+
+    test "raises plain ArgumentError on non-iodata subject in a global run with a compiled pattern" do
+      {:ok, compiled} = :re.compile("a")
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(:abc, compiled, [:global])
+      end
+    end
+
+    test "raises ArgumentError on non-iodata subject with a compiled UTF verb pattern" do
+      {:ok, compiled} = :re.compile("(*UTF)a")
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   fn -> :re.run(:abc, compiled, []) end
+    end
+
+    test "raises ArgumentError on parse error with an invalid UTF-8 subject in a global run with the unicode option" do
+      expected_msg =
+        build_argument_error_msg(
+          2,
+          "could not parse regular expression\nmissing closing parenthesis on character 1"
+        )
+
+      assert_error ArgumentError, expected_msg, fn ->
+        :re.run(<<255>>, "(", [:unicode, :global])
+      end
+    end
+
+    test "raises ArgumentError on invalid option with a charlist subject and the unicode option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid options"),
+                   fn -> :re.run(~c"a", "a", [:unicode, :banana]) end
+    end
+
+    test "raises ArgumentError on non-chardata pattern with a charlist subject and the unicode option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     2,
+                     "neither an iodata term nor a compiled regular expression"
+                   ),
+                   fn -> :re.run(~c"a", :x, [:unicode]) end
+    end
+
     test "raises plain ArgumentError on invalid UTF-8 subject with a unicode compiled pattern" do
       {:ok, compiled} = :re.compile("é", [:unicode])
 
@@ -2470,6 +2776,102 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       end
     end
 
+    test "accepts newline option equal to the default with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert :re.run("abc", compiled, [{:newline, :lf}]) == {:match, [{0, 3}]}
+    end
+
+    test "accepts newline option equal to the compile option with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc", [{:newline, :crlf}])
+
+      assert :re.run("abc", compiled, [{:newline, :crlf}]) == {:match, [{0, 3}]}
+    end
+
+    test "accepts newline option equal to the newline verb with a compiled pattern" do
+      {:ok, compiled} = :re.compile("(*CRLF)abc")
+
+      assert :re.run("abc", compiled, [{:newline, :crlf}]) == {:match, [{0, 3}]}
+    end
+
+    test "raises plain ArgumentError on newline option equal to a compile option beaten by a verb" do
+      {:ok, compiled} = :re.compile("(*CRLF)abc", [{:newline, :cr}])
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("abc", compiled, [{:newline, :cr}])
+      end
+    end
+
+    test "accepts changed newline option followed by an unchanged one with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert :re.run("abc", compiled, [{:newline, :cr}, {:newline, :lf}]) == {:match, [{0, 3}]}
+    end
+
+    test "raises plain ArgumentError on unchanged newline option followed by a changed one with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("abc", compiled, [{:newline, :lf}, {:newline, :cr}])
+      end
+    end
+
+    test "raises plain ArgumentError on compile option next to an unchanged newline option with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("abc", compiled, [{:newline, :lf}, :caseless])
+      end
+    end
+
+    test "accepts bsr option equal to the default with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert :re.run("abc", compiled, [:bsr_unicode]) == {:match, [{0, 3}]}
+    end
+
+    test "accepts bsr option equal to the compile option with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc", [:bsr_anycrlf])
+
+      assert :re.run("abc", compiled, [:bsr_anycrlf]) == {:match, [{0, 3}]}
+    end
+
+    test "accepts bsr option equal to the bsr verb with a compiled pattern" do
+      {:ok, compiled} = :re.compile("(*BSR_ANYCRLF)abc")
+
+      assert :re.run("abc", compiled, [:bsr_anycrlf]) == {:match, [{0, 3}]}
+    end
+
+    test "raises plain ArgumentError on bsr option equal to a compile option beaten by a verb" do
+      {:ok, compiled} = :re.compile("(*BSR_UNICODE)abc", [:bsr_anycrlf])
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("abc", compiled, [:bsr_anycrlf])
+      end
+    end
+
+    test "accepts changed bsr option followed by an unchanged one with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert :re.run("abc", compiled, [:bsr_anycrlf, :bsr_unicode]) == {:match, [{0, 3}]}
+    end
+
+    test "raises plain ArgumentError on unchanged bsr option followed by a changed one with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("abc", compiled, [:bsr_unicode, :bsr_anycrlf])
+      end
+    end
+
+    test "raises plain ArgumentError on compile option next to an unchanged bsr option with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("abc", compiled, [:bsr_unicode, :caseless])
+      end
+    end
+
     test "raises ArgumentError on invalid newline type with a compiled pattern" do
       {:ok, compiled} = :re.compile("a")
 
@@ -2495,6 +2897,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert location[:error_info] == nil
     end
 
+    test "error frame carries args on an invalid UTF-8 binary subject with capture type list and report_errors" do
+      opts = [:report_errors, :unicode, {:capture, :all, :list}]
+
+      top_frame =
+        try do
+          :re.run(<<255>>, "(", opts)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      # The server implements this function in Erlang code inside re.erl, so its frame
+      # location also carries the corresponding file and line, which the
+      # client doesn't mirror.
+      assert {:re, :run, [<<255>>, "(", ^opts], location} = wrap_term(top_frame)
+      assert location[:error_info] == nil
+    end
+
     test "error frame carries args on a surrogate pattern code point with the unicode option" do
       pattern = wrap_term([0xD800])
 
@@ -2510,6 +2929,76 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       # client doesn't mirror.
       assert {:re, :run, ["abc", [0xD800], [:unicode]], location} = wrap_term(top_frame)
       assert location[:error_info] == nil
+    end
+
+    test "error frame carries args on an offset beyond the subject with a charlist subject and the unicode option" do
+      subject = wrap_term(~c"abc")
+      opts = [:unicode, {:offset, 10}]
+
+      top_frame =
+        try do
+          :re.run(subject, "a", opts)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      # The server implements this function in Erlang code inside re.erl, so its frame
+      # location also carries the corresponding file and line, which the
+      # client doesn't mirror.
+      assert {:re, :run, [^subject, "a", ^opts], location} = wrap_term(top_frame)
+      assert location[:error_info] == nil
+    end
+
+    test "error frame carries args on an invalid UTF-8 binary subject in a global run with the unicode option" do
+      subject = wrap_term(<<255>>)
+      opts = [:unicode, :global]
+
+      top_frame =
+        try do
+          :re.run(subject, "a", opts)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      # The server implements this function in Erlang code inside re.erl, so its frame
+      # location also carries the corresponding file and line, which the
+      # client doesn't mirror.
+      assert {:re, :run, [^subject, "a", ^opts], location} = wrap_term(top_frame)
+      assert location[:error_info] == nil
+    end
+
+    test "error frame carries args on an invalid capture spec in a global run" do
+      subject = wrap_term("abc")
+      opts = [:global, {:capture, :bad_kind}]
+
+      top_frame =
+        try do
+          :re.run(subject, "a", opts)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      # The server implements this function in Erlang code inside re.erl, so its frame
+      # location also carries the corresponding file and line, which the
+      # client doesn't mirror.
+      assert {:re, :run, [^subject, "a", ^opts], location} = wrap_term(top_frame)
+      assert location[:error_info] == nil
+    end
+
+    test "error frame carries args and error_info on a compile option in a global run with a compiled pattern" do
+      {:ok, compiled_pattern} = :re.compile("a")
+      options = wrap_term([:global, :caseless])
+
+      top_frame =
+        try do
+          :re.run("a", compiled_pattern, options)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:re, :run, ["a", compiled_pattern, [:global, :caseless]],
+                [error_info: %{module: :erl_stdlib_errors}]}
     end
 
     test "error frame carries args and error_info on an invalid UTF-8 binary subject with a unicode compiled pattern" do

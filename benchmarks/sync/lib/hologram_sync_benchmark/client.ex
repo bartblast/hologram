@@ -40,9 +40,10 @@ defmodule HologramSyncBenchmark.Client do
   # characters travels with its quotes escaped.
   @cursor_prefix ~s("cursor":")
 
-  # The prefix, a transaction id of 20 digits, a sequence number of 19, two digests of 32
-  # characters, the three dots between them and the closing quote.
-  @max_cursor_bytes 117
+  # The prefix of 10 characters, a seq of 19 digits, a transaction id of 20, a time in microseconds
+  # of 19, three digests of 32 characters, a rebuild number of 19 digits, the six dots between the
+  # seven and the closing quote.
+  @max_cursor_bytes 190
 
   # A timed write sets a column to a marker, the prefix and a number of a fixed width (see
   # marker/1), and a client records when it first saw each one. Seeded values never start with
@@ -194,10 +195,11 @@ defmodule HologramSyncBenchmark.Client do
   end
 
   @doc """
-  Fetches the client's session cookie, returning :ok or `{:error, reason}`.
+  Fetches the client's session cookie and the instance identity the page hands its tab, and the
+  replica identity too with `:replica`, returning :ok or `{:error, reason}`.
 
   Untimed: the request renders a page on the server, which isn't sync, and a browser coming back
-  after a deploy already holds its cookie.
+  after a deploy already holds them.
   """
   @spec prepare(pid) :: :ok | {:error, term}
   def prepare(client) do
@@ -275,6 +277,8 @@ defmodule HologramSyncBenchmark.Client do
       frames: "",
       greeting: greeting(opts),
       host: uri.host,
+      instance_id: nil,
+      instance_token: nil,
       markers: %{},
       pending: [],
       port: uri.port,
@@ -296,8 +300,8 @@ defmodule HologramSyncBenchmark.Client do
   @impl GenServer
   def handle_call(:prepare, _from, state) do
     case fetch_cookie(state) do
-      {:ok, cookie, replica_params} ->
-        {:reply, :ok, %{state | cookie: cookie, replica_params: replica_params}}
+      {:ok, fetched} ->
+        {:reply, :ok, Map.merge(state, fetched)}
 
       {:error, reason} ->
         {:reply, {:error, reason}, %{state | failure: {:prepare, reason}}}
@@ -704,8 +708,15 @@ defmodule HologramSyncBenchmark.Client do
 
       # Caught here rather than as the handshake's refusal later, which wouldn't say why.
       with true <- cookies != [] || {:error, :no_session_cookie},
+           {:ok, instance_id, instance_token} <- instance_identity(body),
            {:ok, replica_params} <- replica_params(state, body) do
-        {:ok, Enum.join(cookies, "; "), replica_params}
+        {:ok,
+         %{
+           cookie: Enum.join(cookies, "; "),
+           instance_id: instance_id,
+           instance_token: instance_token,
+           replica_params: replica_params
+         }}
       end
     else
       {:ok, conn, %{status: status}} ->
@@ -718,6 +729,18 @@ defmodule HologramSyncBenchmark.Client do
       {:error, conn, reason} ->
         Mint.HTTP.close(conn)
         {:error, reason}
+    end
+  end
+
+  # The id the page hands its tab, in the data it boots from, with the token saying the server
+  # created it. A tab keeps both for as long as it's open, and the handshake refuses an id without
+  # its token.
+  defp instance_identity(body) do
+    with [_match, id] <- Regex.run(~r/"instanceId":"([^"]+)"/, body),
+         [_match, token] <- Regex.run(~r/"instanceToken":"([^"]+)"/, body) do
+      {:ok, id, token}
+    else
+      nil -> {:error, :no_instance_identity}
     end
   end
 
@@ -746,20 +769,22 @@ defmodule HologramSyncBenchmark.Client do
     end
   end
 
-  defp handshake_body(instance_id) do
-    instance_id_hex = Base.encode16(instance_id, case: :lower)
-
+  defp handshake_body(instance_id, instance_token) do
     Jason.encode!([
       2,
       %{
         "t" => "m",
         "d" => [
-          ["ainstance_id", "b0#{instance_id_hex}"],
-          ["areceipts", %{"t" => "l", "d" => []}]
+          ["ainstance_id", serialize_string(instance_id)],
+          ["areceipts", %{"t" => "l", "d" => []}],
+          # A string key, as the browser sends it.
+          [serialize_string("instance_token"), serialize_string(instance_token)]
         ]
       }
     ])
   end
+
+  defp serialize_string(string), do: "b0" <> Base.encode16(string, case: :lower)
 
   defp now, do: :os.system_time(:microsecond)
 
@@ -774,15 +799,16 @@ defmodule HologramSyncBenchmark.Client do
   # until the stream's headers are in, so each answer is read in place, then active, so chunks
   # arrive as messages.
   defp open_stream(state, attempt) do
-    instance_id = "bench-client-#{System.unique_integer([:positive])}"
     cookie_header = [{"cookie", state.cookie}]
 
     with {:ok, conn} <- open_connection(state),
-         {:ok, conn, handshake_id} <- redeem_handshake(conn, cookie_header, instance_id),
+         {:ok, conn, handshake_id} <-
+           redeem_handshake(conn, cookie_header, state.instance_id, state.instance_token),
          params =
            state.greeting ++
              state.replica_params ++
-             cursor_param(state) ++ [handshake_id: handshake_id, instance_id: instance_id],
+             cursor_param(state) ++
+             [handshake_id: handshake_id, instance_id: state.instance_id],
          {:ok, conn, ref, early_chunks} <- request_stream(conn, cookie_header, params) do
       received_at = now()
       state = %{state | conn: conn, request_ref: ref, stream_opened_at: received_at}
@@ -813,9 +839,9 @@ defmodule HologramSyncBenchmark.Client do
     end
   end
 
-  defp redeem_handshake(conn, cookie_header, instance_id) do
+  defp redeem_handshake(conn, cookie_header, instance_id, instance_token) do
     headers = [{"content-type", "application/json"} | cookie_header]
-    body = handshake_body(instance_id)
+    body = handshake_body(instance_id, instance_token)
 
     with {:ok, conn, ref} <-
            Mint.HTTP.request(conn, "POST", "/hologram/sse/handshake", headers, body),

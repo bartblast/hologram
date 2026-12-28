@@ -1121,14 +1121,23 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert Digraph.edges(graph) == [{:vertex_1, :vertex_2}]
   end
 
-  test "add_edges/2", %{empty_call_graph: call_graph} do
-    edges = [{:a, :b}, {:c, :d}]
-    result = add_edges(call_graph, edges)
+  describe "add_edges/2" do
+    test "adds the edges", %{empty_call_graph: call_graph} do
+      edges = [{:a, :b}, {:c, :d}]
+      result = add_edges(call_graph, edges)
 
-    assert result == call_graph
+      assert result == call_graph
 
-    graph = get_graph(call_graph)
-    assert Digraph.sorted_edges(graph) == edges
+      graph = get_graph(call_graph)
+      assert Digraph.sorted_edges(graph) == edges
+    end
+
+    test "waits until the graph holds the edges", %{empty_call_graph: call_graph} do
+      edges = [{:a, :b}, {:c, :d}]
+      assert_waits_for_agent(call_graph, fn -> add_edges(call_graph, edges) end)
+
+      assert sorted_edges(call_graph) == edges
+    end
   end
 
   describe "add_chunk_reflection_mfas/6" do
@@ -1481,6 +1490,12 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   describe "add_non_discoverable_edges/1" do
+    test "adds the runtime's entry functions as vertices", %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      assert Enum.reject(list_runtime_entry_mfas(), &has_vertex?(call_graph, &1)) == []
+    end
+
     test "adds @erlang_mfa_edges to the call graph", %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)
 
@@ -2545,6 +2560,15 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {:io_lib, :do_format_prompt, 2} in from_vertices
     end
 
+    test "adds no edge to io_lib from file:format_error/1, which is ported", %{
+      empty_call_graph: call_graph
+    } do
+      build_beam_module(call_graph, :file, CompiledErlang.info(:file, @erlang_js_dir), nil)
+
+      assert has_vertex?(call_graph, {:file, :consult, 1})
+      refute has_edge?(call_graph, {:file, :format_error, 1}, {:io_lib, :format, 2})
+    end
+
     test "adds the edges of an Elixir module's functions to the option vertices", %{
       empty_call_graph: call_graph
     } do
@@ -2760,6 +2784,29 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, Module45, {Module45, :__struct__, 1})
     end
 
+    test "waits until the graph holds an Elixir module", %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Module45, @erlang_js_dir)
+
+      assert_waits_for_agent(call_graph, fn ->
+        build_beam_module(call_graph, Module45, info, nil)
+      end)
+
+      assert Module45 in modules(call_graph)
+      assert has_vertex?(call_graph, {Module45, :my_fun_3, 0})
+      assert has_edge?(call_graph, Module45, {Module45, :__struct__, 0})
+      assert has_edge?(call_graph, {Module45, :my_fun_2, 1}, {Module46, :my_fun, 1})
+    end
+
+    test "waits until the graph holds an Erlang module", %{empty_call_graph: call_graph} do
+      info = erlang_info(%{{:run, 0} => [{:lists, :reverse, 1}]})
+
+      assert_waits_for_agent(call_graph, fn ->
+        build_beam_module(call_graph, :my_module, info, nil)
+      end)
+
+      assert has_edge?(call_graph, {:my_module, :run, 0}, {:lists, :reverse, 1})
+    end
+
     test "adds no edge to the callback call vertex from a protocol's functions",
          %{empty_call_graph: call_graph} do
       info = CompiledErlang.info(Protocol1, @erlang_js_dir)
@@ -2900,6 +2947,11 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, my_fun_1, {:erlang, :is_number, 1})
       assert has_edge?(call_graph, my_fun_1, {:erlang, :is_binary, 1})
       assert has_edge?(call_graph, my_fun_2, {:erlang, :>, 2})
+
+      # Called only in a segment size, and folded away by erlc.
+      my_fun_7 = {Module50, :my_fun_7, 1}
+      refute MapSet.member?(info.compiled[{:my_fun_7, 1}], {:erlang, :tuple_size, 1})
+      assert has_edge?(call_graph, my_fun_7, {:erlang, :tuple_size, 1})
 
       # ClauseHeadEncoder writes it as a JavaScript operator.
       refute has_edge?(call_graph, my_fun_1, {:erlang, :orelse, 2})
@@ -8948,6 +9000,17 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {:lists, :reverse, 1} in result
     end
 
+    # A walk skips an entry the graph has no vertex for, and the client's hand-written code then calls
+    # a function the runtime doesn't have.
+    test "includes every entry except the manually ported Elixir functions", %{
+      bundle_runtime_mfas: result
+    } do
+      assert list_runtime_entry_mfas() -- result == [{IO, :warn, 1}, {Kernel, :inspect, 2}]
+
+      assert {IO, :warn, 1} in manually_ported_elixir_mfas()
+      assert {Kernel, :inspect, 2} in manually_ported_elixir_mfas()
+    end
+
     # A port or the interpreter raises these by name, so no edge reaches the error modules and the
     # app's own code may never name them.
     test "includes the message functions of the errors raised by name", %{
@@ -9516,6 +9579,20 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert load(call_graph_2, dump_path) == :ok
       assert get_graph(call_graph_2) == get_graph(call_graph)
       assert modules(call_graph_2) == MapSet.new([Module9])
+    end
+
+    test "waits until the graph holds the state of the dump", %{
+      dump_path: dump_path,
+      empty_call_graph: call_graph
+    } do
+      call_graph
+      |> add_edge(:vertex_1, :vertex_2)
+      |> dump(dump_path)
+
+      call_graph_2 = start()
+
+      assert assert_waits_for_agent(call_graph_2, fn -> load(call_graph_2, dump_path) end) == :ok
+      assert edges(call_graph_2) == [{:vertex_1, :vertex_2}]
     end
 
     test "loads the entries of the Erlang info PLT with the graph", %{dump_path: dump_path} do
@@ -10872,6 +10949,22 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_vertex?(call_graph, ReachTest.Late)
       refute has_vertex?(call_graph, {ReachTest.Late, :gone, 0})
       assert has_vertex?(call_graph, {ReachTest.Late, :unused, 0})
+    end
+
+    test "keeps the vertex of a runtime entry without edges" do
+      modules = reach_modules()
+      call_graph = reach_full(modules)
+
+      entry = {:maps, :get, 2}
+      assert entry in list_runtime_entry_mfas()
+
+      add_vertex(call_graph, entry)
+      reach_prune(call_graph, modules)
+
+      edges = edges(call_graph)
+
+      refute Enum.any?(edges, fn {from, to} -> entry in [from, to] end)
+      assert has_vertex?(call_graph, entry)
     end
 
     test "changes nothing on a second run" do
@@ -12595,11 +12688,12 @@ defmodule Hologram.Compiler.CallGraphTest do
          %{ir_plt: ir_plt} do
       assert [fun_def] = find_fun_defs(ir_plt, Date, :new, 3)
 
-      # The call in the clause's body points into Elixir's own source, so its line
-      # depends on the Elixir version - neutralize it before the exact comparison.
+      # The clause and the call in its body point into Elixir's own source, so
+      # their lines depend on the Elixir version - neutralize them before the
+      # exact comparison.
       [call] = fun_def.clause.body.expressions
       body = %{fun_def.clause.body | expressions: [%{call | line: nil}]}
-      fun_def = %{fun_def | clause: %{fun_def.clause | body: body}}
+      fun_def = %{fun_def | clause: %{fun_def.clause | line: nil, body: body}}
 
       assert fun_def == %IR.FunctionDefinition{
                name: :new,
@@ -14407,6 +14501,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                      body: %IR.Block{
                        expressions: [%IR.AtomType{value: Protocol1.Integer}]
                      },
+                     line: 2,
                      blame: %{params: [":target"], guards: []}
                    }
                  }
@@ -14424,6 +14519,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: Integer}]
                  },
+                 line: 2,
                  blame: %{params: [":for"], guards: []}
                }
              }
@@ -14438,6 +14534,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: Protocol1}]
                  },
+                 line: 2,
                  blame: %{params: [":protocol"], guards: []}
                }
              }
@@ -14469,6 +14566,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: Protocol1}]
                  },
+                 line: 2,
                  blame: %{params: [":module"], guards: []}
                }
              }
@@ -14494,6 +14592,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                      }
                    ]
                  },
+                 line: 2,
                  blame: %{params: [":functions"], guards: []}
                }
              }
@@ -14508,6 +14607,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: true}]
                  },
+                 line: 2,
                  blame: %{params: [":consolidated?"], guards: []}
                }
              }
@@ -14534,6 +14634,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                      }
                    ]
                  },
+                 line: 2,
                  blame: %{params: [":impls"], guards: []}
                }
              }
@@ -14583,7 +14684,8 @@ defmodule Hologram.Compiler.CallGraphTest do
                        line: 2
                      }
                    ]
-                 }
+                 },
+                 line: 2
                }
              }
 
@@ -14605,7 +14707,8 @@ defmodule Hologram.Compiler.CallGraphTest do
                    expressions: [
                      %IR.AtomType{value: Protocol1.Integer}
                    ]
-                 }
+                 },
+                 line: 2
                }
              }
 
@@ -14618,7 +14721,8 @@ defmodule Hologram.Compiler.CallGraphTest do
                  guards: [],
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: nil}]
-                 }
+                 },
+                 line: 2
                }
              }
     end
@@ -14766,7 +14870,8 @@ defmodule Hologram.Compiler.CallGraphTest do
                        ]
                      }
                    ]
-                 }
+                 },
+                 line: 2
                }
              }
     end
@@ -14797,6 +14902,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                      %IR.AtomType{value: Module.safe_concat(Protocol1, Struct1)}
                    ]
                  },
+                 line: 2,
                  blame: %{params: [inspect(Struct1)], guards: []}
                }
              }
@@ -14811,6 +14917,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: nil}]
                  },
+                 line: 2,
                  # Consolidation gives the catch-all param a context that Macro
                  # walking rejects, so its clause head can't be rendered.
                  blame: nil

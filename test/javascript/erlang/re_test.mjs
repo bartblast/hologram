@@ -508,6 +508,56 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("returns a disabled UTF error past the last start verb with never_utf option", () => {
+      assertCompileErrorTuple(
+        compileWithOpts(Type.bitstring("(*UTF)(*CR)a"), [
+          Type.atom("never_utf"),
+        ]),
+        "using UTF is disabled by the application",
+        11,
+      );
+    });
+
+    it("returns a disabled UTF error past the start verbs with unicode and never_utf options", () => {
+      for (const [source, position] of [
+        ["(*CR)a", 5],
+        ["(*UTF)a", 6],
+        ["(*UCP)a", 6],
+        ["(*CR)(*UTF)a", 11],
+      ]) {
+        assertCompileErrorTuple(
+          compileWithOpts(Type.bitstring(source), [
+            Type.atom("unicode"),
+            Type.atom("never_utf"),
+          ]),
+          "using UTF is disabled by the application",
+          position,
+        );
+      }
+    });
+
+    it("returns a disabled UTF error past the start verbs of a charlist pattern with unicode and never_utf options", () => {
+      assertCompileErrorTuple(
+        compileWithOpts(Type.charlist("(*CR)é"), [
+          Type.atom("unicode"),
+          Type.atom("never_utf"),
+        ]),
+        "using UTF is disabled by the application",
+        5,
+      );
+    });
+
+    it("disabled UTF error past the start verbs beats UTF-8 validation with unicode and never_utf options", () => {
+      assertCompileErrorTuple(
+        compileWithOpts(
+          Bitstring.fromBytes([...ERTS.utf8Encoder.encode("(*CR)"), 255]),
+          [Type.atom("unicode"), Type.atom("never_utf")],
+        ),
+        "using UTF is disabled by the application",
+        5,
+      );
+    });
+
     it("disabled UTF error beats UTF-8 validation", () => {
       const pattern = Type.improperList([
         Type.bitstring("(*UTF)"),
@@ -1945,6 +1995,20 @@ describe("Erlang_Re", () => {
   describe("run/3", () => {
     const run = (subject, pattern, opts = []) =>
       Erlang_Re["run/3"](subject, pattern, Type.list(opts));
+
+    // Asserts an {:error, {:compile, {message, position}}} result.
+    const assertCompileErrorResult = (result, message, position) => {
+      assert.deepEqual(
+        result,
+        Type.tuple([
+          Type.atom("error"),
+          Type.tuple([
+            Type.atom("compile"),
+            Type.tuple([Type.charlist(message), Type.integer(position)]),
+          ]),
+        ]),
+      );
+    };
 
     const assertGlobalMatchResult = (result, matchesIndexPairs) => {
       assert.deepEqual(
@@ -4603,6 +4667,363 @@ describe("Erlang_Re", () => {
       assert.deepEqual(result, Type.atom("nomatch"));
     });
 
+    it("returns a compile error with report_errors", () => {
+      const result = run(Type.bitstring(""), Type.bitstring("("), [
+        Type.atom("report_errors"),
+      ]);
+
+      assertCompileErrorResult(result, "missing closing parenthesis", 1);
+    });
+
+    it("returns a compile error of a global run with report_errors", () => {
+      const result = run(Type.bitstring(""), Type.bitstring("("), [
+        Type.atom("report_errors"),
+        Type.atom("global"),
+      ]);
+
+      assertCompileErrorResult(result, "missing closing parenthesis", 1);
+    });
+
+    it("returns a compile error with byte error position in unicode mode with report_errors", () => {
+      const result = run(Type.bitstring(""), Type.bitstring("é("), [
+        Type.atom("report_errors"),
+        Type.atom("unicode"),
+      ]);
+
+      assertCompileErrorResult(result, "missing closing parenthesis", 3);
+    });
+
+    it("returns a compile error of a charlist pattern in unicode mode with report_errors", () => {
+      const result = run(Type.bitstring(""), Type.charlist("é("), [
+        Type.atom("report_errors"),
+        Type.atom("unicode"),
+      ]);
+
+      assertCompileErrorResult(result, "missing closing parenthesis", 3);
+    });
+
+    it("compile error wins over subject error in byte mode with report_errors", () => {
+      const result = run(Type.atom("x"), Type.bitstring("("), [
+        Type.atom("report_errors"),
+      ]);
+
+      assertCompileErrorResult(result, "missing closing parenthesis", 1);
+    });
+
+    it("compile error wins over invalid UTF-8 subject in unicode mode with report_errors", () => {
+      const result = run(Bitstring.fromBytes([255]), Type.bitstring("("), [
+        Type.atom("report_errors"),
+        Type.atom("unicode"),
+      ]);
+
+      assertCompileErrorResult(result, "missing closing parenthesis", 1);
+    });
+
+    it("compile error wins over non-binary bitstring subject in unicode mode with report_errors", () => {
+      const result = run(Type.bitstring([1]), Type.bitstring("("), [
+        Type.atom("report_errors"),
+        Type.atom("unicode"),
+      ]);
+
+      assertCompileErrorResult(result, "missing closing parenthesis", 1);
+    });
+
+    it("compile error wins over offset error with report_errors", () => {
+      const result = run(Type.bitstring(""), Type.bitstring("("), [
+        Type.atom("report_errors"),
+        offsetOption(5),
+      ]);
+
+      assertCompileErrorResult(result, "missing closing parenthesis", 1);
+    });
+
+    it("compile error wins over capture spec error with report_errors", () => {
+      const result = run(Type.bitstring(""), Type.bitstring("("), [
+        Type.atom("report_errors"),
+        captureOption(Type.atom("bogus")),
+      ]);
+
+      assertCompileErrorResult(result, "missing closing parenthesis", 1);
+    });
+
+    it("returns a compile error on UTF pattern verb with never_utf and report_errors", () => {
+      const result = run(Type.bitstring(""), Type.bitstring("(*UTF)a"), [
+        Type.atom("report_errors"),
+        Type.atom("never_utf"),
+      ]);
+
+      assertCompileErrorResult(
+        result,
+        "using UTF is disabled by the application",
+        6,
+      );
+    });
+
+    it("returns a compile error on never_utf and unicode option clash with report_errors", () => {
+      const result = run(Type.bitstring(""), Type.bitstring("a"), [
+        Type.atom("report_errors"),
+        Type.atom("never_utf"),
+        Type.atom("unicode"),
+      ]);
+
+      assertCompileErrorResult(
+        result,
+        "using UTF is disabled by the application",
+        0,
+      );
+    });
+
+    it("never_utf and unicode option clash wins over invalid UTF-8 pattern with report_errors", () => {
+      const result = run(Type.bitstring(""), Bitstring.fromBytes([255]), [
+        Type.atom("report_errors"),
+        Type.atom("never_utf"),
+        Type.atom("unicode"),
+      ]);
+
+      assertCompileErrorResult(
+        result,
+        "using UTF is disabled by the application",
+        0,
+      );
+    });
+
+    it("never_utf and unicode option clash wins over invalid UTF-8 subject with report_errors", () => {
+      const result = run(Bitstring.fromBytes([255]), Type.bitstring("a"), [
+        Type.atom("report_errors"),
+        Type.atom("never_utf"),
+        Type.atom("unicode"),
+      ]);
+
+      assertCompileErrorResult(
+        result,
+        "using UTF is disabled by the application",
+        0,
+      );
+    });
+
+    it("returns a disabled UTF error past the last start verb with never_utf and report_errors", () => {
+      assertCompileErrorResult(
+        run(Type.bitstring(""), Type.bitstring("(*UTF)(*CR)a"), [
+          Type.atom("report_errors"),
+          Type.atom("never_utf"),
+        ]),
+        "using UTF is disabled by the application",
+        11,
+      );
+    });
+
+    it("returns a disabled UTF error past the start verbs with never_utf, unicode and report_errors", () => {
+      for (const [source, position] of [
+        ["(*CR)a", 5],
+        ["(*UTF)a", 6],
+        ["(*UCP)a", 6],
+        ["(*CR)(*UTF)a", 11],
+      ]) {
+        assertCompileErrorResult(
+          run(Type.bitstring(""), Type.bitstring(source), [
+            Type.atom("report_errors"),
+            Type.atom("never_utf"),
+            Type.atom("unicode"),
+          ]),
+          "using UTF is disabled by the application",
+          position,
+        );
+      }
+    });
+
+    it("returns a disabled UTF error past the start verbs of a charlist pattern with never_utf, unicode and report_errors", () => {
+      assertCompileErrorResult(
+        run(Type.bitstring(""), Type.charlist("(*CR)é"), [
+          Type.atom("report_errors"),
+          Type.atom("never_utf"),
+          Type.atom("unicode"),
+        ]),
+        "using UTF is disabled by the application",
+        5,
+      );
+    });
+
+    it("disabled UTF error past the start verbs wins over invalid UTF-8 pattern with report_errors", () => {
+      assertCompileErrorResult(
+        run(
+          Type.bitstring(""),
+          Bitstring.fromBytes([...ERTS.utf8Encoder.encode("(*CR)"), 255]),
+          [
+            Type.atom("report_errors"),
+            Type.atom("never_utf"),
+            Type.atom("unicode"),
+          ],
+        ),
+        "using UTF is disabled by the application",
+        5,
+      );
+    });
+
+    it("invalid UTF-8 subject wins over compile error with capture type list and report_errors", () => {
+      for (const valueSpec of ["all", "none"]) {
+        assertPlainRunError(() =>
+          run(Bitstring.fromBytes([255]), Type.bitstring("("), [
+            Type.atom("report_errors"),
+            Type.atom("unicode"),
+            captureOption(Type.atom(valueSpec), "list"),
+          ]),
+        );
+      }
+    });
+
+    it("non-binary bitstring subject wins over compile error with capture type list and report_errors", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring([1]), Type.bitstring("("), [
+          Type.atom("report_errors"),
+          Type.atom("unicode"),
+          captureOption(Type.atom("all"), "list"),
+        ]),
+      );
+    });
+
+    it("invalid UTF-8 subject wins over never_utf and unicode option clash with capture type list and report_errors", () => {
+      assertPlainRunError(() =>
+        run(Bitstring.fromBytes([255]), Type.bitstring("a"), [
+          Type.atom("report_errors"),
+          Type.atom("unicode"),
+          Type.atom("never_utf"),
+          captureOption(Type.atom("all"), "list"),
+        ]),
+      );
+    });
+
+    it("returns a compile error of a valid subject with capture type list and report_errors", () => {
+      const result = run(Type.bitstring("é"), Type.bitstring("("), [
+        Type.atom("report_errors"),
+        Type.atom("unicode"),
+        captureOption(Type.atom("all"), "list"),
+      ]);
+
+      assertCompileErrorResult(result, "missing closing parenthesis", 1);
+    });
+
+    it("compile error wins over invalid UTF-8 subject in a global run with capture type list and report_errors", () => {
+      const result = run(Bitstring.fromBytes([255]), Type.bitstring("("), [
+        Type.atom("report_errors"),
+        Type.atom("unicode"),
+        Type.atom("global"),
+        captureOption(Type.atom("all"), "list"),
+      ]);
+
+      assertCompileErrorResult(result, "missing closing parenthesis", 1);
+    });
+
+    it("compile error wins over invalid UTF-8 subject when the last capture type isn't list with report_errors", () => {
+      const result = run(Bitstring.fromBytes([255]), Type.bitstring("("), [
+        Type.atom("report_errors"),
+        Type.atom("unicode"),
+        captureOption(Type.atom("all"), "list"),
+        captureOption(Type.atom("all")),
+      ]);
+
+      assertCompileErrorResult(result, "missing closing parenthesis", 1);
+    });
+
+    it("returns a compile error on invalid UTF-8 pattern in unicode mode with report_errors", () => {
+      const result = run(Type.bitstring(""), Bitstring.fromBytes([255]), [
+        Type.atom("report_errors"),
+        Type.atom("unicode"),
+      ]);
+
+      assertCompileErrorResult(
+        result,
+        "UTF-8 error: illegal byte (0xfe or 0xff)",
+        0,
+      );
+    });
+
+    it("returns a compile error on invalid UTF-8 pattern with a charlist subject in unicode mode with report_errors", () => {
+      const result = run(Type.charlist("ab"), Bitstring.fromBytes([255]), [
+        Type.atom("report_errors"),
+        Type.atom("unicode"),
+      ]);
+
+      assertCompileErrorResult(
+        result,
+        "UTF-8 error: illegal byte (0xfe or 0xff)",
+        0,
+      );
+    });
+
+    it("matches in unicode mode with report_errors", () => {
+      const result = run(Type.bitstring("éb"), Type.bitstring("b"), [
+        Type.atom("report_errors"),
+        Type.atom("unicode"),
+      ]);
+
+      assertMatchResult(result, [[2, 1]]);
+    });
+
+    it("raises plain ArgumentError on non-chardata subject in unicode mode with report_errors", () => {
+      assertPlainRunError(() =>
+        run(Type.atom("x"), Type.bitstring("("), [
+          Type.atom("report_errors"),
+          Type.atom("unicode"),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on invalid UTF-8 subject in unicode mode with report_errors", () => {
+      assertPlainRunError(() =>
+        run(Bitstring.fromBytes([255]), Type.bitstring("a"), [
+          Type.atom("report_errors"),
+          Type.atom("unicode"),
+        ]),
+      );
+    });
+
+    it("invalid UTF-8 subject with a charlist pattern wins over never_utf and unicode option clash with report_errors", () => {
+      assertPlainRunError(() =>
+        run(Bitstring.fromBytes([255]), Type.charlist("a"), [
+          Type.atom("report_errors"),
+          Type.atom("never_utf"),
+          Type.atom("unicode"),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on invalid UTF-8 in pattern char data with report_errors", () => {
+      assertPlainRunError(() =>
+        run(
+          Type.bitstring(""),
+          Type.improperList([Type.bitstring("a"), Bitstring.fromBytes([255])]),
+          [Type.atom("report_errors"), Type.atom("unicode")],
+        ),
+      );
+    });
+
+    it("raises ArgumentError on invalid option with report_errors", () => {
+      assertBoxedError(
+        () =>
+          run(Type.bitstring(""), Type.bitstring("("), [
+            Type.atom("report_errors"),
+            Type.tuple([Type.atom("newline"), Type.atom("bogus")]),
+          ]),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [
+            2,
+            "could not parse regular expression\nmissing closing parenthesis on character 1",
+          ],
+          [3, "invalid options"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError on non-iodata pattern with report_errors", () => {
+      assertRunError(
+        () =>
+          run(Type.bitstring(""), Type.atom("x"), [Type.atom("report_errors")]),
+        2,
+        "neither an iodata term nor a compiled regular expression",
+      );
+    });
+
     it("raises ArgumentError on non-iodata subject", () => {
       assertRunError(
         () => run(Type.atom("abc"), Type.bitstring("a")),
@@ -4908,6 +5329,103 @@ describe("Erlang_Re", () => {
         run(Type.list([Type.integer(0xd800)]), Type.bitstring("a"), [
           Type.atom("unicode"),
         ]),
+      );
+    });
+
+    it("raises plain ArgumentError on parse error with a charlist subject and the unicode option", () => {
+      assertPlainRunError(() =>
+        run(Type.charlist("a"), Type.bitstring("("), [Type.atom("unicode")]),
+      );
+    });
+
+    it("raises plain ArgumentError on parse error in a charlist pattern with the unicode option", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("a"), Type.charlist("("), [Type.atom("unicode")]),
+      );
+    });
+
+    it("raises plain ArgumentError on invalid UTF-8 subject with a charlist pattern and the unicode option", () => {
+      assertPlainRunError(() =>
+        run(Bitstring.fromBytes([255]), Type.charlist("("), [
+          Type.atom("unicode"),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on non-binary bitstring subject with a charlist pattern and the unicode option", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring([0, 0, 1]), Type.charlist("a"), [
+          Type.atom("unicode"),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on non-binary bitstring pattern with a charlist subject and the unicode option", () => {
+      assertPlainRunError(() =>
+        run(Type.charlist("a"), Type.bitstring([0, 0, 1]), [
+          Type.atom("unicode"),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on non-binary bitstring subject in a global run with the unicode option", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring([0, 0, 1]), Type.bitstring("a"), [
+          Type.atom("unicode"),
+          Type.atom("global"),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on non-iodata subject in a global run", () => {
+      assertPlainRunError(() =>
+        run(Type.atom("abc"), Type.bitstring("a"), [Type.atom("global")]),
+      );
+    });
+
+    it("raises plain ArgumentError on non-iodata subject in a global run with a compiled pattern", () => {
+      assertPlainRunError(() =>
+        run(Type.atom("abc"), compilePattern("a"), [Type.atom("global")]),
+      );
+    });
+
+    it("raises ArgumentError on non-iodata subject with a compiled UTF verb pattern", () => {
+      assertRunError(
+        () => run(Type.atom("abc"), compilePattern("(*UTF)a")),
+        1,
+        "not an iodata term",
+      );
+    });
+
+    it("raises ArgumentError on parse error with an invalid UTF-8 subject in a global run with the unicode option", () => {
+      assertRunError(
+        () =>
+          run(Bitstring.fromBytes([255]), Type.bitstring("("), [
+            Type.atom("unicode"),
+            Type.atom("global"),
+          ]),
+        2,
+        "could not parse regular expression\nmissing closing parenthesis on character 1",
+      );
+    });
+
+    it("raises ArgumentError on invalid option with a charlist subject and the unicode option", () => {
+      assertRunError(
+        () =>
+          run(Type.charlist("a"), Type.bitstring("a"), [
+            Type.atom("unicode"),
+            Type.atom("banana"),
+          ]),
+        3,
+        "invalid options",
+      );
+    });
+
+    it("raises ArgumentError on non-chardata pattern with a charlist subject and the unicode option", () => {
+      assertRunError(
+        () => run(Type.charlist("a"), Type.atom("x"), [Type.atom("unicode")]),
+        2,
+        "neither an iodata term nor a compiled regular expression",
       );
     });
 
@@ -5255,6 +5773,138 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("accepts newline option equal to the default with a compiled pattern", () => {
+      const result = run(Type.bitstring("abc"), compilePattern("abc"), [
+        Type.tuple([Type.atom("newline"), Type.atom("lf")]),
+      ]);
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("accepts newline option equal to the compile option with a compiled pattern", () => {
+      const result = run(
+        Type.bitstring("abc"),
+        compilePattern("abc", [
+          Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+        ]),
+        [Type.tuple([Type.atom("newline"), Type.atom("crlf")])],
+      );
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("accepts newline option equal to the newline verb with a compiled pattern", () => {
+      const result = run(Type.bitstring("abc"), compilePattern("(*CRLF)abc"), [
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("raises plain ArgumentError on newline option equal to a compile option beaten by a verb", () => {
+      assertPlainRunError(() =>
+        run(
+          Type.bitstring("abc"),
+          compilePattern("(*CRLF)abc", [
+            Type.tuple([Type.atom("newline"), Type.atom("cr")]),
+          ]),
+          [Type.tuple([Type.atom("newline"), Type.atom("cr")])],
+        ),
+      );
+    });
+
+    it("accepts changed newline option followed by an unchanged one with a compiled pattern", () => {
+      const result = run(Type.bitstring("abc"), compilePattern("abc"), [
+        Type.tuple([Type.atom("newline"), Type.atom("cr")]),
+        Type.tuple([Type.atom("newline"), Type.atom("lf")]),
+      ]);
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("raises plain ArgumentError on unchanged newline option followed by a changed one with a compiled pattern", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("abc"), compilePattern("abc"), [
+          Type.tuple([Type.atom("newline"), Type.atom("lf")]),
+          Type.tuple([Type.atom("newline"), Type.atom("cr")]),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on compile option next to an unchanged newline option with a compiled pattern", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("abc"), compilePattern("abc"), [
+          Type.tuple([Type.atom("newline"), Type.atom("lf")]),
+          Type.atom("caseless"),
+        ]),
+      );
+    });
+
+    it("accepts bsr option equal to the default with a compiled pattern", () => {
+      const result = run(Type.bitstring("abc"), compilePattern("abc"), [
+        Type.atom("bsr_unicode"),
+      ]);
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("accepts bsr option equal to the compile option with a compiled pattern", () => {
+      const result = run(
+        Type.bitstring("abc"),
+        compilePattern("abc", [Type.atom("bsr_anycrlf")]),
+        [Type.atom("bsr_anycrlf")],
+      );
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("accepts bsr option equal to the bsr verb with a compiled pattern", () => {
+      const result = run(
+        Type.bitstring("abc"),
+        compilePattern("(*BSR_ANYCRLF)abc"),
+        [Type.atom("bsr_anycrlf")],
+      );
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("raises plain ArgumentError on bsr option equal to a compile option beaten by a verb", () => {
+      assertPlainRunError(() =>
+        run(
+          Type.bitstring("abc"),
+          compilePattern("(*BSR_UNICODE)abc", [Type.atom("bsr_anycrlf")]),
+          [Type.atom("bsr_anycrlf")],
+        ),
+      );
+    });
+
+    it("accepts changed bsr option followed by an unchanged one with a compiled pattern", () => {
+      const result = run(Type.bitstring("abc"), compilePattern("abc"), [
+        Type.atom("bsr_anycrlf"),
+        Type.atom("bsr_unicode"),
+      ]);
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("raises plain ArgumentError on unchanged bsr option followed by a changed one with a compiled pattern", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("abc"), compilePattern("abc"), [
+          Type.atom("bsr_unicode"),
+          Type.atom("bsr_anycrlf"),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on compile option next to an unchanged bsr option with a compiled pattern", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("abc"), compilePattern("abc"), [
+          Type.atom("bsr_unicode"),
+          Type.atom("caseless"),
+        ]),
+      );
+    });
+
     it("raises ArgumentError on invalid newline type with a compiled pattern", () => {
       assertRunError(
         () =>
@@ -5270,6 +5920,35 @@ describe("Erlang_Re", () => {
       const subject = Type.atom("abc");
       const pattern = Type.bitstring("a");
       const options = Type.list([Type.atom("unicode")]);
+
+      let caught;
+
+      try {
+        Erlang_Re["run/3"](subject, pattern, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "re",
+          function: "run",
+          arityOrArgs: Type.list([subject, pattern, options]),
+          file: null,
+          line: null,
+          errorInfo: null,
+        },
+      ]);
+    });
+
+    it("error frame carries args on an invalid UTF-8 binary subject with capture type list and report_errors", () => {
+      const subject = Bitstring.fromBytes([255]);
+      const pattern = Type.bitstring("(");
+      const options = Type.list([
+        Type.atom("report_errors"),
+        Type.atom("unicode"),
+        captureOption(Type.atom("all"), "list"),
+      ]);
 
       let caught;
 
@@ -5312,6 +5991,111 @@ describe("Erlang_Re", () => {
           file: null,
           line: null,
           errorInfo: null,
+        },
+      ]);
+    });
+
+    it("error frame carries args on an offset beyond the subject with a charlist subject and the unicode option", () => {
+      const subject = Type.charlist("abc");
+      const pattern = Type.bitstring("a");
+      const options = Type.list([Type.atom("unicode"), offsetOption(10)]);
+
+      let caught;
+
+      try {
+        Erlang_Re["run/3"](subject, pattern, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "re",
+          function: "run",
+          arityOrArgs: Type.list([subject, pattern, options]),
+          file: null,
+          line: null,
+          errorInfo: null,
+        },
+      ]);
+    });
+
+    it("error frame carries args on an invalid UTF-8 binary subject in a global run with the unicode option", () => {
+      const subject = Bitstring.fromBytes([255]);
+      const pattern = Type.bitstring("a");
+      const options = Type.list([Type.atom("unicode"), Type.atom("global")]);
+
+      let caught;
+
+      try {
+        Erlang_Re["run/3"](subject, pattern, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "re",
+          function: "run",
+          arityOrArgs: Type.list([subject, pattern, options]),
+          file: null,
+          line: null,
+          errorInfo: null,
+        },
+      ]);
+    });
+
+    it("error frame carries args on an invalid capture spec in a global run", () => {
+      const subject = Type.bitstring("abc");
+      const pattern = Type.bitstring("a");
+      const options = Type.list([
+        Type.atom("global"),
+        captureOption(Type.atom("bad_kind")),
+      ]);
+
+      let caught;
+
+      try {
+        Erlang_Re["run/3"](subject, pattern, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "re",
+          function: "run",
+          arityOrArgs: Type.list([subject, pattern, options]),
+          file: null,
+          line: null,
+          errorInfo: null,
+        },
+      ]);
+    });
+
+    it("error frame carries args and error_info on a compile option in a global run with a compiled pattern", () => {
+      const subject = Type.bitstring("a");
+      const compiledPattern = compilePattern("a");
+      const options = Type.list([Type.atom("global"), Type.atom("caseless")]);
+
+      let caught;
+
+      try {
+        Erlang_Re["run/3"](subject, compiledPattern, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "re",
+          function: "run",
+          arityOrArgs: Type.list([subject, compiledPattern, options]),
+          file: null,
+          line: null,
+          errorInfo: Type.map([
+            [Type.atom("module"), Type.atom("erl_stdlib_errors")],
+          ]),
         },
       ]);
     });

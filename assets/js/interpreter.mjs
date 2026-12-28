@@ -74,6 +74,10 @@ export default class Interpreter {
   // module's atom text (see missingModule()).
   static #missingModules = new Map();
 
+  // What builds the info of each module whose info is in a loaded bundle, by the module's atom text
+  // (see defineModuleInfo()).
+  static #moduleInfos = new Map();
+
   // The prototype of every module proxy, including a missing module's (see missingModule()). A
   // function that exists is the module proxy's own property, so it's read without this handler,
   // which only a missing key reaches. All modules share it, since the module proxy the key was read
@@ -1006,6 +1010,56 @@ export default class Interpreter {
     }
   }
 
+  // Registers what erlang:get_module_info/1,2 answers for a compiled module (see moduleInfo()). The
+  // module is atom text (a JS string). functions is a flat JS array with the name, the arity and 1 or
+  // 0 for exported of each function, and nifs one with the name and arity of each NIF, both in the
+  // module's code order. buildTerms returns the attributes, compile and md5 terms, and isn't called
+  // until the info is read for the first time. The function names, which the NIFs are among, become
+  // atoms as the page loads, since on the server they exist once the module is loaded. Two bundles may
+  // register the same module, with the same data.
+  static defineModuleInfo(module, functions, nifs, buildTerms) {
+    for (let i = 0; i < functions.length; i += 3) {
+      Type.atom(functions[i]);
+    }
+
+    let info = null;
+
+    const buildInfo = () => {
+      const allFunctions = [];
+      const exportedFunctions = [];
+      const nifFunctions = [];
+
+      const boxFunction = (name, arity) =>
+        Type.tuple([Type.atom(name), Type.integer(arity)]);
+
+      for (let i = 0; i < functions.length; i += 3) {
+        const fun = boxFunction(functions[i], functions[i + 1]);
+        allFunctions.push(fun);
+
+        if (functions[i + 2] === 1) {
+          exportedFunctions.push(fun);
+        }
+      }
+
+      for (let i = 0; i < nifs.length; i += 2) {
+        nifFunctions.push(boxFunction(nifs[i], nifs[i + 1]));
+      }
+
+      const [attributes, compile, md5] = buildTerms();
+
+      return {
+        attributes,
+        compile,
+        exports: Type.list(exportedFunctions),
+        functions: Type.list(allFunctions),
+        md5,
+        nifs: Type.list(nifFunctions),
+      };
+    };
+
+    Interpreter.#moduleInfos.set(module, () => (info ??= buildInfo()));
+  }
+
   // Registers a native record definition of a compiled module and returns its entry:
   // {definition, defaults}, where definition is built by Type.nativeRecordDefinition() and defaults
   // has a term, or undefined for a field without one, per field in declaration order. The module and
@@ -1488,6 +1542,12 @@ export default class Interpreter {
     return Type.atomToString(alias).slice(7);
   }
 
+  // Returns the info defineModuleInfo() registered for the given module (atom text), as an object of
+  // terms by the item's name, or undefined when there is none.
+  static moduleInfo(module) {
+    return Interpreter.#moduleInfos.get(module)?.();
+  }
+
   // Based on: Hologram.Compiler.JsCode.encode_as_class_name/1
   // Gives every module a distinct name that is a valid JS identifier, the same one the server
   // computes.
@@ -1568,7 +1628,7 @@ export default class Interpreter {
   // the raise site, so the frame is present in every environment. It stands
   // in place of the port function's own dispatch frame - the BEAM shows the
   // BIF frame, not both - which also lets it carry a different identity
-  // (e.g. :maps.get/2 reporting as :erlang.map_get/2).
+  // (e.g. :lists.flatmap/2 reporting as :erlang.++/2).
   // To keep raise sites small, the reason is given unboxed and args is a
   // plain array of boxed terms. A non-null cause is an unboxed atom or a
   // boxed term planted as the error_info map's cause entry, refining the
@@ -1915,8 +1975,9 @@ export default class Interpreter {
   // of its caller's, and a caller that tail-called it stays hidden. The struct's message/1 works
   // out why the call failed by asking whether the module exports module_info/0, which a module the
   // client has does, while one it doesn't have gives "is not available" (see
-  // :erlang.function_exported/3). The hint a missing reflection or struct function gets is added
-  // when the struct is derived (see #addUndefinedFunctionHint()).
+  // :erlang.function_exported/3). erlang:get_module_info/1,2 raise it for the module_info/0,1 of a
+  // module whose info isn't in a loaded bundle. The hint a missing reflection, struct or module_info
+  // function gets is added when the struct is derived (see #addUndefinedFunctionHint()).
   static raiseUndefinedFunctionError(module, functionName, args) {
     const error = HologramBoxedError.underived(Type.atom("undef"));
 
@@ -2609,24 +2670,33 @@ export default class Interpreter {
     const context = Interpreter.buildContext();
     const patterns = clauseHead.params(context);
 
+    // What a param binds is visible to the params after it and to the guards, and
+    // a param that doesn't match binds nothing, as in the server's blame.
     const params = clauseHead.blame.params.map((source, index) => {
+      const matchedBefore = {...context.vars.__matched__};
+
       const matched = Interpreter.isMatched(
         patterns[index],
         args[index],
         context,
       );
 
-      if (matched) {
-        // What a param binds is visible to the params and guards after it,
-        // the way the BEAM matches a clause head.
-        Interpreter.updateVarsToMatchedValues(context);
+      if (!matched) {
+        context.vars.__matched__ = matchedBefore;
       }
 
       return Interpreter.#blameNode(matched, source);
     });
 
+    Interpreter.updateVarsToMatchedValues(context);
+
+    const guardContext = {
+      ...context,
+      vars: Interpreter.#throwOnUnboundVars(context.vars),
+    };
+
     const guards = clauseHead.blame.guards.map((guard) =>
-      Interpreter.#blameGuard(guard, context),
+      Interpreter.#blameGuard(guard, guardContext),
     );
 
     return Type.tuple([Type.list(params), Type.list(guards)]);
@@ -2673,6 +2743,7 @@ export default class Interpreter {
       return struct;
     }
 
+    const module = Type.mapGet(struct, Type.atom("module"));
     const functionName = Type.mapGet(struct, Type.atom("function"));
     const arity = Type.mapGet(struct, Type.atom("arity"));
     const message = Type.mapGet(struct, Type.atom("message"));
@@ -2688,6 +2759,7 @@ export default class Interpreter {
     const hint = Interpreter.#undefinedFunctionHint(
       Type.atomToString(functionName),
       Type.integerToNumber(arity),
+      Type.isAtom(module) && Interpreter.moduleProxy(module) !== undefined,
     );
 
     if (hint === null) {
@@ -3300,7 +3372,8 @@ export default class Interpreter {
     try {
       return Type.isTrue(test(context));
     } catch {
-      // A guard that raises is a guard that didn't hold, as on the BEAM.
+      // A guard that raises, or reads a variable no param bound, is a guard that
+      // didn't hold, as in the server's blame.
       return false;
     }
   }
@@ -3424,31 +3497,39 @@ export default class Interpreter {
     const rightBitCount = Bitstring.calculateBitCount(right);
 
     for (let i = 0; i < left.segments.length; i++) {
-      const segment = left.segments[i];
+      const segment = $.#resolveComputedSize(left.segments[i], context);
+
+      if (segment === null) {
+        return $.#handleMatchFail(right, raiseMatchError);
+      }
+
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const segmentType = segment.type;
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const segmentValue = segment.value;
       const isLastSegment = i === left.segments.length - 1;
 
-      if (segmentType === "utf16" || segmentType === "utf32") {
-        const message =
-          "Pattern matching on bitstring segments with utf16 and utf32 type modifiers is not yet implemented in Hologram";
-
-        throw new HologramInterpreterError(message);
-      }
-
       let chunkBitCount;
+      let codePoint = null;
 
-      // A utf8 segment is as wide as the sequence it matches, so what it
-      // consumes is known only by reading that sequence. Anything that isn't
-      // one code point there is a failed match, as on the BEAM.
-      if (segmentType === "utf8") {
-        chunkBitCount = Bitstring.utf8SegmentBitCount(right, chunkOffset);
+      // A utf8, utf16 or utf32 segment is as wide as the code point it matches,
+      // so what it consumes is known only by reading that code point. Anything
+      // that isn't one code point there is a failed match, as on the BEAM.
+      if (
+        segmentType === "utf8" ||
+        segmentType === "utf16" ||
+        segmentType === "utf32"
+      ) {
+        const matchContext = Bitstring.startMatch(right);
+        matchContext.offset = chunkOffset;
 
-        if (chunkBitCount === null) {
+        codePoint = $.#matchCodePoint(matchContext, segment);
+
+        if (codePoint === null) {
           return $.#handleMatchFail(right, raiseMatchError);
         }
+
+        chunkBitCount = matchContext.offset - chunkOffset;
       } else if (
         // Special case: last segment with binary or bitstring type and no explicit size
         // should consume all remaining bits
@@ -3457,6 +3538,11 @@ export default class Interpreter {
         segment.size === null
       ) {
         chunkBitCount = rightBitCount - chunkOffset;
+
+        // The rest has to be a whole number of units, like whole bytes for a binary.
+        if (chunkBitCount % Bitstring.resolveSegmentUnit(segment) !== 0) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else {
         chunkBitCount = Bitstring.calculateSegmentBitCount(segment);
 
@@ -3496,7 +3582,9 @@ export default class Interpreter {
 
       if (Type.isVariablePattern(segmentValue)) {
         const decodedChunk =
-          decodedFloat ?? Bitstring.decodeSegmentChunk(segment, chunk);
+          decodedFloat ??
+          codePoint ??
+          Bitstring.decodeSegmentChunk(segment, chunk);
 
         // An integer too big for the BEAM fails the match.
         if (decodedChunk === null) {
@@ -3518,8 +3606,14 @@ export default class Interpreter {
       } else if (Type.isMatchPlaceholder(segmentValue)) {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
-        // The compiler also gives it to an integer segment whose variable is never read, so an
-        // integer too big for the BEAM matches there, as on the BEAM
+        // An integer too big for the BEAM fails the match here too: the server evaluates the
+        // patterns of the attempted clauses, which builds the integer, unlike compiled code
+        if (
+          segmentType === "integer" &&
+          Bitstring.decodeSegmentChunk(segment, chunk) === null
+        ) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else if (segmentType === "float") {
         // The BEAM decodes the chunk and compares the float with =:=, so a
         // literal that doesn't fit the segment's size never matches, and -0.0
@@ -3537,9 +3631,22 @@ export default class Interpreter {
         ) {
           return $.#handleMatchFail(right, raiseMatchError);
         }
+      } else if (segmentType === "integer" || codePoint !== null) {
+        // The BEAM decodes the chunk and compares the integer with =:=, so a literal that doesn't
+        // fit the segment, or a negative one in an unsigned segment, never matches. Neither does
+        // a chunk whose integer is too big for the BEAM.
+        const decodedInteger =
+          codePoint ?? Bitstring.decodeSegmentChunk(segment, chunk);
+
+        if (
+          decodedInteger === null ||
+          !Interpreter.isStrictlyEqual(decodedInteger, segmentValue)
+        ) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else {
-        // A pinned value the BEAM can't build into the segment, like a float in an integer
-        // segment, fails the match on the BEAM instead of raising.
+        // A pinned value the BEAM can't build into the segment, like an atom in a binary segment,
+        // fails the match on the BEAM instead of raising.
         if (Bitstring.findSegmentFailure(segment) !== null) {
           return $.#handleMatchFail(right, raiseMatchError);
         }
@@ -3559,6 +3666,24 @@ export default class Interpreter {
     }
 
     return right;
+  }
+
+  // Reads the code point of a utf8, utf16 or utf32 segment from a match context and moves past it.
+  // Gives null when no valid code point starts at the context's position.
+  static #matchCodePoint(matchContext, segment) {
+    const isLittle = segment.endianness === "little";
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    switch (segment.type) {
+      case "utf8":
+        return Bitstring.matchUtf8(matchContext);
+
+      case "utf16":
+        return Bitstring.matchUtf16(matchContext, isLittle);
+
+      case "utf32":
+        return Bitstring.matchUtf32(matchContext, isLittle);
+    }
   }
 
   // Deps: [:erlang.hd/1, :erlang.tl/1]
@@ -3840,11 +3965,53 @@ export default class Interpreter {
     moduleProxy[key] = fun;
   }
 
+  // The given pattern segment with its computed size evaluated, in a copy, since the pattern isn't to
+  // be changed. The size can read what the segments before it bound. Gives null when the size raises
+  // or isn't a non-negative integer, which on the BEAM fails the match. A segment without a computed
+  // size is given back as it is.
+  static #resolveComputedSize(segment, context) {
+    if (typeof segment.size !== "function") {
+      return segment;
+    }
+
+    const vars = {...context.vars, ...context.vars.__matched__};
+
+    let size;
+
+    try {
+      size = segment.size({...context, vars});
+    } catch {
+      return null;
+    }
+
+    if (!Type.isInteger(size) || Type.integerToBigInt(size) < 0n) {
+      return null;
+    }
+
+    return {...segment, size};
+  }
+
   // Sorts entries whose first item is a key of a map at the given depth, in place.
   static #sortEntriesByKey(entries, depth) {
     entries.sort(([key1], [key2]) =>
       comparer.orderAt(key1, key2, depth + 1, true),
     );
+  }
+
+  // The given vars, with reading a variable that isn't there throwing instead of
+  // giving undefined, which a comparison could take for a term.
+  static #throwOnUnboundVars(vars) {
+    return new Proxy(vars, {
+      get(target, name) {
+        if (!Object.hasOwn(target, name)) {
+          throw new HologramInterpreterError(
+            `variable ${String(name)} is unbound`,
+          );
+        }
+
+        return target[name];
+      },
+    });
   }
 
   // What the message of an UndefinedFunctionError adds for the given function,
@@ -3855,8 +4022,9 @@ export default class Interpreter {
   // compiler detects the call (see Hologram.Compiler.DynamicCallGate), so the
   // message says what makes such a call detectable. A missing struct function
   // gets a hint of its own: it is in no bundle, and loads with its type's
-  // chunks, so the message says what loads those.
-  static #undefinedFunctionHint(functionName, arity) {
+  // chunks, so the message says what loads those. Every module has module_info,
+  // so when the client has the module, the message says what ships it.
+  static #undefinedFunctionHint(functionName, arity, isModuleOnClient) {
     const key = `${functionName}/${arity}`;
 
     if (Interpreter.#REFLECTION_FUNCTIONS.has(key)) {
@@ -3865,6 +4033,14 @@ export default class Interpreter {
 
     if (Interpreter.#STRUCT_FUNCTIONS.has(key)) {
       return "The browser has an entity type's __struct__ functions from the data model, and loads another struct type's when a struct of the type or the type's module reaches it from the server, or when the page's client code names the type. It loads none for a module that client code builds from a string.";
+    }
+
+    if (key === "module_info/0" && isModuleOnClient) {
+      return "A module's module_info/0 is bundled only when client code names the module in the call, such as MyModule.module_info().";
+    }
+
+    if (key === "module_info/1" && isModuleOnClient) {
+      return "A module's module_info/1 is bundled only when client code names the module in the call, such as MyModule.module_info(:exports) or MyModule.__info__(:attributes).";
     }
 
     return null;

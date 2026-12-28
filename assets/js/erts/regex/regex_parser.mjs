@@ -2171,29 +2171,28 @@ export default class RegexParser {
   // Parses (*VERB) option settings at the start of the pattern.
   // A (* sequence that doesn't form a valid start option is left for the
   // regular verb parsing, which raises the error PCRE2 produces.
+  // PCRE2 reads all the settings before it rejects UTF mode, so that error
+  // points past the last one, whether a verb or an option enabled the mode.
   #parseStartOptions() {
     const options = [];
 
     for (const {name, value, endPosition} of scanStartOptions(this.#source)) {
       this.#position = endPosition;
 
-      if (name === "UTF" || name === "UTF8") {
-        if (this.#neverUtf) {
-          throw new RegexParseError(
-            "using UTF is disabled by the application",
-            this.#position,
-          );
-        }
-
-        this.#unicode = true;
-      }
-
+      if (name === "UTF" || name === "UTF8") this.#unicode = true;
       if (name === "UCP") this.#ucp = true;
 
       // The last newline verb wins, also over the compile option
       this.#newlineType = ERTS.regex.newlineVerbs[name] ?? this.#newlineType;
 
       options.push({type: "startOption", name: name, value: value});
+    }
+
+    if (this.#neverUtf && this.#unicode) {
+      throw new RegexParseError(
+        "using UTF is disabled by the application",
+        this.#position,
+      );
     }
 
     return options;

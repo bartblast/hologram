@@ -418,6 +418,44 @@ function assertDefaultProcessFlags(spawn) {
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/erlang_test.exs
 // Always update both together.
 
+const moduleInfoFixture = {
+  attributes: Type.keywordList([
+    [Type.atom("vsn"), Type.list([Type.integer(123)])],
+  ]),
+  compile: Type.keywordList([[Type.atom("version"), Type.charlist("9.0")]]),
+  exports: Type.list([
+    Type.tuple([Type.atom("public_fun"), Type.integer(1)]),
+    Type.tuple([Type.atom("nif_fun"), Type.integer(2)]),
+  ]),
+  functions: Type.list([
+    Type.tuple([Type.atom("public_fun"), Type.integer(1)]),
+    Type.tuple([Type.atom("private_fun"), Type.integer(0)]),
+    Type.tuple([Type.atom("nif_fun"), Type.integer(2)]),
+  ]),
+  md5: Type.bitstring("0123456789abcdef"),
+  module: Type.atom("module_info_fixture"),
+  nifs: Type.list([Type.tuple([Type.atom("nif_fun"), Type.integer(2)])]),
+};
+
+function defineModuleInfoFixture() {
+  Interpreter.maybeInitModuleProxy(
+    "module_info_fixture",
+    "Erlang_Module_Info_Fixture",
+    "erlang",
+  );
+
+  Interpreter.defineModuleInfo(
+    "module_info_fixture",
+    ["public_fun", 1, 1, "private_fun", 0, 0, "nif_fun", 2, 1],
+    ["nif_fun", 2],
+    () => [
+      moduleInfoFixture.attributes,
+      moduleInfoFixture.compile,
+      moduleInfoFixture.md5,
+    ],
+  );
+}
+
 function ertsErrorFrame(functionName, args, cause = null) {
   const errorInfoData = [[Type.atom("module"), Type.atom("erl_erts_errors")]];
 
@@ -21943,6 +21981,236 @@ describe("Erlang", () => {
     });
   });
 
+  describe("get_module_info/1", () => {
+    const get_module_info = Erlang["get_module_info/1"];
+
+    beforeEach(() => defineModuleInfoFixture());
+    afterEach(() => delete globalThis.Erlang_Module_Info_Fixture);
+
+    it("returns the items in the order of the BEAM", () => {
+      const {attributes, compile, exports, md5, module} = moduleInfoFixture;
+
+      assertBoxedStrictEqual(
+        get_module_info(module),
+        Type.keywordList([
+          [Type.atom("module"), module],
+          [Type.atom("exports"), exports],
+          [Type.atom("attributes"), attributes],
+          [Type.atom("compile"), compile],
+          [Type.atom("md5"), md5],
+        ]),
+      );
+    });
+
+    // Client-only
+    it("raises UndefinedFunctionError if the module's info isn't in a loaded bundle", () => {
+      assertBoxedError(
+        () => get_module_info(Type.atom("erlang")),
+        "UndefinedFunctionError",
+        "function :erlang.module_info/0 is undefined or private. A module's module_info/0 is bundled only when client code names the module in the call, such as MyModule.module_info().",
+      );
+    });
+
+    it("raises ArgumentError if the module is not an atom", () => {
+      assertBoxedError(
+        () => get_module_info(Type.bitstring("erlang")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the module doesn't exist", () => {
+      assertBoxedError(
+        () => get_module_info(Type.atom("nonexistent_module")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        get_module_info(Type.atom("nonexistent_module"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "get_module_info",
+          Type.list([Type.atom("nonexistent_module")]),
+        ),
+      ]);
+    });
+  });
+
+  describe("get_module_info/2", () => {
+    const get_module_info = Erlang["get_module_info/2"];
+
+    beforeEach(() => defineModuleInfoFixture());
+    afterEach(() => delete globalThis.Erlang_Module_Info_Fixture);
+
+    it("attributes", () => {
+      assertBoxedStrictEqual(
+        get_module_info(moduleInfoFixture.module, Type.atom("attributes")),
+        moduleInfoFixture.attributes,
+      );
+    });
+
+    it("compile", () => {
+      assertBoxedStrictEqual(
+        get_module_info(moduleInfoFixture.module, Type.atom("compile")),
+        moduleInfoFixture.compile,
+      );
+    });
+
+    it("exports", () => {
+      assertBoxedStrictEqual(
+        get_module_info(moduleInfoFixture.module, Type.atom("exports")),
+        moduleInfoFixture.exports,
+      );
+    });
+
+    it("functions", () => {
+      assertBoxedStrictEqual(
+        get_module_info(moduleInfoFixture.module, Type.atom("functions")),
+        moduleInfoFixture.functions,
+      );
+    });
+
+    it("md5", () => {
+      assertBoxedStrictEqual(
+        get_module_info(moduleInfoFixture.module, Type.atom("md5")),
+        moduleInfoFixture.md5,
+      );
+    });
+
+    it("module", () => {
+      assertBoxedStrictEqual(
+        get_module_info(moduleInfoFixture.module, Type.atom("module")),
+        moduleInfoFixture.module,
+      );
+    });
+
+    it("native", () => {
+      assertBoxedFalse(
+        get_module_info(moduleInfoFixture.module, Type.atom("native")),
+      );
+    });
+
+    it("native_addresses", () => {
+      assertBoxedStrictEqual(
+        get_module_info(
+          moduleInfoFixture.module,
+          Type.atom("native_addresses"),
+        ),
+        Type.list(),
+      );
+    });
+
+    it("nifs", () => {
+      assertBoxedStrictEqual(
+        get_module_info(moduleInfoFixture.module, Type.atom("nifs")),
+        moduleInfoFixture.nifs,
+      );
+    });
+
+    // Client-only
+    it("answers the items that are the same for every module if the module's info isn't in a loaded bundle", () => {
+      const module = Type.atom("erlang");
+
+      assertBoxedStrictEqual(
+        get_module_info(module, Type.atom("module")),
+        module,
+      );
+
+      assertBoxedFalse(get_module_info(module, Type.atom("native")));
+
+      assertBoxedStrictEqual(
+        get_module_info(module, Type.atom("native_addresses")),
+        Type.list(),
+      );
+    });
+
+    // Client-only
+    it("raises UndefinedFunctionError if the module's info isn't in a loaded bundle", () => {
+      for (const item of [
+        "attributes",
+        "compile",
+        "exports",
+        "functions",
+        "md5",
+        "nifs",
+      ]) {
+        assertBoxedError(
+          () => get_module_info(Type.atom("erlang"), Type.atom(item)),
+          "UndefinedFunctionError",
+          "function :erlang.module_info/1 is undefined or private. A module's module_info/1 is bundled only when client code names the module in the call, such as MyModule.module_info(:exports) or MyModule.__info__(:attributes).",
+        );
+      }
+    });
+
+    // Client-only
+    it("raises ArgumentError for an unknown item if the module's info isn't in a loaded bundle", () => {
+      assertBoxedError(
+        () => get_module_info(Type.atom("erlang"), Type.atom("abc")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the module is not an atom", () => {
+      assertBoxedError(
+        () => get_module_info(Type.bitstring("erlang"), Type.atom("md5")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the module doesn't exist", () => {
+      assertBoxedError(
+        () =>
+          get_module_info(Type.atom("nonexistent_module"), Type.atom("module")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the item is not an atom", () => {
+      assertBoxedError(
+        () => get_module_info(moduleInfoFixture.module, Type.bitstring("md5")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the item is unknown", () => {
+      assertBoxedError(
+        () => get_module_info(moduleInfoFixture.module, Type.atom("abc")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        get_module_info(moduleInfoFixture.module, Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "get_module_info",
+          Type.list([moduleInfoFixture.module, Type.atom("abc")]),
+        ),
+      ]);
+    });
+  });
+
   describe("group_leader/0", () => {
     const group_leader = Erlang["group_leader/0"];
 
@@ -23298,6 +23566,20 @@ describe("Erlang", () => {
         "BadMapError",
         buildBadMapErrorMsg(atomAbc),
       );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        is_map_key(atomA, atomB);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("is_map_key", Type.list([atomA, atomB])),
+      ]);
     });
   });
 
@@ -27835,6 +28117,36 @@ describe("Erlang", () => {
         "KeyError",
         buildKeyErrorMsg(key, map),
       );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        map_get(atomA, atomB);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("map_get", Type.list([atomA, atomB])),
+      ]);
+    });
+
+    it("error frame carries args and error_info for a missing key", () => {
+      const mapB2 = Type.map([[atomB, integer2]]);
+
+      let caught;
+
+      try {
+        map_get(atomA, mapB2);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("map_get", Type.list([atomA, mapB2])),
+      ]);
     });
   });
 

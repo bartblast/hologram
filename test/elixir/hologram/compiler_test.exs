@@ -68,6 +68,14 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Struct2, as: ImplStruct2
   alias Hologram.Test.Fixtures.Compiler.Module50, as: StructLiterals
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module1, as: QueryChainsModule1
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module11, as: QueryChainsModule11
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module12, as: QueryChainsModule12
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module13, as: QueryChainsModule13
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module14, as: QueryChainsModule14
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module15, as: QueryChainsModule15
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module6, as: QueryChainsModule6
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module7, as: QueryChainsModule7
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module8, as: QueryChainsModule8
   alias Hologram.Test.Fixtures.Component.Module37, as: OtherContextComponent
   alias Hologram.Test.Fixtures.Entity.Derived.Module2, as: DerivedModule2
   alias Hologram.Test.Fixtures.Entity.Module1, as: Entity1
@@ -800,6 +808,11 @@ defmodule Hologram.CompilerTest do
     term
     |> Serializer.serialize!()
     |> Jason.decode!()
+  end
+
+  # A module info PLT recording the given modules as calling a query stage.
+  defp stage_callers_plt(modules) do
+    Enum.reduce(modules, PLT.start(), &PLT.put(&2, &1, %{digest: 1, query_stages?: true}))
   end
 
   # An entry without the members whose terms the runtime script and a sync frame spell differently.
@@ -3330,6 +3343,7 @@ defmodule Hologram.CompilerTest do
         line: 1,
         mfa: {PageModule18, :template, 0},
         root: Entity1,
+        start: Entity1,
         steps: []
       }
 
@@ -6436,15 +6450,11 @@ defmodule Hologram.CompilerTest do
       assert clause_head_functions(js, CallGraphModule50) == [{"my_fun_3/1", "public"}]
     end
 
-    # A segment size read from the pattern, then a UTF-16 segment.
-    test "aren't registered for a function with a pattern the clause head matcher can't match", %{
-      render: render
-    } do
-      mfas = [{CallGraphModule50, :my_fun_5, 1}, {CallGraphModule50, :my_fun_6, 1}]
-      js = render.(mfas, [CallGraphModule50], true)
+    test "are registered for a function with a computed segment size", %{render: render} do
+      js = render.([{CallGraphModule50, :my_fun_5, 1}], [CallGraphModule50], true)
 
-      assert defined_erlang_functions(js, CallGraphModule50) == ["my_fun_5/1", "my_fun_6/1"]
-      assert clause_head_functions(js, CallGraphModule50) == []
+      assert defined_erlang_functions(js, CallGraphModule50) == ["my_fun_5/1"]
+      assert clause_head_functions(js, CallGraphModule50) == [{"my_fun_5/1", "public"}]
     end
 
     test "aren't registered for a manually ported function", %{render: render} do
@@ -6514,6 +6524,83 @@ defmodule Hologram.CompilerTest do
                 [
                   {[node.("<<first, _rest::binary>> = value", true)], [node.("first > 9", false)]}
                 ]}
+    end
+
+    @tag :tmp_dir
+    test "give a clause miss of a UTF-16 pattern its attempted clauses", %{
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      js = render.([{CallGraphModule50, :my_fun_6, 1}], [CallGraphModule50], true)
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_utf16_clause_heads_caller).
+        -export([run/1]).
+        run(X) ->
+            try '#{CallGraphModule50}':my_fun_6(X)
+            catch error:function_clause:Stacktrace ->
+                [{M, F, Args, _} | _] = Stacktrace,
+                Error = \#{module => M, function => F, arity => length(Args)},
+                {Blamed, _} = 'Elixir.FunctionClauseError':blame(Error, Stacktrace),
+                {maps:get(kind, Blamed), maps:get(clauses, Blamed)}
+            end.
+        """)
+
+      # Too few bits for a code point, then a tail that isn't whole bytes.
+      results =
+        run_js(caller, [run: [<<1>>], run: [<<0, 97, 1::1>>]], tmp_dir,
+          setup_js: page_defs_js(js),
+          stacktraces: true
+        )
+
+      miss =
+        {:def, [{[%{match?: false, source: "<<codepoint::utf16, _rest::binary>>"}], []}]}
+
+      assert results == [{:ok, miss}, {:ok, miss}]
+    end
+
+    @tag :tmp_dir
+    test "give a clause miss of a pattern with a computed size its attempted clauses", %{
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      mfas = [{CallGraphModule50, :my_fun_5, 1}, {CallGraphModule50, :my_fun_8, 1}]
+      js = render.(mfas, [CallGraphModule50], true)
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_computed_size_clause_heads_caller).
+        -export([run/2]).
+        run(Fun, X) ->
+            try '#{CallGraphModule50}':Fun(X)
+            catch error:function_clause:Stacktrace ->
+                [{M, F, Args, _} | _] = Stacktrace,
+                Error = \#{module => M, function => F, arity => length(Args)},
+                {Blamed, _} = 'Elixir.FunctionClauseError':blame(Error, Stacktrace),
+                {maps:get(kind, Blamed), maps:get(clauses, Blamed)}
+            end.
+        """)
+
+      # A size past the end, a size that matches with a guard that doesn't hold, and one that raises.
+      calls = [
+        run: [:my_fun_5, "abc"],
+        run: [:my_fun_8, <<8, "a">>],
+        run: [:my_fun_8, <<0, "c">>]
+      ]
+
+      results = run_js(caller, calls, tmp_dir, setup_js: page_defs_js(js), stacktraces: true)
+
+      node = fn source, match? -> %{match?: match?, source: source} end
+      param_5 = "<<size, data::binary-size(size)>>"
+      param_8 = "<<size, data::binary-size(:erlang.div(8, size))>>"
+      guard_8 = ~s(data > "b")
+
+      assert results == [
+               {:ok, {:def, [{[node.(param_5, false)], []}]}},
+               {:ok, {:def, [{[node.(param_8, true)], [node.(guard_8, false)]}]}},
+               {:ok, {:def, [{[node.(param_8, false)], [node.(guard_8, false)]}]}}
+             ]
     end
   end
 
@@ -7184,6 +7271,19 @@ defmodule Hologram.CompilerTest do
       assert CallGraph.has_vertex?(call_graph, {Enumerable, :reduce, 3})
       refute PLT.member?(call_graph.erlang_info_plt, Enumerable)
     end
+
+    # Two modules, since a single one is built in the caller and not in a task.
+    test "waits until the graph holds the modules", %{call_graph: call_graph} do
+      ir_plt = PLT.start()
+      modules = [CallGraphModule45, CallGraphModule46]
+
+      change = fn -> build_graph_modules!(call_graph, ir_plt, modules) end
+      assert_waits_for_agent(call_graph, change, 2)
+
+      assert CallGraph.modules(call_graph) == MapSet.new(modules)
+      assert CallGraph.has_vertex?(call_graph, {CallGraphModule45, :my_fun_3, 0})
+      assert CallGraph.has_vertex?(call_graph, {CallGraphModule46, :my_fun, 1})
+    end
   end
 
   describe "build_index_needs/3" do
@@ -7208,11 +7308,47 @@ defmodule Hologram.CompilerTest do
       build_index_needs([], query_shapes, mapping)
     end
 
-    # A derived field's body is recorded wherever it is written, like any chain the code writes.
+    # A derived field's body is read wherever it is written, like any chain the code writes.
     test "needs what a query the code writes filters on" do
       query_shape = {Entity2, [filter: [[b: {:==, 1}]]]}
 
       assert index_need(@entity2_table, ["b"]) in index_needs([query_shape])
+    end
+
+    test "needs what a derived field's query reads, whether it starts at an alias or a module attribute" do
+      module_info_plt = stage_callers_plt([QueryChainsModule11])
+
+      %{QueryChainsModule11 => query_shapes} = list_query_shapes(module_info_plt, PLT.start())
+
+      alias_need = index_need(@entity2_table, ["a"], nil, ["created_at"])
+      attribute_need = index_need(@entity2_table, ["b"], nil, ["a"])
+
+      needs = index_needs(query_shapes)
+      other_needs = index_needs([])
+
+      assert alias_need in needs
+      assert attribute_need in needs
+
+      refute alias_need in other_needs
+      refute attribute_need in other_needs
+    end
+
+    test "needs what a query a macro's body builds itself reads" do
+      module_info_plt = stage_callers_plt([QueryChainsModule12])
+
+      %{QueryChainsModule12 => query_shapes} = list_query_shapes(module_info_plt, PLT.start())
+
+      public_need = index_need(@entity2_table, [], nil, ["b"])
+      private_need = index_need(@entity2_table, ["a"])
+
+      needs = index_needs(query_shapes)
+      other_needs = index_needs([])
+
+      assert public_need in needs
+      assert private_need in needs
+
+      refute public_need in other_needs
+      refute private_need in other_needs
     end
 
     test "needs what an entity type's read rules ask, whatever the code writes" do
@@ -11682,10 +11818,7 @@ defmodule Hologram.CompilerTest do
         normalize_newlines("""
         (key, map) => {
             if (!Type.isMap(map)) {
-              Interpreter.raiseBifError(["badmap", map], "erlang", "map_get", [
-                key,
-                map,
-              ]);
+              Interpreter.raiseBifError(["badmap", map], "maps", "get", [key, map]);
             }
 
             const value = Type.mapGet(map, key);
@@ -11694,7 +11827,7 @@ defmodule Hologram.CompilerTest do
               return value;
             }
 
-            Interpreter.raiseBifError(["badkey", key], "erlang", "map_get", [key, map]);
+            Interpreter.raiseBifError(["badkey", key], "maps", "get", [key, map]);
           }\
         """)
 
@@ -14230,40 +14363,113 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "list_query_shapes/1" do
-    test "returns the shapes each module recorded, leaving out a module recording none" do
-      shape_1 = {Entity2, [take: [1]]}
-      shape_2 = {Entity1, [take: [2]]}
+  describe "list_query_shapes/3" do
+    setup do
+      filter_a = {:filter, [[a: {:==, %Placeholder{name: :a}}]]}
 
+      [
+        module_6_shapes: [{Entity2, [filter_a, sort: [:b], take: [5]]}],
+        module_7_shapes: [
+          {Entity2, [filter: [[a: {:==, true}]], count: []]},
+          {Entity2, [filter: [[b: {:==, %Placeholder{name: :b}}]], one: []]}
+        ]
+      ]
+    end
+
+    test "returns the shapes of the queries each module writes, server code included, building the IR it needs",
+         %{module_6_shapes: module_6_shapes, module_7_shapes: module_7_shapes} do
+      module_info_plt = stage_callers_plt([QueryChainsModule6, QueryChainsModule7])
+      ir_plt = PLT.start()
+
+      assert list_query_shapes(module_info_plt, ir_plt) == %{
+               QueryChainsModule6 => module_6_shapes,
+               QueryChainsModule7 => module_7_shapes
+             }
+
+      assert PLT.member?(ir_plt, QueryChainsModule6)
+      assert PLT.member?(ir_plt, QueryChainsModule7)
+    end
+
+    test "returns the shapes of the given modules only", %{module_6_shapes: module_6_shapes} do
+      module_info_plt = stage_callers_plt([QueryChainsModule6, QueryChainsModule7])
+      ir_plt = PLT.start()
+
+      # The module info PLT doesn't hold Module1.
+      modules = [QueryChainsModule6, Module1]
+
+      assert list_query_shapes(module_info_plt, ir_plt, modules) == %{
+               QueryChainsModule6 => module_6_shapes
+             }
+
+      refute PLT.member?(ir_plt, QueryChainsModule7)
+    end
+
+    test "returns nothing for no given modules" do
+      module_info_plt = stage_callers_plt([QueryChainsModule6])
+
+      assert list_query_shapes(module_info_plt, PLT.start(), []) == %{}
+    end
+
+    test "reads no module that calls no query stage" do
       module_info_plt =
         PLT.start()
-        |> PLT.put(Module1, %{digest: 1, query_shapes: [shape_1, shape_2]})
-        |> PLT.put(Module2, %{digest: 2, query_shapes: [shape_1]})
-        |> PLT.put(Module3, %{digest: 3, query_shapes: []})
-        |> PLT.put(Module4, %{digest: 4})
+        |> PLT.put(QueryChainsModule6, %{digest: 1, query_stages?: false})
+        |> PLT.put(QueryChainsModule7, %{digest: 2})
 
-      assert list_query_shapes(module_info_plt) == %{
-               Module1 => [shape_1, shape_2],
-               Module2 => [shape_1]
+      ir_plt = PLT.start()
+
+      assert list_query_shapes(module_info_plt, ir_plt) == %{}
+      assert PLT.get_all(ir_plt) == %{}
+    end
+
+    test "leaves out a module writing no query in one piece" do
+      module_info_plt = stage_callers_plt([QueryChainsModule8])
+
+      assert list_query_shapes(module_info_plt, PLT.start()) == %{}
+    end
+
+    test "returns the shapes of the queries the bodies of macros build, public and private" do
+      module_info_plt = stage_callers_plt([QueryChainsModule12])
+
+      %{QueryChainsModule12 => shapes} = list_query_shapes(module_info_plt, PLT.start())
+
+      assert {Entity2, [sort: [:b], take: [5]]} in shapes
+      assert {Entity2, [filter: [[a: {:==, true}]], count: []]} in shapes
+    end
+
+    test "returns the shape of a query in a macro's quote for the module it lands in only" do
+      module_info_plt = stage_callers_plt([QueryChainsModule13, QueryChainsModule14])
+
+      assert list_query_shapes(module_info_plt, PLT.start()) == %{
+               QueryChainsModule14 => [{Entity2, [filter: [[b: {:==, 1}]], take: [3]]}]
              }
     end
-  end
 
-  describe "list_query_shapes/2" do
-    test "returns the shapes the given modules recorded, leaving out a module recording none or one the PLT doesn't hold" do
-      shape_1 = {Entity2, [take: [1]]}
-      shape_2 = {Entity1, [take: [2]]}
+    test "leaves out a macro whose body can't be read" do
+      module_info_plt = stage_callers_plt([QueryChainsModule15])
 
-      module_info_plt =
-        PLT.start()
-        |> PLT.put(Module1, %{digest: 1, query_shapes: [shape_1]})
-        |> PLT.put(Module2, %{digest: 2, query_shapes: [shape_2]})
-        |> PLT.put(Module3, %{digest: 3, query_shapes: []})
-        |> PLT.put(Module4, %{digest: 4})
+      assert list_query_shapes(module_info_plt, PLT.start()) == %{
+               QueryChainsModule15 => [{Entity2, [take: [1]]}]
+             }
+    end
 
-      modules = [Module1, Module3, Module4, Module5]
+    test "keeps macros out of the IR PLT" do
+      ir_plt = PLT.start()
 
-      assert list_query_shapes(module_info_plt, modules) == %{Module1 => [shape_1]}
+      [QueryChainsModule12]
+      |> stage_callers_plt()
+      |> list_query_shapes(ir_plt)
+
+      assert PLT.get!(ir_plt, QueryChainsModule12) == IR.for_module(QueryChainsModule12)
+    end
+
+    test "passes over a module with no beam" do
+      module_info_plt = stage_callers_plt([QueryChainsModule6, :module_with_no_beam])
+
+      assert %{QueryChainsModule6 => _shapes} =
+               shapes = list_query_shapes(module_info_plt, PLT.start())
+
+      assert map_size(shapes) == 1
     end
   end
 
