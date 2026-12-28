@@ -29,21 +29,22 @@
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Zlib = {
-  // Returns the Adler-32 checksum of the bytes, as an unsigned 32-bit number.
-  // Start _adler32/1
-  "_adler32/1": (bytes) => {
+  // Returns the Adler-32 checksum of the bytes, as an unsigned 32-bit number. start is the checksum
+  // of the bytes that come before them, or 1 when there are none.
+  // Start _adler32/2
+  "_adler32/2": (bytes, start) => {
     const BASE = 65521;
 
     // How many bytes can be summed before b no longer fits in a signed 32-bit integer.
     const MAX_CHUNK = 3800;
 
-    let a = 1;
-    let b = 0;
+    let a = (start & 0xffff) % BASE;
+    let b = (start >>> 16) % BASE;
 
-    for (let start = 0; start < bytes.length; start += MAX_CHUNK) {
-      const end = Math.min(start + MAX_CHUNK, bytes.length);
+    for (let offset = 0; offset < bytes.length; offset += MAX_CHUNK) {
+      const end = Math.min(offset + MAX_CHUNK, bytes.length);
 
-      for (let i = start; i < end; i++) {
+      for (let i = offset; i < end; i++) {
         a += bytes[i];
         b += a;
       }
@@ -54,7 +55,33 @@ const Erlang_Zlib = {
 
     return ((b << 16) | a) >>> 0;
   },
-  // End _adler32/1
+  // End _adler32/2
+  // Deps: []
+
+  // Returns the Adler-32 checksum of two joined pieces of data, as an unsigned 32-bit number, from
+  // the checksum of each and the byte size of the second. Like zlib's adler32_combine_, it doesn't
+  // fully reduce the result when a half of a checksum is 65521 or more, which no data gives.
+  // Start _adler32_combine/3
+  "_adler32_combine/3": (first, second, secondSize) => {
+    const BASE = 65521;
+
+    const rem = secondSize % BASE;
+    const firstA = first & 0xffff;
+
+    // The product below can be too large for the 32-bit operators.
+    let a = firstA + (second & 0xffff) + BASE - 1;
+    let b =
+      ((rem * firstA) % BASE) + (first >>> 16) + (second >>> 16) + BASE - rem;
+
+    if (a >= BASE) a -= BASE;
+    if (a >= BASE) a -= BASE;
+    if (b >= 2 * BASE) b -= 2 * BASE;
+    if (b >= BASE) b -= BASE;
+
+    // Both can still have a 17th bit. The one of a overlaps b, and the one of b is cut off.
+    return ((b << 16) | a) >>> 0;
+  },
+  // End _adler32_combine/3
   // Deps: []
 
   // Compresses the bytes into a zlib stream at a level from 1 to 9, and returns it as
@@ -318,7 +345,7 @@ const Erlang_Zlib = {
 
     writeBlock(true);
 
-    const checksum = Erlang_Zlib["_adler32/1"](bytes);
+    const checksum = Erlang_Zlib["_adler32/2"](bytes, 1);
 
     for (const shift of [24, 16, 8, 0]) {
       writer.writeBits((checksum >>> shift) & 255, 8);
@@ -327,7 +354,7 @@ const Erlang_Zlib = {
     return writer.getBytes();
   },
   // End _deflate/2
-  // Deps: [:zlib._adler32/1, :zlib._deflate_writer/0]
+  // Deps: [:zlib._adler32/2, :zlib._deflate_writer/0]
 
   // Creates the part of _deflate/2 that encodes blocks and holds the output. Returns an object with
   // these functions:
@@ -1120,12 +1147,13 @@ const Erlang_Zlib = {
         readBits(8)) >>>
       0;
 
-    if (checksum !== Erlang_Zlib["_adler32/1"](output)) fail("wrong checksum");
+    if (checksum !== Erlang_Zlib["_adler32/2"](output, 1))
+      fail("wrong checksum");
 
     return {output, bytesRead: offset};
   },
   // End _inflate/2
-  // Deps: [:zlib._adler32/1]
+  // Deps: [:zlib._adler32/2]
 };
 
 export default Erlang_Zlib;

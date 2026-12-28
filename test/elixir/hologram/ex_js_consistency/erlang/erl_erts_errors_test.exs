@@ -189,6 +189,59 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "erlang adler32/1: not an iodata term" do
+      stacktrace = [{:erlang, :adler32, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an iodata term"}
+    end
+
+    test "erlang adler32/2: sum not an integer" do
+      stacktrace = [{:erlang, :adler32, [:a, "data"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an integer"}
+    end
+
+    test "erlang adler32/2: sum out of range and data not iodata" do
+      stacktrace = [{:erlang, :adler32, [4_294_967_296, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "out of range",
+               2 => "not an iodata term"
+             }
+    end
+
+    test "erlang adler32/2: valid args" do
+      stacktrace = [{:erlang, :adler32, [4_294_967_295, "data"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang adler32_combine: args not integers" do
+      stacktrace = [{:erlang, :adler32_combine, [:a, :b, :c], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an integer",
+               2 => "not an integer",
+               3 => "not an integer"
+             }
+    end
+
+    test "erlang adler32_combine: args out of range" do
+      stacktrace = [{:erlang, :adler32_combine, [-1, 4_294_967_296, -1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "out of range",
+               2 => "out of range",
+               3 => "out of range"
+             }
+    end
+
+    test "erlang adler32_combine: size over 32 bits" do
+      stacktrace = [{:erlang, :adler32_combine, [1, 1, 4_294_967_296], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "erlang atom_to_binary/1: not an atom" do
       stacktrace = [{:erlang, :atom_to_binary, [1], @error_info}]
 
