@@ -8691,6 +8691,27 @@ defmodule Hologram.CompilerTest do
              )
     end
 
+    test "renders no clause heads when client stacktraces are disabled", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt,
+      runtime_mfas: runtime_mfas
+    } do
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          @mfa_sets,
+          [],
+          erlang_info_plt: erlang_info_plt,
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
+
+      refute String.contains?(js, "defineFunctionClauseHeads")
+    end
+
     test "injects the client config when the presentation settings are enabled", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt,
@@ -16246,6 +16267,25 @@ defmodule Hologram.CompilerTest do
 
       assert remove_data_model_bundles(static_dir) == true
       assert File.ls!(static_dir) == []
+    end
+  end
+
+  describe "render_manually_ported_clause_heads/2" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+    end
+
+    test "renders the clause heads when client stacktraces are enabled", %{ir_plt: ir_plt} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      assert render_manually_ported_clause_heads(ir_plt, []) =~
+               ~s/Interpreter.defineFunctionClauseHeads("Code", "ensure_compiled", 1, "public"/
+    end
+
+    test "renders nothing when client stacktraces are disabled", %{ir_plt: ir_plt} do
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      assert render_manually_ported_clause_heads(ir_plt, []) == ""
     end
   end
 

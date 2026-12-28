@@ -3622,28 +3622,33 @@ defmodule Hologram.Compiler do
   rendered for the same reason. The heads of the ports an optional subsystem defines are rendered only
   when it's among the given ones, since without it those ports are never defined. The heads of
   `String.Unicode` are left out, because they are big and its callers never give it a wrong argument.
+  With client stacktraces off the errors report no attempted clauses, so nothing is rendered.
   """
   @spec render_manually_ported_clause_heads(PLT.t(), [map]) :: String.t()
   def render_manually_ported_clause_heads(ir_plt, subsystems) do
-    shipped_modules = Enum.flat_map(subsystems, & &1.ported_modules)
+    if Hologram.client_stacktraces?() do
+      shipped_modules = Enum.flat_map(subsystems, & &1.ported_modules)
 
-    optional_modules =
-      Enum.flat_map(@optional_runtime_subsystems, fn {_key, subsystem} ->
-        subsystem.ported_modules
+      optional_modules =
+        Enum.flat_map(@optional_runtime_subsystems, fn {_key, subsystem} ->
+          subsystem.ported_modules
+        end)
+
+      manually_ported_mfas_with_clause_heads()
+      |> Enum.reject(fn {module, _function, _arity} ->
+        module in optional_modules and module not in shipped_modules
       end)
-
-    manually_ported_mfas_with_clause_heads()
-    |> Enum.reject(fn {module, _function, _arity} ->
-      module in optional_modules and module not in shipped_modules
-    end)
-    |> Enum.map(fn {module, function, _arity} -> {module, function} end)
-    |> Enum.concat(@clause_error_private_functions)
-    |> Enum.uniq()
-    |> Enum.sort()
-    |> Enum.flat_map(fn {module, function} ->
-      render_manually_ported_clause_heads(ir_plt, module, function)
-    end)
-    |> Enum.join("\n")
+      |> Enum.map(fn {module, function, _arity} -> {module, function} end)
+      |> Enum.concat(@clause_error_private_functions)
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.flat_map(fn {module, function} ->
+        render_manually_ported_clause_heads(ir_plt, module, function)
+      end)
+      |> Enum.join("\n")
+    else
+      ""
+    end
   end
 
   @doc """
