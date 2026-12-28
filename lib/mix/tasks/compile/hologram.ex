@@ -111,6 +111,10 @@ defmodule Mix.Tasks.Compile.Hologram do
   which `Hologram.Router` serves them from. Each build env has a build dir of its own, so a compile
   in one env leaves the bundles another env serves alone.
 
+  `mix clean` empties the build dir of every env, also with `--only`, so the next compile in each of
+  them is a full one. The esbuild binary, which is beside the build dir, stays: it isn't built from
+  the app's code. `mix clean --deps` removes it.
+
   ## Telemetry
 
   Emits the following events around each compilation run, i.e. the critical
@@ -180,6 +184,27 @@ defmodule Mix.Tasks.Compile.Hologram do
   @later_batch_shared %{data_model?: false, entry_files_info: []}
 
   @ls_build_dirs [".elixir_ls", ".elixir-tools", ".expert", ".lexical"]
+
+  @doc """
+  Removes what the compiler built, in every env.
+  """
+  @impl Mix.Task.Compiler
+  # Mix.Tasks.Clean passes no arguments, so --only can't be seen here, and a plain mix clean has to
+  # clean every env. So with --only test the other envs' Hologram builds go too: each of them needs
+  # one full build, and a server running in such an env has no bundles until its next compile.
+  def clean do
+    # The way Mix.Tasks.Clean finds the app's build dirs. Reflection.build_dir/0 knows only the env of
+    # this VM.
+    Mix.Project.build_path()
+    |> Path.dirname()
+    |> Path.join("*/lib/hologram/priv")
+    |> Path.wildcard()
+    |> Enum.each(&clean_build_dir/1)
+
+    # Not Cache.reset/0: the modules of this VM's last compile are still loaded, and the next one has
+    # to know that (see unload_replaced_modules/3).
+    Cache.reset_kept_state()
+  end
 
   @impl Mix.Task.Compiler
   # If the options are strings, it means that the task was executed directly by the Elixir compiler.
@@ -1752,6 +1777,29 @@ defmodule Mix.Tasks.Compile.Hologram do
     chunk_mfas_by_signature
     |> Map.values()
     |> Enum.concat()
+  end
+
+  # Under the lock, since a dev server's live reload can be compiling into the build dir, and it
+  # doesn't take Mix's build lock. The compile inputs dump goes first, so that a clean that stops
+  # halfway leaves no record for the next compile to skip on. The lock file is left for with_lock/2 to
+  # remove: without it a compile in another VM could take the lock, and the release here would then
+  # remove that one's file.
+  defp clean_build_dir(build_dir) do
+    lock_file_name = Reflection.compiler_lock_file_name()
+
+    build_dir
+    |> Path.join(lock_file_name)
+    |> with_lock(fn ->
+      build_dir
+      |> Path.join(Reflection.compile_inputs_dump_file_name())
+      |> File.rm_rf!()
+
+      build_dir
+      |> File.ls!()
+      |> List.delete(lock_file_name)
+      |> Enum.map(&Path.join(build_dir, &1))
+      |> Enum.each(&File.rm_rf!/1)
+    end)
   end
 
   defp compile_with_lock(opts) do

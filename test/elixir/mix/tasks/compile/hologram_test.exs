@@ -1145,6 +1145,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Agent.update(tracker, fn state -> %{state | current: state.current - 1} end)
   end
 
+  # Calls the given function in a project whose build path is the given one.
+  defp in_app_with_build_path(build_path, fun) do
+    app_dir = Path.join(@fixtures_dir, "app_with_hologram_dep")
+    post_config = [build_path: build_path, lockfile: Path.join(app_dir, "mix.lock")]
+
+    Mix.ProjectStack.on_clean_slate(fn ->
+      Mix.Project.in_project(:app_with_hologram_dep_fixture, app_dir, post_config, fn _module ->
+        fun.()
+      end)
+    end)
+  end
+
   # Calls the given function in a project that depends on Hologram and has the given compilers, whose app
   # isn't on the code path.
   defp in_app_with_compilers(compilers, fun) do
@@ -3036,6 +3048,106 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     assert lost_types == []
     assert length(types_with_chunk) > 500
+  end
+
+  describe "clean/0" do
+    setup do
+      build_path = Path.join(@test_dir, "clean_build")
+      clean_dir(build_path)
+
+      [build_path: build_path]
+    end
+
+    test "removes the build dir's files and dirs in every env", %{build_path: build_path} do
+      build_dirs =
+        for env <- ["dev", "prod", "test"] do
+          build_dir = Path.join([build_path, env, "lib", "hologram", "priv"])
+
+          file_paths = [
+            Path.join(build_dir, Reflection.compile_inputs_dump_file_name()),
+            Path.join(build_dir, "dummy.txt"),
+            Path.join([build_dir, "static", "dummy.js"])
+          ]
+
+          Enum.each(file_paths, &FileUtils.write_p!(&1, "dummy"))
+
+          build_dir
+        end
+
+      in_app_with_build_path(build_path, &clean/0)
+
+      for build_dir <- build_dirs do
+        assert File.ls!(build_dir) == []
+      end
+    end
+
+    test "keeps what is beside the build dir and the builds of other apps", %{
+      build_path: build_path
+    } do
+      lib_dir = Path.join([build_path, "dev", "lib"])
+      build_file_path = Path.join([lib_dir, "hologram", "priv", "dummy.txt"])
+      FileUtils.write_p!(build_file_path, "dummy")
+
+      kept_paths = [
+        Path.join([lib_dir, "hologram", "ebin", "dummy.beam"]),
+        Path.join([lib_dir, "hologram", "esbuild", "dummy"]),
+        Path.join([lib_dir, "my_app", "priv", "dummy.txt"])
+      ]
+
+      Enum.each(kept_paths, &FileUtils.write_p!(&1, "dummy"))
+
+      in_app_with_build_path(build_path, &clean/0)
+
+      refute File.exists?(build_file_path)
+      assert Enum.filter(kept_paths, &File.exists?/1) == kept_paths
+    end
+
+    test "does nothing when there's no build dir", %{build_path: build_path} do
+      in_app_with_build_path(build_path, &clean/0)
+
+      assert File.ls!(build_path) == []
+    end
+
+    test "waits for a compile that holds the lock, then leaves no lock file", %{
+      build_path: build_path
+    } do
+      build_dir = Path.join([build_path, "dev", "lib", "hologram", "priv"])
+      lock_path = Path.join(build_dir, @compiler_lock_file_name)
+
+      build_dir
+      |> Path.join("dummy.txt")
+      |> FileUtils.write_p!("dummy")
+
+      FileUtils.write_p!(lock_path, "#{start_os_process()}")
+
+      in_app_with_build_path(build_path, fn ->
+        task = Task.async(&clean/0)
+
+        # Long enough for the task to have tried to take the lock.
+        Process.sleep(500)
+
+        assert build_dir
+               |> Path.join("dummy.txt")
+               |> File.exists?()
+
+        File.rm!(lock_path)
+        Task.await(task, :infinity)
+      end)
+
+      assert File.ls!(build_dir) == []
+    end
+
+    test "forgets what the last compile kept, but not that this VM compiled", %{
+      build_path: build_path,
+      opts: opts
+    } do
+      run(opts)
+      assert %{compile_started?: true, module_infos: %{}} = cache_state()
+
+      in_app_with_build_path(build_path, &clean/0)
+
+      assert %{compile_started?: true, module_infos: nil} = cache_state()
+    end
   end
 
   describe "compilers order" do
