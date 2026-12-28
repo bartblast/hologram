@@ -80,9 +80,8 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "system_info_SUITE"
      ]},
     {"#2842, property tests", ["hash_property_test_SUITE"]},
-    {"#2986, checksums, persistent terms, match specs and unique integers",
+    {"#2986, persistent terms, match specs and unique integers",
      [
-       "crypto_SUITE",
        "match_spec_SUITE",
        "persistent_term_SUITE",
        "unique_SUITE"
