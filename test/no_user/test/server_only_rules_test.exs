@@ -1,6 +1,5 @@
 defmodule HologramNoUserTests.ServerOnlyRulesTest do
-  # async: false - each test truncates the shared tables.
-  use HologramNoUserTests.TestCase, async: false
+  use HologramNoUserTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramNoUserTests.Entities.Report
@@ -9,9 +8,6 @@ defmodule HologramNoUserTests.ServerOnlyRulesTest do
   # A report's read rule reads a server-only attribute, a value the server never sends to a browser.
   # So the browser answers can? from the server's verdict on each report it was sent, which has to
   # come even though the app declares no user entity type.
-  setup do
-    truncate_every_entity_table()
-  end
 
   defp create_report(title, reviewed) do
     %{reviewed: reviewed, title: title}

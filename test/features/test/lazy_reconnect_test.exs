@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.LazyReconnectTest do
-  # async: false - each test truncates the shared tables, and one the operations log.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   import Hologram.DB.EntityOperations, only: [delete: 2, update: 3]
 
@@ -10,11 +9,6 @@ defmodule HologramFeatureTests.LazyReconnectTest do
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.LazyListPage
   alias HologramFeatureTests.LazyTotalsPage
-
-  # Other tables reference the user table, so every table truncates with it.
-  setup do
-    truncate_every_entity_table()
-  end
 
   defp create_shoe(category, name, opts \\ []) do
     %{category: category, name: name, public: Keyword.get(opts, :public, true)}

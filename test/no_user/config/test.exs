@@ -7,10 +7,6 @@ config :hologram_no_user_tests, HologramNoUserTestsWeb.Endpoint,
   secret_key_base: "e8cdcbbcecd691a6a7168cbc9704149e50c97297a6edb704951383b9bd79a621",
   server: true
 
-# These tests share the run's database: a process that belongs to no test uses it instead of
-# raising.
-config :hologram, :shared_test_database, true
-
 config :logger, level: :warning
 
 config :wallaby,

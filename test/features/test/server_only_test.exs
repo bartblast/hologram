@@ -1,15 +1,10 @@
 defmodule HologramFeatureTests.ServerOnlyTest do
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Document
   alias HologramFeatureTests.PoliciesPage
   alias HologramFeatureTests.ServerOnlyHtmlPage
-
-  # Other tables reference the user table, so every table truncates with it.
-  setup do
-    truncate_every_entity_table()
-  end
 
   # The payload is fetched over HTTP rather than read with page_source/1: the browser reports
   # the hydrated DOM, which no longer carries the boot data the row travels in.
@@ -24,7 +19,7 @@ defmodule HologramFeatureTests.ServerOnlyTest do
     |> visit(PoliciesPage)
     |> assert_text(css("#documents"), "public_document")
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/policies")
+    html = fetch_html("/policies")
 
     assert String.contains?(html, "syncRows")
     assert String.contains?(html, "public_document")
@@ -38,7 +33,7 @@ defmodule HologramFeatureTests.ServerOnlyTest do
     |> Document.new()
     |> DB.create!()
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/server-only-html")
+    html = fetch_html("/server-only-html")
 
     refute String.contains?(html, "api_token_8wQ3")
 
@@ -60,7 +55,7 @@ defmodule HologramFeatureTests.ServerOnlyTest do
     |> Document.new()
     |> DB.create!()
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/server-only-html")
+    html = fetch_html("/server-only-html")
 
     refute String.contains?(html, "default-value-kept-on-server")
 

@@ -610,7 +610,7 @@ describe("Batches", () => {
 
     // Sent now, it would go out under a pair another tab can hold.
     it("holds every batch while the tab waits for an identity", async () => {
-      Replica.requestMint();
+      Replica.requestOwn();
 
       sealed(creating("t1", "first"));
 
@@ -623,13 +623,13 @@ describe("Batches", () => {
     it("sends once the identity has arrived", async () => {
       sendStub.resolves(confirmed());
 
-      Replica.requestMint();
+      Replica.requestOwn();
 
       sealed(creating("t1", "first"));
 
       await Batches.flush();
 
-      Replica.takeMinted({id: "r-minted", token: "statement"});
+      Replica.adoptOwn({id: "r-minted", token: "statement"});
 
       await Batches.flush();
 
@@ -2102,7 +2102,7 @@ describe("Batches", () => {
       };
 
       const mint = async () => {
-        Replica.takeMinted(MINTED);
+        Replica.adoptOwn(MINTED);
 
         await Batches.flush();
       };
@@ -2153,7 +2153,7 @@ describe("Batches", () => {
         await Batches.flush();
 
         assert.deepStrictEqual(sent, ["r-stored:3", "r-stored:4"]);
-        assert.isFalse(Replica.awaitingMint);
+        assert.isFalse(Replica.awaitingOwn);
         assert.isFalse(reconnecting.called);
       });
 
@@ -2164,7 +2164,7 @@ describe("Batches", () => {
         await Batches.flush();
 
         assert.deepStrictEqual(sent, ["r-stored:3"]);
-        assert.isTrue(Replica.awaitingMint);
+        assert.isTrue(Replica.awaitingOwn);
         assert.isTrue(reconnecting.calledOnce);
         assert.equal(Batches.pending.length, 1);
       });
@@ -2176,7 +2176,7 @@ describe("Batches", () => {
 
         await Batches.flush();
 
-        assert.isTrue(Replica.awaitingMint);
+        assert.isTrue(Replica.awaitingOwn);
         assert.isFalse(reconnecting.called);
       });
 
@@ -2328,8 +2328,8 @@ describe("Batches", () => {
         const second = filing("t2");
 
         Batches.disown();
-        Replica.requestMint();
-        Replica.takeMinted(MINTED);
+        Replica.requestOwn();
+        Replica.adoptOwn(MINTED);
 
         Durability.mode = "memory";
 
@@ -2359,8 +2359,8 @@ describe("Batches", () => {
         const first = filing("t1");
 
         Batches.disown();
-        Replica.requestMint();
-        Replica.takeMinted(MINTED);
+        Replica.requestOwn();
+        Replica.adoptOwn(MINTED);
 
         Durability.mode = "memory";
 
@@ -2371,36 +2371,6 @@ describe("Batches", () => {
         await Batches.flush();
 
         assert.isBelow(first.batch.seq, second.seq);
-      });
-
-      // Somebody else holds the session now, and these writes are the tab's owner's.
-      it("sends nothing and asks no more once the server refused an identity", async () => {
-        sealed(creating("t1", "first"));
-
-        await Batches.flush();
-
-        reconnecting.resetHistory();
-        Replica.refuseMint();
-
-        await Batches.flush();
-
-        assert.deepStrictEqual(sent, []);
-        assert.isFalse(Replica.awaitingMint);
-        assert.isFalse(reconnecting.called);
-        assert.equal(Batches.pending.length, 1);
-      });
-
-      it("holds a batch numbered in a page that never had a store once refused", async () => {
-        Durability.hadStore = false;
-        Replica.requestMint();
-
-        assert.isNotNull(sealed(creating("t1", "first")).seq);
-
-        Replica.refuseMint();
-
-        await Batches.flush();
-
-        assert.deepStrictEqual(sent, []);
       });
 
       // Under another identity the server has no record of it, and would apply it again.
@@ -3423,6 +3393,32 @@ describe("Batches", () => {
 
         sinon.assert.calledTwice(reconnecting);
         assert.deepStrictEqual(Batches.pending, [batch]);
+      });
+
+      // Taken from a handshake by a tab that counts its batches under it (see
+      // DataLayer.takeHandshake).
+      it("asks for another when the pair refused is the tab's own", async () => {
+        Replica.keepFresh({id: "r-own", token: "statement-own"});
+        Replica.adoptOwn(Replica.fresh);
+
+        sendStub.callsFake(async () =>
+          Replica.id === "r-own"
+            ? {httpStatus: 403, status: "failed"}
+            : confirmed(),
+        );
+
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnce(reconnecting);
+        assert.isTrue(awaitedFresh);
+        assert.equal(Replica.id, "r-own");
+
+        await timers.tickAsync(60_000);
+
+        assert.equal(Replica.id, "r-next");
+        assert.deepStrictEqual(Batches.pending, []);
       });
 
       it("asks for none when the fresh pair is the one in use", async () => {
@@ -6349,8 +6345,8 @@ describe("Batches", () => {
         assert.isNull(first.seq);
         assert.isNull(second.seq);
 
-        Replica.requestMint();
-        Replica.takeMinted({id: "r-minted", token: "statement-minted"});
+        Replica.requestOwn();
+        Replica.adoptOwn({id: "r-minted", token: "statement-minted"});
 
         await Batches.flush();
 

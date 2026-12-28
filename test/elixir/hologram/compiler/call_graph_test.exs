@@ -1856,6 +1856,23 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
+    test "adds edges from the DateTime functions that call the time zone database to the default one",
+         %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      assert has_edge?(
+               call_graph,
+               {DateTime, :from_naive, 3},
+               {Calendar.UTCOnlyTimeZoneDatabase, :time_zone_periods_from_wall_datetime, 2}
+             )
+
+      assert has_edge?(
+               call_graph,
+               {DateTime, :shift_zone_for_iso_days_utc, 5},
+               {Calendar.UTCOnlyTimeZoneDatabase, :time_zone_period_from_utc_iso_days, 2}
+             )
+    end
+
     test "adds an edge from each async ported Erlang function to the callback call vertex", %{
       empty_call_graph: call_graph
     } do
@@ -13344,6 +13361,45 @@ defmodule Hologram.Compiler.CallGraphTest do
              } = fun_def
     end
 
+    # Dynamic dispatch assumption: DateTime.from_naive/3 receives time_zone_database as a
+    # parameter (default Calendar.get_time_zone_database()) and its Calendar.ISO clause calls
+    # `time_zone_database.time_zone_periods_from_wall_datetime(naive_datetime, time_zone)`.
+    #
+    # Original source (Calendar.ISO clause):
+    #   def from_naive(%{calendar: Calendar.ISO} = naive_datetime, time_zone, time_zone_database) do
+    #     case time_zone_database.time_zone_periods_from_wall_datetime(naive_datetime, time_zone) do
+    #       {:ok, period} ->
+    #         {:ok, from_naive_with_period(naive_datetime, time_zone, period)}
+    #       ...
+    #     end
+    #   end
+    test "DateTime.from_naive/3 dynamically dispatches time_zone_database.time_zone_periods_from_wall_datetime/2",
+         %{ir_plt: ir_plt} do
+      assert [_utc_clause, iso_clause, _non_iso_clause] =
+               find_fun_defs(ir_plt, DateTime, :from_naive, 3)
+
+      assert %IR.FunctionDefinition{
+               clause: %IR.FunctionClause{
+                 params: [
+                   _naive_datetime,
+                   _time_zone,
+                   %IR.Variable{name: :time_zone_database}
+                 ],
+                 body: %IR.Block{
+                   expressions: [
+                     %IR.Case{
+                       condition: %IR.RemoteFunctionCall{
+                         module: %IR.Variable{name: :time_zone_database},
+                         function: :time_zone_periods_from_wall_datetime,
+                         args: [_naive_datetime_arg, _time_zone_arg]
+                       }
+                     }
+                   ]
+                 }
+               }
+             } = iso_clause
+    end
+
     # Dynamic dispatch assumption: DateTime.shift/3 extracts calendar from the struct and
     # calls `calendar.shift_naive_datetime(...)` (both clauses) and
     # `calendar.naive_datetime_to_iso_days(...)` (non-UTC clause).
@@ -13546,6 +13602,44 @@ defmodule Hologram.Compiler.CallGraphTest do
                          }
                          | _other_clauses
                        ]
+                     }
+                   ]
+                 }
+               }
+             } = fun_def
+    end
+
+    # Dynamic dispatch assumption: DateTime.shift_zone_for_iso_days_utc/5 (private) receives
+    # time_zone_db as a parameter and calls
+    # `time_zone_db.time_zone_period_from_utc_iso_days(iso_days_utc, time_zone)`.
+    #
+    # Original source:
+    #   defp shift_zone_for_iso_days_utc(iso_days_utc, calendar, precision, time_zone, time_zone_db) do
+    #     case time_zone_db.time_zone_period_from_utc_iso_days(iso_days_utc, time_zone) do
+    #       ...
+    #     end
+    #   end
+    test "DateTime.shift_zone_for_iso_days_utc/5 dynamically dispatches time_zone_db.time_zone_period_from_utc_iso_days/2",
+         %{ir_plt: ir_plt} do
+      assert [fun_def] = find_fun_defs(ir_plt, DateTime, :shift_zone_for_iso_days_utc, 5)
+
+      assert %IR.FunctionDefinition{
+               clause: %IR.FunctionClause{
+                 params: [
+                   _iso_days_utc,
+                   _calendar,
+                   _precision,
+                   _time_zone,
+                   %IR.Variable{name: :time_zone_db}
+                 ],
+                 body: %IR.Block{
+                   expressions: [
+                     %IR.Case{
+                       condition: %IR.RemoteFunctionCall{
+                         module: %IR.Variable{name: :time_zone_db},
+                         function: :time_zone_period_from_utc_iso_days,
+                         args: [_iso_days_utc_arg, _time_zone_arg]
+                       }
                      }
                    ]
                  }

@@ -1,10 +1,7 @@
 defmodule HologramFeatureTests.CompoundKeyTest do
-  # async: false - each test truncates the shared table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.CompoundKeyPage
   alias HologramFeatureTests.Entities.Badge
   alias HologramFeatureTests.Entities.Reaction
@@ -44,14 +41,9 @@ defmodule HologramFeatureTests.CompoundKeyTest do
     |> Enum.sort()
   end
 
-  # Badge and Reaction reference nothing, so they truncate alone. Every test starts from the one
-  # reaction and the one badge whose keys the page's writes repeat - the badge without a team.
+  # Every test starts from the one reaction and the one badge whose keys the page's writes repeat -
+  # the badge without a team.
   setup do
-    tables =
-      Enum.map_join([Badge, Reaction], ", ", &~s("hologram_data"."#{Mapper.table_name(&1)}"))
-
-    {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
-
     %{emoji: "thumbs_up", reactor: "ann"}
     |> Reaction.new()
     |> DB.create!()

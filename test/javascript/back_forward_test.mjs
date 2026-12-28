@@ -221,12 +221,14 @@ describe("BackForward", () => {
     const paths = [
       {
         assertAddressRefused: assertEntryReloaded,
+        assertBundleFailed: assertEntryReloaded,
         assertRefused: assertEntryPageAskedFor,
         name: "on Back or Forward in a document",
         restore: goBackTo,
       },
       {
         assertAddressRefused: assertDocumentLeftAsItIs,
+        assertBundleFailed: assertDocumentLeftAsItIs,
         assertRefused: assertDocumentLeftAsItIs,
         name: "in a document loaded by Back or Forward",
         restore: (pageSnapshot) =>
@@ -312,7 +314,13 @@ describe("BackForward", () => {
       PageRender.virtualDocument = null;
     });
 
-    for (const {assertAddressRefused, assertRefused, name, restore} of paths) {
+    for (const {
+      assertAddressRefused,
+      assertBundleFailed,
+      assertRefused,
+      name,
+      restore,
+    } of paths) {
       describe(name, () => {
         it("restores a snapshot that nothing refuses", async () => {
           const restoring = restore(snapshot());
@@ -449,8 +457,7 @@ describe("BackForward", () => {
 
           sinon.assert.notCalled(restorePageStateStub);
           sinon.assert.notCalled(mountWhenReadyStub);
-          sinon.assert.notCalled(fetchPageStub);
-          sinon.assert.notCalled(reloadStub);
+          assertBundleFailed();
         });
       });
     }
@@ -569,7 +576,7 @@ describe("BackForward", () => {
       ["identity", changeIdentity, assertEntryPageAskedFor],
       ["URL", changeUrl, assertEntryReloaded],
     ]) {
-      // A bundle that fails ends the navigation, so a change not acted on by then never would be.
+      // The snapshot gives way once, and the bundle that fails afterwards changes nothing.
       it(`passes over a snapshot before the page's bundle fails when the ${changed} changes while its chunks load, on Back or Forward in a document`, async () => {
         await goBackTo(snapshot());
         await waitForEventLoop();
@@ -600,28 +607,74 @@ describe("BackForward", () => {
       assert.isTrue(isTakenOver());
     });
 
-    // Nothing else says the navigation is over: the tab keeps the page being left.
-    it("ends the navigation when the page's bundle fails after the chunks are in, on Back or Forward in a document", async () => {
-      ScriptRegistry.failureHandler = (digest) =>
-        PageCode.handleScriptFailure(digest);
+    // The page being left runs no actions any more, so it can't stay on screen.
+    describe("when the page's bundle fails after the chunks are in, on Back or Forward in a document", () => {
+      // Up to the wait for the page's bundle.
+      const goBackToBundleWait = async () => {
+        await goBackTo(snapshot());
+        await waitForEventLoop();
 
-      await goBackTo(snapshot());
-      await waitForEventLoop();
+        announce("CHECKED-CHUNK");
+        await waitForEventLoop();
+      };
 
-      announce("CHECKED-CHUNK");
-      await waitForEventLoop();
+      const failBundle = () =>
+        errorsRaisedLater(() => pageBundleScripts()[0].onerror());
 
-      const epoch = PageEpochs.registryEpoch;
+      it("reloads the entry for the next document to restore the snapshot", async () => {
+        // The browser is on the entry by the time its popstate comes.
+        history.replaceState("history-bundle-failed", "");
 
-      assert.isFalse(PageEpochs.deadEpochs.has(epoch));
+        await goBackToBundleWait();
 
-      const errors = errorsRaisedLater(() => pageBundleScripts()[0].onerror());
+        const epoch = PageEpochs.registryEpoch;
 
-      await waitForEventLoop();
+        assert.isFalse(PageEpochs.deadEpochs.has(epoch));
 
-      assert.strictEqual(errors.length, 1);
-      assert.isTrue(PageEpochs.deadEpochs.has(epoch));
-      sinon.assert.notCalled(restorePageStateStub);
+        const errors = failBundle();
+        await waitForEventLoop();
+
+        assert.strictEqual(errors.length, 1);
+        assert.isTrue(PageEpochs.deadEpochs.has(epoch));
+        sinon.assert.notCalled(restorePageStateStub);
+        assertEntryReloaded();
+        assert.isTrue(BackForward.wasReloadedForHistoryEntry());
+      });
+
+      it("reloads nothing when a later navigation began before", async () => {
+        await goBackToBundleWait();
+
+        Navigation.begin();
+        failBundle();
+        await waitForEventLoop();
+
+        sinon.assert.notCalled(restorePageStateStub);
+        sinon.assert.notCalled(reloadStub);
+      });
+
+      // The visitor is leaving the document, which a reload would cancel.
+      it("reloads the entry only once the wait is over when beforeunload just fired", async () => {
+        await goBackToBundleWait();
+
+        const clock = sinon.useFakeTimers({
+          toFake: ["performance", "setTimeout"],
+        });
+
+        try {
+          AwaitedReplies.noteBeforeunload();
+          clock.tick(10);
+
+          failBundle();
+
+          await clock.tickAsync(4_999);
+          sinon.assert.notCalled(reloadStub);
+
+          await clock.tickAsync(1);
+          assertEntryReloaded();
+        } finally {
+          clock.restore();
+        }
+      });
     });
   });
 
@@ -4639,6 +4692,98 @@ describe("BackForward", () => {
           reloadStub.restore();
           Hologram.dataLayer = null;
         }
+      });
+
+      // The page being left runs no actions any more, so it can't stay on screen.
+      describe("when the request for the entry's page fails", () => {
+        const requestError = new Error("Failed to fetch");
+
+        let epoch, originalVirtualDocument, reloadStub;
+
+        // The popstate's handler rejects with the error, which is returned.
+        const goToEntry = async (historyId) => {
+          seedSnapshot(historyId, {identityPeriod: endPeriod()});
+
+          let thrownError = null;
+
+          try {
+            await BackForward.handlePopstateEvent({state: historyId});
+          } catch (error) {
+            thrownError = error;
+          }
+
+          epoch = PageEpochs.registryEpoch;
+
+          return thrownError;
+        };
+
+        beforeEach(() => {
+          // A document with no page rendered is reloaded before anything is asked for.
+          originalVirtualDocument = PageRender.virtualDocument;
+          PageRender.virtualDocument = {};
+
+          reloadStub = sinon.stub(BrowserLocation, "reload");
+          fetchPageStub.rejects(requestError);
+        });
+
+        afterEach(() => {
+          reloadStub.restore();
+          Hologram.dataLayer = null;
+          PageEpochs.deadEpochs.delete(epoch);
+          PageRender.virtualDocument = originalVirtualDocument;
+        });
+
+        it("reloads the entry and still rejects with the error", async () => {
+          const error = await goToEntry("history-identity-14");
+          await flushPromises();
+
+          assert.strictEqual(error, requestError);
+          sinon.assert.calledOnce(fetchPageStub);
+          sinon.assert.calledOnce(reloadStub);
+          assert.isTrue(PageEpochs.deadEpochs.has(epoch));
+        });
+
+        it("waits for the store before reloading the entry", async () => {
+          let record;
+
+          const recorded = new Promise((resolve) => {
+            record = resolve;
+          });
+
+          fetchPageStub.callsFake(() => {
+            Hologram.dataLayer = {
+              saved: () => recorded,
+              stopped: () => false,
+            };
+
+            return Promise.reject(requestError);
+          });
+
+          await goToEntry("history-identity-15");
+          await flushPromises();
+
+          sinon.assert.notCalled(reloadStub);
+
+          record();
+          await flushPromises();
+
+          sinon.assert.calledOnce(reloadStub);
+        });
+
+        it("changes nothing when a later navigation began meanwhile", async () => {
+          fetchPageStub.callsFake(() => {
+            Navigation.begin();
+
+            return Promise.reject(requestError);
+          });
+
+          const error = await goToEntry("history-identity-16");
+          await flushPromises();
+
+          assert.strictEqual(error, requestError);
+          sinon.assert.notCalled(reloadStub);
+          assert.isFalse(PageEpochs.deadEpochs.has(epoch));
+        });
       });
     });
   });

@@ -10379,6 +10379,8 @@ Each line you finish with a newline shows up right away. An unfinished one, like
 
 There's no input to read in the browser, so `IO.gets` and `IO.read` return `:eof`. `inspect`, `IO.inspect` and `dbg` take the same options there as on the server, except `syntax_colors`, `inspect_fun` and `safe`, which do nothing in the browser. Structs other than ranges and queries print as plain maps.
 
+`DateTime` functions that look up a time zone only support `Etc/UTC` in the browser, even when your app configures another time zone database on the server. For any other zone, `DateTime.now/1` returns `{:error, :utc_only_time_zone_database}`, and so does `DateTime.shift_zone/2`, unless the datetime is already in that zone. `DateTime.add/2` raises on a datetime in another zone, like one that came from the server. Functions that don't look up a zone, like `DateTime.diff/2`, aren't affected. Convert to other zones on the server, in `init/3` or a command.
+
 ### Features
 
 Comprehensive overview of all Hologram features organized by area. Each feature shows implementation status, progress percentage, and category classification. Visit https://hologram.page/reference/features for the live, up-to-date version.

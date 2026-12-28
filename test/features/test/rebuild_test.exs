@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.RebuildTest do
-  # async: false - each test truncates the shared tables and changes the rebuild option, which the
-  # whole node reads.
+  # async: false - each test changes the rebuild option, which the whole node reads.
   use HologramFeatureTests.TestCase, async: false
 
   alias Hologram.DB
@@ -37,8 +36,6 @@ defmodule HologramFeatureTests.RebuildTest do
   @table ~s("hologram_data"."#{Mapper.table_name(Todo)}")
 
   setup do
-    truncate_entity_tables([Shoe, Todo])
-
     sync_config = Application.fetch_env(:hologram, :sync)
     marker = read_marker()
     seq = Rebuild.seq()

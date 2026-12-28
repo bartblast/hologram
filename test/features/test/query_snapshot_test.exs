@@ -1,21 +1,10 @@
 defmodule HologramFeatureTests.QuerySnapshotTest do
-  # async: false - each test truncates the shared table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.BigIntegersPage
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.QuerySnapshotPage
-
-  setup do
-    table = ~s("hologram_data"."#{Mapper.table_name(Todo)}")
-
-    {:ok, _result} = Connection.query("TRUNCATE #{table}", [])
-
-    :ok
-  end
 
   defp create_todo(title, done) do
     %{done: done, title: title}

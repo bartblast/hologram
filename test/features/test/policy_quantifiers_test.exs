@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.PolicyQuantifiersTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Milestone
@@ -19,11 +18,6 @@ defmodule HologramFeatureTests.PolicyQuantifiersTest do
   # member rows it holds, or the server's verdict when none of them matches, since it holds only
   # its user's own, and a project's delete - while none of its milestones exists - from the
   # milestones it holds, or the server's verdict when it holds none.
-  #
-  # Other tables reference the user table, so every table truncates with it.
-  setup do
-    truncate_every_entity_table()
-  end
 
   defp add_member(project, user, seat) do
     %{project_id: project.id, seat: seat, user_id: user.id}

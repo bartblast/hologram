@@ -1,5 +1,5 @@
 defmodule HologramFeatureTests.PoliciesTest do
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.Auth
   alias Hologram.DB
@@ -19,11 +19,6 @@ defmodule HologramFeatureTests.PoliciesTest do
   alias HologramFeatureTests.Policies.Page7
   alias HologramFeatureTests.PoliciesPage
   alias HologramFeatureTests.Roles.Admin
-
-  # Other tables reference the user table, so every table truncates with it.
-  setup do
-    truncate_every_entity_table()
-  end
 
   # Three trips, one archived, each with a stop and a leg on it. Each feature makes the session user
   # an editor of the archived trip and the own trip, so a refusal on the archived one comes from the
@@ -334,7 +329,7 @@ defmodule HologramFeatureTests.PoliciesTest do
     |> visit(Page3)
     |> assert_text(css("#confirmable_bookings"), ~r/^alpha,charlie,delta$/)
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/policies/3")
+    html = fetch_html("/policies/3")
 
     assert html =~ ~r{<strong id="confirmable_bookings"><code>alpha,charlie,delta</code></strong>}
   end

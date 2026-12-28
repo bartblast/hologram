@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.EntityImplsTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Bottle
@@ -13,12 +12,6 @@ defmodule HologramFeatureTests.EntityImplsTest do
   alias HologramFeatureTests.EntityImpls.Page2
   alias HologramFeatureTests.EntityImpls.Page3
   alias HologramFeatureTests.EntityImpls.Page4
-
-  setup do
-    truncate_entity_tables([Bottle, Crate, Event, Jar, Lid, Pantry])
-
-    :ok
-  end
 
   defp create!(type, attrs) do
     attrs

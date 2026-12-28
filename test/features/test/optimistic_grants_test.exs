@@ -1,5 +1,5 @@
 defmodule HologramFeatureTests.OptimisticGrantsTest do
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.Auth
   alias Hologram.Auth.RoleGrant
@@ -10,10 +10,7 @@ defmodule HologramFeatureTests.OptimisticGrantsTest do
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.OptimisticGrantsPage
 
-  # Other tables reference the user table, so every table truncates with it.
   setup do
-    truncate_every_entity_table()
-
     document =
       %{title: "shared_document"}
       |> Document.new()

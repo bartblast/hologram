@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.WritesTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   import Hologram.Test, only: [as_user: 2]
 
@@ -26,11 +25,6 @@ defmodule HologramFeatureTests.WritesTest do
   alias HologramFeatureTests.Jobs.RestockItem
   alias HologramFeatureTests.Jobs.SlowRun
   alias HologramFeatureTests.WritesPage
-
-  # Other tables reference the user table, so every table truncates with it.
-  setup do
-    truncate_every_entity_table()
-  end
 
   # Polls for the answer the posted batch left behind, and clears it so a second post in the same
   # test cannot read the first one's.
@@ -270,8 +264,7 @@ defmodule HologramFeatureTests.WritesTest do
     execute_script(session, script)
   end
 
-  # What the server kept of this browser's batches, scoped to the browser that sent them - the
-  # record is a shared table, and each of these features asks only about its own page's batches.
+  # What the server kept of this browser's batches, scoped to the browser that sent them.
   defp record_rows(replica_id) do
     statement = """
     SELECT "actor_id", "status", "rejection_write_index", "rejection_reason", "rejected_writes"
