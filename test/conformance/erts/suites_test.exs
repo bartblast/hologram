@@ -31,6 +31,7 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
     {"tests the BEAM's crash dumps", ["dump_SUITE"]},
     {"tests the BEAM's heap fragments in calls to a process's own error handler",
      ["nofrag_SUITE"]},
+    {"tests the BEAM's internal counters for unique integers", ["unique_SUITE"]},
     {"tests the BEAM's lock counting", ["lcnt_SUITE"]},
     {"tests the BEAM's LTTng events", ["lttng_SUITE"]},
     {"tests the BEAM's memory allocators", ["alloc_SUITE"]},
@@ -79,13 +80,7 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "statistics_SUITE",
        "system_info_SUITE"
      ]},
-    {"#2842, property tests", ["hash_property_test_SUITE"]},
-    {"#2986, persistent terms, match specs and unique integers",
-     [
-       "match_spec_SUITE",
-       "persistent_term_SUITE",
-       "unique_SUITE"
-     ]}
+    {"#2842, property tests", ["hash_property_test_SUITE"]}
   ]
 
   test "every emulator suite has a test file or is on one of the lists" do
