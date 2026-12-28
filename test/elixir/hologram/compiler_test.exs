@@ -8149,6 +8149,7 @@ defmodule Hologram.CompilerTest do
                "regex_compiler.mjs",
                "regex_crlf_starts.mjs",
                "regex_deps.mjs",
+               "regex_later_character.mjs",
                "regex_lookbehind_captures.mjs",
                "regex_minimum_length.mjs",
                "regex_needed_character.mjs",

@@ -31,7 +31,7 @@ defmodule Hologram.Regex.LaterCharacterTest do
     the bug. Remove, even when older OTP versions are still supported:
 
     1. lib/hologram/regex/later_character.ex and this file
-    2. assets/js/erts/regex/regex_later_character.mjs and its test file
+    2. assets/js/erts/regex/regex_later_character.mjs, its test file and its name in compiler_test.exs
     3. the calls to LaterCharacter.put/3 in parser.ex and putLaterCharacter() in regex_parser.mjs, \
     and what the docs of parse/2 say about a pattern with a lookahead
     4. LaterCharacter in compiled_erlang.ex and compiled_erlang_test.exs
