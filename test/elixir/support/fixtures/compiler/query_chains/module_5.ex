@@ -10,10 +10,6 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module5 do
   alias Hologram.Test.Fixtures.Entity.Module15, as: Entity15
   alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
 
-  # The attributes below build their queries while this module compiles.
-  Code.ensure_compiled!(Entity15)
-  Code.ensure_compiled!(Entity2)
-
   @no_entity %Query{entity: nil}
 
   @recent Entity2

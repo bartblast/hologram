@@ -1,6 +1,7 @@
 defmodule Hologram.QueryTest do
   use Hologram.Test.BasicCase, async: true
 
+  import ExUnit.CaptureIO, only: [with_io: 2]
   import Hologram.Query
 
   alias Hologram.Query
@@ -17,6 +18,54 @@ defmodule Hologram.QueryTest do
   alias Hologram.Test.Fixtures.Entity.Module32
   alias Hologram.Test.Fixtures.Entity.Module33
   alias Hologram.Test.Fixtures.Entity.Module5
+
+  # Modules the tests compile while they run.
+  @compile {:no_warn_undefined,
+            [Hologram.QueryTest.RelatedStillCompiling, Hologram.QueryTest.StillCompiling]}
+
+  # Compiles the given files at the same time, in a folder of the test's own, and returns the messages of
+  # the compile errors. The given modules, which the files define, are unloaded when the test ends, also
+  # after a failed compile, which can leave some of them loaded.
+  defp compile_files(files, modules, compile_fun \\ &compile_in_memory/2) do
+    test_dir =
+      modules
+      |> hd()
+      |> Module.split()
+      |> List.last()
+      |> Macro.underscore()
+
+    tmp_dir = Path.join([Reflection.tmp_dir(), "tests", "query", test_dir])
+    clean_dir(tmp_dir)
+
+    on_exit(fn ->
+      Enum.each(modules, &:code.delete/1)
+      Enum.each(modules, &:code.purge/1)
+    end)
+
+    paths =
+      for {code, index} <- Enum.with_index(files) do
+        path = Path.join(tmp_dir, "file_#{index}.ex")
+        File.write!(path, code)
+
+        path
+      end
+
+    {result, _stderr} = with_io(:stderr, fn -> compile_fun.(paths, tmp_dir) end)
+
+    case result do
+      {:ok, _modules, _warnings} -> []
+      {:error, errors, _warnings} -> Enum.map(errors, & &1.message)
+    end
+  end
+
+  defp compile_in_memory(paths, _tmp_dir) do
+    Kernel.ParallelCompiler.compile(paths, return_diagnostics: true)
+  end
+
+  # Leaves the compiled modules unloaded until something waits for them, like a Mix build.
+  defp compile_to_folder(paths, tmp_dir) do
+    Kernel.ParallelCompiler.compile_to_path(paths, tmp_dir, return_diagnostics: true)
+  end
 
   # A name the update rule word new() shares: outside a rule a call of it is this module's own.
   defp new(value), do: value * 2
@@ -451,6 +500,176 @@ defmodule Hologram.QueryTest do
     test "shows the trust mark" do
       assert inspect(trust(Module2)) ==
                "%Hologram.Query{entity: Hologram.Test.Fixtures.Entity.Module2, trust: true}"
+    end
+  end
+
+  describe "module attributes" do
+    test "wait for the entity type a query starts from" do
+      entity_type = Hologram.QueryTest.StillCompiling.Entity
+      module = Hologram.QueryTest.StillCompiling
+
+      files = [
+        """
+        defmodule #{inspect(module)} do
+          import Hologram.Query
+
+          @recent take(#{inspect(entity_type)}, 5)
+
+          def recent, do: @recent
+        end
+        """,
+        """
+        Process.sleep(500)
+
+        defmodule #{inspect(entity_type)} do
+          use Hologram.Entity
+        end
+        """
+      ]
+
+      assert compile_files(files, [module, entity_type]) == []
+      assert module.recent() == %Query{entity: entity_type, take: 5}
+    end
+
+    test "load an entity type that is compiled but not loaded" do
+      entity_type = Hologram.QueryTest.NotLoaded.Entity
+      module = Hologram.QueryTest.NotLoaded
+
+      # One file, so the entity type is always compiled before the query is built.
+      file = """
+      defmodule #{inspect(entity_type)} do
+        use Hologram.Entity
+      end
+
+      defmodule #{inspect(module)} do
+        import Hologram.Query
+
+        @recent take(#{inspect(entity_type)}, 5)
+
+        def recent, do: @recent
+      end
+      """
+
+      assert compile_files([file], [module, entity_type], &compile_to_folder/2) == []
+    end
+
+    test "wait for the related type an include names" do
+      child = Hologram.QueryTest.RelatedStillCompiling.Child
+      module = Hologram.QueryTest.RelatedStillCompiling
+      parent = Hologram.QueryTest.RelatedStillCompiling.Parent
+
+      files = [
+        """
+        defmodule #{inspect(module)} do
+          import Hologram.Query
+
+          # Leaves the related type as the only one still compiling.
+          Code.ensure_compiled!(#{inspect(parent)})
+
+          @with_child include(#{inspect(parent)}, child)
+
+          def with_child, do: @with_child
+        end
+        """,
+        """
+        defmodule #{inspect(parent)} do
+          use Hologram.Entity
+
+          relationship :child, #{inspect(child)}
+        end
+        """,
+        """
+        Process.sleep(500)
+
+        defmodule #{inspect(child)} do
+          use Hologram.Entity
+        end
+        """
+      ]
+
+      assert compile_files(files, [module, parent, child]) == []
+
+      assert module.with_child() == %Query{
+               entity: parent,
+               include: %{child: %Query{entity: child}}
+             }
+    end
+
+    test "of two entity types querying each other stop the build with a deadlock error" do
+      entity_type_1 = Hologram.QueryTest.Deadlocked1
+      entity_type_2 = Hologram.QueryTest.Deadlocked2
+
+      files =
+        for {entity_type, queried} <- [
+              {entity_type_1, entity_type_2},
+              {entity_type_2, entity_type_1}
+            ] do
+          """
+          defmodule #{inspect(entity_type)} do
+            use Hologram.Entity
+
+            import Hologram.Query
+
+            @recent take(#{inspect(queried)}, 5)
+
+            def recent, do: @recent
+          end
+          """
+        end
+
+      messages = compile_files(files, [entity_type_1, entity_type_2])
+
+      assert Enum.any?(messages, &(&1 =~ "deadlock"))
+      refute Enum.any?(messages, &(&1 =~ "is not an entity type module"))
+    end
+
+    test "can't query the module they stand in" do
+      entity_type = Hologram.QueryTest.OwnModule
+
+      file = """
+      defmodule #{inspect(entity_type)} do
+        use Hologram.Entity
+
+        import Hologram.Query
+
+        @recent take(__MODULE__, 5)
+
+        def recent, do: @recent
+      end
+      """
+
+      assert [message] = compile_files([file], [entity_type])
+
+      assert message =~
+               "Hologram.QueryTest.OwnModule is still compiling, so a query in its own module attribute can't start from it - move the query into a function"
+    end
+
+    test "refuse a module still compiling that isn't an entity type" do
+      module = Hologram.QueryTest.NotEntityType
+      queried = Hologram.QueryTest.NotEntityType.Queried
+
+      files = [
+        """
+        defmodule #{inspect(module)} do
+          import Hologram.Query
+
+          @recent take(#{inspect(queried)}, 5)
+
+          def recent, do: @recent
+        end
+        """,
+        """
+        Process.sleep(500)
+
+        defmodule #{inspect(queried)} do
+        end
+        """
+      ]
+
+      assert [message] = compile_files(files, [module, queried])
+
+      assert message =~
+               ~s(Hologram.QueryTest.NotEntityType.Queried is not an entity type module or a query term - a query starts from a module with the "use Hologram.Entity" directive)
     end
   end
 
