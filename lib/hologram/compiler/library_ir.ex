@@ -1,12 +1,13 @@
 defmodule Hologram.Compiler.LibraryIR do
   @moduledoc false
 
-  # Builds library IR: the IR of an Elixir module with only the functions whose bodies can give the
+  # Builds library IR: the IR of an Elixir module with the bodies of only the functions that can give the
   # call graph an edge that their compiled code may not show (see
-  # Hologram.Compiler.CallGraph.build_beam_module/4). Those edges are the calls that
-  # Hologram.Compiler.DynamicCallSites finds, and with pausable execution on, also the children, the
-  # start functions and the servers that Hologram.Compiler.OtpChildren finds. The functions are picked
-  # whether pausable execution is on or not, so library IR doesn't depend on that setting.
+  # Hologram.Compiler.CallGraph.build_beam_module/4), and when asked for, the clause heads of the other
+  # functions, which error reports show. Those edges are the calls that Hologram.Compiler.DynamicCallSites
+  # finds, and with pausable execution on, also the children, the start functions and the servers that
+  # Hologram.Compiler.OtpChildren finds. The functions are picked whether pausable execution is on or not,
+  # so library IR doesn't depend on that setting.
   #
   # The functions are picked in the debug info, before the slow steps that turn it into IR. The rule
   # looks for what each of those edges needs, and doesn't check that the edge is there: a function kept
@@ -47,21 +48,29 @@ defmodule Hologram.Compiler.LibraryIR do
            {{atom, arity}, atom, keyword, [{keyword, [Macro.t()], [Macro.t()], Macro.t()}]}
 
   @doc """
-  Returns the library IR of the given module: its definition IR with only the functions whose guards or
-  bodies can give the call graph an edge, the ones that call or capture such a function locally, directly
-  or through others, since erlc can inline it into them, and `impl_for/1` and `struct_impl_for/1`. Macros
-  are left out. When there are no such functions, the module definition has no expressions.
+  Returns the library IR of the given module: its definition IR with the bodies of only the functions whose
+  guards or bodies can give the call graph an edge, the ones that call or capture such a function locally,
+  directly or through others, since erlc can inline it into them, and `impl_for/1` and `struct_impl_for/1`.
+  Macros are left out.
+
+  With `heads?` true, the other functions have `nil` as their body, and the same params, guards and blame as
+  in the full IR. With `heads?` false they are left out, so when no function keeps its body, the module
+  definition has no expressions.
 
   `debug_info` is what `BeamFile.debug_info/1` returns for the module.
   """
-  @spec build(module, %{
-          :definitions => [definition],
-          :module => module,
-          optional(atom) => any
-        }) :: IR.ModuleDefinition.t()
-  def build(module, debug_info) do
+  @spec build(
+          module,
+          %{
+            :definitions => [definition],
+            :module => module,
+            optional(atom) => any
+          },
+          boolean
+        ) :: IR.ModuleDefinition.t()
+  def build(module, debug_info, heads?) do
     debug_info
-    |> Map.update!(:definitions, &keep_definitions/1)
+    |> Map.update!(:definitions, &keep_definitions(&1, heads?))
     |> DebugInfo.ast()
     |> Normalizer.normalize()
     |> Transformer.transform(%Context{module: module})
@@ -109,6 +118,16 @@ defmodule Hologram.Compiler.LibraryIR do
 
   defp collect_callees(_ast, acc), do: acc
 
+  # The function with only its clause heads.
+  defp drop_body({function, kind, meta, clauses}) do
+    head_clauses =
+      Enum.map(clauses, fn {clause_meta, params, guards, _body} ->
+        {clause_meta, params, guards, nil}
+      end)
+
+    {function, kind, meta, head_clauses}
+  end
+
   # Whether the given code holds something that can give the call graph an edge. A pattern is taken for
   # any other code, since the left side of an arrow in a cond is an expression.
   defp edge?({{:., _meta_1, [module, function]}, _meta_2, args})
@@ -141,7 +160,7 @@ defmodule Hologram.Compiler.LibraryIR do
 
   defp edge?(_ast), do: false
 
-  defp keep_definitions(definitions) do
+  defp keep_definitions(definitions, heads?) do
     function_defs =
       Enum.filter(definitions, fn {_function, kind, _meta, _clauses} -> kind in [:def, :defp] end)
 
@@ -157,8 +176,12 @@ defmodule Hologram.Compiler.LibraryIR do
       |> add_callers(local_callers(edge_functions, function_defs), MapSet.new(edge_functions))
       |> MapSet.union(MapSet.new(@protocol_dispatchers))
 
-    Enum.filter(function_defs, fn {function, _kind, _meta, _clauses} ->
-      MapSet.member?(kept, function)
+    Enum.flat_map(function_defs, fn {function, _kind, _meta, _clauses} = function_def ->
+      cond do
+        MapSet.member?(kept, function) -> [function_def]
+        heads? -> [drop_body(function_def)]
+        true -> []
+      end
     end)
   end
 

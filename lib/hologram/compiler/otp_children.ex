@@ -74,8 +74,8 @@ defmodule Hologram.Compiler.OtpChildren do
   #
   # Nor are children that a match takes out of a tuple, like in {a, b} = {A, B}.
   #
-  # Hologram.Compiler.LibraryIR keeps only the functions whose code can hold what is found here, so
-  # finding something new may need a change there.
+  # Hologram.Compiler.LibraryIR keeps the bodies of only the functions whose code can hold what is found
+  # here, so finding something new may need a change there.
 
   import Hologram.Compiler.MFARunners, only: [is_mfa_runner: 3]
 

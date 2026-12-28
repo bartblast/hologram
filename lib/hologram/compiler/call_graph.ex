@@ -172,14 +172,14 @@ defmodule Hologram.Compiler.CallGraph do
   # would not write. That is not only a change in the structure of what dump/2 writes (a key added
   # to or removed from the state, a value of another kind), but also a change in what the code puts
   # in it: what build_beam_module/4 adds to the graph for a module (a new kind of vertex or edge, an
-  # edge no longer added), which functions Hologram.Compiler.LibraryIR keeps, since the edges of Elixir's
-  # and Hologram's own modules come from them, or what Hologram.Reflection.beam_info/1 records about a
-  # module. A kept dump holds the graph and the module infos of every module whose beam did not change,
-  # as the Hologram that wrote it built them, so without a bump an upgrade keeps them as they were, and
-  # the pages built from them can miss functions without any error. An edge or walk entry for a function
-  # that only modules compiled against the new Hologram define, like __state__/0, needs no bump when
-  # the module it belongs to is one of them: a module compiled against an older Hologram gets the
-  # function only when it is recompiled, which changes its beam. One bump per release is enough: if
+  # edge no longer added), which functions' bodies Hologram.Compiler.LibraryIR keeps, since edges of
+  # Elixir's and Hologram's own modules come from them, or what Hologram.Reflection.beam_info/1 records
+  # about a module. A kept dump holds the graph and the module infos of every module whose beam did not
+  # change, as the Hologram that wrote it built them, so without a bump an upgrade keeps them as they
+  # were, and the pages built from them can miss functions without any error. An edge or walk entry for
+  # a function that only modules compiled against the new Hologram define, like __state__/0, needs no
+  # bump when the module it belongs to is one of them: a module compiled against an older Hologram gets
+  # the function only when it is recompiled, which changes its beam. One bump per release is enough: if
   # the value already differs from the one at the last release tag, leave it (`git show
   # <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`, nothing printed meaning 0). It isn't enough
   # for data a compile reads from the dump before it rebuilds it, like the Erlang infos: a checkout
@@ -1552,8 +1552,8 @@ defmodule Hologram.Compiler.CallGraph do
   The setting is in the info's digest, so a change of it builds the module again.
   """
   # WARNING: a change in what this adds to the graph needs a bump of @dump_version (see the warning
-  # there), or a kept graph dump keeps what the previous code added. So does a change of which functions
-  # Hologram.Compiler.LibraryIR keeps, when it changes the edges.
+  # there), or a kept graph dump keeps what the previous code added. So does a change of which functions'
+  # bodies Hologram.Compiler.LibraryIR keeps, when it changes the edges.
   @spec build_beam_module(t, module, CompiledErlang.info(), IR.ModuleDefinition.t() | nil) :: t
   def build_beam_module(call_graph, module, info, module_def) do
     if Reflection.alias?(module) do

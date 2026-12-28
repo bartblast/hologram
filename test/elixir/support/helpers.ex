@@ -454,6 +454,21 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Returns the modules whose IR the given IR PLT holds, full or library, sorted. A module it holds both
+  of is listed twice.
+  """
+  @spec list_ir_modules(PLT.t()) :: [module]
+  def list_ir_modules(ir_plt) do
+    ir_plt
+    |> PLT.keys()
+    |> Enum.map(fn
+      {:library_ir, module} -> module
+      module -> module
+    end)
+    |> Enum.sort()
+  end
+
+  @doc """
   Monitors the given process and returns the monitor's reference once the monitor is in place. Use it
   when the test then stops the process through another one and asserts on the exit reason.
 

@@ -1174,10 +1174,10 @@ defmodule Hologram.Compiler do
   yet, and returns the PLT. It's for the readers that need only what the call graph and the clause heads
   take from the IR. The ones that read whole function bodies call `build_missing_ir!/2`.
 
-  With client stacktraces off, Elixir's and Hologram's own modules get library IR (see
-  `Hologram.Compiler.LibraryIR`), and the rest, protocols with a consolidated beam among them, get full IR.
-  So does a module the given module info PLT doesn't hold, and every module without that PLT or with
-  client stacktraces on. A module the PLT holds full IR of gets nothing.
+  Elixir's and Hologram's own modules get library IR (see `Hologram.Compiler.LibraryIR`), with the clause
+  heads of all their functions when client stacktraces are on, and the rest, protocols with a consolidated
+  beam among them, get full IR. So does a module the given module info PLT doesn't hold, and every module
+  without that PLT. A module the IR PLT holds full IR of gets nothing.
 
   Raises `Hologram.CompileError` naming the module when a module has no debug info.
   """
@@ -6741,12 +6741,12 @@ defmodule Hologram.Compiler do
           if beam_source do
             library? = library_module?.(module)
 
-            # Library IR lacks the function that marks an entity type, so the defaults in one's struct
-            # would stay. The only entity type Hologram ships is the grant type, which has nothing to
-            # hide.
+            # Library IR can lack the function that marks an entity type and the bodies that hold its
+            # struct's defaults, so those defaults can't be hidden in it. The only entity type Hologram
+            # ships is the grant type, which has nothing to hide.
             module_def =
               module
-              |> read_module_ir!(beam_source, library?)
+              |> read_module_ir!(beam_source, library?, client_stacktraces?)
               |> hide_server_only_defaults(hidden_values_plt)
 
             if library? do
@@ -6807,9 +6807,9 @@ defmodule Hologram.Compiler do
   # Without this, a module with no debug info would fail with BeamFile's error, which holds the BEAM
   # path or binary and doesn't say what to change. Checked only after a failure, since a check up front
   # would decode the debug info of every module twice.
-  defp read_module_ir!(module, beam_source, library?) do
+  defp read_module_ir!(module, beam_source, library?, heads?) do
     if library? do
-      LibraryIR.build(module, BeamFile.debug_info!(beam_source))
+      LibraryIR.build(module, BeamFile.debug_info!(beam_source), heads?)
     else
       IR.for_module(module, beam_source)
     end
@@ -7951,7 +7951,7 @@ defmodule Hologram.Compiler do
   # with these consolidated beams. A protocol is told by its consolidated beam, not by :code.which/1, since
   # after the code reloader's purge it stays loaded from its own beam (see resolve_beam_source/3).
   defp library_module_checker(module_info_plt, consolidated_beams) do
-    if module_info_plt == nil or Hologram.client_stacktraces?() do
+    if module_info_plt == nil do
       fn _module -> false end
     else
       lib_dirs = lib_dirs()

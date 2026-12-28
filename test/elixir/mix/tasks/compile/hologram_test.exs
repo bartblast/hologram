@@ -19,6 +19,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Compiler.Digraph
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.LibraryIR
   alias Hologram.Compiler.Tracer
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Entity
@@ -583,6 +584,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
     receive do
       {:trace, _pid, :call, {IR, :for_module, [_module, _beam_source]}, module} ->
         collect_ir_builds([module | modules])
+
+      {:trace, _pid, :call, {LibraryIR, :build, [_module, _debug_info, _heads?]}, module} ->
+        collect_ir_builds([{:library_ir, module} | modules])
 
       {:list, from} ->
         send(from, {:ir_builds, Enum.reverse(modules)})
@@ -1162,13 +1166,22 @@ defmodule Mix.Tasks.Compile.HologramTest do
   #
   # The spec says the app depends on Hologram, as a real one that holds a model does: the entity
   # and role listings read only the applications that reach it.
-  # The modules whose IR was built while the given function ran, one entry per build, in call order.
+  # The modules whose IR was built while the given function ran, one entry per build, in call order. A
+  # build of library IR is listed as {:library_ir, module}, its key in the IR PLT, since a library
+  # component gets both: library IR for the call graph and full IR for the template checks.
   # The compile builds IR in tasks, so every process is traced, and the trace messages go to a
   # collector, since a process cannot trace itself to itself.
   defp list_ir_builds(fun) do
     collector = spawn_link(fn -> collect_ir_builds([]) end)
 
     :erlang.trace_pattern({IR, :for_module, 2}, [{[:"$1", :_], [], [{:message, :"$1"}]}], [])
+
+    :erlang.trace_pattern(
+      {LibraryIR, :build, 3},
+      [{[:"$1", :_, :_], [], [{:message, :"$1"}]}],
+      []
+    )
+
     :erlang.trace(:all, true, [:call, {:tracer, collector}])
 
     try do
@@ -1176,6 +1189,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     after
       :erlang.trace(:all, false, [:call])
       :erlang.trace_pattern({IR, :for_module, 2}, false, [])
+      :erlang.trace_pattern({LibraryIR, :build, 3}, false, [])
     end
 
     send(collector, {:list, self()})
@@ -2242,7 +2256,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     ir_modules =
       ir_plt
-      |> PLT.keys()
+      |> list_ir_modules()
       |> MapSet.new()
 
     reached_modules =
@@ -5306,7 +5320,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       start_cold(opts)
       run(opts)
 
-      ir_modules = PLT.keys(cache_state().ir_plt)
+      ir_modules = list_ir_modules(cache_state().ir_plt)
 
       assert Module1 in ir_modules
       assert Module2 in ir_modules
@@ -5344,7 +5358,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "a run with no changes builds no IR and loads no call graph", %{opts: opts} do
       run(opts)
 
-      counted_mfas = [{IR, :for_module, 2}, {CallGraph, :load, 2}]
+      Code.ensure_loaded!(IR)
+      Code.ensure_loaded!(LibraryIR)
+
+      counted_mfas = [{IR, :for_module, 2}, {LibraryIR, :build, 3}, {CallGraph, :load, 2}]
 
       # Call counts are kept per function for every process, so the run's tasks are counted too.
       Enum.each(counted_mfas, &:erlang.trace_pattern(&1, true, [:call_count]))
@@ -5764,8 +5781,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_edit(@unreached_module)
 
       Code.ensure_loaded!(IR)
+      Code.ensure_loaded!(LibraryIR)
 
-      count = count_calls({IR, :for_module, 2}, fn -> run(opts) end)
+      count = count_calls([{IR, :for_module, 2}, {LibraryIR, :build, 3}], fn -> run(opts) end)
 
       # The edit was seen: the digest read from the beam replaced the faked one.
       assert cache_state().module_infos[@unreached_module].digest != "edited"
@@ -5783,6 +5801,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_edit(ComponentModule54)
 
       Code.ensure_loaded!(IR)
+      Code.ensure_loaded!(LibraryIR)
       built_modules = list_ir_builds(fn -> run(opts) end)
 
       assert ComponentModule54 in built_modules
@@ -5796,6 +5815,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_edit(Entity2)
 
       Code.ensure_loaded!(IR)
+      Code.ensure_loaded!(LibraryIR)
       built_modules = list_ir_builds(fn -> run(opts) end)
 
       assert built_modules != []
@@ -6592,6 +6612,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fresh_build_dir_opts = Keyword.put(opts, :build_dir, setup_empty_build_dir())
 
       Code.ensure_loaded!(IR)
+      Code.ensure_loaded!(LibraryIR)
       built_modules = list_ir_builds(fn -> run(fresh_build_dir_opts) end)
 
       assert built_modules == Enum.uniq(built_modules)
@@ -6942,8 +6963,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_recompile()
 
       Code.ensure_loaded!(IR)
+      Code.ensure_loaded!(LibraryIR)
 
-      assert count_calls({IR, :for_module, 2}, fn -> run(opts) end) == 0
+      assert count_calls([{IR, :for_module, 2}, {LibraryIR, :build, 3}], fn -> run(opts) end) == 0
     end
 
     test "a new VM after a recompile that changed no module writes no dump", %{opts: opts} do

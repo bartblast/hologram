@@ -29,8 +29,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # like a spawn, with everything written out, and the ones those run in turn, which the call graph
   # has edges to (see list_named_targets/1).
   #
-  # Hologram.Compiler.LibraryIR keeps only the functions whose code can hold what is found here, so
-  # finding something new may need a change there.
+  # Hologram.Compiler.LibraryIR keeps the bodies of only the functions whose code can hold what is found
+  # here, so finding something new may need a change there.
 
   import Hologram.Compiler.MFARunners, only: [is_mfa_runner: 3]
 
