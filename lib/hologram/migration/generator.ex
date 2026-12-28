@@ -950,11 +950,11 @@ defmodule Hologram.Migration.Generator do
   # apart from the ops around it, so the ops above it have to stand without the ones below: the
   # blocks asking for a fill come after the others. A block a suggested backfill reads an attribute
   # of comes below the one asking, with the fill blocks. A create backfill is refused when it leaves
-  # out a member its target requires where it stands, and the target's own block can have to stay
-  # below it. So lines relaxing a required member or taking a to-one away, and the ones
-  # lift_requirements/3 made for such a create, go to a block of their own above the fills, and
-  # below the creations, since a to-one changing its target or turning into a to-many can target a
-  # created type.
+  # out a member its target requires where it stands, or gives it a nil, and one linking its rows back
+  # needs the to-one to have its new target. The target's own block can have to stay below it. So
+  # lines relaxing a required member or taking a to-one away, and the ones lift_requirements/3 made
+  # for a create, go to a block of their own above the fills, and below the creations, since a
+  # to-one changing its target or turning into a to-many can target a created type.
   # What the global roles extend changes above all of it when a question asks about those roles.
   defp group_sections(plan) do
     flat_ops = Enum.reject(plan.ops, &block_op?/1)
@@ -1335,12 +1335,14 @@ defmodule Hologram.Migration.Generator do
     end
   end
 
-  # A change of options alone takes away nothing a backfill reads. A default the enum gains in this
-  # file isn't one of its values yet above.
+  # Whether the op can go above the create as it is, which a change of nothing but :optional and
+  # :default can, as it takes away nothing a backfill reads. A value rule, like a max_length, stays
+  # below, since the values the create gives would be checked against it. A default the enum gains in
+  # this file isn't one of its values yet above.
   defp lifts_whole?(%{op: :update_attribute, changes: changes} = op, {replayed, _current_model}) do
     {_name, type, opts} = member(replayed, op, op.name)
 
-    not Keyword.has_key?(changes, :type) and
+    Keyword.drop(changes, [:default, :optional]) == [] and
       (type != :enum or is_nil(changes[:default]) or changes[:default] in opts[:values])
   end
 

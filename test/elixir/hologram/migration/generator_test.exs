@@ -1021,22 +1021,44 @@ defmodule Hologram.Migration.GeneratorTest do
                "    update_attribute :city, default: \"none\"\n    delete_attribute :kind\n" <>
                  "    delete_attribute :m\n  end\nend\n"
              ]},
-            {"giving attributes a default, or making one optional beside another change",
-             "default",
-             "add_attribute :kind, :string\n  add_attribute :note, :string\n" <>
-               "  add_attribute :state, :enum, values: [:a]",
+            {"giving attributes a default", "default",
+             "add_attribute :kind, :string\n  add_attribute :state, :enum, values: [:a]",
              [
                city,
                {:kind, :string, [default: "none"]},
-               {:note, :string, [max_length: 9, optional: true]},
                {:state, :enum, [default: :a, values: [:a]]}
              ], [],
              [
-               "\n  update_entity_type MyApp.Zone do\n    update_attribute :kind, default: \"none\"\n",
-               "    update_attribute :note, max_length: 9, optional: true\n" <>
+               "\n  update_entity_type MyApp.Zone do\n    update_attribute :kind, default: \"none\"\n" <>
                  "    update_attribute :state, default: :a\n  end\n\n" <>
                  "  update_entity_type MyApp.Trip do\n",
                "    add_relationship :trip, MyApp.Trip, optional: true\n    delete_attribute :m\n  end\nend\n"
+             ]},
+            {"turning an attribute optional with a new value rule", "rule_optional",
+             "add_attribute :kind, :string",
+             [city, {:kind, :string, [max_length: 9, optional: true]}], [],
+             [
+               """
+                 update_entity_type MyApp.Zone do
+                   # The create(...) suggested below gives no value for the attribute :kind, so the attribute
+                   # can't be required above it.
+                   # Tabs opened before the deploy expect a value in :kind, so rows with none are missing there.
+                   # To show one there, give update_attribute old_clients_get: <value or expression> before the
+                   # migration is applied.
+                   update_attribute :kind, optional: true
+                 end
+
+                 update_entity_type MyApp.Trip do
+               """,
+               "    update_attribute :kind, max_length: 9\n    delete_attribute :m\n  end\nend\n"
+             ]},
+            {"giving an attribute a default and a new value rule", "rule_default",
+             "add_attribute :kind, :string",
+             [city, {:kind, :string, [default: "none", max_length: 9]}], [],
+             [
+               lifted_kind,
+               "    update_attribute :kind, default: \"none\", max_length: 9, optional: false\n" <>
+                 "    delete_attribute :m\n  end\nend\n"
              ]},
             {"turning an attribute optional with a new type", "retype_optional",
              "add_attribute :kind, :integer", [city, {:kind, :float, [optional: true]}], [],
@@ -1118,10 +1140,11 @@ defmodule Hologram.Migration.GeneratorTest do
        [
          """
            update_entity_type MyApp.Zone do
+             # The create(...) suggested below can give :city a nil, so :city can't be required above it.
              # Tabs opened before the deploy expect a value in :city, so rows with none are missing there.
              # To show one there, give update_attribute old_clients_get: <value or expression> before the
              # migration is applied.
-             update_attribute :city, max_length: 9, optional: true
+             update_attribute :city, optional: true
              # Tabs opened before the deploy expect a value in :code, so rows with none are missing there.
              # To show one there, give update_attribute old_clients_get: <value or expression> before the
              # migration is applied.
@@ -1135,7 +1158,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
            update_entity_type MyApp.Trip do
          """,
-         "    update_attribute :kind, default: :b\n"
+         "    update_attribute :city, max_length: 9\n    update_attribute :kind, default: :b\n"
        ],
        [
          {"resolve! :attributes, deleted: [:city, :code, :kind, :street], added: [:m]",
@@ -1999,9 +2022,9 @@ defmodule Hologram.Migration.GeneratorTest do
                    update_attribute :kind, optional: true
                """)
 
-      assert above =~ "    update_attribute :kind, max_length: 9, optional: true\n"
+      assert above =~ "    # The create(...) suggested below can give :kind a nil, so"
       assert below =~ "backfill: create(kind: kind, x:"
-      refute below =~ "update_attribute :kind"
+      assert below =~ "    update_attribute :kind, max_length: 9\n"
     end
 
     test "leaves a member below a create that passes over the rows giving it a nil" do

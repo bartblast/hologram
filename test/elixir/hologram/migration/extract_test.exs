@@ -2675,6 +2675,41 @@ defmodule Hologram.Migration.ExtractTest do
     end
   end
 
+  # The lines a draft writes when the create gives a value that can be nil to a member that turns
+  # optional and gets a value rule.
+  test "run/3, gives the rows made values breaking a rule their attribute gets below the create",
+       %{scratch: scratch} = context do
+    zone = """
+    create_entity_type MyApp.Zone do
+      add_attribute :city, :string
+    end
+    """
+
+    extract = """
+    update_entity_type MyApp.Zone do
+      update_attribute :city, optional: true
+    end
+
+    update_entity_type MyApp.Trip do
+      add_relationship :zone, MyApp.Zone, optional: true, backfill: create(city: street)
+      delete_attribute :street
+    end
+
+    update_entity_type MyApp.Zone do
+      update_attribute :city, max_length: 9
+    end
+    """
+
+    route(scratch, fn ->
+      {files, model} = compiled(context, [zone, extract])
+
+      insert_trip("a", street: "A long street name")
+
+      assert run(files, model, @context) == :ok
+      assert rows("my_app_zone", ["city"], "city") == [["A long street name"]]
+    end)
+  end
+
   # The line a draft writes when the create links each row back through a to-one that gets its
   # target in the same file.
   test "run/3, links the rows made through a to-one retargeted to the source above the create",
