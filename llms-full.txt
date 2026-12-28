@@ -10225,7 +10225,7 @@ For Phase 1 use cases, you need robust functions for state management, data mani
 
 Modules like Process, System, File, Port, Code, and Node are marked as deferred because they target Phases 2-3. This reference shows all dependencies comprehensively - even for deferred functionality. Many "in progress" functions, especially those with high completion percentages, already work fine for web development, with missing dependencies only affecting rare code branches or advanced scenarios you're unlikely to encounter.
 
-`DateTime` functions in the browser only support the `Etc/UTC` time zone, even when your app configures another time zone database on the server. For any other zone, `DateTime.now/1` and `DateTime.shift_zone/2` return `{:error, :utc_only_time_zone_database}`. `DateTime.add/2` raises on a datetime in another zone, like one that came from the server. Convert to and from other zones on the server, in `init/3` or a command.
+`DateTime` functions that look up a time zone only support `Etc/UTC` in the browser, even when your app configures another time zone database on the server. For any other zone, `DateTime.now/1` returns `{:error, :utc_only_time_zone_database}`, and so does `DateTime.shift_zone/2`, unless the datetime is already in that zone. `DateTime.add/2` raises on a datetime in another zone, like one that came from the server. Functions that don't look up a zone, like `DateTime.diff/2`, aren't affected. Convert to other zones on the server, in `init/3` or a command.
 
 ### Features
 
