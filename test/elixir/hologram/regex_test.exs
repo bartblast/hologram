@@ -35,7 +35,7 @@ defmodule Hologram.RegexTest do
       assert {:re_exported_pattern, _header, "(*UTF)é", [:export], code} =
                to_client_pattern(exported)
 
-      assert code == ~s'S2RP0001[0,[[25,"UTF"],"é"]]'
+      assert code == ~s'S2RP0001[0,[[25,"skipsTornStart"],[25,"UTF"],"é"]]'
     end
 
     test "returns a pattern in the client's form unchanged, also with another regex's source" do

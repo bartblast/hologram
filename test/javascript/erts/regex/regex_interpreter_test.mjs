@@ -353,6 +353,56 @@ describe("RegexInterpreter", () => {
         );
       });
 
+      it("matches all ASCII letters with an upper or lower POSIX class member under caseless", () => {
+        const opts = {caseless: true};
+
+        for (const name of ["lower", "upper"]) {
+          for (const letter of ["a", "A"]) {
+            assert.deepEqual(
+              match(`[[:${name}:]]`, letter, opts),
+              {start: 0, end: 1},
+              `${name} ${letter}`,
+            );
+          }
+
+          assert.isNull(match(`[[:${name}:]]`, "1", opts), name);
+        }
+      });
+
+      it("rejects all ASCII letters with a negated upper or lower POSIX class member under caseless", () => {
+        const opts = {caseless: true};
+
+        for (const name of ["lower", "upper"]) {
+          for (const source of [`[[:^${name}:]]`, `[^[:${name}:]]`]) {
+            assert.deepEqual(
+              match(source, "aA1", opts),
+              {start: 2, end: 3},
+              source,
+            );
+          }
+
+          assert.deepEqual(
+            match(`[^[:^${name}:]]`, "1aA", opts),
+            {start: 1, end: 2},
+            name,
+          );
+        }
+      });
+
+      it("keeps the case of upper and lower POSIX class members under caseless with ucp", () => {
+        const opts = {caseless: true, ucp: true};
+
+        assert.deepEqual(match("[[:upper:]]", "aA", opts), {start: 1, end: 2});
+        assert.deepEqual(match("[[:lower:]]", "Aa", opts), {start: 1, end: 2});
+        assert.deepEqual(match("[[:^upper:]]", "Aa", opts), {start: 1, end: 2});
+        assert.deepEqual(match("[[:^lower:]]", "aA", opts), {start: 1, end: 2});
+      });
+
+      it("matches an upper POSIX class member after an inline caseless setting", () => {
+        assert.deepEqual(match("(?i)[[:upper:]]|x", "a"), {start: 0, end: 1});
+        assert.isNull(match("(?i:x)|[[:upper:]]", "a"));
+      });
+
       it("matches any cased letter with an Lu class member under caseless", () => {
         assert.deepEqual(
           match("[\\p{Lu}]", "a", {caseless: true, unicode: true}),

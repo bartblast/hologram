@@ -1174,6 +1174,8 @@ const Erlang_Re = {
       reportErrors: reportErrors,
       selectCaptures: selectCaptures,
       startPosition: startPosition,
+      // The server looks only at the unicode option here, not at a UTF verb
+      stepsByByte: entry.unicode && !entry.unicodeOption,
     };
 
     const outcome = isGlobal

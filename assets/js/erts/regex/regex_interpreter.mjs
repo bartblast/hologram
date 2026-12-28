@@ -10,6 +10,7 @@ import {
   codePointInRanges,
   isWordCodePoint,
   POSIX_SETS,
+  posixSet,
   SHORTHAND_SETS,
 } from "./regex_char_sets.mjs";
 
@@ -24,6 +25,7 @@ import {
 
 import {
   applyOptionSetting,
+  isFoundByServer,
   neededCharacterPosition,
   startOptionSettings,
 } from "./regex_options.mjs";
@@ -317,8 +319,9 @@ export default class RegexInterpreter {
     let neededPosition = -1;
 
     while (start <= maxStartPosition) {
-      // A start is inside a character when the last match ended there, or after a (*SKIP) to
-      // there. PCRE2 skips it when it knows what a match can start with, see putTornStarts().
+      // A start is inside a character when the last match ended there, when a global run stepped
+      // there by a byte after an empty match, or after a (*SKIP) to there. PCRE2 skips it when
+      // it knows what a match can start with, see putTornStarts().
       if (settings.skipsTornStart && isTorn(start)) {
         if (opts.anchored === true) return null;
 
@@ -377,6 +380,18 @@ export default class RegexInterpreter {
       }
 
       if (matchEnd !== null) {
+        if (
+          !isFoundByServer(
+            settings,
+            subject,
+            start,
+            opts.anchored === true,
+            state.unicode,
+          )
+        ) {
+          return null;
+        }
+
         const reportedStart = shared.reportedStart ?? start;
 
         if (reportedStart < startPosition || reportedStart > matchEnd) {
@@ -612,7 +627,9 @@ export default class RegexInterpreter {
       : $.#nextPosition(state, position);
   }
 
-  static #classItemsMatch(items, codePoint, caseless) {
+  static #classItemsMatch(items, codePoint, state) {
+    const {caseless, ucp} = state;
+
     for (const item of items) {
       switch (item.type) {
         case "literal":
@@ -621,7 +638,10 @@ export default class RegexInterpreter {
 
         case "posixClass":
           if (
-            codePointInRanges(POSIX_SETS[item.name], codePoint) !== item.negated
+            codePointInRanges(
+              posixSet(item.name, caseless && !ucp),
+              codePoint,
+            ) !== item.negated
           ) {
             return true;
           }
@@ -660,7 +680,7 @@ export default class RegexInterpreter {
   }
 
   static #classMatches(node, codePoint, state) {
-    if ($.#classItemsMatch(node.items, codePoint, state.caseless)) return true;
+    if ($.#classItemsMatch(node.items, codePoint, state)) return true;
 
     if (state.caseless) {
       // PCRE2 caseless classes fold literal and range members, while
@@ -670,7 +690,7 @@ export default class RegexInterpreter {
       );
 
       for (const variant of caseVariants(codePoint)) {
-        if ($.#classItemsMatch(foldableItems, variant, state.caseless)) {
+        if ($.#classItemsMatch(foldableItems, variant, state)) {
           return true;
         }
       }

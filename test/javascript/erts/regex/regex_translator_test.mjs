@@ -186,6 +186,25 @@ describe("RegexTranslator", () => {
           flags: "",
         });
       });
+
+      it("expands caseless upper and lower POSIX class members to all letters", () => {
+        for (const name of ["lower", "upper"]) {
+          assert.deepEqual(translate(`[[:${name}:]]`, {caseless: true}), {
+            source: "[A-Za-z]",
+            flags: "i",
+          });
+
+          assert.deepEqual(translate(`[[:^${name}:]]`, {caseless: true}), {
+            source: "[\\x00-@[-`{-ÿ]",
+            flags: "i",
+          });
+
+          assert.deepEqual(translate(`[^[:${name}:]]`, {caseless: true}), {
+            source: "[^A-Za-z]",
+            flags: "i",
+          });
+        }
+      });
     });
 
     describe("dot", () => {
@@ -353,18 +372,96 @@ describe("RegexTranslator", () => {
     });
 
     describe("inline options", () => {
-      it("translates caseless option group to modifier group", () => {
-        assert.deepEqual(translate("(?i:a)b"), {
-          source: "(?i:a)b",
+      it("translates an opening caseless setting to the i flag", () => {
+        assert.deepEqual(translate("(?i)a[b-d]"), {
+          source: "a[b-d]",
+          flags: "i",
+        });
+      });
+
+      it("translates an opening caseless-unsetting setting to no flag", () => {
+        assert.deepEqual(translate("(?-i)a[b-d]", {caseless: true}), {
+          source: "a[b-d]",
           flags: "",
         });
       });
 
-      it("translates caseless-unsetting option group to modifier group", () => {
-        assert.deepEqual(translate("(?-i:a)b", {caseless: true}), {
-          source: "(?-i:a)b",
-          flags: "i",
+      it("writes out the case variants in a caseless option group", () => {
+        assert.deepEqual(translate("(?i:a)b"), {
+          source: "(?:[aA])b",
+          flags: "",
         });
+      });
+
+      it("writes out the case variants outside a caseless-unsetting option group", () => {
+        assert.deepEqual(translate("(?-i:a)b", {caseless: true}), {
+          source: "(?:a)[bB]",
+          flags: "",
+        });
+      });
+
+      it("writes out no variants for a char without them", () => {
+        assert.deepEqual(translate("(?i:1\\.[2\\]])b"), {
+          source: "(?:1\\.[2\\]])b",
+          flags: "",
+        });
+      });
+
+      it("writes out the case variants of class literals and ranges", () => {
+        assert.deepEqual(translate("x(?i)[ab-d_]"), {
+          source: "x[aAb-dB-D_]",
+          flags: "",
+        });
+      });
+
+      it("writes out only the case variants outside the range", () => {
+        assert.deepEqual(translate("x(?i)[M-z]"), {
+          source: "x[M-zA-L]",
+          flags: "",
+        });
+      });
+
+      it("writes out the case variants in a negated class", () => {
+        assert.deepEqual(translate("x(?i)[^ab-d]"), {
+          source: "x[^aAb-dB-D]",
+          flags: "",
+        });
+      });
+
+      it("keeps shorthands as they are in a caseless scope", () => {
+        assert.deepEqual(translate("x(?i)\\d[\\da]"), {
+          source: "x\\d[0-9aA]",
+          flags: "",
+        });
+      });
+
+      it("expands upper and lower POSIX class members only in a caseless scope", () => {
+        assert.deepEqual(translate("[[:upper:]](?i)[[:upper:]]"), {
+          source: "[A-Z][A-Za-z]",
+          flags: "",
+        });
+      });
+
+      it("writes out the case variants above Latin-1 only in unicode mode", () => {
+        assert.deepEqual(translate("x(?i)ks"), {
+          source: "x[kK][sS]",
+          flags: "",
+        });
+
+        assert.deepEqual(translate("x(?i)ks", {unicode: true}), {
+          source: "x[kK\u212a][sS\u017f]",
+          flags: "u",
+        });
+      });
+
+      it("writes out the case variants of a range up to the last code point", () => {
+        assert.deepEqual(
+          translate("x(?i)[\\x{1e922}-\\x{10ffff}]", {unicode: true}),
+          {
+            source: "x[\\u{1e922}-\\u{10ffff}\\u{1e900}-\\u{1e921}]",
+            flags: "u",
+          },
+        );
       });
 
       it("translates multiline option group via anchor rewrites", () => {
@@ -390,12 +487,12 @@ describe("RegexTranslator", () => {
 
       it("scopes inline setting to the rest of the pattern", () => {
         assert.deepEqual(translate("a(?i)bc"), {
-          source: "a(?i:bc)",
+          source: "a[bB][cC]",
           flags: "",
         });
       });
 
-      it("scopes non-caseless inline setting without a wrapper", () => {
+      it("scopes non-caseless inline setting to the rest of the pattern", () => {
         assert.deepEqual(translate("a(?s).b."), {
           source: "a[\\s\\S]b[\\s\\S]",
           flags: "",
@@ -404,14 +501,14 @@ describe("RegexTranslator", () => {
 
       it("resets options with inline reset setting", () => {
         assert.deepEqual(translate("(?i)a(?^)b"), {
-          source: "(?i:a(?-i:b))",
+          source: "[aA]b",
           flags: "",
         });
       });
 
       it("scopes inline setting to its enclosing group", () => {
         assert.deepEqual(translate("(?:(?i)a)b"), {
-          source: "(?:(?i:a))b",
+          source: "(?:[aA])b",
           flags: "",
         });
       });

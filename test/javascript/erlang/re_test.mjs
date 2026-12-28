@@ -2348,6 +2348,28 @@ describe("Erlang_Re", () => {
       assert.deepEqual(result, Type.atom("nomatch"));
     });
 
+    it("the anchored option at compile time finds a match that it misses at run time", () => {
+      const anchored = Type.atom("anchored");
+      const caseless = Type.atom("caseless");
+      const pattern = "(?=a)(?:|b)A";
+      const subject = Type.bitstring("ab");
+
+      assertMatchResult(
+        run(subject, compilePattern(pattern, [caseless, anchored])),
+        [[0, 1]],
+      );
+
+      assertMatchResult(
+        run(subject, Type.bitstring(pattern), [caseless, anchored]),
+        [[0, 1]],
+      );
+
+      assert.deepEqual(
+        run(subject, compilePattern(pattern, [caseless]), [anchored]),
+        Type.atom("nomatch"),
+      );
+    });
+
     it("returns byte offsets with the unicode option", () => {
       const result = run(Type.bitstring("éb"), Type.bitstring("b"), [
         Type.atom("unicode"),
@@ -4125,6 +4147,135 @@ describe("Erlang_Re", () => {
       ]);
 
       assertGlobalMatchResult(result, [[[0, 0]], [[5, 0]]]);
+    });
+
+    it("global advances over one byte after an empty match when only a UTF verb turns unicode mode on", () => {
+      for (const pattern of [
+        Type.bitstring("(*UTF)x*"),
+        Type.bitstring("(*UTF8)x*"),
+        compilePattern("(*UTF)x*"),
+      ]) {
+        assertGlobalMatchResult(
+          run(Type.bitstring("é"), pattern, [Type.atom("global")]),
+          [[[0, 0]], [[1, 0]], [[2, 0]]],
+        );
+      }
+
+      assertGlobalMatchResult(
+        run(Type.bitstring("😀"), Type.bitstring("(*UTF)x*"), [
+          Type.atom("global"),
+        ]),
+        [[[0, 0]], [[1, 0]], [[2, 0]], [[3, 0]], [[4, 0]]],
+      );
+
+      assertGlobalMatchResult(
+        run(Type.bitstring("éa"), Type.bitstring("(*UTF)a|"), [
+          Type.atom("global"),
+        ]),
+        [[[0, 0]], [[1, 0]], [[2, 1]], [[3, 0]]],
+      );
+    });
+
+    it("global advances over a whole character with a UTF verb and the unicode option", () => {
+      const result = run(Type.bitstring("é"), Type.bitstring("(*UTF)x*"), [
+        Type.atom("global"),
+        Type.atom("unicode"),
+      ]);
+
+      assertGlobalMatchResult(result, [[[0, 0]], [[2, 0]]]);
+    });
+
+    it("global advances over a CRLF pair as one newline with a UTF verb", () => {
+      const result = run(
+        Type.bitstring("é\r\na"),
+        Type.bitstring("(*UTF)(*CRLF)x*"),
+        [Type.atom("global")],
+      );
+
+      assertGlobalMatchResult(result, [
+        [[0, 0]],
+        [[1, 0]],
+        [[2, 0]],
+        [[4, 0]],
+        [[5, 0]],
+      ]);
+    });
+
+    it("global matches from inside a character with a UTF verb", () => {
+      assertGlobalMatchResult(
+        run(Type.bitstring("é"), Type.bitstring("(*UTF)x*|[\\x{80}-\\x{bf}]"), [
+          Type.atom("global"),
+        ]),
+        [[[0, 0]], [[1, 0]], [[1, 1]], [[2, 0]]],
+      );
+
+      assertGlobalMatchResult(
+        run(Type.bitstring("é"), Type.bitstring("(*UTF)\\Gx*"), [
+          Type.atom("global"),
+        ]),
+        [[[0, 0]], [[1, 0]], [[2, 0]]],
+      );
+
+      assertGlobalMatchResult(
+        run(Type.bitstring("aé"), Type.bitstring("(*UTF)(?<=(.))|x*"), [
+          Type.atom("global"),
+        ]),
+        [
+          [[0, 0]],
+          [
+            [1, 0],
+            [0, 1],
+          ],
+          [
+            [2, 0],
+            [1, 2],
+          ],
+          [
+            [3, 0],
+            [1, 2],
+          ],
+        ],
+      );
+    });
+
+    it("global captures a part of a character with a UTF verb", () => {
+      const subject = Type.bitstring("é");
+      const pattern = Type.bitstring("(*UTF)(?=(.))|x*");
+
+      assertGlobalMatchResult(run(subject, pattern, [Type.atom("global")]), [
+        [
+          [0, 0],
+          [0, 2],
+        ],
+        [
+          [1, 0],
+          [1, 1],
+        ],
+        [[2, 0]],
+      ]);
+
+      assertBoxedStrictEqual(
+        run(subject, pattern, [
+          Type.atom("global"),
+          captureOption(Type.list([Type.integer(1)]), "binary"),
+        ]),
+        Type.tuple([
+          Type.atom("match"),
+          Type.list([
+            Type.list([Type.bitstring("é")]),
+            Type.list([Bitstring.fromBytes([169])]),
+            Type.list([Type.bitstring("")]),
+          ]),
+        ]),
+      );
+    });
+
+    it("global skips the starts inside a character with a UTF verb when it's known what a match starts with", () => {
+      const result = run(Type.bitstring("é"), Type.bitstring("(*UTF)(?=\\W)"), [
+        Type.atom("global"),
+      ]);
+
+      assertGlobalMatchResult(result, [[[0, 0]]]);
     });
 
     it("global reports byte offsets of captures before the match start in unicode mode", () => {

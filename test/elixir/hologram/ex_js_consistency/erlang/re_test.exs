@@ -992,6 +992,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("abc", compiled, []) == :nomatch
     end
 
+    test "the anchored option at compile time finds a match that it misses at run time" do
+      pattern = "(?=a)(?:|b)A"
+
+      {:ok, anchored} = :re.compile(pattern, [:caseless, :anchored])
+      assert :re.run("ab", anchored) == {:match, [{0, 1}]}
+
+      assert :re.run("ab", pattern, [:caseless, :anchored]) == {:match, [{0, 1}]}
+
+      {:ok, not_anchored} = :re.compile(pattern, [:caseless])
+      assert :re.run("ab", not_anchored, [:anchored]) == :nomatch
+    end
+
     test "returns byte offsets with the unicode option" do
       assert :re.run("éb", "b", [:unicode]) == {:match, [{2, 1}]}
     end
@@ -1804,6 +1816,52 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
     test "global doesn't match inside a character in unicode mode" do
       assert :re.run("b😀", "(?<!b)", [:global, :unicode]) == {:match, [[{0, 0}], [{5, 0}]]}
+    end
+
+    test "global advances over one byte after an empty match when only a UTF verb turns unicode mode on" do
+      {:ok, compiled} = :re.compile("(*UTF)x*")
+
+      for pattern <- ["(*UTF)x*", "(*UTF8)x*", compiled] do
+        assert :re.run("é", pattern, [:global]) == {:match, [[{0, 0}], [{1, 0}], [{2, 0}]]}
+      end
+
+      assert :re.run("😀", "(*UTF)x*", [:global]) ==
+               {:match, [[{0, 0}], [{1, 0}], [{2, 0}], [{3, 0}], [{4, 0}]]}
+
+      assert :re.run("éa", "(*UTF)a|", [:global]) ==
+               {:match, [[{0, 0}], [{1, 0}], [{2, 1}], [{3, 0}]]}
+    end
+
+    test "global advances over a whole character with a UTF verb and the unicode option" do
+      assert :re.run("é", "(*UTF)x*", [:global, :unicode]) == {:match, [[{0, 0}], [{2, 0}]]}
+    end
+
+    test "global advances over a CRLF pair as one newline with a UTF verb" do
+      assert :re.run("é\r\na", "(*UTF)(*CRLF)x*", [:global]) ==
+               {:match, [[{0, 0}], [{1, 0}], [{2, 0}], [{4, 0}], [{5, 0}]]}
+    end
+
+    test "global matches from inside a character with a UTF verb" do
+      assert :re.run("é", "(*UTF)x*|[\\x{80}-\\x{bf}]", [:global]) ==
+               {:match, [[{0, 0}], [{1, 0}], [{1, 1}], [{2, 0}]]}
+
+      assert :re.run("é", "(*UTF)\\Gx*", [:global]) ==
+               {:match, [[{0, 0}], [{1, 0}], [{2, 0}]]}
+
+      assert :re.run("aé", "(*UTF)(?<=(.))|x*", [:global]) ==
+               {:match, [[{0, 0}], [{1, 0}, {0, 1}], [{2, 0}, {1, 2}], [{3, 0}, {1, 2}]]}
+    end
+
+    test "global captures a part of a character with a UTF verb" do
+      assert :re.run("é", "(*UTF)(?=(.))|x*", [:global]) ==
+               {:match, [[{0, 0}, {0, 2}], [{1, 0}, {1, 1}], [{2, 0}]]}
+
+      assert :re.run("é", "(*UTF)(?=(.))|x*", [:global, {:capture, [1], :binary}]) ==
+               {:match, [["é"], [<<169>>], [""]]}
+    end
+
+    test "global skips the starts inside a character with a UTF verb when it's known what a match starts with" do
+      assert :re.run("é", "(*UTF)(?=\\W)", [:global]) == {:match, [[{0, 0}]]}
     end
 
     test "global reports byte offsets of captures before the match start in unicode mode" do
