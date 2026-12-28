@@ -4,6 +4,7 @@ defmodule Hologram.Compiler.LibraryIRTest do
 
   import Hologram.Compiler.LibraryIR
 
+  alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.IR
@@ -12,31 +13,7 @@ defmodule Hologram.Compiler.LibraryIRTest do
   alias Hologram.Test.Fixtures.Compiler.LibraryIR.Module3
   alias Hologram.Test.Fixtures.Compiler.LibraryIR.Module4
 
-  @differential_modules [
-    Code,
-    Date,
-    Enum,
-    Enumerable.GenEvent.Stream,
-    Hologram.Auth.Context,
-    Hologram.Realtime.Tombstone,
-    Hologram.Reflection,
-    Kernel,
-    Module1,
-    Module3,
-    Module4,
-    Supervisor,
-    Task.Supervisor,
-    Time,
-    URI
-  ]
-
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
-
-  defp dropped_name?(function) do
-    function
-    |> Atom.to_string()
-    |> String.starts_with?("dropped_")
-  end
 
   # The clause heads of the functions in the given definition IR, in its order.
   defp clause_heads(module_def) do
@@ -44,6 +21,52 @@ defmodule Hologram.Compiler.LibraryIRTest do
       {function_def.name, function_def.arity, function_def.visibility, clause.params,
        clause.guards, clause.line, clause.blame}
     end
+  end
+
+  # The fixtures, and the modules library IR can be built for: the ones in Elixir's and Hologram's lib dirs,
+  # without Hologram's test fixtures (see library_module_checker/2 in Hologram.Compiler). Consolidated
+  # protocols are among them, though the compiler builds full IR for those.
+  defp compared_modules do
+    [Module1, Module3, Module4 | library_modules()]
+  end
+
+  # Compares what the given function returns for each module, a list from its library IR and one from its
+  # full IR, and returns a line for each module they differ for.
+  defp differences(modules, lists_fun) do
+    modules
+    |> TaskUtils.map_concurrently(fn module ->
+      for {label, library_ir_list, full_ir_list} <- lists_fun.(module),
+          library_ir_list != full_ir_list do
+        "#{inspect(module)}#{label}: " <>
+          "missing #{shorten(full_ir_list -- library_ir_list)}, " <>
+          "extra #{shorten(library_ir_list -- full_ir_list)}"
+      end
+    end)
+    |> List.flatten()
+  end
+
+  defp dropped_name?(function) do
+    function
+    |> Atom.to_string()
+    |> String.starts_with?("dropped_")
+  end
+
+  # The differences between the call graph edges the two IRs give, with pausable execution off and on.
+  # The setting is global, so it's set once, before the modules are compared concurrently.
+  defp edge_differences(client_stacktraces?) do
+    Application.put_env(:hologram, :client_stacktraces, client_stacktraces?)
+
+    differences(compared_modules(), fn module ->
+      info = CompiledErlang.info(module, @erlang_js_dir)
+      library_ir = library_ir(module, client_stacktraces?)
+      full_ir = IR.for_module(module)
+
+      for pausable_execution? <- [false, true] do
+        {" (pausable execution: #{pausable_execution?})",
+         edges(module, info, library_ir, pausable_execution?),
+         edges(module, info, full_ir, pausable_execution?)}
+      end
+    end)
   end
 
   # The edges of the call graph with only the given module, built with the given definition IR.
@@ -83,6 +106,46 @@ defmodule Hologram.Compiler.LibraryIRTest do
       |> BeamFile.debug_info()
 
     build(module, debug_info, heads?)
+  end
+
+  defp library_modules do
+    elixir_lib_dir =
+      :elixir
+      |> :code.lib_dir()
+      |> to_string()
+      |> Path.dirname()
+
+    hologram_lib_dir =
+      :hologram
+      |> :code.lib_dir()
+      |> to_string()
+
+    lib_dirs = [elixir_lib_dir <> "/", hologram_lib_dir <> "/"]
+
+    # A module that isn't loaded from a file has an atom in place of the path.
+    for {name, path, _loaded?} <- :code.all_available(),
+        is_list(path),
+        name = to_string(name),
+        String.starts_with?(name, "Elixir."),
+        not String.contains?(name, ".Hologram.Test."),
+        path
+        |> to_string()
+        |> String.starts_with?(lib_dirs) do
+      # The names are the ones of the BEAM files in two dirs, so this makes no more atoms than they have.
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      String.to_atom(name)
+    end
+  end
+
+  # The size of the list and its first items, cut to a length that keeps a failure readable.
+  defp shorten(list) do
+    items =
+      list
+      |> Enum.take(3)
+      |> inspect()
+      |> String.slice(0, 500)
+
+    "#{length(list)} #{items}"
   end
 
   describe "build/3" do
@@ -175,36 +238,42 @@ defmodule Hologram.Compiler.LibraryIRTest do
       end)
     end
 
-    for module <- @differential_modules do
-      test "gives the same call graph edges for #{inspect(module)}" do
-        module = unquote(module)
-        info = CompiledErlang.info(module, @erlang_js_dir)
-        full_ir = IR.for_module(module)
+    test "covers Elixir's and Hologram's modules" do
+      modules = compared_modules()
 
-        # The setting decides whether the clause heads give edges too.
-        for client_stacktraces? <- [false, true], pausable_execution? <- [false, true] do
-          Application.put_env(:hologram, :client_stacktraces, client_stacktraces?)
-          library_ir = library_ir(module, client_stacktraces?)
+      assert [Enum, Hologram.Reflection, Kernel, Mix, Module1] -- modules == []
+      refute Hologram.Test.BasicCase in modules
+    end
 
-          assert edges(module, info, library_ir, pausable_execution?) ==
-                   edges(module, info, full_ir, pausable_execution?)
-        end
-      end
+    @tag timeout: 600_000
+    test "gives the same call graph edges with client stacktraces off" do
+      assert edge_differences(false) == []
+    end
 
-      test "gives the same clause heads for #{inspect(module)}" do
-        module = unquote(module)
+    # The clause heads give edges too.
+    @tag timeout: 600_000
+    test "gives the same call graph edges with client stacktraces on" do
+      assert edge_differences(true) == []
+    end
 
-        full_ir_heads =
-          module
-          |> IR.for_module()
-          |> clause_heads()
+    @tag timeout: 600_000
+    test "gives the same clause heads" do
+      differences =
+        differences(compared_modules(), fn module ->
+          library_ir_heads =
+            module
+            |> library_ir(true)
+            |> clause_heads()
 
-        assert full_ir_heads != []
+          full_ir_heads =
+            module
+            |> IR.for_module()
+            |> clause_heads()
 
-        assert module
-               |> library_ir(true)
-               |> clause_heads() == full_ir_heads
-      end
+          [{"", library_ir_heads, full_ir_heads}]
+        end)
+
+      assert differences == []
     end
   end
 end
