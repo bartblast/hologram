@@ -80,6 +80,39 @@ for (const foldingClass of OVERRIDE_FOLDING_CLASSES) {
   }
 }
 
+// The last code point that has case variants (ADLAM SMALL LETTER SHA).
+const LAST_CASED_CODE_POINT = 0x1e943;
+
+// The code points that have case variants, by block of 256 code points. A block
+// is scanned once, when a range first needs it, because a wide range takes
+// milliseconds to scan and a pattern can have many of them.
+const casedBlocks = new Map();
+
+// Returns the code points of the given range that have case variants.
+export function casedCodePoints(from, to) {
+  const lastBlock = Math.min(to, LAST_CASED_CODE_POINT) >> 8;
+  const codePoints = [];
+
+  for (let block = from >> 8; block <= lastBlock; block++) {
+    if (!casedBlocks.has(block)) {
+      const blockStart = block << 8;
+
+      casedBlocks.set(
+        block,
+        Array.from({length: 256}, (_item, index) => blockStart + index).filter(
+          (codePoint) => caseVariants(codePoint).length > 0,
+        ),
+      );
+    }
+
+    for (const codePoint of casedBlocks.get(block)) {
+      if (codePoint >= from && codePoint <= to) codePoints.push(codePoint);
+    }
+  }
+
+  return codePoints;
+}
+
 // Returns the code points that match the given code point caselessly under
 // Unicode simple case folding, excluding the code point itself.
 export function caseVariants(codePoint) {

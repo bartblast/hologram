@@ -71,7 +71,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   ## Build dir
 
-  A compile leaves ten files in the build dir, so that the first compile in the next VM (the next
+  A compile leaves eleven files in the build dir, so that the first compile in the next VM (the next
   `mix` command, say) reuses what this one built, and the running app reads what it derived:
 
     * the call graph dump and the module info dump - the before picture: the graph of what the
@@ -100,6 +100,9 @@ defmodule Mix.Tasks.Compile.Hologram do
     * the index needs dump - the access needs of the statements the server runs, which the database
       converges its indexes to (see `Hologram.DB.IndexPlan.plan/2`).
 
+    * the write batch limit file - the write batch limit the runtime bundle carries, which the app
+      checks at boot against the one the server reads.
+
     * the build env file - the name of the Mix env the app was built in, which `Hologram.env/0`
       reads where Mix can't tell it, like in a release. Every invocation but a language server's
       writes it, one that compiles nothing too.
@@ -107,6 +110,11 @@ defmodule Mix.Tasks.Compile.Hologram do
   The bundles go to the build dir too, to its static dir (see `Hologram.Reflection.bundles_dir/0`),
   which `Hologram.Router` serves them from. Each build env has a build dir of its own, so a compile
   in one env leaves the bundles another env serves alone.
+
+  `mix clean` empties the build dir of every env, also with `--only`, so the next compile in each of
+  them is a full one. With `MIX_BUILD_PATH` set, it empties only the one in that path. The esbuild
+  binary, which is beside the build dir, stays: it isn't built from the app's code.
+  `mix clean --deps` removes it.
 
   ## Telemetry
 
@@ -177,6 +185,26 @@ defmodule Mix.Tasks.Compile.Hologram do
   @later_batch_shared %{data_model?: false, entry_files_info: []}
 
   @ls_build_dirs [".elixir_ls", ".elixir-tools", ".expert", ".lexical"]
+
+  @doc """
+  Removes what the compiler built, in every env.
+  """
+  @impl Mix.Task.Compiler
+  # Mix.Tasks.Clean passes no arguments, so --only can't be seen here, and a plain mix clean has to
+  # clean every env. So with --only test the other envs' Hologram builds go too: each of them needs
+  # one full build, and a server running in such an env has no bundles until its next compile.
+  def clean do
+    # One VM lock over it all: a live reload's compile between the two steps would build on what the
+    # last compile kept, with its files gone, and a reset during a compile would take that state away
+    # from it.
+    with_vm_lock(fn ->
+      Enum.each(list_build_dirs(), &clean_build_dir/1)
+
+      # Not Cache.reset/0: the modules of this VM's last compile are still loaded, and the next one
+      # has to know that (see unload_replaced_modules/3).
+      Cache.reset_kept_state()
+    end)
+  end
 
   @impl Mix.Task.Compiler
   # If the options are strings, it means that the task was executed directly by the Elixir compiler.
@@ -407,7 +435,8 @@ defmodule Mix.Tasks.Compile.Hologram do
           %{
             before_picture_pending?: before_picture_pending?,
             call_graph_dump_path: call_graph_dump_path,
-            compile_state_dump_path: compile_state_dump_path
+            compile_state_dump_path: compile_state_dump_path,
+            module_info_plt_dump_path: module_info_plt_dump_path
           },
           sup
         )
@@ -673,9 +702,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       derived_stale? = derived_stale?(cache.data_layer, module_digests_diff, data_model_changed?)
 
       # The shapes of the queries the code writes, which the index needs are derived from (see
-      # list_query_shapes/3).
+      # list_query_shapes/4). Before the IR prune, which drops the IR this builds for a module no
+      # page reaches.
       query_shapes =
-        list_query_shapes(cache.data_layer, new_module_info_plt, module_digests_diff)
+        list_query_shapes(cache.data_layer, new_module_info_plt, ir_plt, module_digests_diff)
 
       # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
       async_mfas = list_async_mfas(cache.encoding_inputs, call_graph, graph_unchanged?)
@@ -1750,6 +1780,38 @@ defmodule Mix.Tasks.Compile.Hologram do
     |> Enum.concat()
   end
 
+  # Under the lock file, since a dev server's live reload can be compiling into the build dir, and it
+  # doesn't take Mix's build lock. The caller holds the VM lock (see with_vm_lock/1). The compile
+  # inputs dump goes first, so that a clean that stops halfway leaves no record for the next compile
+  # to skip on. The markers of a stopped compile go last, so that such a clean doesn't leave the dumps
+  # they say not to trust without them (see compile/1). The lock file is left for with_file_lock/2 to
+  # remove: without it a compile in another VM could take the lock, and the release here would then
+  # remove that one's file.
+  defp clean_build_dir(build_dir) do
+    lock_file_name = Reflection.compiler_lock_file_name()
+
+    build_dir
+    |> Path.join(lock_file_name)
+    |> with_file_lock(fn ->
+      build_dir
+      |> Path.join(Reflection.compile_inputs_dump_file_name())
+      |> File.rm_rf!()
+
+      marker_file_names = [
+        Reflection.before_picture_pending_file_name(),
+        Reflection.data_layer_pending_file_name()
+      ]
+
+      other_file_names = File.ls!(build_dir) -- [lock_file_name | marker_file_names]
+
+      Enum.each(other_file_names ++ marker_file_names, fn file_name ->
+        build_dir
+        |> Path.join(file_name)
+        |> File.rm_rf!()
+      end)
+    end)
+  end
+
   defp compile_with_lock(opts) do
     lock_path = Path.join(opts[:build_dir], Reflection.compiler_lock_file_name())
 
@@ -1757,6 +1819,12 @@ defmodule Mix.Tasks.Compile.Hologram do
     # model step: it is what validates the code the hold is about, and a hold put during its later
     # steps doesn't stop those steps, which still read the model.
     with_lock(lock_path, fn ->
+      # Again, since run/1 wrote it before the lock, and a mix clean that held the lock may have
+      # removed it.
+      if not language_server_build?(opts) do
+        write_build_env_file(opts[:build_dir])
+      end
+
       Model.compiling(fn -> compile(opts) end)
     end)
   end
@@ -1877,19 +1945,37 @@ defmodule Mix.Tasks.Compile.Hologram do
     PLT.stop(chunk_registry_plt)
   end
 
-  # Whether the dumps the data layer derivation writes are in the build dir.
-  defp data_layer_dumps_exist?(opts) do
-    dump_file_names = [
-      Reflection.index_needs_plt_dump_file_name(),
-      Reflection.page_types_plt_dump_file_name(),
-      Reflection.queries_plt_dump_file_name()
+  # Whether the files the app's boot reads are in the build dir. The call graph dump and the compile
+  # state dump are not among them: only a compile reads those.
+  defp boot_dumps_exist?(opts) do
+    file_names = [
+      Reflection.chunk_registry_plt_dump_file_name(),
+      Reflection.max_write_batch_size_file_name(),
+      Reflection.module_info_plt_dump_file_name(),
+      Reflection.page_digest_plt_dump_file_name()
     ]
 
-    Enum.all?(dump_file_names, fn dump_file_name ->
+    build_files_exist?(file_names, opts) and data_layer_dumps_exist?(opts)
+  end
+
+  defp build_files_exist?(file_names, opts) do
+    Enum.all?(file_names, fn file_name ->
       opts[:build_dir]
-      |> Path.join(dump_file_name)
+      |> Path.join(file_name)
       |> File.exists?()
     end)
+  end
+
+  # Whether the dumps the data layer derivation writes are in the build dir.
+  defp data_layer_dumps_exist?(opts) do
+    build_files_exist?(
+      [
+        Reflection.index_needs_plt_dump_file_name(),
+        Reflection.page_types_plt_dump_file_name(),
+        Reflection.queries_plt_dump_file_name()
+      ],
+      opts
+    )
   end
 
   # The modules whose edit can move what is read of a page through the implementations it can enter,
@@ -2435,6 +2521,31 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   defp held_impls_changed?(_kept_data_layer, _kept_pages, _kept_walks, _new_impls), do: true
 
+  # Hologram's build dir of every env, found the way Mix.Tasks.Clean finds the app's.
+  # Reflection.build_dir/0 knows only the env of this VM. With MIX_BUILD_PATH every env builds into
+  # that path, and the ones beside it can be other projects', whose Hologram build dirs have the same
+  # name.
+  defp list_build_dirs do
+    build_path = Mix.Project.build_path()
+
+    # Not Path.wildcard/1, which reads characters like brackets in the path as a pattern.
+    build_paths =
+      if System.get_env("MIX_BUILD_PATH") do
+        [build_path]
+      else
+        build_root = Path.dirname(build_path)
+
+        case File.ls(build_root) do
+          {:ok, env_dirs} -> Enum.map(env_dirs, &Path.join(build_root, &1))
+          {:error, :enoent} -> []
+        end
+      end
+
+    build_paths
+    |> Enum.map(&Path.join(&1, "lib/hologram/priv"))
+    |> Enum.filter(&File.dir?/1)
+  end
+
   # The changed modules that are an entity type now or were one before this compile.
   defp list_changed_entity_types(
          changed_modules,
@@ -2546,9 +2657,10 @@ defmodule Mix.Tasks.Compile.Hologram do
   # Hologram.Compiler.CompileInputs), and it can tell before it loads anything. A later run in the
   # same VM does not consult the record, whether it follows a compile or a run that found nothing
   # changed: the record can be another OS process's since, whose modules this VM still runs the old
-  # code of until a compile unloads them (see unload_replaced_modules/3). The data layer's dumps
-  # have to stand too: the record names the static files, not the dumps the boot reads, and a
-  # missing one is written again only by a compile.
+  # code of until a compile unloads them (see unload_replaced_modules/3). The files the boot reads
+  # have to stand too: the record names the static files, not these, and a missing one is written
+  # again only by a compile. A record is written only by a compile that built everything, so each of
+  # them was there with it, the write batch limit file included.
   defp nothing_changed?(opts) do
     if opts[:first_compile?] do
       record =
@@ -2556,7 +2668,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Path.join(Reflection.compile_inputs_dump_file_name())
         |> CompileInputs.load()
 
-      record != nil and CompileInputs.unchanged?(record, opts) and data_layer_dumps_exist?(opts)
+      record != nil and CompileInputs.unchanged?(record, opts) and boot_dumps_exist?(opts)
     else
       false
     end
@@ -2673,11 +2785,17 @@ defmodule Mix.Tasks.Compile.Hologram do
     opts[:page_modules] || Compiler.list_pages(module_info_plt)
   end
 
-  # The shapes of the queries server code writes, by module (see Hologram.Query.Shape): the ones the
-  # kept data layer was derived with, the modules the edit added, edited or removed read again. A
-  # module's shapes are in its debug info, so a module whose shapes changed is an edited one. Every
-  # module's are read when nothing is kept, or what is kept was derived without them.
-  defp list_query_shapes(%{query_shapes: kept_shapes}, module_info_plt, module_digests_diff)
+  # The shapes of the queries the code writes, by module (see
+  # Hologram.Compiler.list_query_shapes/3): the ones the kept data layer was derived with, the
+  # modules the edit added, edited or removed read again. A module's shapes come from its own code,
+  # so a module whose shapes changed is an edited one. Every module's are read when nothing is kept,
+  # or what is kept was derived without them.
+  defp list_query_shapes(
+         %{query_shapes: kept_shapes},
+         module_info_plt,
+         ir_plt,
+         module_digests_diff
+       )
        when is_map(kept_shapes) do
     %{
       added_modules: added_modules,
@@ -2685,13 +2803,16 @@ defmodule Mix.Tasks.Compile.Hologram do
       removed_modules: removed_modules
     } = module_digests_diff
 
+    read_shapes =
+      Compiler.list_query_shapes(module_info_plt, ir_plt, added_modules ++ edited_modules)
+
     kept_shapes
     |> Map.drop(edited_modules ++ removed_modules)
-    |> Map.merge(Compiler.list_query_shapes(module_info_plt, added_modules ++ edited_modules))
+    |> Map.merge(read_shapes)
   end
 
-  defp list_query_shapes(_kept_data_layer, module_info_plt, _module_digests_diff) do
-    Compiler.list_query_shapes(module_info_plt)
+  defp list_query_shapes(_kept_data_layer, module_info_plt, ir_plt, _module_digests_diff) do
+    Compiler.list_query_shapes(module_info_plt, ir_plt)
   end
 
   # The modules that ask about an entity operation now and didn't before this compile, the added ones
@@ -3261,15 +3382,19 @@ defmodule Mix.Tasks.Compile.Hologram do
       # The two dumps are one before picture, and the graph dump is never written without the module
       # info dump, so a module info dump without a graph dump is not a before picture: diffing
       # against it would report no changes and leave the empty graph with nothing to patch. Neither
-      # is a graph dump of another dump version or of the other pausable execution setting, which
-      # the graph does not load (see CallGraph.load/2). Without a graph dump every module counts as
-      # added, of which the pages and the broadcast callers are patched in, and the graph is grown
-      # from them (see Hologram.Compiler.build_reach!/2). Nor are the dumps while a compile that
-      # stopped writing them left the before picture marker (see compile/1): the graph can be from
-      # an edit the infos are from before.
+      # is a graph dump whose module info dump was deleted: diffing against no infos would report no
+      # module as removed, and the graph would keep the vertices and edges of the modules deleted
+      # since the dump (see CallGraph.patch/2). Neither is a graph dump of another dump version or of
+      # the other pausable execution setting, which the graph does not load (see CallGraph.load/2).
+      # Without a graph dump every module counts as added, of which the pages and the broadcast
+      # callers are patched in, and the graph is grown from them (see
+      # Hologram.Compiler.build_reach!/2). Nor are the dumps while a compile that stopped writing
+      # them left the before picture marker (see compile/1): the graph can be from an edit the infos
+      # are from before.
       {module_info_plt, dump_stamp} =
         with false <- paths.before_picture_pending?,
              true <- File.exists?(paths.call_graph_dump_path),
+             true <- File.exists?(paths.module_info_plt_dump_path),
              :ok <- CallGraph.load(cache.call_graph, paths.call_graph_dump_path) do
           # The after picture of the compile that wrote the before picture: the bundles it left and
           # what they were built from. Its page states are trusted only against the diff of these
@@ -3501,7 +3626,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   # and by the time File.rm/1 runs, the file at this path may no longer be the one
   # that was diagnosed. Two invocations in different OS processes reading the same lock
   # left behind by a killed process both diagnose it dead (two in one VM can't, since
-  # they take the stale check in turns, see with_lock/2); the first removes it, acquires
+  # they take the stale check in turns, see with_vm_lock/1); the first removes it, acquires
   # its own lock and starts compiling; the second's removal then deletes that live
   # lock, and both compile at once.
   #
@@ -3525,7 +3650,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     File.rm(lock_path)
   end
 
-  # Can't race an acquire in this VM, since the VM lock orders them (see with_lock/2), and another
+  # Can't race an acquire in this VM, since the VM lock orders them (see with_vm_lock/1), and another
   # OS process never removes a lock naming a live process. Two containers that share the build dir
   # and whose VMs got the same OS-level PID would take each other's live locks for their own, which
   # isn't supported: the liveness check can't see into another container's processes anyway.
@@ -3705,7 +3830,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   # An empty lock file is a lock in the middle of being acquired, not an invalid one:
   # with_file_lock/2 creates the file with File.open/2 and only then writes the owner's PID
   # into it, so an invocation in another OS process can read it in between and must leave
-  # it alone (one in this VM can't, see with_lock/2).
+  # it alone (one in this VM can't, see with_vm_lock/1).
   # Treating it as invalid would delete a lock that was just legitimately acquired and
   # let both compilations run at once.
   #
@@ -3724,7 +3849,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # A lock naming this VM's OS-level PID is held by no process of this VM, since each holder in it
-  # holds the VM lock as well, and so does the caller (see with_lock/2). Its holder was killed,
+  # holds the VM lock as well, and so does the caller (see with_vm_lock/1). Its holder was killed,
   # which skips the removal in with_file_lock/2, or an earlier VM with the same OS-level PID left
   # it, as after a container restart. The OS-level liveness check would always find this VM alive.
   defp validate_lock_file_and_proceed_accordingly(lock_path, os_pid_str) do
@@ -3839,8 +3964,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       Enum.any?(mfa_sets.copy_mfas, in_changed_module?)
   end
 
-  # Retries within itself, not with_lock/2: the VM lock is granted to its holder again, and the
-  # inner release would free the outer one.
+  # The caller holds the VM lock (see with_vm_lock/1). Retries within itself, not with_lock/2: the VM
+  # lock is granted to its holder again, and the inner release would free the outer one.
   defp with_file_lock(lock_path, fun) do
     lock_path
     |> Path.dirname()
@@ -3856,10 +3981,6 @@ defmodule Mix.Tasks.Compile.Hologram do
 
         try do
           fun.()
-        catch
-          kind, reason ->
-            maybe_remove_file(lock_path)
-            :erlang.raise(kind, reason, __STACKTRACE__)
         after
           maybe_remove_file(lock_path)
         end
@@ -3874,7 +3995,13 @@ defmodule Mix.Tasks.Compile.Hologram do
     end
   end
 
-  # Runs the given function while it holds the compiler lock, whose file is at the given path.
+  # Runs the given function while it holds the compiler lock: the VM lock, then the lock file at the
+  # given path.
+  defp with_lock(lock_path, fun) do
+    with_vm_lock(fn -> with_file_lock(lock_path, fun) end)
+  end
+
+  # Runs the given function while it holds the compiler's VM lock.
   #
   # The lock file keeps out compiles in other OS processes. Within this VM a VM lock keeps them out,
   # a :global lock on this node alone, taken before the file is touched and held until it is
@@ -3884,19 +4011,19 @@ defmodule Mix.Tasks.Compile.Hologram do
   # spellings of one path can't get two VM locks. Released on node() read again, since distribution
   # may have started or stopped meanwhile, which would make a release on the old node name a no-op.
   # Not re-entrant: the function must not take the same lock again.
-  defp with_lock(lock_path, fun) do
+  defp with_vm_lock(fun) do
     vm_lock_id = {{__MODULE__, :compiler}, self()}
 
     if :global.set_lock(vm_lock_id, [node()], 0) do
       try do
-        with_file_lock(lock_path, fun)
+        fun.()
       after
         :global.del_lock(vm_lock_id, [node()])
       end
     else
       Logger.info("Hologram: compiler already running, waiting...")
       :timer.sleep(1_000)
-      with_lock(lock_path, fun)
+      with_vm_lock(fun)
     end
   end
 

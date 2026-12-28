@@ -54,6 +54,7 @@ defmodule HologramSyncTests.Helpers do
     tables =
       Model.types()
       |> Enum.concat([RoleGrant])
+      |> Enum.uniq()
       |> Enum.map(&DB.table_name/1)
       |> Enum.concat([DB.join_table_name(Card, :tags)])
       |> Enum.map_join(", ", &~s("hologram_data"."#{&1}"))

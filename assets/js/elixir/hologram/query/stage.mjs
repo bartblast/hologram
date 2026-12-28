@@ -1634,6 +1634,116 @@ function structIncludeSpec(include) {
   );
 }
 
+// The opposite of termFromStruct: a term the stages here built as the boxed struct the server holds a
+// query in, or null for an object that holds other keys than a term's. A term holds neither a source
+// nor trust, so both keep their defaults. Values keep the form the term holds them in: a float for an
+// integer given for a float attribute, a datetime in UTC, a time with six fractional digits. The names
+// aren't checked again, since the stages did that, but reading a value's type raises for an entity
+// type the model doesn't hold.
+export function structFromTerm(term) {
+  if (
+    Object.keys(term).sort().join(",") !==
+    "cardinality,entity,filter,include,skip,sort,take"
+  ) {
+    return null;
+  }
+
+  const include = Object.entries(term.include).map(([name, subTerm]) => [
+    Type.atom(name),
+    subTerm === null ? Type.nil() : structFromTerm(subTerm),
+  ]);
+
+  if (include.some(([_name, subStruct]) => subStruct === null)) {
+    return null;
+  }
+
+  const sort = term.sort.map(([name, direction]) => [
+    Type.atom(name),
+    Type.atom(direction),
+  ]);
+
+  return Type.struct("Hologram.Query", [
+    [Type.atom("cardinality"), Type.atom(term.cardinality)],
+    [Type.atom("entity"), Type.alias(term.entity)],
+    [Type.atom("filter"), termClauses(term.filter, [term.entity])],
+    [Type.atom("include"), Type.map(include)],
+    [Type.atom("skip"), Model.boxValue(term.skip, "integer")],
+    [Type.atom("sort"), Type.keywordList(sort)],
+    [Type.atom("source"), Type.nil()],
+    [Type.atom("take"), Model.boxValue(term.take, "integer")],
+    [Type.atom("trust"), Type.boolean(false)],
+  ]);
+}
+
+// A term's clause as the server's struct holds it. The scope is the entity types of the rows its
+// names can read, nearest first, as when the clause was built.
+function termClause(clause, scope) {
+  if (Array.isArray(clause)) {
+    const [plainName, operator, operand] = clause;
+    const name = termName(plainName);
+
+    return Type.tuple([
+      name,
+      Type.atom(operator),
+      termOperand(operand, operator, name, scope),
+    ]);
+  }
+
+  if ("quantifier" in clause) {
+    const source = termName(clause.source);
+    const {entityType, hops} = sourceStart(scope, source);
+    const innerScope = [validateSource(hops, entityType), ...scope];
+
+    return Type.tuple([
+      Type.atom(clause.quantifier),
+      Type.tuple([source, termClauses(clause.filter, innerScope)]),
+    ]);
+  }
+
+  return Type.tuple([
+    Type.atom("or"),
+    Type.list(clause.or.map((alternative) => termClauses(alternative, scope))),
+  ]);
+}
+
+function termClauses(clauses, scope) {
+  return Type.list(clauses.map((clause) => termClause(clause, scope)));
+}
+
+// The opposite of nameValue and sourceValue.
+function termName(name) {
+  if (typeof name === "string") {
+    return Type.atom(name);
+  }
+
+  if (Array.isArray(name)) {
+    return Type.list(name.map((part) => Type.atom(part)));
+  }
+
+  return Type.tuple([
+    Type.atom("outer"),
+    Type.integer(name.outer),
+    termName(name.name),
+  ]);
+}
+
+// What a clause compares its name with: another attribute, or values of the name's own type.
+function termOperand(operand, operator, name, scope) {
+  if (
+    operand !== null &&
+    typeof operand === "object" &&
+    "attribute" in operand
+  ) {
+    return Type.tuple([Type.atom("attribute"), termName(operand.attribute)]);
+  }
+
+  const type = nameType(nameTypeOf(scope, name), name);
+
+  return MEMBERSHIP_OPERATORS.includes(operator)
+    ? Type.list(operand.map((value) => Model.boxValue(value, type)))
+    : Model.boxValue(operand, type);
+}
+
 function toTerm(query) {
   if (isQueryTerm(query)) {
     return query;

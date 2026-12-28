@@ -12,7 +12,7 @@ defineRuntimeGlobals();
 // The ports tested here are private, so they have no Elixir consistency tests.
 
 describe("Erlang_Zlib", () => {
-  const adler32 = Erlang_Zlib["_adler32/1"];
+  const adler32 = Erlang_Zlib["_adler32/2"];
   const deflate = Erlang_Zlib["_deflate/2"];
   const huffmanCodeLengths = Erlang_Zlib["_huffman_code_lengths/2"];
   const inflate = Erlang_Zlib["_inflate/2"];
@@ -29,20 +29,26 @@ describe("Erlang_Zlib", () => {
     });
   };
 
-  describe("_adler32/1", () => {
+  describe("_adler32/2", () => {
     it("no bytes", () => {
-      assert.equal(adler32(new Uint8Array()), 1);
+      assert.equal(adler32(new Uint8Array(), 1), 1);
     });
 
     it("short text", () => {
-      assert.equal(adler32(textBytes("Wikipedia")), 0x11e60398);
+      assert.equal(adler32(textBytes("Wikipedia"), 1), 0x11e60398);
+    });
+
+    it("start sum", () => {
+      const start = adler32(textBytes("Wiki"), 1);
+
+      assert.equal(adler32(textBytes("pedia"), start), 0x11e60398);
     });
 
     it("the highest bytes, over many chunks", () => {
       const bytes = new Uint8Array(100_000).fill(255);
       const stream = nodeZlib.deflateSync(bytes);
 
-      assert.equal(adler32(bytes), stream.readUInt32BE(stream.length - 4));
+      assert.equal(adler32(bytes, 1), stream.readUInt32BE(stream.length - 4));
     });
   });
 
@@ -466,7 +472,7 @@ describe("Erlang_Zlib", () => {
         .map((byte) => parseInt([...byte].reverse().join(""), 2));
 
       const checksum = new DataView(new ArrayBuffer(4));
-      checksum.setUint32(0, adler32(output));
+      checksum.setUint32(0, adler32(output, 1));
 
       return Uint8Array.from([
         ...HEADER,

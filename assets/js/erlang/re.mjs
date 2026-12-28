@@ -336,11 +336,40 @@ const Erlang_Re = {
         ]),
       ]);
 
-    // Validates the capture option and returns the capture kind, targets
-    // and type.
+    // The server reads a group name as bytes, up to the first zero byte. Returns
+    // null when the bytes aren't valid UTF-8, which can't match any group name.
+    const groupNameFromBinary = (binary) => {
+      const bytes = Bitstring.toBytes(binary);
+      const zeroIndex = bytes.indexOf(0);
+
+      return Bitstring.wellFormedText(
+        zeroIndex === -1
+          ? binary
+          : Bitstring.fromBytes(bytes.slice(0, zeroIndex)),
+      );
+    };
+
+    // The server reads a group name given as a list as iodata, not as char data
+    const groupNameFromList = (list) => {
+      if (Type.isEmptyList(list)) raiseArgumentError();
+
+      let binary;
+
+      try {
+        binary = Erlang["iolist_to_binary/1"](list);
+      } catch (error) {
+        if (HologramBoxedError.isError(error)) raiseArgumentError();
+
+        throw error;
+      }
+
+      return groupNameFromBinary(binary);
+    };
+
+    // Validates the capture option, except the elements of a capture list, and
+    // returns the capture kind and type.
     const parseCaptureSpec = () => {
       let captureKind = "all";
-      let captureTargets = null;
       let captureType = "index";
 
       if (captureOption !== null) {
@@ -355,6 +384,16 @@ const Erlang_Re = {
           }
 
           captureType = Type.atomToString(typeTerm);
+        } else if (isGlobal || usesUnicodeWrapper()) {
+          // OTP's wrappers in re.erl keep the type an earlier capture option
+          // gave, while the BIF looks at the last capture option alone. A bad
+          // type kept this way counts as index.
+          captureType =
+            givenCaptureType !== null &&
+            Type.isAtom(givenCaptureType) &&
+            CAPTURE_TYPE_ATOMS.has(Type.atomToString(givenCaptureType))
+              ? Type.atomToString(givenCaptureType)
+              : "index";
         }
 
         const valueSpec = Type.tupleGet(captureOption, 1);
@@ -364,48 +403,54 @@ const Erlang_Re = {
           CAPTURE_KIND_ATOMS.has(Type.atomToString(valueSpec))
         ) {
           captureKind = Type.atomToString(valueSpec);
-        } else if (Type.isProperList(valueSpec)) {
+        } else if (Type.isList(valueSpec)) {
           captureKind = "explicit";
-
-          captureTargets = Array.from(Type.listItems(valueSpec), (element) => {
-            if (Type.isInteger(element)) {
-              const number = Type.integerToBigInt(element);
-
-              if (number < 0n || number > MAX_INT32) {
-                raiseArgumentError();
-              }
-
-              return {number: Type.integerToNumber(element)};
-            }
-
-            if (Type.isAtom(element)) {
-              return {name: Type.atomToString(element)};
-            }
-
-            if (Type.isBitstring(element)) {
-              if (!Type.isBinary(element)) raiseArgumentError();
-
-              // An invalid UTF-8 name can't match any group name, which makes
-              // it an unset capture rather than an error
-              return {name: Bitstring.wellFormedText(element)};
-            }
-
-            if (Type.isList(element)) {
-              const name = ERTS.regex.charDataToText(element);
-
-              if (name === null) raiseArgumentError();
-
-              return {name};
-            }
-
-            raiseArgumentError();
-          });
         } else {
           raiseArgumentError();
         }
       }
 
-      return {captureKind, captureTargets, captureType};
+      return {captureKind, captureType};
+    };
+
+    // Validates the elements of a capture list and returns the group each one
+    // names.
+    const parseCaptureTargets = () => {
+      const valueSpec = Type.tupleGet(captureOption, 1);
+
+      if (!Type.isProperList(valueSpec)) raiseArgumentError();
+
+      return Array.from(Type.listItems(valueSpec), (element) => {
+        if (Type.isInteger(element)) {
+          const number = Type.integerToBigInt(element);
+
+          if (number < 0n || number > MAX_INT32) {
+            raiseArgumentError();
+          }
+
+          return {number: Type.integerToNumber(element)};
+        }
+
+        if (Type.isAtom(element)) {
+          const binary = Type.bitstring(Type.atomToString(element));
+
+          return {name: groupNameFromBinary(binary)};
+        }
+
+        if (Type.isBitstring(element)) {
+          if (!Type.isBinary(element)) raiseArgumentError();
+
+          // An invalid UTF-8 name can't match any group name, which makes
+          // it an unset capture rather than an error
+          return {name: groupNameFromBinary(element)};
+        }
+
+        if (Type.isList(element)) {
+          return {name: groupNameFromList(element)};
+        }
+
+        raiseArgumentError();
+      });
     };
 
     // Tells whether the last newline or bsr option given differs from what the
@@ -425,7 +470,8 @@ const Erlang_Re = {
     };
 
     // Parses the :re.run options list. Later occurrences win for the capture,
-    // offset and limit options. optionsValid turns false on the first invalid
+    // offset and limit options. givenCaptureType is the type term of the last
+    // capture option that has one. optionsValid turns false on the first invalid
     // option.
     const parseRunOptions = () => {
       const acc = {
@@ -444,6 +490,7 @@ const Erlang_Re = {
 
       let captureOption = null;
       let compileOnlyOptionUsed = false;
+      let givenCaptureType = null;
       let isGlobal = false;
 
       const limitOptions = {
@@ -485,6 +532,9 @@ const Erlang_Re = {
           // The last capture option wins
           if (isCapture) {
             captureOption = option;
+
+            if (tupleSize === 3) givenCaptureType = Type.tupleGet(option, 2);
+
             continue;
           }
 
@@ -553,6 +603,7 @@ const Erlang_Re = {
         acc,
         captureOption,
         compileOnlyOptionUsed,
+        givenCaptureType,
         isGlobal,
         limitOptions,
         offsetOption,
@@ -743,6 +794,12 @@ const Erlang_Re = {
           capture !== null &&
           capture.end < capture.start
         ) {
+          // Without the unicode option the server reads a list capture with
+          // binary_to_list/3, which raises badarg
+          if (captureType === "list" && !entry.unicodeOption) {
+            raiseArgumentError();
+          }
+
           Interpreter.raiseMatchError(Type.bitstring(subjectText));
         }
 
@@ -795,6 +852,17 @@ const Erlang_Re = {
           case "list": {
             if (capture === null || capture.end === capture.start) {
               return Type.list();
+            }
+
+            // The server gives characters only with the unicode option, not
+            // when a UTF verb alone turns unicode mode on
+            if (entry.unicode && !entry.unicodeOption) {
+              const bytes = subjectUtf8Bytes().slice(
+                toByteOffset(capture.start),
+                toByteOffset(capture.end),
+              );
+
+              return Type.list(Array.from(bytes, (byte) => Type.integer(byte)));
             }
 
             // The server gives the list through
@@ -899,6 +967,7 @@ const Erlang_Re = {
       acc,
       captureOption,
       compileOnlyOptionUsed,
+      givenCaptureType,
       isGlobal,
       limitOptions,
       offsetOption,
@@ -989,12 +1058,12 @@ const Erlang_Re = {
 
     // Compile options don't apply to an already compiled pattern. The newline
     // and bsr options are allowed when they don't change what the pattern was
-    // compiled with.
+    // compiled with, which a global run checks later, at the match.
     if (
       registryEntry !== null &&
       (compileOnlyOptionUsed ||
         acc.unicodeOption ||
-        newlineOrBsrChanged(registryEntry.compiled))
+        (!isGlobal && newlineOrBsrChanged(registryEntry.compiled)))
     ) {
       raiseArgumentError();
     }
@@ -1047,7 +1116,8 @@ const Erlang_Re = {
     // The spec content is validated before matching, so an invalid spec
     // raises even when the subject wouldn't match. The server doesn't always
     // raise for an invalid capture type in a global run or in the urun wrapper.
-    const {captureKind, captureTargets, captureType} = parseCaptureSpec();
+    // The elements of a capture list are validated after the start position.
+    const {captureKind, captureType} = parseCaptureSpec();
 
     // PCRE2 stores the name table sorted by the byte order of the names
     const sortedNames =
@@ -1075,6 +1145,15 @@ const Erlang_Re = {
 
     if (startPosition === null) return Type.atom("nomatch");
 
+    // The server looks at the elements of a capture list only when it runs the
+    // match, which a global run doesn't do for an offset beyond the subject
+    const captureTargets =
+      captureKind === "explicit" ? parseCaptureTargets() : null;
+
+    // A global run compiles a raw pattern first and then matches it with the same
+    // options, so a newline or bsr option that a verb beats raises here too
+    if (isGlobal && newlineOrBsrChanged(entry.compiled)) raiseArgumentError();
+
     // --- Match ---
 
     const engineRunOpts = {
@@ -1089,6 +1168,8 @@ const Erlang_Re = {
       reportErrors: reportErrors,
       selectCaptures: selectCaptures,
       startPosition: startPosition,
+      // The server looks only at the unicode option here, not at a UTF verb
+      stepsByByte: entry.unicode && !entry.unicodeOption,
     };
 
     const outcome = isGlobal

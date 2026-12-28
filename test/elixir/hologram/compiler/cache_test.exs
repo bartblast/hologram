@@ -37,6 +37,7 @@ defmodule Hologram.Compiler.CacheTest do
               line: 4,
               mfa: {Module2, :template, 0},
               root: Module1,
+              start: Module1,
               steps: [{:filter, [[a: {:==, %Placeholder{name: :a}}]], 4}]
             }
           ],

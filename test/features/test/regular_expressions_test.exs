@@ -12,6 +12,21 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     )
   end
 
+  feature "client run options", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='client run options']"))
+    |> assert_text(
+      css("#result"),
+      inspect([
+        {:match, [[~c"a"]]},
+        {:match, [{0, 2}]},
+        "argument error",
+        :nomatch
+      ])
+    )
+  end
+
   feature "client-sent regex", %{session: session} do
     session
     |> visit(RegularExpressionsPage)
@@ -24,6 +39,21 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> visit(RegularExpressionsPage)
     |> click(css("button[id='dynamic compilation']"))
     |> assert_text(css("#result"), inspect(["bb"]))
+  end
+
+  feature "empty matches inside a character", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='empty matches inside a character']"))
+    |> assert_text(
+      css("#result"),
+      inspect([
+        ["", <<195>>, <<169>>, "a", ""],
+        ["", <<195>>, <<169>>, "a", ""],
+        [[{0, 0}]],
+        [[{0, 0}]]
+      ])
+    )
   end
 
   feature "escapes and group references", %{session: session} do
@@ -50,6 +80,32 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> visit(RegularExpressionsPage)
     |> click(css("button[id='initial state regex']"))
     |> assert_text(css("#result"), inspect(["iij"]))
+  end
+
+  feature "inline case changes", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='inline case changes']"))
+    |> assert_text(
+      css("#result"),
+      inspect([["FOO"], [".JPG", "JPG"], ["xB", "B"], ["a"]])
+    )
+  end
+
+  feature "long texts", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='long texts']"))
+    |> assert_text(
+      css("#result"),
+      inspect([
+        [{0, 1_000}],
+        [{0, 1_001}, {999, 1}],
+        [{0, 3_000}, {2_997, 3}],
+        [{0, 1_002}, {0, 1_002}],
+        [{0, 2_000}, {0, 2_000}]
+      ])
+    )
   end
 
   feature "match operator", %{session: session} do

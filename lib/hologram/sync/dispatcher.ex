@@ -110,7 +110,7 @@ defmodule Hologram.Sync.Dispatcher do
 
   `:rotate_sync_tokens_digest` changes the digest of the sync tokens once a loss is found under the
   one read last, `Hologram.DB.Oplog.rotate_sync_tokens_digest/1` unless given. Tests give their own
-  to have it fail.
+  to have it fail or to run it in the test's transaction.
 
   `:read_edge` names a `Hologram.Sync.ReadEdge` process keeping how far the log has been read,
   which is what a dispatcher put there before this one started resumes from - a restart that began

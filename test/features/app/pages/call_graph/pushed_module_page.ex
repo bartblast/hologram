@@ -38,6 +38,7 @@ defmodule HologramFeatureTests.CallGraph.PushedModulePage do
 
   def command(:load, _params, server) do
     # See UnnamedModulePage.init/3 for the loading and the atom.
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
     module = String.to_atom("Elixir.HologramFeatureTests.UnnamedStructFixture")
     Code.ensure_loaded!(module)
 

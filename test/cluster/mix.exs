@@ -11,6 +11,27 @@ defmodule HologramClusterTests.MixProject do
     ]
   end
 
+  # With NEXT_BUILD set, the app is built as its newer version, the one test/deploy_test.exs deploys:
+  # the files in next/app are added to the ones in app, or replace those at the same path there.
+  defp app_paths do
+    if System.get_env("NEXT_BUILD") do
+      replaced =
+        "next/app/**/*.ex"
+        |> Path.wildcard()
+        |> Enum.map(&Path.relative_to(&1, "next"))
+
+      kept =
+        "app/**/*.ex"
+        |> Path.wildcard()
+        |> Enum.reject(&(&1 in replaced or String.starts_with?(&1, "app/migrations/")))
+
+      # Hologram refuses a build whose paths don't have the migrations folder itself.
+      ["app/migrations", "next/app" | kept]
+    else
+      ["app"]
+    end
+  end
+
   def application do
     [
       mod: {HologramClusterTests.Application, []},
@@ -33,11 +54,11 @@ defmodule HologramClusterTests.MixProject do
   end
 
   defp elixirc_paths(:test) do
-    ["app", "lib", "test/support"]
+    ["lib", "test/support" | app_paths()]
   end
 
   defp elixirc_paths(_env) do
-    ["app", "lib"]
+    ["lib" | app_paths()]
   end
 
   def project do

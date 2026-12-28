@@ -32,10 +32,11 @@ defmodule Hologram.Compiler.Transformer do
   @spec transform(AST.t(), Context.t()) :: IR.t()
   def transform(ast, context)
 
-  def transform({{:., _meta_2, [function]}, _meta_1, args}, context) do
+  def transform({{:., _meta_2, [function]}, meta_1, args}, context) do
     %IR.AnonymousFunctionCall{
       function: transform(function, context),
-      args: transform_list(args, context)
+      args: transform_list(args, context),
+      line: meta_1[:line]
     }
   end
 
@@ -262,21 +263,21 @@ defmodule Hologram.Compiler.Transformer do
   end
 
   def transform(
-        {marker, _meta_1, [{:when, _meta_2, [{name, _meta_3, params}, guards]}, [do: body]]},
+        {marker, meta_1, [{:when, _meta_2, [{name, _meta_3, params}, guards]}, [do: body]]},
         context
       )
       when marker in [:def, :defp] do
-    transform_function_definition(marker, name, params, guards, body, context)
+    transform_function_definition(marker, name, params, guards, body, meta_1, context)
   end
 
-  def transform({marker, _meta_1, [{name, _meta_2, params}, [do: body]]}, context)
+  def transform({marker, meta_1, [{name, _meta_2, params}, [do: body]]}, context)
       when marker in [:def, :defp] and (is_list(params) or is_nil(params)) do
-    transform_function_definition(marker, name, List.wrap(params), nil, body, context)
+    transform_function_definition(marker, name, List.wrap(params), nil, body, meta_1, context)
   end
 
-  def transform({marker, _meta_1, [{name, _meta_2, module}, [do: body]]}, context)
+  def transform({marker, meta_1, [{name, _meta_2, module}, [do: body]]}, context)
       when marker in [:def, :defp] and is_atom(module) do
-    transform_function_definition(marker, name, [], nil, body, context)
+    transform_function_definition(marker, name, [], nil, body, meta_1, context)
   end
 
   def transform(value, _context) when is_integer(value) do
@@ -849,7 +850,7 @@ defmodule Hologram.Compiler.Transformer do
     transform(ast, context)
   end
 
-  defp transform_function_definition(marker, name, params, guards, body, context) do
+  defp transform_function_definition(marker, name, params, guards, body, meta, context) do
     visibility =
       if marker == :def do
         :public
@@ -875,6 +876,7 @@ defmodule Hologram.Compiler.Transformer do
         params: params_ir,
         guards: guards_ir,
         body: transform(body, context),
+        line: meta[:line],
         blame: ClauseBlame.build(params, guards_asts)
       }
     }

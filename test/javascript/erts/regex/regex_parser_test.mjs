@@ -1894,6 +1894,7 @@ describe("RegexParser", () => {
         assert.deepStrictEqual(
           RegexParser.parse("a[[:<:]]?b"),
           concat(
+            needed("b"),
             lit("a"),
             {type: "anchor", kind: "wordBoundary"},
             quant(0, 1, "greedy", {
@@ -4319,8 +4320,8 @@ describe("RegexParser", () => {
     describe("start options", () => {
       it("parses option verb", () => {
         assert.deepEqual(
-          RegexParser.parse("(*UTF)a"),
-          concat({type: "startOption", name: "UTF", value: null}, lit("a")),
+          RegexParser.parse("(*UCP)a"),
+          concat({type: "startOption", name: "UCP", value: null}, lit("a")),
         );
       });
 
@@ -4328,6 +4329,7 @@ describe("RegexParser", () => {
         assert.deepEqual(
           RegexParser.parse("(*UTF)(*UCP)a"),
           concat(
+            {type: "startOption", name: "skipsTornStart", value: null},
             {type: "startOption", name: "UTF", value: null},
             {type: "startOption", name: "UCP", value: null},
             lit("a"),
@@ -4372,6 +4374,39 @@ describe("RegexParser", () => {
             {type: "startOption", name: "skipsStartInsideCrlf", value: null},
             {type: "startOption", name: "UTF", value: null},
           ],
+        );
+      });
+
+      it("puts the skipped starts of a pattern with a UTF verb in front", () => {
+        for (const name of ["UTF", "UTF8"]) {
+          assert.deepEqual(
+            RegexParser.parse(`(*${name})a`),
+            concat(
+              {type: "startOption", name: "skipsTornStart", value: null},
+              {type: "startOption", name: name, value: null},
+              lit("a"),
+            ),
+          );
+        }
+      });
+
+      it("doesn't put the skipped starts in front with only the unicode option", () => {
+        assert.deepEqual(RegexParser.parse("a", {unicode: true}), lit("a"));
+      });
+
+      it("doesn't put the skipped starts in front when a match can start with anything", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*UTF)x*"),
+          concat(
+            {type: "startOption", name: "UTF", value: null},
+            {
+              type: "quantifier",
+              min: 0,
+              max: null,
+              mode: "greedy",
+              item: lit("x"),
+            },
+          ),
         );
       });
 
@@ -4438,7 +4473,11 @@ describe("RegexParser", () => {
       it("parses UTF8 alias", () => {
         assert.deepEqual(
           RegexParser.parse("(*UTF8)a"),
-          concat({type: "startOption", name: "UTF8", value: null}, lit("a")),
+          concat(
+            {type: "startOption", name: "skipsTornStart", value: null},
+            {type: "startOption", name: "UTF8", value: null},
+            lit("a"),
+          ),
         );
       });
 
@@ -4473,6 +4512,7 @@ describe("RegexParser", () => {
         assert.deepEqual(
           RegexParser.parse("(*UTF)\\x{100}"),
           concat(
+            {type: "startOption", name: "skipsTornStart", value: null},
             {type: "startOption", name: "UTF", value: null},
             {type: "literal", codePoint: 256},
           ),
@@ -4483,6 +4523,7 @@ describe("RegexParser", () => {
         assert.deepEqual(
           RegexParser.parse("(*UTF)a|b"),
           concat(
+            {type: "startOption", name: "skipsTornStart", value: null},
             {type: "startOption", name: "UTF", value: null},
             {type: "alternation", branches: [lit("a"), lit("b")]},
           ),

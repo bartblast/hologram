@@ -9,7 +9,7 @@ defmodule Hologram.Realtime.SSE.Adapters.Passive do
   @behaviour Hologram.Realtime.SSE.Adapter
 
   @impl Hologram.Realtime.SSE.Adapter
-  def handle_message(_message), do: :ignore
+  def handle_message(conn, _message), do: {:cont, conn}
 
   @impl Hologram.Realtime.SSE.Adapter
   def watch(_conn), do: :ok

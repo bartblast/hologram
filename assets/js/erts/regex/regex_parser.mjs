@@ -5,6 +5,7 @@
 import {autoPossessify} from "./regex_auto_possessifier.mjs";
 import {putCrlfStarts} from "./regex_crlf_starts.mjs";
 import {ERTS} from "./regex_deps.mjs";
+import {putLaterCharacter} from "./regex_later_character.mjs";
 import {putLookbehindCaptures} from "./regex_lookbehind_captures.mjs";
 import {putMinimumLength} from "./regex_minimum_length.mjs";
 import {putNeededCharacter} from "./regex_needed_character.mjs";
@@ -301,6 +302,7 @@ export default class RegexParser {
   #hasAtomicGroup = false;
   #hasBranchReset = false;
   #hasSingleByte = false;
+  #hasUtfVerb = false;
   #kViolationPosition = null;
   #lookaroundDepth = 0;
   #lookbehindBranchCount = 0;
@@ -345,9 +347,13 @@ export default class RegexParser {
           })
         : crlfAst;
 
-    const ast = hasTornStarts
-      ? putTornStarts(measuredAst, opts, settings)
-      : measuredAst;
+    // With a UTF verb a global run can step into a character also without \C, see
+    // RegexEngine.matchGlobal(). The parser can't tell whether the unicode option is given too,
+    // when no step does that, and then the setting has no effect.
+    const ast =
+      hasTornStarts || parser.#hasUtfVerb
+        ? putTornStarts(measuredAst, opts, settings)
+        : measuredAst;
 
     parser.#autoPossessify(ast, opts);
 
@@ -357,7 +363,11 @@ export default class RegexParser {
         ? putLookbehindCaptures(ast, opts)
         : ast;
 
-    return putNeededCharacter(markedAst, opts);
+    return putLaterCharacter(
+      putNeededCharacter(markedAst, opts),
+      opts,
+      settings,
+    );
   }
 
   constructor(source, opts = {}) {
@@ -2174,7 +2184,11 @@ export default class RegexParser {
     for (const {name, value, endPosition} of scanStartOptions(this.#source)) {
       this.#position = endPosition;
 
-      if (name === "UTF" || name === "UTF8") this.#unicode = true;
+      if (name === "UTF" || name === "UTF8") {
+        this.#hasUtfVerb = true;
+        this.#unicode = true;
+      }
+
       if (name === "UCP") this.#ucp = true;
 
       // The last newline verb wins, also over the compile option

@@ -417,14 +417,14 @@ const Erlang_Erl_Erts_Errors = {
       return Type.isAtom(term) ? "" : "not a pid or an atom";
     };
 
-    const mustBeOperation = (term) => {
+    const mustBeUint32 = (term) => {
       if (!Type.isInteger(term)) {
         return "not_integer";
       }
 
-      const operation = Type.integerToBigInt(term);
+      const value = Type.integerToBigInt(term);
 
-      return operation >= 0n && operation < 2n ** 32n ? "" : "range";
+      return value >= 0n && value < 2n ** 32n ? "" : "range";
     };
 
     // Mirrors the name check of OTP's register clause.
@@ -528,6 +528,28 @@ const Erlang_Erl_Erts_Errors = {
       case "round":
       case "trunc":
         return ["not_number"];
+
+      case "adler32":
+      case "crc32": {
+        if (args?.length === 1) {
+          return ["not_iodata"];
+        }
+
+        return args?.length === 2
+          ? [mustBeUint32(args[0]), mustBeIodata(args[1])]
+          : [];
+      }
+
+      // A size of 2^32 or more gets no message on the BEAM either.
+      case "adler32_combine":
+      case "crc32_combine":
+        return args?.length === 3
+          ? [
+              mustBeUint32(args[0]),
+              mustBeUint32(args[1]),
+              mustBeNonNegInt(args[2]),
+            ]
+          : [];
 
       case "alias":
         return args?.length === 1 ? [mustBeOptionList(args[0])] : [];
@@ -1244,7 +1266,7 @@ const Erlang_Erl_Erts_Errors = {
 
       case "port_call":
         return args?.length === 3
-          ? [mustBeLocalPort(args[0]), mustBeOperation(args[1])]
+          ? [mustBeLocalPort(args[0]), mustBeUint32(args[1])]
           : [];
 
       case "port_close":
@@ -1271,7 +1293,7 @@ const Erlang_Erl_Erts_Errors = {
         return args?.length === 3
           ? [
               mustBeLocalPort(args[0]),
-              mustBeOperation(args[1]),
+              mustBeUint32(args[1]),
               mustBeIodata(args[2]),
             ]
           : [];

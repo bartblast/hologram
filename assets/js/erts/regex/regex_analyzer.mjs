@@ -2,7 +2,7 @@
 
 "use strict";
 
-import {startOptions} from "./regex_options.mjs";
+import {applyOptionSetting, startOptions} from "./regex_options.mjs";
 import {isCompoundUnicodeProperty} from "./regex_unicode_properties.mjs";
 
 // POSIX classes whose ASCII set contains a simple-fold target of U+017F or
@@ -18,6 +18,38 @@ const FOLD_SENSITIVE_POSIX_NAMES = new Set([
   "upper",
   "word",
 ]);
+
+// Returns true when the whole pattern is matched caselessly, false when none of
+// it is, and null when that changes inside the pattern. The option settings that
+// open the pattern count for all of it, but not when they open a top-level
+// branch, like in (?i)a|b, which only the interpreter matches.
+export function patternCaseless(ast, opts) {
+  const items = ast.type === "concatenation" ? ast.items : [ast];
+
+  let caseless = opts.caseless === true;
+  let isLeading = true;
+  let isMixed = false;
+
+  for (const item of items) {
+    if (isLeading && item.type === "optionSetting") {
+      caseless = applyOptionSetting({caseless}, item).caseless;
+      continue;
+    }
+
+    if (item.type !== "startOption") isLeading = false;
+
+    walkAst(item, (node) => {
+      if (
+        (node.type === "optionSetting" || node.type === "optionGroup") &&
+        applyOptionSetting({caseless}, node).caseless !== caseless
+      ) {
+        isMixed = true;
+      }
+    });
+  }
+
+  return isMixed ? null : caseless;
+}
 
 // Resolves a reference by group number or name to its group numbers.
 // A name maps to multiple numbers with dupnames, and an unknown name maps
@@ -131,15 +163,17 @@ export default class RegexAnalyzer {
 
     // A backreference that can be reached with its group unset, in PCRE2 or
     // in a lookbehind that JS reads backward, matches differently in JS
-    // (empty match) than in PCRE2 (failure)
-    if ($.#hasUnsafeBackreference(ast, groupMap)) return "interpreted";
+    // (empty match) than in PCRE2 (failure). A caseless one needs the i flag,
+    // which a pattern that changes the case mode inside can't have
+    if ($.#hasUnsafeBackreference(ast, groupMap, opts)) return "interpreted";
 
     return "native";
   }
 
   // Returns the set of group numbers that have definitely participated after
   // the node matches, flagging backreferences that can be reached with their
-  // group unset. JS matches the items of a lookbehind from right to left and
+  // group unset and, in a pattern that changes the case mode inside, caseless
+  // ones. JS matches the items of a lookbehind from right to left and
   // PCRE2 from left to right, so there a group is definite for the items after
   // the whole concatenation, not for the other items in it. A lookahead inside
   // a lookbehind is matched from left to right in both.
@@ -162,7 +196,6 @@ export default class RegexAnalyzer {
 
       case "atomicGroup":
       case "nonCapturingGroup":
-      case "optionGroup":
       case "scriptRun":
         return $.#collectDefiniteGroups(
           node.content,
@@ -174,16 +207,26 @@ export default class RegexAnalyzer {
       case "backreference": {
         const numbers = resolveGroupNumbers(node, groupMap.names);
 
-        if (!numbers.every((n) => definite.has(n))) state.unsafe = true;
+        if (
+          (state.isMixed && state.caseless) ||
+          !numbers.every((n) => definite.has(n))
+        ) {
+          state.unsafe = true;
+        }
 
         return definite;
       }
 
       case "concatenation": {
-        if (state.backward) {
-          const after = new Set(definite);
+        const outerCaseless = state.caseless;
+        let after = definite;
 
-          for (const item of node.items) {
+        for (const item of node.items) {
+          // Applies to the items after it. One that is alone in its group
+          // applies to nothing.
+          if (item.type === "optionSetting") {
+            state.caseless = applyOptionSetting(state, item).caseless;
+          } else if (state.backward) {
             const inner = $.#collectDefiniteGroups(
               item,
               new Set(definite),
@@ -191,19 +234,15 @@ export default class RegexAnalyzer {
               state,
             );
 
-            for (const number of inner) after.add(number);
+            after = new Set([...after, ...inner]);
+          } else {
+            after = $.#collectDefiniteGroups(item, after, groupMap, state);
           }
-
-          return after;
         }
 
-        let current = definite;
+        state.caseless = outerCaseless;
 
-        for (const item of node.items) {
-          current = $.#collectDefiniteGroups(item, current, groupMap, state);
-        }
-
-        return current;
+        return after;
       }
 
       case "group": {
@@ -233,6 +272,22 @@ export default class RegexAnalyzer {
         state.backward = outerBackward;
 
         return node.negated ? definite : inner;
+      }
+
+      case "optionGroup": {
+        const outerCaseless = state.caseless;
+        state.caseless = applyOptionSetting(state, node).caseless;
+
+        const after = $.#collectDefiniteGroups(
+          node.content,
+          definite,
+          groupMap,
+          state,
+        );
+
+        state.caseless = outerCaseless;
+
+        return after;
       }
 
       case "quantifier": {
@@ -334,8 +389,13 @@ export default class RegexAnalyzer {
     return found;
   }
 
-  static #hasUnsafeBackreference(ast, groupMap) {
-    const state = {backward: false, unsafe: false};
+  static #hasUnsafeBackreference(ast, groupMap, opts) {
+    const state = {
+      backward: false,
+      caseless: opts.caseless === true,
+      isMixed: patternCaseless(ast, opts) === null,
+      unsafe: false,
+    };
 
     $.#collectDefiniteGroups(ast, new Set(), groupMap, state);
 
