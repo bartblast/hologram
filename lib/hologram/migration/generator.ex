@@ -980,7 +980,6 @@ defmodule Hologram.Migration.Generator do
   # The entity type blocks: the ones that neither ask for a fill nor are read by one, what goes
   # above the fills of the others, and the rest of those others, in the order they're written in.
   defp entity_blocks(plan) do
-    create_types = for {:create, target} <- all_move_ends(plan.questions), do: target
     read_types = read_types(plan)
     lifted_ops = Map.get(plan, :lifted_ops, [])
 
@@ -1008,7 +1007,7 @@ defmodule Hologram.Migration.Generator do
         asks_fill?(questions) or entity_type in read_types
       end)
 
-    splits = Enum.map(late_blocks, &split_early(&1, create_types, lifted_ops))
+    splits = Enum.map(late_blocks, &split_early(&1, lifted_ops))
     early_blocks = for {block, _late} <- splits, not empty_block?(block), do: block
     fill_blocks = for {_early, block} <- splits, not empty_block?(block), do: block
 
@@ -1075,18 +1074,12 @@ defmodule Hologram.Migration.Generator do
   # the others stay, since its own backfill can read what a retarget, a delete or a to-one turning
   # into a to-many takes away. In one that's only read no suggested path reads what these take away,
   # as it goes through the asking type's own to-ones, so its relationship deletes and its to-manies
-  # go too, with the key deletes they need. A retarget making a to-one optional goes only when a
-  # suggested create adds rows of the type: nothing else gains from it, and a path the developer
-  # writes can read through the old target. One leaving the to-one required stays, as no create
-  # gains from it going up.
+  # go too, with the key deletes they need. A retarget stays unless it's lifted, as a path the
+  # developer writes can read through the old target.
   # What a withheld key names waits for the answer deleting the key.
-  defp split_early({:block, entity_type, ops, questions}, create_types, lifted_ops) do
+  defp split_early({:block, entity_type, ops, questions}, lifted_ops) do
     {relaxations, kept_ops} = Enum.split_with(ops, &(relaxes?(&1) or &1 in lifted_ops))
-    created_into? = entity_type in create_types
-
-    movable_ops =
-      if asks_fill?(questions), do: [], else: movable_ops(kept_ops, questions, created_into?)
-
+    movable_ops = if asks_fill?(questions), do: [], else: movable_ops(kept_ops, questions)
     {moved_ops, late_ops} = split_with_keys(kept_ops, movable_ops)
 
     {
@@ -1095,7 +1088,7 @@ defmodule Hologram.Migration.Generator do
     }
   end
 
-  defp movable_ops(ops, questions, created_into?) do
+  defp movable_ops(ops, questions) do
     withheld_fields =
       for question <- questions,
           %{op: :delete_unique, fields: fields} <- question.withheld_ops,
@@ -1103,17 +1096,15 @@ defmodule Hologram.Migration.Generator do
           do: field
 
     Enum.filter(ops, fn op ->
-      (op.op == :delete_relationship or widens?(op) or
-         (created_into? and retargets_to_optional?(op))) and
-        op.name not in withheld_fields
+      (op.op == :delete_relationship or widens?(op)) and op.name not in withheld_fields
     end)
   end
 
   # A change making an attribute optional and nothing else, or a to-one, whatever else it changes
   # but its type. A create above it would have to give the member. An attribute changing something
   # else in the same line stays in its block, unless a suggested create needs it lifted, which
-  # lift_requirements/3 finds. A retarget isn't one, an optional one included: the block's own
-  # backfill can read through the old target.
+  # lift_requirements/3 finds. A retarget isn't one, an optional one included: a backfill can read
+  # through the old target.
   defp relaxes?(%{op: :update_attribute, changes: [optional: true]}), do: true
 
   defp relaxes?(%{op: :update_relationship, changes: changes}) do
@@ -1121,12 +1112,6 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp relaxes?(_op), do: false
-
-  defp retargets_to_optional?(%{op: :update_relationship, changes: changes}) do
-    Keyword.get(changes, :optional) == true and Keyword.has_key?(changes, :type)
-  end
-
-  defp retargets_to_optional?(_op), do: false
 
   # An answer about roles can delete one that a surviving role stops extending, and the replay
   # refuses the delete of a role still extended, so the ops changing what a role extends go above
@@ -1180,20 +1165,21 @@ defmodule Hologram.Migration.Generator do
   # or gives it a nil. When the target's block comes below the block asking for the create, what
   # the final model lets the create leave out, or give a nil, is written above it: the whole line,
   # or an added optional: true, with the rest of the change staying in place, so any backfill
-  # still reads the old values. The ops to go above are put in the plan's :lifted_ops. Lifting can
-  # empty a block, which can change the order of the others, and it can make a create below give a
-  # nil, so it repeats until there's nothing more to lift.
+  # still reads the old values. A to-one the create gives needs its new target above it, so there a
+  # retarget making it optional goes whole. The ops to go above are put in the plan's :lifted_ops.
+  # Lifting can empty a block, which can change the order of the others, and it can make a create
+  # below give a nil, so it repeats until there's nothing more to lift.
   defp lift_requirements(plan, replayed, current_model) do
     models = {replayed, current_model}
     lifted_members = for op <- Map.get(plan, :lifted_ops, []), do: {op.entity_type, op.name}
     nil_members = lifted_optional_members(plan)
 
     lifts =
-      for {_entity_type, ops, creates} <- blocks_below_creates(plan),
+      for {ops, creates, asks_fill?} <- blocks_below_creates(plan),
           op <- ops,
           {op.entity_type, op[:name]} not in lifted_members,
-          reason = lift_reason(op, creates, nil_members, models),
-          do: {op, lift(op, models), reason}
+          lift = find_lift(op, creates, asks_fill?, nil_members, models),
+          do: lift
 
     if lifts == [] do
       note_nil_reads(plan, nil_members, models)
@@ -1211,8 +1197,27 @@ defmodule Hologram.Migration.Generator do
         do: {op.entity_type, op.name}
   end
 
-  # The type and ops of each block written with the fills, with the creates suggested above it that
-  # add rows of its type, each as the type asking for it and the move.
+  # The op with what lifting it makes of it and why, or nil when it stays in place. A retarget going
+  # up whole gets no reason, as no line is added for it. In a block asking a fill it isn't lifted for
+  # a create giving its to-one, since the block's own backfill can read through the old target.
+  defp find_lift(op, creates, asks_fill?, nil_members, models) do
+    if not asks_fill? and retargets_to_optional?(op) and Enum.any?(creates, &gives?(&1, op)) do
+      {op, {op, []}, nil}
+    else
+      reason = lift_reason(op, creates, nil_members, models)
+
+      reason && {op, lift(op, models), reason}
+    end
+  end
+
+  defp retargets_to_optional?(%{op: :update_relationship, changes: changes}) do
+    changes[:optional] == true and Keyword.has_key?(changes, :type)
+  end
+
+  defp retargets_to_optional?(_op), do: false
+
+  # The ops of each block written with the fills, with the creates suggested above it that add rows
+  # of its type, each as the type asking for it and the move, and whether the block asks a fill.
   defp blocks_below_creates(plan) do
     # A question about a delete is written in place of its op, so it takes no part in the order.
     questions = Enum.reject(plan.questions, &(&1.kind == :delete))
@@ -1227,7 +1232,7 @@ defmodule Hologram.Migration.Generator do
 
         above = Enum.filter(creates, fn {_source, move} -> move.target == entity_type end)
 
-        {{entity_type, ops, above}, own_creates ++ creates}
+        {{ops, above, asks_fill?(questions)}, own_creates ++ creates}
       end)
 
     blocks

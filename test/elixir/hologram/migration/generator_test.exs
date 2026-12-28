@@ -953,6 +953,19 @@ defmodule Hologram.Migration.GeneratorTest do
          "    delete_relationship :place\n    delete_attribute :n"}
     ]
 
+    # Zone's to-one turns to Carrier, so the create of its rows links them back.
+    linked_ring_edits =
+      Enum.map(ring_edits, fn {from, to} ->
+        {from, String.replace(to, "code: \"none\")", "code: \"none\", boss_id: id)")}
+      end)
+
+    create_named_ring =
+      String.replace(
+        create_ring,
+        "create_entity_type MyApp.Order\n",
+        "create_entity_type MyApp.Order do\n  add_attribute :name, :string\nend\n"
+      )
+
     # Trip's create stands above the block of Zone, which both ways or in the ring has to stay below
     # it, so what it leaves out of Zone is lifted above it.
     both_ways_zone = fn member ->
@@ -1680,7 +1693,61 @@ defmodule Hologram.Migration.GeneratorTest do
                attributes: zone_fields,
                relationships: [{:boss, MyApp.Depot, [optional: true]}]
              }
-           }), ["    update_relationship :boss, optional: true, type: MyApp.Depot\n"], ring_edits}
+           }),
+           [
+             lifted.("update_relationship", ":boss", "MyApp.Carrier"),
+             "  update_entity_type MyApp.Zone do\n" <>
+               "    update_relationship :boss, type: MyApp.Depot\n  end\nend\n"
+           ], ring_edits},
+          {"an extract into a target whose to-one turns optional with a new target, in a ring with a merge reading through the old one",
+           "extract_ring_retarget_read", [create_named_ring],
+           Map.merge(ring, %{
+             MyApp.Depot => %{},
+             MyApp.Order => %{attributes: [{:name, :string, []}]},
+             MyApp.Zone => %{
+               attributes: zone_fields,
+               relationships: [{:boss, MyApp.Depot, [optional: true]}]
+             }
+           }), [],
+           List.keyreplace(
+             ring_edits,
+             "resolve! :attributes, deleted: [:n], added: [:code]",
+             0,
+             {"resolve! :attributes, deleted: [:n], added: [:code]",
+              "add_attribute :code, :string, optional: true, backfill: place.boss.name"}
+           )},
+          {"an extract into a target whose to-one turns optional pointing back at the source, in a ring with a merge from it",
+           "extract_ring_retarget_back", [create_ring],
+           Map.put(ring, MyApp.Zone, %{
+             attributes: zone_fields,
+             relationships: [{:boss, MyApp.Carrier, [optional: true]}]
+           }),
+           [
+             "  update_entity_type MyApp.Zone do\n" <>
+               "    update_relationship :boss, optional: true, type: MyApp.Carrier\n  end\n\n" <>
+               "  update_entity_type MyApp.Carrier do\n"
+           ], linked_ring_edits},
+          {"an extract into a target whose to-one turns optional pointing back at the source, written above it, with a merge reading through the old one",
+           "extract_retarget_back_read", [create_named_ring],
+           Map.merge(ring, %{
+             MyApp.Order => %{attributes: [{:name, :string, []}]},
+             MyApp.Trip => %{attributes: [{:code, :string, [optional: true]}]},
+             MyApp.Zone => %{
+               attributes: zone_fields,
+               relationships: [{:boss, MyApp.Carrier, [optional: true]}]
+             }
+           }),
+           [
+             "  end\n\n  update_entity_type MyApp.Zone do\n" <>
+               "    update_relationship :boss, optional: true, type: MyApp.Carrier\n  end\n\n" <>
+               "  update_entity_type MyApp.Carrier do\n"
+           ],
+           [
+             {"resolve! :attributes, deleted: [:n], added: [:code]",
+              "add_attribute :code, :string, optional: true, backfill: place.boss.name\n" <>
+                "    delete_attribute :n"}
+             | Enum.take(linked_ring_edits, 2)
+           ]}
           | lifted_cases ++ lifted_nil_cases ++ lifted_ring_cases
         ] do
       @tag :database

@@ -2675,6 +2675,38 @@ defmodule Hologram.Migration.ExtractTest do
     end
   end
 
+  # The line a draft writes when the create links each row back through a to-one that gets its
+  # target in the same file.
+  test "run/3, links the rows made through a to-one retargeted to the source above the create",
+       %{scratch: scratch} = context do
+    zone = """
+    create_entity_type MyApp.Zone do
+      add_attribute :city, :string
+      add_relationship :boss, MyApp.User
+    end
+    """
+
+    extract = """
+    update_entity_type MyApp.Zone do
+      update_relationship :boss, optional: true, type: MyApp.Trip
+    end
+
+    update_entity_type MyApp.Trip do
+      add_relationship :zone, MyApp.Zone, optional: true, backfill: create(city: street, boss_id: id)
+      delete_attribute :street
+    end
+    """
+
+    route(scratch, fn ->
+      {files, model} = compiled(context, [zone, extract])
+
+      trip_id = insert_trip("a", street: "Main")
+
+      assert run(files, model, @context) == :ok
+      assert rows("my_app_zone", ["city", "boss_id"], "city") == [["Main", trip_id]]
+    end)
+  end
+
   # Past what PostgreSQL's compression could bring under an index entry's size.
   defp random_text(size) do
     size
