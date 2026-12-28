@@ -28,6 +28,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="client-sent regex" $click="client-sent regex"> client-sent regex </button>
       <button id="dynamic compilation" $click="dynamic compilation"> dynamic compilation </button>
       <button id="escapes and group references" $click="escapes and group references"> escapes and group references </button>
+      <button id="import of another version" $click="import of another version"> import of another version </button>
       <button id="initial state regex" $click="initial state regex"> initial state regex </button>
       <button id="long texts" $click="long texts"> long texts </button>
       <button id="match operator" $click="match operator"> match operator </button>
@@ -135,6 +136,28 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       Regex.scan(~r/\C/u, "éa"),
       Regex.scan(~r/a\K/, "aaaa", return: :index),
       Regex.replace(~r/^/m, "a\nb\n", "> ")
+    ]
+
+    put_state(component, :result, result)
+  end
+
+  # The code has another version than the client reads, so the client compiles the source.
+  def action(:"import of another version", _params, component) do
+    {:ok, exported} =
+      "exported"
+      |> wrap_term()
+      |> :re.compile([:export])
+
+    {:re_exported_pattern, <<"re-PCRE2", _checksum::32, header_version::binary>>, _source, opts,
+     <<code_start::binary-size(6), version_byte, code_rest::binary>>} = exported
+
+    code = <<code_start::binary, version_byte + 1, code_rest::binary>>
+    header = <<"re-PCRE2", :erlang.crc32(code)::32, header_version::binary>>
+    regex = :re.import({:re_exported_pattern, header, "fallback", opts, code})
+
+    result = [
+      :re.run("fallback", regex),
+      :re.run("exported", regex)
     ]
 
     put_state(component, :result, result)
