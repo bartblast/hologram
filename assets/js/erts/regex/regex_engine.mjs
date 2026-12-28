@@ -3,7 +3,7 @@
 import RegexAnalyzer from "./regex_analyzer.mjs";
 import RegexAstFormat from "./regex_ast_format.mjs";
 import {caseVariants} from "./regex_case_folding.mjs";
-import {POSIX_SETS, SHORTHAND_SETS} from "./regex_char_sets.mjs";
+import {posixSet, SHORTHAND_SETS} from "./regex_char_sets.mjs";
 import {Bitstring, ERTS, provideDeps, Type} from "./regex_deps.mjs";
 import RegexInterpreter from "./regex_interpreter.mjs";
 
@@ -18,6 +18,7 @@ import {
 import RegexOffsetMap from "./regex_offset_map.mjs";
 import {
   applyOptionSetting,
+  isFoundByServer,
   neededCharacterPosition,
   startOptionSettings,
 } from "./regex_options.mjs";
@@ -65,7 +66,7 @@ export default class RegexEngine {
   // the option letters and the version conditions here, for the same reason.
   static applyOptionSetting = applyOptionSetting;
   static caseVariants = caseVariants;
-  static POSIX_SETS = POSIX_SETS;
+  static posixSet = posixSet;
   static SHORTHAND_SETS = SHORTHAND_SETS;
   static unicodePropertyAtoms = unicodePropertyAtoms;
   static versionHolds = RegexInterpreter.versionHolds;
@@ -324,6 +325,18 @@ export default class RegexEngine {
       if (jsMatch !== undefined) {
         if (jsMatch === null || jsMatch.index > maxStartPosition) return null;
 
+        if (
+          !isFoundByServer(
+            settings,
+            subject,
+            jsMatch.index,
+            anchored,
+            compiled.opts.unicode === true,
+          )
+        ) {
+          return null;
+        }
+
         const captures = [null];
 
         for (let number = 1; number <= compiled.groupMap.count; number++) {
@@ -496,6 +509,10 @@ export default class RegexEngine {
       switch (name) {
         case "anchored":
           acc.anchored = true;
+
+          // The compiler reads it too, and match() takes the run option instead
+          acc.engineOpts.anchored = true;
+
           return "anchored";
 
         case "bsr_anycrlf":

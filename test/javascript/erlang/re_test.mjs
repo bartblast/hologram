@@ -2205,6 +2205,28 @@ describe("Erlang_Re", () => {
       assert.deepEqual(result, Type.atom("nomatch"));
     });
 
+    it("the anchored option at compile time finds a match that it misses at run time", () => {
+      const anchored = Type.atom("anchored");
+      const caseless = Type.atom("caseless");
+      const pattern = "(?=a)(?:|b)A";
+      const subject = Type.bitstring("ab");
+
+      assertMatchResult(
+        run(subject, compilePattern(pattern, [caseless, anchored])),
+        [[0, 1]],
+      );
+
+      assertMatchResult(
+        run(subject, Type.bitstring(pattern), [caseless, anchored]),
+        [[0, 1]],
+      );
+
+      assert.deepEqual(
+        run(subject, compilePattern(pattern, [caseless]), [anchored]),
+        Type.atom("nomatch"),
+      );
+    });
+
     it("returns byte offsets with the unicode option", () => {
       const result = run(Type.bitstring("éb"), Type.bitstring("b"), [
         Type.atom("unicode"),

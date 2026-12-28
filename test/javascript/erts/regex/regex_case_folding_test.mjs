@@ -1,10 +1,53 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert, defineRuntimeGlobals, sinon} from "../../support/helpers.mjs";
 
-import {caseVariants} from "../../../../assets/js/erts/regex/regex_case_folding.mjs";
+import {
+  casedCodePoints,
+  caseVariants,
+} from "../../../../assets/js/erts/regex/regex_case_folding.mjs";
 
 defineRuntimeGlobals();
+
+describe("casedCodePoints()", () => {
+  it("returns the code points of the range that have case variants", () => {
+    assert.deepEqual(
+      casedCodePoints(0x58, 0x62),
+      [0x58, 0x59, 0x5a, 0x61, 0x62],
+    );
+  });
+
+  it("returns nothing for a range without cased code points", () => {
+    assert.deepEqual(casedCodePoints(0x30, 0x39), []);
+  });
+
+  it("returns the code points of a range that spans blocks", () => {
+    assert.deepEqual(casedCodePoints(0xfe, 0x101), [0xfe, 0xff, 0x100, 0x101]);
+  });
+
+  it("returns every cased code point up to the last one", () => {
+    const expected = [];
+
+    for (let codePoint = 0; codePoint <= 0x10ffff; codePoint++) {
+      if (caseVariants(codePoint).length > 0) expected.push(codePoint);
+    }
+
+    assert.deepEqual(casedCodePoints(0, 0x10ffff), expected);
+  });
+
+  it("scans a range only once", () => {
+    casedCodePoints(0x41, 0x5a);
+
+    const spy = sinon.spy(String, "fromCodePoint");
+
+    try {
+      casedCodePoints(0x41, 0x5a);
+      sinon.assert.notCalled(spy);
+    } finally {
+      spy.restore();
+    }
+  });
+});
 
 describe("caseVariants()", () => {
   it("returns the uppercase partner of a lowercase letter", () => {

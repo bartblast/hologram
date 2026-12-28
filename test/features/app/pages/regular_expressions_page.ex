@@ -29,6 +29,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="dynamic compilation" $click="dynamic compilation"> dynamic compilation </button>
       <button id="escapes and group references" $click="escapes and group references"> escapes and group references </button>
       <button id="initial state regex" $click="initial state regex"> initial state regex </button>
+      <button id="inline case changes" $click="inline case changes"> inline case changes </button>
       <button id="long texts" $click="long texts"> long texts </button>
       <button id="match operator" $click="match operator"> match operator </button>
       <button id="named captures" $click="named captures"> named captures </button>
@@ -142,6 +143,17 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
 
   def action(:"initial state regex", _params, component) do
     put_state(component, :result, Regex.run(component.state.initial_regex, "xiijy"))
+  end
+
+  def action(:"inline case changes", _params, component) do
+    result = [
+      Regex.run(~r/(?i:foo|bar)/, "FOO"),
+      Regex.run(~r/(?i)\.(jpg|png)$/, "a.JPG"),
+      Regex.run(~r/x(?i)(1|[a-c])/, "xB"),
+      Regex.run(~r/(?i)[[:upper:]]|x/, "a")
+    ]
+
+    put_state(component, :result, result)
   end
 
   def action(:"long texts", _params, component) do
