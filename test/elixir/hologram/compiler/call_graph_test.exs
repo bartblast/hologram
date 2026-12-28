@@ -162,6 +162,20 @@ defmodule Hologram.Compiler.CallGraphTest do
     call_graph
   end
 
+  # Runs the change of the call graph in a task while the graph's agent is suspended, asserts that the
+  # change waits for the agent, and returns its result once the agent runs again. The change must not
+  # read the graph, since a read waits too.
+  defp assert_waits_for_agent(%{pid: pid}, change) do
+    :sys.suspend(pid)
+    task = Task.async(change)
+    early_result = Task.yield(task, 100)
+    :sys.resume(pid)
+
+    assert early_result == nil
+
+    Task.await(task)
+  end
+
   # Builds the module the way the compile task does: from its BEAM file, with its definition IR.
   defp build_module(call_graph, module) do
     info = CompiledErlang.info(module, @erlang_js_dir)
@@ -1121,14 +1135,23 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert Digraph.edges(graph) == [{:vertex_1, :vertex_2}]
   end
 
-  test "add_edges/2", %{empty_call_graph: call_graph} do
-    edges = [{:a, :b}, {:c, :d}]
-    result = add_edges(call_graph, edges)
+  describe "add_edges/2" do
+    test "adds the edges", %{empty_call_graph: call_graph} do
+      edges = [{:a, :b}, {:c, :d}]
+      result = add_edges(call_graph, edges)
 
-    assert result == call_graph
+      assert result == call_graph
 
-    graph = get_graph(call_graph)
-    assert Digraph.sorted_edges(graph) == edges
+      graph = get_graph(call_graph)
+      assert Digraph.sorted_edges(graph) == edges
+    end
+
+    test "waits until the graph holds the edges", %{empty_call_graph: call_graph} do
+      edges = [{:a, :b}, {:c, :d}]
+      assert_waits_for_agent(call_graph, fn -> add_edges(call_graph, edges) end)
+
+      assert sorted_edges(call_graph) == edges
+    end
   end
 
   describe "add_chunk_reflection_mfas/6" do
@@ -2764,6 +2787,29 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert has_edge?(call_graph, Module45, {Module45, :__struct__, 0})
       assert has_edge?(call_graph, Module45, {Module45, :__struct__, 1})
+    end
+
+    test "waits until the graph holds an Elixir module", %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Module45, @erlang_js_dir)
+
+      assert_waits_for_agent(call_graph, fn ->
+        build_beam_module(call_graph, Module45, info, nil)
+      end)
+
+      assert Module45 in modules(call_graph)
+      assert has_vertex?(call_graph, {Module45, :my_fun_3, 0})
+      assert has_edge?(call_graph, Module45, {Module45, :__struct__, 0})
+      assert has_edge?(call_graph, {Module45, :my_fun_2, 1}, {Module46, :my_fun, 1})
+    end
+
+    test "waits until the graph holds an Erlang module", %{empty_call_graph: call_graph} do
+      info = erlang_info(%{{:run, 0} => [{:lists, :reverse, 1}]})
+
+      assert_waits_for_agent(call_graph, fn ->
+        build_beam_module(call_graph, :my_module, info, nil)
+      end)
+
+      assert has_edge?(call_graph, {:my_module, :run, 0}, {:lists, :reverse, 1})
     end
 
     test "adds no edge to the callback call vertex from a protocol's functions",
@@ -9538,6 +9584,20 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert load(call_graph_2, dump_path) == :ok
       assert get_graph(call_graph_2) == get_graph(call_graph)
       assert modules(call_graph_2) == MapSet.new([Module9])
+    end
+
+    test "waits until the graph holds the state of the dump", %{
+      dump_path: dump_path,
+      empty_call_graph: call_graph
+    } do
+      call_graph
+      |> add_edge(:vertex_1, :vertex_2)
+      |> dump(dump_path)
+
+      call_graph_2 = start()
+
+      assert assert_waits_for_agent(call_graph_2, fn -> load(call_graph_2, dump_path) end) == :ok
+      assert edges(call_graph_2) == [{:vertex_1, :vertex_2}]
     end
 
     test "loads the entries of the Erlang info PLT with the graph", %{dump_path: dump_path} do

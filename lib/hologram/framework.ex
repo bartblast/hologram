@@ -1015,15 +1015,11 @@ defmodule Hologram.Framework do
           info = CompiledErlang.info(module, erlang_js_dir)
           hand_ported = CompiledErlang.hand_ported_functions(module, erlang_js_dir)
 
+          CallGraph.build_beam_module(call_graph, module, info, nil)
+
           {module, %{info: info, hand_ported: hand_ported}}
         end)
         |> Map.new()
-
-      # Not in the tasks above: the edges are added with a cast, and the messages of different
-      # processes have no guaranteed order, so the next round could read the graph without them.
-      Enum.each(newly_built_modules, fn {module, %{info: info}} ->
-        CallGraph.build_beam_module(call_graph, module, info, nil)
-      end)
 
       grow_erlang_modules(
         call_graph,

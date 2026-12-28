@@ -3165,7 +3165,7 @@ defmodule Hologram.Compiler do
     # to `Task.__struct__/1`, `Task.new(...)` calls an MFA of `Task`, and `Entity.new(Task, ...)`
     # hands the module over as a value. All three reach the module itself, because the call graph
     # links every module it reaches to its own `__struct__/0` and `__struct__/1` whenever the
-    # module has a struct (`CallGraph.maybe_add_struct_call_graph_edges/2`). Every entity type has
+    # module has a struct (`CallGraph.list_struct_edges/2`). Every entity type has
     # one, so every spelling lands among the struct types the page names (its MFAs leave the
     # struct functions out, which ship in the type's chunks), and telling a mention apart from a
     # call would answer nothing this does not. Each page's modules are asked about the entity types
