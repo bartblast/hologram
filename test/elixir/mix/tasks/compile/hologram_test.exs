@@ -589,6 +589,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
   end
 
+  defp compilers_order_msg(late_compilers) do
+    "mix.exs runs the :hologram compiler before #{inspect(late_compilers)}, but it builds from what they compile - put :hologram after them, like compilers: Mix.compilers() ++ [:hologram]"
+  end
+
   # Whether the function's run compiles the module's functions to JavaScript. Meta tracing sees the
   # calls of every process, and sends them to a process of its own, since the compile can take
   # messages off this one's mailbox.
@@ -1139,6 +1143,17 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   def handle_compiler_telemetry([:hologram, :compiler, :stop], _measurements, _metadata, tracker) do
     Agent.update(tracker, fn state -> %{state | current: state.current - 1} end)
+  end
+
+  # Calls the given function in a project that depends on Hologram and has the given compilers, whose app
+  # isn't on the code path.
+  defp in_app_with_compilers(compilers, fun) do
+    app_dir = Path.join(@fixtures_dir, "app_with_hologram_dep")
+    post_config = [compilers: compilers, lockfile: Path.join(app_dir, "mix.lock")]
+
+    Mix.Project.in_project(:app_with_hologram_dep_fixture, app_dir, post_config, fn _module ->
+      fun.()
+    end)
   end
 
   # Registering a fake app changes the data model for as long as it is loaded, and the compile
@@ -3021,6 +3036,99 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     assert lost_types == []
     assert length(types_with_chunk) > 500
+  end
+
+  describe "compilers order" do
+    test "refuses a build whose compilers run Hologram before Mix's own" do
+      compilers = [:hologram] ++ Mix.compilers()
+
+      in_app_with_compilers(compilers, fn ->
+        assert_raise Hologram.CompileError, compilers_order_msg(Mix.compilers()), fn ->
+          run([])
+        end
+      end)
+    end
+
+    test "refuses it when Mix runs the task with command line args" do
+      compilers = [:hologram] ++ Mix.compilers()
+
+      in_app_with_compilers(compilers, fn ->
+        assert_raise Hologram.CompileError, compilers_order_msg(Mix.compilers()), fn ->
+          run(["--force"])
+        end
+      end)
+    end
+
+    test "refuses to run outside mix compile, with the app not on the code path" do
+      compilers = [:erlang, :elixir, :app, :hologram]
+
+      expected_msg =
+        "the :app_with_hologram_dep_fixture app isn't on the code path - run mix compile instead, which runs the Hologram compiler too"
+
+      in_app_with_compilers(compilers, fn ->
+        assert_raise Hologram.CompileError, expected_msg, fn -> run([]) end
+      end)
+    end
+  end
+
+  describe "validate_compilers_order!/1" do
+    test "raises when Hologram is first" do
+      assert_raise Hologram.CompileError, compilers_order_msg([:erlang, :elixir, :app]), fn ->
+        validate_compilers_order!([:hologram, :erlang, :elixir, :app])
+      end
+    end
+
+    test "raises when Hologram is between :erlang and :elixir" do
+      assert_raise Hologram.CompileError, compilers_order_msg([:elixir, :app]), fn ->
+        validate_compilers_order!([:erlang, :hologram, :elixir, :app])
+      end
+    end
+
+    test "raises when Hologram is between :elixir and :app" do
+      assert_raise Hologram.CompileError, compilers_order_msg([:app]), fn ->
+        validate_compilers_order!([:erlang, :elixir, :hologram, :app])
+      end
+    end
+
+    test "names only Mix's own compilers" do
+      compilers = [:phoenix_live_view, :hologram, :my_compiler, :erlang, :elixir, :app]
+
+      assert_raise Hologram.CompileError, compilers_order_msg([:erlang, :elixir, :app]), fn ->
+        validate_compilers_order!(compilers)
+      end
+    end
+
+    test "goes by the first Hologram when it's listed twice" do
+      compilers = [:hologram, :erlang, :elixir, :app, :hologram]
+
+      assert_raise Hologram.CompileError, compilers_order_msg([:erlang, :elixir, :app]), fn ->
+        validate_compilers_order!(compilers)
+      end
+    end
+
+    test "passes when Hologram is after Mix's compilers" do
+      assert validate_compilers_order!([:erlang, :elixir, :app, :hologram]) == :ok
+    end
+
+    test "passes with other compilers before and after Hologram" do
+      compilers = [:phoenix_live_view, :erlang, :elixir, :app, :hologram, :my_compiler]
+
+      assert validate_compilers_order!(compilers) == :ok
+    end
+
+    test "goes by the first of Mix's own compilers when it's listed twice" do
+      compilers = [:erlang, :elixir, :app, :hologram, :elixir]
+
+      assert validate_compilers_order!(compilers) == :ok
+    end
+
+    test "passes without Hologram" do
+      assert validate_compilers_order!([:erlang, :elixir, :app]) == :ok
+    end
+
+    test "passes without a compilers list" do
+      assert validate_compilers_order!(nil) == :ok
+    end
   end
 
   describe "migrations directory check" do

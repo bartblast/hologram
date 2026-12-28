@@ -82,6 +82,8 @@ def project do
 end
 ```
 
+`:hologram` must come after Mix's own compilers, because it builds from the modules they compile. Any other order fails the build.
+
 #### 4. Configure Router
 
 Add the Hologram router plug before your Phoenix router plug in your endpoint:
