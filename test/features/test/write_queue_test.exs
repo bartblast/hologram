@@ -1,10 +1,7 @@
 defmodule HologramFeatureTests.WriteQueueTest do
-  # async: false - each test truncates the shared table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.WriteQueuePage
 
@@ -13,17 +10,6 @@ defmodule HologramFeatureTests.WriteQueueTest do
   # `hold_write_requests/1`: it parks the batch's request on the page that made it, and a reload
   # takes that page - and the parked request - with it. Whatever reaches the server afterwards was
   # taken up by the NEXT page load, out of the browser's own store.
-  #
-  # Todo references nothing, so it truncates alone. User is deliberately NOT truncated: it is
-  # referenced by other tables, and the sign-in commands find their user by email, so one left by
-  # an earlier run is exactly the row they want.
-  setup do
-    table = ~s("hologram_data"."#{Mapper.table_name(Todo)}")
-
-    {:ok, _result} = Connection.query("TRUNCATE #{table}", [])
-
-    :ok
-  end
 
   # What changed before this is on the screen after the next animation frame. Without the wait, the
   # page's HTML, or what was shown before, could pass for it.

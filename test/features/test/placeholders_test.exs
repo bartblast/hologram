@@ -1,15 +1,12 @@
 defmodule HologramFeatureTests.PlaceholdersTest do
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
-  alias Hologram.Auth.RoleGrant
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Document
   alias HologramFeatureTests.Entities.Folder
   alias HologramFeatureTests.PlaceholdersPage
 
   setup do
-    truncate_entity_tables([Document, Folder, RoleGrant])
-
     folder =
       %{name: "folder_alpha", public: true}
       |> Folder.new()

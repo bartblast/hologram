@@ -1,7 +1,5 @@
 defmodule HologramFeatureTests.SequenceTest do
-  # async: false - each test truncates the shared tables, and a held save holds every number above
-  # it back for the whole app.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   require Hologram.Query
 
@@ -17,12 +15,6 @@ defmodule HologramFeatureTests.SequenceTest do
   alias HologramFeatureTests.SequencePage
 
   @other_digest String.duplicate("0", 32)
-
-  setup do
-    truncate_every_entity_table()
-
-    :ok
-  end
 
   # The held notice takes its number first and commits last. A browser marking read at the newest
   # number it holds would skip it, so the newer notice's number waits until the held one commits,

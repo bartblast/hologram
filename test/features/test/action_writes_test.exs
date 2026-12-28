@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.ActionWritesTest do
-  # async: false - each test truncates the shared table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   import Hologram.DB.EntityOperations, only: [update: 3, update: 4]
 
@@ -10,12 +9,6 @@ defmodule HologramFeatureTests.ActionWritesTest do
   alias HologramFeatureTests.ActionWritesPage
   alias HologramFeatureTests.Entities.Placard
   alias HologramFeatureTests.Entities.Todo
-
-  # Todo and Placard reference nothing, so they truncate alone - no other table's foreign keys reach
-  # them.
-  setup do
-    truncate_entity_tables([Placard, Todo])
-  end
 
   defp await_server_placards(expected_count) do
     Enum.reduce_while(1..100, [], fn _attempt, _acc ->
@@ -196,8 +189,6 @@ defmodule HologramFeatureTests.ActionWritesTest do
   feature "a stored write the database can't store is refused, and the write behind it lands", %{
     session: session
   } do
-    truncate_every_entity_table()
-
     session = sign_in(session)
 
     session

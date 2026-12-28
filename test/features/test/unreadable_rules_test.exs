@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.UnreadableRulesTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.Auth
   alias Hologram.DB
@@ -15,11 +14,6 @@ defmodule HologramFeatureTests.UnreadableRulesTest do
   # browser can't read the vault or the shelf, so it answers can? from the server's verdict on each
   # parcel it was sent: through a condition on the vault, a role held on the vault the shelf names,
   # or the vault's own update rule.
-  #
-  # Other tables reference the user table, so every table truncates with it.
-  setup do
-    truncate_every_entity_table()
-  end
 
   defp assert_arrives_readable(session, label) do
     session

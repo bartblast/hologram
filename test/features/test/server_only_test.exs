@@ -1,15 +1,10 @@
 defmodule HologramFeatureTests.ServerOnlyTest do
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Document
   alias HologramFeatureTests.PoliciesPage
   alias HologramFeatureTests.ServerOnlyHtmlPage
-
-  # Other tables reference the user table, so every table truncates with it.
-  setup do
-    truncate_every_entity_table()
-  end
 
   # The payload is fetched over HTTP rather than read with page_source/1: the browser reports
   # the hydrated DOM, which no longer carries the boot data the row travels in.

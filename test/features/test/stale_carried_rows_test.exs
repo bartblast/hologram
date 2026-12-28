@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.StaleCarriedRowsTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   import Hologram.Query, only: [add_relationship: 3]
 
@@ -23,8 +22,6 @@ defmodule HologramFeatureTests.StaleCarriedRowsTest do
   # hasn't heard it. Then the tab that joins has to keep its page's copy. There the first tab's sync
   # frames are held instead, and the second tab starts at its own pace.
   setup do
-    truncate_every_entity_table()
-
     binder =
       %{name: "main", note: "a"}
       |> Binder.new()

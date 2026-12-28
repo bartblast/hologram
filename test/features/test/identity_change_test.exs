@@ -1,5 +1,6 @@
 defmodule HologramFeatureTests.IdentityChangeTest do
-  # async: false - each test truncates the shared tables.
+  # async: false - `live_stream_pids/0` lists every live stream of the node, so a stream another
+  # running test opens could be taken for the held one.
   use HologramFeatureTests.TestCase, async: false
 
   alias Hologram.DB
@@ -17,8 +18,6 @@ defmodule HologramFeatureTests.IdentityChangeTest do
 
   # Each user reads only the memos they wrote, so what a tab lists says whose rows it holds.
   setup do
-    truncate_every_entity_table()
-
     ann = create_user("ann@example.com")
     bob = create_user("bob@example.com")
 

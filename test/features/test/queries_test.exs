@@ -1,21 +1,16 @@
 defmodule HologramFeatureTests.QueriesTest do
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   import Hologram.Query, only: [add_relationship: 3, delete_relationship: 3]
 
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
-  alias HologramFeatureTests.Entities.Booking
   alias HologramFeatureTests.Entities.Channel
   alias HologramFeatureTests.Entities.Label
-  alias HologramFeatureTests.Entities.Leg
   alias HologramFeatureTests.Entities.Membership
   alias HologramFeatureTests.Entities.Message
   alias HologramFeatureTests.Entities.Post
   alias HologramFeatureTests.Entities.Product
   alias HologramFeatureTests.Entities.Review
-  alias HologramFeatureTests.Entities.Stop
   alias HologramFeatureTests.Entities.Ticket
   alias HologramFeatureTests.Entities.Topic
   alias HologramFeatureTests.Entities.Trip
@@ -34,40 +29,6 @@ defmodule HologramFeatureTests.QueriesTest do
   alias HologramFeatureTests.Queries.Page7
   alias HologramFeatureTests.Queries.Page8
   alias HologramFeatureTests.Queries.Page9
-
-  # The tables truncate in one statement: the foreign keys between them - a review's to its product, a
-  # message's to its channel and the message labels' join table's to both its sides, among others -
-  # make Postgres reject truncating a referenced table alone.
-  setup do
-    entity_tables =
-      Enum.map(
-        [
-          Booking,
-          Channel,
-          Label,
-          Leg,
-          Membership,
-          Message,
-          Post,
-          Product,
-          Review,
-          Stop,
-          Ticket,
-          Topic,
-          Trip
-        ],
-        &Mapper.table_name/1
-      )
-
-    tables =
-      entity_tables
-      |> Enum.concat([DB.join_table_name(Message, :labels)])
-      |> Enum.map_join(", ", &~s("hologram_data"."#{&1}"))
-
-    {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
-
-    :ok
-  end
 
   feature "renders a query filtering on a field of an entity prop", %{session: session} do
     seed_products_and_reviews()

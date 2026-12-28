@@ -3,7 +3,6 @@ defmodule HologramFeatureTests.Helpers do
   import Hologram.Commons.Guards, only: [is_regex: 1]
 
   alias Hologram.Assets.PageDigestRegistry
-  alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.PLT
   alias Hologram.DB
   alias Hologram.DB.Codec
@@ -19,79 +18,11 @@ defmodule HologramFeatureTests.Helpers do
   alias Hologram.Sync.Session
   alias Hologram.Test.FeatureHelpers
   alias Hologram.Test.RequestToken
-  alias HologramFeatureTests.Entities.Account
-  alias HologramFeatureTests.Entities.Album
-  alias HologramFeatureTests.Entities.Badge
-  alias HologramFeatureTests.Entities.Bench
-  alias HologramFeatureTests.Entities.Binder
   alias HologramFeatureTests.Entities.Booking
-  alias HologramFeatureTests.Entities.Bookmark
-  alias HologramFeatureTests.Entities.Bottle
-  alias HologramFeatureTests.Entities.Bulletin
-  alias HologramFeatureTests.Entities.Cabin
-  alias HologramFeatureTests.Entities.Channel
-  alias HologramFeatureTests.Entities.Crate
-  alias HologramFeatureTests.Entities.Decal
-  alias HologramFeatureTests.Entities.Docket
-  alias HologramFeatureTests.Entities.Document
-  alias HologramFeatureTests.Entities.Errand
-  alias HologramFeatureTests.Entities.Event
-  alias HologramFeatureTests.Entities.Folder
-  alias HologramFeatureTests.Entities.GuestEntry
-  alias HologramFeatureTests.Entities.Inspection
-  alias HologramFeatureTests.Entities.Item
-  alias HologramFeatureTests.Entities.Jar
-  alias HologramFeatureTests.Entities.Journal
-  alias HologramFeatureTests.Entities.Kiosk
-  alias HologramFeatureTests.Entities.Label
-  alias HologramFeatureTests.Entities.Leg
-  alias HologramFeatureTests.Entities.Lid
-  alias HologramFeatureTests.Entities.Locker
-  alias HologramFeatureTests.Entities.Membership
-  alias HologramFeatureTests.Entities.Memo
-  alias HologramFeatureTests.Entities.Message
-  alias HologramFeatureTests.Entities.Milestone
-  alias HologramFeatureTests.Entities.Note
-  alias HologramFeatureTests.Entities.Notice
-  alias HologramFeatureTests.Entities.Pantry
-  alias HologramFeatureTests.Entities.Parcel
-  alias HologramFeatureTests.Entities.Permit
-  alias HologramFeatureTests.Entities.Placard
-  alias HologramFeatureTests.Entities.Post
-  alias HologramFeatureTests.Entities.Product
-  alias HologramFeatureTests.Entities.Project
-  alias HologramFeatureTests.Entities.ProjectMember
-  alias HologramFeatureTests.Entities.Reaction
-  alias HologramFeatureTests.Entities.Report
-  alias HologramFeatureTests.Entities.ReportNote
-  alias HologramFeatureTests.Entities.Review
-  alias HologramFeatureTests.Entities.Shelf
-  alias HologramFeatureTests.Entities.Ship
-  alias HologramFeatureTests.Entities.Shoe
-  alias HologramFeatureTests.Entities.Shop
-  alias HologramFeatureTests.Entities.Slip
-  alias HologramFeatureTests.Entities.Squad
-  alias HologramFeatureTests.Entities.Sticker
   alias HologramFeatureTests.Entities.Stop
-  alias HologramFeatureTests.Entities.Ticket
   alias HologramFeatureTests.Entities.Todo
-  alias HologramFeatureTests.Entities.Tool
-  alias HologramFeatureTests.Entities.Topic
-  alias HologramFeatureTests.Entities.Track
   alias HologramFeatureTests.Entities.Trip
   alias HologramFeatureTests.Entities.User
-  alias HologramFeatureTests.Entities.Vault
-  alias HologramFeatureTests.Entities.Voucher
-  alias HologramFeatureTests.Entities.Waybill
-  alias HologramFeatureTests.Entities.WikiPage
-  alias HologramFeatureTests.Entities.Workshop
-  alias HologramFeatureTests.Jobs.FlakyRun
-  alias HologramFeatureTests.Jobs.HoldRun
-  alias HologramFeatureTests.Jobs.KillRun
-  alias HologramFeatureTests.Jobs.OpenRun
-  alias HologramFeatureTests.Jobs.RestockItem
-  alias HologramFeatureTests.Jobs.SlowRun
-  alias HologramFeatureTests.Jobs.UpdateMemo
   alias HologramFeatureTestsWeb.Endpoint
   alias HologramFeatureTestsWeb.Plugs.SlowPageBundle
   alias HologramFeatureTestsWeb.Plugs.SlowRuntime
@@ -2201,104 +2132,6 @@ defmodule HologramFeatureTests.Helpers do
       Enum.map_join(entity_types, ", ", fn entity_type ->
         ~s("hologram_data"."#{Mapper.table_name(entity_type)}")
       end)
-
-    {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
-
-    :ok
-  end
-
-  @doc """
-  Truncates every entity table of the app, the join table behind a message's labels among them,
-  in one statement - PostgreSQL refuses to truncate a table another one references without it.
-
-  For a test whose client's pot is app-wide: a row left in ANY synced table by an earlier file
-  would arrive in the client's fill.
-  """
-  def truncate_every_entity_table do
-    tables =
-      [
-        Account,
-        Album,
-        Badge,
-        Bench,
-        Binder,
-        Booking,
-        Bookmark,
-        Bottle,
-        Bulletin,
-        Cabin,
-        Channel,
-        Crate,
-        Decal,
-        Docket,
-        Document,
-        Errand,
-        Event,
-        FlakyRun,
-        Folder,
-        GuestEntry,
-        HoldRun,
-        Inspection,
-        Item,
-        Jar,
-        Journal,
-        KillRun,
-        Kiosk,
-        Label,
-        Leg,
-        Lid,
-        Locker,
-        Membership,
-        Memo,
-        Message,
-        Milestone,
-        Note,
-        Notice,
-        OpenRun,
-        Pantry,
-        Parcel,
-        Permit,
-        Placard,
-        Post,
-        Product,
-        Project,
-        ProjectMember,
-        Reaction,
-        Report,
-        ReportNote,
-        RestockItem,
-        Review,
-        RoleGrant,
-        Shelf,
-        Ship,
-        Shoe,
-        Shop,
-        Slip,
-        SlowRun,
-        Squad,
-        Sticker,
-        Stop,
-        Ticket,
-        Todo,
-        Tool,
-        Topic,
-        Track,
-        Trip,
-        UpdateMemo,
-        User,
-        Vault,
-        Voucher,
-        Waybill,
-        WikiPage,
-        Workshop
-      ]
-      |> Enum.map(&Mapper.table_name/1)
-      |> Enum.concat([
-        DB.join_table_name(Binder, :decals),
-        DB.join_table_name(Docket, :stickers),
-        DB.join_table_name(Message, :labels)
-      ])
-      |> Enum.map_join(", ", &~s("hologram_data"."#{&1}"))
 
     {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
 

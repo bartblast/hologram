@@ -1,5 +1,7 @@
 defmodule HologramFeatureTests.SyncTest do
-  # async: false - each test truncates the shared tables.
+  # async: false - a test changes the digest of the policies for the whole node, and the requests
+  # of `SyncClient` carry no test's marker, so they use the test's database only when the test shares
+  # it.
   use HologramFeatureTests.TestCase, async: false
 
   import Hologram.DB.EntityOperations, only: [add_relationship: 4, delete: 2, update: 3]
@@ -15,15 +17,6 @@ defmodule HologramFeatureTests.SyncTest do
   alias HologramFeatureTests.SyncPage
 
   @max_wait_time Application.compile_env(:wallaby, :max_wait_time, 3_000)
-
-  # Every entity table truncates, not only the documents: the client's pot is app-wide, so a row
-  # left in ANY synced table by an earlier test file would arrive in this client's initial fill
-  # and make "the first deltas frame" mean different things on different runs.
-  setup do
-    truncate_every_entity_table()
-
-    :ok
-  end
 
   # Waits for the frame carrying what this test did, passing over the ones it did not ask for.
   #

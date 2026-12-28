@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.DerivedTest do
-  # async: false - each test truncates the shared tables, and one the operations log.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Derived.Page1
@@ -16,12 +15,6 @@ defmodule HologramFeatureTests.DerivedTest do
   alias HologramFeatureTests.Entities.Crate
   alias HologramFeatureTests.Entities.Ticket
   alias HologramFeatureTests.Entities.Waybill
-
-  setup do
-    truncate_entity_tables([Bottle, Crate, Ticket, Waybill])
-
-    :ok
-  end
 
   # Bravo is the excluded title and charlie is low.
   feature "renders a derived query and a value computed from it", %{session: session} do
@@ -145,7 +138,7 @@ defmodule HologramFeatureTests.DerivedTest do
     |> assert_text(css("#others"), ~r/^6$/)
     |> assert_same_page_load()
 
-    # The write settles before the next test empties the table it lands in.
+    # The write settles before the test ends, and its database with it.
     assert %Ticket{priority: :low} = await_server_ticket("alpha", :low)
   end
 
