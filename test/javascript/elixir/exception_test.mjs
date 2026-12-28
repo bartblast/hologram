@@ -10,7 +10,7 @@ import {
   sinon,
 } from "../support/helpers.mjs";
 
-import {IDENTIFIER_UNICODE_LITERALS} from "../support/unicode_runs.mjs";
+import {UNICODE_LITERALS} from "../support/unicode_runs.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -21,7 +21,7 @@ import Type from "../../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 // Printing a name that the compiler generated asks the tokenizer about it.
-ERTS.unicodeLiterals = IDENTIFIER_UNICODE_LITERALS;
+ERTS.unicodeLiterals = UNICODE_LITERALS;
 
 // IMPORTANT!
 // Each test here has a related Elixir consistency test in

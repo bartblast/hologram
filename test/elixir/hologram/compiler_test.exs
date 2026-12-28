@@ -1777,6 +1777,10 @@ defmodule Hologram.CompilerTest do
     test "names the version of PCRE2", %{opts: opts} do
       assert build_bundle_inputs(opts).pcre2 == :re.version()
     end
+
+    test "names the MD5 of :unicode_util", %{opts: opts} do
+      assert build_bundle_inputs(opts).unicode_util == :unicode_util.module_info(:md5)
+    end
   end
 
   describe "build_bundle_inputs/2" do

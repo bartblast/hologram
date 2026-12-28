@@ -18,10 +18,19 @@ export function runsLiteral(runs) {
   return `${texts.join(";")} ${numbers.map(numberText).join("")}`;
 }
 
-// The server's answers about the characters the tests of identifiers use. The port of the tokenizer
-// reads ERTS.unicodeLiterals once, on the first use, and the whole suite runs in one process, so
-// every test that needs the answers sets these.
-export const IDENTIFIER_UNICODE_LITERALS = {
+// The server's answers about the characters the tests use. The port of the tokenizer and
+// ERTS.graphemes read ERTS.unicodeLiterals once, on the first use, and the whole suite runs in one
+// process, so every test that needs the answers sets these.
+export const UNICODE_LITERALS = {
+  graphemes: {
+    classes: runsLiteral([
+      [0x00, 0x1f, "c"],
+      [0x0300, 0x036f, "e"],
+      [0x200d, 0x200d, "z"],
+      [0x2764, 0x2764, "x"],
+    ]),
+    zwjJoins: true,
+  },
   identifiers: {
     classes: runsLiteral([
       [0xb7, 0xb7, "continue"],

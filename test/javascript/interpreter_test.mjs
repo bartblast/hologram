@@ -31,7 +31,7 @@ import {types} from "node:util";
 import {defineModule1Fixture as defineInterpreterModule1Fixture} from "./support/fixtures/ex_js_consistency/interpreter/module_1.mjs";
 import {defineModule1Fixture as defineMatchOperatorModule1Fixture} from "./support/fixtures/ex_js_consistency/match_operator/module_1.mjs";
 
-import {IDENTIFIER_UNICODE_LITERALS} from "./support/unicode_runs.mjs";
+import {UNICODE_LITERALS} from "./support/unicode_runs.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
@@ -49,7 +49,7 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 // Printing a name that the compiler generated asks the tokenizer about it.
-ERTS.unicodeLiterals = IDENTIFIER_UNICODE_LITERALS;
+ERTS.unicodeLiterals = UNICODE_LITERALS;
 defineInterpreterModule1Fixture();
 defineMatchOperatorModule1Fixture();
 

@@ -9,7 +9,7 @@ import {
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
-import {IDENTIFIER_UNICODE_LITERALS} from "../support/unicode_runs.mjs";
+import {UNICODE_LITERALS} from "../support/unicode_runs.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Elixir_Macro from "../../../assets/js/elixir/macro.mjs";
@@ -18,7 +18,7 @@ import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-ERTS.unicodeLiterals = IDENTIFIER_UNICODE_LITERALS;
+ERTS.unicodeLiterals = UNICODE_LITERALS;
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/macro_test.exs

@@ -6,7 +6,7 @@ import {
   defineRuntimeGlobals,
 } from "../../support/helpers.mjs";
 
-import {IDENTIFIER_UNICODE_LITERALS} from "../../support/unicode_runs.mjs";
+import {UNICODE_LITERALS} from "../../support/unicode_runs.mjs";
 
 import CallStack from "../../../../assets/js/erts/call_stack.mjs";
 import Elixir_String_Tokenizer from "../../../../assets/js/elixir/string/tokenizer.mjs";
@@ -16,7 +16,7 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-ERTS.unicodeLiterals = IDENTIFIER_UNICODE_LITERALS;
+ERTS.unicodeLiterals = UNICODE_LITERALS;
 
 // Mirrors the clause heads the compiler emits for the ported function, which
 // the runtime script registers when the bundle loads.
