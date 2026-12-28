@@ -345,9 +345,11 @@ defmodule Hologram.WriteBatch do
       {:error, :retranslate} ->
         :retranslate
 
-      {:error, {:rejected, index, _reason}}
+      {:error, {:rejected, index, reason}}
       when translation != nil and translation.fallback != nil ->
-        {:translate_fallback, position_key(translation.info.positions, index)}
+        blamed = blamed_index(index, reason, envelope.writes, translation)
+
+        {:translate_fallback, position_key(translation.info.positions, blamed)}
 
       {:error, {:rejected, index, reason}} ->
         keep_refused(envelope, raw, record_actor_id, refusal(index, reason, translation))
@@ -669,6 +671,34 @@ defmodule Hologram.WriteBatch do
   # its writes by its own way.
   defp as_whole(attempt), do: %{attempt | isolates?: false, ways: %{}}
 
+  # The index of the rewritten write to go without more of what the oplog says after the one with the given index
+  # was refused. A value taken in a unique field can be one a fill gave an earlier write of the batch, while the
+  # refused one was sent it and has nothing to go without. The earlier write is found only when both set every
+  # field of the key themselves. A row made for a write can have the value from the oplog, and nothing says
+  # whether it does, so it's the one to go without. So is a row a value moved to, unless it was moved as sent.
+  defp blamed_index(index, reason, writes, %{info: info} = translation) do
+    rewritten = List.to_tuple(writes)
+    keys = taken_keys(reason)
+
+    filled_keys = fn index ->
+      Enum.filter(keys, &filled_any?(translation, elem(rewritten, index), index, &1))
+    end
+
+    refused = elem(rewritten, index)
+    made? = is_map_key(info.made, index) and not moved_as_sent?(translation, refused, index, keys)
+
+    if not made? and filled_keys.(index) == [] do
+      Enum.find((index - 1)..0//-1, index, fn earlier_index ->
+        earlier = elem(rewritten, earlier_index)
+
+        earlier.entity_type == refused.entity_type and
+          Enum.any?(filled_keys.(earlier_index), &same_values?(earlier, refused, &1))
+      end)
+    else
+      index
+    end
+  end
+
   # Each call as its leading write, that write's position and the same_call writes after it. The
   # envelope admits a same_call write only after a write of its call, so there is always a call for
   # it to join.
@@ -882,6 +912,28 @@ defmodule Hologram.WriteBatch do
       |> Map.new(fn {name, _type, _opts} -> {String.to_existing_atom("#{name}_id"), :id} end)
 
     Map.merge(attributes, references)
+  end
+
+  # Whether a fill gave the given rewritten write, which has the given index, any of the given fields. A browser
+  # sends each empty field of a new row as nil, and info.filled leaves out what was sent, so a field sent as nil
+  # that has a value now counts too. What's known of fills is about the writes that arrived, so it says nothing of
+  # a row made for one or of one a value moved to.
+  defp filled_any?(%{info: %{made: made}}, _write, index, _fields) when is_map_key(made, index),
+    do: false
+
+  defp filled_any?(%{info: info, sent: sent}, write, index, fields) do
+    position = position_key(info.positions, index)
+    filled = Map.get(info.filled, position, [])
+    names = Map.get(info.names, position, %{})
+    sent_data = sent_write(sent, position)["new_data"] || %{}
+
+    Enum.any?(fields, fn field ->
+      name = Atom.to_string(field)
+
+      name in filled or
+        (write.new_data[field] != nil and
+           Map.fetch(sent_data, Map.get(names, name, name)) == {:ok, nil})
+    end)
   end
 
   # A creator's grant names the session's own user as both granter and grantee, so either key
@@ -1367,6 +1419,22 @@ defmodule Hologram.WriteBatch do
       {:refused, envelope, index, violations} ->
         refuse_unread(envelope, arrived, server_struct, refusal(index, violations, translation))
     end
+  end
+
+  # Whether each value of a whole key the given rewritten write sets, which has the given index, equals one that
+  # the write it came of sent in a field it was moved from. One made of more than that, like of a sent value and
+  # one from the oplog, doesn't.
+  defp moved_as_sent?(%{info: info, sent: sent}, write, index, keys) do
+    moved = Map.get(info.moved, Integer.to_string(index), %{})
+    sent_data = sent_write(sent, position_key(info.positions, index))["new_data"] || %{}
+
+    Enum.any?(keys, fn fields ->
+      Enum.all?(fields, fn field ->
+        names = Map.get(moved, Atom.to_string(field), [])
+
+        Enum.any?(names, &(Map.fetch(sent_data, &1) == Map.fetch(write.new_data, field)))
+      end)
+    end)
   end
 
   # The key an answer names a rewritten write's place in the batch as sent by.
@@ -2297,6 +2365,13 @@ defmodule Hologram.WriteBatch do
 
   defp seen_revisions(_write), do: %{}
 
+  defp same_values?(write, other, fields) do
+    Enum.all?(fields, fn field ->
+      is_map_key(write.new_data, field) and is_map_key(other.new_data, field) and
+        write.new_data[field] == other.new_data[field]
+    end)
+  end
+
   # The batch as a resend has it is whatever its sender chose, so the write may not be there.
   defp sent_write(sent_writes, position) do
     index = String.to_integer(position)
@@ -2333,6 +2408,21 @@ defmodule Hologram.WriteBatch do
   defp stringify_entry({:"$revisions", revisions}), do: {"$revisions", stringify(revisions)}
 
   defp stringify_entry({name, value}), do: {Atom.to_string(name), value}
+
+  # The fields of each key of the row the given refusal says another row has the values of.
+  defp taken_keys(reason) when is_map(reason) and not is_struct(reason) do
+    reason
+    |> Enum.flat_map(fn {field, messages} ->
+      Enum.flat_map(messages, fn
+        :unique -> [[field]]
+        {:unique, fields} -> [fields]
+        _other_message -> []
+      end)
+    end)
+    |> Enum.uniq()
+  end
+
+  defp taken_keys(_reason), do: []
 
   # A batch built against an older model is first answered from its record, before anything is
   # rewritten: a resend after a further deploy answers what it answered the first time, even when

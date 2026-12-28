@@ -30,6 +30,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
   alias Hologram.Test.Fixtures.Entity.Module26, as: Channel
   alias Hologram.Test.Fixtures.Entity.Module27, as: Topic
   alias Hologram.Test.Fixtures.Entity.Module67, as: Note
+  alias Hologram.Test.Fixtures.Entity.Module68
   alias Hologram.Test.Fixtures.Job.Module1, as: Job
   alias Hologram.Test.Fixtures.Job.Module4, as: Upload
   alias Hologram.Test.Fixtures.Job.Module5, as: Export
@@ -9255,6 +9256,363 @@ defmodule Hologram.WriteBatch.OldModelTest do
       assert EntityOperations.get(Visit, filled).title == title
       assert recorded_ways(batch) == ways
     end
+  end
+
+  # The given ops make the unique fields of a type from the stop its row points at, for a create that sends them empty.
+  # A visit's title is made from the code of its stop.
+  defp stand_logged_sent_clash(entity_type, added, ops) do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    optional = &visit_member(&1, &2, &3, optional: true)
+    code = %Value{term: {:name, [:spot, :code]}}
+
+    stand_logged(
+      Enum.concat([
+        base,
+        [
+          optional.(Stop, :code, :string),
+          optional.(Visit, :spot, Stop),
+          %{op: :create_entity_type, entity_type: entity_type},
+          optional.(entity_type, :spot, Stop)
+        ],
+        added
+      ]),
+      Enum.concat([
+        [visit_member(Visit, :title, :string, backfill: code, optional: true)],
+        ops,
+        [
+          %{op: :delete_attribute, entity_type: Stop, name: :code},
+          %{op: :delete_relationship, entity_type: entity_type, name: :spot},
+          %{op: :delete_relationship, entity_type: Visit, name: :spot}
+        ]
+      ])
+    )
+  end
+
+  # The field is made required, which fills it, and then optional again.
+  defp fill_missing(op, entity_type, name, path) do
+    change = %{op: op, entity_type: entity_type, line: 1, name: name}
+    backfill = %Value{term: {:name, path}}
+
+    [
+      Map.put(change, :changes, optional: false, backfill: backfill),
+      Map.put(change, :changes, optional: true)
+    ]
+  end
+
+  test "lands a value an old batch sent in a unique field without the same one deleted from another row before it" do
+    stand_logged_sent_clash(
+      Module19,
+      [
+        visit_member(Module19, :code, :string, optional: true),
+        visit_member(Module19, :slug, :string, [])
+      ],
+      fill_missing(:update_attribute, Module19, :code, [:spot, :code])
+    )
+
+    stop = create_removed_stop(%{"code" => "N1"})
+    [logged, sent, filled] = for _place <- 1..3, do: Entity.generate_id()
+    create = &typed_write("create", Module19, &1, Map.put(&2, "slug", &1), stamp: stamp_ago(29))
+
+    batch =
+      land_twice([
+        create.(logged, %{"code" => nil, "spot_id" => stop.id}),
+        spot_create(filled, stop),
+        create.(sent, %{"code" => "N1", "spot_id" => nil})
+      ])
+
+    assert Enum.map([logged, sent], &stored_code/1) == [nil, "N1"]
+    assert EntityOperations.get(Visit, filled).title == "N1"
+    assert recorded_ways(batch) == %{"0" => "log"}
+  end
+
+  test "lands a value an old batch sent in a unique field renamed since without the same one deleted from another row" do
+    rename = %{op: :rename_attribute, entity_type: Module19, from: :mark, to: :code}
+
+    stand_logged_sent_clash(
+      Module19,
+      [
+        visit_member(Module19, :mark, :string, optional: true),
+        visit_member(Module19, :slug, :string, [])
+      ],
+      :update_attribute
+      |> fill_missing(Module19, :mark, [:spot, :code])
+      |> Enum.concat([rename])
+    )
+
+    stop = create_removed_stop(%{"code" => "N1"})
+    [logged, sent, filled] = for _place <- 1..3, do: Entity.generate_id()
+    create = &typed_write("create", Module19, &1, Map.put(&2, "slug", &1), stamp: stamp_ago(29))
+
+    batch =
+      land_twice([
+        create.(logged, %{"mark" => nil, "spot_id" => stop.id}),
+        spot_create(filled, stop),
+        create.(sent, %{"mark" => "N1", "spot_id" => nil})
+      ])
+
+    assert Enum.map([logged, sent], &stored_code/1) == [nil, "N1"]
+    assert EntityOperations.get(Visit, filled).title == "N1"
+    assert recorded_ways(batch) == %{"0" => "log"}
+  end
+
+  # The first create's code comes from a stop of the batch, so it has nothing to go without.
+  test "lands an old batch without another row's deleted value in a field sent empty when one before it has the same" do
+    stand_logged_sent_clash(
+      Module19,
+      [
+        visit_member(Module19, :code, :string, optional: true),
+        visit_member(Module19, :slug, :string, [])
+      ],
+      fill_missing(:update_attribute, Module19, :code, [:spot, :code])
+    )
+
+    stop = create_removed_stop(%{"code" => "N1"})
+    [sent_stop, kept, logged, filled] = for _place <- 1..4, do: Entity.generate_id()
+    create = &typed_write("create", &1, &2, &3, stamp: stamp_ago(29))
+
+    batch =
+      land_twice([
+        create.(Stop, sent_stop, %{"code" => "N1"}),
+        create.(Module19, kept, %{"code" => nil, "slug" => kept, "spot_id" => sent_stop}),
+        create.(Module19, logged, %{"code" => nil, "slug" => logged, "spot_id" => stop.id}),
+        spot_create(filled, stop)
+      ])
+
+    assert Enum.map([kept, logged], &stored_code/1) == ["N1", nil]
+    assert EntityOperations.get(Visit, filled).title == "N1"
+    assert recorded_ways(batch) == %{"2" => "log"}
+  end
+
+  # The last create before the refused one has another number, so it isn't the one it clashes with.
+  test "lands values an old batch sent in a key without the same one deleted from another row before them" do
+    number = visit_member(Module68, :number, :string, optional: true)
+
+    stand_logged_sent_clash(
+      Module68,
+      [
+        visit_member(Stop, :hub, Module1, optional: true),
+        %{number | type: :integer},
+        visit_member(Module68, :workspace, Module1, optional: true)
+      ],
+      :update_relationship
+      |> fill_missing(Module68, :workspace, [:spot, :hub])
+      |> Enum.concat([%{op: :delete_relationship, entity_type: Stop, name: :hub}])
+    )
+
+    hub = DB.create!(Module1.new())
+    hub_id = hub.id
+    stop = create_removed_stop(%{"code" => "N1", "hub_id" => hub_id})
+    [logged, other, sent, filled] = for _place <- 1..4, do: Entity.generate_id()
+    create = &typed_write("create", Module68, &1, &2, stamp: stamp_ago(29))
+
+    batch =
+      land_twice([
+        create.(logged, %{"number" => 1, "spot_id" => stop.id, "workspace_id" => nil}),
+        create.(other, %{"number" => 2, "spot_id" => stop.id, "workspace_id" => nil}),
+        spot_create(filled, stop),
+        create.(sent, %{"number" => 1, "spot_id" => nil, "workspace_id" => hub_id})
+      ])
+
+    assert [nil, ^hub_id, ^hub_id] =
+             Enum.map([logged, other, sent], &EntityOperations.get(Module68, &1).workspace_id)
+
+    assert EntityOperations.get(Visit, filled).title == "N1"
+    assert recorded_ways(batch) == %{"0" => "log"}
+  end
+
+  # A project's code is made from the first given path, and so is the code of the project made for a todo, from the
+  # second one. A visit's title is made from the code of its stop.
+  defp stand_made_project(project_path, todo_path, delete_tag) do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    optional = &visit_member(&1, &2, &3, optional: true)
+    filled = &visit_member(&1, &2, &3, backfill: %Value{term: &4}, optional: true)
+
+    stand_logged(
+      Enum.concat(base, [
+        optional.(Stop, :code, :string),
+        optional.(Visit, :spot, Stop),
+        %{op: :create_entity_type, entity_type: Project},
+        optional.(Project, :nick, :string),
+        optional.(Project, :spot, Stop),
+        %{op: :create_entity_type, entity_type: Todo},
+        optional.(Todo, :tag, :string),
+        optional.(Todo, :spot, Stop)
+      ]),
+      [
+        filled.(Visit, :title, :string, {:name, [:spot, :code]}),
+        filled.(Project, :code, :string, {:name, project_path}),
+        filled.(Todo, :project, Project, {:create, [code: {:name, todo_path}]}),
+        delete_tag,
+        %{op: :delete_attribute, entity_type: Project, name: :nick},
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Project, name: :spot},
+        %{op: :delete_relationship, entity_type: Todo, name: :spot},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+  end
+
+  test "lands an old batch without a row made of another row's deleted value when one before it was sent the same" do
+    delete_tag = %{op: :delete_attribute, entity_type: Todo, name: :tag}
+    stand_made_project([:nick], [:spot, :code], delete_tag)
+
+    stop = create_removed_stop(%{"code" => "N1"})
+    [project, todo, filled] = for _place <- 1..3, do: Entity.generate_id()
+    create = &typed_write("create", &1, &2, &3, stamp: stamp_ago(29))
+
+    batch =
+      land_twice([
+        create.(Project, project, %{"nick" => "N1", "spot_id" => nil}),
+        create.(Todo, todo, %{"spot_id" => stop.id, "tag" => nil}),
+        spot_create(filled, stop)
+      ])
+
+    assert EntityOperations.get(Project, project).code == "N1"
+    assert EntityOperations.get(Todo, todo).project_id == nil
+    assert EntityOperations.get(Visit, filled).title == "N1"
+    assert recorded_ways(batch) == %{"1" => "log"}
+  end
+
+  test "lands a value an old batch sent for another row without the same one deleted from another row before it" do
+    delete_tag = visit_delete(:delete_attribute, Todo, :tag, [:project, :code])
+    stand_made_project([:spot, :code], [:tag], delete_tag)
+
+    stop = create_removed_stop(%{"code" => "N1"})
+
+    project =
+      %{code: "OLD"}
+      |> Project.new()
+      |> DB.create!()
+
+    set_revisions(Project, project.id, %{"code" => stamp_ago(60)})
+
+    todo =
+      %{project_id: project.id}
+      |> Todo.new()
+      |> DB.create!()
+
+    [logged, filled] = for _place <- 1..2, do: Entity.generate_id()
+    new_data = %{"nick" => nil, "spot_id" => stop.id}
+
+    batch =
+      land_twice([
+        typed_write("create", Project, logged, new_data, stamp: stamp_ago(29)),
+        typed_write("update", Todo, todo.id, %{"tag" => "N1"}, stamp: stamp_ago(29)),
+        spot_create(filled, stop)
+      ])
+
+    assert EntityOperations.get(Project, logged).code == nil
+    assert EntityOperations.get(Project, project.id).code == "N1"
+    assert EntityOperations.get(Visit, filled).title == "N1"
+    assert recorded_ways(batch) == %{"0" => "other_rows"}
+  end
+
+  # The todo's label is made of what it sent and the code of its stop, and moves to its project's code.
+  test "lands an old batch without another row's deleted value in a moved one when a row before it has the same" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    optional = &visit_member(&1, &2, &3, optional: true)
+    filled = &visit_member(&1, &2, &3, backfill: %Value{term: &4}, optional: true)
+
+    stand_logged(
+      Enum.concat(base, [
+        optional.(Stop, :code, :string),
+        optional.(Visit, :spot, Stop),
+        %{op: :create_entity_type, entity_type: Project},
+        optional.(Project, :nick, :string),
+        %{op: :create_entity_type, entity_type: Todo},
+        optional.(Todo, :tag, :string),
+        optional.(Todo, :spot, Stop)
+      ]),
+      [
+        filled.(Visit, :title, :string, {:name, [:spot, :code]}),
+        filled.(Project, :code, :string, {:name, [:nick]}),
+        filled.(Todo, :label, :string, {:concat, [name: [:tag], name: [:spot, :code]]}),
+        filled.(Todo, :project, Project, {:create, [code: {:name, [:label]}]}),
+        %{op: :delete_attribute, entity_type: Todo, name: :tag},
+        visit_delete(:delete_attribute, Todo, :label, [:project, :code]),
+        %{op: :delete_attribute, entity_type: Project, name: :nick},
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Todo, name: :spot},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+
+    stop = create_removed_stop(%{"code" => "N1"})
+
+    project =
+      %{code: "OLD"}
+      |> Project.new()
+      |> DB.create!()
+
+    set_revisions(Project, project.id, %{"code" => stamp_ago(60)})
+
+    todo =
+      %{project_id: project.id}
+      |> Todo.new()
+      |> DB.create!()
+
+    [sent, filled_visit] = for _place <- 1..2, do: Entity.generate_id()
+    new_data = %{"spot_id" => stop.id, "tag" => "A"}
+
+    batch =
+      land_twice([
+        typed_write("create", Project, sent, %{"nick" => "AN1"}, stamp: stamp_ago(29)),
+        typed_write("update", Todo, todo.id, new_data, stamp: stamp_ago(29)),
+        spot_create(filled_visit, stop)
+      ])
+
+    assert EntityOperations.get(Project, sent).code == "AN1"
+    assert EntityOperations.get(Project, project.id).code == "OLD"
+    assert EntityOperations.get(Visit, filled_visit).title == "N1"
+    assert recorded_ways(batch) == %{"1" => "other_rows"}
+  end
+
+  # Each create or update has the code of its stop, and the created one can't go without, so the rewriting that
+  # has it do so comes back whole. The whole batch lands once the update no longer settles its code.
+  test "lands an old batch as a whole when the write refused in it can't go without another row's deleted value" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    optional = &visit_member(&1, &2, &3, optional: true)
+
+    stand_logged(
+      Enum.concat(base, [
+        optional.(Stop, :code, :string),
+        %{op: :create_entity_type, entity_type: Project},
+        optional.(Project, :name, :string),
+        optional.(Project, :spot, Stop)
+      ]),
+      [
+        visit_member(Project, :code, :string, backfill: %Value{term: {:name, [:spot, :code]}}),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Project, name: :spot}
+      ]
+    )
+
+    [kept, taken, same] =
+      for code <- ["R0", "N2", "N2"], do: create_removed_stop(%{"code" => code})
+
+    project =
+      %{code: "R0"}
+      |> Project.new()
+      |> DB.create!()
+
+    set_revisions(Project, project.id, %{"code" => stamp_ago(10)})
+    log_removal(Project, project.id, %{"spot_id" => kept.id})
+    log_fill(Project, project.id, %{"code" => "R0"})
+    created = Entity.generate_id()
+
+    batch =
+      land_twice([
+        typed_write("update", Project, project.id, %{"spot_id" => taken.id},
+          stamp: stamp_ago(30)
+        ),
+        typed_write("create", Project, created, %{"name" => nil, "spot_id" => same.id},
+          stamp: stamp_ago(29)
+        )
+      ])
+
+    assert EntityOperations.get(Project, project.id).code == "R0"
+    assert EntityOperations.get(Project, created).code == "N2"
+    assert recorded_ways(batch) == nil
   end
 
   # The trip is refused for its gate's city, which the write before has from the oplog, and nothing says so of
