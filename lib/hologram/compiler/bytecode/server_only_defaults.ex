@@ -32,11 +32,15 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
        spells every field of the struct. A pattern of some of the fields, a struct update and a
        value the code compares a field with keep the values the code spells, as do values computed
        at compile time from a struct, like `Map.from_struct(%Voucher{})`, since nothing in them
-       names the entity type
+       names the entity type. A struct of an entity type in a persisted attribute that
+       `module_info/0,1` give, nested or not, holds it as in an expression (see
+       `hide_attributes/2`)
     5. a literal list or map of options with `server_only: true`, like the lists in an entity type's
        `__attributes__/0` or a copy of one in a module attribute, holds it as its `:default`, when
        it has one, and is left without the validation options (see `validation_opts/0`), in code,
-       in patterns and in the struct defaults that `__info__(:struct)` lists. The placeholder names
+       in patterns, in the struct defaults that `__info__(:struct)` lists and in the persisted
+       attributes that `module_info/0,1` give (see `hide_attributes/2`), also when an attribute
+       accumulates the options one by one. The placeholder names
        the attribute only in a `{name, type, opts}` tuple, and is `%ServerOnly{}` elsewhere. An
        app's own options can't be told apart from a copy, so they are changed too. Options that
        hold code a copied value can't stay as they are: a variable, a pin, `_`, an anonymous
@@ -47,6 +51,11 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
        search options stay. The same goes for the `:when` of a literal allow declaration, like the
        ones in a policy module's `__declarations__/0`. An app's own tuple of the same shape is
        changed too, and a rule that holds code a copied value can't stays as it is
+
+  A value is known only by the shape around it, so one that a module takes out of that shape stays,
+  in code and in the attributes alike: an entity struct turned into a plain map or a list, a default
+  next to its attribute's name alone, options in a `MapSet`, in a struct's own fields, or in a list
+  with other items or an improper tail, and a policy rule turned into a map.
 
   A value equals a default when it's a literal of the same term, compared with `===`, so `-0.0`
   isn't `0.0`. The MD5 and fun hashes of a rewritten module differ from the server's:
@@ -68,9 +77,12 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   listing its attributes reads the compiled data model.
   """
 
+  require Hologram.NativeRecord
+
   alias Hologram.Auth.RoleGrant
   alias Hologram.Compiler.Bytecode.ErlangForms
   alias Hologram.Entity.ServerOnly
+  alias Hologram.NativeRecord
   alias Hologram.Policy
   alias Hologram.Reflection
 
@@ -157,10 +169,42 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   end
 
   @doc """
+  Returns the given attributes of the given BEAM binary's module, as its Attr chunk holds them, with
+  the server-only defaults in entity structs, the options of server-only attributes and the values of
+  policy rules in them hidden (see rules 4 to 6 of the moduledoc), or the same attributes when there
+  is nothing to hide, or the module isn't compiled by Elixir or is the grant type. `hide/1` doesn't
+  change them, since they aren't code.
+
+  Raises `Hologram.CompileError` when there is something to hide in a module compiled by Elixir
+  without debug info.
+  """
+  @spec hide_attributes(keyword, binary) :: keyword
+  def hide_attributes(attributes, binary) do
+    hidden =
+      attributes
+      |> term_struct_types([])
+      |> Enum.uniq()
+      |> list_hidden_of_types()
+      |> Map.new()
+
+    # A value that is a list comes as it is, any other one in a list. Each value of an attribute that
+    # accumulates them has an entry of its own.
+    new_attributes =
+      attributes
+      |> Enum.map(fn {name, value} -> {name, hide_term(value, hidden)} end)
+      |> hide_accumulated_opts()
+
+    # The debug info is read last, since decoding it for every module costs far more.
+    if new_attributes === attributes or read_elixir_data(binary) == nil,
+      do: attributes,
+      else: new_attributes
+  end
+
+  @doc """
   Returns the entity types that the given BEAM binary's module names and that have server-only
   attributes, each with those attributes and their defaults (`nil` when an attribute declares
-  none), sorted by type. A type is named by a map literal of its struct, as the type of the
-  module's derived `Inspect` implementation, or as the module itself.
+  none), sorted by type. A type is named by a map literal of its struct, by a struct in a persisted
+  attribute, as the type of the module's derived `Inspect` implementation, or as the module itself.
 
   Returns `[]` for a module that isn't compiled by Elixir. Raises `Hologram.CompileError` when the
   module is compiled by Elixir without debug info.
@@ -281,6 +325,26 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
         opts[:server_only] == true,
         into: %{},
         do: {name, opts[:default]}
+  end
+
+  # Rule 5 of the moduledoc for options an attribute accumulates one by one, which are options only
+  # together: each entry of its name holds a single pair. The entries are oldest first, while code reads
+  # the attribute newest first, which decides between repeated server_only: options.
+  defp hide_accumulated_opts(attributes) do
+    names =
+      for {name, values} <- Enum.group_by(attributes, &elem(&1, 0), &elem(&1, 1)),
+          Enum.all?(values, &match?([{_key, _value}], &1)),
+          pairs =
+            values
+            |> Enum.reverse()
+            |> Enum.concat(),
+          server_only_opts?(pairs),
+          do: name
+
+    for {name, values} <- attributes,
+        new_values <- if(name in names, do: hide_single_opt(values), else: [values]) do
+      {name, new_values}
+    end
   end
 
   # Rule 6 of the moduledoc: the given options of a {name, operation, options} tuple, when it's a
@@ -617,6 +681,42 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
       else: placeholder(kind)
   end
 
+  # The given list of one option of a server-only attribute, hidden, in a list, or [] when the option
+  # is left out.
+  defp hide_single_opt(opts) do
+    case hide_opts(opts, %ServerOnly{}) do
+      [] -> []
+      new_opts -> [new_opts]
+    end
+  end
+
+  # Rules 4 to 6 of the moduledoc in a term. The structs go first: a field that holds options is
+  # compared with the default as declared.
+  defp hide_term(term, hidden) do
+    term
+    |> hide_term_defaults(hidden)
+    |> hide_term_opts()
+  end
+
+  # Rule 4 of the moduledoc in a term, see hide_literal_defaults/2.
+  defp hide_term_defaults(%{__struct__: type} = struct, hidden) when is_map_key(hidden, type) do
+    hidden_defaults = hidden[type]
+
+    struct
+    |> Map.to_list()
+    |> Map.new(fn {name, value} ->
+      case hidden_defaults do
+        %{^name => default} when default === value ->
+          {name, %ServerOnly{__meta__: %{field: name}}}
+
+        _hidden_defaults ->
+          {hide_term_defaults(name, hidden), hide_term_defaults(value, hidden)}
+      end
+    end)
+  end
+
+  defp hide_term_defaults(term, hidden), do: walk_term(term, &hide_term_defaults(&1, hidden))
+
   # Rules 5 and 6 of the moduledoc in a term, where every option is a literal, see hide_code_opts/1.
   defp hide_term_opts({name, type, opts}) when is_atom(name) and is_list(opts) do
     new_opts =
@@ -660,7 +760,8 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
     |> Map.new()
   end
 
-  defp hide_term_opts(term), do: term
+  # A native record's values can hold options, and its fields aren't options themselves.
+  defp hide_term_opts(term), do: walk_term(term, &hide_term_opts/1)
 
   defp hide_term_opts(items, sentinel_meta) do
     if server_only_opts?(items),
@@ -685,6 +786,14 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
     Enum.find_value(forms, fn
       {:attribute, _anno, :__impl__, impl} -> if impl[:protocol] == Inspect, do: impl[:for]
       _form -> nil
+    end)
+  end
+
+  # The types of the structs in the module's persisted attributes, whose forms hold the values as terms.
+  defp list_attribute_types(forms) do
+    Enum.reduce(forms, [], fn
+      {:attribute, _anno, _name, value}, acc -> term_struct_types(value, acc)
+      _form, acc -> acc
     end)
   end
 
@@ -780,6 +889,7 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
 
     own_types
     |> Enum.concat(list_struct_types(forms))
+    |> Enum.concat(list_attribute_types(forms))
     |> Enum.concat(inspect_types)
     |> Enum.uniq()
   end
@@ -1002,6 +1112,38 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
     end)
   end
 
+  # The types of the structs in the given term, nested ones too, in front of the given types.
+  defp term_struct_types([head | tail], types) do
+    term_struct_types(tail, term_struct_types(head, types))
+  end
+
+  defp term_struct_types(tuple, types) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> term_struct_types(types)
+  end
+
+  defp term_struct_types(map, types) when is_map(map) do
+    new_types =
+      case map do
+        %{__struct__: type} when is_atom(type) -> [type | types]
+        _map -> types
+      end
+
+    map
+    |> Map.to_list()
+    |> term_struct_types(new_types)
+  end
+
+  if NativeRecord.supported?() do
+    defp term_struct_types(record, types) when :erlang.is_record(record) do
+      {_module, _name, _exported?, pairs} = NativeRecord.to_parts(record)
+      term_struct_types(pairs, types)
+    end
+  end
+
+  defp term_struct_types(_term, types), do: types
+
   defp to_assoc_fields({:map_field_exact, anno, key, value}) do
     {:map_field_assoc, anno, to_assoc_fields(key), to_assoc_fields(value)}
   end
@@ -1037,6 +1179,32 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   defp walk(forms, fun) when is_list(forms), do: Enum.map(forms, fun)
 
   defp walk(term, _fun), do: term
+
+  # Applies the function to each element of a term: the items of a list, which can be an improper one,
+  # or a tuple, the keys and values of a map, or the values of a native record.
+  defp walk_term([head | tail], fun) when is_list(tail), do: [fun.(head) | walk_term(tail, fun)]
+
+  defp walk_term([head | tail], fun), do: [fun.(head) | fun.(tail)]
+
+  defp walk_term(tuple, fun) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> Enum.map(fun)
+    |> List.to_tuple()
+  end
+
+  defp walk_term(map, fun) when is_map(map) do
+    map
+    |> Map.to_list()
+    |> Map.new(fn {key, value} -> {fun.(key), fun.(value)} end)
+  end
+
+  if NativeRecord.supported?() do
+    defp walk_term(record, fun) when :erlang.is_record(record),
+      do: NativeRecord.map_values(record, fun)
+  end
+
+  defp walk_term(term, _fun), do: term
 
   # Whether a map pattern spells every field of the entity type's struct.
   defp whole_struct?(fields, type) do

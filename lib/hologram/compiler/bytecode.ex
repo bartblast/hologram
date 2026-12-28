@@ -11,7 +11,9 @@ defmodule Hologram.Compiler.Bytecode do
   a fun of with `Interpreter.defineCompiledLambda`, so a fun restored from its saved form finds its
   code, and keeps the definition it returns as `l0`, `l1`, ..., which the functions make their funs
   from with `Type.compiledFunctionOf`. The functions read the definitions only when they are called,
-  and nothing calls them while the IIFE runs. Each function takes its arguments as the registers
+  and nothing calls them while the IIFE runs. When the module's `module_info/0` or `module_info/1` is
+  among the functions, the IIFE ends with an `Interpreter.defineModuleInfo` call that registers what
+  they answer from (see "Module info"). Each function takes its arguments as the registers
   `x0`, `x1`, ... and declares every other register and local it uses at its top. Registers hold
   terms, and also binary match contexts and match positions, which aren't terms and never reach user
   code. A function without labels, jumps or a catch block is straight code. Any other function runs
@@ -94,6 +96,29 @@ defmodule Hologram.Compiler.Bytecode do
   asks the scheduler for the target's entry block first. With none, it makes the plain call in the
   same block and jumps over the code that pops what was saved, to a further case after it.
 
+  ## Module info
+
+  A module's info is what the server's `module_info/0,1` answer from (see
+  `Hologram.Compiler.Bytecode.BeamFile`), apart from what's left out because a bundle is public:
+
+    * `compile` has only the `version`, as for a module compiled with erlc's `deterministic` option,
+      so neither the source path nor the compiler options get out,
+    * `attributes` has no `external_resource`, which holds paths, and none of the attributes whose
+      name starts with `__hologram_`, which are Hologram's own.
+
+  In an Elixir module's attributes, the server-only defaults in entity structs, the options of
+  server-only attributes and the values policy rules compare attributes with are hidden, as in its
+  functions (see `Hologram.Compiler.Bytecode.ServerOnlyDefaults`).
+
+  An attribute whose value can't be written as JS, like a reference, is left out too. The functions
+  that the other attributes hold captures of count as called by `module_info/0,1`, so the client has
+  them. For a module that's preloaded into the VM, like `:erlang`, the server gives no attributes, no
+  compile info and another MD5 than its BEAM file's, so the info has the same.
+
+  The NIFs are the ones in the module's `-nifs` list, so there are none without one. The server lists
+  the ones that the loaded C library defines, which can be fewer than the list, or some where there's
+  no list, but the client has no such library.
+
   ## Instruction families
 
   The layout handles labels and line instructions itself, and first turns each tail fun call
@@ -135,7 +160,9 @@ defmodule Hologram.Compiler.Bytecode do
        the function's constants or in a map its instructions build (see
        `Hologram.Compiler.Bytecode.ErrorInfoFormatters`), to the calls of a function that calls
        `erlang:error/3`, each function a call of one in `Hologram.Compiler.MFARunners` names and
-       each one those run in turn (see `Hologram.Compiler.Bytecode.NamedTargets`), what a function gives OTP to run (see
+       each one those run in turn (see `Hologram.Compiler.Bytecode.NamedTargets`), the
+       `module_info/0,1` of a module whose info the function asks for in another way (see
+       `Hologram.Compiler.Bytecode.ModuleInfoCalls`), what a function gives OTP to run (see
        `Hologram.Compiler.Bytecode.OtpTargets`), the function that starts each server the
        function names that the client starts on demand, like `kernel_sup` (see
        `Hologram.Compiler.Bytecode.OnDemandServers`), and the rules whose option code the function
@@ -158,6 +185,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.ErrorInfoFormatters
   alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Bytecode.ModuleInfoCalls
   alias Hologram.Compiler.Bytecode.NamedTargets
   alias Hologram.Compiler.Bytecode.OnDemandServers
   alias Hologram.Compiler.Bytecode.OptionCalls
@@ -251,6 +279,7 @@ defmodule Hologram.Compiler.Bytecode do
       Enum.map(beam_file.records, &record_js/1),
       functions_js,
       lambdas_js(context),
+      module_info_js(context, beam_file.info),
       "})();\n"
     ])
   end
@@ -274,7 +303,12 @@ defmodule Hologram.Compiler.Bytecode do
   calls each function it names, and each one those run in turn, when the instructions show it (see
   `Hologram.Compiler.Bytecode.NamedTargets`), and one that calls `erlang:error/3` the formatters its
   error_info options name, as literals or in maps built at runtime whose instructions show the
-  formatter (see `Hologram.Compiler.Bytecode.ErrorInfoFormatters`). A function that can need the
+  formatter (see `Hologram.Compiler.Bytecode.ErrorInfoFormatters`). A function that asks for a
+  module's info with `erlang:get_module_info/1,2` or `__info__/1` also calls the module's
+  `module_info/0` or `module_info/1`, which brings the info into the bundle (see
+  `Hologram.Compiler.Bytecode.ModuleInfoCalls`). `module_info/0,1` themselves also call the functions
+  that the attributes they give on the client hold captures of, and `:re.import/1` when one holds a
+  regex with the `E` modifier. A function that can need the
   code only some option values need has a sign of it among its calls (see
   `Hologram.Compiler.Bytecode.OptionCalls`). With pausable execution on, a function that names a
   server the client starts on demand, like `kernel_sup`, also calls the function that starts it (see
@@ -298,10 +332,15 @@ defmodule Hologram.Compiler.Bytecode do
       |> Enum.map_reduce(module_context, &function_calls(&1, &2, beam_file.exports, table))
 
     option_signs = OptionCalls.list(beam_file.functions, beam_file.module)
+    attribute_calls = attribute_calls(beam_file)
 
     Map.new(calls, fn
-      {function, :unsupported} -> {function, :unsupported}
-      {function, calls} -> {function, Enum.into(Map.get(option_signs, function, []), calls)}
+      {function, :unsupported} ->
+        {function, :unsupported}
+
+      {function, calls} ->
+        added = Map.get(option_signs, function, []) ++ Map.get(attribute_calls, function, [])
+        {function, Enum.into(added, calls)}
     end)
   end
 
@@ -452,10 +491,12 @@ defmodule Hologram.Compiler.Bytecode do
   defp function_calls(function, module_context, exports, table) do
     {_js, context} = compile_function(function, module_context, exports, table, :plain)
 
+    named_calls = MapSet.union(context.calls, named_targets(function, context))
+
     calls =
-      context.calls
+      named_calls
       |> MapSet.union(error_info_formatters(function, context))
-      |> MapSet.union(named_targets(function, context))
+      |> MapSet.union(module_info_calls(function, named_calls))
       |> MapSet.union(server_starters(function))
       |> MapSet.union(otp_targets(function))
 
@@ -471,6 +512,35 @@ defmodule Hologram.Compiler.Bytecode do
       function.body
       |> ErrorInfoFormatters.list(context.module)
       |> Enum.into(context.error_info_formatters)
+    else
+      MapSet.new()
+    end
+  end
+
+  # What module_info/0,1 call because of the attributes in the module's info on the client: the
+  # functions they hold captures of, with the signs of their options, and the import of the regexes in
+  # them. A module or a {module, function, args} tuple in an attribute doesn't mean that code calls it.
+  defp attribute_calls(%BeamFile{info: nil}), do: %{}
+
+  defp attribute_calls(%BeamFile{info: info, module: module}) do
+    calls =
+      module
+      |> client_attributes(info)
+      |> ModuleInfoCalls.list_term_calls()
+
+    Map.new([0, 1], fn arity ->
+      signs = OptionCalls.list_fun_signs(calls, {module, :module_info, arity})
+      {{:module_info, arity}, calls ++ signs}
+    end)
+  end
+
+  # The module_info/0,1 of the modules whose info this function asks for in another way, which bring
+  # the info into the bundle. The calls are the ones it makes and names.
+  defp module_info_calls(function, calls) do
+    if Enum.any?(calls, &ModuleInfoCalls.module_info_call?/1) do
+      function
+      |> ModuleInfoCalls.list()
+      |> MapSet.new()
     else
       MapSet.new()
     end
@@ -964,6 +1034,78 @@ defmodule Hologram.Compiler.Bytecode do
         {js, _context} = Context.constant(context, new_uniq)
         ", #{js}"
     end
+  end
+
+  defp module_info_js(_context, nil), do: []
+
+  defp module_info_js(context, info) do
+    if Map.has_key?(context.functions, {:module_info, 0}) or
+         Map.has_key?(context.functions, {:module_info, 1}),
+       do: define_module_info_js(context.module, info),
+       else: []
+  end
+
+  # The functions come with 1 or 0 for exported, so the exports aren't written twice. The terms are
+  # in a function, so nothing is built until the info is asked for.
+  defp define_module_info_js(module, info) do
+    functions_js =
+      Enum.map_join(info.functions, ", ", fn {name, arity} = function ->
+        exported = if function in info.exports, do: 1, else: 0
+        "#{encode_atom(name)}, #{arity}, #{exported}"
+      end)
+
+    nifs_js =
+      Enum.map_join(info.nifs, ", ", fn {name, arity} -> "#{encode_atom(name)}, #{arity}" end)
+
+    terms_js =
+      module
+      |> module_info_terms(info)
+      |> Enum.map_join(", ", &Constant.encode/1)
+
+    [
+      "Interpreter.defineModuleInfo(m, [",
+      functions_js,
+      "], [",
+      nifs_js,
+      "], () => [",
+      terms_js,
+      "]);\n"
+    ]
+  end
+
+  # The attributes, the compile info and the MD5 as the client gives them (see "Module info" in the
+  # module docs). A preloaded module is always loaded, so the running VM has its MD5.
+  defp module_info_terms(module, info) do
+    if module in :erlang.pre_loaded() do
+      [[], [], module.module_info(:md5)]
+    else
+      [client_attributes(module, info), Keyword.take(info.compile, [:version]), info.md5]
+    end
+  end
+
+  defp client_attributes(module, info) do
+    if module in :erlang.pre_loaded() do
+      []
+    else
+      Enum.filter(info.attributes, fn {name, _value} = attribute ->
+        public_attribute?(name) and encodable?(attribute)
+      end)
+    end
+  end
+
+  defp public_attribute?(:external_resource), do: false
+
+  defp public_attribute?(name) do
+    not (name
+         |> Atom.to_string()
+         |> String.starts_with?("__hologram_"))
+  end
+
+  defp encodable?(term) do
+    Constant.encode(term)
+    true
+  rescue
+    UnsupportedError -> false
   end
 
   defp default_js(:none), do: "undefined"

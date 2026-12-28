@@ -197,31 +197,31 @@ defmodule Hologram.ExJsConsistency.Erlang.MapsTest do
     end
 
     test "error frame carries args and error_info" do
-      map = wrap_term(:b)
+      # The Erlang compiler turns :maps.get(:a, :b) into a call of :erlang.map_get/2.
+      module = wrap_term(:maps)
 
       top_frame =
         try do
-          :maps.get(:a, map)
+          module.get(:a, :b)
         rescue
           _error -> hd(wrap_term(__STACKTRACE__))
         end
 
-      assert top_frame ==
-               {:erlang, :map_get, [:a, :b], [error_info: %{module: :erl_erts_errors}]}
+      assert top_frame == {:maps, :get, [:a, :b], [error_info: %{module: :erl_stdlib_errors}]}
     end
 
     test "error frame carries args and error_info for a missing key" do
-      map = wrap_term(%{b: 2})
+      module = wrap_term(:maps)
 
       top_frame =
         try do
-          :maps.get(:a, map)
+          module.get(:a, %{b: 2})
         rescue
           _error -> hd(wrap_term(__STACKTRACE__))
         end
 
       assert top_frame ==
-               {:erlang, :map_get, [:a, %{b: 2}], [error_info: %{module: :erl_erts_errors}]}
+               {:maps, :get, [:a, %{b: 2}], [error_info: %{module: :erl_stdlib_errors}]}
     end
   end
 
@@ -246,17 +246,17 @@ defmodule Hologram.ExJsConsistency.Erlang.MapsTest do
     end
 
     test "error frame carries args and error_info" do
-      map = wrap_term(:b)
+      # The Erlang compiler turns :maps.is_key(:a, :b) into a call of :erlang.is_map_key/2.
+      module = wrap_term(:maps)
 
       top_frame =
         try do
-          :maps.is_key(:a, map)
+          module.is_key(:a, :b)
         rescue
           _error -> hd(wrap_term(__STACKTRACE__))
         end
 
-      assert top_frame ==
-               {:erlang, :is_map_key, [:a, :b], [error_info: %{module: :erl_erts_errors}]}
+      assert top_frame == {:maps, :is_key, [:a, :b], [error_info: %{module: :erl_stdlib_errors}]}
     end
   end
 

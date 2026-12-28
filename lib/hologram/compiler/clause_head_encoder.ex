@@ -11,11 +11,6 @@ defmodule Hologram.Compiler.ClauseHeadEncoder do
   # it, and the place that needs one is deep inside that code.
   @literal_sets_key {__MODULE__, :literal_sets}
 
-  # The function clauses whose variables were counted, each with the ones that occur in it once,
-  # latest first, kept in the process dictionary: every integer segment of a clause asks for them,
-  # and counting walks the whole clause.
-  @unused_variables_key {__MODULE__, :unused_variables}
-
   @doc """
   Generates the interpreter registration statement carrying the clause heads of
   the given manually ported Elixir function.
@@ -54,7 +49,6 @@ defmodule Hologram.Compiler.ClauseHeadEncoder do
   after
     # Taken out whatever happens, so nothing collected on the way outlives the statement.
     Process.delete(@literal_sets_key)
-    Process.delete(@unused_variables_key)
   end
 
   @doc """
@@ -83,6 +77,8 @@ defmodule Hologram.Compiler.ClauseHeadEncoder do
         %IR.BitstringSegment{value: %IR.StringType{value: value}, modifiers: modifiers},
         context
       ) do
+    {value, modifiers} = encode_utf_literal(value, modifiers)
+
     # Text goes as a string; bytes that are not text go as a bitstring, which the client splices
     # in whole. See encode_bytes/1.
     value_str =
@@ -100,14 +96,7 @@ defmodule Hologram.Compiler.ClauseHeadEncoder do
         %IR.BitstringSegment{value: value, modifiers: modifiers},
         context
       ) do
-    value_ir =
-      if unused_integer_segment?(value, modifiers, context) do
-        %IR.MatchPlaceholder{}
-      else
-        value
-      end
-
-    value_str = encode_ir(value_ir, context)
+    value_str = encode_ir(value, context)
     encode_bitstring_segment(value_str, modifiers, context)
   end
 
@@ -256,31 +245,6 @@ defmodule Hologram.Compiler.ClauseHeadEncoder do
 
   defp collect_chain_operands(_function, ir, acc), do: [ir | acc]
 
-  # Adds the occurrences of each versioned variable in the given IR to the given counts.
-  defp count_variables(%IR.Variable{version: nil}, counts), do: counts
-
-  defp count_variables(%IR.Variable{name: name, version: version}, counts) do
-    Map.update(counts, {name, version}, 1, &(&1 + 1))
-  end
-
-  defp count_variables(ir, counts) when is_list(ir) do
-    Enum.reduce(ir, counts, &count_variables/2)
-  end
-
-  defp count_variables(ir, counts) when is_map(ir) do
-    ir
-    |> Map.values()
-    |> count_variables(counts)
-  end
-
-  defp count_variables(ir, counts) when is_tuple(ir) do
-    ir
-    |> Tuple.to_list()
-    |> count_variables(counts)
-  end
-
-  defp count_variables(_ir, counts), do: counts
-
   # Puts the declarations of the literal sets collected so far in front of the given statement, in
   # a block that keeps their names to that statement.
   defp declare_literal_sets(statement_js, context) do
@@ -306,6 +270,19 @@ defmodule Hologram.Compiler.ClauseHeadEncoder do
     properties
     |> Enum.map_join(", ", fn {name, value} -> "#{name}: #{value}" end)
     |> StringUtils.wrap("{", "}")
+  end
+
+  # Browsers run on little-endian hardware, so that's what native means on the client.
+  defp encode_bitstring_modifier({:endianness, :native}, _context) do
+    ~s(endianness: "little")
+  end
+
+  # The patterns of a clause head are built before any param is matched, and a computed size can read
+  # what the segments before it bind, so it goes as a closure, which the client calls once it gets to
+  # the segment.
+  defp encode_bitstring_modifier({:size, size}, %{pattern?: true} = context)
+       when not is_struct(size, IR.IntegerType) do
+    "size: #{encode_closure(size, %{context | pattern?: false})}"
   end
 
   defp encode_bitstring_modifier({:size, size}, context) do
@@ -437,15 +414,14 @@ defmodule Hologram.Compiler.ClauseHeadEncoder do
   end
 
   defp encode_clause_head(%IR.FunctionClause{} = clause, context) do
-    clause_context = %{context | clause: clause}
-    params_array = encode_as_array(clause.params, %{clause_context | pattern?: true})
+    params_array = encode_as_array(clause.params, %{context | pattern?: true})
 
     properties =
       Enum.reject(
         [
           params: "(context) => #{params_array}",
-          guards: encode_as_array(clause.guards, clause_context, &encode_closure/2),
-          blame: encode_clause_blame(clause, clause_context)
+          guards: encode_as_array(clause.guards, context, &encode_closure/2),
+          blame: encode_clause_blame(clause, context)
         ],
         fn {_name, value} -> is_nil(value) end
       )
@@ -510,6 +486,23 @@ defmodule Hologram.Compiler.ClauseHeadEncoder do
       {_function, []} -> last_js
       {:andalso, _tested} -> "(#{tests_js} ? #{last_js} : Type.boolean(false))"
       {:orelse, _tested} -> "(#{tests_js} ? Type.boolean(true) : #{last_js})"
+    end
+  end
+
+  # A text literal in a utf8, utf16 or utf32 segment stands for one segment per code point, and its
+  # bytes are known at build time, so it's encoded as a binary segment holding them.
+  defp encode_utf_literal(value, modifiers) do
+    endianness = if modifiers[:endianness] in [:little, :native], do: :little, else: :big
+
+    case modifiers[:type] do
+      :utf8 ->
+        {value, [type: :binary]}
+
+      type when type in [:utf16, :utf32] ->
+        {:unicode.characters_to_binary(value, :utf8, {type, endianness}), [type: :binary]}
+
+      _type ->
+        {value, modifiers}
     end
   end
 
@@ -610,42 +603,4 @@ defmodule Hologram.Compiler.ClauseHeadEncoder do
 
   defp short_circuit_operator(:andalso), do: " && "
   defp short_circuit_operator(:orelse), do: " || "
-
-  # Whether the given bitstring segment is an integer one in a pattern, whose variable is never
-  # read. The BEAM doesn't build the integer of such a segment, so one past its integer size limit
-  # still matches, and the segment is encoded like one with `_`. A variable's version is unique in a
-  # function clause, nested functions included, so a variable that occurs in the outermost clause
-  # once is only bound. A variable read only by code the Erlang compiler drops, like `_ = {x, 1}`,
-  # still counts as read here, so an integer past the limit fails the match, unlike on the BEAM.
-  defp unused_integer_segment?(
-         %IR.Variable{name: name, version: version},
-         modifiers,
-         %Context{clause: %IR.FunctionClause{} = clause, pattern?: true}
-       )
-       when version != nil do
-    modifiers[:type] == :integer and
-      clause
-      |> unused_variables()
-      |> MapSet.member?({name, version})
-  end
-
-  defp unused_integer_segment?(_value, _modifiers, _context), do: false
-
-  # The variables that occur in the given function clause once, as {name, version} tuples.
-  defp unused_variables(clause) do
-    counted_clauses = Process.get(@unused_variables_key, [])
-
-    case List.keyfind(counted_clauses, clause, 0) do
-      {_clause, variables} ->
-        variables
-
-      nil ->
-        variables =
-          for {variable, 1} <- count_variables(clause, %{}), into: MapSet.new(), do: variable
-
-        Process.put(@unused_variables_key, [{clause, variables} | counted_clauses])
-
-        variables
-    end
-  end
 end

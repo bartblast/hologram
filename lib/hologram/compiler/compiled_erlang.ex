@@ -66,6 +66,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Receives,
     Bytecode.Instructions.Records,
     LambdaMatching,
+    Bytecode.ModuleInfoCalls,
     Bytecode.NamedTargets,
     Bytecode.OnDemandServers,
     Bytecode.OptionCalls,
@@ -155,11 +156,14 @@ defmodule Hologram.Compiler.CompiledErlang do
   from a pruned BEAM. The pruned code needs no other info: the dispatcher's clauses only name the
   implementations, and the local functions it calls are compiled along with it.
 
+  The `info` is the original binary's, with the same defaults, options and values hidden in its attributes
+  (see `Hologram.Compiler.Bytecode.ServerOnlyDefaults.hide_attributes/2`).
+
   A rewritten module keeps the server's identity: the BEAM file's MD5 is the original binary's. So
-  does each lambda the original makes a fun of that runs the same code there, apart from the hidden
-  values it holds (see `Hologram.Compiler.Bytecode.LambdaMatching`): its funs are made with the
-  index and old uniq it has in the original, and the funs the server makes of it find their code on
-  the client.
+  does each lambda the original makes a fun of that runs the same code there, apart
+  from the hidden values it holds (see `Hologram.Compiler.Bytecode.LambdaMatching`): its funs are
+  made with the index and old uniq it has in the original, and the funs the server makes of it find
+  their code on the client.
 
   Any other lambda keeps the identity it has in the rewritten module, with that module's own MD5 as
   its new uniq (the BEAM file's `lambda_md5s`): its funs work on the client, and neither side takes
@@ -176,15 +180,20 @@ defmodule Hologram.Compiler.CompiledErlang do
       |> ServerOnlyDefaults.hide()
       |> ProtocolDispatcher.prune(dropped_impls)
 
-    case rewritten do
-      ^binary ->
-        BeamFile.read(binary)
+    beam_file =
+      case rewritten do
+        ^binary ->
+          BeamFile.read(binary)
 
-      rewritten ->
-        rewritten
-        |> BeamFile.read()
-        |> keep_fun_identity(binary)
-    end
+        rewritten ->
+          rewritten
+          |> BeamFile.read()
+          |> keep_fun_identity(binary)
+      end
+
+    attributes = ServerOnlyDefaults.hide_attributes(beam_file.info.attributes, binary)
+
+    %{beam_file | info: %{beam_file.info | attributes: attributes}}
   end
 
   @doc """
@@ -555,10 +564,11 @@ defmodule Hologram.Compiler.CompiledErlang do
     end
   end
 
-  # Gives the BEAM file read from a rewritten binary the original binary's MD5, and each make_fun3
-  # of a lambda with the original's code the index and old uniq the lambda has in the original. The
-  # other lambdas keep their own identity, with the rewritten binary's MD5. That includes one the
-  # original has the code of but makes no fun of, so that it isn't in the original's fun table.
+  # Gives the BEAM file read from a rewritten binary the original binary's MD5 and info, and each
+  # make_fun3 of a lambda with the original's code the index and old uniq the lambda has in the
+  # original. The other lambdas keep their own identity, with the rewritten binary's MD5. That
+  # includes one the original has the code of but makes no fun of, so that it isn't in the
+  # original's fun table.
   defp keep_fun_identity(beam_file, binary) do
     original = BeamFile.read(binary)
     hidden = ServerOnlyDefaults.list_hidden(binary)
@@ -581,7 +591,13 @@ defmodule Hologram.Compiler.CompiledErlang do
         %{function | body: Enum.map(function.body, &original_fun_identity(&1, table))}
       end)
 
-    %{beam_file | functions: functions, lambda_md5s: lambda_md5s, md5: original.md5}
+    %{
+      beam_file
+      | functions: functions,
+        info: original.info,
+        lambda_md5s: lambda_md5s,
+        md5: original.md5
+    }
   end
 
   # The path, the MD5 and the stamp to keep of the BEAM file find_beam/2 found, which is read, or nil

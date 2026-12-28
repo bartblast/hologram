@@ -63,6 +63,11 @@ const TEXT_UNIT_REGEX = /#\{|./gsu;
 
 // Prints terms the way Kernel.inspect/2 and IO.inspect/3 do.
 export default class Inspector {
+  // Converts a query term, the plain object the query stages build, to the boxed struct it prints
+  // as. It returns null for an object that isn't one. The data layer sets it, as an app with no
+  // data model has no query terms and ships no code for them.
+  static structFromQueryTerm = null;
+
   // TODO: use String.Chars (to_string/1) protocol for structs
   // Kernel.inspect/2 follows the width option only with pretty, and IO.inspect/3 always does, whatever
   // pretty is.
@@ -440,10 +445,10 @@ export default class Inspector {
     return `#Reference<${localIncarnationId}.${term.idWords.toReversed().join(".")}>`;
   }
 
-  // A value no boxed type describes - a query term, which the query stages
-  // build as a plain object, passed where something else goes - prints as its
-  // JSON, so a message names what it was handed rather than "undefined", a
-  // BigInt as its digits. JSON answers undefined for a function, a symbol or
+  // A value no boxed type describes - a plain object that isn't a query term,
+  // or a query term that can't be converted to its struct - prints as its JSON,
+  // so a message names what it was handed rather than "undefined", a BigInt as
+  // its digits. JSON answers undefined for a function, a symbol or
   // undefined, which print as String spells them, and throws on a cycle, which
   // prints as its object tag ("[object Object]") - neither may lose the message
   // being built.
@@ -534,6 +539,18 @@ export default class Inspector {
     }
 
     return true;
+  }
+
+  // A map that names Hologram.Query as its struct but has other keys than a query's prints as a map.
+  static #isPrintedAsQuery(term) {
+    if (!Type.isStruct(term, "Hologram.Query")) return false;
+
+    const fields = Inspector.#queryFields();
+
+    return (
+      Type.mapSize(term) === fields.length + 1 &&
+      fields.every(([name]) => Type.mapHas(term, Type.atom(name)))
+    );
   }
 
   // A map that names Range as its struct but has other keys than a range's prints as a map.
@@ -705,11 +722,14 @@ export default class Inspector {
 
   // TODO: inspect structs
   static #mapDoc(term, limit, options) {
-    if (
-      Inspector.#isFormattedStruct(term, options) &&
-      Inspector.#isPrintedAsRange(term)
-    ) {
-      return Inspector.#rangeDoc(term, limit);
+    if (Inspector.#isFormattedStruct(term, options)) {
+      if (Inspector.#isPrintedAsRange(term)) {
+        return Inspector.#rangeDoc(term, limit);
+      }
+
+      if (Inspector.#isPrintedAsQuery(term)) {
+        return Inspector.#queryDoc(term, limit);
+      }
     }
 
     const pairs = Inspector.#mapPairs(term, options);
@@ -783,8 +803,13 @@ export default class Inspector {
           itemDoc: Inspector.#termItemDoc,
         });
 
-      default:
-        return null;
+      default: {
+        const struct = Inspector.#queryStruct(term);
+
+        return struct === null
+          ? null
+          : Inspector.#mapDoc(struct, limit, options);
+      }
     }
   }
 
@@ -869,6 +894,75 @@ export default class Inspector {
           ? values.width
           : Type.atom("infinity"),
     };
+  }
+
+  // Mirrors Inspect.Hologram.Query: only the fields that differ from their default are printed, and
+  // they take nothing of the limit of what follows the query.
+  static *#queryDoc(term, limit) {
+    const shownFields = Inspector.#queryFields()
+      .map(([name, defaultValue]) => [
+        name,
+        Type.mapGet(term, Type.atom(name)),
+        defaultValue,
+      ])
+      .filter(
+        ([_name, value, defaultValue]) =>
+          !Interpreter.isStrictlyEqual(value, defaultValue),
+      );
+
+    const {doc} = yield* Inspector.#containerDoc(shownFields, limit, {
+      left: "%Hologram.Query{",
+      right: "}",
+      breakMode: "maybe",
+      itemDoc: Inspector.#queryFieldItemDoc,
+    });
+
+    return {doc, limit};
+  }
+
+  // What the value takes of the limit isn't passed on to the next field, as on the server.
+  static *#queryFieldItemDoc([name, value], limit) {
+    const result = yield {term: value, limit};
+
+    return {
+      doc: InspectAlgebra.concat(Type.bitstring(`${name}: `), result.doc),
+      limit,
+    };
+  }
+
+  // The fields of the Hologram.Query struct with their defaults, in the order they are printed in.
+  static #queryFields() {
+    return [
+      ["cardinality", Type.atom("set")],
+      ["entity", Type.nil()],
+      ["filter", Type.list()],
+      ["include", Type.map()],
+      ["skip", Type.nil()],
+      ["sort", Type.list()],
+      ["source", Type.nil()],
+      ["take", Type.nil()],
+      ["trust", Type.boolean(false)],
+    ];
+  }
+
+  // Returns the boxed struct of a query term, or null for any other value. A term the conversion
+  // raises for, like one with a name the model doesn't hold, counts as any other value, so that the
+  // message being built isn't lost.
+  static #queryStruct(term) {
+    if (
+      Inspector.structFromQueryTerm === null ||
+      term === null ||
+      typeof term !== "object" ||
+      !("entity" in term)
+    ) {
+      return null;
+    }
+
+    try {
+      return Inspector.structFromQueryTerm(term);
+    } catch {
+      return null;
+    }
   }
 
   // Mirrors Inspect.Range: the step is left out only when a range without it would get the same one,

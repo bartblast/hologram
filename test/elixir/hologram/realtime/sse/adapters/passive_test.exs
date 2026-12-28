@@ -3,9 +3,11 @@ defmodule Hologram.Realtime.SSE.Adapters.PassiveTest do
 
   import Hologram.Realtime.SSE.Adapters.Passive
 
-  describe "handle_message/1" do
+  describe "handle_message/2" do
     test "ignores any message" do
-      assert handle_message({:tcp_closed, :dummy_socket}) == :ignore
+      conn = Plug.Test.conn(:get, "/")
+
+      assert handle_message(conn, {:tcp_closed, :dummy_socket}) == {:cont, conn}
     end
   end
 

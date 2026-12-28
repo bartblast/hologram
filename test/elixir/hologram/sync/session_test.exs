@@ -29,6 +29,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Realtime.SSE
+  alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Carry
   alias Hologram.Sync.Catchup
@@ -2872,6 +2873,10 @@ defmodule Hologram.Sync.SessionTest do
     # frame of rows carrying big sets passes the cap on its own if the stream encodes it, so it
     # reaches the stream encoded.
     test "fills a stream running under the heap cap" do
+      # The stream looks its entry up there before it writes a frame.
+      wait_for_process_cleanup(SubscriptionRegistry)
+      start_supervised!(SubscriptionRegistry)
+
       :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
         permission_checking?: true,
         synced_types: [Module3]

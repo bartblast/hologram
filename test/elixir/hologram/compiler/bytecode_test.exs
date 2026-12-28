@@ -15,6 +15,7 @@ defmodule Hologram.Compiler.BytecodeTest do
   require Hologram.NativeRecord
 
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions.Receives
   alias Hologram.Compiler.Bytecode.UnsupportedError
@@ -2012,6 +2013,124 @@ defmodule Hologram.Compiler.BytecodeTest do
              end)
     end
 
+    test "module_info/0,1 of a module whose info a function asks for in another way" do
+      assert calls("""
+             -export([all/0, item/1, key/0, own_key/0, unknown_key/1, unknown_module/1]).
+             all() -> erlang:get_module_info(lists).
+             item(X) -> [erlang:get_module_info(lists, X)].
+             key() -> 'Elixir.Enum':'__info__'(md5).
+             own_key() -> 'Elixir.Enum':'__info__'(functions).
+             unknown_key(K) -> 'Elixir.Enum':'__info__'(K).
+             unknown_module(M) -> erlang:get_module_info(M).
+             """) == %{
+               {:all, 0} => [{:erlang, :get_module_info, 1}, {:lists, :module_info, 0}],
+               {:item, 1} => [{:erlang, :get_module_info, 2}, {:lists, :module_info, 1}],
+               {:key, 0} => [{Enum, :__info__, 1}, {Enum, :module_info, 1}],
+               {:own_key, 0} => [{Enum, :__info__, 1}],
+               {:unknown_key, 1} => [{Enum, :__info__, 1}, {Enum, :module_info, 1}],
+               {:unknown_module, 1} => [{:erlang, :get_module_info, 1}]
+             }
+    end
+
+    test "module_info/1 of a module whose __info__/1 a function makes a fun of or names" do
+      assert calls("""
+             -export([fun_of/1, named/0]).
+             fun_of(L) -> lists:map(fun 'Elixir.Enum':'__info__'/1, L).
+             named() -> timer:tc('Elixir.Enum', '__info__', [md5]).
+             """) == %{
+               {:fun_of, 1} => [
+                 {Enum, :__info__, 1},
+                 {Enum, :module_info, 1},
+                 {:lists, :map, 2}
+               ],
+               {:named, 0} => [
+                 {Enum, :__info__, 1},
+                 {Enum, :module_info, 1},
+                 {:timer, :tc, 3}
+               ]
+             }
+    end
+
+    test "no module_info/0,1 for the bodies of module_info/0,1 and __info__/1" do
+      {_module, binary, _path} = :code.get_object_code(Module1)
+      calls = list_calls(BeamFile.read(binary))
+
+      for {function, info_arity} <- [
+            {{:__info__, 1}, 2},
+            {{:module_info, 0}, 1},
+            {{:module_info, 1}, 2}
+          ] do
+        assert MapSet.member?(calls[function], {:erlang, :get_module_info, info_arity})
+        refute MapSet.member?(calls[function], {Module1, :module_info, info_arity - 1})
+      end
+    end
+
+    test "the functions a module's attributes hold captures of, for module_info/0,1 only" do
+      base_calls = info_calls([])
+
+      attributes = [
+        direct: [&String.upcase/1],
+        nested: [%{a: [{:b, &Enum.reverse/1}, (&Enum.count/1) | &Enum.sum/1]}],
+        info_key: [&Enum.__info__/1]
+      ]
+
+      funs = [
+        {String, :upcase, 1},
+        {Enum, :reverse, 1},
+        {Enum, :count, 1},
+        {Enum, :sum, 1},
+        {Enum, :__info__, 1},
+        {Enum, :module_info, 1}
+      ]
+
+      calls = info_calls(attributes)
+
+      for function <- [module_info: 0, module_info: 1] do
+        assert calls[function] == Enum.into(funs, base_calls[function])
+      end
+
+      assert calls[{:f, 0}] == base_calls[{:f, 0}]
+    end
+
+    if NativeRecord.supported?() do
+      test "the functions a native record in a module's attributes holds captures of" do
+        record = NativeRecord.from_parts(:m, :point, true, x: [&String.upcase/1])
+        calls = info_calls(custom: [record])
+
+        assert MapSet.member?(calls[{:module_info, 0}], {String, :upcase, 1})
+      end
+    end
+
+    test "the signs of the captures in a module's attributes and the import of a regex there" do
+      calls = info_calls(custom: [&:io_lib.format/2, ~r/ab/E])[{:module_info, 0}]
+
+      for call <- [{:io_lib, :format, 2}, {:option, :pretty_print}, {:re, :import, 1}] do
+        assert MapSet.member?(calls, call)
+      end
+    end
+
+    test "nothing for what isn't a capture in a module's attributes" do
+      attributes = [behaviour: [Enum], custom: [{String, :upcase, 1}, {String, :upcase, ["a"]}]]
+
+      assert info_calls(attributes) == info_calls([])
+    end
+
+    test "nothing for captures in attributes the client doesn't get" do
+      attributes = [
+        __hologram_anything__: [&String.upcase/1],
+        external_resource: [&String.upcase/1],
+        custom: [{&String.upcase/1, self()}]
+      ]
+
+      assert info_calls(attributes) == info_calls([])
+
+      {:zlib, binary, _path} = :code.get_object_code(:zlib)
+      beam_file = BeamFile.read(binary)
+      info = %{beam_file.info | attributes: [custom: [&String.upcase/1]]}
+
+      assert list_calls(%{beam_file | info: info}) == list_calls(beam_file)
+    end
+
     test "signs that a function can need option code" do
       assert calls("""
              -export([by_name/2, heavy/1, light/1]).
@@ -2144,6 +2263,16 @@ defmodule Hologram.Compiler.BytecodeTest do
       list_calls(BeamFile.read(binary))
     end
 
+    # The calls of the functions of a module with the given attributes.
+    defp info_calls(attributes) do
+      beam_file =
+        "-module(info_calls_test).\n-export([f/0]).\nf() -> ok.\n"
+        |> compile_erlang()
+        |> BeamFile.read()
+
+      list_calls(%{beam_file | info: %{beam_file.info | attributes: attributes}})
+    end
+
     # The calls of each function of the given module body, sorted, without module_info/0,1.
     defp calls(source) do
       ("-module(calls_test).\n" <> source)
@@ -2264,6 +2393,106 @@ defmodule Hologram.Compiler.BytecodeTest do
 
     test "registers no lambda for a module without funs" do
       refute compile(@beam_file, @families) =~ "defineCompiledLambda"
+    end
+  end
+
+  describe "module info" do
+    @info %{
+      attributes: [vsn: [1], custom: ["a"]],
+      compile: [version: ~c"9.0", options: [:debug_info], source: ~c"/secret/m.erl"],
+      exports: [f: 0, module_info: 0, module_info: 1],
+      functions: [f: 0, "g \"x\"": 2, module_info: 0, module_info: 1],
+      md5: "0123456789abcdef",
+      nifs: ["g \"x\"": 2]
+    }
+
+    defp info_beam_file(functions, info) do
+      %BeamFile{
+        module: :m,
+        exports: MapSet.new(functions),
+        functions: Enum.map(functions, fn {name, arity} -> %{@g | name: name, arity: arity} end),
+        info: info
+      }
+    end
+
+    defp info_js(beam_file, opts \\ []) do
+      beam_file
+      |> compile(@families, opts)
+      |> String.split("\n")
+      |> Enum.filter(&(&1 =~ "defineModuleInfo"))
+    end
+
+    # The JS of the attributes, the compile info and the MD5.
+    defp info_terms_js(info) do
+      [js] = info_js(info_beam_file([module_info: 1], info))
+      [_functions_js, terms_js] = String.split(js, "() => ")
+
+      terms_js
+    end
+
+    test "is written last, with module_info/0 or module_info/1 among the functions" do
+      expected =
+        ~S/Interpreter.defineModuleInfo(m, ["f", 0, 1, "g \"x\"", 2, 0, "module_info", 0, 1, "module_info", 1, 1], ["g \"x\"", 2], () => [/ <>
+          ~S/Type.list([Type.tuple([Type.atom("vsn"), Type.list([1])]), Type.tuple([Type.atom("custom"), Type.list([Type.bitstring("a")])])]), / <>
+          ~S/Type.list([Type.tuple([Type.atom("version"), Type.list([57, 46, 48])])]), Type.bitstring("0123456789abcdef")]);/
+
+      for arity <- [0, 1] do
+        beam_file = info_beam_file([f: 0, module_info: arity], @info)
+
+        assert info_js(beam_file) == [expected]
+
+        assert beam_file
+               |> compile(@families)
+               |> String.ends_with?(expected <> "\n})();\n")
+      end
+    end
+
+    test "isn't written without module_info/0,1 among the functions" do
+      assert info_js(info_beam_file([f: 0], @info)) == []
+
+      beam_file = info_beam_file([f: 0, module_info: 0, module_info: 1], @info)
+
+      assert info_js(beam_file, functions: MapSet.new(f: 0)) == []
+      assert info_js(beam_file, external: MapSet.new(module_info: 0, module_info: 1)) == []
+    end
+
+    test "isn't written for a BEAM file built by hand" do
+      assert info_js(info_beam_file([module_info: 0], nil)) == []
+    end
+
+    test "leaves out the attributes that aren't public" do
+      attributes = [
+        external_resource: ["/secret/a.txt"],
+        __hologram_anything__: [1],
+        hologram_app: [2]
+      ]
+
+      assert info_terms_js(%{@info | attributes: attributes, compile: []}) ==
+               ~s/[Type.list([Type.tuple([Type.atom("hologram_app"), Type.list([2])])]), Type.list([]), Type.bitstring("0123456789abcdef")]);/
+    end
+
+    test "leaves out an attribute whose value can't be written as JS" do
+      attributes = [a: [1], b: [%{c: [make_ref()]}], d: [self()]]
+
+      assert info_terms_js(%{@info | attributes: attributes, compile: []}) ==
+               ~s/[Type.list([Type.tuple([Type.atom("a"), Type.list([1])])]), Type.list([]), Type.bitstring("0123456789abcdef")]);/
+    end
+
+    test "has the running VM's values for a preloaded module" do
+      {:zlib, binary, _path} = :code.get_object_code(:zlib)
+      beam_file = BeamFile.read(binary)
+      assert beam_file.info.attributes != []
+
+      [js] =
+        beam_file
+        |> compile(families(), functions: MapSet.new(module_info: 0))
+        |> String.split("\n")
+        |> Enum.filter(&(&1 =~ "defineModuleInfo"))
+
+      md5 = :zlib.module_info(:md5)
+      md5_js = Constant.encode(md5)
+
+      assert String.ends_with?(js, "() => [Type.list([]), Type.list([]), #{md5_js}]);")
     end
   end
 

@@ -1,5 +1,5 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-defmodule Hologram.Test.Fixtures.Query.Shape.Module1 do
+defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module6 do
   # A pipe of stages on an entity type, written twice.
 
   use Hologram.DB
