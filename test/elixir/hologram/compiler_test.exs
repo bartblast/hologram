@@ -8770,10 +8770,7 @@ defmodule Hologram.CompilerTest do
           subsystems: [:data_layer]
         )
 
-      assert String.contains?(
-               js,
-               "ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};"
-             )
+      assert String.contains?(js, "ERTS.unicodeLiterals = #{UnicodeLiterals.js()};")
     end
 
     # The data model goes into the data model bundle (see build_data_model_js/1), so that a data

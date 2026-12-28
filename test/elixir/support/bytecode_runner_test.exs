@@ -299,6 +299,23 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     assert_runs_like_beam(source, [{:version, []} | calls], tmp_dir)
   end
 
+  test "the JS runtime has the server's answers about Unicode characters", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_unicode_literals).
+    -export([tokenize/1]).
+    tokenize(Text) -> 'Elixir.String.Tokenizer':tokenize(Text).
+    """
+
+    setup_js = """
+    const {default: port} = await import("#{import_url("assets/js/elixir/string/tokenizer.mjs")}");
+    Interpreter.defineManuallyPortedFunction("String.Tokenizer", "tokenize/1", "public", port["tokenize/1"]);
+    """
+
+    calls = [{:tokenize, [~c"żółw"]}, {:tokenize, [~c"Ωa b"]}, {:tokenize, [~c"a€"]}]
+
+    assert_runs_like_beam(source, calls, tmp_dir, setup_js: setup_js)
+  end
+
   test "registers the atoms that only function bodies name", %{tmp_dir: tmp_dir} do
     source = """
     -module(bytecode_runner_test_body_atoms).
@@ -505,6 +522,82 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     assert Enum.map(opts[:other_modules], &:beam_lib.info(&1)[:module]) == [:io, :lists]
     assert {:lists, :keyfind, 3} in opts[:ported]
     refute {:io, :execute_request, 3} in opts[:ported]
+  end
+
+  describe "the :ported option" do
+    # The setup JS defines a function's port only when the compiled JS lacks the function, so a run
+    # gives the port's result only for a function left out of it.
+    setup do
+      binary =
+        compile_erlang("""
+        -module(bytecode_runner_test_ported).
+        -export([caller/1, f/1, g/1]).
+        caller(X) -> {f(X), g(X)}.
+        f(X) -> {compiled_f, X}.
+        g(X) -> {compiled_g, X}.
+        """)
+
+      setup_js = """
+      for (const name of ["f", "g"]) {
+        if (!(`${name}/1` in Erlang_Bytecode_Runner_Test_Ported)) {
+          Interpreter.defineErlangFunction("bytecode_runner_test_ported", name, 1, (x) =>
+            Type.tuple([Type.atom("ported"), x]),
+          );
+        }
+      }
+      """
+
+      [binary: binary, setup_js: setup_js]
+    end
+
+    test "runs the ports of the main module's functions, also when compiled code calls them", %{
+      binary: binary,
+      setup_js: setup_js,
+      tmp_dir: tmp_dir
+    } do
+      calls = [{:f, [1]}, {:g, [1]}, {:caller, [1]}]
+      ported = [{:bytecode_runner_test_ported, :f, 1}, {:bytecode_runner_test_other, :g, 1}]
+
+      expected = [
+        {:ok, {:ported, 1}},
+        {:ok, {:compiled_g, 1}},
+        {:ok, {{:ported, 1}, {:compiled_g, 1}}}
+      ]
+
+      for pausable <- [nil, :all, :listed] do
+        assert run_js(binary, calls, tmp_dir,
+                 pausable: pausable,
+                 ported: ported,
+                 setup_js: setup_js
+               ) == expected
+      end
+    end
+
+    test "goes together with :skip", %{binary: binary, setup_js: setup_js, tmp_dir: tmp_dir} do
+      assert run_js(binary, [{:caller, [1]}], tmp_dir,
+               ported: [{:bytecode_runner_test_ported, :f, 1}],
+               setup_js: setup_js,
+               skip: MapSet.new(g: 1)
+             ) == [{:ok, {{:ported, 1}, {:ported, 1}}}]
+    end
+
+    test "runs the ports of the other modules' functions", %{
+      binary: other_binary,
+      setup_js: setup_js,
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(bytecode_runner_test_ported_caller).
+      -export([f/1]).
+      f(X) -> {bytecode_runner_test_ported:f(X), bytecode_runner_test_ported:g(X)}.
+      """
+
+      assert run_js(compile_erlang(source), [{:f, [1]}], tmp_dir,
+               other_modules: [other_binary],
+               ported: [{:bytecode_runner_test_ported, :f, 1}],
+               setup_js: setup_js
+             ) == [{:ok, {{:ported, 1}, {:compiled_g, 1}}}]
+    end
   end
 
   describe "the :prepared_other_modules option" do

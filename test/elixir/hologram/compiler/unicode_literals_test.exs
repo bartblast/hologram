@@ -7,4 +7,8 @@ defmodule Hologram.Compiler.UnicodeLiteralsTest do
   test "identifiers/0" do
     assert identifiers() == UnicodeDifferences.identifiers_literal()
   end
+
+  test "js/0" do
+    assert js() == "{identifiers:#{identifiers()}}"
+  end
 end

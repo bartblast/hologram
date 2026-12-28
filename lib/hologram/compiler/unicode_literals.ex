@@ -16,4 +16,10 @@ defmodule Hologram.Compiler.UnicodeLiterals do
   """
   @spec identifiers() :: String.t()
   def identifiers, do: @identifiers
+
+  @doc """
+  Returns the JS of the object for `ERTS.unicodeLiterals`, with every literal under its name.
+  """
+  @spec js() :: String.t()
+  def js, do: "{identifiers:#{@identifiers}}"
 end

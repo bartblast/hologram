@@ -1565,7 +1565,7 @@ defmodule Hologram.Compiler do
 
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
 
-    ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};#{module_metadata_registration}#{js_bindings_registration_call}#{subsystem_handles}#{defs}#{atom_list}
+    ERTS.unicodeLiterals = #{UnicodeLiterals.js()};#{module_metadata_registration}#{js_bindings_registration_call}#{subsystem_handles}#{defs}#{atom_list}
 
     Hologram.run();
 
