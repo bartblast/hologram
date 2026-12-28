@@ -243,8 +243,10 @@ defmodule Hologram.Compiler.JsCode do
 
   Each bundle registers the types whose `__struct__/0` it defines, since a struct is a map, which
   doesn't keep the order. Leaves out a module that defines no struct with `defstruct`, like one with
-  a hand-written `__struct__/0`, and one named without the `Elixir.` prefix. Returns an empty string
-  when no module is left.
+  a hand-written `__struct__/0`. Returns an empty string when no module is left.
+
+  A type is keyed by its name without the `Elixir.` prefix, or with a leading colon when it has no
+  such prefix.
 
   ## Examples
 
@@ -260,7 +262,7 @@ defmodule Hologram.Compiler.JsCode do
       |> Enum.reject(fn {_module, names} -> is_nil(names) end)
       |> Enum.map_join(", ", fn {module, names} ->
         names_js = Enum.map_join(names, ", ", &encode_as_string/1)
-        "#{encode_as_string(Reflection.module_name(module), true)}: [#{names_js}]"
+        "#{encode_as_string(struct_type_key(module), true)}: [#{names_js}]"
       end)
 
     if entries == "" do
@@ -399,16 +401,25 @@ defmodule Hologram.Compiler.JsCode do
     |> Enum.all?()
   end
 
-  # Asks the loaded module, since its IR doesn't keep the order. nil for a module that can't be loaded,
-  # for one that defines no struct with defstruct, and for one named without the Elixir prefix, like
-  # `defmodule :my_struct`, which Reflection.module_name/1 has no name for.
+  # Asks the loaded module, since its IR doesn't keep the order. nil for a module that can't be loaded
+  # and for one that defines no struct with defstruct.
   defp struct_field_names(module) do
-    if Reflection.alias?(module) and Code.ensure_loaded?(module) and
-         function_exported?(module, :__info__, 1) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :__info__, 1) do
       case module.__info__(:struct) do
         nil -> nil
         fields -> Enum.map(fields, & &1.field)
       end
+    end
+  end
+
+  # IMPORTANT!
+  # The twin of Type.capturedModuleName() in assets/js/type.mjs, which makes the key a type is looked
+  # up by. The colon keeps :Range apart from Range. Always update both together.
+  defp struct_type_key(module) do
+    case Atom.to_string(module) do
+      "Elixir.:" <> _rest = name -> ":" <> name
+      "Elixir." <> name -> name
+      name -> ":" <> name
     end
   end
 

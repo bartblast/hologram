@@ -363,6 +363,63 @@ describe("ERTS", () => {
     });
   });
 
+  describe("structFieldNames()", () => {
+    let originalEntityFieldNames;
+
+    beforeEach(() => {
+      originalEntityFieldNames = ERTS.entityFieldNames;
+      ERTS.entityFieldNames = null;
+    });
+
+    afterEach(() => {
+      ERTS.entityFieldNames = originalEntityFieldNames;
+      ERTS.structFields = {};
+    });
+
+    it("returns the registered names in their order", () => {
+      ERTS.registerStructFields({"Aaa.Bbb": ["b", "a"]});
+
+      assert.deepStrictEqual(ERTS.structFieldNames(Type.alias("Aaa.Bbb")), [
+        "b",
+        "a",
+      ]);
+    });
+
+    it("tells apart types that differ only in the Elixir prefix", () => {
+      ERTS.registerStructFields({":Aaa": ["b"], Aaa: ["a"]});
+
+      assert.deepStrictEqual(ERTS.structFieldNames(Type.atom("Aaa")), ["b"]);
+      assert.deepStrictEqual(ERTS.structFieldNames(Type.alias("Aaa")), ["a"]);
+    });
+
+    it("returns null for a type with no entry", () => {
+      assert.isNull(ERTS.structFieldNames(Type.alias("Aaa.Bbb")));
+    });
+
+    it("returns null for a type named like a property of every JS object", () => {
+      assert.isNull(ERTS.structFieldNames(Type.alias("toString")));
+    });
+
+    it("asks the data layer first", () => {
+      ERTS.registerStructFields({"Aaa.Bbb": ["b", "a"]});
+      ERTS.entityFieldNames = (name) => (name === "Aaa.Bbb" ? ["c"] : null);
+
+      assert.deepStrictEqual(ERTS.structFieldNames(Type.alias("Aaa.Bbb")), [
+        "c",
+      ]);
+    });
+
+    it("falls back to the registered names for a type the data layer doesn't know", () => {
+      ERTS.registerStructFields({"Aaa.Bbb": ["b", "a"]});
+      ERTS.entityFieldNames = () => null;
+
+      assert.deepStrictEqual(ERTS.structFieldNames(Type.alias("Aaa.Bbb")), [
+        "b",
+        "a",
+      ]);
+    });
+  });
+
   describe("registerNativeObject()", () => {
     it("returns a reference", () => {
       const obj = {a: 1};

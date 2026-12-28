@@ -4,6 +4,7 @@ import Bitstring from "../../bitstring.mjs";
 import Calendar from "../../calendar.mjs";
 import Interpreter from "../../interpreter.mjs";
 import Model from "../../model.mjs";
+import StringOrder from "../../string_order.mjs";
 import Type from "../../type.mjs";
 import Utils from "../../utils.mjs";
 
@@ -34,6 +35,9 @@ import Utils from "../../utils.mjs";
 const METADATA_FIELD = "__meta__";
 
 const ROLE_GRANT = "Hologram.Auth.RoleGrant";
+
+// The field names entityFieldNames() worked out, by the type's model entry, which new rules replace.
+const FIELD_NAMES = new WeakMap();
 
 // The fields typeValid reads of each temporal struct.
 const DATE_FIELDS = ["calendar", "day", "month", "year"];
@@ -908,6 +912,29 @@ export function typeValid(value, attributeType) {
 // since a struct carries whatever it was built with.
 function defaultStruct(type) {
   return buildStruct(Type.alias(type), Model.entry(type), [["id", Type.nil()]]);
+}
+
+// The field names of the given entity type in the order of its defstruct, which sorts them, or null
+// for a type that isn't an entity type in the model. The data layer hands it to
+// ERTS.structFieldNames(). Worked out from the model, since new rules can add fields to a type.
+export function entityFieldNames(type) {
+  if (!Model.isEntityType(type)) {
+    return null;
+  }
+
+  const entry = Model.entry(type);
+  let names = FIELD_NAMES.get(entry);
+
+  if (names === undefined) {
+    names = Type.mapKeys(defaultStruct(type))
+      .map((key) => Type.atomToString(key))
+      .filter((name) => name !== "__struct__")
+      .sort(StringOrder.compare);
+
+    FIELD_NAMES.set(entry, names);
+  }
+
+  return names;
 }
 
 // The type's __struct__/1, which Elixir generates as a reduce over any enumerable with a function

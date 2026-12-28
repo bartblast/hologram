@@ -33,6 +33,12 @@ defmodule Hologram.Compiler.JsCodeTest do
     defstruct [:a]
   end
 
+  defmodule :"Elixir.:js_code_test_struct_fixture" do
+    @moduledoc false
+
+    defstruct [:b]
+  end
+
   defmodule QuotedFieldFixture do
     @moduledoc false
 
@@ -542,8 +548,14 @@ defmodule Hologram.Compiler.JsCodeTest do
       assert encode_struct_fields_registration([:lists, Aaa.Bbb]) == ""
     end
 
-    test "registers nothing for a struct type named without the Elixir prefix" do
-      assert encode_struct_fields_registration([:js_code_test_struct_fixture]) == ""
+    test "keys a struct type named without the Elixir prefix by its name after a colon" do
+      assert encode_struct_fields_registration([:js_code_test_struct_fixture]) ==
+               ~s/ERTS.registerStructFields({":js_code_test_struct_fixture": ["a"]});/
+    end
+
+    test "keys a struct type whose name has a colon after the Elixir prefix by its full name" do
+      assert encode_struct_fields_registration([:"Elixir.:js_code_test_struct_fixture"]) ==
+               ~s/ERTS.registerStructFields({":Elixir.:js_code_test_struct_fixture": ["b"]});/
     end
 
     test "registers nothing without modules" do

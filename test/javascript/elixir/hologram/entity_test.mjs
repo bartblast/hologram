@@ -11,6 +11,7 @@ import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Elixir_Hologram_Entity, {
   datetimeServerMayAccept,
   defineStructFunctions,
+  entityFieldNames,
   typeValid,
 } from "../../../../assets/js/elixir/hologram/entity.mjs";
 import ERTS from "../../../../assets/js/erts.mjs";
@@ -603,6 +604,105 @@ describe("Elixir_Hologram_Entity", () => {
         globalThis[moduleJsName(ACCOUNT)]["__struct__/0"],
         existing,
       );
+    });
+  });
+
+  describe("entityFieldNames()", () => {
+    it("returns the names of every kind of field, sorted, without __struct__", () => {
+      assert.deepStrictEqual(entityFieldNames(CHANNEL), [
+        "__meta__",
+        "created_at",
+        "id",
+        "message_count",
+        "messages",
+        "name",
+        "updated_at",
+      ]);
+
+      assert.deepStrictEqual(entityFieldNames(POST), [
+        "__meta__",
+        "author",
+        "author_id",
+        "created_at",
+        "editor",
+        "editor_id",
+        "id",
+        "tags",
+        "updated_at",
+      ]);
+    });
+
+    it("sorts by code point, not by UTF-16 code unit", () => {
+      const fullwidthA = "\u{FF21}";
+      const linearB = "\u{10000}";
+
+      globalThis.Hologram.sync.model[EMPTY].attributes = {
+        [linearB]: "string",
+        [fullwidthA]: "string",
+      };
+
+      Model.reset();
+
+      assert.deepStrictEqual(entityFieldNames(EMPTY), [
+        "__meta__",
+        fullwidthA,
+        linearB,
+      ]);
+    });
+
+    it("returns null for a type that isn't in the model", () => {
+      assert.isNull(entityFieldNames("MyApp.Unknown"));
+    });
+
+    it("returns null for a type named like a property of every JS object", () => {
+      assert.isNull(entityFieldNames("toString"));
+    });
+
+    it("returns null when the build has no model", () => {
+      globalThis.Hologram.sync = undefined;
+
+      assert.isNull(entityFieldNames(ACCOUNT));
+    });
+
+    it("works the names out once per model entry", () => {
+      assert.strictEqual(entityFieldNames(POST), entityFieldNames(POST));
+    });
+
+    it("has the fields that new rules add", () => {
+      const before = entityFieldNames(EMPTY);
+
+      Model.replaceRules({
+        [EMPTY]: {
+          derived: {
+            count: {
+              definition: {value: 0},
+              kind: "scalar",
+              type: "integer",
+              values: null,
+            },
+          },
+          inverses: {},
+          operations: [],
+          policy: {},
+          updateNames: {},
+          verdicts: {},
+        },
+      });
+
+      assert.deepStrictEqual(before, [
+        "__meta__",
+        "created_at",
+        "id",
+        "updated_at",
+      ]);
+
+      assert.deepStrictEqual(entityFieldNames(EMPTY), [
+        "__meta__",
+        "count",
+        "created_at",
+        "id",
+        "updated_at",
+      ]);
     });
   });
 

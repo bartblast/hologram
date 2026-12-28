@@ -24,6 +24,7 @@ import DataLayer from "../../assets/js/data_layer.mjs";
 import Deltas from "../../assets/js/deltas.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
 import Durability from "../../assets/js/durability.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Inspector from "../../assets/js/inspector.mjs";
@@ -31,7 +32,9 @@ import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import ManuallyPortedElixirHologramAuth from "../../assets/js/elixir/hologram/auth.mjs";
 import ManuallyPortedElixirHologramDB from "../../assets/js/elixir/hologram/db.mjs";
-import ManuallyPortedElixirHologramEntity from "../../assets/js/elixir/hologram/entity.mjs";
+import ManuallyPortedElixirHologramEntity, {
+  entityFieldNames,
+} from "../../assets/js/elixir/hologram/entity.mjs";
 import ManuallyPortedElixirHologramJob from "../../assets/js/elixir/hologram/job.mjs";
 import ManuallyPortedElixirHologramQueryStage, {
   structFromTerm,
@@ -2305,6 +2308,7 @@ describe("DataLayer", () => {
     ];
 
     let originals;
+    let originalEntityFieldNames;
     let originalStructFromQueryTerm;
 
     beforeEach(() => {
@@ -2314,6 +2318,9 @@ describe("DataLayer", () => {
 
       originalStructFromQueryTerm = Inspector.structFromQueryTerm;
       Inspector.structFromQueryTerm = null;
+
+      originalEntityFieldNames = ERTS.entityFieldNames;
+      ERTS.entityFieldNames = null;
 
       MODULES.forEach((name) => delete globalThis[name]);
     });
@@ -2327,7 +2334,14 @@ describe("DataLayer", () => {
         }
       });
 
+      ERTS.entityFieldNames = originalEntityFieldNames;
       Inspector.structFromQueryTerm = originalStructFromQueryTerm;
+    });
+
+    it("gives ERTS the field names of the entity types", () => {
+      DataLayer.defineManuallyPortedFunctions();
+
+      assert.strictEqual(ERTS.entityFieldNames, entityFieldNames);
     });
 
     it("gives the inspector the conversion of query terms", () => {

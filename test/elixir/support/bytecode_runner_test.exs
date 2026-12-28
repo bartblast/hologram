@@ -535,6 +535,32 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     assert run_js(binary, [{:id, [{:js, fields_js}]}], tmp_dir) == [{:ok, "b,a"}]
   end
 
+  test "the field names of struct types are looked up by the type", %{tmp_dir: tmp_dir} do
+    # A type with no Elixir prefix has a prefixed namesake with other fields.
+    binaries =
+      for {name, fields} <- [
+            {:bytecode_runner_test_struct, [:b, :a]},
+            {:"Elixir.bytecode_runner_test_struct", [:d, :c]},
+            {:"Elixir.:bytecode_runner_test_struct", [:f, :e]}
+          ] do
+        {:module, _module, binary, _result} =
+          Module.create(name, quote(do: defstruct(unquote(fields))), Macro.Env.location(__ENV__))
+
+        binary
+      end
+
+    names_js = fn type_js -> "Type.bitstring(ERTS.structFieldNames(#{type_js}).join(\",\"))" end
+
+    calls = [
+      {:id, [{:js, names_js.(~s/Type.atom("bytecode_runner_test_struct")/)}]},
+      {:id, [{:js, names_js.(~s/Type.alias("bytecode_runner_test_struct")/)}]},
+      {:id, [{:js, names_js.(~s/Type.alias(":bytecode_runner_test_struct")/)}]}
+    ]
+
+    assert run_js(compile_erlang(@identity_source), calls, tmp_dir, other_modules: binaries) ==
+             [{:ok, "b,a"}, {:ok, "d,c"}, {:ok, "f,e"}]
+  end
+
   describe "the :prepared_other_modules option" do
     setup do
       other_binary =

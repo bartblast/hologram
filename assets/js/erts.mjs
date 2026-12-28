@@ -72,6 +72,10 @@ export default class ERTS {
   // facade, since their bodies are extracted per-MFA into the bundle and can't carry imports.
   static callStack = CallStack;
 
+  // Gives the field names of the entity type with the given name, or null for any other type. Set by
+  // the data layer, and null in a build without it. See structFieldNames().
+  static entityFieldNames = null;
+
   // Lazy getter for the same reason as regex: ets tables -> interpreter -> erts is a module cycle.
   static get etsTables() {
     return EtsTables;
@@ -183,7 +187,8 @@ export default class ERTS {
   }
 
   // The names of each struct type's fields in the order of its defstruct, which a struct's map doesn't
-  // keep, keyed by module name. Filled per bundle, by each one that defines the type's __struct__/0.
+  // keep, keyed by Type.capturedModuleName(). Filled per bundle, by each one that defines the type's
+  // __struct__/0. Read through structFieldNames(), which knows the entity types too.
   static structFields = {};
 
   // The class the compiled table lookups of :unicode_util call, see StringUnicode.
@@ -309,6 +314,21 @@ export default class ERTS {
   // Takes in the field names of the struct types of one bundle, like registerModuleMetadata().
   static registerStructFields(entries) {
     Object.assign($.structFields, entries);
+  }
+
+  // Returns the names of the struct type's fields in the order of its defstruct, "__exception__"
+  // included and "__struct__" not, or null for a type whose names the client doesn't have, like one
+  // with a hand-written __struct__/0. Takes the type as a boxed atom. The array is shared, so it must
+  // not be changed.
+  static structFieldNames(type) {
+    const name = Type.capturedModuleName(type);
+    const entityFieldNames = $.entityFieldNames?.(name) ?? null;
+
+    if (entityFieldNames !== null) {
+      return entityFieldNames;
+    }
+
+    return Object.hasOwn($.structFields, name) ? $.structFields[name] : null;
   }
 
   static takePromise(taskStruct) {
