@@ -6,6 +6,7 @@ import ComponentRegistry from "./component_registry.mjs";
 import Deltas from "./deltas.mjs";
 import Durability from "./durability.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
+import Inspector from "./inspector.mjs";
 import Interpreter from "./interpreter.mjs";
 import LazyQueries from "./lazy_queries.mjs";
 import LocalDatabase from "./local_database.mjs";
@@ -15,7 +16,9 @@ import ManuallyPortedElixirHologramEntity, {
   defineStructFunctions,
 } from "./elixir/hologram/entity.mjs";
 import ManuallyPortedElixirHologramJob from "./elixir/hologram/job.mjs";
-import ManuallyPortedElixirHologramQueryStage from "./elixir/hologram/query/stage.mjs";
+import ManuallyPortedElixirHologramQueryStage, {
+  structFromTerm,
+} from "./elixir/hologram/query/stage.mjs";
 import Model from "./model.mjs";
 import OldDatabases from "./old_databases.mjs";
 import PageAnswers from "./page_answers.mjs";
@@ -362,8 +365,11 @@ export default class DataLayer {
   // Hologram.Job and Hologram.Query.Stage functions as the functions of their modules. No bundle
   // carries their Elixir originals. With them, the struct functions of the model's entity types,
   // before any chunk's definitions run, so that a chunk's own functions replace them.
+  // It also gives the inspector what it needs to print the query terms the stages build.
   static defineManuallyPortedFunctions() {
     defineStructFunctions();
+
+    Inspector.structFromQueryTerm = structFromTerm;
 
     Interpreter.defineManuallyPortedFunction(
       "Hologram.Auth",

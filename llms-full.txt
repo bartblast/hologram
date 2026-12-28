@@ -10371,7 +10371,7 @@ Under its message, `IO.warn` shows the location or stacktrace you give it, or wi
 
 Each line you finish with a newline shows up right away. An unfinished one, like the text of `IO.write("Loading")`, waits a moment for the rest, so several `IO.write` calls in a row can make up one line. Colors from `IO.ANSI` and `dbg` show as console styles in every browser.
 
-There's no input to read in the browser, so `IO.gets` and `IO.read` return `:eof`. `inspect`, `IO.inspect` and `dbg` take the same options there as on the server, except `syntax_colors`, `inspect_fun` and `safe`, which do nothing in the browser. Structs other than ranges print as plain maps.
+There's no input to read in the browser, so `IO.gets` and `IO.read` return `:eof`. `inspect`, `IO.inspect` and `dbg` take the same options there as on the server, except `syntax_colors`, `inspect_fun` and `safe`, which do nothing in the browser. Structs other than ranges and queries print as plain maps.
 
 ### Features
 
