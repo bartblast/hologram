@@ -6097,6 +6097,90 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("raises plain ArgumentError on newline or bsr option beaten by a verb in a global run", () => {
+      const bin = Type.bitstring;
+      const crlf = Type.tuple([Type.atom("newline"), Type.atom("crlf")]);
+      const offset = offsetOption(2);
+
+      const calls = [
+        [bin("a\r\nb"), bin("(*CR)a"), [crlf]],
+        [bin("ab"), bin("(*BSR_UNICODE)a"), [Type.atom("bsr_anycrlf")]],
+        [bin("b"), bin("(*CR)a"), [crlf]],
+        [
+          Type.charlist("ab"),
+          Type.charlist("(*CR)a"),
+          [Type.atom("unicode"), crlf],
+        ],
+        [bin("ab"), bin("(*CR)a"), [crlf, offset]],
+        [bin("ab"), bin("(*CR)a"), [Type.atom("report_errors"), crlf]],
+        [bin("ab"), compilePattern("(*CR)a"), [crlf]],
+      ];
+
+      for (const [subject, pattern, opts] of calls) {
+        assertPlainRunError(() =>
+          run(subject, pattern, [Type.atom("global"), ...opts]),
+        );
+      }
+    });
+
+    it("returns :nomatch on newline option beaten by a verb in a global run with offset past the subject", () => {
+      for (const pattern of [
+        Type.bitstring("(*CR)a"),
+        compilePattern("(*CR)a"),
+      ]) {
+        const result = run(Type.bitstring("ab"), pattern, [
+          Type.atom("global"),
+          Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+          offsetOption(5),
+        ]);
+
+        assert.deepEqual(result, Type.atom("nomatch"));
+      }
+    });
+
+    it("raises plain ArgumentError on compile option with a compiled pattern in a global run with offset past the subject", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("ab"), compilePattern("a"), [
+          Type.atom("global"),
+          Type.atom("caseless"),
+          offsetOption(5),
+        ]),
+      );
+    });
+
+    it("accepts newline or bsr option that agrees with the verb in a global run", () => {
+      const cr = Type.tuple([Type.atom("newline"), Type.atom("cr")]);
+      const crlf = Type.tuple([Type.atom("newline"), Type.atom("crlf")]);
+
+      const calls = [
+        ["(*CRLF)a", [crlf]],
+        ["(*BSR_ANYCRLF)a", [Type.atom("bsr_anycrlf")]],
+        ["(*CRLF)a", [cr, crlf]],
+      ];
+
+      for (const [pattern, opts] of calls) {
+        const result = run(Type.bitstring("ab"), Type.bitstring(pattern), [
+          Type.atom("global"),
+          ...opts,
+        ]);
+
+        assert.deepEqual(
+          result,
+          matchTuple([
+            Type.list([Type.tuple([Type.integer(0), Type.integer(1)])]),
+          ]),
+        );
+      }
+    });
+
+    it("accepts newline option beaten by a verb in a run that isn't global", () => {
+      const result = run(Type.bitstring("a\r\nb"), Type.bitstring("(*CR)a"), [
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
+
+      assertMatchResult(result, [[0, 1]]);
+    });
+
     it("raises ArgumentError on invalid newline type with a compiled pattern", () => {
       assertRunError(
         () =>

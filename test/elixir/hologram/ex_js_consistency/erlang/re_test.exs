@@ -2989,6 +2989,58 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       end
     end
 
+    test "raises plain ArgumentError on newline or bsr option beaten by a verb in a global run" do
+      {:ok, compiled} = :re.compile("(*CR)a")
+
+      calls = [
+        {"a\r\nb", "(*CR)a", [{:newline, :crlf}]},
+        {"ab", "(*BSR_UNICODE)a", [:bsr_anycrlf]},
+        {"b", "(*CR)a", [{:newline, :crlf}]},
+        {~c"ab", ~c"(*CR)a", [:unicode, {:newline, :crlf}]},
+        {"ab", "(*CR)a", [{:newline, :crlf}, {:offset, 2}]},
+        {"ab", "(*CR)a", [:report_errors, {:newline, :crlf}]},
+        {"ab", compiled, [{:newline, :crlf}]}
+      ]
+
+      for {subject, pattern, opts} <- calls do
+        assert_error ArgumentError, "argument error", fn ->
+          :re.run(subject, pattern, [:global | opts])
+        end
+      end
+    end
+
+    test "returns :nomatch on newline option beaten by a verb in a global run with offset past the subject" do
+      {:ok, compiled} = :re.compile("(*CR)a")
+
+      for pattern <- ["(*CR)a", compiled] do
+        assert :re.run("ab", pattern, [:global, {:newline, :crlf}, {:offset, 5}]) == :nomatch
+      end
+    end
+
+    test "raises plain ArgumentError on compile option with a compiled pattern in a global run with offset past the subject" do
+      {:ok, compiled} = :re.compile("a")
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("ab", compiled, [:global, :caseless, {:offset, 5}])
+      end
+    end
+
+    test "accepts newline or bsr option that agrees with the verb in a global run" do
+      calls = [
+        {"(*CRLF)a", [{:newline, :crlf}]},
+        {"(*BSR_ANYCRLF)a", [:bsr_anycrlf]},
+        {"(*CRLF)a", [{:newline, :cr}, {:newline, :crlf}]}
+      ]
+
+      for {pattern, opts} <- calls do
+        assert :re.run("ab", pattern, [:global | opts]) == {:match, [[{0, 1}]]}
+      end
+    end
+
+    test "accepts newline option beaten by a verb in a run that isn't global" do
+      assert :re.run("a\r\nb", "(*CR)a", [{:newline, :crlf}]) == {:match, [{0, 1}]}
+    end
+
     test "raises ArgumentError on invalid newline type with a compiled pattern" do
       {:ok, compiled} = :re.compile("a")
 

@@ -1028,12 +1028,12 @@ const Erlang_Re = {
 
     // Compile options don't apply to an already compiled pattern. The newline
     // and bsr options are allowed when they don't change what the pattern was
-    // compiled with.
+    // compiled with, which a global run checks later, at the match.
     if (
       registryEntry !== null &&
       (compileOnlyOptionUsed ||
         acc.unicodeOption ||
-        newlineOrBsrChanged(registryEntry.compiled))
+        (!isGlobal && newlineOrBsrChanged(registryEntry.compiled)))
     ) {
       raiseArgumentError();
     }
@@ -1113,6 +1113,10 @@ const Erlang_Re = {
     const startPosition = resolveStartPosition();
 
     if (startPosition === null) return Type.atom("nomatch");
+
+    // A global run compiles a raw pattern first and then matches it with the same
+    // options, so a newline or bsr option that a verb beats raises here too
+    if (isGlobal && newlineOrBsrChanged(entry.compiled)) raiseArgumentError();
 
     // --- Match ---
 
