@@ -22,6 +22,8 @@ defmodule Hologram.Regex.ParityTest do
     {"a(?C1)b", []}
   ]
 
+  @stack_check_message "parentheses are too deeply nested (stack check)"
+
   setup_all do
     output = run_client(@patterns_path)
 
@@ -79,6 +81,16 @@ defmodule Hologram.Regex.ParityTest do
     output
     |> String.split("\n", trim: true)
     |> Enum.map(&Jason.decode!/1)
+  end
+
+  # How deep the server's stack check lets groups nest depends on the system, and it's lower on
+  # Windows. The client has no such check, so it only has to reject the pattern too.
+  defp deep_results_agree?({:error, [@stack_check_message, 0]}, client_result, _pattern) do
+    match?(%{"error" => _error}, client_result)
+  end
+
+  defp deep_results_agree?(server_result, client_result, pattern) do
+    client_result == expected_client_result(server_result, pattern)
   end
 
   # Deeply nested patterns by name. The ones that compile stay below the depth that the client's
@@ -279,9 +291,8 @@ defmodule Hologram.Regex.ParityTest do
     differences =
       for {{name, source}, client_result} <- Enum.zip(patterns, client_results),
           pattern = {source, []},
-          expected_result = expected_client_result(server_result(pattern), pattern),
           client_result = Map.delete(client_result, "matches"),
-          client_result != expected_result,
+          not deep_results_agree?(server_result(pattern), client_result, pattern),
           do: name
 
     assert differences == []
