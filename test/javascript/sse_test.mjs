@@ -82,8 +82,6 @@ describe("Sse", () => {
     heartbeatIntervalMs = 15_000,
     refreshedReceipts = Type.list(),
     ok = true,
-    replica = undefined,
-    replicaRefused = undefined,
     status = 200,
     ...session
   } = {}) {
@@ -97,8 +95,6 @@ describe("Sse", () => {
         heartbeatIntervalMs,
         refreshedReceipts: serializedRefreshedReceipts,
         ...session,
-        replica,
-        replicaRefused,
       }),
     });
   }
@@ -145,8 +141,6 @@ describe("Sse", () => {
     Sse.reconnectAttempts = 0;
     Sse.reconnectTimer = null;
     Sse.reloadDeferrals = 0;
-    Sse.isAskingForReplica = false;
-    Sse.replicaAskId = 0;
     Sse.runId = 0;
     Sse.stabilityTimer = null;
 
@@ -208,263 +202,6 @@ describe("Sse", () => {
     SubscriptionReceiptRegistry.releaseClaims();
   });
 
-  describe("askForReplica()", () => {
-    const minted = {id: "replica-minted", token: "token-minted"};
-
-    let flush, timers;
-
-    beforeEach(() => {
-      timers = sinon.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
-      flush = sinon.stub(Batches, "flush").resolves();
-
-      sinon.stub(Math, "random").returns(0.5);
-      sinon.stub(Logger, "debug");
-
-      setDataLayer();
-
-      sinon.stub(Hologram.dataLayer, "listenToStream");
-
-      // The stream opened once a pair arrives greets with no page, so it needs no sync settings: a
-      // test file before this one can leave the runtime on a page it mounted.
-      sinon.stub(MountedPage, "module").returns(null);
-
-      Replica.offer({id: "replica-page", token: "token-page"});
-      Replica.requestOwn();
-      Replica.refuseMint();
-
-      Sse.eventSource = mockEventSource;
-    });
-
-    const askToTheEnd = async () => {
-      const asking = Sse.askForReplica();
-
-      await timers.tickAsync(
-        Sse.MAX_RECONNECT_DELAY * Sse.MAX_REPLICA_ASKS * 2,
-      );
-      await asking;
-    };
-
-    // The stream hears of a sign-in before the browser has the new session cookie.
-    it("takes a pair that arrives after refusals under the old cookie", async () => {
-      fetchStub.onCall(0).resolves({
-        ok: true,
-        json: async () => ({replicaRefused: true}),
-      });
-
-      fetchStub.resolves({
-        ok: true,
-        json: async () => ({
-          handshakeId: "test-handshake-id",
-          heartbeatIntervalMs: 15_000,
-          refreshedReceipts: serializedValue(Type.list()),
-          replica: minted,
-        }),
-      });
-
-      await askToTheEnd();
-
-      assert.equal(Replica.id, "replica-minted");
-      assert.isFalse(Replica.mintRefused);
-      sinon.assert.calledOnce(flush);
-    });
-
-    it("replaces the stream once a pair has arrived", async () => {
-      stubHandshakeResponse({replica: minted});
-
-      await askToTheEnd();
-
-      sinon.assert.calledOnce(globalThis.EventSource);
-    });
-
-    // A stream reopened under the old cookie would serve the previous user's rows.
-    it("leaves the open stream alone while refused", async () => {
-      stubHandshakeResponse({replicaRefused: true});
-
-      await askToTheEnd();
-
-      sinon.assert.notCalled(mockEventSource.close);
-      sinon.assert.notCalled(globalThis.EventSource);
-      sinon.assert.callCount(fetchStub, Sse.MAX_REPLICA_ASKS);
-      assert.isTrue(Replica.mintRefused);
-    });
-
-    it("keeps asking after a request that failed", async () => {
-      fetchStub.onCall(0).rejects(new Error("offline"));
-
-      fetchStub.resolves({
-        ok: true,
-        json: async () => ({
-          handshakeId: "test-handshake-id",
-          heartbeatIntervalMs: 15_000,
-          refreshedReceipts: serializedValue(Type.list()),
-          replica: minted,
-        }),
-      });
-
-      await askToTheEnd();
-
-      assert.equal(Replica.id, "replica-minted");
-    });
-
-    it("moves on from a request that never answers", async () => {
-      fetchStub.onCall(0).callsFake(
-        (_path, {signal}) =>
-          new Promise((_resolve, reject) => {
-            signal?.addEventListener("abort", () =>
-              reject(new Error("aborted")),
-            );
-          }),
-      );
-
-      fetchStub.resolves({
-        ok: true,
-        json: async () => ({
-          handshakeId: "test-handshake-id",
-          heartbeatIntervalMs: 15_000,
-          refreshedReceipts: serializedValue(Type.list()),
-          replica: minted,
-        }),
-      });
-
-      Sse.askForReplica();
-
-      await timers.tickAsync(
-        Config.writeTimeoutMs + Sse.MAX_RECONNECT_DELAY * 2,
-      );
-
-      assert.equal(Replica.id, "replica-minted");
-    });
-
-    it("stops once the page is left", async () => {
-      stubHandshakeResponse({replica: minted});
-
-      const asking = Sse.askForReplica();
-
-      Sse.suspend();
-
-      await timers.tickAsync(Sse.MAX_RECONNECT_DELAY);
-      await asking;
-
-      sinon.assert.notCalled(fetchStub);
-      assert.isTrue(Replica.mintRefused);
-    });
-
-    it("starts over when the page comes back, with one ask running", async () => {
-      stubHandshakeResponse({replicaRefused: true});
-
-      const asking = Sse.askForReplica();
-
-      Sse.suspend();
-      Sse.resume();
-
-      await timers.tickAsync(
-        Sse.MAX_RECONNECT_DELAY * Sse.MAX_REPLICA_ASKS * 2,
-      );
-      await asking;
-
-      sinon.assert.callCount(fetchStub, Sse.MAX_REPLICA_ASKS);
-      assert.isFalse(Sse.isAskingForReplica);
-    });
-
-    // The new cookie can land after the one handshake the return makes.
-    it("takes a pair that arrives after the page came back", async () => {
-      stubHandshakeResponse({replicaRefused: true});
-
-      Sse.askForReplica();
-      Sse.suspend();
-      Sse.resume();
-
-      await timers.tickAsync(Sse.MAX_RECONNECT_DELAY);
-
-      stubHandshakeResponse({replica: minted});
-
-      await timers.tickAsync(
-        Sse.MAX_RECONNECT_DELAY * Sse.MAX_REPLICA_ASKS * 2,
-      );
-
-      assert.equal(Replica.id, "replica-minted");
-    });
-
-    it("starts no ask on a return when none was running", async () => {
-      Sse.suspend();
-      Sse.resume();
-
-      await timers.tickAsync(Sse.MAX_RECONNECT_DELAY * 2);
-
-      sinon.assert.notCalled(fetchStub);
-    });
-
-    it("starts no ask on a return after the last one ended", async () => {
-      stubHandshakeResponse({replicaRefused: true});
-
-      await askToTheEnd();
-
-      fetchStub.resetHistory();
-
-      Sse.suspend();
-      Sse.resume();
-
-      await timers.tickAsync(Sse.MAX_RECONNECT_DELAY * 2);
-
-      sinon.assert.notCalled(fetchStub);
-    });
-
-    it("drops an answer that arrives after the page was left", async () => {
-      let answer;
-
-      stubHandshakeResponse({replicaRefused: true});
-
-      fetchStub.onFirstCall().returns(
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
-      );
-
-      Sse.askForReplica();
-
-      await timers.tickAsync(Sse.MAX_RECONNECT_DELAY);
-
-      Sse.suspend();
-      Sse.resume();
-
-      answer({ok: true, json: async () => ({replica: minted})});
-
-      await timers.tickAsync(
-        Sse.MAX_RECONNECT_DELAY * Sse.MAX_REPLICA_ASKS * 2,
-      );
-
-      assert.equal(Replica.id, "replica-page");
-      assert.isTrue(Replica.mintRefused);
-    });
-
-    it("stops once another handshake has brought a pair", async () => {
-      stubHandshakeResponse({replicaRefused: true});
-
-      const asking = Sse.askForReplica();
-
-      Replica.takeMinted(minted);
-
-      await timers.tickAsync(Sse.MAX_RECONNECT_DELAY);
-      await asking;
-
-      sinon.assert.notCalled(fetchStub);
-    });
-
-    it("leaves only the latest asking running", async () => {
-      stubHandshakeResponse({replicaRefused: true});
-
-      const first = Sse.askForReplica();
-      const second = Sse.askForReplica();
-
-      await timers.tickAsync(
-        Sse.MAX_RECONNECT_DELAY * Sse.MAX_REPLICA_ASKS * 2,
-      );
-      await Promise.all([first, second]);
-
-      sinon.assert.callCount(fetchStub, Sse.MAX_REPLICA_ASKS);
-    });
-  });
-
   describe("buildHandshakePayload()", () => {
     it("returns an empty receipts list when no receipts are stored", () => {
       const payload = Sse.buildHandshakePayload();
@@ -502,7 +239,8 @@ describe("Sse", () => {
       assert.deepStrictEqual(payload, expected);
     });
 
-    it("asks for an identity while the tab is waiting for one", () => {
+    // The handshake brings a pair minted for the session, whatever pair the tab holds.
+    it("names no replica pair while the tab is waiting for one", () => {
       setDataLayer();
       Replica.adopt({id: "replica-held", token: "token-held"});
       Replica.requestOwn();
@@ -516,8 +254,6 @@ describe("Sse", () => {
           Type.bitstring("test-instance-token"),
         ],
         [Type.atom("receipts"), Type.list()],
-        [Type.atom("replica_id"), Type.bitstring("replica-held")],
-        [Type.atom("replica_token"), Type.bitstring("token-held")],
       ]);
 
       assert.deepStrictEqual(payload, expected);
@@ -1481,6 +1217,31 @@ describe("Sse", () => {
         assert.equal(Sse.reconnectAttempts, 0);
       });
 
+      it("shakes hands again when the tab came to wait for a pair of its own meanwhile", async () => {
+        setDataLayer();
+
+        // As above.
+        sinon.stub(MountedPage, "module").returns(null);
+
+        sinon.stub(Batches, "flush").resolves();
+
+        const own = {id: "replica-own", token: "token-own"};
+
+        Replica.requestOwn();
+        stubHandshakeResponse({sessionReplica: own});
+        const handshakes = fetchStub.callCount;
+
+        openStream(streams[1]);
+        await clock.tickAsync(0);
+
+        // At once, with no backoff: nothing failed.
+        assert.equal(fetchStub.callCount, handshakes + 1);
+        assert.equal(streams.length, 3);
+        assert.isNull(Sse.reconnectTimer);
+        assert.equal(Sse.reconnectAttempts, 0);
+        assert.deepStrictEqual(Replica.current(), own);
+      });
+
       it("opens no stream once the page is left", async () => {
         Sse.suspend();
         await clock.tickAsync(Sse.RETIRED_CONNECT_WAIT_MS);
@@ -1857,7 +1618,7 @@ describe("Sse", () => {
 
       it("is taken before the stream is greeted", async () => {
         Replica.requestOwn();
-        stubHandshakeResponse({replica: minted});
+        stubHandshakeResponse({sessionReplica: minted});
 
         await Sse.connect();
 
@@ -1868,51 +1629,15 @@ describe("Sse", () => {
       // A proxy can block the stream while writes still get through, so it can't wait for onopen.
       it("wakes the sender before the stream has opened", async () => {
         Replica.requestOwn();
-        stubHandshakeResponse({replica: minted});
+        stubHandshakeResponse({sessionReplica: minted});
 
         await Sse.connect();
 
-        sinon.assert.calledOnce(flush);
-      });
-
-      // Every handshake brings a pair minted for the session. The tab waits no longer by the time
-      // the answer to the pair it showed is read, so that one is passed over.
-      it("is the session's, taken before the stream is greeted, with one wake of the sender", async () => {
-        Replica.requestOwn();
-
-        stubHandshakeResponse({
-          replica: minted,
-          sessionReplica: {id: "replica-session", token: "token-session"},
-        });
-
-        await Sse.connect();
-
-        assert.equal(greetedWith, "replica-session");
-        assert.equal(Replica.id, "replica-session");
-        assert.isFalse(Replica.awaitingOwn);
-        sinon.assert.calledOnce(globalThis.EventSource);
-        sinon.assert.calledOnce(flush);
-      });
-
-      // The pair shown can be from a session that has ended.
-      it("is the session's when the server refuses the pair shown", async () => {
-        Replica.requestOwn();
-
-        stubHandshakeResponse({
-          replicaRefused: true,
-          sessionReplica: {id: "replica-session", token: "token-session"},
-        });
-
-        await Sse.connect();
-
-        assert.equal(greetedWith, "replica-session");
-        assert.isFalse(Replica.withoutIdentity());
-        sinon.assert.calledOnce(globalThis.EventSource);
         sinon.assert.calledOnce(flush);
       });
 
       it("is passed over by a tab that is not waiting for one", async () => {
-        stubHandshakeResponse({replica: minted});
+        stubHandshakeResponse({sessionReplica: minted});
 
         await Sse.connect();
 
@@ -1922,7 +1647,7 @@ describe("Sse", () => {
 
       it("is not taken by a connect the page has left", async () => {
         Replica.requestOwn();
-        stubHandshakeResponse({replica: minted});
+        stubHandshakeResponse({sessionReplica: minted});
 
         const connecting = Sse.connect();
 
@@ -1933,75 +1658,13 @@ describe("Sse", () => {
         assert.isTrue(Replica.awaitingOwn);
       });
 
-      // The server won't mint for this tab's owner, and asking again would get the same answer.
-      it("opens the stream and stops asking when the server refuses", async () => {
-        Replica.requestOwn();
-        stubHandshakeResponse({replicaRefused: true});
-
-        await Sse.connect();
-
-        sinon.assert.calledOnce(globalThis.EventSource);
-        assert.isFalse(Replica.awaitingOwn);
-        assert.isTrue(Replica.mintRefused);
-        assert.equal(Replica.id, "replica-page");
-        sinon.assert.notCalled(flush);
-      });
-
-      // The stored pair can be from a session that has ended, while the page's own is still good.
-      it("asks again with the page's pair when the stored one is refused", async () => {
+      it("leaves no retry running after overlapping answers with no pair and a suspend", async () => {
         const timers = sinon.useFakeTimers({
           toFake: ["setTimeout", "clearTimeout"],
         });
 
-        Replica.adopt({id: "replica-stored", token: "token-stored"});
         Replica.requestOwn();
-        stubHandshakeResponse({replicaRefused: true});
-
-        await Sse.connect();
-
-        sinon.assert.notCalled(globalThis.EventSource);
-        assert.equal(Replica.id, "replica-page");
-        assert.isTrue(Replica.awaitingOwn);
-
-        stubHandshakeResponse({replica: minted});
-
-        timers.tick(Sse.MAX_RECONNECT_DELAY * 2);
-        await new Promise((resolve) => setImmediate(resolve));
-
-        assert.equal(Replica.id, "replica-minted");
-      });
-
-      it("still asks with the page's pair after two overlapping refusals", async () => {
-        const timers = sinon.useFakeTimers({
-          toFake: ["setTimeout", "clearTimeout"],
-        });
-
-        Replica.adopt({id: "replica-stored", token: "token-stored"});
-        Replica.requestOwn();
-        stubHandshakeResponse({replicaRefused: true});
-
-        await Promise.all([Sse.connect(), Sse.connect()]);
-
-        assert.equal(Replica.id, "replica-page");
-        assert.isTrue(Replica.awaitingOwn);
-        assert.isFalse(Replica.mintRefused);
-
-        stubHandshakeResponse({replica: minted});
-
-        timers.tick(Sse.MAX_RECONNECT_DELAY * 2);
-        await new Promise((resolve) => setImmediate(resolve));
-
-        assert.equal(Replica.id, "replica-minted");
-      });
-
-      it("leaves no retry running after overlapping refusals and a suspend", async () => {
-        const timers = sinon.useFakeTimers({
-          toFake: ["setTimeout", "clearTimeout"],
-        });
-
-        Replica.adopt({id: "replica-stored", token: "token-stored"});
-        Replica.requestOwn();
-        stubHandshakeResponse({replicaRefused: true});
+        stubHandshakeResponse();
 
         await Promise.all([Sse.connect(), Sse.connect()]);
 
@@ -2012,29 +1675,6 @@ describe("Sse", () => {
 
         sinon.assert.calledTwice(fetchStub);
         sinon.assert.notCalled(globalThis.EventSource);
-      });
-
-      it("takes an identity a later handshake brings after a refusal", async () => {
-        Replica.requestOwn();
-        stubHandshakeResponse({replicaRefused: true});
-
-        await Sse.connect();
-
-        const refusedPayload = Sse.buildHandshakePayload();
-
-        assert.isTrue(Replica.mintRefused);
-        assert.include(
-          Serializer.serialize(refusedPayload, "server"),
-          "areplica_id",
-        );
-
-        stubHandshakeResponse({replica: minted});
-
-        await Sse.connect();
-
-        assert.equal(Replica.id, "replica-minted");
-        assert.isFalse(Replica.mintRefused);
-        sinon.assert.calledOnce(flush);
       });
 
       it("asks again when the answer brought no identity", async () => {
@@ -2050,7 +1690,7 @@ describe("Sse", () => {
         sinon.assert.notCalled(globalThis.EventSource);
         assert.isTrue(Replica.awaitingOwn);
 
-        stubHandshakeResponse({replica: minted});
+        stubHandshakeResponse({sessionReplica: minted});
 
         timers.tick(Sse.MAX_RECONNECT_DELAY * 2);
         await new Promise((resolve) => setImmediate(resolve));
@@ -2059,17 +1699,26 @@ describe("Sse", () => {
         sinon.assert.calledOnce(globalThis.EventSource);
       });
 
-      // The server matches on these exact encoded values, so the client's spelling is pinned here.
-      it("spells the request the way the server reads it", () => {
+      it("asks again when the handshake failed", async () => {
+        const timers = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout"],
+        });
+
         Replica.requestOwn();
+        stubHandshakeResponse({ok: false, status: 500});
 
-        const serialized = Serializer.serialize(
-          Sse.buildHandshakePayload(),
-          "server",
-        );
+        await Sse.connect();
 
-        assert.include(serialized, '"areplica_id"');
-        assert.include(serialized, '"areplica_token"');
+        sinon.assert.notCalled(globalThis.EventSource);
+        assert.isTrue(Replica.awaitingOwn);
+
+        stubHandshakeResponse({sessionReplica: minted});
+
+        timers.tick(Sse.MAX_RECONNECT_DELAY * 2);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        assert.equal(Replica.id, "replica-minted");
+        sinon.assert.calledOnce(globalThis.EventSource);
       });
 
       // Only this tab's memory holds a write waiting for the identity, so a reload ahead of the
@@ -2085,7 +1734,7 @@ describe("Sse", () => {
 
         SubscriptionReceiptRegistry.entries.set("key-a", receiptA);
         Replica.requestOwn();
-        stubHandshakeResponse({replica: minted});
+        stubHandshakeResponse({sessionReplica: minted});
 
         const connecting = Sse.connect();
 
@@ -2264,7 +1913,7 @@ describe("Sse", () => {
         it("still decides when the sender failed", async () => {
           flush.rejects(new Error("refused"));
           Replica.requestOwn();
-          stubHandshakeResponse({replica: minted});
+          stubHandshakeResponse({sessionReplica: minted});
 
           await Sse.connect();
 
@@ -2283,7 +1932,7 @@ describe("Sse", () => {
 
         SubscriptionReceiptRegistry.entries.set("key-a", receiptA);
         Replica.requestOwn();
-        stubHandshakeResponse({replica: minted});
+        stubHandshakeResponse({sessionReplica: minted});
 
         const connecting = Sse.connect();
 
@@ -2302,7 +1951,7 @@ describe("Sse", () => {
         });
 
         Replica.requestOwn();
-        stubHandshakeResponse({replica: minted});
+        stubHandshakeResponse({sessionReplica: minted});
 
         fetchStub.onFirstCall().callsFake(
           (_path, {signal}) =>
@@ -2364,7 +2013,7 @@ describe("Sse", () => {
         });
 
         Replica.requestOwn();
-        stubHandshakeResponse({replica: minted});
+        stubHandshakeResponse({sessionReplica: minted});
 
         await Sse.connect();
 
@@ -2375,14 +2024,13 @@ describe("Sse", () => {
         assert.isFalse(signal.aborted);
       });
 
-      // Its writes wait for a handshake to bring an identity, and only a stream can tell it to ask.
-      it("sets a deadline on the handshake of a refused tab", () => {
+      // Its writes wait for a handshake to bring the pair.
+      it("sets a deadline on the handshake of a tab waiting for a pair of its own", () => {
         const timers = sinon.useFakeTimers({
           toFake: ["setTimeout", "clearTimeout"],
         });
 
         Replica.requestOwn();
-        Replica.refuseMint();
 
         fetchStub.returns(new Promise(() => {}));
 

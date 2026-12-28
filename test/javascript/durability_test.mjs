@@ -1052,7 +1052,7 @@ describe("Durability", () => {
 
   describe("open()", () => {
     // Its count lives in memory, and a browser can hand the page's pair to another tab.
-    it("asks the server for an identity when the browser has no store", async () => {
+    it("asks for an identity when the browser has no store", async () => {
       const indexedDB = globalThis.indexedDB;
 
       globalThis.indexedDB = undefined;
@@ -2580,7 +2580,7 @@ describe("Durability", () => {
       assert.isFalse(Replica.awaitingOwn);
     });
 
-    it("asks the server for an identity when the store can't be read", async () => {
+    it("asks for an identity when the store can't be read", async () => {
       await Durability.open();
 
       sinon

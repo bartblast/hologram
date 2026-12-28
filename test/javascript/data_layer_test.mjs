@@ -58,7 +58,7 @@ registerWebApis();
 const clearHandshakeWake = () => {
   const flush = sinon.stub(Batches, "flush");
 
-  DataLayer.takeReplica(null);
+  DataLayer.wakeSender();
   flush.restore();
 };
 
@@ -2538,17 +2538,6 @@ describe("DataLayer", () => {
 
       assert.isFalse(DataLayer.holdsUnsentWrites());
     });
-
-    it("is false for a tab the server refused an identity", () => {
-      Replica.requestOwn();
-      Replica.refuseMint();
-
-      try {
-        assert.isFalse(DataLayer.holdsUnsentWrites());
-      } finally {
-        Replica.reset();
-      }
-    });
   });
 
   it("isSending()", () => {
@@ -3912,16 +3901,14 @@ describe("DataLayer", () => {
         assert.isTrue(followToSecondUser());
       });
 
-      // Asked for, or refused, the previous user.
-      it("forgets the pair this tab asked for", () => {
+      // One it took while the previous user was signed in, or still waits for.
+      it("forgets the pair of its own this tab took or waits for", () => {
         Replica.adoptOwn({id: "replica-1", token: "token-1"});
         Replica.requestOwn();
-        Replica.refuseMint();
 
         followToSecondUser();
 
         assert.isFalse(Replica.minted);
-        assert.isFalse(Replica.mintRefused);
         assert.isFalse(Replica.awaitingOwn);
       });
 
@@ -5109,7 +5096,7 @@ describe("DataLayer", () => {
     afterEach(() => {
       // What the handshake left for the stream's answer to act on, which a later test would take.
       sinon.stub(Batches, "flush");
-      DataLayer.takeReplica(null);
+      DataLayer.wakeSender();
 
       Object.assign(IdentityTracker, originalTracker);
 
@@ -5340,10 +5327,10 @@ describe("DataLayer", () => {
 
           DataLayer.takeHandshake(answer());
 
-          assert.strictEqual(DataLayer.takeReplica(null), sending);
+          assert.strictEqual(DataLayer.wakeSender(), sending);
           sinon.assert.calledOnce(flush);
 
-          assert.isNull(DataLayer.takeReplica(null));
+          assert.isNull(DataLayer.wakeSender());
           sinon.assert.calledOnce(flush);
         } finally {
           flush.restore();
@@ -5357,7 +5344,7 @@ describe("DataLayer", () => {
           Tabs.name = "hologram.1.model.u1";
 
           DataLayer.takeHandshake(answer());
-          DataLayer.takeReplica(null);
+          DataLayer.wakeSender();
 
           sinon.assert.calledOnce(flush);
         } finally {
@@ -5375,11 +5362,11 @@ describe("DataLayer", () => {
           SyncStream.laggingCookie = true;
 
           DataLayer.takeHandshake(answer());
-          DataLayer.takeReplica(null);
+          DataLayer.wakeSender();
 
           sinon.assert.calledOnce(flush);
 
-          DataLayer.takeReplica(null);
+          DataLayer.wakeSender();
 
           sinon.assert.calledOnce(flush);
         } finally {
@@ -5394,7 +5381,7 @@ describe("DataLayer", () => {
           Replica.adopt({id: "replica-1", token: "token-1"});
 
           DataLayer.takeHandshake(answer());
-          DataLayer.takeReplica(null);
+          DataLayer.wakeSender();
 
           sinon.assert.notCalled(flush);
         } finally {
@@ -5409,7 +5396,7 @@ describe("DataLayer", () => {
         DataLayer.takeHandshake(answer());
 
         assert.isTrue(Replica.minted);
-        assert.isFalse(Replica.withoutIdentity());
+        assert.isFalse(Replica.awaitingOwn);
       });
 
       describe("in a tab waiting for a pair of its own", () => {
@@ -5433,14 +5420,13 @@ describe("DataLayer", () => {
           sinon.assert.notCalled(posting);
         });
 
-        // The answer to the pair the handshake showed comes with it.
-        it("wakes the sender once, with another pair minted for the one shown", () => {
+        it("wakes the sender once", () => {
           const flush = sinon.stub(Batches, "flush");
 
           DataLayer.takeHandshake(answer());
-          DataLayer.takeReplica({id: "replica-3", token: "token-3"});
+          DataLayer.wakeSender();
+          DataLayer.wakeSender();
 
-          assert.deepStrictEqual(Replica.current(), pair);
           sinon.assert.calledOnce(flush);
 
           flush.restore();
@@ -5827,56 +5813,6 @@ describe("DataLayer", () => {
       DataLayer.listenToStream(eventSource);
 
       sinon.assert.calledOnceWithExactly(listening, eventSource);
-    });
-
-    describe("when the stream says sync is starting over", () => {
-      let asking, resync;
-
-      beforeEach(() => {
-        const eventSource = {
-          addEventListener: (kind, listener) => {
-            if (kind === "sync_resync") resync = listener;
-          },
-        };
-
-        Replica.reset();
-
-        sinon.stub(SyncStream, "listen");
-        asking = sinon.stub(Sse, "askForReplica");
-
-        DataLayer.listenToStream(eventSource);
-      });
-
-      afterEach(() => {
-        Replica.reset();
-      });
-
-      const refuse = () => {
-        Replica.requestOwn();
-        Replica.refuseMint();
-      };
-
-      it("has a refused tab ask again when the user changed", () => {
-        refuse();
-
-        resync({data: JSON.stringify({reason: "identity"})});
-
-        sinon.assert.calledOnce(asking);
-      });
-
-      it("leaves a refused tab alone for any other reason", () => {
-        refuse();
-
-        resync({data: JSON.stringify({reason: "no place to resume from"})});
-
-        sinon.assert.notCalled(asking);
-      });
-
-      it("leaves a tab that wasn't refused alone", () => {
-        resync({data: JSON.stringify({reason: "identity"})});
-
-        sinon.assert.notCalled(asking);
-      });
     });
   });
 
@@ -7549,7 +7485,7 @@ describe("DataLayer", () => {
         assert.deepStrictEqual(sent, []);
 
         assert.isTrue(replaceSession());
-        await DataLayer.takeReplica(null);
+        await DataLayer.wakeSender();
 
         assert.deepStrictEqual(sent, [next.id]);
         assert.deepStrictEqual(Batches.pending, []);
@@ -7844,86 +7780,14 @@ describe("DataLayer", () => {
     });
   });
 
-  describe("takeReplica()", () => {
-    const minted = {id: "replica-minted", token: "token-minted"};
-
-    afterEach(() => {
-      Replica.reset();
-    });
-
-    it("takes the identity and answers the sender's promise when the tab asked for one", () => {
-      const sending = Promise.resolve();
-      const flush = sinon.stub(Batches, "flush").returns(sending);
-
-      Replica.requestOwn();
-
-      assert.strictEqual(DataLayer.takeReplica(minted), sending);
-      assert.equal(Replica.id, "replica-minted");
-      sinon.assert.calledOnce(flush);
-
-      flush.restore();
-    });
-
-    it("ends the asking when the server refused", () => {
+  describe("wakeSender()", () => {
+    it("wakes nothing when no handshake left anything to wake it for", () => {
       const flush = sinon.stub(Batches, "flush");
 
-      Replica.requestOwn();
-
-      assert.isNull(DataLayer.takeReplica(undefined, true));
-      assert.isFalse(Replica.awaitingOwn);
-      assert.isTrue(Replica.mintRefused);
+      assert.isNull(DataLayer.wakeSender());
       sinon.assert.notCalled(flush);
 
       flush.restore();
-    });
-
-    it("wakes nothing when the tab did not ask", () => {
-      const flush = sinon.stub(Batches, "flush");
-
-      assert.isNull(DataLayer.takeReplica(minted));
-      assert.isNull(Replica.id);
-      sinon.assert.notCalled(flush);
-
-      flush.restore();
-    });
-  });
-
-  describe("replicaToReplace()", () => {
-    afterEach(() => {
-      Replica.reset();
-    });
-
-    it("answers the pair in use while the tab is asking for a new one", () => {
-      Replica.adopt({id: "replica-held", token: "token-held"});
-      Replica.requestOwn();
-
-      assert.deepStrictEqual(DataLayer.replicaToReplace(), {
-        id: "replica-held",
-        token: "token-held",
-      });
-    });
-
-    // So a refusal can end when its owner signs back in.
-    it("answers the pair in use after a refusal", () => {
-      Replica.adopt({id: "replica-held", token: "token-held"});
-      Replica.requestOwn();
-      Replica.refuseMint();
-
-      assert.equal(DataLayer.replicaToReplace().id, "replica-held");
-    });
-
-    it("answers nothing otherwise", () => {
-      Replica.adopt({id: "replica-held", token: "token-held"});
-
-      assert.isNull(DataLayer.replicaToReplace());
-    });
-
-    // A tab that followed a change of user holds no pair. Shown as one, it would be refused for
-    // good, and the tab would wait for its own pair forever.
-    it("answers nothing while the tab asking holds no pair", () => {
-      Replica.requestOwn();
-
-      assert.isNull(DataLayer.replicaToReplace());
     });
   });
 

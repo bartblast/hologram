@@ -146,10 +146,11 @@ export default class Tabs {
   // were numbered under that identity, and a tab that leads after it sends the same ones under the
   // same numbers, which the server answers from its record.
   //
-  // A tab that followed asks the server for an identity of its own, lets go of the batches the store
-  // holds, keeps the ones it doesn't (see Batches.disown), and opens a stream of its own - which it
-  // needs, because the frames it was being handed stop here. The page's pair won't do: a browser
-  // can serve one cached page to two tabs, and the store can hold it.
+  // A tab that followed waits for an identity of its own (see Replica.requestOwn), lets go of the
+  // batches the store holds, keeps the ones it doesn't (see Batches.disown), and opens a stream of
+  // its own - which it needs, because the frames it was being handed stop here, and whose handshake
+  // brings the identity. The page's pair won't do: a browser can serve one cached page to two tabs,
+  // and the store can hold it.
   // A tab still starting up has no stream to replace: the one its page opens after the mount
   // greets the server as the replica of its own it now is, and opening one before the mount would
   // greet it with none of the page's subscriptions (see where the page starts it, in
@@ -190,9 +191,7 @@ export default class Tabs {
     if (followed) {
       Batches.disown();
 
-      // A tab that followed to another user holds no pair (see DataLayer.followIdentity), so it
-      // shows none, and its handshake's pair for the session as it stands is minted for it alone
-      // (see DataLayer.takeHandshake).
+      // The next handshake brings a pair minted for this tab alone (see DataLayer.takeHandshake).
       Replica.requestOwn();
     }
 

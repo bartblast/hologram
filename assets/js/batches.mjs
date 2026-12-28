@@ -604,7 +604,7 @@ export default class Batches {
             continue;
           }
 
-          if (!Replica.minted && !Replica.withoutIdentity()) {
+          if (!Replica.minted && !Replica.awaitingOwn) {
             Replica.requestOwn();
 
             if (Sse.isStarted) {
@@ -637,9 +637,8 @@ export default class Batches {
         }
 
         // Nothing goes out until the pair this tab asked for arrives (see Replica.requestOwn). The
-        // handshake that brings it wakes the sender again. One that refused it leaves the writes
-        // here until a reload (see Replica.refuseMint).
-        if (Replica.withoutIdentity()) {
+        // handshake that brings it wakes the sender again.
+        if (Replica.awaitingOwn) {
           return;
         }
 

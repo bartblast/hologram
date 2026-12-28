@@ -629,7 +629,7 @@ describe("Batches", () => {
 
       await Batches.flush();
 
-      Replica.takeMinted({id: "r-minted", token: "statement"});
+      Replica.adoptOwn({id: "r-minted", token: "statement"});
 
       await Batches.flush();
 
@@ -2102,7 +2102,7 @@ describe("Batches", () => {
       };
 
       const mint = async () => {
-        Replica.takeMinted(MINTED);
+        Replica.adoptOwn(MINTED);
 
         await Batches.flush();
       };
@@ -2329,7 +2329,7 @@ describe("Batches", () => {
 
         Batches.disown();
         Replica.requestOwn();
-        Replica.takeMinted(MINTED);
+        Replica.adoptOwn(MINTED);
 
         Durability.mode = "memory";
 
@@ -2360,7 +2360,7 @@ describe("Batches", () => {
 
         Batches.disown();
         Replica.requestOwn();
-        Replica.takeMinted(MINTED);
+        Replica.adoptOwn(MINTED);
 
         Durability.mode = "memory";
 
@@ -2371,36 +2371,6 @@ describe("Batches", () => {
         await Batches.flush();
 
         assert.isBelow(first.batch.seq, second.seq);
-      });
-
-      // Somebody else holds the session now, and these writes are the tab's owner's.
-      it("sends nothing and asks no more once the server refused an identity", async () => {
-        sealed(creating("t1", "first"));
-
-        await Batches.flush();
-
-        reconnecting.resetHistory();
-        Replica.refuseMint();
-
-        await Batches.flush();
-
-        assert.deepStrictEqual(sent, []);
-        assert.isFalse(Replica.awaitingOwn);
-        assert.isFalse(reconnecting.called);
-        assert.equal(Batches.pending.length, 1);
-      });
-
-      it("holds a batch numbered in a page that never had a store once refused", async () => {
-        Durability.hadStore = false;
-        Replica.requestOwn();
-
-        assert.isNotNull(sealed(creating("t1", "first")).seq);
-
-        Replica.refuseMint();
-
-        await Batches.flush();
-
-        assert.deepStrictEqual(sent, []);
       });
 
       // Under another identity the server has no record of it, and would apply it again.
@@ -6376,7 +6346,7 @@ describe("Batches", () => {
         assert.isNull(second.seq);
 
         Replica.requestOwn();
-        Replica.takeMinted({id: "r-minted", token: "statement-minted"});
+        Replica.adoptOwn({id: "r-minted", token: "statement-minted"});
 
         await Batches.flush();
 

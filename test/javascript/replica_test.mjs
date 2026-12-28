@@ -189,137 +189,6 @@ describe("Replica", () => {
     });
   });
 
-  describe("refuseMint()", () => {
-    it("ends the asking for good", () => {
-      Replica.requestOwn();
-      Replica.refuseMint();
-
-      assert.isFalse(Replica.awaitingOwn);
-      assert.isTrue(Replica.mintRefused);
-    });
-
-    it("does nothing in a tab that wasn't asking", () => {
-      Replica.refuseMint();
-
-      assert.isFalse(Replica.mintRefused);
-    });
-
-    // Two handshakes can overlap, both showing the stored pair.
-    it("ignores a refusal of a pair the tab has moved on from", () => {
-      Replica.offer({id: "r-page", token: "statement-page"});
-      Replica.adopt({id: "r-stored", token: "statement-stored"});
-      Replica.requestOwn();
-
-      Replica.refuseMint("r-stored");
-      Replica.refuseMint("r-stored");
-
-      assert.equal(Replica.id, "r-page");
-      assert.isTrue(Replica.awaitingOwn);
-      assert.isFalse(Replica.mintRefused);
-
-      Replica.refuseMint("r-page");
-
-      assert.isFalse(Replica.awaitingOwn);
-      assert.isTrue(Replica.mintRefused);
-    });
-
-    // The refused pair can be a stored one from a session that has ended.
-    it("gives the page's own pair a turn first", () => {
-      Replica.offer({id: "r-page", token: "statement-page"});
-      Replica.adopt({id: "r-stored", token: "statement-stored"});
-      Replica.requestOwn();
-
-      Replica.refuseMint();
-
-      assert.equal(Replica.id, "r-page");
-      assert.isTrue(Replica.awaitingOwn);
-      assert.isFalse(Replica.mintRefused);
-
-      Replica.refuseMint();
-
-      assert.isFalse(Replica.awaitingOwn);
-      assert.isTrue(Replica.mintRefused);
-    });
-
-    it("can still take a pair afterwards", () => {
-      Replica.requestOwn();
-      Replica.refuseMint();
-
-      assert.isTrue(Replica.takeMinted({id: "r-minted", token: "statement"}));
-
-      assert.equal(Replica.id, "r-minted");
-      assert.isFalse(Replica.mintRefused);
-      assert.isTrue(Replica.minted);
-    });
-  });
-
-  describe("withoutIdentity()", () => {
-    it("is false for a tab with a pair to send under", () => {
-      assert.isFalse(Replica.withoutIdentity());
-    });
-
-    it("is true while asking", () => {
-      Replica.requestOwn();
-
-      assert.isTrue(Replica.withoutIdentity());
-    });
-
-    it("is true once refused", () => {
-      Replica.requestOwn();
-      Replica.refuseMint();
-
-      assert.isTrue(Replica.withoutIdentity());
-    });
-
-    it("is false once the pair has arrived", () => {
-      Replica.requestOwn();
-      Replica.takeMinted({id: "r-minted", token: "statement"});
-
-      assert.isFalse(Replica.withoutIdentity());
-    });
-  });
-
-  describe("takeMinted()", () => {
-    const minted = {id: "replica-minted", token: "token-minted"};
-
-    it("puts the pair in use and stops waiting", () => {
-      Replica.offer(fresh);
-      Replica.requestOwn();
-
-      assert.isTrue(Replica.takeMinted(minted));
-      assert.deepStrictEqual(Replica.current(), minted);
-      assert.isFalse(Replica.awaitingOwn);
-    });
-
-    // A browser can hand the same cached page to another tab, so the page's pair is not safe to go
-    // back to.
-    it("leaves refresh() no way back to the page's pair", () => {
-      Replica.offer(fresh);
-      Replica.requestOwn();
-      Replica.takeMinted(minted);
-
-      assert.isFalse(Replica.refresh());
-      assert.deepStrictEqual(Replica.current(), minted);
-    });
-
-    // Two handshakes can be out at once, and numbers may already be spent under the first pair.
-    it("passes over a pair when the tab is not waiting for one", () => {
-      Replica.offer(fresh);
-
-      assert.isFalse(Replica.takeMinted(minted));
-      assert.deepStrictEqual(Replica.current(), fresh);
-    });
-
-    it("keeps waiting when the handshake brought no pair", () => {
-      Replica.offer(fresh);
-      Replica.requestOwn();
-
-      assert.isFalse(Replica.takeMinted(undefined));
-      assert.isTrue(Replica.awaitingOwn);
-      assert.deepStrictEqual(Replica.current(), fresh);
-    });
-  });
-
   describe("adoptOwn()", () => {
     const own = {id: "replica-own", token: "token-own"};
 
@@ -358,14 +227,6 @@ describe("Replica", () => {
       assert.isFalse(Replica.freshIsSpare);
       assert.isNull(Replica.takeSpare());
     });
-
-    it("ends a refusal", () => {
-      Replica.requestOwn();
-      Replica.refuseMint();
-      Replica.adoptOwn(own);
-
-      assert.isFalse(Replica.withoutIdentity());
-    });
   });
 
   // Both were about the user the tab followed away from.
@@ -382,14 +243,6 @@ describe("Replica", () => {
       Replica.endMint();
 
       assert.isFalse(Replica.minted);
-    });
-
-    it("forgets a refusal", () => {
-      Replica.requestOwn();
-      Replica.refuseMint();
-      Replica.endMint();
-
-      assert.isFalse(Replica.withoutIdentity());
     });
   });
 

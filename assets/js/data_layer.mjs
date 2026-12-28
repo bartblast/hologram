@@ -97,11 +97,11 @@ export default class DataLayer {
   static isRenderedForPreviousUser = false;
 
   // Whether the last handshake put its pair in use, which wakes the sender once the handshake is
-  // taken (see takeReplica).
+  // taken (see wakeSender).
   static #tookHandshakePair = false;
 
   // Whether the last handshake ended a hold over a cookie that lagged, which wakes the sender the
-  // same way: the writes held meanwhile have nothing else to wake them (see takeReplica).
+  // same way: the writes held meanwhile have nothing else to wake them (see wakeSender).
   static #endedCookieHold = false;
 
   // The pairs of the users whose batches wait in this tab with no store to hold them, by user, each
@@ -793,15 +793,13 @@ export default class DataLayer {
   }
 
   // Whether this tab holds writes only in its memory that it can still send, which a reload would
-  // lose. A tab refused a batch over its model, or refused an identity, is left out: only a reload
-  // moves it on.
+  // lose. A tab refused a batch over its model is left out: only a reload moves it on.
   static holdsUnsentWrites() {
     return (
       Durability.mode === "memory" &&
       Batches.pendingCount() > 0 &&
       Tabs.sends() &&
-      !SyncStream.holdsWrites() &&
-      !Replica.mintRefused
+      !SyncStream.holdsWrites()
     );
   }
 
@@ -1045,8 +1043,7 @@ export default class DataLayer {
       // The pair goes with the user. The previous user's would be written into the new user's
       // slot, or sent under the new user's session: the tab holds none until the store, its group
       // or a handshake gives it the new user's (see SyncStream.awaitingPair). The page's offer was
-      // minted for the previous user too. So does any pair this tab asked the server for: it was
-      // minted for the previous user, or refused them.
+      // minted for the previous user too, and so was any pair of its own this tab took.
       //
       // Except where the tab holds batches of a user that no store has: those wait here, and go out
       // under that user's pair once the user is signed in again. The server may have applied one
@@ -1345,17 +1342,9 @@ export default class DataLayer {
     LocalDatabase.dropAnswers();
   }
 
-  // The sync kinds the stream delivers (see SyncStream.listen). A tab the server refused an
-  // identity shows its pair only on a handshake, so when the signed-in user changes it asks again,
-  // since its owner may be back.
+  // The sync kinds the stream delivers (see SyncStream.listen).
   static listenToStream(eventSource) {
     SyncStream.listen(eventSource);
-
-    eventSource.addEventListener("sync_resync", (event) => {
-      if (JSON.parse(event.data).reason === "identity" && Replica.mintRefused) {
-        Sse.askForReplica();
-      }
-    });
   }
 
   // Called by the mount of a page restored from its snapshot, which no mount data comes with. The
@@ -1553,18 +1542,9 @@ export default class DataLayer {
   }
 
   // Whether this tab followed a change of user and waits for a handshake to bring the new user's
-  // pair: it dropped the previous user's, so it has none to show (see replicaToReplace).
+  // pair, since it dropped the previous user's (see followIdentity).
   static awaitsPair() {
     return SyncStream.awaitingPair && Replica.id === null;
-  }
-
-  // The pair a stream handshake shows the server when this tab needs a new one, which it mints for
-  // the same owner (see Replica.requestOwn). A tab that followed a change of user holds none to
-  // show, and takes the handshake's pair for the session as it stands (see takeHandshake).
-  static replicaToReplace() {
-    return Replica.withoutIdentity() && Replica.id !== null
-      ? Replica.current()
-      : null;
   }
 
   // Takes up what a previous page load left - the place to resume the stream from, the number to
@@ -1785,29 +1765,19 @@ export default class DataLayer {
     Batches.suspend();
   }
 
-  // Takes up the identity a stream handshake brought, if this tab asked for one, and wakes the
-  // sender that was holding for it. Answers the sender's promise, so a page about to reload can let
-  // it finish. A handshake that refused the pair it showed ends the asking, so the stream can open.
-  //
-  // The sender is woken too when the handshake put its own pair in use: the writes it held for a
-  // pair have one now, and nothing else tells it.
-  static takeReplica(replica, refused = false, presentedId = undefined) {
-    const tookHandshakePair = $.#tookHandshakePair;
-    const endedCookieHold = $.#endedCookieHold;
+  // Wakes the sender when the handshake just taken (see takeHandshake) put its pair in use or ended
+  // a hold over a cookie that lagged: the writes held meanwhile can go now, and nothing else tells
+  // it. Answers the sender's promise, so a page about to reload can let it finish, or null when
+  // there was nothing to wake it for.
+  static wakeSender() {
+    const isDue = $.#tookHandshakePair || $.#endedCookieHold;
     $.#tookHandshakePair = false;
     $.#endedCookieHold = false;
 
-    if (refused) {
-      Replica.refuseMint(presentedId);
-    } else if (Replica.takeMinted(replica)) {
-      return Batches.flush();
-    }
-
-    return tookHandshakePair || endedCookieHold ? Batches.flush() : null;
+    return isDue ? Batches.flush() : null;
   }
 
-  // Whether the next stream handshake should ask the server for an identity (see
-  // Replica.requestOwn).
+  // Whether this tab waits for a handshake to bring it a pair of its own (see Replica.requestOwn).
   static wantsReplica() {
     return Replica.awaitingOwn;
   }
