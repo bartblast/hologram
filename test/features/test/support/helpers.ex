@@ -1114,6 +1114,43 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Has the document on screen count the pages it fetches from here on, in
+  `globalThis.__pageFetches`: a fetch goes into `sent` when it is sent, and into `answered` once the
+  whole response is in.
+
+  A page fetch is a request to the page's own address, so it is told from the others by its header.
+  A new document starts with no counts.
+  """
+  @spec count_page_fetches(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def count_page_fetches(session) do
+    Browser.execute_script(session, """
+    const send = window.fetch;
+    const counts = {answered: 0, sent: 0};
+
+    globalThis.__pageFetches = counts;
+
+    window.fetch = async (resource, options) => {
+      if (!new Headers(options?.headers).has("hologram-page-request")) {
+        return send(resource, options);
+      }
+
+      counts.sent += 1;
+
+      const response = await send(resource, options);
+
+      response
+        .clone()
+        .text()
+        .then(() => {
+          counts.answered += 1;
+        });
+
+      return response;
+    };
+    """)
+  end
+
+  @doc """
   Spoils the token of the replica identity this page presents, where the local store keeps it, and
   returns the `session`.
 

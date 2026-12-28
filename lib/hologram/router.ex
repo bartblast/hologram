@@ -84,22 +84,11 @@ defmodule Hologram.Router do
     Controller.handle_identity_tag_request(conn)
   end
 
-  post "/hologram/page/:module_str" do
-    page_module = Module.safe_concat([module_str])
-
-    # An error page is rendered only in place of an error response, never requested on its own.
-    if error_page?(page_module) do
-      not_found(conn)
-    else
-      maybe_await_model()
-
-      # The notice document isn't a page, so the client loads it as a new document.
-      if DevNotice.paused?() do
-        DevNotice.send_document(conn)
-      else
-        Controller.handle_subsequent_page_request(conn, page_module)
-      end
-    end
+  # Where the client of an earlier release asks for a page, by its module. Refused, since the page run
+  # here might not be the one the router gives the visited address to. The client then loads that
+  # address as a new document.
+  post "/hologram/page/:_module_str" do
+    refuse_page_request(conn, 409)
   end
 
   get "/hologram/ping" do
@@ -145,7 +134,12 @@ defmodule Hologram.Router do
   end
 
   # A request for a path that is no page goes on to the app's own routes, which can read the data
-  # model too. A page waits behind the notice while the dev database isn't in step.
+  # model too. A page waits behind the notice while the dev database isn't in step, and the notice
+  # document isn't a page, so the client that asked for one loads it as a new document.
+  #
+  # The client's own request for a page is a POST to the page's address, told from others by a header,
+  # which another site's form can't send. For a path that is no page it stops here, since the app can
+  # have a POST route there, which following a link must not run.
   #
   # The digested copy of a file at the root of the app's static dir, such as favicon-<md5>.ico, is
   # served here: asset_path/1 links it, but the app's Plug.Static lists the root files by their plain
@@ -158,14 +152,24 @@ defmodule Hologram.Router do
     else
       maybe_await_model()
 
-      if page_module = PageModuleResolver.resolve(conn.request_path) do
-        if DevNotice.paused?() do
+      page_module = PageModuleResolver.resolve(conn.request_path)
+      client_page_request? = client_page_request?(conn)
+
+      cond do
+        !page_module and client_page_request? ->
+          refuse_page_request(conn, 404)
+
+        !page_module ->
+          conn
+
+        DevNotice.paused?() ->
           DevNotice.send_document(conn)
-        else
+
+        client_page_request? ->
+          Controller.handle_subsequent_page_request(conn, page_module)
+
+        true ->
           Controller.handle_initial_page_request(conn, page_module)
-        end
-      else
-        conn
       end
     end
   end
@@ -174,9 +178,9 @@ defmodule Hologram.Router do
     if Store.running?(), do: Request.bind(conn), else: {:ok, conn}
   end
 
-  defp error_page?(page_module) do
-    Code.ensure_loaded?(page_module) and
-      function_exported?(page_module, :__error_statuses__, 0)
+  defp client_page_request?(conn) do
+    conn.method == "POST" and
+      Plug.Conn.get_req_header(conn, "hologram-page-request") == ["true"]
   end
 
   # In dev, a save holds the data model until its live reload pass has compiled it (see
@@ -204,6 +208,14 @@ defmodule Hologram.Router do
   defp refuse_ended(conn) do
     conn
     |> send_resp(503, "The test this request was made for has ended")
+    |> halt()
+  end
+
+  # Answers a client's page request with no page. Never cached, since the address can be a page's later.
+  defp refuse_page_request(conn, status) do
+    conn
+    |> put_resp_header("cache-control", "no-store")
+    |> send_resp(status, "")
     |> halt()
   end
 

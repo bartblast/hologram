@@ -14,7 +14,9 @@ defmodule HologramFeatureTests.NavigationTest do
   alias HologramFeatureTests.Routing.RouteWithPrefixedParamNamesPage
   alias Wallaby.Browser
 
-  @page_fetches_script "return globalThis.__pageFetches;"
+  # A fetch is counted when it is sent, so the count is right as soon as the press that sends it is
+  # over.
+  @page_fetches_script "return globalThis.__pageFetches.sent;"
 
   # Whether OPFS holds a snapshot of the history entry the browser is on.
   @stored_in_opfs_script """
@@ -28,24 +30,6 @@ defmodule HologramFeatureTests.NavigationTest do
     return false;
   })().catch(() => false);
   """
-
-  # Counts the pages this tab fetches, from here on. A fetch is counted when it is sent, so the count
-  # is right as soon as the press that sends it is over.
-  defp count_page_fetches(session) do
-    execute_script(session, """
-    const send = window.fetch;
-
-    globalThis.__pageFetches = 0;
-
-    window.fetch = (resource, ...rest) => {
-      if (String(resource).startsWith("/hologram/page/")) {
-        globalThis.__pageFetches += 1;
-      }
-
-      return send(resource, ...rest);
-    };
-    """)
-  end
 
   describe "link component" do
     feature "without params", %{session: session} do
@@ -196,24 +180,10 @@ defmodule HologramFeatureTests.NavigationTest do
       |> go_back()
       |> assert_page(Page1)
       |> assert_text("Page 1 result A")
-      |> execute_script("""
-      const send = window.fetch;
-
-      globalThis.__pageRequests = [];
-
-      window.fetch = (resource, ...rest) => {
-        const url = String(resource);
-
-        if (url.includes("/hologram/page/")) {
-          globalThis.__pageRequests.push(url);
-        }
-
-        return send(resource, ...rest);
-      };
-      """)
+      |> count_page_fetches()
       |> click(button("Put page 1 result B"))
       |> assert_text("Page 1 result B")
-      |> assert_script_result("return globalThis.__pageRequests;", [])
+      |> assert_script_result(@page_fetches_script, 0)
     end
 
     feature "go back after reload", %{session: session} do

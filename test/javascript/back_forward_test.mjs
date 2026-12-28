@@ -1273,6 +1273,35 @@ describe("BackForward", () => {
         }
       });
 
+      // App code can change the query string with no navigation, which leaves the snapshot's params
+      // behind it.
+      it("has its page asked for at the entry's URL when the query string was replaced", async () => {
+        const originalUrl = window.location.href;
+
+        history.replaceState(history.state, "", "/my-page?filter=x");
+
+        try {
+          seedSnapshot("history-chunks-replaced-url");
+
+          await BackForward.handlePopstateEvent({
+            state: "history-chunks-replaced-url",
+          });
+
+          const [script] = snapshotChunkScripts();
+          errorsRaisedLater(() => script.onerror());
+          await flushPromises();
+        } finally {
+          history.replaceState(history.state, "", originalUrl);
+        }
+
+        sinon.assert.calledOnce(fetchPageStub);
+
+        assert.equal(
+          fetchPageStub.firstCall.args[3].pagePath,
+          "/my-page?filter=x",
+        );
+      });
+
       // Taken with code other than the page's current one, which is only asked about where live
       // reload runs.
       it("is passed over, and the entry's page asked for, when it is outdated", async () => {

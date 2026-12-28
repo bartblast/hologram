@@ -209,15 +209,10 @@ export default class Client {
   //
   // The replica is named while writes of it are queued or kept on top of a page's answer, so that the
   // page says which of them its rows include (see DataLayer.queuedReplicaId).
-  //
-  // The page path is the one the address bar shows for the page. The request asks for the page by its
-  // module, so this is what tells the server the URL being visited. It goes spelled as the browser
-  // would request it, without the fragment.
   static buildPageRequestPayload(
     isPrefetch = false,
     switchNumber = null,
     lastGrant = null,
-    pagePath = null,
   ) {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
@@ -261,15 +256,6 @@ export default class Client {
       ]);
 
       entries.push(...$.#lastGrantEntries(lastGrant));
-    }
-
-    if (pagePath !== null) {
-      const {pathname, search} = new URL(pagePath, window.location.href);
-
-      entries.push([
-        Type.bitstring("page_path"),
-        Type.bitstring(`${pathname}${search}`),
-      ]);
     }
 
     return Type.map(entries);
@@ -350,6 +336,14 @@ export default class Client {
 
   // Asks the server to describe a page rather than render it, for a client that renders it itself.
   //
+  // The page is asked for at its own address, the one the address bar shows for it, so the server
+  // picks the page the way it does for a full page load. That can be another page than the one the
+  // link named. The header tells the request from a POST of the app's own.
+  //
+  // The URL is absolute, so that a pathname that starts with two slashes once resolved isn't read as a
+  // host, and a base element doesn't change where the request goes. A path the browser resolves to
+  // another origin isn't asked for, and ends in onNotPage.
+  //
   // The answer is a page only when it says so: a page's middleware or init/3 can answer the request
   // instead, with any status it likes including a plain 200, so the marker header rather than the
   // status is what tells the two apart. Anything that is not a page goes to onNotPage, for the
@@ -372,19 +366,11 @@ export default class Client {
     {
       isPrefetch = false,
       isTakenOver = () => false,
-      pagePath = null,
+      pagePath,
       previousClaim = null,
-    } = {},
+    },
   ) {
-    let claimedSubReceipts, pageModule, queryString;
-
-    if (Type.isAlias(toParam)) {
-      pageModule = toParam;
-      queryString = "";
-    } else {
-      pageModule = toParam.data[0];
-      queryString = $.buildPageQueryString(toParam.data[1]);
-    }
+    let claimedSubReceipts;
 
     if (!isPrefetch && $.#binding !== null) {
       // Again for a run started meanwhile.
@@ -399,26 +385,38 @@ export default class Client {
     }
 
     try {
-      const pageModuleName = Interpreter.moduleExName(pageModule);
-      const url = `/hologram/page/${pageModuleName}${queryString}`;
-
       // The receipts the request claims, which the page's adds and drops are worked out from. Taken
-      // together with the payload, so that the two hold the same entries.
+      // together with the payload, so that the two hold the same entries, and before anything that can
+      // throw, since it lets go of the earlier claim.
       claimedSubReceipts = App.subscriptionReceiptRegistry.claim(previousClaim);
+
+      const {origin, pathname, search} = new URL(
+        pagePath,
+        window.location.href,
+      );
+
+      if (origin !== window.location.origin) {
+        App.subscriptionReceiptRegistry.releaseClaim(claimedSubReceipts);
+        await onNotPage();
+
+        return;
+      }
 
       // Taken after the wait above, so a navigation that is never sent takes none. A prefetch
       // switches nothing.
       const switchNumber = isPrefetch ? null : $.#nextSwitchNumber();
 
-      const response = await fetch(url, {
+      const response = await fetch(`${origin}${pathname}${search}`, {
         method: "POST",
-        headers: {"Content-Type": "application/json"},
+        headers: {
+          "Content-Type": "application/json",
+          "hologram-page-request": "true",
+        },
         body: Serializer.serialize(
           $.buildPageRequestPayload(
             isPrefetch,
             switchNumber,
             App.subscriptionReceiptRegistry.lastGrantOf(claimedSubReceipts),
-            pagePath,
           ),
           "server",
         ),

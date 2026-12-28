@@ -102,7 +102,7 @@ defmodule Hologram.ControllerPageAppliedTest do
 
     conn =
       :post
-      |> Plug.Test.conn("/hologram/page/Hologram.Test.Fixtures.Controller.Module33", "")
+      |> Plug.Test.conn("/hologram-test-fixtures-controller-module33", "")
       |> Plug.Test.init_test_session(%{})
       |> Map.put(:body_params, %{"_json" => payload})
       |> handle_subsequent_page_request(Module33)

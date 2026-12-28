@@ -855,8 +855,9 @@ describe("PagePrefetch", () => {
       };
 
       const pageRequestCount = () =>
-        fetchStub.args.filter(([url]) => url.startsWith("/hologram/page/"))
-          .length;
+        fetchStub.args.filter(
+          ([_url, opts]) => opts?.headers?.["hologram-page-request"] === "true",
+        ).length;
 
       beforeEach(() => {
         clientFetchPageStub.callsFake(clientFetchPageStub.wrappedMethod);

@@ -721,8 +721,8 @@ export default class BackForward {
     const {hash, pathname, search} = window.location;
     const pagePath = `${pathname}${search}${hash}`;
 
-    // The entry of an error page is asked for by the page requested in the first place, whose
-    // middleware then runs again.
+    // The page is asked for at the entry's URL. For an error page's entry that is the URL of the page
+    // requested in the first place, whose middleware then runs again, so that page is the one named.
     const {pageModule, pageParams} = pageSnapshot.requestedPage ?? pageSnapshot;
     const toParam = Type.tuple([pageModule, pageParams]);
 

@@ -6,8 +6,6 @@ defmodule Hologram.Test.Fixtures.Controller.Module117 do
   route "/hologram-test-fixtures-controller-module117/:project_id"
 
   param :project_id, :integer
-  param :filter, :atom, default: :all
-  param :ratio, :float, default: 1.0
   param :tab, :string, default: "overview"
 
   layout Hologram.Test.Fixtures.LayoutFixture

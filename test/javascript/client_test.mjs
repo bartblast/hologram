@@ -413,8 +413,14 @@ describe("Client", () => {
       // which has to wait for the warm-up in tabs_test.mjs.
       const notPage = () => ({headers: new Headers(), ok: true});
 
-      const fetchPage = (...opts) =>
-        Client.fetchPage(pageModule, sinon.stub(), sinon.stub(), ...opts);
+      const pagePath = "/my-page";
+      const pageUrl = `${window.location.origin}${pagePath}`;
+
+      const fetchPage = (opts = {}) =>
+        Client.fetchPage(pageModule, sinon.stub(), sinon.stub(), {
+          pagePath,
+          ...opts,
+        });
 
       // The reply is of no interest here.
       const sendCommand = () => Client.sendCommand(command).catch(() => {});
@@ -465,7 +471,7 @@ describe("Client", () => {
 
         assert.deepStrictEqual(requestUrls(), [
           "/hologram/subscriptions",
-          "/hologram/page/MyPage",
+          pageUrl,
         ]);
 
         const [claim] = App.subscriptionReceiptRegistry.claims;
@@ -516,7 +522,7 @@ describe("Client", () => {
 
         assert.sameMembers(requestUrls().slice(2), [
           "/hologram/command",
-          "/hologram/page/MyPage",
+          pageUrl,
         ]);
 
         answers[2].resolve(notPage());
@@ -701,6 +707,7 @@ describe("Client", () => {
 
         const fetching = Client.fetchPage(pageModule, onSuccess, onNotPage, {
           isTakenOver: () => isTakenOver,
+          pagePath,
           previousClaim,
         });
 
@@ -721,7 +728,7 @@ describe("Client", () => {
 
         assert.deepStrictEqual(requestUrls(), [
           "/hologram/subscriptions",
-          "/hologram/page/MyPage",
+          pageUrl,
         ]);
 
         answers[0].resolve({ok: true});
@@ -741,7 +748,7 @@ describe("Client", () => {
         assert.deepStrictEqual(requestUrls(), [
           "/hologram/subscriptions",
           "/hologram/command",
-          "/hologram/page/MyPage",
+          pageUrl,
         ]);
 
         answers[1].reject(new TypeError("Failed to fetch"));
@@ -1298,37 +1305,6 @@ describe("Client", () => {
 
       assert.deepStrictEqual(result, expected);
     });
-
-    describe("page path", () => {
-      const pagePathEntry = (pagePath) => {
-        const payload = Client.buildPageRequestPayload(
-          false,
-          null,
-          null,
-          pagePath,
-        );
-
-        return payload.data[Type.encodeMapKey(Type.bitstring("page_path"))];
-      };
-
-      it("is carried with its query string and without its fragment", () => {
-        assert.deepStrictEqual(pagePathEntry("/projects/5?tab=files#top"), [
-          Type.bitstring("page_path"),
-          Type.bitstring("/projects/5?tab=files"),
-        ]);
-      });
-
-      it("is spelled as the browser would request it", () => {
-        assert.deepStrictEqual(pagePathEntry("/projects/zażółć?tab=a b%26c"), [
-          Type.bitstring("page_path"),
-          Type.bitstring("/projects/za%C5%BC%C3%B3%C5%82%C4%87?tab=a%20b%26c"),
-        ]);
-      });
-
-      it("is left out when not given", () => {
-        assert.isUndefined(pagePathEntry(null));
-      });
-    });
   });
 
   describe("connect()", () => {
@@ -1592,6 +1568,7 @@ describe("Client", () => {
       originalSync;
 
     const pageModule = Type.alias("MyPage");
+    const pagePath = "/my-page";
 
     const pageDataResponse = (payload) => ({
       headers: new Headers({"hologram-page-data": "true"}),
@@ -1638,21 +1615,105 @@ describe("Client", () => {
       IdentityTracker.tag = null;
     });
 
-    it("asks the page data route for the page", async () => {
+    it("asks for the page at its own address, with a request marked as the client's", async () => {
       fetchStub = sinon
         .stub(globalThis, "fetch")
         .resolves(pageDataResponse({type: "page"}));
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        pagePath: "/my-page?x=1",
+      });
+
+      sinon.assert.calledOnce(fetchStub);
 
       const [url, opts] = fetchStub.firstCall.args;
 
-      assert.equal(url, "/hologram/page/MyPage");
+      assert.equal(url, `${window.location.origin}/my-page?x=1`);
       assert.equal(opts.method, "POST");
+      assert.equal(opts.headers["hologram-page-request"], "true");
 
       // Redirects are for the browser to follow, not this fetch: one followed here would be
       // consumed out of sight.
       assert.equal(opts.redirect, "manual");
+    });
+
+    describe("the address a page path leads to", () => {
+      const requestedUrl = async (pagePath) => {
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+          pagePath,
+        });
+
+        sinon.assert.calledOnce(fetchStub);
+
+        return fetchStub.firstCall.args[0];
+      };
+
+      beforeEach(() => {
+        fetchStub = sinon
+          .stub(globalThis, "fetch")
+          .resolves(pageDataResponse({type: "page"}));
+      });
+
+      it("has no fragment", async () => {
+        assert.equal(
+          await requestedUrl("/projects/5?tab=files#top"),
+          `${window.location.origin}/projects/5?tab=files`,
+        );
+      });
+
+      it("is spelled as the browser would request it", async () => {
+        assert.equal(
+          await requestedUrl("/projects/zażółć?tab=a b%26c"),
+          `${window.location.origin}/projects/za%C5%BC%C3%B3%C5%82%C4%87?tab=a%20b%26c`,
+        );
+      });
+
+      // Given alone to fetch, "//projects/5" would name the host "projects".
+      it("stays on the page's origin when its pathname starts with two slashes", async () => {
+        assert.equal(
+          await requestedUrl("/.//projects/5"),
+          `${window.location.origin}//projects/5`,
+        );
+      });
+
+      it("isn't asked when it is on another origin, which ends as something other than a page", async () => {
+        const previousClaim = App.subscriptionReceiptRegistry.claim();
+
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+          pagePath: "/\\example.com/my-page",
+          previousClaim,
+        });
+
+        sinon.assert.notCalled(fetchStub);
+        sinon.assert.notCalled(onSuccessStub);
+        sinon.assert.calledOnce(onNotPageStub);
+
+        assert.equal(App.subscriptionReceiptRegistry.claims.size, 0);
+        assert.equal(Client.switchNumber, 1_000);
+      });
+
+      it("fails and lets go of the claimed receipts when the browser can't read it", async () => {
+        const previousClaim = App.subscriptionReceiptRegistry.claim();
+
+        let error = null;
+
+        try {
+          await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+            pagePath: "/\\[x",
+            previousClaim,
+          });
+        } catch (caught) {
+          error = caught;
+        }
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.include(error.message, "page fetch failed");
+
+        sinon.assert.notCalled(fetchStub);
+        sinon.assert.notCalled(onNotPageStub);
+
+        assert.equal(App.subscriptionReceiptRegistry.claims.size, 0);
+      });
     });
 
     it("marks a prefetch in the request and in the payload it answers with", async () => {
@@ -1667,25 +1728,11 @@ describe("Client", () => {
 
       await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
         isPrefetch: true,
+        pagePath,
       });
 
       assert.equal(fetchStub.firstCall.args[1].body, expectedBody);
       assert.isTrue(onSuccessStub.firstCall.args[0].isPrefetched);
-    });
-
-    it("names the page path it is given in the request", async () => {
-      sinon
-        .stub(globalThis, "fetch")
-        .resolves(pageDataResponse({type: "page"}));
-
-      const buildPayloadSpy = sinon.spy(Client, "buildPageRequestPayload");
-
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
-        pagePath: "/my-page?x=1",
-      });
-
-      sinon.assert.calledOnce(buildPayloadSpy);
-      assert.equal(buildPayloadSpy.firstCall.args[3], "/my-page?x=1");
     });
 
     it("takes no switch number for a prefetch", async () => {
@@ -1695,6 +1742,7 @@ describe("Client", () => {
 
       await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
         isPrefetch: true,
+        pagePath,
       });
 
       assert.equal(Client.switchNumber, 1_000);
@@ -1708,7 +1756,9 @@ describe("Client", () => {
       // The clock moves on, stands still and goes back.
       for (const now of [2_000, 2_000, 1_500]) {
         dateNowStub.returns(now);
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+          pagePath,
+        });
       }
 
       assert.deepStrictEqual(
@@ -1732,7 +1782,9 @@ describe("Client", () => {
         "server",
       );
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        pagePath,
+      });
 
       assert.equal(fetchStub.firstCall.args[1].body, expectedBody);
       assert.notProperty(onSuccessStub.firstCall.args[0], "isPrefetched");
@@ -1752,7 +1804,7 @@ describe("Client", () => {
       let thrownError = null;
 
       try {
-        await Client.fetchPage(pageModule, failing, onNotPageStub);
+        await Client.fetchPage(pageModule, failing, onNotPageStub, {pagePath});
       } catch (error) {
         thrownError = error;
       }
@@ -1773,7 +1825,7 @@ describe("Client", () => {
       let thrownError = null;
 
       try {
-        await Client.fetchPage(pageModule, onSuccessStub, failing);
+        await Client.fetchPage(pageModule, onSuccessStub, failing, {pagePath});
       } catch (error) {
         thrownError = error;
       }
@@ -1788,7 +1840,9 @@ describe("Client", () => {
         .stub(globalThis, "fetch")
         .resolves(pageDataResponse(payload));
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        pagePath,
+      });
 
       sinon.assert.calledOnceWithExactly(onSuccessStub, payload);
       sinon.assert.notCalled(onNotPageStub);
@@ -1803,7 +1857,9 @@ describe("Client", () => {
         }),
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        pagePath,
+      });
 
       assert.equal(IdentityTracker.tag, "2.tag-2");
     });
@@ -1820,7 +1876,9 @@ describe("Client", () => {
         }),
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        pagePath,
+      });
 
       const [payload] = onSuccessStub.firstCall.args;
 
@@ -1845,7 +1903,9 @@ describe("Client", () => {
         return pageDataResponse({type: "page"});
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        pagePath,
+      });
 
       const [payload] = onSuccessStub.firstCall.args;
 
@@ -1860,7 +1920,9 @@ describe("Client", () => {
         .stub(globalThis, "fetch")
         .resolves(pageDataResponse({type: "page"}));
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        pagePath,
+      });
 
       const [payload] = onSuccessStub.firstCall.args;
 
@@ -1889,7 +1951,9 @@ describe("Client", () => {
       });
 
       it("sends the current one", async () => {
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+          pagePath,
+        });
 
         assert.equal(
           sentBody(),
@@ -1903,6 +1967,7 @@ describe("Client", () => {
       it("sends none with a prefetch", async () => {
         await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
           isPrefetch: true,
+          pagePath,
         });
 
         assert.equal(
@@ -1916,6 +1981,7 @@ describe("Client", () => {
         App.subscriptionReceiptRegistry.lastGrantId = 9;
 
         await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+          pagePath,
           previousClaim,
         });
 
@@ -1939,7 +2005,9 @@ describe("Client", () => {
         ok: true,
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        pagePath,
+      });
 
       assert.equal(App.subscriptionReceiptRegistry.claims.size, 0);
     });
@@ -1948,7 +2016,9 @@ describe("Client", () => {
       sinon.stub(globalThis, "fetch").rejects(new TypeError("Failed to fetch"));
 
       try {
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+          pagePath,
+        });
       } catch {
         // Thrown on as a page fetch failure.
       }
@@ -1975,7 +2045,9 @@ describe("Client", () => {
       });
 
       it("marks the page as not of the current identity", async () => {
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+          pagePath,
+        });
 
         assert.equal(
           onSuccessStub.firstCall.args[0].identityPeriod,
@@ -1986,7 +2058,9 @@ describe("Client", () => {
       });
 
       it("asks the server who is signed in", async () => {
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+          pagePath,
+        });
 
         sinon.assert.calledOnce(settling);
       });
@@ -1998,7 +2072,9 @@ describe("Client", () => {
         .stub(globalThis, "fetch")
         .resolves(pageDataResponse({type: "redirect"}));
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        pagePath,
+      });
 
       assert.strictEqual(
         onSuccessStub.firstCall.args[0].fetchedPage,
@@ -2015,7 +2091,9 @@ describe("Client", () => {
         status: 403,
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        pagePath,
+      });
 
       assert.equal(IdentityTracker.tag, "2.tag-2");
       sinon.assert.calledOnce(onNotPageStub);
@@ -2041,7 +2119,9 @@ describe("Client", () => {
       });
 
       try {
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+          pagePath,
+        });
       } finally {
         Hologram.dataLayer = originalDataLayer;
       }
@@ -2058,7 +2138,9 @@ describe("Client", () => {
         json: sinon.stub().resolves({}),
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        pagePath,
+      });
 
       sinon.assert.calledOnce(onNotPageStub);
       sinon.assert.notCalled(onSuccessStub);
@@ -2071,7 +2153,9 @@ describe("Client", () => {
         status: 403,
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        pagePath,
+      });
 
       sinon.assert.calledOnce(onNotPageStub);
       sinon.assert.notCalled(onSuccessStub);
@@ -2087,7 +2171,9 @@ describe("Client", () => {
         type: "opaqueredirect",
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        pagePath,
+      });
 
       sinon.assert.calledOnce(onNotPageStub);
       sinon.assert.notCalled(onSuccessStub);

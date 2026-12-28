@@ -26,7 +26,6 @@ defmodule Hologram.Controller do
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
   alias Hologram.Reflection
-  alias Hologram.Router.Helpers, as: RouterHelpers
   alias Hologram.Router.PageModuleResolver
   alias Hologram.Runtime.CappedProcess
   alias Hologram.Runtime.ContentSecurityPolicy
@@ -73,10 +72,6 @@ defmodule Hologram.Controller do
 
   # How many bytes the body of a command may take.
   @max_command_size 8_000_000
-
-  # How many bytes the page path a client sends may take, about what the web servers accept in a
-  # request line by default.
-  @max_page_path_size 10_000
 
   @typedoc """
   A connection carrying a Hologram command. Its body is unread, or, when it came with a JSON content
@@ -229,9 +224,9 @@ defmodule Hologram.Controller do
   one: a `fetch` following redirects consumes the 302 invisibly, and one set to leave it alone gets
   a response whose Location it is not allowed to read. Carrying the target as data is what lets the
   client go there without reloading the document, which is the whole point of navigating in the
-  first place. The target's own page module and params ride along, resolved server-side, so the
-  client can ask for that page's data without a round trip to find out what it is. A target no page
-  owns carries no module, and the client hands it to the browser.
+  first place. The target's own page module and params ride along, resolved server-side, which tells
+  the client that the target is one of the app's pages, whose data it can ask for at the target's
+  address. A target no page owns carries no module, and the client hands it to the browser.
   """
   @spec build_page_data_payload(map | {:redirect, String.t(), module | nil, map | nil}) :: map
   def build_page_data_payload({:redirect, to, nil, _params}) do
@@ -256,8 +251,8 @@ defmodule Hologram.Controller do
   end
 
   @doc """
-  Resolves a redirect target into the page it names, so a client that navigates by page module can
-  ask for that page's data directly.
+  Resolves a redirect target into the page it names, so the client can tell a target that is one of
+  the app's pages, whose data it can ask for, from one to hand to the browser.
 
   Uses the same resolution the router uses for an incoming request, which is what keeps a redirect
   landing on the page a browser would have landed on. Params come from both places a page can carry
@@ -937,8 +932,8 @@ defmodule Hologram.Controller do
 
   Runs the same lifecycle the initial request runs - session, middleware, render, subscription
   transition, broadcasts - and differs only in what it sends back, so a page behaves the same way
-  however it is reached. The server struct describes the URL of the page, not the one of this request,
-  unless no URL of the page can be told from the request.
+  however it is reached. The request is a POST to the page's own address, and the server struct has
+  `:get` as its method, as on a full page load.
 
   A tab of another build - another data model or sync protocol - is answered 409 with no page
   before anything runs, since the rows a page carries would be filed under the tab's model. The
@@ -962,10 +957,6 @@ defmodule Hologram.Controller do
      switch_number, last_grant} =
       extract_page_request_payload(payload)
 
-    # Under a string key, since a server on an earlier release raises on an atom it doesn't know. A
-    # client on an earlier release sends none.
-    client_page_path = Map.get(payload, "page_path")
-
     instance_token = Map.get(payload, "instance_token")
 
     renderer_opts = [
@@ -986,45 +977,17 @@ defmodule Hologram.Controller do
         forbid(conn, "page request instance token check failed")
 
       true ->
-        answer_subsequent_page_request(
+        params = resolve_page_params(conn.request_path, conn.query_string, page_module)
+
+        answer_page_request(
           conn,
           page_module,
+          params,
           client_claimed_sub_keys,
-          client_page_path,
-          renderer_opts
+          renderer_opts,
+          &build_subsequent_page_response/1
         )
     end
-  end
-
-  defp answer_subsequent_page_request(
-         conn,
-         page_module,
-         client_claimed_sub_keys,
-         client_page_path,
-         renderer_opts
-       ) do
-    # The route params travel in the query string here too, since the client asks for the page by
-    # its module, not by its URL.
-    raw_params = URI.decode_query(conn.query_string)
-    params = Page.resolve_params(raw_params, page_module)
-
-    # Middleware can authorize by the path, so the client's is used only when it leads to the page and
-    # the params it asks for.
-    page_path =
-      if page_path_of?(client_page_path, page_module, params) do
-        client_page_path
-      else
-        build_page_path(page_module, raw_params, params)
-      end
-
-    answer_page_request(
-      conn,
-      page_module,
-      params,
-      client_claimed_sub_keys,
-      Keyword.put(renderer_opts, :page_path, page_path),
-      &build_subsequent_page_response/1
-    )
   end
 
   @doc """
@@ -1456,15 +1419,17 @@ defmodule Hologram.Controller do
        ) do
     conn = Session.init(initial_conn)
 
-    page_url_server_struct =
-      conn
-      |> Server.from()
-      |> put_page_url(renderer_opts[:page_path])
+    request_server_struct = Server.from(conn)
+
+    # The client asks for a page with a POST, which the page's code sees as the visit it stands for.
+    method =
+      if renderer_opts[:initial_page?], do: request_server_struct.method, else: :get
 
     server_struct = %{
-      page_url_server_struct
+      request_server_struct
       | cid: "page",
         instance_id: renderer_opts[:instance_id],
+        method: method,
         params: params
     }
 
@@ -1877,42 +1842,6 @@ defmodule Hologram.Controller do
 
   defp build_initial_page_response({:terminal, conn, server_struct}, _renderer_opts) do
     put_response(conn, server_struct)
-  end
-
-  # Builds the path of a page the client asked for by its module, with the query string, from the raw
-  # params of the request, so that their spelling is kept. Returns nil when a route param has no value,
-  # and when the path is another page's, as "/posts/new" is for the route "/posts/:slug" next to the
-  # route "/posts/new": middleware can authorize by the path, so it must not name a page that isn't
-  # the one that runs.
-  defp build_page_path(page_module, raw_params, params) do
-    route_param_names = RouterHelpers.route_param_names(page_module.__route__())
-
-    path_params =
-      Enum.flat_map(page_module.__params__(), fn {name, _type, opts} ->
-        raw_value = raw_params[Atom.to_string(name)]
-        blank? = raw_value in [nil, ""]
-        value = params[name]
-
-        cond do
-          name in route_param_names ->
-            [{name, if(blank?, do: value, else: raw_value)}]
-
-          # The client sends defaults too, spelled its own way, like "1" for 1.0, so the cast value is
-          # the one compared.
-          blank? or Keyword.fetch(opts, :default) === {:ok, value} ->
-            []
-
-          true ->
-            [{name, raw_value}]
-        end
-      end)
-
-    page_path = RouterHelpers.page_path(page_module, path_params)
-    {path, _query_string} = split_page_path(page_path)
-
-    if PageModuleResolver.resolve(path) == page_module, do: page_path
-  rescue
-    ArgumentError -> nil
   end
 
   # The receipt for a subscription that `check_subscriptions/3` let through. It's signed past the
@@ -2688,28 +2617,6 @@ defmodule Hologram.Controller do
     |> Enum.sort()
   end
 
-  # Whether the page path sent by the client is one an HTTP request could carry, and opening it from
-  # the address bar would give the given page with the given params. The params are compared strictly,
-  # so 1 isn't 1.0.
-  defp page_path_of?(page_path, page_module, params)
-       when is_binary(page_path) and byte_size(page_path) <= @max_page_path_size do
-    # Visible ASCII characters other than "#".
-    if page_path =~ ~r{\A/[!-"$-~]*\z} do
-      # Not URI.parse/1, which reads "//example.com/my-path" as a host and a path.
-      {path, query_string} = split_page_path(page_path)
-
-      PageModuleResolver.resolve(path) == page_module and
-        resolve_page_params(path, query_string, page_module) === params
-    else
-      false
-    end
-  rescue
-    # The path or the query string is malformed, or has a param value the page doesn't take.
-    _error in [ArgumentError, Hologram.ParamError] -> false
-  end
-
-  defp page_path_of?(_page_path, _page_module, _params), do: false
-
   # The fields describing a page that the first page's boot data and a navigation's payload share.
   # The acting user, the browser's batches the rows include, the rows the render read, what the
   # inverse sets in them reverse, the ids of the ones each query was answered with, the point it read
@@ -2893,23 +2800,6 @@ defmodule Hologram.Controller do
     conn
     |> Plug.Conn.put_resp_header("hologram-page-data", "true")
     |> put_json(payload)
-  end
-
-  # Gives the server struct of a page the client asked for the method and the URL the page has when it
-  # is opened from the address bar, in place of the ones of the client's request. Without a page path
-  # the struct describes the request itself.
-  defp put_page_url(server, nil), do: server
-
-  defp put_page_url(server, page_path) do
-    {path, raw_query} = split_page_path(page_path)
-
-    %{
-      server
-      | method: :get,
-        path: path,
-        query: URI.decode_query(raw_query),
-        raw_query: raw_query
-    }
   end
 
   # The page that was asked for when an error page was rendered in its place.
@@ -3426,13 +3316,6 @@ defmodule Hologram.Controller do
   defp same_site_to_string(:strict), do: "Strict"
 
   defp same_site_to_string(nil), do: nil
-
-  defp split_page_path(page_path) do
-    case String.split(page_path, "?", parts: 2) do
-      [path, query_string] -> {path, query_string}
-      [path] -> {path, ""}
-    end
-  end
 
   # Stamps an identity change on the session, which the response saves and the tag announced to the
   # session's streams names (see publish_identity_change/3).
