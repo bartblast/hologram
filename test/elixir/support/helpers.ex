@@ -108,6 +108,40 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Asserts that the given change of the call graph waits until the graph's agent has applied it, and
+  returns the change's result.
+
+  The change runs in a task while the agent is suspended. The check comes once the agent's mailbox holds
+  at least `message_count` messages, one for each update the change sends at the same time, so a slow
+  start can't pass for waiting. The change must not read the graph, since a read waits too.
+  """
+  @spec assert_waits_for_agent(CallGraph.t(), (-> result), pos_integer) :: result
+        when result: any
+  def assert_waits_for_agent(%{pid: pid}, change, message_count \\ 1) do
+    :sys.suspend(pid)
+
+    {task, early_result} =
+      try do
+        task = Task.async(change)
+
+        arrived? = fn ->
+          {:message_queue_len, length} = Process.info(pid, :message_queue_len)
+          length >= message_count
+        end
+
+        wait_until(arrived?, 10_000)
+
+        {task, Task.yield(task, 100)}
+      after
+        :sys.resume(pid)
+      end
+
+    assert early_result == nil
+
+    Task.await(task)
+  end
+
+  @doc """
   Builds empty component struct.
   """
   @spec build_component_struct() :: Component.t()
