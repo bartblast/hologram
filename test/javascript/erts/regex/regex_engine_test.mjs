@@ -1675,6 +1675,15 @@ describe("RegexEngine", () => {
           subject: "$12",
           expected: {start: 1, end: 2, captures: [null]},
         },
+        {
+          name: "a \\b next to an emoji",
+          source: "(?:hi|yo){0,2}\\b.",
+          opts: {unicode: true},
+          jsSource:
+            "(?<=)(?:hi|yo){0,2}(?:(?<=\\w)(?!\\w)|(?<!\\w)(?=\\w))[^\\n]",
+          subject: "hi😀",
+          expected: {start: 0, end: 4, captures: [null]},
+        },
       ]) {
         it(`matches ${name} like the server`, () => {
           const compiled = RegexCompiler.compile(source, opts);

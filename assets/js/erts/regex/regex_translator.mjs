@@ -79,7 +79,9 @@ export default class RegexTranslator {
   // latest copy that has it.
   //
   // The JIT compiler matches some other constructs wrong, see isRiskyInSafari in
-  // #translatePattern(). They only need the interpreter and a rewritten ^.
+  // #translatePattern(). They only need the interpreter and a rewritten ^. The
+  // interpreter in turn gets \b and \B wrong next to a character above U+FFFF, so
+  // with the u flag they are rewritten too.
   //
   // Returns null when a pattern can't be split, so it has to be matched by
   // RegexInterpreter.
@@ -281,7 +283,7 @@ export default class RegexTranslator {
         return context.dollarEndonly ? "$" : variant.endBeforeFinal;
 
       case "nonWordBoundary":
-        return "\\B";
+        return $.#wordBoundary(true, context);
 
       case "subjectEnd":
         return "$";
@@ -293,7 +295,7 @@ export default class RegexTranslator {
         return $.#subjectStart(context);
 
       case "wordBoundary":
-        return "\\b";
+        return $.#wordBoundary(false, context);
 
       default:
         throw new Error(
@@ -741,6 +743,17 @@ export default class RegexTranslator {
     return context.hasTopAlternation && !context.isRiskyStart
       ? {...context, isRiskyStart: true}
       : context;
+  }
+
+  // The interpreter of Safari's engine matches \b and \B wrong, or never
+  // finishes, next to a character above U+FFFF. The text has such characters only
+  // with the u flag, so there the safe source has lookarounds that mean the same.
+  static #wordBoundary(negated, context) {
+    if (!context.isSafe || !context.unicode) return negated ? "\\B" : "\\b";
+
+    return negated
+      ? "(?:(?<=\\w)(?=\\w)|(?<!\\w)(?!\\w))"
+      : "(?:(?<=\\w)(?!\\w)|(?<!\\w)(?=\\w))";
   }
 }
 

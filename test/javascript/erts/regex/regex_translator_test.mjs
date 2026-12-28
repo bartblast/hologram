@@ -995,6 +995,35 @@ describe("RegexTranslator", () => {
         assertSafe("^a|^b|c", "(?<![^])a|(?<![^])b|c", ["b", "xbc"]);
       });
 
+      it("rewrites \\b and \\B in unicode mode", () => {
+        const subjects = ["hi😀", "😀hi", "hi yo", "é😀", "hiyo", "😀", ""];
+
+        assertSafe(
+          "(?:hi|yo){0,2}\\b.",
+          "(?:hi|yo){0,2}(?:(?<=\\w)(?!\\w)|(?<!\\w)(?=\\w))[^\\n]",
+          subjects,
+          {unicode: true},
+        );
+
+        assertSafe(
+          "(?:hi|yo){0,2}\\B.",
+          "(?:hi|yo){0,2}(?:(?<=\\w)(?=\\w)|(?<!\\w)(?!\\w))[^\\n]",
+          subjects,
+          {unicode: true},
+        );
+      });
+
+      it("keeps \\b and \\B without unicode mode", () => {
+        assertSafe("(?:hi|yo){0,2}\\b.\\B", "(?:hi|yo){0,2}\\b[^\\n]\\B", [
+          "hi yo",
+          "hi  ",
+        ]);
+      });
+
+      it("keeps \\b and \\B in a pattern that Safari gets right", () => {
+        assertPlain("(hi)+\\b.\\B", {unicode: true});
+      });
+
       it("keeps ^ that opens the pattern, the first branch or one of two branches", () => {
         for (const source of [
           "^a",
