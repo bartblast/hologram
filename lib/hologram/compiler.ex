@@ -497,11 +497,11 @@ defmodule Hologram.Compiler do
       runtime: CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
     }
 
-    {_mfas_by_type, off_rules} =
+    {_mfas_by_key, off_rules} =
       CallGraph.list_chunk_mfas_with_off_rules(
         call_graph,
         pages,
-        chunk_reach.entries_by_type,
+        Map.merge(chunk_reach.entries_by_type, chunk_reach.entries_by_callback),
         chunk_reach.client_protocols,
         runtime_mfas
       )
@@ -700,8 +700,8 @@ defmodule Hologram.Compiler do
   @doc """
   Grows the call graph until it holds the code of every chunk (see `CallGraph.build_chunk_reach/4`),
   building the IR of each Elixir module the walk asks for into the IR PLT first, and returns what
-  that walk returns: the chunks' entry vertices by type, the client protocols, the modules built and
-  what it reached.
+  that walk returns: the chunks' entry vertices by type and by exception callback, the client protocols,
+  the modules built and what it reached.
   Those modules are ones the graph's module info PLT holds, so each has a beam to build IR from.
   Erlang modules are built as in `build_reach!/2`.
   """

@@ -1831,7 +1831,28 @@ defmodule Hologram.CompilerTest do
   end
 
   test "build_bundle_pages_graph!/1", %{ir_plt: ir_plt} do
+    test_pid = self()
+
+    # A process can't be its own tracer.
+    tracer =
+      spawn_link(fn ->
+        receive do
+          {:trace, _pid, :call, {_module, _function, args}} -> send(test_pid, {:rules_args, args})
+        end
+      end)
+
+    traced_mfa = {CallGraph, :list_chunk_mfas_with_off_rules, 5}
+    :erlang.trace_pattern(traced_mfa, true, [:global])
+    :erlang.trace(self(), true, [:call, {:tracer, tracer}])
+
+    on_exit(fn -> :erlang.trace_pattern(traced_mfa, false, [:global]) end)
+
     {call_graph, gate} = build_bundle_pages_graph!(ir_plt)
+
+    # The rules are read from the code of the types and of the exception callbacks, as in the build.
+    assert_receive {:rules_args, [_call_graph, _pages, entries_by_key, _protocols, _runtime_mfas]}
+    assert Map.has_key?(entries_by_key, KeyError)
+    assert Map.has_key?(entries_by_key, {:exception, KeyError})
 
     page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
     assert CallGraph.has_vertex?(call_graph, {page, :template, 0})

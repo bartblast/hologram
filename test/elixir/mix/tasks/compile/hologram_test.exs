@@ -11112,6 +11112,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
       edit_page.("OtherPage", "params.value")
       opts = put_incremental_pages(opts)
 
+      # Nothing names the exception, and only its exception/1 gets the given code.
+      edit_exception = fn message_code ->
+        edit_incremental_source(IncrementalBuild.QuotaError, """
+        defmodule Hologram.Test.IncrementalBuild.QuotaError do
+          defexception [:message]
+
+          def exception(_arg), do: %__MODULE__{message: #{message_code}}
+        end
+        """)
+      end
+
+      edit_exception.("nil")
       edit_struct_impl(write_term)
 
       initial_record = build_from_scratch(opts)
@@ -11122,6 +11134,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       steps = [
         {fn -> edit_struct_impl(call_by_name <> " <> " <> write_term) end,
          fn -> edit_struct_impl(write_term) end, %{chunk?: true, page?: true}},
+        {fn -> edit_exception.(call_by_name) end, fn -> edit_exception.("nil") end,
+         %{chunk?: true, page?: true}},
         {fn -> edit_page.("OtherPage", "{params.value, #{call_by_name}}") end,
          fn -> edit_page.("OtherPage", "params.value") end, %{chunk?: true, page?: false}}
       ]

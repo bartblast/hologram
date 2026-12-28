@@ -614,9 +614,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       chunk_analysis_kept? = graph_unchanged? and cache.chunks != nil
 
       # Grows it further by what the chunks hold and no page reaches: the struct functions and
-      # exception message functions of the struct types no page's code names, which the graph holds
-      # from the first compile on, their implementations, and what only those call. Before the async
-      # MFAs and the app versions are taken, which read the whole graph.
+      # exception callbacks of the struct types no page's code names, which the graph holds from the
+      # first compile on, their implementations, and what only those call. Before the async MFAs and
+      # the app versions are taken, which read the whole graph.
       chunk_reach =
         build_chunk_reach(
           call_graph,
@@ -1540,8 +1540,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # Grows the graph to hold the chunks' code (see Hologram.Compiler.build_chunk_reach!/4) and returns
-  # the chunks' entry vertices by type with the modules built. None on a compile that keeps the
-  # chunk analysis: the graph holds the chunks' code since the compile that last changed it.
+  # the chunks' entry vertices by type and by exception callback with the modules built. None on a
+  # compile that keeps the chunk analysis: the graph holds the chunks' code since the compile that
+  # last changed it.
   defp build_chunk_reach(_call_graph, _ir_plt, _page_modules, _component_modules, true), do: nil
 
   defp build_chunk_reach(call_graph, ir_plt, page_modules, component_modules, false) do
@@ -3154,11 +3155,11 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   defp list_chunk_mfas_by_signature(_kept_chunks, chunk_reach, call_graph_for_runtime, context) do
-    {mfas_by_type, off_rules} =
+    {mfas_by_key, off_rules} =
       CallGraph.list_chunk_mfas_with_off_rules(
         call_graph_for_runtime,
         context.page_modules,
-        chunk_reach.entries_by_type,
+        Map.merge(chunk_reach.entries_by_type, chunk_reach.entries_by_callback),
         chunk_reach.client_protocols,
         context.runtime_mfas
       )
@@ -3170,6 +3171,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       context.impl_seeds.types
       |> MapSet.union(context.gate_held_types)
       |> MapSet.union(context.own_types)
+
+    # The exception callbacks count for the rules above, but get no chunks.
+    mfas_by_type = Map.filter(mfas_by_key, fn {key, _mfas} -> is_atom(key) end)
 
     mfas_by_signature =
       mfas_by_type
