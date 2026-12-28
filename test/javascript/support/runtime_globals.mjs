@@ -9,6 +9,8 @@ import Elixir_Code from "../../../assets/js/elixir/code.mjs";
 import Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
 import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
 import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
+import Elixir_Macro from "../../../assets/js/elixir/macro.mjs";
+import Elixir_String_Tokenizer from "../../../assets/js/elixir/string/tokenizer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Application from "../../../assets/js/erlang/application.mjs";
 import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
@@ -886,28 +888,7 @@ export function defineRuntimeGlobals() {
     },
   });
 
-  defineGlobalModule("Elixir_Macro", {
-    // Stands in for Macro.inspect_atom/3, which the client reaches for when an
-    // atom's name isn't a plain identifier. It quotes such a name in the
-    // position each source format puts it, which is what the transpiled
-    // function does for every name except an operator or an alias - those are
-    // classified against tables this stand-in doesn't carry, so the Elixir
-    // consistency tests are what pin them.
-    "inspect_atom/3": (sourceFormat, atom, _opts) => {
-      const quoted = `"${Type.atomToString(atom)}"`;
-
-      switch (Type.atomToString(sourceFormat)) {
-        case "key":
-          return Type.bitstring(`${quoted}:`);
-
-        case "literal":
-          return Type.bitstring(`:${quoted}`);
-
-        default:
-          return Type.bitstring(quoted);
-      }
-    },
-  });
+  defineGlobalModule("Elixir_Macro", Elixir_Macro);
 
   defineGlobalModule(
     "Elixir_MatchError",
@@ -915,6 +896,8 @@ export function defineRuntimeGlobals() {
   );
 
   defineGlobalModule("Elixir_String_Chars", defineElixirStringCharsModule());
+
+  defineGlobalModule("Elixir_String_Tokenizer", Elixir_String_Tokenizer);
 
   defineGlobalModule(
     "Elixir_TryClauseError",

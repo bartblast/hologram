@@ -400,8 +400,6 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       assert Kernel.inspect(:"aaa bbb", []) == ~s':"aaa bbb"'
     end
 
-    # The client classifies operators through the transpiled Macro.inspect_atom/3, which the
-    # JavaScript unit tests stand in for without the operator tables - this is what pins them.
     test "atom, operator" do
       assert Kernel.inspect(:<>, []) == ":<>"
     end

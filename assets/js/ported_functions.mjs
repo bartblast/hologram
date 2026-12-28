@@ -9,6 +9,7 @@ import ManuallyPortedElixirHologramJS from "./elixir/hologram/js.mjs";
 import ManuallyPortedElixirHologramRouterHelpers from "./elixir/hologram/router/helpers.mjs";
 import ManuallyPortedElixirIO from "./elixir/io.mjs";
 import ManuallyPortedElixirKernel from "./elixir/kernel.mjs";
+import ManuallyPortedElixirMacro from "./elixir/macro.mjs";
 import ManuallyPortedElixirProtocolUndefinedError from "./elixir/protocol/undefined_error.mjs";
 import ManuallyPortedElixirString from "./elixir/string.mjs";
 import ManuallyPortedElixirStringTokenizer from "./elixir/string/tokenizer.mjs";
@@ -185,6 +186,13 @@ export default class PortedFunctions {
       "inspect/2",
       "public",
       ManuallyPortedElixirKernel["inspect/2"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "Macro",
+      "inspect_atom/3",
+      "public",
+      ManuallyPortedElixirMacro["inspect_atom/3"],
     );
 
     Interpreter.defineManuallyPortedFunction(

@@ -18,6 +18,36 @@ export function runsLiteral(runs) {
   return `${texts.join(";")} ${numbers.map(numberText).join("")}`;
 }
 
+// The server's answers about the characters the tests of identifiers use. The port of the tokenizer
+// reads ERTS.unicodeLiterals once, on the first use, and the whole suite runs in one process, so
+// every test that needs the answers sets these.
+export const IDENTIFIER_UNICODE_LITERALS = {
+  identifiers: {
+    classes: runsLiteral([
+      [0xb7, 0xb7, "continue"],
+      [0xe9, 0xe9, "start"],
+      [0x0301, 0x0301, "continue"],
+      [0x03a9, 0x03a9, "atom"],
+      [0x03bc, 0x03bc, "start"],
+      [0x0431, 0x0431, "start"],
+      [0x65e5, 0x65e5, "start"],
+      [0x672c, 0x672c, "start"],
+      [0x72d0, 0x72d0, "start"],
+      [0x8a9e, 0x8a9e, "start"],
+      [0x11301, 0x11301, "continue"],
+    ]),
+    names:
+      "Latin,Avestan,Carian,Coptic,Cyrillic,Duployan,Elbasan,Georgian,Glagolitic,Gothic,Grantha,Greek,Gunjala_Gondi,Han,Han with Bopomofo,Japanese,Korean,Lydian,Mahajani,Old_Permic,Shavian,Tamil",
+    normalizations: [[0xb5, 0x03bc]],
+    scripts: runsLiteral([
+      // All the names but Cyrillic, Grantha and Tamil.
+      [0xb7, 0xb7, "abcdfghijlmnopqrstu"],
+      // Every script.
+      [0x03bc, 0x03bc, ""],
+    ]),
+  },
+};
+
 function numberText(number) {
   if (number < 52) {
     return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"[number];

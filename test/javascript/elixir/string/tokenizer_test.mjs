@@ -6,7 +6,7 @@ import {
   defineRuntimeGlobals,
 } from "../../support/helpers.mjs";
 
-import {runsLiteral} from "../../support/unicode_runs.mjs";
+import {IDENTIFIER_UNICODE_LITERALS} from "../../support/unicode_runs.mjs";
 
 import CallStack from "../../../../assets/js/erts/call_stack.mjs";
 import Elixir_String_Tokenizer from "../../../../assets/js/elixir/string/tokenizer.mjs";
@@ -16,33 +16,7 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// The server's answers about the characters the tests use.
-ERTS.unicodeLiterals = {
-  identifiers: {
-    classes: runsLiteral([
-      [0xb7, 0xb7, "continue"],
-      [0xe9, 0xe9, "start"],
-      [0x0301, 0x0301, "continue"],
-      [0x03a9, 0x03a9, "atom"],
-      [0x03bc, 0x03bc, "start"],
-      [0x0431, 0x0431, "start"],
-      [0x65e5, 0x65e5, "start"],
-      [0x672c, 0x672c, "start"],
-      [0x72d0, 0x72d0, "start"],
-      [0x8a9e, 0x8a9e, "start"],
-      [0x11301, 0x11301, "continue"],
-    ]),
-    names:
-      "Latin,Avestan,Carian,Coptic,Cyrillic,Duployan,Elbasan,Georgian,Glagolitic,Gothic,Grantha,Greek,Gunjala_Gondi,Han,Han with Bopomofo,Japanese,Korean,Lydian,Mahajani,Old_Permic,Shavian,Tamil",
-    normalizations: [[0xb5, 0x03bc]],
-    scripts: runsLiteral([
-      // All the names but Cyrillic, Grantha and Tamil.
-      [0xb7, 0xb7, "abcdfghijlmnopqrstu"],
-      // Every script.
-      [0x03bc, 0x03bc, ""],
-    ]),
-  },
-};
+ERTS.unicodeLiterals = IDENTIFIER_UNICODE_LITERALS;
 
 // Mirrors the clause heads the compiler emits for the ported function, which
 // the runtime script registers when the bundle loads.

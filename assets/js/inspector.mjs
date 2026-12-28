@@ -63,6 +63,30 @@ const TEXT_UNIT_REGEX = /#\{|./gsu;
 
 // Prints terms the way Kernel.inspect/2 and IO.inspect/3 do.
 export default class Inspector {
+  // Spells text the way a string or charlist literal does: the characters that
+  // stand for themselves as they are, the rest as escapes.
+  static escapeText(text) {
+    return text.replace(TEXT_ESCAPE_REGEX, (match) => {
+      if (match === "#{") {
+        return "\\#{";
+      }
+
+      const codePoint = match.codePointAt(0);
+      const shortEscape = TEXT_ESCAPES[codePoint];
+
+      if (shortEscape !== undefined) return shortEscape;
+
+      // The no-break space is the first of the invisible characters
+      if (codePoint < 0xa0) return Inspector.#escapeByte(codePoint);
+
+      const hex = codePoint.toString(16).toUpperCase().padStart(4, "0");
+
+      return Bitstring.isPrintableCodePoint(codePoint)
+        ? `\\u${hex}`
+        : `\\x{${hex}}`;
+    });
+  }
+
   // TODO: use String.Chars (to_string/1) protocol for structs
   // Kernel.inspect/2 follows the width option only with pretty, and IO.inspect/3 always does, whatever
   // pretty is.
@@ -83,7 +107,7 @@ export default class Inspector {
 
     // An alias drops its "Elixir." prefix, unless what follows is Elixir
     // itself - the prefix is then what tells :"Elixir.Elixir" from :Elixir.
-    if (ALIAS_REGEX.test(atomStr)) {
+    if (Inspector.isAliasName(atomStr)) {
       const isElixirItself =
         atomStr === "Elixir" ||
         atomStr === "Elixir.Elixir" ||
@@ -93,6 +117,10 @@ export default class Inspector {
     }
 
     return Interpreter.inspectAtomAs("literal", atomStr);
+  }
+
+  static isAliasName(name) {
+    return ALIAS_REGEX.test(name);
   }
 
   // Raises the error of the server, which subtracts from the limit without checking it first.
@@ -230,7 +258,7 @@ export default class Inspector {
     const isNegativeLimit = printableLimit !== null && printableLimit < 0;
     const shownChars = isNegativeLimit ? chars.slice(0, printableLimit) : chars;
     const isCut = isNegativeLimit || !Type.isEmptyList(rest);
-    const text = Inspector.#escapeText(shownChars.join(""));
+    const text = Inspector.escapeText(shownChars.join(""));
 
     return `~c"${text}"${isCut ? " ++ ..." : ""}`;
   }
@@ -338,30 +366,6 @@ export default class Inspector {
   // printable.
   static #escapeByte(byte) {
     return `\\x${byte.toString(16).toUpperCase().padStart(2, "0")}`;
-  }
-
-  // Spells text the way a string or charlist literal does: the characters that
-  // stand for themselves as they are, the rest as escapes.
-  static #escapeText(text) {
-    return text.replace(TEXT_ESCAPE_REGEX, (match) => {
-      if (match === "#{") {
-        return "\\#{";
-      }
-
-      const codePoint = match.codePointAt(0);
-      const shortEscape = TEXT_ESCAPES[codePoint];
-
-      if (shortEscape !== undefined) return shortEscape;
-
-      // The no-break space is the first of the invisible characters
-      if (codePoint < 0xa0) return Inspector.#escapeByte(codePoint);
-
-      const hex = codePoint.toString(16).toUpperCase().padStart(4, "0");
-
-      return Bitstring.isPrintableCodePoint(codePoint)
-        ? `\\u${hex}`
-        : `\\x{${hex}}`;
-    });
   }
 
   static #inspectAnonymousFunction(term) {
@@ -926,7 +930,7 @@ export default class Inspector {
 
     const shortText = Inspector.#shortText(binary, printableLimit);
 
-    if (shortText !== null) return `"${Inspector.#escapeText(shortText)}"`;
+    if (shortText !== null) return `"${Inspector.escapeText(shortText)}"`;
 
     // One character more than the limit tells whether something is left
     const runs = Bitstring.leadingUtf8Runs(binary, printableLimit + 1);
@@ -940,7 +944,7 @@ export default class Inspector {
       const shownUnits = units.slice(0, remaining);
 
       text += isText
-        ? Inspector.#escapeText(shownUnits.join(""))
+        ? Inspector.escapeText(shownUnits.join(""))
         : shownUnits.map((byte) => Inspector.#escapeByte(byte)).join("");
 
       if (shownUnits.length < units.length) return `"${text}" <> ...`;

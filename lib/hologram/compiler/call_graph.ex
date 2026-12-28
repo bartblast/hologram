@@ -1048,6 +1048,7 @@ defmodule Hologram.Compiler.CallGraph do
     {IO, :warn_once, 3},
     {Kernel, :inspect, 1},
     {Kernel, :inspect, 2},
+    {Macro, :inspect_atom, 3},
     {Protocol.UndefinedError, :message, 1},
     {String, :contains?, 2},
     {String, :replace, 3},
@@ -1162,6 +1163,10 @@ defmodule Hologram.Compiler.CallGraph do
     manually_ported_io_module: [
       {String.Chars, :to_string, 1},
       {:unicode, :characters_to_binary, 2}
+    ],
+    manually_ported_macro_module: [
+      {:erlang, :iolist_to_binary, 1},
+      {:lists, :keyfind, 3}
     ],
     manually_ported_protocol_undefined_error_module: [
       {Kernel, :inspect, 2}

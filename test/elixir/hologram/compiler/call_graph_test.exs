@@ -8973,8 +8973,10 @@ defmodule Hologram.Compiler.CallGraphTest do
     test "includes every entry except the manually ported Elixir functions", %{
       bundle_runtime_mfas: result
     } do
-      assert list_runtime_entry_mfas() -- result == [{Kernel, :inspect, 2}]
-      assert {Kernel, :inspect, 2} in manually_ported_elixir_mfas()
+      ported_mfas = [{IO, :warn, 1}, {Kernel, :inspect, 2}, {Macro, :inspect_atom, 3}]
+
+      assert Enum.sort(list_runtime_entry_mfas() -- result) == ported_mfas
+      assert ported_mfas -- manually_ported_elixir_mfas() == []
     end
 
     # A port or the interpreter raises these by name, so no edge reaches the error modules and the
@@ -8987,6 +8989,18 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {Hologram.WriteBatchTooLargeError, :message, 1} in result
       assert {Hologram.MisuseError, :message, 1} in result
       assert {Hologram.WriteError, :message, 1} in result
+    end
+
+    test "includes only what the port of Macro.inspect_atom/3 calls", %{
+      bundle_runtime_mfas: result
+    } do
+      assert {:erlang, :iolist_to_binary, 1} in result
+      assert {:lists, :keyfind, 3} in result
+
+      refute {Code.Identifier, :escape, 2} in result
+
+      # The compiled function of arity 2 only calls the port.
+      assert Enum.filter(result, &(elem(&1, 0) == Macro)) == [{Macro, :inspect_atom, 2}]
     end
 
     # Only an app that calls IO.inspect/3, sets a group leader, unregisters a name or prints through
@@ -9717,6 +9731,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     assert is_list(result)
     assert {Kernel, :inspect, 1} in result
+    assert {Macro, :inspect_atom, 3} in result
     assert {String, :trim, 1} in result
 
     assert {FunctionClauseError, :blame, 2} in result

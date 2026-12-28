@@ -10,6 +10,8 @@ import {
   sinon,
 } from "../support/helpers.mjs";
 
+import {IDENTIFIER_UNICODE_LITERALS} from "../support/unicode_runs.mjs";
+
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -18,14 +20,13 @@ import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
+// Printing a name that the compiler generated asks the tokenizer about it.
+ERTS.unicodeLiterals = IDENTIFIER_UNICODE_LITERALS;
+
 // IMPORTANT!
 // Each test here has a related Elixir consistency test in
 // test/elixir/hologram/ex_js_consistency/elixir/exception_test.exs.
 // Always update both together.
-//
-// A name needing quotes is decided by Macro.inspect_atom/3, which stands in
-// here as a helper that quotes everything - so which names an operator or an
-// alias among them is pinned there rather than in the cases below.
 describe("Elixir_Exception", () => {
   describe("format_stacktrace/1", () => {
     const frame = (moduleTerm, functionName, arityOrArgs, location) =>
@@ -447,6 +448,17 @@ describe("Elixir_Exception", () => {
       );
 
       assert.equal(result, '    lib/my_module.ex:11: MyModule."my fun"/1\n');
+    });
+
+    it("writes an operator as it stands", () => {
+      const result = render(
+        frame(Type.atom("my_module"), "+", Type.integer(2), [
+          fileEntry("my_module.erl"),
+          lineEntry(11),
+        ]),
+      );
+
+      assert.equal(result, "    my_module.erl:11: :my_module.+/2\n");
     });
 
     // The entries the compiler generates for a module body and a file body name

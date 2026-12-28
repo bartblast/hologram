@@ -2608,7 +2608,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
       assertBoxedError(
         () => filter(task, predicates([["title", values]])),
         "Hologram.MisuseError",
-        'invalid filter list ["a", {:">=", 3}] for attribute :title - use either a membership list of plain values or a list of operator tuples',
+        'invalid filter list ["a", {:>=, 3}] for attribute :title - use either a membership list of plain values or a list of operator tuples',
       );
     });
 
@@ -2722,19 +2722,17 @@ describe("Elixir_Hologram_Query_Stage", () => {
       assertActorRefused(task, predicates([["id", actor]]), "[id: {:actor}]");
     });
 
-    // The test stand-in for Macro.inspect_atom/3 quotes an operator's name, which the bundle's
-    // transpiled function doesn't.
     it("raises on the actor under an equality operator", () => {
       assertActorRefused(
         task,
         predicates([["id", op("==", actor)]]),
-        '[id: {:"==", {:actor}}]',
+        "[id: {:==, {:actor}}]",
       );
 
       assertActorRefused(
         task,
         predicates([["id", op("!=", actor)]]),
-        '[id: {:"!=", {:actor}}]',
+        "[id: {:!=, {:actor}}]",
       );
     });
 
@@ -4005,15 +4003,13 @@ describe("Elixir_Hologram_Query_Stage", () => {
       );
     });
 
-    // The test stand-in for Macro.inspect_atom/3 quotes an operator's name, which the bundle's
-    // transpiled function doesn't.
     it("raises on options of an operator that takes none", () => {
       const value = searchWith("==", Type.bitstring("ab"), mode("exact"));
 
       assertBoxedError(
         () => filter(task, predicates([["title", value]])),
         "Hologram.MisuseError",
-        'invalid filter value {:"==", "ab", [mode: :exact]} for attribute :title',
+        'invalid filter value {:==, "ab", [mode: :exact]} for attribute :title',
       );
     });
 
