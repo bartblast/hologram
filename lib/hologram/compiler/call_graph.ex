@@ -564,6 +564,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_math_error, 2}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_re_error, 3}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_unicode_error, 2}},
+    {{:erlang, :_adler32_iodata, 2}, {:erlang, :_iolist_chunks, 2}},
+    {{:erlang, :_adler32_iodata, 2}, {:zlib, :_adler32, 2}},
     {{:erlang, :_decode_external_term, 3}, {:erlang, :_local_term_hash, 1}},
     {{:erlang, :_decode_external_term, 3}, {:erlang, :_text_to_float, 1}},
     {{:erlang, :_decode_external_term, 3}, {:zlib, :_inflate, 2}},
@@ -579,6 +581,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :_spawn_options, 2}, {:erlang, :_process_flag_value, 2}},
     {{:erlang, :_spawn_with_options, 5}, {:erlang, :_spawn_options, 2}},
     {{:erlang, :_spawn_with_options, 5}, {:erlang, :_start_with_options, 5}},
+    {{:erlang, :adler32, 1}, {:erlang, :_adler32_iodata, 2}},
+    {{:erlang, :adler32, 2}, {:erlang, :_adler32_iodata, 2}},
+    {{:erlang, :adler32, 2}, {:erlang, :_uint32, 1}},
+    {{:erlang, :adler32_combine, 3}, {:erlang, :_uint32, 1}},
+    {{:erlang, :adler32_combine, 3}, {:zlib, :_adler32_combine, 3}},
     {{:erlang, :big_binary_to_int, 2}, {:erts_internal, :binary_to_integer, 2}},
     {{:erlang, :binary_part, 2}, {:erlang, :_binary_part, 3}},
     {{:erlang, :binary_part, 3}, {:erlang, :_binary_part, 3}},
@@ -591,6 +598,13 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :binary_to_term, 2}, {:erlang, :_existing_atom, 1}},
     {{:erlang, :cancel_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :cancel_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
+    {{:erlang, :crc32, 1}, {:erlang, :iolist_to_binary, 1}},
+    {{:erlang, :crc32, 1}, {:zlib, :_crc32, 2}},
+    {{:erlang, :crc32, 2}, {:erlang, :_uint32, 1}},
+    {{:erlang, :crc32, 2}, {:erlang, :iolist_to_binary, 1}},
+    {{:erlang, :crc32, 2}, {:zlib, :_crc32, 2}},
+    {{:erlang, :crc32_combine, 3}, {:erlang, :_uint32, 1}},
+    {{:erlang, :crc32_combine, 3}, {:zlib, :_crc32_combine, 3}},
     {{:erlang, :date, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :decode_packet, 3}, {:erlang, :_packet_get_length, 5}},
     {{:erlang, :decode_packet, 3}, {:erlang, :_packet_parse_http, 3}},
@@ -861,10 +875,10 @@ defmodule Hologram.Compiler.CallGraph do
     {{:unicode, :characters_to_nfd_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
     {{:unicode, :characters_to_nfkc_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
     {{:unicode, :characters_to_nfkd_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
-    {{:zlib, :_deflate, 2}, {:zlib, :_adler32, 1}},
+    {{:zlib, :_deflate, 2}, {:zlib, :_adler32, 2}},
     {{:zlib, :_deflate, 2}, {:zlib, :_deflate_writer, 0}},
     {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
-    {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 1}}
+    {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 2}}
   ]
 
   # The private port that explains why a call of a function of :io that takes a format failed. The
