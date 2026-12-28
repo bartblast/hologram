@@ -14061,6 +14061,21 @@ describe("Erlang", () => {
         ertsErrorFrame("crc32", Type.list([Type.atom("abc")])),
       ]);
     });
+
+    // Client-only: the BEAM has no JavaScript failures.
+    it("passes on a JavaScript failure", () => {
+      const failure = new RangeError("Array buffer allocation failed");
+      const stub = sinon.stub(Bitstring, "concat").throws(failure);
+
+      try {
+        assert.throws(
+          () => crc32(Type.list([Type.bitstring("a"), Type.bitstring("b")])),
+          failure,
+        );
+      } finally {
+        stub.restore();
+      }
+    });
   });
 
   describe("crc32/2", () => {
@@ -14127,6 +14142,25 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("crc32", Type.list([Type.integer(1), Type.atom("abc")])),
       ]);
+    });
+
+    // Client-only: the BEAM has no JavaScript failures.
+    it("passes on a JavaScript failure", () => {
+      const failure = new RangeError("Array buffer allocation failed");
+      const stub = sinon.stub(Bitstring, "concat").throws(failure);
+
+      try {
+        assert.throws(
+          () =>
+            crc32(
+              Type.integer(1),
+              Type.list([Type.bitstring("a"), Type.bitstring("b")]),
+            ),
+          failure,
+        );
+      } finally {
+        stub.restore();
+      }
     });
   });
 

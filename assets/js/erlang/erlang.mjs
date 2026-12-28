@@ -5674,10 +5674,15 @@ const Erlang = {
 
     try {
       binary = Erlang["iolist_to_binary/1"](data);
-    } catch {
+    } catch (error) {
       // Re-raise with this function's own identity - the BEAM reports the
       // called function's frame, not the delegate's.
-      Interpreter.raiseBifError("badarg", "erlang", "crc32", [data]);
+      if (error instanceof HologramBoxedError) {
+        Interpreter.raiseBifError("badarg", "erlang", "crc32", [data]);
+      }
+
+      // A JavaScript failure, like one to allocate the result, is passed on
+      throw error;
     }
 
     return Type.integer(Erlang_Zlib["_crc32/2"](Bitstring.toBytes(binary), 0));
@@ -5702,10 +5707,15 @@ const Erlang = {
 
     try {
       binary = Erlang["iolist_to_binary/1"](data);
-    } catch {
+    } catch (error) {
       // Re-raise with this function's own identity - the BEAM reports the
       // called function's frame, not the delegate's.
-      raiseBadarg();
+      if (error instanceof HologramBoxedError) {
+        raiseBadarg();
+      }
+
+      // A JavaScript failure, like one to allocate the result, is passed on
+      throw error;
     }
 
     return Type.integer(
