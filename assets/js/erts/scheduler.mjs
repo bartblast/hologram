@@ -1429,6 +1429,12 @@ export default class Scheduler {
     return NodeTable.isLocal(pid.node, pid.segments[2]);
   }
 
+  // Whether the running code is a spawned process's, also in a call from JS made inside it. False for
+  // the root process.
+  static isSpawnedProcessRunning() {
+    return state.process !== null;
+  }
+
   // Links process1, the one that makes the link, to process2, both live. isPriority is the priority
   // option of process1's side of the link (see the header), which is all that changes when they are
   // linked already. Does nothing for a process and itself, as on the BEAM. Throws when one has ended,

@@ -457,6 +457,45 @@ describe("Scheduler", () => {
       assert.strictEqual(Scheduler.current(), root);
     });
 
+    it("isSpawnedProcessRunning() is true inside a block, also in a call from JS", () => {
+      const seen = [];
+
+      function inspector() {
+        seen.push(Scheduler.isSpawnedProcessRunning());
+        return state.stack.pop();
+      }
+
+      function caller(stack) {
+        Scheduler.callEntry(inspector, []);
+        seen.push(Scheduler.isSpawnedProcessRunning());
+        return stack.pop();
+      }
+
+      Scheduler.spawn(caller, []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(seen, [true, true]);
+    });
+
+    it("isSpawnedProcessRunning() is false outside the loop, also in a call from JS", () => {
+      let seen = null;
+
+      function inspector() {
+        seen = Scheduler.isSpawnedProcessRunning();
+        return state.stack.pop();
+      }
+
+      Scheduler.spawn(identity, []);
+
+      assert.isFalse(Scheduler.isSpawnedProcessRunning());
+
+      Scheduler.callEntry(inspector, []);
+      assert.isFalse(seen);
+
+      Scheduler.run();
+      assert.isFalse(Scheduler.isSpawnedProcessRunning());
+    });
+
     it("lookup() finds a live spawned process", () => {
       Scheduler.spawn(identity, []);
       const process = Scheduler.spawn(identity, []);

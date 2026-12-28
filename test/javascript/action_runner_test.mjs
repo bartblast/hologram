@@ -8,6 +8,7 @@ import {
   contextFixture,
   defineRuntimeGlobals,
   registerWebApis,
+  runInProcess,
   setDataLayer,
   sinon,
   waitForEventLoop,
@@ -25,6 +26,7 @@ import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
 import ERTS from "../../assets/js/erts.mjs";
+import Elixir_Hologram_DB from "../../assets/js/elixir/hologram/db.mjs";
 import Elixir_Task from "../../assets/js/elixir/task.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
@@ -37,6 +39,7 @@ import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PendingActions from "../../assets/js/pending_actions.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -584,6 +587,46 @@ describe("ActionRunner", () => {
           Batches.pending.map((batch) => batch.seq),
           [1, 2],
         );
+      });
+
+      it("takes the writes of an action that a spawned process sets off", async () => {
+        const write = {
+          entity_id: "t1",
+          entity_type: "MyApp.Task",
+          op: "delete",
+          stamp: 1,
+        };
+
+        const fun = clauseFunFixture(
+          0,
+          [
+            {
+              params: (_context) => [],
+              guards: [],
+              body: (_context) => {
+                Batches.current().append(write);
+
+                return Type.atom("ok");
+              },
+            },
+          ],
+          contextFixture(),
+        );
+
+        // The transaction goes through the check that refuses a spawned process.
+        callNamedFunctionStub.callsFake((_module, _fun, _args, _context) => {
+          Elixir_Hologram_DB["transaction/2"](fun, Type.list([]));
+
+          return Type.componentStruct({state: Type.map()});
+        });
+
+        registered(cid1);
+        runInProcess(() => ActionScheduler.enqueue(actionFor(cid1), 0));
+        await waitForEventLoop();
+
+        assert.equal(Batches.pending.length, 1);
+        assert.equal(Batches.pending[0].target, cid1);
+        assert.deepStrictEqual(Batches.pending[0].writes, [write]);
       });
 
       it("leaves nothing pending for an action that wrote nothing", () => {
@@ -2328,6 +2371,30 @@ describe("ActionRunner", () => {
           sinon.assert.notCalled(warnStub);
         });
 
+        it("lands once the spawned process that runs the queue stops", async () => {
+          restorableStub.withArgs(0).returns([{}]);
+
+          runAndLeave();
+          await settleWith(Type.componentStruct({state: writtenState}));
+          restorePage(2);
+
+          runInProcess(() => {
+            ActionRunner.run();
+
+            assert.deepStrictEqual(
+              ComponentRegistry.getComponentStruct(cid1),
+              originalStruct,
+            );
+          });
+
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(
+            ComponentRegistry.getComponentStruct(cid1),
+            Type.componentStruct({state: writtenState}),
+          );
+        });
+
         it("has its writes sealed and sent when it settles, and not again when it lands", async () => {
           setDataLayer();
           restorableStub.withArgs(0).returns([{}]);
@@ -2552,6 +2619,27 @@ describe("ActionRunner", () => {
       ActionScheduler.enqueue(action1, 0);
 
       assert.deepStrictEqual(calls, ["action_1 done", "action_2"]);
+    });
+
+    it("runs an action that a spawned process sets off once the process stops, as the root process", async () => {
+      const calls = [];
+
+      executeActionStub.callsFake(() => {
+        calls.push("action");
+        assert.deepStrictEqual(Scheduler.current().pid, ERTS.INIT_PID);
+      });
+
+      runInProcess(() => {
+        ActionScheduler.enqueue(action1, 0);
+        calls.push("process done");
+      });
+
+      assert.deepStrictEqual(calls, ["process done"]);
+
+      await clock.tickAsync(0);
+
+      assert.deepStrictEqual(calls, ["process done", "action"]);
+      sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
     });
 
     // The reason the queue exists: the component's next action reads its state, so it must not
