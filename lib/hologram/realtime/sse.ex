@@ -647,7 +647,9 @@ defmodule Hologram.Realtime.SSE do
 
         SubscriptionRegistry.grant_binding(instance_id, sub_key, user_id, id, self(), granted_at)
 
-        token = Receipt.issue(channel, cid, instance_id, user_id)
+        # Signed as of the binding's time, or a known removal that the binding is past, like one from a
+        # node whose clock runs ahead, would refuse the receipt.
+        token = Receipt.issue(channel, cid, instance_id, user_id, granted_at)
         chunk_data = encode_add_sub_receipts_envelope(id, [{channel, cid, token}])
 
         case Plug.Conn.chunk(conn, chunk_data) do
@@ -1697,8 +1699,8 @@ defmodule Hologram.Realtime.SSE do
 
     with {:cont, conn} <- emit_sub_receipt_drops(conn, dropped_keys) do
       if length(dropped_keys) < map_size(revoked) do
-        # One was made again since the read. Its new time can still be older than the removal, when a
-        # command that started before the removal made it, so it's checked again.
+        # One was made again since the read. Its new time can still be older than the removal, when
+        # it was worked out before the removal came, so it's checked again.
         dispatch_receipts_refresh(conn, session_id, user_id)
       else
         # The tombstone of a dropped one isn't signed past: when it's made again, the new time says

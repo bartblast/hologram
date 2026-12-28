@@ -125,7 +125,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       The ask is repeated on a short cadence while the caller stays parked,
       since the first one can fire before the connection has attached anywhere -
       into an announce topic with no subscriber yet. Repeats are harmless:
-      applying the same deltas again is a no-op, and a second answer finds no
+      applying the same deltas again changes no binding, at most the time one
+      counts as made at (see `apply_deltas/6`), and a second answer finds no
       waiter carrying its ref.
 
   If no connection attaches within `attach_wait_ms/0`, no entry is created and
@@ -166,10 +167,11 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   ask doesn't carry them: the node holding the connection works out its own.
 
   An add for a key that is bound already, and neither withheld nor unheard, makes the
-  subscription again as of `started_at`, unless the binding's time is later. So a removal the
-  stream missed before the command says nothing about it, one made while the command ran does,
-  and a repeated ask changes nothing, as long as the clocks of the two nodes agree. With
-  `started_at` as `nil` the binding keeps its time.
+  subscription again as of its time in `add_times`, unless the binding's time is later. So a
+  removal the stream missed before that says nothing about it, the command's own included. Nor
+  does one that somebody else made while the command ran, so that one isn't found when the
+  stream missed it. A repeated ask moves the time again. With `started_at` as `nil`, or with no
+  time given for the key, the binding keeps its time.
   """
   @spec apply_deltas(
           String.t(),
@@ -1201,6 +1203,9 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
     actually_dropped = Enum.filter(drops, &Map.has_key?(prior_bindings, &1))
 
+    # An unheard binding that a repeated ask made keeps its time (see made_since?/4).
+    watched_adds = Enum.reject(adds, &is_map_key(prior_unwatched, &1))
+
     new_bindings =
       prior_bindings
       |> Map.drop(actually_dropped)
@@ -1213,7 +1218,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
     new_since =
       entry
-      |> renewed_since(adds, started_at)
+      |> renewed_since(watched_adds, started_at, add_times)
       |> Map.drop(actually_added)
       |> Map.merge(Map.take(add_times, actually_added))
 
@@ -1706,16 +1711,19 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     end)
   end
 
-  # The times of the entry's bindings, with the added ones that are bound already made again as of the
-  # command's start. Not as of now: a removal can come while the command runs, and an ask from another
-  # node is repeated until it's answered. An ask from a node on an earlier release has no start time.
-  defp renewed_since(entry, _adds, nil), do: entry.since
+  # The times of the entry's bindings, with the added ones that are bound already made again as of
+  # their given times. Not as of the command's start: the command can have removed the subscription
+  # itself before it made it again, and that removal is later than its start. The price is that a
+  # removal somebody else made while the command ran isn't found when the stream missed it. An ask
+  # from another node is repeated until it's answered, and each repeat moves the times again. One from
+  # a node on an earlier release has no start time and moves none.
+  defp renewed_since(entry, _adds, nil, _add_times), do: entry.since
 
-  defp renewed_since(entry, adds, started_at) do
-    entry.since
+  defp renewed_since(entry, adds, _started_at, add_times) do
+    add_times
     |> Map.take(adds)
-    |> Map.new(fn {key, made_at} -> {key, max(made_at, started_at)} end)
-    |> then(&Map.merge(entry.since, &1))
+    |> Map.take(Map.keys(entry.since))
+    |> then(&Map.merge(entry.since, &1, fn _key, made_at, added_at -> max(made_at, added_at) end))
   end
 
   # The given time of a binding made again, or the entry's own time of the same binding, for the same

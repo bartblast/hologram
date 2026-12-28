@@ -1680,6 +1680,31 @@ defmodule Hologram.Realtime.SSETest do
         :ets.delete_all_objects(Tombstone.ets_table_name())
       end
     end
+
+    test "signs a receipt the handshake accepts when a known removal is ahead of the clock" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      attach_stream(instance_id, "test-user-id", self(), "test-session-id")
+
+      Tombstone.insert(
+        {{:session, "test-session-id"}, :room_a},
+        System.system_time(:millisecond) + 60_000
+      )
+
+      {conn, _grant_id} =
+        [instance_id: instance_id]
+        |> prepared_test_conn_with_identities()
+        |> grant_subscription(:room_a, "test-user-id")
+
+      token = extract_receipt_token(conn.resp_body)
+
+      assert {[{{:room_a, "page"}, "test-user-id"}], _receipts} =
+               Controller.verify_and_refresh_receipts(
+                 [token],
+                 instance_id,
+                 "test-session-id",
+                 "test-user-id"
+               )
+    end
   end
 
   describe "process_message/4 on {:apply_deltas_remote, ...}" do
@@ -1718,7 +1743,7 @@ defmodule Hologram.Realtime.SSETest do
       end
     end
 
-    test "makes a bound binding again as of the command's start, however often it's asked" do
+    test "makes a bound binding again past the known removals each time it's asked" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       attach_stream(instance_id, "test-user-id", self())
 
@@ -1728,6 +1753,7 @@ defmodule Hologram.Realtime.SSETest do
       put_since(instance_id, key, 1_000)
 
       conn = prepared_test_conn()
+      now = System.system_time(:millisecond)
 
       # Not this process, which would handle the reply in place of the repeated ask.
       asker_pid = idle_process()
@@ -1736,43 +1762,81 @@ defmodule Hologram.Realtime.SSETest do
         {:apply_deltas_remote, instance_id, [key], [], "test-user-id", asker_pid,
          {make_ref(), 2_000}}
 
-      for _ask <- 1..2 do
+      for removed_at <- [now + 60_000, now + 120_000] do
+        revoke("test-user-id", :room_a, removed_at)
+
         send(self(), request)
         process_message(conn, nil, nil)
 
-        assert since_of(instance_id) == %{key => 2_000}
+        assert since_of(instance_id) == %{key => removed_at + 1}
       end
     end
 
-    test "leaves the time of a new binding alone when the ask is repeated" do
-      key = {:room_a, "page"}
-
-      # Not this process, which would handle the reply in place of the repeated ask.
-      asker_pid = idle_process()
-
-      # With no start time it's an ask from a node on an earlier release.
-      for started_at <- [System.system_time(:millisecond), nil] do
+    test "keeps a bound binding made again after a removal the stream wasn't told of" do
+      for known_at_ask? <- [true, false] do
         instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
-        attach_stream(instance_id, "test-user-id", self())
-        conn = prepared_test_conn()
+        now = System.system_time(:millisecond)
+        started_at = now - 5_000
+        removed_at = now - 1_000
 
-        request =
-          {:apply_deltas_remote, instance_id, [key], [], "test-user-id", asker_pid,
-           {make_ref(), started_at}}
+        attach_stream_at(instance_id, "my-session", "bob", now - 10_000, [
+          {{:room_again, "cid-again"}, "bob"},
+          {{:room_removed, "cid-removed"}, "bob"}
+        ])
 
-        send(self(), request)
-        process_message(conn, nil, nil)
-        assert_receive {:sub, :room_a}
+        conn = prepared_test_conn_with_identities(instance_id: instance_id)
 
-        made_at = since_of(instance_id)[key]
-        Tombstone.insert({{:user, "test-user-id"}, :room_a, "page"}, made_at + 60_000)
+        if known_at_ask?, do: revoke("bob", :room_again, removed_at)
 
-        send(self(), request)
-        process_message(conn, nil, nil)
+        # Not this process, which would handle the reply in place of the refresh.
+        send(
+          self(),
+          {:apply_deltas_remote, instance_id, [{:room_again, "cid-again"}], [], "bob",
+           idle_process(), {make_ref(), started_at}}
+        )
 
-        assert since_of(instance_id) == %{key => made_at}
+        process_message(conn, "my-session", "bob")
+
+        if !known_at_ask?, do: revoke("bob", :room_again, removed_at)
+        revoke("bob", :room_removed, removed_at)
+
+        {dropped_cids, tokens} = refresh_receipts(conn, "my-session", "bob")
+
+        assert dropped_cids == ["cid-removed"]
+        assert Map.keys(tokens) == ["cid-again"]
+
+        assert SubscriptionRegistry.bindings_of(instance_id) == %{
+                 {:room_again, "cid-again"} => "bob"
+               }
+
+        assert_received {:unsub, :room_removed}
         :ets.delete_all_objects(Tombstone.ets_table_name())
       end
+    end
+
+    test "leaves the time of a new binding alone when a node on an earlier release repeats the ask" do
+      key = {:room_a, "page"}
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      attach_stream(instance_id, "test-user-id", self())
+      conn = prepared_test_conn()
+
+      # Not this process, which would handle the reply in place of the repeated ask. With no start
+      # time it's an ask from a node on an earlier release.
+      request =
+        {:apply_deltas_remote, instance_id, [key], [], "test-user-id", idle_process(),
+         {make_ref(), nil}}
+
+      send(self(), request)
+      process_message(conn, nil, nil)
+      assert_receive {:sub, :room_a}
+
+      made_at = since_of(instance_id)[key]
+      Tombstone.insert({{:user, "test-user-id"}, :room_a, "page"}, made_at + 60_000)
+
+      send(self(), request)
+      process_message(conn, nil, nil)
+
+      assert since_of(instance_id) == %{key => made_at}
     end
 
     test "applies the deltas to the addressed instance's bindings" do
@@ -3688,7 +3752,8 @@ defmodule Hologram.Realtime.SSETest do
         [{:room_commanded, "cid-commanded"}],
         [],
         "bob",
-        now
+        now,
+        %{{:room_commanded, "cid-commanded"} => now}
       )
 
       {dropped_cids, tokens} = refresh_receipts(conn, "my-session", "bob")
@@ -3848,7 +3913,7 @@ defmodule Hologram.Realtime.SSETest do
       assert SubscriptionRegistry.bindings_of(instance_id) == %{{:room_a, "cid-a"} => "bob"}
     end
 
-    # A command that started before the removal gives the time of its start.
+    # The time given for one made again can have been worked out before the removal came.
     test "drops a removed binding that gets a time older than the removal while it's checked" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       now = System.system_time(:millisecond)

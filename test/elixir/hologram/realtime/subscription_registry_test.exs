@@ -723,7 +723,9 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       apply_deltas("test-instance-id", [key], [], "my-user")
       put_time_at("test-instance-id", :since, key, 1_000)
 
-      assert apply_deltas("test-instance-id", [key], [], "my-user", 1_000) == {[], []}
+      assert apply_deltas("test-instance-id", [key], [], "my-user", 1_000, %{key => 3_000}) ==
+               {[], []}
+
       assert unheard_of("test-instance-id") == %{key => 1_000}
     end
 
@@ -748,7 +750,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       assert bindings_of("test-instance-id") == %{key => "other-user"}
     end
 
-    test "makes a bound key's binding again as of the command's start" do
+    test "makes a bound key's binding again at the given time" do
       key = {:room_a, "page"}
       other_key = {:room_b, "page"}
 
@@ -760,20 +762,31 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       assert apply_deltas("test-instance-id", [key], [], "my-user", 2_000, %{key => 3_000}) ==
                {[], []}
 
-      assert since_of("test-instance-id") == %{key => 2_000, other_key => 1_000}
+      assert since_of("test-instance-id") == %{key => 3_000, other_key => 1_000}
     end
 
-    test "keeps the time of a bound key's binding made since the command started" do
+    test "keeps the time of a bound key's binding when it's later than the given one" do
       key = {:room_a, "page"}
 
       attach_connection("test-instance-id", nil, "my-user", self(), [])
       apply_deltas("test-instance-id", [key], [], "my-user")
-      put_time_at("test-instance-id", :since, key, 2_000)
+      put_time_at("test-instance-id", :since, key, 4_000)
 
-      assert apply_deltas("test-instance-id", [key], [], "my-user", 1_000, %{key => 3_000}) ==
+      assert apply_deltas("test-instance-id", [key], [], "my-user", 2_000, %{key => 3_000}) ==
                {[], []}
 
-      assert since_of("test-instance-id") == %{key => 2_000}
+      assert since_of("test-instance-id") == %{key => 4_000}
+    end
+
+    test "keeps the time of a bound key's binding when no time is given for the key" do
+      key = {:room_a, "page"}
+
+      attach_connection("test-instance-id", nil, "my-user", self(), [])
+      apply_deltas("test-instance-id", [key], [], "my-user")
+      put_time_at("test-instance-id", :since, key, 1_000)
+
+      assert apply_deltas("test-instance-id", [key], [], "my-user", 2_000) == {[], []}
+      assert since_of("test-instance-id") == %{key => 1_000}
     end
 
     test "keeps the time of a bound key's binding when the start of the command isn't known" do
