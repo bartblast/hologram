@@ -4,6 +4,7 @@ defmodule HologramFeatureTests.RealtimeTest do
 
   alias Hologram.Realtime
   alias Hologram.Realtime.SSE
+  alias Hologram.Realtime.Tombstone
   alias Hologram.Router
   alias HologramFeatureTests.Realtime.Page1
   alias HologramFeatureTests.Realtime.Page10
@@ -1205,6 +1206,61 @@ defmodule HologramFeatureTests.RealtimeTest do
       session
       |> refute_text(css("#received-1"), "blocked", wait_time: 1_000)
       |> assert_text(css("#received-2"), "delivered")
+    end
+
+    feature "removal the tab's server missed holds once the receipts are refreshed", %{
+      session: session
+    } do
+      session =
+        session
+        |> simulate_fast_sse_heartbeat(1_000)
+        |> visit(Page2)
+        |> wait_for_own_subscription(@channel_1)
+        |> wait_for_own_subscription(@channel_2)
+
+      instance_id = current_instance_id(session)
+      session_id = current_session_id(session)
+
+      # The tombstones alone are what a removal leaves on a server that missed its message. They're
+      # 1 ms old, so that the subscribe below can't share their millisecond. The one of @channel_2
+      # is the session's, since a subscribe for the instance purges the instance's own.
+      removed_at = System.system_time(:millisecond) - 1
+
+      {{:instance, instance_id}, @channel_1}
+      |> Tombstone.key()
+      |> Tombstone.insert(removed_at)
+
+      {{:session, session_id}, @channel_2}
+      |> Tombstone.key()
+      |> Tombstone.insert(removed_at)
+
+      # Reaches the stream before the refresh does, since both come from this process.
+      Realtime.subscribe({:instance, instance_id}, @channel_2, "page")
+
+      instance_id
+      |> await_live_sse_pid()
+      |> send(:refresh_receipts)
+
+      session = wait_for_no_subscription(session, @channel_1)
+
+      simulate_sse_disconnect(instance_id)
+
+      # The first wait is for the registry to forget the killed stream, so that the second one
+      # can't match its entry.
+      session =
+        session
+        |> wait_for_no_subscription(@channel_2)
+        |> wait_for_own_subscription(@channel_2)
+
+      # The same instance id proves the tab reconnected in place, with the receipts it holds.
+      assert current_instance_id(session) == instance_id
+
+      Realtime.broadcast_action(@channel_1, :show_1, message: "blocked")
+      Realtime.broadcast_action(@channel_2, :show_2, message: "delivered")
+
+      session
+      |> assert_text(css("#received-2"), "delivered")
+      |> refute_text(css("#received-1"), "blocked", wait_time: 1_000)
     end
 
     feature "reload fail-safe re-establishes the session when no receipt validates", %{

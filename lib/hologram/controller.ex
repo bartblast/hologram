@@ -1575,6 +1575,7 @@ defmodule Hologram.Controller do
        ) do
     adds = for {key, :put} <- ops, do: key
     drops = for {key, :delete} <- ops, do: key
+    add_times = Tombstone.binding_times(adds, Server.identities(server))
 
     result =
       SubscriptionRegistry.apply_deltas(
@@ -1582,7 +1583,8 @@ defmodule Hologram.Controller do
         adds,
         drops,
         server.user_id,
-        meta.command_started_at
+        meta.command_started_at,
+        add_times
       )
 
     applied_at = System.system_time(:millisecond)
@@ -1612,7 +1614,18 @@ defmodule Hologram.Controller do
         # Only the bindings this command made are let go. An add that was bound already may have been
         # bound after the removal, and when it wasn't, the removal's own drop takes it. The connection
         # is told over its topic, since another node may hold it.
-        {receipts, removed_adds} = build_command_receipts(actually_added, server, applied_at)
+        {added_receipts, removed_adds} =
+          build_command_receipts(actually_added, server, applied_at)
+
+        # The tab has no valid receipt for an add that was bound already when the command's receipts
+        # don't name it, as when the connection missed the removal the add undoes. Without a new one
+        # the subscription would be lost at the next handshake that finds no bindings to keep. An add
+        # the receipts do name keeps the one it has, signed for the identity its binding was made with.
+        unheld_adds =
+          Enum.reject(adds -- actually_added, fn key -> Map.has_key?(bindings, key) end)
+
+        {unheld_receipts, _removed_unheld_adds} =
+          build_command_receipts(unheld_adds, server, applied_at)
 
         if removed_adds != [],
           do: broadcast_to_instance(server.instance_id, {:drop_sub_receipts, removed_adds})
@@ -1622,7 +1635,7 @@ defmodule Hologram.Controller do
         # its echo, which is the tab's only copy, since the broadcast skips this instance.
         applied_ops = Map.merge(ops, Map.new(removed_adds, &{&1, :delete}))
 
-        {receipts, actually_dropped, false, applied_ops}
+        {added_receipts ++ unheld_receipts, actually_dropped, false, applied_ops}
     end
   end
 
