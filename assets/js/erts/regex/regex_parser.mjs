@@ -5,6 +5,7 @@
 import {autoPossessify} from "./regex_auto_possessifier.mjs";
 import {putCrlfStarts} from "./regex_crlf_starts.mjs";
 import {ERTS} from "./regex_deps.mjs";
+import {putLaterCharacter} from "./regex_later_character.mjs";
 import {putLookbehindCaptures} from "./regex_lookbehind_captures.mjs";
 import {putMinimumLength} from "./regex_minimum_length.mjs";
 import {putNeededCharacter} from "./regex_needed_character.mjs";
@@ -362,7 +363,11 @@ export default class RegexParser {
         ? putLookbehindCaptures(ast, opts)
         : ast;
 
-    return putNeededCharacter(markedAst, opts);
+    return putLaterCharacter(
+      putNeededCharacter(markedAst, opts),
+      opts,
+      settings,
+    );
   }
 
   constructor(source, opts = {}) {
