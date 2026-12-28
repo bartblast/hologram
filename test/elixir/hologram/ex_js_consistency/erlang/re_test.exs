@@ -1253,6 +1253,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       end
     end
 
+    test "cuts a group name given as a binary or an atom at the first zero byte" do
+      calls = [
+        {<<195, 169, 0, 98>>, "a"},
+        {<<195, 169, 0, 255>>, "a"},
+        {<<0, 195, 169>>, ""},
+        {:"é\0b", "a"},
+        {:"\0é", ""}
+      ]
+
+      for {name, expected} <- calls do
+        assert :re.run("a", "(?<é>a)", [:unicode, {:capture, [name], :binary}]) ==
+                 {:match, [expected]}
+      end
+    end
+
     test "cuts a group name given as a list at the first zero byte" do
       calls = [
         {[195, 169, 0, 98], "a"},

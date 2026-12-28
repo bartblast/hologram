@@ -2955,6 +2955,23 @@ describe("Erlang_Re", () => {
       assertCaptured(Type.list([Type.list()]), "");
     });
 
+    it("cuts a group name given as a binary or an atom at the first zero byte", () => {
+      const assertCaptured = (name, expected) => {
+        const result = run(Type.bitstring("a"), Type.bitstring("(?<é>a)"), [
+          Type.atom("unicode"),
+          captureOption(Type.list([name]), "binary"),
+        ]);
+
+        assert.deepEqual(result, matchTuple([Type.bitstring(expected)]));
+      };
+
+      assertCaptured(Bitstring.fromBytes([195, 169, 0, 98]), "a");
+      assertCaptured(Bitstring.fromBytes([195, 169, 0, 255]), "a");
+      assertCaptured(Bitstring.fromBytes([0, 195, 169]), "");
+      assertCaptured(Type.atom("é\0b"), "a");
+      assertCaptured(Type.atom("\0é"), "");
+    });
+
     it("cuts a group name given as a list at the first zero byte", () => {
       const assertCaptured = (bytes, expected) => {
         const name = Type.list(bytes.map((byte) => Type.integer(byte)));

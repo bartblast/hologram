@@ -336,9 +336,20 @@ const Erlang_Re = {
         ]),
       ]);
 
-    // The server reads a group name given as a list as bytes, not as char data,
-    // up to the first zero byte. Returns null when the bytes aren't valid UTF-8,
-    // which can't match any group name.
+    // The server reads a group name as bytes, up to the first zero byte. Returns
+    // null when the bytes aren't valid UTF-8, which can't match any group name.
+    const groupNameFromBinary = (binary) => {
+      const bytes = Bitstring.toBytes(binary);
+      const zeroIndex = bytes.indexOf(0);
+
+      return Bitstring.wellFormedText(
+        zeroIndex === -1
+          ? binary
+          : Bitstring.fromBytes(bytes.slice(0, zeroIndex)),
+      );
+    };
+
+    // The server reads a group name given as a list as iodata, not as char data
     const groupNameFromList = (list) => {
       if (Type.isEmptyList(list)) raiseArgumentError();
 
@@ -352,14 +363,7 @@ const Erlang_Re = {
         throw error;
       }
 
-      const bytes = Bitstring.toBytes(binary);
-      const zeroIndex = bytes.indexOf(0);
-
-      return Bitstring.wellFormedText(
-        zeroIndex === -1
-          ? binary
-          : Bitstring.fromBytes(bytes.slice(0, zeroIndex)),
-      );
+      return groupNameFromBinary(binary);
     };
 
     // Validates the capture option and returns the capture kind, targets
@@ -415,7 +419,9 @@ const Erlang_Re = {
             }
 
             if (Type.isAtom(element)) {
-              return {name: Type.atomToString(element)};
+              const binary = Type.bitstring(Type.atomToString(element));
+
+              return {name: groupNameFromBinary(binary)};
             }
 
             if (Type.isBitstring(element)) {
@@ -423,7 +429,7 @@ const Erlang_Re = {
 
               // An invalid UTF-8 name can't match any group name, which makes
               // it an unset capture rather than an error
-              return {name: Bitstring.wellFormedText(element)};
+              return {name: groupNameFromBinary(element)};
             }
 
             if (Type.isList(element)) {
