@@ -126,12 +126,13 @@ defmodule Hologram.Compiler do
   @struct_key_ir %IR.AtomType{value: :__struct__}
 
   # The hand-written runtime modules a build ships only when it needs them, each with its file under
-  # the js dir, its class, the handle the runtime reads it through, the class that owns the handle
-  # and the Elixir modules whose manually ported functions it defines. The handle is a public static
-  # of its owner, null when the module is not shipped: the runtime calls the data layer's through
-  # `?.` and gets the scheduler's from Interpreter.scheduler(), which throws when it is null. The
-  # bundler only follows imports, so a module no other runtime module imports is left out of a
-  # bundle whose entry file does not import it either.
+  # the js dir, its class, the handle the runtime reads it through, the class that owns the handle,
+  # the Elixir modules whose manually ported functions it defines and the struct types it builds
+  # itself (see @runtime_struct_modules). The handle is a public static of its owner, null when the
+  # module is not shipped: the runtime calls the data layer's through `?.` and gets the scheduler's
+  # from Interpreter.scheduler(), which throws when it is null. The bundler only follows imports, so
+  # a module no other runtime module imports is left out of a bundle whose entry file does not import
+  # it either.
   @optional_runtime_subsystems [
     data_layer: %{
       class: "DataLayer",
@@ -144,6 +145,18 @@ defmodule Hologram.Compiler do
         Hologram.Entity,
         Hologram.Job,
         Hologram.Query.Stage
+      ],
+      struct_modules: [
+        Date,
+        DateTime,
+        Hologram.AccessDeniedError,
+        Hologram.Entity.Metadata,
+        Hologram.Entity.NotIncluded,
+        Hologram.Entity.ServerOnly,
+        Hologram.Query,
+        Hologram.WriteBatchTooLargeError,
+        Hologram.WriteError,
+        Time
       ]
     },
     scheduler: %{
@@ -151,8 +164,40 @@ defmodule Hologram.Compiler do
       file: "erts/scheduler.mjs",
       handle: "scheduler",
       owner: "ERTS",
-      ported_modules: []
+      ported_modules: [],
+      struct_modules: []
     }
+  ]
+
+  # The struct types the hand-written runtime modules build themselves whose field names every
+  # runtime script registers, since it can be that no script the page loads defines their
+  # __struct__/0. KeyError is here for the {:badkey, key} reasons the runtime modules raise, which
+  # become that struct when rescued. The types that only an optional subsystem builds are in its
+  # :struct_modules, except for Regex, which is here.
+  @runtime_struct_modules [
+    ArgumentError,
+    BadArityError,
+    BadFunctionError,
+    BadMapError,
+    CaseClauseError,
+    FunctionClauseError,
+    Hologram.AssetNotFoundError,
+    Hologram.Component,
+    Hologram.Component.Action,
+    Hologram.Component.Command,
+    Hologram.Component.Metadata,
+    Hologram.Component.NotComputed,
+    Hologram.File,
+    Hologram.JS.NativeValue,
+    Hologram.MisuseError,
+    Hologram.PropError,
+    Hologram.StateError,
+    KeyError,
+    MatchError,
+    Range,
+    Regex,
+    Task,
+    UndefinedFunctionError
   ]
 
   @typedoc """
@@ -551,8 +596,8 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the optional runtime subsystems: the hand-written runtime modules a build ships only when
   it needs them, by key, each with its file under the js dir, its class, the name of the
-  static the runtime reads it through, the runtime class that owns the static and the Elixir
-  modules whose manually ported functions it defines.
+  static the runtime reads it through, the runtime class that owns the static, the Elixir modules
+  whose manually ported functions it defines and the struct types it builds itself.
   """
   @spec optional_runtime_subsystems() ::
           keyword(%{
@@ -560,7 +605,8 @@ defmodule Hologram.Compiler do
             file: String.t(),
             handle: String.t(),
             owner: String.t(),
-            ported_modules: [module]
+            ported_modules: [module],
+            struct_modules: [module]
           })
   def optional_runtime_subsystems, do: @optional_runtime_subsystems
 
@@ -1486,8 +1532,9 @@ defmodule Hologram.Compiler do
       it; the modules it does not hold are read from the loaded modules (default: none).
     * `:subsystems` - the keys of the optional runtime subsystems the build ships (see
       `optional_runtime_subsystems/0`), each rendered as an import, a handle the runtime reads it
-      through and the clause heads of the functions it ports (required). Raises `ArgumentError` for
-      a key that is not an optional runtime subsystem.
+      through, the clause heads of the functions it ports and the field names of the struct types it
+      builds itself (required). Raises `ArgumentError` for a key that is not an optional runtime
+      subsystem.
   """
   @spec build_runtime_js(
           list(mfa),
@@ -1545,6 +1592,14 @@ defmodule Hologram.Compiler do
       |> render_module_metadata_registration(ir_plt, opts[:module_metadata])
       |> render_block()
 
+    hand_built_struct_modules =
+      @runtime_struct_modules ++ Enum.flat_map(subsystems, & &1.struct_modules)
+
+    struct_fields_registration =
+      runtime_mfas
+      |> render_struct_fields_registration(hand_built_struct_modules)
+      |> render_block()
+
     manually_ported_clause_heads =
       ir_plt
       |> render_manually_ported_clause_heads(subsystems)
@@ -1578,7 +1633,7 @@ defmodule Hologram.Compiler do
 
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
 
-    ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};#{module_metadata_registration}#{js_bindings_registration_call}#{subsystem_handles}#{defs}#{atom_list}
+    ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};#{module_metadata_registration}#{struct_fields_registration}#{js_bindings_registration_call}#{subsystem_handles}#{defs}#{atom_list}
 
     Hologram.run();
 
@@ -3664,12 +3719,16 @@ defmodule Hologram.Compiler do
     |> Enum.reject(fn {module, _function, _arity} ->
       module in optional_modules and module not in shipped_modules
     end)
-    |> Enum.map(fn {module, function, _arity} -> {module, function} end)
-    |> Enum.concat(@clause_error_private_functions)
+    |> Enum.map(fn {module, function, _arity} -> {module, function, :public} end)
+    |> Enum.concat(
+      Enum.map(@clause_error_private_functions, fn {module, function} ->
+        {module, function, :private}
+      end)
+    )
     |> Enum.uniq()
     |> Enum.sort()
-    |> Enum.flat_map(fn {module, function} ->
-      render_manually_ported_clause_heads(ir_plt, module, function)
+    |> Enum.flat_map(fn {module, function, visibility} ->
+      render_manually_ported_clause_heads(ir_plt, module, function, visibility)
     end)
     |> Enum.join("\n")
   end
@@ -8117,14 +8176,16 @@ defmodule Hologram.Compiler do
 
   # A raise reports the arity the function was defined with, which a default
   # argument makes differ from the arity the port replaces - Task.await/1 is
-  # ported, but its clause is await/2 - so every arity is registered.
-  defp render_manually_ported_clause_heads(ir_plt, module, function) do
+  # ported, but its clause is await/2 - so every arity is registered. Only those
+  # of the given visibility are, since a private function can share the name of
+  # a ported one and have many clauses, like Inspect.Algebra.format/4.
+  defp render_manually_ported_clause_heads(ir_plt, module, function, visibility) do
     case PLT.get(ir_plt, module) do
       {:ok, module_def} ->
         function_defs =
           Enum.filter(
             module_def.body.expressions,
-            &match?(%IR.FunctionDefinition{name: ^function}, &1)
+            &match?(%IR.FunctionDefinition{name: ^function, visibility: ^visibility}, &1)
           )
 
         render_clause_heads(module, %{module_def | body: %IR.Block{expressions: function_defs}})
@@ -8220,7 +8281,8 @@ defmodule Hologram.Compiler do
   # What a script holding the given MFAs is made of besides its wrapper: the import statements of
   # the JavaScript its modules bind (none for the modules whose bindings the runtime script
   # registers, the `runtime_js_binding_modules:` opt), and the definitions, each a block of its
-  # own: the modules' stack trace metadata, the JS bindings and the functions.
+  # own: the modules' stack trace metadata, the field names of the struct types, the JS bindings and
+  # the functions.
   defp render_script_parts(mfas, ir_plt, mfa_sets, opts) do
     runtime_js_binding_modules = Keyword.get(opts, :runtime_js_binding_modules, MapSet.new())
 
@@ -8247,10 +8309,26 @@ defmodule Hologram.Compiler do
       |> render_module_metadata_registration(ir_plt, opts[:module_metadata])
       |> render_block()
 
+    struct_fields_registration =
+      mfas
+      |> render_struct_fields_registration()
+      |> render_block()
+
     %{
-      defs: module_metadata_registration <> js_bindings_registration_call <> function_defs,
+      defs:
+        module_metadata_registration <>
+          struct_fields_registration <> js_bindings_registration_call <> function_defs,
       import_statements: import_statements
     }
+  end
+
+  # Registers the types whose __struct__/0 is among the given MFAs, and the other given ones.
+  defp render_struct_fields_registration(mfas, other_struct_modules \\ []) do
+    defined_modules = for {module, :__struct__, 0} <- mfas, do: module
+
+    (defined_modules ++ other_struct_modules)
+    |> Enum.uniq()
+    |> JsCode.encode_struct_fields_registration()
   end
 
   # Spelled as the model's keys are, the way a query term names its entity type.

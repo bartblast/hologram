@@ -8,6 +8,7 @@ import ManuallyPortedElixirFunctionClauseError from "./elixir/function_clause_er
 import ManuallyPortedElixirHologramJS from "./elixir/hologram/js.mjs";
 import ManuallyPortedElixirHologramRouterHelpers from "./elixir/hologram/router/helpers.mjs";
 import ManuallyPortedElixirIO from "./elixir/io.mjs";
+import ManuallyPortedElixirInspectAlgebra from "./elixir/inspect/algebra.mjs";
 import ManuallyPortedElixirKernel from "./elixir/kernel.mjs";
 import ManuallyPortedElixirProtocolUndefinedError from "./elixir/protocol/undefined_error.mjs";
 import ManuallyPortedElixirString from "./elixir/string.mjs";
@@ -171,6 +172,13 @@ export default class PortedFunctions {
       "warn_once/3",
       "public",
       ManuallyPortedElixirIO["warn_once/3"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "Inspect.Algebra",
+      "format/2",
+      "public",
+      ManuallyPortedElixirInspectAlgebra["format/2"],
     );
 
     Interpreter.defineManuallyPortedFunction(

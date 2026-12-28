@@ -195,6 +195,10 @@ export default class Type {
     return Type.atom(value.toString());
   }
 
+  // IMPORTANT!
+  // JsCode.struct_type_key/1 in lib/hologram/compiler/js_code.ex is its twin, for the keys of
+  // ERTS.structFields. Always update both together.
+  //
   // Returns the module's name as a function capture keeps it: without the "Elixir." prefix, or with a
   // leading colon for an Erlang module.
   static capturedModuleName(module) {

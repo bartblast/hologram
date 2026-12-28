@@ -21,6 +21,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.Tracer
   alias Hologram.Compiler.UnicodeDifferences
+  alias Hologram.Component.Action
   alias Hologram.Entity
   alias Hologram.Entity.Derived.Validator, as: DerivedValidator
   alias Hologram.Entity.Metadata
@@ -751,14 +752,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert_data_layer_pages_match_cold(opts)
   end
 
-  # The bytecode of the implementation the given source defines, with debug info, which code compiled
+  # The bytecode of the module the given source defines, with debug info, which code compiled
   # inside the test run carries only when asked for. The compiler warns about the redefinition.
-  defp compile_impl(source) do
+  defp compile_module(source) do
     debug_info? = Code.get_compiler_option(:debug_info)
     Code.put_compiler_option(:debug_info, true)
 
     try do
-      {[{_impl, bytecode}], _diagnostics} =
+      {[{_module, bytecode}], _diagnostics} =
         Code.with_diagnostics(fn -> Code.compile_string(source) end)
 
       bytecode
@@ -971,6 +972,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
     :code.delete(@erlang_module)
 
     File.write!(erlang_beam_path(), binary)
+  end
+
+  # Writes the BEAM file of the given struct type with the given fields and nothing else, loads it and
+  # reports it as compiled. Its own BEAM file has to be removed with remove_beam/1 before, which puts
+  # it back after the test.
+  defp write_struct_beam(type, beam_path, fields) do
+    source = "defmodule #{inspect(type)} do defstruct #{inspect(fields)} end"
+    File.write!(beam_path, compile_module(source))
+    reload_beam(type)
+    report_compiled(type)
   end
 
   # Recompiles Module12 in memory with another default of its server-only token, with the BEAM files
@@ -8024,6 +8035,52 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_chunk_bundles(opts)
     end
 
+    test "rebundles the chunk of a struct type whose field order alone changed", %{opts: opts} do
+      type = @unnamed_struct_type
+      beam_path = :code.which(type)
+      remove_beam(type)
+
+      run_with_fields = fn fields ->
+        write_struct_beam(type, beam_path, fields)
+        run(opts)
+
+        assert [digest] = load_chunk_registry_items(opts)[{:type, type}]
+
+        opts[:static_dir]
+        |> Path.join("chunk-#{digest}.js")
+        |> File.read!()
+      end
+
+      registration = &~s/registerStructFields({"#{Reflection.module_name(type)}":#{&1}})/
+
+      assert run_with_fields.([:my_field, :a]) =~ registration.(~s/["my_field","a"]/)
+      assert run_with_fields.([:a, :my_field]) =~ registration.(~s/["a","my_field"]/)
+    end
+
+    test "rebundles the runtime when the field order alone of a struct type it defines changed",
+         %{opts: opts} do
+      run(opts)
+      assert {Action, :__struct__, 0} in cache_state().runtime.mfas
+
+      beam_path = :code.which(Action)
+      remove_beam(Action)
+
+      run_with_fields = fn fields ->
+        write_struct_beam(Action, beam_path, fields)
+        run(opts)
+
+        File.read!(cache_state().runtime.bundle_info.static_bundle_path)
+      end
+
+      registration = &~s/"Hologram.Component.Action":#{&1}/
+
+      assert run_with_fields.(target: nil, params: %{}, name: nil, delay: 0) =~
+               registration.(~s/["target","params","name","delay"]/)
+
+      assert run_with_fields.(name: nil, target: nil, delay: 0, params: %{}) =~
+               registration.(~s/["name","target","delay","params"]/)
+    end
+
     # A new VM has no compiled JS. Every chunk's size is kept, so the chunks are folded
     # again with none of them rendered, and a kept chunk is not rendered either.
     test "a page edit in a new VM renders no chunk", %{opts: opts} do
@@ -9689,6 +9746,42 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert CallGraph.has_edge?(cache_state().call_graph, {Module1, :template, 0}, vertex)
     end
 
+    # Only a struct type named without the Elixir prefix has its __struct__/0 in a page's bundle. Any
+    # other one has it in a chunk or the runtime.
+    test "rebuilds a page when the field order alone of a struct type it defines changed", %{
+      opts: opts
+    } do
+      call_missing_erlang_module({Module1, :template, 0})
+
+      run_with_fields = fn fields ->
+        source = """
+        defmodule #{inspect(@erlang_module)} do
+          defstruct #{inspect(fields)}
+
+          def run(_arg), do: __struct__()
+        end
+        """
+
+        binary = compile_module(source)
+
+        # Compiling loads the module, which the compile finds by its BEAM file instead.
+        :code.purge(@erlang_module)
+        :code.delete(@erlang_module)
+
+        File.write!(erlang_beam_path(), binary)
+        run(opts)
+
+        assert {@erlang_module, :__struct__, 0} in PLT.get!(cache_state().page_mfas_plt, Module1)
+
+        page_bundle_js(Module1)
+      end
+
+      registration = &~s/registerStructFields({":#{@erlang_module}":#{&1}})/
+
+      assert run_with_fields.([:my_field, :a]) =~ registration.(~s/["my_field","a"]/)
+      assert run_with_fields.([:a, :my_field]) =~ registration.(~s/["a","my_field"]/)
+    end
+
     test "rebuilds the pages reaching a module when an entity type it names gets another default",
          %{opts: opts} do
       call_missing_erlang_module({Module1, :template, 0})
@@ -10489,7 +10582,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       File.write!(
         beam_path,
-        compile_impl("""
+        compile_module("""
         defimpl String.Chars, for: #{inspect(type)} do
           def to_string(_wrapper), do: "edited"
         end
