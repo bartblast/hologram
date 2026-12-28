@@ -1908,6 +1908,35 @@ describe("Navigation", () => {
       sinon.assert.calledOnce(reloadStub);
     });
 
+    it("puts the reload off when beforeunload fires while the store saves", async () => {
+      let record;
+
+      Hologram.dataLayer = {
+        saved: () =>
+          new Promise((resolve) => {
+            record = resolve;
+          }),
+      };
+
+      try {
+        Navigation.recoverEntry(Navigation.begin());
+        await clock.tickAsync(0);
+
+        AwaitedReplies.noteBeforeunload();
+        clock.tick(10);
+        Hologram.dataLayer.saved = () => Promise.resolve();
+        record();
+
+        await clock.tickAsync(4_999);
+        sinon.assert.notCalled(reloadStub);
+
+        await clock.tickAsync(1);
+        sinon.assert.calledOnce(reloadStub);
+      } finally {
+        Hologram.dataLayer = null;
+      }
+    });
+
     it("doesn't reload the entry when a later navigation began during the wait", async () => {
       AwaitedReplies.noteBeforeunload();
       clock.tick(10);

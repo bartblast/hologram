@@ -17,7 +17,7 @@ import Type from "./type.mjs";
 
 // Gets the next page and decides whether the app or the browser shows it.
 export default class Navigation {
-  // How long, in milliseconds, recoverEntry waits before it checks again whether the visitor is
+  // How long, in milliseconds, waitToRecover waits before it checks again whether the visitor is
   // still leaving the document.
   static #LEAVING_CHECK_INTERVAL = 5_000;
 
@@ -218,35 +218,21 @@ export default class Navigation {
   }
 
   // Hands the history entry the browser went back or forward to over to the browser, when its page
-  // can't be had. The page on screen counts as left since that Back or Forward was decided on, so it
-  // runs no actions and can't stay. The browser then shows the entry's page, or its own error page
-  // when there is no connection.
+  // can't be had. The page on screen counts as left since that Back or Forward was decided on, so
+  // it runs no actions and can't stay. The browser then shows the entry's page, or its own error
+  // page when there is no connection.
   //
   // Given the path of the page asked for last, that page is loaded in the entry. Given none, the
   // entry is reloaded as it stands. The caller checks first that no later navigation took over,
-  // since the latest epoch is then that navigation's. Callers don't await it, so that they can report
-  // their error at once.
-  //
-  // The page can have failed because the visitor is leaving the document (see
-  // AwaitedReplies.hasRecentBeforeunload), and loading the entry would then cancel that. So it waits
-  // for as long as beforeunload keeps firing. The document is usually gone by then, unless the leaving was
-  // cancelled, the link was a download or the document came back from the browser's back/forward
-  // cache.
+  // since the latest epoch is then that navigation's. Callers don't await it, so that they can
+  // report their error at once.
   static async recoverEntry(navigation, pagePath = null) {
     // The mount that would have closed the transition is never going to run.
     PageEpochs.markDead(PageEpochs.latest());
 
-    while (AwaitedReplies.hasRecentBeforeunload()) {
-      await new Promise((resolve) =>
-        setTimeout(resolve, $.#LEAVING_CHECK_INTERVAL),
-      );
-
-      if ($.isTakenOver(navigation)) {
-        return;
-      }
+    if (await $.waitToRecover(navigation)) {
+      $.loadAfresh(navigation, pagePath, true);
     }
-
-    $.loadAfresh(navigation, pagePath, true);
   }
 
   // A fetched page that won't be mounted lets go of the receipts its request claimed, which the
@@ -257,6 +243,30 @@ export default class Navigation {
     if (claim) {
       App.subscriptionReceiptRegistry.releaseClaim(claim);
     }
+  }
+
+  // Waits until the browser can load a history entry whose page can't be had (see recoverEntry),
+  // and answers whether it still should: not when a later navigation took over meanwhile.
+  //
+  // What the person wrote is saved first. The page can also have failed because the visitor is
+  // leaving the document (see AwaitedReplies.hasRecentBeforeunload), and loading the entry would
+  // then cancel that, so it waits for as long as beforeunload keeps firing. The document is usually
+  // gone by then, unless the leaving was cancelled, the link was a download or the document came
+  // back from the browser's back/forward cache. The save comes before that, since the visitor can
+  // start to leave during it.
+  static async waitToRecover(navigation) {
+    await Hologram.dataLayer?.saved();
+
+    while (
+      !$.isTakenOver(navigation) &&
+      AwaitedReplies.hasRecentBeforeunload()
+    ) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, $.#LEAVING_CHECK_INTERVAL),
+      );
+    }
+
+    return !$.isTakenOver(navigation);
   }
 
   // Asks again for a page that was described for an identity that has since changed, once it's
