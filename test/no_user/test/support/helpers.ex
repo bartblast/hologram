@@ -1,14 +1,9 @@
 defmodule HologramNoUserTests.Helpers do
   import ExUnit.Assertions
 
-  alias Hologram.DB
-  alias Hologram.DB.Connection
+  alias Hologram.DB.Instance
   alias Hologram.Router
-  alias HologramNoUserTests.Entities.Album
-  alias HologramNoUserTests.Entities.Milestone
-  alias HologramNoUserTests.Entities.Project
-  alias HologramNoUserTests.Entities.Report
-  alias HologramNoUserTests.Entities.Track
+  alias Hologram.Test.RequestToken
   alias HologramNoUserTestsWeb.Endpoint
   alias Wallaby.Browser
   alias Wallaby.Element
@@ -44,14 +39,17 @@ defmodule HologramNoUserTests.Helpers do
   Asserts the HTML the server renders for the page has the given texts, a keyword list of element
   ids and the whole text of each one's `code` element.
 
-  The page is fetched without a browser, so no client code has touched the HTML.
+  The page is fetched without a browser, so no client code has touched the HTML. The request carries
+  the marker of the calling process's test, so it reads the test's database.
   """
   @spec assert_server_render(module, keyword(String.t())) :: :ok
   def assert_server_render(page_module, texts) do
     url = Endpoint.url() <> Router.Helpers.page_path(page_module)
+    user_agent = RequestToken.put("", Instance.current!().id)
+    headers = [{~c"user-agent", String.to_charlist(user_agent)}]
 
     {:ok, {{_version, 200, _reason}, _headers, body}} =
-      :httpc.request(:get, {String.to_charlist(url), []}, [], body_format: :binary)
+      :httpc.request(:get, {String.to_charlist(url), headers}, [], body_format: :binary)
 
     Enum.each(texts, fn {id, text} ->
       assert body =~ ~s(<strong id="#{id}"><code>#{text}</code></strong>)
@@ -157,25 +155,6 @@ defmodule HologramNoUserTests.Helpers do
   @spec mark_this_page_load(Wallaby.Session.t()) :: Wallaby.Session.t()
   def mark_this_page_load(session) do
     Browser.execute_script(session, "globalThis.__thisPageLoad = 'held';")
-  end
-
-  @doc """
-  Truncates every entity table of the app.
-
-  A row an earlier test left in any of them would be listed on the next test's page.
-  """
-  @spec truncate_every_entity_table() :: :ok
-  def truncate_every_entity_table do
-    tables =
-      Enum.map_join(
-        [Album, Milestone, Project, Report, Track],
-        ", ",
-        &~s("hologram_data"."#{DB.table_name(&1)}")
-      )
-
-    {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
-
-    :ok
   end
 
   defp await_script_result(session, script, timeout_message, start_time \\ current_time()) do
