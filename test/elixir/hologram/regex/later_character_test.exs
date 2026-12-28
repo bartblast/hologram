@@ -32,13 +32,26 @@ defmodule Hologram.Regex.LaterCharacterTest do
 
     1. lib/hologram/regex/later_character.ex and this file
     2. assets/js/erts/regex/regex_later_character.mjs and its test file
-    3. the calls to LaterCharacter.put/3 in parser.ex and putLaterCharacter() in regex_parser.mjs
+    3. the calls to LaterCharacter.put/3 in parser.ex and putLaterCharacter() in regex_parser.mjs, \
+    and what the docs of parse/2 say about a pattern with a lookahead
     4. LaterCharacter in compiled_erlang.ex and compiled_erlang_test.exs
     5. isFoundByServer() and the laterCharacter settings in regex_options.mjs
     6. the calls to isFoundByServer() in regex_engine.mjs and regex_interpreter.mjs, and the tests \
-    named "later character"
+    named "later character" in regex_engine_test.mjs
     7. the anchored option in the engineOpts of parseCompileOption() in regex_engine.mjs, which only \
-    putLaterCharacter() reads
+    putLaterCharacter() reads, and in the engineOpts that two tests in regex_engine_test.mjs expect
+    8. the test "the anchored option at compile time finds a match that it misses at run time" in \
+    test/elixir/hologram/ex_js_consistency/erlang/re_test.exs and test/javascript/erlang/re_test.mjs
+
+    Make private again, since only the removed modules use them from outside:
+
+    1. apply_all_options/2, compiled_item/2, lookaround?/1, passed_over?/1 and word_boundary?/1 in \
+    crlf_starts.ex
+    2. applyAllOptions(), compiledItem(), isLookaround(), isPassedOver() and isWordBoundary() in \
+    regex_crlf_starts.mjs
+
+    The rows in regex_patterns.json from (?=m)\\w*M to (?=a)(?:b?){0}(?:|b)A can stay, since the \
+    parity test takes the expected matches from :re.
     """
   end
 
