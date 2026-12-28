@@ -657,10 +657,11 @@ export default class RegexEngine {
   // the end of the text and the last group takes part. So null can only mean that
   // the engine gave up. The group comes last to keep the numbers of the others.
   // It isn't used for every search, since it turns off the fast search for
-  // a match start in JS engines.
+  // a match start in JS engines. The outer group is there because a ^ is risky in
+  // Safari next to a top-level alternation, see RegexTranslator.translate().
   static #checkRegexp(compiled) {
     compiled.regexpCheck ??= new RegExp(
-      `${compiled.regexp.source}|(?![^])()`,
+      `(?:${compiled.regexp.source}|(?![^])())`,
       compiled.regexp.flags,
     );
 

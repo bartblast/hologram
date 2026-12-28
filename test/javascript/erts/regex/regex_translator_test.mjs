@@ -903,6 +903,120 @@ describe("RegexTranslator", () => {
         );
       });
 
+      it("makes lazy repeats of groups safe, without splitting a single one", () => {
+        assertSafe("(?:a(?:ac)?)*?c", "(?:a(?:ac)?)*?c", ["aaca", "b"]);
+        assertSafe("(?:ab)+?c", "(?:ab)+?c", ["xababc", "ab"]);
+        assertSafe("(?:ab){1,2}?c", "(?:ab){1,2}?c", ["abababc", "ab"]);
+        assertSafe("(?:ab)*c", "(?:ab)*?c", ["xababc"], {ungreedy: true});
+      });
+
+      it("makes repeats of groups with several optional rounds safe", () => {
+        assertSafe("(?:[ab]?|bc){0,2}b", "(?:[ab]?|bc){0,2}b", ["bcab", "c"]);
+        assertSafe("(?:ab){2,4}c", "(?:ab){2,4}c", ["ababababc", "abc"]);
+      });
+
+      it("makes a lazy repeat of the dot under the crlf newline safe", () => {
+        assertSafe(".*?a", "(?:(?!\\r\\n)[\\s\\S])*?a", ["\r\nxa", "b"], {
+          newline: "crlf",
+        });
+      });
+
+      it("keeps other repeats", () => {
+        for (const source of [
+          "(a)*b",
+          "(a)+b",
+          "(a)?",
+          "(a)??b",
+          "(a){2}",
+          "(a){2}?b",
+          "(a){0,1}b",
+          "(a){1,2}b",
+          "(a){2,}b",
+          "a*?b{0,3}[cd]+?",
+        ]) {
+          assertPlain(source);
+        }
+      });
+
+      it("makes captures in a lookahead safe", () => {
+        assertSafe("(?=(b)*)a", "(?=(b)*)a", ["ba"]);
+        assertSafe("(?!(b)c)[ab]", "(?!(b)c)[ab]", ["bca"]);
+        assertSafe("(?=(?:(?<x>b)|a))a", "(?=(?:(b)|a))a", ["ba"]);
+      });
+
+      it("makes captures in atomic groups and possessive repeats safe", () => {
+        assertSafe("(?>(b)*)a", "(?=((b)*))(?:\\1)a", ["bba", "b"]);
+        assertSafe("(b)*+a", "(?=((b)*))(?:\\1)a", ["bba", "b"]);
+      });
+
+      it("keeps lookaheads and atomic groups without captures", () => {
+        for (const source of ["(?=a)(b)", "(?!a)(b)", "(?>a+)(b)", "a++(b)"]) {
+          assertPlain(source);
+        }
+      });
+
+      it("keeps captures in a lookbehind", () => {
+        assertPlain("(?<=(a))b");
+      });
+
+      it("rewrites ^ in a repeated item", () => {
+        assertSafe("(?:^)?a", "(?:(?<![^]))?a", ["ba", "a"]);
+        assertSafe("(?:\\A|x){2}a", "(?:(?<![^])|x){2}a", ["xa", "bxxa"]);
+      });
+
+      it("rewrites ^ in a lookaround or an atomic item", () => {
+        assertSafe("(?=^|b)[ab]", "(?=(?<![^])|b)[ab]", ["cba", "a"]);
+        assertSafe("(?<!^)a", "(?<!(?<![^]))a", ["ba", "a"]);
+        assertSafe("(?>^|b)a", "(?=((?<![^])|b))(?:\\1)a", ["cba", "a"]);
+
+        assertSafe("(?:^|b)*+a", "(?=((?:(?<![^])|b)*))(?:\\1)a", ["cba", "a"]);
+      });
+
+      it("rewrites ^ after another item", () => {
+        assertSafe("b*^a", "b*(?<![^])a", ["a", "ba"]);
+        assertSafe("b*(?:^|c)a", "b*(?:(?<![^])|c)a", ["a", "bca"]);
+      });
+
+      it("rewrites ^ in a group in a pattern with a top-level alternation", () => {
+        assertSafe("(?:^|c)a|b", "(?:(?<![^])|c)a|b", ["a", "xca", "xb"]);
+        assertSafe("(^)a|b", "((?<![^]))a|b", ["a", "xb"]);
+        assertSafe("(?s:^)a|b", "(?:(?<![^]))a|b", ["a", "xb"]);
+      });
+
+      it("rewrites multiline ^ in a pattern with a top-level alternation", () => {
+        assertSafe("^|b", "(?:(?<![^])|(?<=\\n)(?!$))|b", ["a\nb", "b"], {
+          multiline: true,
+        });
+      });
+
+      it("rewrites ^ that opens a later one of three or more top-level branches", () => {
+        assertSafe("a|^b|aa", "a|(?<![^])b|aa", ["xaa", "b", "xb"]);
+        assertSafe("a|aa|^b", "a|aa|(?<![^])b", ["xaa", "b", "xb"]);
+        assertSafe("^a|^b|c", "(?<![^])a|(?<![^])b|c", ["b", "xbc"]);
+      });
+
+      it("keeps ^ that opens the pattern, the first branch or one of two branches", () => {
+        for (const source of [
+          "^a",
+          "\\Aa",
+          "(?:^|x)a",
+          "(^a)",
+          "^a|b",
+          "a|^b",
+          "^a|b|c",
+          "(?:a|^b|c)d",
+          "^(a)+",
+          "(?i)^a",
+          "(*CRLF)^a|b",
+        ]) {
+          assertPlain(source);
+        }
+      });
+
+      it("keeps multiline ^ that opens a pattern without a top-level alternation", () => {
+        assertPlain("^a+", {multiline: true});
+      });
+
       it("changes nothing without isForSafari", () => {
         assert.deepEqual(translateFull("^(?<x>(a)+)+$"), {
           source: "^(?<x>(a)+)+(?=\\n?$)",

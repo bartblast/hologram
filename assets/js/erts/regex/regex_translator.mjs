@@ -69,34 +69,41 @@ export default class RegexTranslator {
   // numbers, which diverge when the translation adds synthetic groups.
   // Only patterns routed to the native engine are translatable.
   //
-  // With isForSafari, the source also avoids a bug of Safari's engine, which
-  // has a JIT compiler and a bytecode interpreter. The interpreter backtracks
-  // wrong into groups repeated a varying number of times, but at least once,
-  // when the pattern has more than one of them. So each is split in two, from
-  // X+ to XX*, which copies the capture groups in it. groupMapping then has the
-  // copy that runs last, and earlierCopies the JS numbers of the others, the
-  // latest first. When the last copy has no capture, the server's answer is the
-  // one of the latest copy that has it.
+  // With isForSafari, the source also avoids bugs of Safari's engine, which has a
+  // JIT compiler and a bytecode interpreter. The interpreter backtracks wrong
+  // into groups repeated a varying number of times, but at least once, when the
+  // pattern has more than one of them. So each is split in two, from X+ to XX*,
+  // which copies the capture groups in it. groupMapping then has the copy that
+  // runs last, and earlierCopies the JS numbers of the others, the latest first.
+  // When the last copy has no capture, the server's answer is the one of the
+  // latest copy that has it.
+  //
+  // The JIT compiler matches some other constructs wrong, see isRiskyInSafari in
+  // #translatePattern(). They only need the interpreter and a rewritten ^.
   //
   // Returns null when a pattern can't be split, so it has to be matched by
   // RegexInterpreter.
   static translate(ast, opts = {}, isForSafari = false) {
-    const {state, ...translated} = $.#translatePattern(ast, opts, false);
+    const {state, ...translated} = $.#translatePattern(ast, opts);
+    const splitsRepeats = state.variableRepeats > 1;
 
-    if (!isForSafari || state.variableRepeats < 2) return translated;
+    if (!isForSafari || (!splitsRepeats && !state.isRiskyInSafari)) {
+      return translated;
+    }
+
     if (state.repeatDepth > MAX_SPLIT_DEPTH) return null;
 
     const {state: safeState, ...safeTranslated} = $.#translatePattern(
       ast,
       opts,
-      true,
+      {isSafe: true, splitsRepeats: splitsRepeats},
     );
 
     if (safeState.hasSplitBackreference) return null;
 
-    // The JIT compiler matches lazy and {0,n} repeats of groups wrong, and
-    // splitting leaves such repeats behind. It refuses patterns with a
-    // lookbehind, so the empty one makes the interpreter run the pattern.
+    // The JIT compiler refuses patterns with a lookbehind, so the empty one makes
+    // the interpreter run the pattern. Split repeats need that too, since
+    // splitting leaves lazy and {0,n} repeats behind.
     //
     // WARNING: relies on Safari's JIT compiler not supporting lookbehinds.
     return {...safeTranslated, source: `(?<=)${safeTranslated.source}`};
@@ -247,7 +254,11 @@ export default class RegexTranslator {
   // Safari's engine drops match starts of patterns with a ^ in some places, so
   // the safe source has a lookbehind that means the same.
   static #subjectStart(context) {
-    return context.isSafe ? "(?<![^])" : "^";
+    if (context.isSafe) return "(?<![^])";
+
+    if (context.isRiskyStart) context.state.isRiskyInSafari = true;
+
+    return "^";
   }
 
   static #translateAnchor(node, context) {
@@ -260,7 +271,7 @@ export default class RegexTranslator {
       // end of the subject starts no line, so ^ doesn't match after it.
       case "lineStart":
         return context.multiline
-          ? `(?:${$.#subjectStart(context)}|(?<=${variant.lineStart})(?!$))`
+          ? `(?:${$.#subjectStart($.#withTopAlternationRisk(context))}|(?<=${variant.lineStart})(?!$))`
           : $.#subjectStart(context);
 
       // Without dollar_endonly, $ also matches before a final newline
@@ -299,7 +310,13 @@ export default class RegexTranslator {
   // absorbed into its number.
   static #translateAtomic(context, translateContent) {
     const jsNumber = ++context.state.jsGroupCount;
-    const source = translateContent({...context, isBackward: false});
+
+    const source = translateContent({
+      ...context,
+      isBackward: false,
+      isInLookahead: true,
+      isRiskyStart: true,
+    });
 
     return `(?=(${source}))(?:\\${jsNumber})`;
   }
@@ -396,6 +413,11 @@ export default class RegexTranslator {
       const source = $.#translateNode(item, itemContext);
 
       result += item.type === "alternation" ? `(?:${source})` : source;
+
+      // Start options match nothing, so a ^ after them still opens the pattern
+      if (item.type !== "startOption" && !itemContext.isRiskyStart) {
+        itemContext = {...itemContext, isRiskyStart: true};
+      }
     }
 
     return result;
@@ -404,6 +426,8 @@ export default class RegexTranslator {
   static #translateGroup(node, context) {
     const {earlierCopies, groupMapping, groupNumbers, splitGroups} =
       context.state;
+
+    if (context.isInLookahead) context.state.isRiskyInSafari = true;
 
     const jsNumber = ++context.state.jsGroupCount;
 
@@ -419,7 +443,10 @@ export default class RegexTranslator {
 
     if (node.name !== null) groupNumbers.set(node.name, node.number);
 
-    const content = $.#translateNode(node.content, context);
+    const content = $.#translateNode(
+      node.content,
+      $.#withTopAlternationRisk(context),
+    );
 
     // A copied group can't have a name, since JS allows a name only once
     return node.name !== null && !context.isSafe
@@ -438,8 +465,17 @@ export default class RegexTranslator {
   static #translateNode(node, context) {
     switch (node.type) {
       case "alternation":
+        // With three or more top-level branches, Safari's engine can skip a
+        // branch when a ^ opens any but the first
         return node.branches
-          .map((branch) => $.#translateNode(branch, context))
+          .map((branch, index) =>
+            $.#translateNode(
+              branch,
+              index > 0 && node.branches.length > 2
+                ? $.#withTopAlternationRisk(context)
+                : context,
+            ),
+          )
           .join("|");
 
       case "anchor":
@@ -477,6 +513,8 @@ export default class RegexTranslator {
         const content = $.#translateNode(node.content, {
           ...context,
           isBackward: node.direction === "behind",
+          isInLookahead: context.isInLookahead || node.direction === "ahead",
+          isRiskyStart: true,
         });
 
         const negation = node.negated ? "!" : "=";
@@ -498,14 +536,14 @@ export default class RegexTranslator {
       }
 
       case "nonCapturingGroup":
-        return `(?:${$.#translateNode(node.content, context)})`;
+        return `(?:${$.#translateNode(node.content, $.#withTopAlternationRisk(context))})`;
 
       // \N follows the newline convention like dot, but ignores dotall
       case "notNewline":
         return NEWLINE_VARIANTS[context.newline].dot;
 
       case "optionGroup":
-        return `(?:${$.#translateNode(node.content, applyOptionSetting(context, node))})`;
+        return `(?:${$.#translateNode(node.content, applyOptionSetting($.#withTopAlternationRisk(context), node))})`;
 
       // A standalone option setting has nothing left in its scope
       case "optionSetting":
@@ -533,9 +571,14 @@ export default class RegexTranslator {
   }
 
   // Translates the whole pattern, see translate(). With isSafe it gives the
-  // source for Safari, without the lookbehind in front. The result also has the
-  // state that the translation ends with.
-  static #translatePattern(ast, opts, isSafe) {
+  // source for Safari, without the lookbehind in front, and with splitsRepeats
+  // the repeats in it are split. The result also has the state that the
+  // translation ends with.
+  static #translatePattern(
+    ast,
+    opts,
+    {isSafe = false, splitsRepeats = false} = {},
+  ) {
     const settings = startOptionSettings(ast);
     const unicode = opts.unicode === true || settings.unicode === true;
 
@@ -550,8 +593,19 @@ export default class RegexTranslator {
       // groups like (?i:a|b) wrong or don't have them. So when the case mode
       // changes inside the pattern, the caseless parts are written out.
       expandsCase: caseless === null,
+      // Start options come in one concatenation with the alternation
+      hasTopAlternation:
+        ast.type === "alternation" ||
+        (ast.type === "concatenation" &&
+          ast.items.some((item) => item.type === "alternation")),
       // Whether JS reads the node backward, as in a lookbehind
       isBackward: false,
+      // Atomic groups and possessive repeats count, as they become lookaheads
+      isInLookahead: false,
+      // Whether Safari's engine can match wrong because of a ^ here. It's right
+      // about one that opens the pattern, its first top-level branch, or either
+      // of just two.
+      isRiskyStart: false,
       isSafe: isSafe,
       maxCodePoint: unicode ? 0x10ffff : 0xff,
       multiline: opts.multiline === true,
@@ -563,6 +617,10 @@ export default class RegexTranslator {
         // Numbers of the named groups, by name
         groupNumbers: new Map(),
         hasSplitBackreference: false,
+        // Whether Safari's engine can match the plain source wrong because of a
+        // repeat of a group that is lazy or has several optional rounds, like
+        // {0,2} or {2,4}, a capture in a lookahead, or a ^ in a risky place
+        isRiskyInSafari: false,
         jsGroupCount: 0,
         // How deep the repeats counted in variableRepeats are nested
         repeatDepth: 0,
@@ -573,6 +631,7 @@ export default class RegexTranslator {
         // once
         variableRepeats: 0,
       },
+      splitsRepeats: splitsRepeats,
       ungreedy: opts.ungreedy === true,
       unicode: unicode,
     };
@@ -614,12 +673,26 @@ export default class RegexTranslator {
 
     state.repeatDepth = 0;
 
-    const itemSource = $.#translateNode(node.item, context);
+    const itemContext = {...context, isRiskyStart: true};
+    const itemSource = $.#translateNode(node.item, itemContext);
 
     // The translated item is checked, since the translator adds groups of its
     // own, like the dot under the crlf newline
-    const isVariableRepeat =
-      itemSource.startsWith("(") && node.min >= 1 && node.min !== node.max;
+    const isGroup = itemSource.startsWith("(");
+
+    const isVariableRepeat = isGroup && node.min >= 1 && node.min !== node.max;
+
+    // The engine itself splits X{n,m} into X{n}X{0,m-n}
+    const optionalRounds = (node.max ?? Infinity) - node.min;
+
+    if (
+      isGroup &&
+      (isLazy
+        ? node.max !== 1 && optionalRounds > 0
+        : node.max !== null && optionalRounds > 1)
+    ) {
+      state.isRiskyInSafari = true;
+    }
 
     if (isVariableRepeat) {
       state.repeatDepth++;
@@ -628,8 +701,8 @@ export default class RegexTranslator {
 
     state.repeatDepth = Math.max(state.repeatDepth, outerDepth);
 
-    return isVariableRepeat && context.isSafe
-      ? $.#splitQuantifier(node, itemSource, lazySuffix, context)
+    return isVariableRepeat && context.splitsRepeats
+      ? $.#splitQuantifier(node, itemSource, lazySuffix, itemContext)
       : `${itemSource}${$.#quantifierBounds(node)}${lazySuffix}`;
   }
 
@@ -660,6 +733,14 @@ export default class RegexTranslator {
     const atoms = unicodePropertyAtoms(item.name, false);
 
     return item.negated ? atoms[0].replace("\\p", "\\P") : atoms.join("");
+  }
+
+  // Returns the context for a place where a ^ is risky in Safari only when the
+  // pattern has a top-level alternation, see isRiskyStart in #translatePattern().
+  static #withTopAlternationRisk(context) {
+    return context.hasTopAlternation && !context.isRiskyStart
+      ? {...context, isRiskyStart: true}
+      : context;
   }
 }
 

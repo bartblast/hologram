@@ -1222,7 +1222,7 @@ describe("RegexEngine", () => {
         const start = new RegExp(`${jsSource}|()`, stickyFlags);
         const startExec = start.exec.bind(start);
 
-        compiled.regexpCheck = new RegExp(`${jsSource}|(?![^])()`, flags);
+        compiled.regexpCheck = new RegExp(`(?:${jsSource}|(?![^])())`, flags);
         compiled.regexpStart = start;
         compiled.regexpSticky = new RegExp(jsSource, stickyFlags);
 
@@ -1311,6 +1311,23 @@ describe("RegexEngine", () => {
           assert.isNotNull(compiled.regexpCheck);
           assert.equal(compiled.regexpStart === null, expected === null);
         }
+      });
+
+      // A top-level alternative would make Safari's engine miss this match in the
+      // check, since the pattern has a ^. The engine of Node doesn't have that bug.
+      it("adds no top-level alternative to the check", () => {
+        const compiled = RegexCompiler.compile("(?:a|b)*$(?<=c)|^b");
+        sinon.stub(compiled.regexp, "exec").returns(null);
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "aac", {startPosition: 1}),
+          {start: 3, end: 3, captures: [null]},
+        );
+
+        assert.equal(
+          compiled.regexpCheck.source,
+          "(?:(?:a|b)*(?=\\n?$)(?<=c)|^b|(?![^])())",
+        );
       });
 
       it("returns null without trying each start when there is no match", () => {
@@ -1591,7 +1608,7 @@ describe("RegexEngine", () => {
 
         const jsSource = "(?<=)(?:(a)|b)(?:(a)|b)*(?:c)(?:c)*";
 
-        assert.equal(compiled.regexpCheck.source, `${jsSource}|(?![^])()`);
+        assert.equal(compiled.regexpCheck.source, `(?:${jsSource}|(?![^])())`);
         assert.equal(compiled.regexpStart.source, `${jsSource}|()`);
 
         assert.isNull(RegexEngine.match(compiled, "xab"));
@@ -1605,6 +1622,72 @@ describe("RegexEngine", () => {
           {start: 4, end: 7, captures: [null, null]},
         ]);
       });
+    });
+
+    describe("other patterns that Safari's engine gets wrong", () => {
+      beforeEach(() => setVendor("Apple Computer, Inc."));
+      afterEach(restoreVendor);
+
+      // The engine of Node doesn't have Safari's bugs, so these check that the safe
+      // source is the one that matches, and that its result is the server's
+      for (const {name, source, opts, jsSource, subject, runOpts, expected} of [
+        {
+          name: "a lazy repeat of a group",
+          source: "(?:a(?:ac)?)*?c",
+          jsSource: "(?<=)(?:a(?:ac)?)*?c",
+          subject: "aaca",
+          expected: {start: 0, end: 3, captures: [null]},
+        },
+        {
+          name: "a {0,n} repeat of a group",
+          source: "(?:[ab]?|bc){0,2}b",
+          jsSource: "(?<=)(?:[ab]?|bc){0,2}b",
+          subject: "bcab",
+          expected: {start: 0, end: 4, captures: [null]},
+        },
+        {
+          name: "a capture in a lookahead",
+          source: "(?=(b)*)a",
+          jsSource: "(?<=)(?=(b)*)a",
+          subject: "ba",
+          expected: {start: 1, end: 2, captures: [null, null]},
+        },
+        {
+          name: "an optional ^",
+          source: "(?:^)?a",
+          jsSource: "(?<=)(?:(?<![^]))?a",
+          subject: "ba",
+          expected: {start: 1, end: 2, captures: [null]},
+        },
+        {
+          name: "a multiline ^ in a top-level alternation",
+          source: "^|b",
+          opts: {multiline: true},
+          jsSource: "(?<=)(?:(?<![^])|(?<=\\n)(?!$))|b",
+          subject: "a\nb",
+          runOpts: {startPosition: 1},
+          expected: {start: 2, end: 2, captures: [null]},
+        },
+        {
+          name: "a ^ that opens a later one of three branches",
+          source: "(?<=\\$)\\d|^x|\\d+",
+          jsSource: "(?<=)(?<=\\$)\\d|(?<![^])x|\\d+",
+          subject: "$12",
+          expected: {start: 1, end: 2, captures: [null]},
+        },
+      ]) {
+        it(`matches ${name} like the server`, () => {
+          const compiled = RegexCompiler.compile(source, opts);
+
+          assert.equal(compiled.strategy, "native");
+          assert.equal(compiled.regexp.source, jsSource);
+
+          assert.deepEqual(
+            RegexEngine.match(compiled, subject, runOpts),
+            withSpans(expected),
+          );
+        });
+      }
     });
 
     it("doesn't match inside a surrogate pair on the native engine", () => {
