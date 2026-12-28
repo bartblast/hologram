@@ -528,7 +528,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   # pages and the broadcast callers) first, then the walk. Returns the call graph and the modules
   # the walk built.
   defp reach_cold(modules, roots, pausable_execution? \\ false) do
-    call_graph = %{reach_start(modules) | pausable_execution?: pausable_execution?}
+    call_graph = reach_start(modules, pausable_execution?)
     reach_build(call_graph, modules, roots)
 
     built_modules = build_reach(call_graph, &reach_build(call_graph, modules, &1))
@@ -623,7 +623,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   # The graph every module of the given ones builds, which the walk's graph must answer every
   # listing the same as.
   defp reach_full(modules, pausable_execution? \\ false) do
-    call_graph = %{reach_start(modules) | pausable_execution?: pausable_execution?}
+    call_graph = reach_start(modules, pausable_execution?)
     reach_build(call_graph, modules, Map.keys(modules))
     call_graph
   end
@@ -822,14 +822,19 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  # Starts an empty call graph for the given modules. It has an Erlang info PLT only when some of them
+  # Starts a call graph for the given modules that holds only the hand-kept edges and vertices, which the
+  # compile task adds before it walks the graph. It has an Erlang info PLT only when some of the modules
   # are Erlang modules, since with one the walks ask for every Erlang module they reach.
-  defp reach_start(modules) do
+  defp reach_start(modules, pausable_execution? \\ false) do
     module_info_plt = reach_module_info_plt(modules)
 
-    if Enum.all?(modules, fn {module, _definition} -> Reflection.alias?(module) end),
-      do: start(module_info_plt: module_info_plt),
-      else: start(erlang_info_plt: PLT.start(), module_info_plt: module_info_plt)
+    call_graph =
+      if Enum.all?(modules, fn {module, _definition} -> Reflection.alias?(module) end),
+        do: start(module_info_plt: module_info_plt),
+        else: start(erlang_info_plt: PLT.start(), module_info_plt: module_info_plt)
+
+    # Set before the edges are added, since some of them are only added with the setting on.
+    add_non_discoverable_edges(%{call_graph | pausable_execution?: pausable_execution?})
   end
 
   # A small app for the walk: a page whose template calls a protocol function and creates a TypeA
