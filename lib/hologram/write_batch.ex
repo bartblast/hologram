@@ -168,7 +168,8 @@ defmodule Hologram.WriteBatch do
          :ok <- check_clocks(envelope.writes, clock_allowance_ms) do
       apply_new_batch(envelope, raw, server_struct, record_actor_id, translation)
     else
-      {:rejected, _index, _reason} when translation != nil and translation.info.isolated? ->
+      {:rejected, _index, _reason}
+      when translation != nil and translation.info.ways not in [nil, %{}] ->
         :translate_fallback
 
       {:rejected, index, reason} ->
@@ -798,7 +799,7 @@ defmodule Hologram.WriteBatch do
     attempt = %{attempt | isolates?: false, unchanged: info.unchanged}
 
     cond do
-      info.isolated? ->
+      info.ways not in [nil, %{}] ->
         attempt
 
       attempt.settles? and info.settled != %{} ->
@@ -1299,7 +1300,7 @@ defmodule Hologram.WriteBatch do
         |> Map.update!(:writes, &put_settled(&1, translation))
         |> apply_batch(arrived, server_struct, translation, clock_allowance_ms)
 
-      _refused_or_invalid when translation != nil and translation.info.isolated? ->
+      _refused_or_invalid when translation != nil and translation.info.ways not in [nil, %{}] ->
         :translate_fallback
 
       {:invalid, message} ->
@@ -1806,7 +1807,6 @@ defmodule Hologram.WriteBatch do
     info = %{
       filled: recorded["filled"],
       holds: recorded["holds"],
-      isolated?: false,
       late_edits: [],
       leads: %{},
       logs_elsewhere?: recorded["logs_elsewhere"] == true,
@@ -1814,12 +1814,14 @@ defmodule Hologram.WriteBatch do
       made_for: %{},
       moved: recorded["moved"],
       names: recorded["names"],
+      next_ways: %{},
       positions: recorded["positions"],
       settled: recorded["settled"],
       superseded: recorded["superseded"],
       unchanged: recorded["unchanged"],
       untranslated_values: %{},
-      unwritten: recorded["unwritten"]
+      unwritten: recorded["unwritten"],
+      ways: nil
     }
 
     case recorded["data_model_digest"] == History.client_digest() &&
@@ -1889,7 +1891,6 @@ defmodule Hologram.WriteBatch do
         info = %{
           filled: %{},
           holds: %{},
-          isolated?: false,
           late_edits: [],
           leads: %{},
           logs_elsewhere?: false,
@@ -1897,12 +1898,14 @@ defmodule Hologram.WriteBatch do
           made_for: %{},
           moved: %{},
           names: %{},
+          next_ways: %{},
           positions: positions,
           settled: %{},
           superseded: %{},
           unchanged: %{},
           untranslated_values: %{},
-          unwritten: %{}
+          unwritten: %{},
+          ways: nil
         }
 
         remade =

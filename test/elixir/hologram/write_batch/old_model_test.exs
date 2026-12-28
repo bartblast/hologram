@@ -11161,6 +11161,140 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert translate.(long, []) == left_out
   end
 
+  # The values of the given field the given writes are rewritten with, nil for a write without one, and what the
+  # rewriting says of the ways they went.
+  defp translate_by_ways(writes, opts, field \\ "title") do
+    {:ok, steps} = History.steps_since(@old_client_digest)
+    points = fn -> History.points_since(@old_client_digest) end
+
+    {:ok, %{"writes" => translated}, info} =
+      writes
+      |> envelope()
+      |> Translation.translate(steps, nil, nil, fn -> [] end, points, opts)
+
+    {Enum.map(translated, & &1["new_data"][field]), info.ways, info.next_ways}
+  end
+
+  # Two creates of a visit, each with a title the oplog has for it.
+  defp logged_visit_creates do
+    for code <- ["N1", "S2"] do
+      stop = create_stop(%{label: code})
+      log_removal(Stop, stop.id, %{"code" => code})
+
+      visit_create(Entity.generate_id(), stop)
+    end
+  end
+
+  test "rewrites a write of an old batch from the way it's given, and the others as they were" do
+    stand_logged_stop_title()
+    writes = logged_visit_creates()
+
+    assert translate_by_ways(writes, []) ==
+             {["N1", "S2"], %{}, %{"0" => "settling", "1" => "settling"}}
+
+    assert translate_by_ways(writes, ways: %{"1" => "settling"}) ==
+             {["N1", "S2"], %{"1" => "settling"}, %{"0" => "settling", "1" => "log"}}
+
+    assert translate_by_ways(writes, ways: %{"1" => "log"}) ==
+             {["N1", nil], %{"1" => "log"}, %{"0" => "settling"}}
+  end
+
+  test "rewrites a write of an old batch the first way that goes without as much as the given one" do
+    stand_logged_stop_title()
+    writes = logged_visit_creates()
+
+    for name <- ["other_rows", "other_rows_and_settling"] do
+      assert translate_by_ways(writes, ways: %{"0" => name}) ==
+               {[nil, "S2"], %{"0" => "log"}, %{"1" => "settling"}}
+    end
+  end
+
+  test "rewrites a write of an old batch further down than the way it's given when it can't do with that" do
+    stand_logged(
+      Enum.concat(visit_base(), [visit_member(Stop, :code, :string, optional: true)]),
+      [
+        visit_member(Stop, :city, :string,
+          backfill: %Value{term: {:name, [:area, :code]}},
+          optional: true
+        ),
+        %{op: :delete_attribute, entity_type: Stop, name: :code}
+      ]
+    )
+
+    writes =
+      for code <- ["Longer than eight", "Oslo"] do
+        area = create_stop(%{label: "Area"})
+        log_removal(Stop, area.id, %{"code" => code})
+        new_data = %{"area_id" => area.id}
+
+        typed_write("create", Stop, Entity.generate_id(), new_data, stamp: stamp_ago(29))
+      end
+
+    assert translate_by_ways(writes, [ways: %{"0" => "settling"}], "city") ==
+             {[nil, "Oslo"], %{"0" => "log"}, %{"1" => "settling"}}
+  end
+
+  test "ignores a way of an old batch's write no way is called, or given to no write" do
+    stand_logged_stop_title()
+    writes = logged_visit_creates()
+
+    assert translate_by_ways(writes, ways: %{"0" => "nope", "2" => "log", "x" => "log"}) ==
+             translate_by_ways(writes, [])
+  end
+
+  test "ignores the ways given for an old batch rewritten as a whole" do
+    stand_logged_stop_title()
+
+    assert translate_by_ways(logged_visit_creates(), isolates?: false, ways: %{"1" => "log"}) ==
+             {["N1", "S2"], nil, %{}}
+  end
+
+  # An outdated update would land over a newer edit without the oplog.
+  test "offers no write of an old batch a way without the oplog when an update sets a deleted field" do
+    stand_logged_stop_title()
+
+    writes = [
+      stop_update(create_stop(%{label: "West"}), %{"code" => "W3"}) | logged_visit_creates()
+    ]
+
+    capture_log(fn ->
+      for {name, title, next} <- [
+            {"settling", "S2", %{"2" => "other_rows"}},
+            {"other_rows", nil, %{"2" => "other_rows_and_settling"}},
+            {"other_rows_and_settling", nil, %{}},
+            {"log", nil, %{}}
+          ] do
+        assert {titles, %{"2" => ^name} = ways, next_ways} =
+                 translate_by_ways(writes, ways: %{"2" => name})
+
+        assert map_size(ways) == 1
+        assert Enum.take(titles, -2) == ["N1", title]
+        assert next_ways == Map.merge(%{"0" => "settling", "1" => "settling"}, next)
+      end
+    end)
+  end
+
+  test "rewrites a write of an old batch no longer read from other rows' deleted fields the way it's given" do
+    stand_logged_stop_title()
+
+    writes = [
+      stop_update(create_stop(%{label: "West"}), %{"code" => "W3"}) | logged_visit_creates()
+    ]
+
+    capture_log(fn ->
+      for {name, ways} <- [
+            {"settling", %{"2" => "other_rows_and_settling"}},
+            {"other_rows", %{}}
+          ] do
+        assert {_titles, ^ways, next_ways} =
+                 translate_by_ways(writes, logs_elsewhere?: false, ways: %{"2" => name})
+
+        rest = Map.new(["0", "1", "2"] -- Map.keys(ways), &{&1, "other_rows_and_settling"})
+        assert next_ways == rest
+      end
+    end)
+  end
+
   # A stop's text `code`, which one file makes a number and the next one deletes, once it made the visits'
   # title from it, by way of a `tally`.
   defp stand_logged_number do
