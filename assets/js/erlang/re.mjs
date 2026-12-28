@@ -156,11 +156,7 @@ const Erlang_Re = {
 
     // Both forms of an exported pattern have a header of this size that starts
     // with these magic bytes
-    if (
-      !hasPrefix(header, "re-PCRE2") ||
-      Bitstring.byteCount(header) < 14 ||
-      !Type.isBinary(code)
-    ) {
+    if (!hasPrefix(header, "re-PCRE2") || Bitstring.byteCount(header) < 14) {
       raiseNotExported();
     }
 
@@ -191,14 +187,18 @@ const Erlang_Re = {
 
     const headerBytes = Bitstring.toBytes(header);
 
-    // The client's own form. These bytes are the version, which is never zero
-    // on a server.
+    // The client's own form. Byte 12 is the version of the header, which is never
+    // zero on a server.
     const isClientForm = headerBytes[12] === 0 && headerBytes[13] === 0;
 
-    // The header holds a checksum of the code, as the server's own does
+    // Every supported server writes this version
+    const isServerForm = headerBytes[12] === 1;
+
+    // The header holds a checksum of the code. With any other version neither is
+    // looked at, as on the server.
     if (
-      isClientForm &&
-      !Interpreter.isStrictlyEqual(header, ERTS.regex.clientHeader(code))
+      (isClientForm || isServerForm) &&
+      (!Type.isBinary(code) || !ERTS.regex.checksumMatches(header, code))
     ) {
       raiseNotExported();
     }

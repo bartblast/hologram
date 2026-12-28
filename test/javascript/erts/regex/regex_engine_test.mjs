@@ -202,6 +202,55 @@ describe("RegexEngine", () => {
     });
   });
 
+  describe("checksumMatches()", () => {
+    // CRC32's published check value for this text is 0xCBF43926
+    const code = Type.bitstring("123456789");
+
+    const headerOf = (...rest) =>
+      Bitstring.fromBytes([
+        ...[..."re-PCRE2"].map((char) => char.charCodeAt(0)),
+        ...rest,
+      ]);
+
+    it("returns true when the header holds the checksum of the code", () => {
+      const header = headerOf(0xcb, 0xf4, 0x39, 0x26, 1, 0);
+
+      assert.isTrue(RegexEngine.checksumMatches(header, code));
+    });
+
+    it("returns true when the checksum's highest bit is not set", () => {
+      // The CRC32 of "S2RP0001[0,[[26,1,null,"é"],[5,"d",0]]]"
+      const header = headerOf(37, 143, 149, 245, 0, 0);
+
+      assert.isTrue(
+        RegexEngine.checksumMatches(
+          header,
+          Type.bitstring('S2RP0001[0,[[26,1,null,"é"],[5,"d",0]]]'),
+        ),
+      );
+    });
+
+    it("returns false when any byte of the checksum differs", () => {
+      const checksum = [0xcb, 0xf4, 0x39, 0x26];
+
+      for (let index = 0; index < checksum.length; index++) {
+        const header = headerOf(
+          ...checksum.with(index, checksum[index] ^ 1),
+          1,
+          0,
+        );
+
+        assert.isFalse(RegexEngine.checksumMatches(header, code));
+      }
+    });
+
+    it("ignores the bytes after the checksum in a longer header", () => {
+      const header = headerOf(0xcb, 0xf4, 0x39, 0x26, 1, 0, 7, 8);
+
+      assert.isTrue(RegexEngine.checksumMatches(header, code));
+    });
+  });
+
   it("CLIENT_CODE_PREFIX", () => {
     assert.equal(RegexEngine.CLIENT_CODE_PREFIX, "S2RP0001");
   });

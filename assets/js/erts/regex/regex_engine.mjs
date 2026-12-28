@@ -115,6 +115,18 @@ export default class RegexEngine {
     return null;
   }
 
+  // Returns whether the boxed header of an exported pattern holds the checksum
+  // of its boxed code. Only the checksum's bytes are read, since a header can be
+  // longer than the known fields.
+  static checksumMatches(header, code) {
+    const bytes = Bitstring.toBytes(header);
+
+    const checksum =
+      (bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11];
+
+    return checksum === $.#crc32(Bitstring.toBytes(code));
+  }
+
   // Compares two JS strings by the byte order of their UTF-8 encodings,
   // usable directly as an Array sort comparator. Differs from the default
   // JS string order, which compares UTF-16 units and sorts astral code

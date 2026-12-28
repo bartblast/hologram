@@ -669,6 +669,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("é", re_pattern, []) == {:match, [{0, 2}]}
     end
 
+    test "imports the source of a pattern with an unknown header version without checking its code" do
+      header = <<"re-PCRE2", 0::32, 2, 0>>
+      re_pattern = :re.import({:re_exported_pattern, header, "ab", [:export], :abc})
+
+      assert :re.run("xab", re_pattern, []) == {:match, [{1, 2}]}
+    end
+
     test "raises ArgumentError on another node's pattern that doesn't compile" do
       tampered_patterns = [
         build_exported("(", [:export]),
@@ -731,6 +738,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     test "raises ArgumentError on tampered code blob" do
       {:ok, exported} = :re.compile("ab", [:export])
       tampered = :erlang.setelement(5, exported, <<1, 2, 3>>)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an exported regular expression"),
+                   fn -> :re.import(tampered) end
+    end
+
+    test "raises ArgumentError on another node's pattern with a wrong checksum" do
+      {:ok, exported} = :re.compile("ab", [:export])
+      <<"re-PCRE2", checksum::32, version::binary>> = elem(exported, 1)
+      header = <<"re-PCRE2", Bitwise.bxor(checksum, 1)::32, version::binary>>
+      tampered = :erlang.setelement(2, exported, header)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an exported regular expression"),
+                   fn -> :re.import(tampered) end
+    end
+
+    test "raises ArgumentError on another node's pattern with a code that isn't a binary" do
+      {:ok, exported} = :re.compile("ab", [:export])
+      tampered = :erlang.setelement(5, exported, :abc)
 
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an exported regular expression"),
