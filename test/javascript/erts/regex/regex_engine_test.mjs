@@ -998,6 +998,255 @@ describe("RegexEngine", () => {
       }).timeout(30_000);
     });
 
+    describe("when Safari's engine gives up", () => {
+      const navigatorDescriptor = Object.getOwnPropertyDescriptor(
+        globalThis,
+        "navigator",
+      );
+
+      const setVendor = (vendor) =>
+        Object.defineProperty(globalThis, "navigator", {
+          configurable: true,
+          value: {vendor: vendor},
+        });
+
+      // Returns a compiled entry with its regexps replaced by spies. A search gives
+      // up on every text, and a run at a single start gives up at the given starts.
+      const compileGivingUp = (source, opts = {}, startsGivenUp = []) => {
+        const compiled = RegexCompiler.compile(source, opts);
+        assert.equal(compiled.strategy, "native");
+
+        const {flags, source: jsSource} = compiled.regexp;
+        const stickyFlags = flags.replace("g", "y");
+
+        const start = new RegExp(`${jsSource}|()`, stickyFlags);
+        const startExec = start.exec.bind(start);
+
+        compiled.regexpCheck = new RegExp(`${jsSource}|(?![^])()`, flags);
+        compiled.regexpStart = start;
+        compiled.regexpSticky = new RegExp(jsSource, stickyFlags);
+
+        sinon.stub(compiled.regexp, "exec").returns(null);
+        sinon.stub(compiled.regexpSticky, "exec").returns(null);
+        sinon.spy(compiled.regexpCheck, "exec");
+
+        sinon
+          .stub(start, "exec")
+          .callsFake((subject) =>
+            startsGivenUp.includes(start.lastIndex) ? null : startExec(subject),
+          );
+
+        return compiled;
+      };
+
+      beforeEach(() => setVendor("Apple Computer, Inc."));
+
+      afterEach(() => {
+        if (navigatorDescriptor === undefined) {
+          delete globalThis.navigator;
+        } else {
+          Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+        }
+      });
+
+      it("matches on the interpreter at a start that the engine gives up on", () => {
+        const compiled = compileGivingUp("(a|c)*(d)?b", {}, [1]);
+
+        assert.deepEqual(RegexEngine.match(compiled, "xacb"), {
+          start: 1,
+          end: 4,
+          captures: [null, {start: 2, end: 3}, null],
+        });
+
+        sinon.assert.calledTwice(compiled.regexpStart.exec);
+      });
+
+      it("tries each start when the check gives up too", () => {
+        const compiled = compileGivingUp("(a|c)*b", {}, [1]);
+
+        compiled.regexpCheck.exec.restore();
+        const checkExec = sinon
+          .stub(compiled.regexpCheck, "exec")
+          .returns(null);
+
+        assert.deepEqual(RegexEngine.match(compiled, "xacb"), {
+          start: 1,
+          end: 4,
+          captures: [null, {start: 2, end: 3}],
+        });
+
+        sinon.assert.calledOnce(checkExec);
+      });
+
+      it("goes on to the next start when the interpreter finds no match", () => {
+        const compiled = compileGivingUp("(a|c)+b", {}, [0, 1]);
+
+        assert.deepEqual(RegexEngine.match(compiled, "aaxcb"), {
+          start: 3,
+          end: 5,
+          captures: [null, {start: 3, end: 4}],
+        });
+
+        sinon.assert.callCount(compiled.regexpStart.exec, 4);
+      });
+
+      it("matches natively at a later start when only the search gives up", () => {
+        const compiled = compileGivingUp("(x)?(a|c)+(b)");
+
+        assert.deepEqual(RegexEngine.match(compiled, "ddacb"), {
+          start: 2,
+          end: 5,
+          captures: [null, null, {start: 3, end: 4}, {start: 4, end: 5}],
+        });
+
+        sinon.assert.calledThrice(compiled.regexpStart.exec);
+      });
+
+      it("gives the same result from the regexps it builds as from the plain one", () => {
+        const source = "(a|c)+(b)\\2|(?<x>d)(e)?\\k<x>|f";
+
+        for (const subject of ["xacbb", "xdd", "xacbf", "", "xacb"]) {
+          const compiled = RegexCompiler.compile(source);
+          assert.equal(compiled.strategy, "native");
+
+          const expected = RegexEngine.match(compiled, subject);
+          assert.equal(expected === null, ["", "xacb"].includes(subject));
+
+          sinon.stub(compiled.regexp, "exec").returns(null);
+          assert.deepEqual(RegexEngine.match(compiled, subject), expected);
+
+          assert.isNotNull(compiled.regexpCheck);
+          assert.equal(compiled.regexpStart === null, expected === null);
+        }
+      });
+
+      it("returns null without trying each start when there is no match", () => {
+        const compiled = compileGivingUp("(a|c)+[bd]");
+
+        assert.isNull(RegexEngine.match(compiled, "xacac"));
+
+        sinon.assert.calledOnce(compiled.regexpCheck.exec);
+        sinon.assert.notCalled(compiled.regexpStart.exec);
+      });
+
+      it("tries only the start position when anchored", () => {
+        const compiled = compileGivingUp("(a|c)*b", {}, [0, 1]);
+
+        const matchAnchored = (startPosition) =>
+          RegexEngine.match(compiled, "xacb", {
+            anchored: true,
+            startPosition: startPosition,
+          });
+
+        assert.deepEqual(matchAnchored(1), {
+          start: 1,
+          end: 4,
+          captures: [null, {start: 2, end: 3}],
+        });
+
+        assert.isNull(matchAnchored(0));
+
+        sinon.assert.calledTwice(compiled.regexpStart.exec);
+        sinon.assert.notCalled(compiled.regexpCheck.exec);
+      });
+
+      it("keeps a start inside a surrogate pair skipped", () => {
+        const compiled = RegexCompiler.compile("(?<!b)(?:a|c)*", {
+          unicode: true,
+        });
+
+        assert.equal(compiled.strategy, "native");
+
+        const regexp = compiled.regexp;
+        const nativeExec = regexp.exec.bind(regexp);
+        const exec = sinon.stub(regexp, "exec");
+
+        // The first search matches between the halves of the emoji
+        exec.onFirstCall().callsFake(nativeExec);
+
+        exec.onSecondCall().callsFake(() => {
+          regexp.lastIndex = 0;
+          return null;
+        });
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "b😀ac", {startPosition: 1}),
+          {start: 3, end: 5, captures: [null]},
+        );
+
+        sinon.assert.calledTwice(exec);
+      });
+
+      it("skips a start inside a surrogate pair when trying each start", () => {
+        const compiled = compileGivingUp("(?<!b)(?:a|c)*", {unicode: true});
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "b😀ac", {startPosition: 1}),
+          {start: 3, end: 5, captures: [null]},
+        );
+      });
+
+      it("skips a start inside a CRLF when trying each start", () => {
+        const compiled = compileGivingUp("[^a](?:b|c)+", {newline: "crlf"});
+
+        assert.isNull(RegexEngine.match(compiled, "a\r\nb"));
+        assert.equal(RegexEngine.match(compiled, "a\r\nb b").start, 4);
+      });
+
+      it("matches only up to the first newline with firstline", () => {
+        const compiled = compileGivingUp("(a|c)+b", {}, [1]);
+        const runOpts = {firstline: true};
+
+        assert.deepEqual(RegexEngine.match(compiled, "xacb\n", runOpts), {
+          start: 1,
+          end: 4,
+          captures: [null, {start: 2, end: 3}],
+        });
+
+        assert.equal(RegexEngine.match(compiled, "x\nacb").start, 2);
+        assert.isNull(RegexEngine.match(compiled, "x\nacb", runOpts));
+      });
+
+      it("stops at a start that exceeds a limit in the interpreter", () => {
+        const compiled = compileGivingUp("(a+)+x|b", {}, [0]);
+
+        // A limit verb in the pattern or a limit option would skip the native engine
+        compiled.startOptionSettings.matchLimit = 50;
+
+        const subject = "a".repeat(20) + "b";
+
+        assert.isNull(RegexEngine.match(compiled, subject));
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, subject, {reportErrors: true}),
+          {limitError: "match_limit"},
+        );
+
+        sinon.assert.calledTwice(compiled.regexpStart.exec);
+      });
+
+      it("doesn't check a pattern without a repeated group", () => {
+        const compiled = compileGivingUp("(a)c+b");
+
+        assert.isNull(RegexEngine.match(compiled, "acb"));
+
+        sinon.assert.notCalled(compiled.regexpCheck.exec);
+        sinon.assert.notCalled(compiled.regexpStart.exec);
+      });
+
+      it("doesn't check in another browser", () => {
+        const compiled = compileGivingUp("(a|c)+b");
+
+        for (const vendor of ["Google Inc.", "", undefined]) {
+          setVendor(vendor);
+          assert.isNull(RegexEngine.match(compiled, "acb"));
+        }
+
+        sinon.assert.notCalled(compiled.regexpCheck.exec);
+        sinon.assert.notCalled(compiled.regexpStart.exec);
+      });
+    });
+
     it("doesn't match inside a surrogate pair on the native engine", () => {
       const compiled = RegexCompiler.compile("(?<!b)(?!b)", {unicode: true});
 
