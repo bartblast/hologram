@@ -18,6 +18,7 @@ describe("PortedFunctions", () => {
     "Elixir_Hologram_JS",
     "Elixir_Hologram_Router_Helpers",
     "Elixir_IO",
+    "Elixir_Inspect_Algebra",
     "Elixir_Kernel",
     "Elixir_Macro",
     "Elixir_Protocol_UndefinedError",

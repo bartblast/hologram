@@ -10089,6 +10089,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert {String, :trim, 1} in result
 
     assert {FunctionClauseError, :blame, 2} in result
+    assert {Inspect.Algebra, :format, 2} in result
 
     assert {Hologram.Auth, :has_role?, 2} in result
     assert {Hologram.Auth, :has_role?, 3} in result

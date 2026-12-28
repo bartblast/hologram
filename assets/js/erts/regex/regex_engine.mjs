@@ -207,7 +207,8 @@ export default class RegexEngine {
   // value RegexAstFormat reads, and its boxed :re compile options, where
   // :export is ignored. The entry keeps the JSON value, for the serializer.
   // Returns null when the options are not a proper list of valid compile
-  // options, or when the value is not a parsed pattern.
+  // options, when they hold never_utf for a pattern in UTF mode, or when the
+  // value is not a parsed pattern.
   static entryFromParsed(options, parsed) {
     const parsedOptions = $.parseCompileOptions(options);
 
@@ -225,10 +226,10 @@ export default class RegexEngine {
 
     const opts = parsedOptions.engineOpts;
 
-    if (
-      opts.never_utf !== true &&
-      (parsedOptions.unicodeOption || startOptionSettings(ast).unicode)
-    ) {
+    if (parsedOptions.unicodeOption || startOptionSettings(ast).unicode) {
+      // :re.compile/2 refuses never_utf with either of them
+      if (opts.never_utf) return null;
+
       opts.unicode = true;
     }
 

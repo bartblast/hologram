@@ -160,7 +160,8 @@ defmodule Hologram.Test.Differential do
           imports: [mfa],
           js: [String.t()],
           names: MapSet.t(),
-          removed_exports: [mfa]
+          removed_exports: [mfa],
+          struct_fields_js: String.t()
         }
 
   @type run :: %{

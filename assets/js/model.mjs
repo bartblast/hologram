@@ -403,7 +403,7 @@ export default class Model {
   // can say is "not an entity type THIS BUILD knows", which is the same divergence Entity.new
   // already carries.
   static isEntityType(type) {
-    return Boolean(globalThis.Hologram.sync?.model?.[type]);
+    return Boolean(Model.own(globalThis.Hologram.sync?.model ?? {}, type));
   }
 
   static entry(type) {

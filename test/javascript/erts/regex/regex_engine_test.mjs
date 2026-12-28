@@ -460,6 +460,22 @@ describe("RegexEngine", () => {
       );
     });
 
+    it("returns null on the never_utf option in UTF mode", () => {
+      assert.isNull(
+        RegexEngine.entryFromParsed(
+          Type.list([Type.atom("unicode"), Type.atom("never_utf")]),
+          parsedOf("a"),
+        ),
+      );
+
+      assert.isNull(
+        RegexEngine.entryFromParsed(
+          Type.list([Type.atom("never_utf")]),
+          parsedOf("(*UTF)a"),
+        ),
+      );
+    });
+
     it("returns null on a value that is not a parsed pattern", () => {
       assert.isNull(RegexEngine.entryFromParsed(Type.list(), [99]));
     });
