@@ -25,6 +25,7 @@ import {
 
 import {
   applyOptionSetting,
+  isFoundByServer,
   neededCharacterPosition,
   startOptionSettings,
 } from "./regex_options.mjs";
@@ -355,6 +356,18 @@ export default class RegexInterpreter {
       }
 
       if (matched) {
+        if (
+          !isFoundByServer(
+            settings,
+            subject,
+            start,
+            opts.anchored === true,
+            state.unicode,
+          )
+        ) {
+          return null;
+        }
+
         const captures = [null];
 
         for (let number = 1; number <= groupCount; number++) {

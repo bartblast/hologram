@@ -882,6 +882,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("abc", compiled, []) == :nomatch
     end
 
+    test "the anchored option at compile time finds a match that it misses at run time" do
+      pattern = "(?=a)(?:|b)A"
+
+      {:ok, anchored} = :re.compile(pattern, [:caseless, :anchored])
+      assert :re.run("ab", anchored) == {:match, [{0, 1}]}
+
+      assert :re.run("ab", pattern, [:caseless, :anchored]) == {:match, [{0, 1}]}
+
+      {:ok, not_anchored} = :re.compile(pattern, [:caseless])
+      assert :re.run("ab", not_anchored, [:anchored]) == :nomatch
+    end
+
     test "returns byte offsets with the unicode option" do
       assert :re.run("éb", "b", [:unicode]) == {:match, [{2, 1}]}
     end

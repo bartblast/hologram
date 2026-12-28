@@ -1027,6 +1027,90 @@ describe("RegexEngine", () => {
     ["native", {}],
     ["interpreted", {matchLimit: 1000}],
   ]) {
+    // PCRE2 misses these matches, see putLaterCharacter()
+    describe(`later character on the ${route} route`, () => {
+      const span = (source, subject, extraRunOpts = {}, opts = {}) => {
+        const compiled = RegexCompiler.compile(source, {
+          caseless: true,
+          ...opts,
+        });
+
+        assert.equal(compiled.strategy, "native");
+
+        const result = RegexEngine.match(compiled, subject, {
+          ...runOpts,
+          ...extraRunOpts,
+        });
+
+        return result === null ? null : [result.start, result.end];
+      };
+
+      it("misses a match when the letter doesn't come again", () => {
+        assert.isNull(span("(?=m)\\w*M", "m"));
+        assert.isNull(span("(?=a)b?A", "xa"));
+        assert.isNull(span("(?=a)b?A", "aba", {startPosition: 1}));
+      });
+
+      it("finds a match when the letter comes again", () => {
+        assert.deepEqual(span("(?=m)\\w*M", "mM"), [0, 2]);
+        assert.deepEqual(span("(?=a)b?A", "a a"), [0, 1]);
+      });
+
+      it("finds a match when PCRE2 looks for another letter", () => {
+        assert.deepEqual(span("(?=a)b?A(?=bc)", "abc"), [0, 1]);
+        assert.deepEqual(span("(?=a)b?As?", "a", {}, {unicode: true}), [0, 1]);
+      });
+
+      it("looks for any character when the pattern is compiled as anchored", () => {
+        const run = {anchored: true};
+
+        assert.isNull(span("(?=a)(?:|b)A", "ab", run));
+
+        assert.isNull(span("(?=a)(?:|b)A", "a", run, {anchored: true}));
+
+        assert.deepEqual(
+          span("(?=a)(?:|b)A", "a\n", run, {anchored: true}),
+          [0, 1],
+        );
+      });
+
+      it("looks for the letter only in the last 5,000 bytes of an anchored run", () => {
+        const anchored = {anchored: true};
+        const unicode = {unicode: true};
+
+        assert.isNull(span("(?=a)b?A", "a" + "x".repeat(4_998), anchored));
+
+        assert.deepEqual(
+          span("(?=a)b?A", "a" + "x".repeat(4_999), anchored),
+          [0, 1],
+        );
+
+        // é is 2 bytes with unicode and 1 byte without it
+        assert.isNull(span("(?=a)b?A", "a" + "é".repeat(2_500), anchored));
+
+        assert.isNull(
+          span("(?=a)b?A", "a" + "é".repeat(2_499), anchored, unicode),
+        );
+
+        assert.deepEqual(
+          span("(?=a)b?A", "a" + "é".repeat(2_500), anchored, unicode),
+          [0, 1],
+        );
+      });
+
+      it("looks for the letter only in the last 5,000,000 bytes of any other run", () => {
+        assert.isNull(span("(?=a)b?A", "a" + "x".repeat(4_999_998)));
+
+        assert.deepEqual(span("(?=a)b?A", "a" + "x".repeat(4_999_999)), [0, 1]);
+      });
+    });
+  }
+
+  // A match limit forces the interpreter
+  for (const [route, runOpts] of [
+    ["native", {}],
+    ["interpreted", {matchLimit: 1000}],
+  ]) {
     describe(`newlines at line and match starts on the ${route} route`, () => {
       const starts = (source, subject, opts, extraRunOpts = {}) =>
         RegexEngine.matchGlobal(RegexCompiler.compile(source, opts), subject, {
@@ -1519,7 +1603,7 @@ describe("RegexEngine", () => {
 
       assert.equal(kind, "anchored");
       assert.isTrue(acc.anchored);
-      assert.deepEqual(acc.engineOpts, {});
+      assert.deepEqual(acc.engineOpts, {anchored: true});
     });
 
     it("classifies firstline as compile and sets the firstline flag", () => {
@@ -1616,7 +1700,7 @@ describe("RegexEngine", () => {
 
       assert.deepEqual(RegexEngine.parseCompileOptions(options), {
         anchored: true,
-        engineOpts: {caseless: true},
+        engineOpts: {anchored: true, caseless: true},
         export: false,
         firstline: true,
         unicodeOption: true,

@@ -18,6 +18,7 @@ import {
 import RegexOffsetMap from "./regex_offset_map.mjs";
 import {
   applyOptionSetting,
+  isFoundByServer,
   neededCharacterPosition,
   startOptionSettings,
 } from "./regex_options.mjs";
@@ -316,6 +317,18 @@ export default class RegexEngine {
 
       if (jsMatch === null || jsMatch.index > maxStartPosition) return null;
 
+      if (
+        !isFoundByServer(
+          settings,
+          subject,
+          jsMatch.index,
+          anchored,
+          compiled.opts.unicode === true,
+        )
+      ) {
+        return null;
+      }
+
       const captures = [null];
 
       for (let number = 1; number <= compiled.groupMap.count; number++) {
@@ -487,6 +500,10 @@ export default class RegexEngine {
       switch (name) {
         case "anchored":
           acc.anchored = true;
+
+          // The compiler reads it too, and match() takes the run option instead
+          acc.engineOpts.anchored = true;
+
           return "anchored";
 
         case "bsr_anycrlf":
