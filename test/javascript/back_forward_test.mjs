@@ -1247,9 +1247,11 @@ describe("BackForward", () => {
 
         sinon.assert.calledOnce(fetchPageStub);
 
-        const [toParam, showPage] = fetchPageStub.firstCall.args;
+        const [toParam, showPage, _onNotPage, {pagePath}] =
+          fetchPageStub.firstCall.args;
 
         assert.deepStrictEqual(toParam, Type.tuple([pageModule, Type.map()]));
+        assert.equal(pagePath, ownUrl());
 
         const loadNewPageStub = sinon.stub(Navigation, "loadNewPage");
         const payload = {type: "page"};
@@ -4010,6 +4012,33 @@ describe("BackForward", () => {
         assert.deepStrictEqual(
           fetchPageStub.firstCall.args[0],
           Type.tuple([requestedPageModule, requestedPageParams]),
+        );
+      });
+
+      // The address bar keeps the URL the visitor asked for while the error page is shown.
+      it("asks for the requested page with the path in the address bar", async () => {
+        const originalUrl = window.location.href;
+        const endedPeriod = IdentityTracker.period;
+        IdentityTracker.observe("2.tag-2");
+
+        history.replaceState(history.state, "", "/requested/5?tab=files#top");
+
+        try {
+          seedSnapshot("history-error-page-10", {
+            identityPeriod: endedPeriod,
+            requestedPage: requestedPage,
+          });
+
+          await goTo("history-error-page-10");
+        } finally {
+          history.replaceState(history.state, "", originalUrl);
+        }
+
+        sinon.assert.calledOnce(fetchPageStub);
+
+        assert.equal(
+          fetchPageStub.firstCall.args[3].pagePath,
+          "/requested/5?tab=files#top",
         );
       });
 

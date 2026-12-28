@@ -209,10 +209,15 @@ export default class Client {
   //
   // The replica is named while writes of it are queued or kept on top of a page's answer, so that the
   // page says which of them its rows include (see DataLayer.queuedReplicaId).
+  //
+  // The page path is the one the address bar shows for the page. The request asks for the page by its
+  // module, so this is what tells the server the URL being visited. It goes spelled as the browser
+  // would request it, without the fragment.
   static buildPageRequestPayload(
     isPrefetch = false,
     switchNumber = null,
     lastGrant = null,
+    pagePath = null,
   ) {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
@@ -256,6 +261,15 @@ export default class Client {
       ]);
 
       entries.push(...$.#lastGrantEntries(lastGrant));
+    }
+
+    if (pagePath !== null) {
+      const {pathname, search} = new URL(pagePath, window.location.href);
+
+      entries.push([
+        Type.bitstring("page_path"),
+        Type.bitstring(`${pathname}${search}`),
+      ]);
     }
 
     return Type.map(entries);
@@ -355,7 +369,12 @@ export default class Client {
     toParam,
     onSuccess,
     onNotPage,
-    {isPrefetch = false, isTakenOver = () => false, previousClaim = null} = {},
+    {
+      isPrefetch = false,
+      isTakenOver = () => false,
+      pagePath = null,
+      previousClaim = null,
+    } = {},
   ) {
     let claimedSubReceipts, pageModule, queryString;
 
@@ -399,6 +418,7 @@ export default class Client {
             isPrefetch,
             switchNumber,
             App.subscriptionReceiptRegistry.lastGrantOf(claimedSubReceipts),
+            pagePath,
           ),
           "server",
         ),

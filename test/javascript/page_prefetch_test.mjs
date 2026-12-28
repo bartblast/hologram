@@ -661,7 +661,7 @@ describe("PagePrefetch", () => {
           module7,
           sinon.match.func,
           sinon.match.func,
-          {isTakenOver: sinon.match.func},
+          {isTakenOver: sinon.match.func, pagePath: pagePath},
         );
 
         sinon.assert.notCalled(loadNewPageStub);
@@ -807,7 +807,7 @@ describe("PagePrefetch", () => {
         module7,
         sinon.match.func,
         sinon.match.func,
-        {isTakenOver: sinon.match.func},
+        {isTakenOver: sinon.match.func, pagePath: pagePath},
       );
 
       sinon.assert.notCalled(loadNewPageStub);
@@ -1034,7 +1034,7 @@ describe("PagePrefetch", () => {
         module7,
         successCallbacks[0],
         sinon.match.func,
-        {isPrefetch: true},
+        {isPrefetch: true, pagePath: pagePath},
       );
 
       assert.equal(successCallbacks.length, 1);
@@ -1082,7 +1082,7 @@ describe("PagePrefetch", () => {
         module7,
         successCallbacks[0],
         sinon.match.func,
-        {isPrefetch: true},
+        {isPrefetch: true, pagePath: pagePath},
       );
 
       assert.equal(successCallbacks.length, 1);

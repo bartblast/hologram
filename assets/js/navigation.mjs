@@ -82,7 +82,7 @@ export default class Navigation {
 
         $.loadAfresh(navigation, pagePath);
       },
-      {isTakenOver},
+      {isTakenOver, pagePath},
     );
   }
 
@@ -270,7 +270,11 @@ export default class Navigation {
 
         $.loadAfresh(navigation, pagePath, historyEntryId !== null);
       },
-      {isTakenOver, previousClaim: payload.claimedSubReceipts ?? null},
+      {
+        isTakenOver,
+        pagePath,
+        previousClaim: payload.claimedSubReceipts ?? null,
+      },
     );
   }
 

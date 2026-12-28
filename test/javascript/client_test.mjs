@@ -1298,6 +1298,37 @@ describe("Client", () => {
 
       assert.deepStrictEqual(result, expected);
     });
+
+    describe("page path", () => {
+      const pagePathEntry = (pagePath) => {
+        const payload = Client.buildPageRequestPayload(
+          false,
+          null,
+          null,
+          pagePath,
+        );
+
+        return payload.data[Type.encodeMapKey(Type.bitstring("page_path"))];
+      };
+
+      it("is carried with its query string and without its fragment", () => {
+        assert.deepStrictEqual(pagePathEntry("/projects/5?tab=files#top"), [
+          Type.bitstring("page_path"),
+          Type.bitstring("/projects/5?tab=files"),
+        ]);
+      });
+
+      it("is spelled as the browser would request it", () => {
+        assert.deepStrictEqual(pagePathEntry("/projects/zażółć?tab=a b%26c"), [
+          Type.bitstring("page_path"),
+          Type.bitstring("/projects/za%C5%BC%C3%B3%C5%82%C4%87?tab=a%20b%26c"),
+        ]);
+      });
+
+      it("is left out when not given", () => {
+        assert.isUndefined(pagePathEntry(null));
+      });
+    });
   });
 
   describe("connect()", () => {
@@ -1640,6 +1671,21 @@ describe("Client", () => {
 
       assert.equal(fetchStub.firstCall.args[1].body, expectedBody);
       assert.isTrue(onSuccessStub.firstCall.args[0].isPrefetched);
+    });
+
+    it("names the page path it is given in the request", async () => {
+      sinon
+        .stub(globalThis, "fetch")
+        .resolves(pageDataResponse({type: "page"}));
+
+      const buildPayloadSpy = sinon.spy(Client, "buildPageRequestPayload");
+
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        pagePath: "/my-page?x=1",
+      });
+
+      sinon.assert.calledOnce(buildPayloadSpy);
+      assert.equal(buildPayloadSpy.firstCall.args[3], "/my-page?x=1");
     });
 
     it("takes no switch number for a prefetch", async () => {

@@ -136,6 +136,8 @@ describe("Navigation", () => {
         Type.tuple([module7, Type.map()]),
       );
 
+      assert.equal(fetchPageStub.firstCall.args[3].pagePath, "/target");
+
       sinon.assert.calledOnceWithExactly(
         loadNewPageStub,
         "/target",
@@ -236,6 +238,7 @@ describe("Navigation", () => {
       assert.equal(Navigation.count, count + 1);
       sinon.assert.calledOnce(fetchPageStub);
       assert.strictEqual(fetchPageStub.firstCall.args[0], module7);
+      assert.equal(fetchPageStub.firstCall.args[3].pagePath, pagePath);
     });
 
     it("loads the page the server answers with, under its path", async () => {
@@ -625,9 +628,10 @@ describe("Navigation", () => {
         return null;
       });
 
-      await Navigation.loadNewPage("/clicked", redirectTo("/target"));
+      await Navigation.loadNewPage("/clicked", redirectTo("/target?x=1"));
 
       sinon.assert.calledOnce(fetchPageStub);
+      assert.equal(fetchPageStub.firstCall.args[3].pagePath, "/target?x=1");
     });
 
     // A redirect can point at a page that redirects again, and a cycle would otherwise fetch
@@ -1273,6 +1277,7 @@ describe("Navigation", () => {
 
         sinon.assert.calledOnce(fetchPageStub);
         assert.strictEqual(fetchPageStub.firstCall.args[0], fetchedPage);
+        assert.equal(fetchPageStub.firstCall.args[3].pagePath, "/target");
         assert.deepStrictEqual(assignedUrls, []);
         sinon.assert.notCalled(reloadStub);
         assert.deepStrictEqual(frames, []);

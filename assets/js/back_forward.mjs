@@ -743,7 +743,7 @@ export default class BackForward {
 
           Navigation.loadAfresh(navigation, null);
         },
-        {isTakenOver: isSuperseded, previousClaim},
+        {isTakenOver: isSuperseded, pagePath, previousClaim},
       );
     } catch (error) {
       // The mount that would have closed this transition is never going to run.

@@ -175,8 +175,11 @@ export default class PagePrefetch {
 
       // The click sets its navigation after the fetch starts, so it is read when asked for.
       const fetchOpts = isPrefetch
-        ? {isPrefetch: true}
-        : {isTakenOver: () => Navigation.isTakenOver(mapValue.navigation)};
+        ? {isPrefetch: true, pagePath}
+        : {
+            isTakenOver: () => Navigation.isTakenOver(mapValue.navigation),
+            pagePath,
+          };
 
       // A prefetch keeps whatever the server described, a page or a redirect, and acts on it only
       // once the user commits to going there - following a redirect on hover would fetch pages
