@@ -1261,4 +1261,11 @@ defmodule Hologram.Compiler.OtpChildrenTest do
       assert arities("MyPage", ":init", "[x, y, z | args]") == Enum.to_list(4..8)
     end
   end
+
+  test "start_name?/1" do
+    assert start_name?(:start)
+    assert start_name?(:start_link)
+    refute start_name?(:restart)
+    refute start_name?(:run)
+  end
 end

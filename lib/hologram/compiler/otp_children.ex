@@ -73,6 +73,9 @@ defmodule Hologram.Compiler.OtpChildren do
   #     child(mod: MyServer, fun: :start_link, args: [x])
   #
   # Nor are children that a match takes out of a tuple, like in {a, b} = {A, B}.
+  #
+  # Hologram.Compiler.LibraryIR keeps only the functions whose code can hold what is found here, so
+  # finding something new may need a change there.
 
   import Hologram.Compiler.MFARunners, only: [is_mfa_runner: 3]
 
@@ -259,6 +262,17 @@ defmodule Hologram.Compiler.OtpChildren do
       %IR.ListType{} -> [min_arity | tl(arities) -- server_only_arities]
       _not_written_out -> arities -- server_only_arities
     end
+  end
+
+  @doc """
+  Whether the given function name is one that start functions have, like `start_link` or
+  `start_monitor`.
+  """
+  @spec start_name?(atom) :: boolean
+  def start_name?(function) do
+    function
+    |> Atom.to_string()
+    |> String.starts_with?("start")
   end
 
   defp add_child(vertices, mfa, args) do
@@ -642,13 +656,6 @@ defmodule Hologram.Compiler.OtpChildren do
        do: [{module, function, front_args + length(args)}]
 
   defp start_call_vertices(_not_written_out, _place), do: []
-
-  # Whether the given function has a name that start functions have, like start_link or start_monitor.
-  defp start_name?(function) do
-    function
-    |> Atom.to_string()
-    |> String.starts_with?("start")
-  end
 
   # The server that a start function starts, when it's written out. When no function with the written
   # arity starts one, the supervisor adds the missing args, which are taken to come after the written
