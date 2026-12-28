@@ -18,6 +18,7 @@ describe("PortedFunctions", () => {
     "Elixir_Hologram_Router_Helpers",
     "Elixir_IO",
     "Elixir_Kernel",
+    "Elixir_Module_ParallelChecker",
     "Elixir_Protocol_UndefinedError",
     "Elixir_String",
     "Elixir_String_Tokenizer",

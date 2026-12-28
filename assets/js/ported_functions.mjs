@@ -9,6 +9,7 @@ import ManuallyPortedElixirHologramJS from "./elixir/hologram/js.mjs";
 import ManuallyPortedElixirHologramRouterHelpers from "./elixir/hologram/router/helpers.mjs";
 import ManuallyPortedElixirIO from "./elixir/io.mjs";
 import ManuallyPortedElixirKernel from "./elixir/kernel.mjs";
+import ManuallyPortedElixirModuleParallelChecker from "./elixir/module/parallel_checker.mjs";
 import ManuallyPortedElixirProtocolUndefinedError from "./elixir/protocol/undefined_error.mjs";
 import ManuallyPortedElixirString from "./elixir/string.mjs";
 import ManuallyPortedElixirStringTokenizer from "./elixir/string/tokenizer.mjs";
@@ -185,6 +186,13 @@ export default class PortedFunctions {
       "inspect/2",
       "public",
       ManuallyPortedElixirKernel["inspect/2"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "Module.ParallelChecker",
+      "verify/1",
+      "public",
+      ManuallyPortedElixirModuleParallelChecker["verify/1"],
     );
 
     Interpreter.defineManuallyPortedFunction(

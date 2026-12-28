@@ -215,6 +215,17 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     assert compiler_modules == []
   end
 
+  # Elixir's Module.ParallelChecker.verify/1 leads to the type checker, which is large.
+  test "Code.eval_string/1 is reached without Elixir's type checker" do
+    checker_modules = [Module.ParallelChecker, Module.Types]
+
+    reached_mfas =
+      reached_mfas([{Code, :eval_string, 1}], elixir_modules: [Code | checker_modules])
+
+    assert Enum.filter(reached_mfas, &(elem(&1, 0) in [:beam_lib | checker_modules])) ==
+             [{Module.ParallelChecker, :verify, 1}]
+  end
+
   # The functions run in elixir_config, and add handlers to erl_signal_server. On the BEAM the signals
   # are untrapped at the end of each function, so the test VM stays as it was.
   describe "System.trap_signal/2,3 and System.untrap_signal/2" do

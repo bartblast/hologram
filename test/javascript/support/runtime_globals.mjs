@@ -9,6 +9,7 @@ import Elixir_Code from "../../../assets/js/elixir/code.mjs";
 import Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
 import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
 import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
+import Elixir_Module_ParallelChecker from "../../../assets/js/elixir/module/parallel_checker.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Application from "../../../assets/js/erlang/application.mjs";
 import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
@@ -912,6 +913,11 @@ export function defineRuntimeGlobals() {
   defineGlobalModule(
     "Elixir_MatchError",
     defineElixirTermErrorModule("no match of right hand side value:"),
+  );
+
+  defineGlobalModule(
+    "Elixir_Module_ParallelChecker",
+    Elixir_Module_ParallelChecker,
   );
 
   defineGlobalModule("Elixir_String_Chars", defineElixirStringCharsModule());
