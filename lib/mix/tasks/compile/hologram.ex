@@ -71,7 +71,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   ## Build dir
 
-  A compile leaves ten files in the build dir, so that the first compile in the next VM (the next
+  A compile leaves eleven files in the build dir, so that the first compile in the next VM (the next
   `mix` command, say) reuses what this one built, and the running app reads what it derived:
 
     * the call graph dump and the module info dump - the before picture: the graph of what the
@@ -99,6 +99,9 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     * the index needs dump - the access needs of the statements the server runs, which the database
       converges its indexes to (see `Hologram.DB.IndexPlan.plan/2`).
+
+    * the write batch limit file - the write batch limit the runtime bundle carries, which the app
+      checks at boot against the one the server reads.
 
     * the build env file - the name of the Mix env the app was built in, which `Hologram.env/0`
       reads where Mix can't tell it, like in a release. Every invocation but a language server's
@@ -407,7 +410,8 @@ defmodule Mix.Tasks.Compile.Hologram do
           %{
             before_picture_pending?: before_picture_pending?,
             call_graph_dump_path: call_graph_dump_path,
-            compile_state_dump_path: compile_state_dump_path
+            compile_state_dump_path: compile_state_dump_path,
+            module_info_plt_dump_path: module_info_plt_dump_path
           },
           sup
         )
@@ -1877,19 +1881,37 @@ defmodule Mix.Tasks.Compile.Hologram do
     PLT.stop(chunk_registry_plt)
   end
 
-  # Whether the dumps the data layer derivation writes are in the build dir.
-  defp data_layer_dumps_exist?(opts) do
-    dump_file_names = [
-      Reflection.index_needs_plt_dump_file_name(),
-      Reflection.page_types_plt_dump_file_name(),
-      Reflection.queries_plt_dump_file_name()
+  # Whether the files the app's boot reads are in the build dir. The call graph dump and the compile
+  # state dump are not among them: only a compile reads those.
+  defp boot_dumps_exist?(opts) do
+    file_names = [
+      Reflection.chunk_registry_plt_dump_file_name(),
+      Reflection.max_write_batch_size_file_name(),
+      Reflection.module_info_plt_dump_file_name(),
+      Reflection.page_digest_plt_dump_file_name()
     ]
 
-    Enum.all?(dump_file_names, fn dump_file_name ->
+    build_files_exist?(file_names, opts) and data_layer_dumps_exist?(opts)
+  end
+
+  defp build_files_exist?(file_names, opts) do
+    Enum.all?(file_names, fn file_name ->
       opts[:build_dir]
-      |> Path.join(dump_file_name)
+      |> Path.join(file_name)
       |> File.exists?()
     end)
+  end
+
+  # Whether the dumps the data layer derivation writes are in the build dir.
+  defp data_layer_dumps_exist?(opts) do
+    build_files_exist?(
+      [
+        Reflection.index_needs_plt_dump_file_name(),
+        Reflection.page_types_plt_dump_file_name(),
+        Reflection.queries_plt_dump_file_name()
+      ],
+      opts
+    )
   end
 
   # The modules whose edit can move what is read of a page through the implementations it can enter,
@@ -2546,9 +2568,10 @@ defmodule Mix.Tasks.Compile.Hologram do
   # Hologram.Compiler.CompileInputs), and it can tell before it loads anything. A later run in the
   # same VM does not consult the record, whether it follows a compile or a run that found nothing
   # changed: the record can be another OS process's since, whose modules this VM still runs the old
-  # code of until a compile unloads them (see unload_replaced_modules/3). The data layer's dumps
-  # have to stand too: the record names the static files, not the dumps the boot reads, and a
-  # missing one is written again only by a compile.
+  # code of until a compile unloads them (see unload_replaced_modules/3). The files the boot reads
+  # have to stand too: the record names the static files, not these, and a missing one is written
+  # again only by a compile. A record is written only by a compile that built everything, so each of
+  # them was there with it, the write batch limit file included.
   defp nothing_changed?(opts) do
     if opts[:first_compile?] do
       record =
@@ -2556,7 +2579,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Path.join(Reflection.compile_inputs_dump_file_name())
         |> CompileInputs.load()
 
-      record != nil and CompileInputs.unchanged?(record, opts) and data_layer_dumps_exist?(opts)
+      record != nil and CompileInputs.unchanged?(record, opts) and boot_dumps_exist?(opts)
     else
       false
     end
@@ -3261,15 +3284,19 @@ defmodule Mix.Tasks.Compile.Hologram do
       # The two dumps are one before picture, and the graph dump is never written without the module
       # info dump, so a module info dump without a graph dump is not a before picture: diffing
       # against it would report no changes and leave the empty graph with nothing to patch. Neither
-      # is a graph dump of another dump version or of the other pausable execution setting, which
-      # the graph does not load (see CallGraph.load/2). Without a graph dump every module counts as
-      # added, of which the pages and the broadcast callers are patched in, and the graph is grown
-      # from them (see Hologram.Compiler.build_reach!/2). Nor are the dumps while a compile that
-      # stopped writing them left the before picture marker (see compile/1): the graph can be from
-      # an edit the infos are from before.
+      # is a graph dump whose module info dump was deleted: diffing against no infos would report no
+      # module as removed, and the graph would keep the vertices and edges of the modules deleted
+      # since the dump (see CallGraph.patch/2). Neither is a graph dump of another dump version or of
+      # the other pausable execution setting, which the graph does not load (see CallGraph.load/2).
+      # Without a graph dump every module counts as added, of which the pages and the broadcast
+      # callers are patched in, and the graph is grown from them (see
+      # Hologram.Compiler.build_reach!/2). Nor are the dumps while a compile that stopped writing
+      # them left the before picture marker (see compile/1): the graph can be from an edit the infos
+      # are from before.
       {module_info_plt, dump_stamp} =
         with false <- paths.before_picture_pending?,
              true <- File.exists?(paths.call_graph_dump_path),
+             true <- File.exists?(paths.module_info_plt_dump_path),
              :ok <- CallGraph.load(cache.call_graph, paths.call_graph_dump_path) do
           # The after picture of the compile that wrote the before picture: the bundles it left and
           # what they were built from. Its page states are trusted only against the diff of these

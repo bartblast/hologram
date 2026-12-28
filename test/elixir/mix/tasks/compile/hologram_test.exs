@@ -9596,7 +9596,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     for dump_file_name <- [
+          Reflection.chunk_registry_plt_dump_file_name(),
           Reflection.index_needs_plt_dump_file_name(),
+          Reflection.max_write_batch_size_file_name(),
+          Reflection.module_info_plt_dump_file_name(),
+          Reflection.page_digest_plt_dump_file_name(),
           Reflection.page_types_plt_dump_file_name(),
           Reflection.queries_plt_dump_file_name()
         ] do
@@ -9607,6 +9611,27 @@ defmodule Mix.Tasks.Compile.HologramTest do
         assert run(opts) == :ok
         assert File.exists?(dump_path)
       end
+    end
+
+    # The call graph dump alone is no before picture: nothing says which modules it's in line with.
+    test "a new VM whose module info dump is gone starts cold", %{opts: opts} do
+      list_bundle_names = fn ->
+        opts[:static_dir]
+        |> File.ls!()
+        |> Enum.sort()
+      end
+
+      bundle_names = list_bundle_names.()
+
+      opts[:build_dir]
+      |> Path.join(Reflection.module_info_plt_dump_file_name())
+      |> File.rm!()
+
+      assert count_calls({CallGraph, :load, 2}, fn ->
+               assert run(opts) == :ok
+             end) == 0
+
+      assert list_bundle_names.() == bundle_names
     end
 
     test "a new VM with no record compiles", %{opts: opts} do
