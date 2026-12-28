@@ -24,7 +24,7 @@ defmodule HologramFeatureTests.ServerOnlyTest do
     |> visit(PoliciesPage)
     |> assert_text(css("#documents"), "public_document")
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/policies")
+    html = fetch_html("/policies")
 
     assert String.contains?(html, "syncRows")
     assert String.contains?(html, "public_document")
@@ -38,7 +38,7 @@ defmodule HologramFeatureTests.ServerOnlyTest do
     |> Document.new()
     |> DB.create!()
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/server-only-html")
+    html = fetch_html("/server-only-html")
 
     refute String.contains?(html, "api_token_8wQ3")
 
@@ -60,7 +60,7 @@ defmodule HologramFeatureTests.ServerOnlyTest do
     |> Document.new()
     |> DB.create!()
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/server-only-html")
+    html = fetch_html("/server-only-html")
 
     refute String.contains?(html, "default-value-kept-on-server")
 

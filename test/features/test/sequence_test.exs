@@ -8,6 +8,7 @@ defmodule HologramFeatureTests.SequenceTest do
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.DB.Instance
   alias Hologram.DB.Mapper
   alias Hologram.Query
   alias Hologram.Sync.Dispatcher
@@ -279,24 +280,18 @@ defmodule HologramFeatureTests.SequenceTest do
     assert {:ok, :ok} = Task.await(task)
   end
 
-  # Holds the node's published limit at 0, as a node that just restarted has it, until the test
-  # ends. The dispatcher is suspended first, so it doesn't publish over it, and the limit is read
-  # after, so it is the last one the dispatcher published. On exit the limit goes back before the
-  # dispatcher resumes, since it only publishes above what it thinks it published.
+  # Holds the published limit of the test's database at 0, as a node that just restarted has it,
+  # until the test ends. The dispatcher is suspended first, so it doesn't publish over it. The limit
+  # goes with the database, so on exit only the dispatcher resumes, to stop in order.
   defp put_published_limit_behind do
     [dispatcher] =
       for {Dispatcher, pid, _type, _modules} <-
-            Supervisor.which_children(Hologram.Sync.Supervisor),
+            Supervisor.which_children(Instance.current!().sync_supervisor),
           do: pid
 
     :sys.suspend(dispatcher)
 
-    published = FinalSeq.published()
-
-    on_exit(fn ->
-      FinalSeq.publish(published)
-      :sys.resume(dispatcher)
-    end)
+    on_exit(fn -> :sys.resume(dispatcher) end)
 
     FinalSeq.publish(0)
   end

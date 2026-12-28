@@ -18,6 +18,7 @@ defmodule HologramFeatureTests.Helpers do
   alias Hologram.Sync.ReadEdge
   alias Hologram.Sync.Session
   alias Hologram.Test.FeatureHelpers
+  alias Hologram.Test.RequestToken
   alias HologramFeatureTests.Entities.Account
   alias HologramFeatureTests.Entities.Album
   alias HologramFeatureTests.Entities.Badge
@@ -597,8 +598,8 @@ defmodule HologramFeatureTests.Helpers do
   that leans on what the server tells the browser about rows the test wrote since its first visit.
 
   The server's read edge stays below a Hologram save that holds a serial until that save ends, so a
-  save left open on the app's database, like one a test holds, holds the edge back. Such a test
-  then fails in one of two ways.
+  save the test holds open holds the edge back. A test that goes on before the edge is past its
+  changes can fail in one of two ways.
 
   The place a session starts from is the dispatcher's read edge when it starts, so it can be below
   the test's changes. Below the log's oldest change it reads as one from before the log, and a
@@ -1353,6 +1354,22 @@ defmodule HologramFeatureTests.Helpers do
     """
 
     Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Returns the HTML the server renders for the given path, fetched without a browser. The request
+  carries the marker of the calling process's test, so it reads the test's database.
+  """
+  @spec fetch_html(String.t()) :: String.t()
+  def fetch_html(path) do
+    user_agent = RequestToken.put("", Instance.current!().id)
+
+    %HTTPoison.Response{body: html, status_code: status} =
+      HTTPoison.get!(http_url() <> path, [{"user-agent", user_agent}])
+
+    assert status == 200, "Expected status 200 for #{path}, got #{status}: #{html}"
+
+    html
   end
 
   @doc """

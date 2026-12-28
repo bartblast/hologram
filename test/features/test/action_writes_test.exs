@@ -30,6 +30,20 @@ defmodule HologramFeatureTests.ActionWritesTest do
     end)
   end
 
+  # The todo is on the server before its later writes are, so its title says whether they landed.
+  defp await_server_todo_title(expected_title) do
+    Enum.reduce_while(1..100, [], fn _attempt, _acc ->
+      todos = DB.read(Todo)
+
+      if Enum.map(todos, & &1.title) == [expected_title] do
+        {:halt, todos}
+      else
+        Process.sleep(50)
+        {:cont, todos}
+      end
+    end)
+  end
+
   defp page_replica_id(session) do
     script_result(session, "return globalThis.Hologram.replicaId;")
   end
@@ -286,7 +300,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     |> assert_text(css("#result"), "renamed_beta")
     |> assert_text(css("#todos"), "beta 1")
 
-    assert [%Todo{title: "beta", votes: 1}] = await_server_todos(1)
+    assert [%Todo{title: "beta", votes: 1}] = await_server_todo_title("beta")
   end
 
   feature "deletes a row", %{session: session} do
