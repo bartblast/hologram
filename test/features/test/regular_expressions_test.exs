@@ -52,6 +52,16 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> assert_text(css("#result"), inspect(["iij"]))
   end
 
+  feature "inline case changes", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='inline case changes']"))
+    |> assert_text(
+      css("#result"),
+      inspect([["FOO"], [".JPG", "JPG"], ["xB", "B"], ["a"]])
+    )
+  end
+
   feature "match operator", %{session: session} do
     session
     |> visit(RegularExpressionsPage)
