@@ -14,7 +14,7 @@ defmodule Hologram.Compiler.JsCodeTest do
     defstruct [:b, :c, a: 1]
   end
 
-  defmodule ExceptionFixture do
+  defmodule FixtureError do
     @moduledoc false
 
     defexception [:message, :detail]
@@ -526,8 +526,8 @@ defmodule Hologram.Compiler.JsCodeTest do
     end
 
     test "registers the __exception__ field of an exception" do
-      assert encode_struct_fields_registration([ExceptionFixture]) ==
-               ~s/ERTS.registerStructFields({"Hologram.Compiler.JsCodeTest.ExceptionFixture": ["__exception__", "message", "detail"]});/
+      assert encode_struct_fields_registration([FixtureError]) ==
+               ~s/ERTS.registerStructFields({"Hologram.Compiler.JsCodeTest.FixtureError": ["__exception__", "message", "detail"]});/
     end
 
     test "sorts the modules" do
