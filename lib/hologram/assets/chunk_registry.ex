@@ -79,15 +79,32 @@ defmodule Hologram.Assets.ChunkRegistry do
   end
 
   @doc """
-  Returns the digests of the chunks the struct types the given term names need (see
-  `named_modules/1`), each once, sorted: the types of the structs it holds, and the types it holds
-  the module of, with which client code can build a struct of the type.
+  Returns the digests of the chunks the given term needs on the client, each once, sorted:
+
+    * the chunks of the struct types it names (see `named_modules/1`): the types of the structs it
+      holds, and the types it holds the module of, with which client code can build a struct of the
+      type
+
+    * the chunks of the `blame/2` of the exception types it names, since client code can blame an
+      exception it was sent, or one it built from the module
+
+    * the chunks of the `exception/1` of the exception types it holds the module of as a value, with
+      which client code can raise a new exception. A struct alone doesn't bring them, since it can be
+      raised again without `exception/1`.
+
+  The chunks of a callback leave out what the type's own chunks hold (see
+  `Hologram.Compiler.build_chunk_registry_plt/4`), and always come together with them here.
   """
   @spec lookup_term(term) :: [String.t()]
   def lookup_term(term) do
-    term
-    |> named_modules()
-    |> Enum.flat_map(&lookup_type/1)
+    {named_modules, held_modules} = collect_modules(term, {MapSet.new(), MapSet.new()})
+
+    named_keys = Enum.flat_map(named_modules, &[{:type, &1}, {:blame, &1}])
+    held_keys = Enum.map(held_modules, &{:exception, &1})
+
+    named_keys
+    |> Enum.concat(held_keys)
+    |> Enum.flat_map(&lookup_digests/1)
     |> Enum.uniq()
     |> Enum.sort()
   end
@@ -98,12 +115,7 @@ defmodule Hologram.Assets.ChunkRegistry do
   """
   @spec lookup_type(module) :: [String.t()]
   def lookup_type(type) do
-    plt = plt(impl().ets_table_name())
-
-    case PLT.get(plt, {:type, type}) do
-      {:ok, digests} -> digests
-      :error -> []
-    end
+    lookup_digests({:type, type})
   end
 
   @doc """
@@ -117,7 +129,9 @@ defmodule Hologram.Assets.ChunkRegistry do
   """
   @spec named_modules(term) :: MapSet.t(module)
   def named_modules(term) do
-    collect_named_modules(term, MapSet.new())
+    {named_modules, _held_modules} = collect_modules(term, {MapSet.new(), MapSet.new()})
+
+    named_modules
   end
 
   @doc """
@@ -130,48 +144,68 @@ defmodule Hologram.Assets.ChunkRegistry do
     |> PLT.reload(impl().dump_path())
   end
 
-  defp collect_named_modules(term, acc) when is_atom(term) do
-    if Reflection.alias?(term), do: MapSet.put(acc, term), else: acc
+  # Collects two sets: the modules the term names, and those among them it holds as a value. The
+  # module of a struct or of a native record is only named, unless the term also holds it elsewhere.
+  defp collect_modules(term, {named_modules, held_modules} = acc) when is_atom(term) do
+    if Reflection.alias?(term) do
+      {MapSet.put(named_modules, term), MapSet.put(held_modules, term)}
+    else
+      acc
+    end
   end
 
-  # A struct is walked as the map it is, so its module is met as the value under :__struct__.
-  defp collect_named_modules(term, acc) when is_map(term) do
+  defp collect_modules(%{__struct__: module} = term, acc) when is_atom(module) do
+    term
+    |> Map.delete(:__struct__)
+    |> collect_modules(put_named_module(acc, module))
+  end
+
+  defp collect_modules(term, acc) when is_map(term) do
     :maps.fold(
       fn key, value, entry_acc ->
-        key_acc = collect_named_modules(key, entry_acc)
-        collect_named_modules(value, key_acc)
+        key_acc = collect_modules(key, entry_acc)
+        collect_modules(value, key_acc)
       end,
       acc,
       term
     )
   end
 
-  defp collect_named_modules([head | tail], acc) do
-    head_acc = collect_named_modules(head, acc)
-    collect_named_modules(tail, head_acc)
+  defp collect_modules([head | tail], acc) do
+    head_acc = collect_modules(head, acc)
+    collect_modules(tail, head_acc)
   end
 
-  defp collect_named_modules(term, acc) when is_tuple(term) do
+  defp collect_modules(term, acc) when is_tuple(term) do
     term
     |> Tuple.to_list()
-    |> collect_named_modules(acc)
+    |> collect_modules(acc)
   end
 
-  # A record's module is met like any atom, and its field names are atoms that name no module.
+  # A record's field names are atoms that name no module.
   if NativeRecord.supported?() do
-    defp collect_named_modules(term, acc) when :erlang.is_record(term) do
+    defp collect_modules(term, acc) when :erlang.is_record(term) do
       {module, _name, _exported?, pairs} = NativeRecord.to_parts(term)
 
-      Enum.reduce(pairs, collect_named_modules(module, acc), fn {_field, value}, value_acc ->
-        collect_named_modules(value, value_acc)
+      Enum.reduce(pairs, put_named_module(acc, module), fn {_field, value}, value_acc ->
+        collect_modules(value, value_acc)
       end)
     end
   end
 
-  defp collect_named_modules(_term, acc), do: acc
+  defp collect_modules(_term, acc), do: acc
 
   defp impl do
     Application.get_env(:hologram, :chunk_registry_impl, __MODULE__)
+  end
+
+  defp lookup_digests(key) do
+    plt = plt(impl().ets_table_name())
+
+    case PLT.get(plt, key) do
+      {:ok, digests} -> digests
+      :error -> []
+    end
   end
 
   defp plt(table_name) do
@@ -180,5 +214,13 @@ defmodule Hologram.Assets.ChunkRegistry do
 
   defp populate(plt) do
     PLT.load(plt, impl().dump_path())
+  end
+
+  defp put_named_module({named_modules, held_modules} = acc, module) do
+    if Reflection.alias?(module) do
+      {MapSet.put(named_modules, module), held_modules}
+    else
+      acc
+    end
   end
 end

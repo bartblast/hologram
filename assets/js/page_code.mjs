@@ -183,9 +183,10 @@ export default class PageCode {
   }
 
   // Fetches the chunks with the given digests, unless the document has them (see ScriptRegistry).
-  // A chunk holds code of struct types that no bundle carries, their struct functions and their
-  // protocol implementations, and is named when a value of such a type, or the type's module, is
-  // on its way to the browser.
+  // A chunk holds code of struct types that no bundle carries: their struct functions and their
+  // protocol implementations, or the exception/1 or blame/2 of an exception type. The server names
+  // the chunks a value on its way to the browser needs: those of the types whose struct or module it
+  // holds, with their blame/2, and those of exception/1 only for a type whose module it holds.
   static requestChunks(digests) {
     $.noteChunks(digests);
 

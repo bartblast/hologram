@@ -88,6 +88,13 @@ export default class RegexEngine {
   // doesn't check again that it's well formed.
   static #utf8Texts = new WeakMap();
 
+  // What the code of the client's form of an exported pattern starts with:
+  // PCRE2's magic bytes and the version of the parsed pattern after them. The
+  // compiler and :re.import/1 read it here.
+  //
+  // WARNING: must equal the prefix in Hologram.Regex.to_client_pattern/1.
+  static CLIENT_CODE_PREFIX = `S2RP${RegexAstFormat.VERSION}`;
+
   // Builds the pattern registry entry of a compiled pattern from the options
   // that parseCompileOption() accumulated.
   static buildEntry(parsedOptions, compiled) {
@@ -111,6 +118,18 @@ export default class RegexEngine {
     if (Type.isList(charData)) return $.#textFromListCharData(charData);
 
     return null;
+  }
+
+  // Returns whether the boxed header of an exported pattern holds the checksum
+  // of its boxed code. Only the checksum's bytes are read, since a header can be
+  // longer than the known fields.
+  static checksumMatches(header, code) {
+    const bytes = Bitstring.toBytes(header);
+
+    const checksum =
+      (bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11];
+
+    return checksum === $.#crc32(Bitstring.toBytes(code));
   }
 
   // Compares two JS strings by the byte order of their UTF-8 encodings,
@@ -169,6 +188,8 @@ export default class RegexEngine {
       opts: opts,
       patternData: null,
       regexp: null,
+      regexpCheck: null,
+      regexpStart: null,
       regexpSticky: null,
       startOptionSettings: settings,
       strategy: strategy,
@@ -190,7 +211,8 @@ export default class RegexEngine {
   // value RegexAstFormat reads, and its boxed :re compile options, where
   // :export is ignored. The entry keeps the JSON value, for the serializer.
   // Returns null when the options are not a proper list of valid compile
-  // options, or when the value is not a parsed pattern.
+  // options, when they hold never_utf for a pattern in UTF mode, or when the
+  // value is not a parsed pattern.
   static entryFromParsed(options, parsed) {
     const parsedOptions = $.parseCompileOptions(options);
 
@@ -208,10 +230,10 @@ export default class RegexEngine {
 
     const opts = parsedOptions.engineOpts;
 
-    if (
-      opts.never_utf !== true &&
-      (parsedOptions.unicodeOption || startOptionSettings(ast).unicode)
-    ) {
+    if (parsedOptions.unicodeOption || startOptionSettings(ast).unicode) {
+      // :re.compile/2 refuses never_utf with either of them
+      if (opts.never_utf) return null;
+
       opts.unicode = true;
     }
 
@@ -263,8 +285,10 @@ export default class RegexEngine {
   // pattern wins when lower. An exceeded limit returns null, or {limitError}
   // with the limit's name when reportErrors is true. The native route doesn't
   // count towards the limits, but a match that JS engines give up on goes on to
-  // the interpreter, which can exceed them. A match that PCRE2 fails on returns
-  // {internalError: true}, see RegexInterpreter.match().
+  // the interpreter, which can exceed them. V8 and SpiderMonkey throw when they
+  // give up, while Safari's engine returns null, see #mayHaveGivenUp(). A match
+  // that PCRE2 fails on returns {internalError: true}, see
+  // RegexInterpreter.match().
   //
   // runOpts.firstNewlinePosition, when given with firstline, is the first
   // newline position at or after the start position (Infinity when there is
@@ -292,7 +316,12 @@ export default class RegexEngine {
       runOpts.notempty === true ||
       runOpts.notemptyAtStart === true;
 
-    if (compiled.strategy === "native" && !needsInterpreter) {
+    // A JS regexp can't start inside a character: lastIndex drops the fraction
+    if (
+      compiled.strategy === "native" &&
+      !needsInterpreter &&
+      !isTorn(startPosition)
+    ) {
       const settings = compiled.startOptionSettings;
 
       if (
@@ -304,79 +333,45 @@ export default class RegexEngine {
 
       const regexp = anchored ? $.#stickyRegexp(compiled) : compiled.regexp;
 
-      regexp.lastIndex = startPosition;
+      let searchPosition = startPosition;
+
+      regexp.lastIndex = searchPosition;
 
       let jsMatch = $.#execNative(regexp, subject);
 
       // Without \K on the native route the reported match start is also the
       // attempt start. A match found at a start that PCRE2 skips doesn't count,
       // so the search goes on after it.
-      //
-      // PCRE2 never starts inside a surrogate pair, but JS engines do when the
-      // match can be empty there: /(?<!b)/gu on "b😀" also matches at 2, between
-      // the two halves of the emoji.
       while (
         jsMatch &&
-        jsMatch.index > startPosition &&
-        (subject.codePointAt(jsMatch.index - 1) > 0xffff ||
-          (settings.skipsStartInsideCrlf &&
-            isInsideCrlf(subject, jsMatch.index)))
+        $.#isSkippedStart(compiled, subject, startPosition, jsMatch.index)
       ) {
-        regexp.lastIndex = jsMatch.index + 1;
+        searchPosition = jsMatch.index + 1;
+        regexp.lastIndex = searchPosition;
         jsMatch = $.#execNative(regexp, subject);
       }
 
+      if (jsMatch === null) {
+        return $.#mayHaveGivenUp(compiled, subject, searchPosition, anchored)
+          ? $.#matchByStart(
+              compiled,
+              subject,
+              searchPosition,
+              maxStartPosition,
+              runOpts,
+            )
+          : null;
+      }
+
       if (jsMatch !== undefined) {
-        if (jsMatch === null || jsMatch.index > maxStartPosition) return null;
-
-        if (
-          !isFoundByServer(
-            settings,
-            subject,
-            jsMatch.index,
-            anchored,
-            compiled.opts.unicode === true,
-          )
-        ) {
-          return null;
-        }
-
-        const captures = [null];
-
-        for (let number = 1; number <= compiled.groupMap.count; number++) {
-          const jsNumber = compiled.groupMapping.get(number);
-          const indices = jsMatch.indices[jsNumber];
-
-          captures.push(
-            indices === undefined ? null : {start: indices[0], end: indices[1]},
-          );
-        }
-
-        return {
-          start: jsMatch.indices[0][0],
-          end: jsMatch.indices[0][1],
-          captures: captures,
-        };
+        return jsMatch.index > maxStartPosition ||
+          !$.#isFoundByServer(compiled, subject, jsMatch.index, anchored)
+          ? null
+          : $.#nativeResult(compiled, jsMatch);
       }
     }
 
-    return RegexInterpreter.match(compiled.ast, subject, {
-      ...compiled.opts,
-      anchored: anchored,
-      groupMap: compiled.groupMap,
-      matchLimit: runOpts.matchLimit,
-      matchLimitRecursion: runOpts.matchLimitRecursion,
-      maxStartPosition: maxStartPosition,
-      notbol: runOpts.notbol === true,
-      notempty: runOpts.notempty === true,
-      notemptyAtStart: runOpts.notemptyAtStart === true,
-      noteol: runOpts.noteol === true,
-      patternData: $.#patternData(compiled),
-      reportErrors: runOpts.reportErrors === true,
-      startOptionSettings: compiled.startOptionSettings,
-      startPosition: startPosition,
-      subjectCache: runOpts.subjectCache,
-    });
+    return $.#interpret(compiled, subject, maxStartPosition, runOpts);
   }
 
   // Matches a compiled entry repeatedly with PCRE global scan semantics:
@@ -385,6 +380,10 @@ export default class RegexEngine {
   // rejected - a successful retry counts as an additional match, a failed
   // one advances the scan by one character (a CRLF pair when the newline
   // convention treats it as one newline, a surrogate pair in unicode mode).
+  // With runOpts.stepsByByte it advances by one UTF-8 byte in unicode mode, so
+  // the next attempt can start inside a character. Erlang does that when only a
+  // UTF verb turns unicode mode on, without the unicode option. Copied on
+  // purpose to match the server.
   // An empty match past the attempt's position is searched for again from its
   // own start first, and counts once when the same match comes back. Erlang compares
   // only the captures that the capture option selects, which runOpts.selectCaptures
@@ -491,7 +490,13 @@ export default class RegexEngine {
       // With \K the retry can match empty past the start position
       position =
         retry === null || retry.end === retry.start
-          ? result.start + $.#scanAdvance(compiled, subject, result.start)
+          ? result.start +
+            $.#scanAdvance(
+              compiled,
+              subject,
+              result.start,
+              runOpts.stepsByByte === true,
+            )
           : $.#positionAfterRetry(compiled, subject, result.start, retry);
     }
 
@@ -678,6 +683,20 @@ export default class RegexEngine {
     return bytes.length;
   }
 
+  // Matches like the regexp, but where the pattern has no match at all, it matches
+  // the end of the text and the last group takes part. So null can only mean that
+  // the engine gave up. The group comes last to keep the numbers of the others.
+  // It isn't used for every search, since it turns off the fast search for
+  // a match start in JS engines.
+  static #checkRegexp(compiled) {
+    compiled.regexpCheck ??= new RegExp(
+      `${compiled.regexp.source}|(?![^])()`,
+      compiled.regexp.flags,
+    );
+
+    return compiled.regexpCheck;
+  }
+
   // The CRC32 of :erlang.crc32/1, computed bit by bit, since a lookup table
   // would only make the bundle bigger.
   static #crc32(bytes) {
@@ -696,7 +715,8 @@ export default class RegexEngine {
 
   // Runs a JS regexp, returning undefined when the engine throws. V8 runs out of
   // stack on a repeated group in a text of millions of characters. The error is
-  // not checked, since engines may name it differently.
+  // not checked, since engines may name it differently. Safari's engine doesn't
+  // throw but returns null, see #mayHaveGivenUp().
   static #execNative(regexp, subject) {
     try {
       return regexp.exec(subject);
@@ -715,6 +735,26 @@ export default class RegexEngine {
     return Infinity;
   }
 
+  static #interpret(compiled, subject, maxStartPosition, runOpts) {
+    return RegexInterpreter.match(compiled.ast, subject, {
+      ...compiled.opts,
+      anchored: runOpts.anchored === true,
+      groupMap: compiled.groupMap,
+      matchLimit: runOpts.matchLimit,
+      matchLimitRecursion: runOpts.matchLimitRecursion,
+      maxStartPosition: maxStartPosition,
+      notbol: runOpts.notbol === true,
+      notempty: runOpts.notempty === true,
+      notemptyAtStart: runOpts.notemptyAtStart === true,
+      noteol: runOpts.noteol === true,
+      patternData: $.#patternData(compiled),
+      reportErrors: runOpts.reportErrors === true,
+      startOptionSettings: compiled.startOptionSettings,
+      startPosition: runOpts.startPosition ?? 0,
+      subjectCache: runOpts.subjectCache,
+    });
+  }
+
   static #isError(result) {
     return result.limitError !== undefined || result.internalError === true;
   }
@@ -727,6 +767,31 @@ export default class RegexEngine {
       result1.end === result2.end &&
       JSON.stringify(selectCaptures(result1)) ===
         JSON.stringify(selectCaptures(result2))
+    );
+  }
+
+  static #isFoundByServer(compiled, subject, start, anchored) {
+    return isFoundByServer(
+      compiled.startOptionSettings,
+      subject,
+      start,
+      anchored,
+      compiled.opts.unicode === true,
+    );
+  }
+
+  // Returns true when PCRE2 doesn't try the position in a search from the start
+  // position.
+  //
+  // PCRE2 never starts inside a surrogate pair, but JS engines do when the
+  // match can be empty there: /(?<!b)/gu on "b😀" also matches at 2, between
+  // the two halves of the emoji.
+  static #isSkippedStart(compiled, subject, startPosition, position) {
+    return (
+      position > startPosition &&
+      (subject.codePointAt(position - 1) > 0xffff ||
+        (compiled.startOptionSettings.skipsStartInsideCrlf &&
+          isInsideCrlf(subject, position)))
     );
   }
 
@@ -755,6 +820,116 @@ export default class RegexEngine {
     if (isCached) $.#latin1Texts.set(binary, text);
 
     return text;
+  }
+
+  // Goes on with a search that the native engine gave up on, from the given
+  // position. The engine's limits count the work over all starts of a search, so
+  // each start is tried natively on its own, and only the ones that the engine
+  // gives up on again take the interpreter. Running the whole search there could
+  // take minutes.
+  static #matchByStart(
+    compiled,
+    subject,
+    fromPosition,
+    maxStartPosition,
+    runOpts,
+  ) {
+    const anchored = runOpts.anchored === true;
+    const regexp = $.#startRegexp(compiled);
+    const startPosition = runOpts.startPosition ?? 0;
+
+    const lastPosition = anchored
+      ? fromPosition
+      : Math.min(subject.length, maxStartPosition);
+
+    for (let position = fromPosition; position <= lastPosition; position++) {
+      if ($.#isSkippedStart(compiled, subject, startPosition, position)) {
+        continue;
+      }
+
+      regexp.lastIndex = position;
+
+      const jsMatch = $.#execNative(regexp, subject);
+
+      if (jsMatch) {
+        // The last group takes part only when the pattern has no match here
+        if (jsMatch.at(-1) !== undefined) continue;
+
+        return $.#isFoundByServer(compiled, subject, position, anchored)
+          ? $.#nativeResult(compiled, jsMatch)
+          : null;
+      }
+
+      const result = $.#interpret(compiled, subject, maxStartPosition, {
+        ...runOpts,
+        anchored: true,
+        reportErrors: true,
+        startPosition: position,
+      });
+
+      // PCRE2 stops the search at a start that exceeds a limit
+      if (result?.limitError !== undefined && runOpts.reportErrors !== true) {
+        return null;
+      }
+
+      if (result === null) continue;
+
+      // The interpreter checked it as an anchored run, which has a lower limit
+      return $.#isError(result) ||
+        $.#isFoundByServer(compiled, subject, position, anchored)
+        ? result
+        : null;
+    }
+
+    return null;
+  }
+
+  // Returns true when the null of a native search from the position may mean that
+  // the engine gave up instead of finding no match. Safari's engine, which all iOS
+  // browsers use, does that when the search runs over its internal limits. Only
+  // patterns with a repeated group do. The translated source is checked, not the
+  // pattern, since the translator adds groups of its own, like the dot under the
+  // crlf newline. An escaped parenthesis before a quantifier only costs a needless
+  // check.
+  //
+  // An anchored search needs no check here: it has a single start, where
+  // #matchByStart() tells the two apart.
+  static #mayHaveGivenUp(compiled, subject, position, anchored) {
+    if (
+      globalThis.navigator?.vendor !== "Apple Computer, Inc." ||
+      !/\)[*+{]/.test(compiled.regexp.source)
+    ) {
+      return false;
+    }
+
+    if (anchored) return true;
+
+    const regexp = $.#checkRegexp(compiled);
+    regexp.lastIndex = position;
+
+    const jsMatch = $.#execNative(regexp, subject);
+
+    return !jsMatch || jsMatch.at(-1) === undefined;
+  }
+
+  // Builds the match result, with PCRE2 group numbering, from a JS match.
+  static #nativeResult(compiled, jsMatch) {
+    const captures = [null];
+
+    for (let number = 1; number <= compiled.groupMap.count; number++) {
+      const jsNumber = compiled.groupMapping.get(number);
+      const indices = jsMatch.indices[jsNumber];
+
+      captures.push(
+        indices === undefined ? null : {start: indices[0], end: indices[1]},
+      );
+    }
+
+    return {
+      start: jsMatch.indices[0][0],
+      end: jsMatch.indices[0][1],
+      captures: captures,
+    };
   }
 
   // What the interpreter needs to know about the whole pattern, built on first
@@ -795,8 +970,10 @@ export default class RegexEngine {
   }
 
   // Returns how many UTF-16 units the global scan advances over the
-  // character at the position, or over the byte inside a character.
-  static #scanAdvance(compiled, subject, position) {
+  // character at the position, or over the byte inside a character. With
+  // stepsByByte it's one byte in unicode mode also at the start of a character,
+  // see matchGlobal().
+  static #scanAdvance(compiled, subject, position, stepsByByte) {
     if (isTorn(position)) return nextBytePosition(subject, position) - position;
 
     const newlineLength = newlineLengthAt(
@@ -807,14 +984,23 @@ export default class RegexEngine {
 
     if (newlineLength === 2) return 2;
 
-    if (
-      compiled.opts.unicode === true &&
-      subject.codePointAt(position) > 0xffff
-    ) {
-      return 2;
-    }
+    // The end of the subject has no byte to step over
+    if (compiled.opts.unicode !== true || position === subject.length) return 1;
 
-    return 1;
+    if (stepsByByte) return nextBytePosition(subject, position) - position;
+
+    return subject.codePointAt(position) > 0xffff ? 2 : 1;
+  }
+
+  // Tries the pattern only at lastIndex. Where it has no match, the last group
+  // takes part instead, so null can only mean that the engine gave up.
+  static #startRegexp(compiled) {
+    compiled.regexpStart ??= new RegExp(
+      `${compiled.regexp.source}|()`,
+      compiled.regexp.flags.replace("g", "y"),
+    );
+
+    return compiled.regexpStart;
   }
 
   // The y flag makes the match start exactly at lastIndex instead of

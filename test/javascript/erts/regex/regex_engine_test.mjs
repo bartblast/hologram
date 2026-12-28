@@ -202,6 +202,59 @@ describe("RegexEngine", () => {
     });
   });
 
+  describe("checksumMatches()", () => {
+    // CRC32's published check value for this text is 0xCBF43926
+    const code = Type.bitstring("123456789");
+
+    const headerOf = (...rest) =>
+      Bitstring.fromBytes([
+        ...[..."re-PCRE2"].map((char) => char.charCodeAt(0)),
+        ...rest,
+      ]);
+
+    it("returns true when the header holds the checksum of the code", () => {
+      const header = headerOf(0xcb, 0xf4, 0x39, 0x26, 1, 0);
+
+      assert.isTrue(RegexEngine.checksumMatches(header, code));
+    });
+
+    it("returns true when the checksum's highest bit is not set", () => {
+      // The CRC32 of "S2RP0001[0,[[26,1,null,"é"],[5,"d",0]]]"
+      const header = headerOf(37, 143, 149, 245, 0, 0);
+
+      assert.isTrue(
+        RegexEngine.checksumMatches(
+          header,
+          Type.bitstring('S2RP0001[0,[[26,1,null,"é"],[5,"d",0]]]'),
+        ),
+      );
+    });
+
+    it("returns false when any byte of the checksum differs", () => {
+      const checksum = [0xcb, 0xf4, 0x39, 0x26];
+
+      for (let index = 0; index < checksum.length; index++) {
+        const header = headerOf(
+          ...checksum.with(index, checksum[index] ^ 1),
+          1,
+          0,
+        );
+
+        assert.isFalse(RegexEngine.checksumMatches(header, code));
+      }
+    });
+
+    it("ignores the bytes after the checksum in a longer header", () => {
+      const header = headerOf(0xcb, 0xf4, 0x39, 0x26, 1, 0, 7, 8);
+
+      assert.isTrue(RegexEngine.checksumMatches(header, code));
+    });
+  });
+
+  it("CLIENT_CODE_PREFIX", () => {
+    assert.equal(RegexEngine.CLIENT_CODE_PREFIX, "S2RP0001");
+  });
+
   describe("clientHeader()", () => {
     const headerOf = (...rest) =>
       Bitstring.fromBytes([
@@ -220,9 +273,9 @@ describe("RegexEngine", () => {
     it("computes the CRC32 of the UTF-8 bytes of a non-ASCII code", () => {
       assertBoxedStrictEqual(
         RegexEngine.clientHeader(
-          Type.bitstring('S2RP[0,[[26,1,null,"é"],[5,"d",0]]]'),
+          Type.bitstring('S2RP0001[0,[[26,1,null,"é"],[5,"d",0]]]'),
         ),
-        headerOf(58, 221, 220, 124, 0, 0),
+        headerOf(37, 143, 149, 245, 0, 0),
       );
     });
   });
@@ -407,6 +460,22 @@ describe("RegexEngine", () => {
       );
     });
 
+    it("returns null on the never_utf option in UTF mode", () => {
+      assert.isNull(
+        RegexEngine.entryFromParsed(
+          Type.list([Type.atom("unicode"), Type.atom("never_utf")]),
+          parsedOf("a"),
+        ),
+      );
+
+      assert.isNull(
+        RegexEngine.entryFromParsed(
+          Type.list([Type.atom("never_utf")]),
+          parsedOf("(*UTF)a"),
+        ),
+      );
+    });
+
     it("returns null on a value that is not a parsed pattern", () => {
       assert.isNull(RegexEngine.entryFromParsed(Type.list(), [99]));
     });
@@ -537,6 +606,21 @@ describe("RegexEngine", () => {
 
       assert.isNull(RegexEngine.match(compiled, "aaaa"));
       assert.isNull(RegexEngine.match(compiled, "aa@a", {startPosition: 3}));
+
+      sinon.assert.notCalled(exec);
+    });
+
+    it("doesn't run the native engine from a start inside a character", () => {
+      const compiled = RegexCompiler.compile("x*", {unicode: true});
+
+      assert.equal(compiled.strategy, "native");
+
+      const exec = sinon.spy(compiled.regexp, "exec");
+
+      assert.deepEqual(
+        RegexEngine.match(compiled, "é", {startPosition: 0.25}),
+        {start: 0.25, end: 0.25, captures: [null]},
+      );
 
       sinon.assert.notCalled(exec);
     });
@@ -1137,6 +1221,277 @@ describe("RegexEngine", () => {
       }).timeout(30_000);
     });
 
+    describe("when Safari's engine gives up", () => {
+      const navigatorDescriptor = Object.getOwnPropertyDescriptor(
+        globalThis,
+        "navigator",
+      );
+
+      const setVendor = (vendor) =>
+        Object.defineProperty(globalThis, "navigator", {
+          configurable: true,
+          value: {vendor: vendor},
+        });
+
+      // Returns a compiled entry with its regexps replaced by spies. A search gives
+      // up on every text, and a run at a single start gives up at the given starts.
+      const compileGivingUp = (source, opts = {}, startsGivenUp = []) => {
+        const compiled = RegexCompiler.compile(source, opts);
+        assert.equal(compiled.strategy, "native");
+
+        const {flags, source: jsSource} = compiled.regexp;
+        const stickyFlags = flags.replace("g", "y");
+
+        const start = new RegExp(`${jsSource}|()`, stickyFlags);
+        const startExec = start.exec.bind(start);
+
+        compiled.regexpCheck = new RegExp(`${jsSource}|(?![^])()`, flags);
+        compiled.regexpStart = start;
+        compiled.regexpSticky = new RegExp(jsSource, stickyFlags);
+
+        sinon.stub(compiled.regexp, "exec").returns(null);
+        sinon.stub(compiled.regexpSticky, "exec").returns(null);
+        sinon.spy(compiled.regexpCheck, "exec");
+
+        sinon
+          .stub(start, "exec")
+          .callsFake((subject) =>
+            startsGivenUp.includes(start.lastIndex) ? null : startExec(subject),
+          );
+
+        return compiled;
+      };
+
+      beforeEach(() => setVendor("Apple Computer, Inc."));
+
+      afterEach(() => {
+        if (navigatorDescriptor === undefined) {
+          delete globalThis.navigator;
+        } else {
+          Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+        }
+      });
+
+      it("matches on the interpreter at a start that the engine gives up on", () => {
+        const compiled = compileGivingUp("(a|c)*(d)?b", {}, [1]);
+
+        assert.deepEqual(RegexEngine.match(compiled, "xacb"), {
+          start: 1,
+          end: 4,
+          captures: [null, {start: 2, end: 3}, null],
+        });
+
+        sinon.assert.calledTwice(compiled.regexpStart.exec);
+      });
+
+      it("tries each start when the check gives up too", () => {
+        const compiled = compileGivingUp("(a|c)*b", {}, [1]);
+
+        compiled.regexpCheck.exec.restore();
+        const checkExec = sinon
+          .stub(compiled.regexpCheck, "exec")
+          .returns(null);
+
+        assert.deepEqual(RegexEngine.match(compiled, "xacb"), {
+          start: 1,
+          end: 4,
+          captures: [null, {start: 2, end: 3}],
+        });
+
+        sinon.assert.calledOnce(checkExec);
+      });
+
+      it("goes on to the next start when the interpreter finds no match", () => {
+        const compiled = compileGivingUp("(a|c)+b", {}, [0, 1]);
+
+        assert.deepEqual(RegexEngine.match(compiled, "aaxcb"), {
+          start: 3,
+          end: 5,
+          captures: [null, {start: 3, end: 4}],
+        });
+
+        sinon.assert.callCount(compiled.regexpStart.exec, 4);
+      });
+
+      it("matches natively at a later start when only the search gives up", () => {
+        const compiled = compileGivingUp("(x)?(a|c)+(b)");
+
+        assert.deepEqual(RegexEngine.match(compiled, "ddacb"), {
+          start: 2,
+          end: 5,
+          captures: [null, null, {start: 3, end: 4}, {start: 4, end: 5}],
+        });
+
+        sinon.assert.calledThrice(compiled.regexpStart.exec);
+      });
+
+      it("gives the same result from the regexps it builds as from the plain one", () => {
+        const source = "(a|c)+(b)\\2|(?<x>d)(e)?\\k<x>|f";
+
+        for (const subject of ["xacbb", "xdd", "xacbf", "", "xacb"]) {
+          const compiled = RegexCompiler.compile(source);
+          assert.equal(compiled.strategy, "native");
+
+          const expected = RegexEngine.match(compiled, subject);
+          assert.equal(expected === null, ["", "xacb"].includes(subject));
+
+          sinon.stub(compiled.regexp, "exec").returns(null);
+          assert.deepEqual(RegexEngine.match(compiled, subject), expected);
+
+          assert.isNotNull(compiled.regexpCheck);
+          assert.equal(compiled.regexpStart === null, expected === null);
+        }
+      });
+
+      it("returns null without trying each start when there is no match", () => {
+        const compiled = compileGivingUp("(a|c)+[bd]");
+
+        assert.isNull(RegexEngine.match(compiled, "xacac"));
+
+        sinon.assert.calledOnce(compiled.regexpCheck.exec);
+        sinon.assert.notCalled(compiled.regexpStart.exec);
+      });
+
+      // PCRE2 misses these matches, see putLaterCharacter()
+      it("misses a match when the letter doesn't come again", () => {
+        const source = "(?=a)(b|c)*A";
+        const missed = "xa" + "x".repeat(6_000);
+
+        for (const startsGivenUp of [[], [1]]) {
+          const compiled = compileGivingUp(
+            source,
+            {caseless: true},
+            startsGivenUp,
+          );
+
+          assert.isNull(RegexEngine.match(compiled, missed));
+
+          assert.deepEqual(RegexEngine.match(compiled, missed + "a"), {
+            start: 1,
+            end: 2,
+            captures: [null, null],
+          });
+        }
+      });
+
+      it("tries only the start position when anchored", () => {
+        const compiled = compileGivingUp("(a|c)*b", {}, [0, 1]);
+
+        const matchAnchored = (startPosition) =>
+          RegexEngine.match(compiled, "xacb", {
+            anchored: true,
+            startPosition: startPosition,
+          });
+
+        assert.deepEqual(matchAnchored(1), {
+          start: 1,
+          end: 4,
+          captures: [null, {start: 2, end: 3}],
+        });
+
+        assert.isNull(matchAnchored(0));
+
+        sinon.assert.calledTwice(compiled.regexpStart.exec);
+        sinon.assert.notCalled(compiled.regexpCheck.exec);
+      });
+
+      it("keeps a start inside a surrogate pair skipped", () => {
+        const compiled = RegexCompiler.compile("(?<!b)(?:a|c)*", {
+          unicode: true,
+        });
+
+        assert.equal(compiled.strategy, "native");
+
+        const regexp = compiled.regexp;
+        const nativeExec = regexp.exec.bind(regexp);
+        const exec = sinon.stub(regexp, "exec");
+
+        // The first search matches between the halves of the emoji
+        exec.onFirstCall().callsFake(nativeExec);
+
+        exec.onSecondCall().callsFake(() => {
+          regexp.lastIndex = 0;
+          return null;
+        });
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "b😀ac", {startPosition: 1}),
+          {start: 3, end: 5, captures: [null]},
+        );
+
+        sinon.assert.calledTwice(exec);
+      });
+
+      it("skips a start inside a surrogate pair when trying each start", () => {
+        const compiled = compileGivingUp("(?<!b)(?:a|c)*", {unicode: true});
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "b😀ac", {startPosition: 1}),
+          {start: 3, end: 5, captures: [null]},
+        );
+      });
+
+      it("skips a start inside a CRLF when trying each start", () => {
+        const compiled = compileGivingUp("[^a](?:b|c)+", {newline: "crlf"});
+
+        assert.isNull(RegexEngine.match(compiled, "a\r\nb"));
+        assert.equal(RegexEngine.match(compiled, "a\r\nb b").start, 4);
+      });
+
+      it("matches only up to the first newline with firstline", () => {
+        const compiled = compileGivingUp("(a|c)+b", {}, [1]);
+        const runOpts = {firstline: true};
+
+        assert.deepEqual(RegexEngine.match(compiled, "xacb\n", runOpts), {
+          start: 1,
+          end: 4,
+          captures: [null, {start: 2, end: 3}],
+        });
+
+        assert.equal(RegexEngine.match(compiled, "x\nacb").start, 2);
+        assert.isNull(RegexEngine.match(compiled, "x\nacb", runOpts));
+      });
+
+      it("stops at a start that exceeds a limit in the interpreter", () => {
+        const compiled = compileGivingUp("(a+)+x|b", {}, [0]);
+
+        // A limit verb in the pattern or a limit option would skip the native engine
+        compiled.startOptionSettings.matchLimit = 50;
+
+        const subject = "a".repeat(20) + "b";
+
+        assert.isNull(RegexEngine.match(compiled, subject));
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, subject, {reportErrors: true}),
+          {limitError: "match_limit"},
+        );
+
+        sinon.assert.calledTwice(compiled.regexpStart.exec);
+      });
+
+      it("doesn't check a pattern without a repeated group", () => {
+        const compiled = compileGivingUp("(a)c+b");
+
+        assert.isNull(RegexEngine.match(compiled, "acb"));
+
+        sinon.assert.notCalled(compiled.regexpCheck.exec);
+        sinon.assert.notCalled(compiled.regexpStart.exec);
+      });
+
+      it("doesn't check in another browser", () => {
+        const compiled = compileGivingUp("(a|c)+b");
+
+        for (const vendor of ["Google Inc.", "", undefined]) {
+          setVendor(vendor);
+          assert.isNull(RegexEngine.match(compiled, "acb"));
+        }
+
+        sinon.assert.notCalled(compiled.regexpCheck.exec);
+        sinon.assert.notCalled(compiled.regexpStart.exec);
+      });
+    });
+
     it("doesn't match inside a surrogate pair on the native engine", () => {
       const compiled = RegexCompiler.compile("(?<!b)(?!b)", {unicode: true});
 
@@ -1595,6 +1950,36 @@ describe("RegexEngine", () => {
         {start: 0.75, end: 0.75, captures: [null]},
         {start: 2, end: 2, captures: [null]},
       ]);
+    });
+
+    it("steps by one byte after an empty match with stepsByByte in unicode mode", () => {
+      const starts = (subject, opts, runOpts) =>
+        matchGlobal("x*", subject, opts, runOpts).map(({start}) => start);
+
+      const unicode = {unicode: true};
+      const stepsByByte = {stepsByByte: true};
+
+      assert.deepEqual(starts("é", unicode, stepsByByte), [0, 0.25, 1]);
+
+      assert.deepEqual(
+        starts("a😀", unicode, stepsByByte),
+        [0, 1, 1.25, 1.5, 1.75, 3],
+      );
+
+      assert.deepEqual(starts("a😀", unicode, {}), [0, 1, 3]);
+      assert.deepEqual(starts("é", {}, stepsByByte), [0, 1]);
+    });
+
+    it("steps over a CRLF pair as one newline with stepsByByte", () => {
+      assert.deepEqual(
+        matchGlobal(
+          "x*",
+          "é\r\na",
+          {newline: "crlf", unicode: true},
+          {stepsByByte: true},
+        ).map(({start}) => start),
+        [0, 0.25, 1, 3, 4],
+      );
     });
 
     it("fails on a match that ends before its start", () => {

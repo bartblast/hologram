@@ -27,7 +27,9 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="client run options" $click="client run options"> client run options </button>
       <button id="client-sent regex" $click="client-sent regex"> client-sent regex </button>
       <button id="dynamic compilation" $click="dynamic compilation"> dynamic compilation </button>
+      <button id="empty matches inside a character" $click="empty matches inside a character"> empty matches inside a character </button>
       <button id="escapes and group references" $click="escapes and group references"> escapes and group references </button>
+      <button id="import of another version" $click="import of another version"> import of another version </button>
       <button id="initial state regex" $click="initial state regex"> initial state regex </button>
       <button id="inline case changes" $click="inline case changes"> inline case changes </button>
       <button id="long texts" $click="long texts"> long texts </button>
@@ -85,6 +87,8 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
     split_character_subject = wrap_term([<<195>>, <<169>>])
     newline_verb_pattern = wrap_term("(*CR)a")
     match_limit_subject = wrap_term("eb")
+    character_bytes_subject = wrap_term([0xC3, 0xA9])
+    {:ok, compiled_utf_verb_pattern} = :re.compile("(*UTF)^.$")
 
     changed_newline_result =
       try do
@@ -97,7 +101,9 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       :re.run(capture_type_subject, "a", [:global, {:capture, :all, :list}, {:capture, :all}]),
       :re.run(split_character_subject, "é", [:unicode]),
       changed_newline_result,
-      :re.run(match_limit_subject, "a", [:report_errors, {:match_limit, 0}])
+      :re.run(match_limit_subject, "a", [:report_errors, {:match_limit, 0}]),
+      :re.run(character_bytes_subject, "(*UTF)^.$", [{:capture, :all, :binary}]),
+      :re.run(character_bytes_subject, compiled_utf_verb_pattern, [{:capture, :all, :binary}])
     ]
 
     put_state(component, :result, result)
@@ -115,6 +121,28 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
   def action(:"dynamic compilation", _params, component) do
     regex = Regex.compile!(wrap_term("b") <> "+")
     put_state(component, :result, Regex.run(regex, "abbc"))
+  end
+
+  # The page's compiler parses the literals, the client parses the patterns made at runtime.
+  def action(:"empty matches inside a character", _params, component) do
+    runtime_repeated_letter =
+      "(*UTF)x*"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    runtime_lookahead =
+      "(*UTF)(?=\\W)"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    result = [
+      Regex.split(~r/(*UTF)x*/, "éa"),
+      Regex.split(runtime_repeated_letter, "éa"),
+      Regex.scan(~r/(*UTF)(?=\W)/, "é", return: :index),
+      Regex.scan(runtime_lookahead, "é", return: :index)
+    ]
+
+    put_state(component, :result, result)
   end
 
   # The page's compiler parses the literals, the client parses the patterns made at runtime.
@@ -138,6 +166,28 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       Regex.scan(~r/\C/u, "éa"),
       Regex.scan(~r/a\K/, "aaaa", return: :index),
       Regex.replace(~r/^/m, "a\nb\n", "> ")
+    ]
+
+    put_state(component, :result, result)
+  end
+
+  # The code has another version than the client reads, so the client compiles the source.
+  def action(:"import of another version", _params, component) do
+    {:ok, exported} =
+      "exported"
+      |> wrap_term()
+      |> :re.compile([:export])
+
+    {:re_exported_pattern, <<"re-PCRE2", _checksum::32, header_version::binary>>, _source, opts,
+     <<code_start::binary-size(6), version_byte, code_rest::binary>>} = exported
+
+    code = <<code_start::binary, version_byte + 1, code_rest::binary>>
+    header = <<"re-PCRE2", :erlang.crc32(code)::32, header_version::binary>>
+    regex = :re.import({:re_exported_pattern, header, "fallback", opts, code})
+
+    result = [
+      :re.run("fallback", regex),
+      :re.run("exported", regex)
     ]
 
     put_state(component, :result, result)

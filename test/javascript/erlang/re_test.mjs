@@ -116,6 +116,13 @@ const assertExportedResult = (result, source, options) => {
 const exportPattern = (source, opts = []) =>
   compilePattern(source, [Type.atom("export"), ...opts]);
 
+// Builds the header a server gives an exported pattern with the given code. It
+// differs from the client's only in the version.
+const serverHeader = (code) =>
+  Bitstring.fromBytes(
+    Array.from(Bitstring.toBytes(ERTS.regex.clientHeader(code))).with(12, 1),
+  );
+
 const matchTuple = (values) =>
   Type.tuple([Type.atom("match"), Type.list(values)]);
 
@@ -1022,19 +1029,8 @@ describe("Erlang_Re", () => {
   describe("import/1", () => {
     const importPattern = Erlang_Re["import/1"];
 
-    // The form a server exports. The client validates only the serialization
-    // magic bytes of the header and code blobs, so synthetic blobs stand in
-    // for PCRE2-native ones.
-    const header = Bitstring.fromBytes([
-      ...[..."re-PCRE2"].map((char) => char.charCodeAt(0)),
-      207,
-      31,
-      115,
-      169,
-      1,
-      0,
-    ]);
-
+    // The form a server exports. The client checks only the header and the code's
+    // checksum in it, so a synthetic code stands in for a PCRE2-native one.
     const code = Bitstring.fromBytes([
       ...[..."S2RP"].map((char) => char.charCodeAt(0)),
       1,
@@ -1045,11 +1041,40 @@ describe("Erlang_Re", () => {
     const buildExported = (source, opts) =>
       Type.tuple([
         Type.atom("re_exported_pattern"),
-        header,
+        serverHeader(code),
         Type.bitstring(source),
         Type.list(opts),
         code,
       ]);
+
+    // Changes the bytes of the code and the source of a pattern this runtime
+    // exported, with the checksum that matches the changed code
+    const withChangedCode = (exported, source, changeBytes) => {
+      const [tag, _header, _source, options, exportedCode] =
+        Type.tupleToArray(exported);
+
+      const bytes = Bitstring.toBytes(exportedCode).slice();
+      changeBytes(bytes);
+      const changedCode = Bitstring.fromBytes(bytes);
+
+      return Type.tuple([
+        tag,
+        ERTS.regex.clientHeader(changedCode),
+        Type.bitstring(source),
+        options,
+        changedCode,
+      ]);
+    };
+
+    // Byte 6 is part of the version of the code
+    const bumpVersion = (bytes) => {
+      bytes[6]++;
+    };
+
+    // The magic bytes of the other byte order
+    const swapMagic = (bytes) => {
+      bytes.subarray(0, 4).reverse();
+    };
 
     beforeEach(() => {
       ERTS.regexPatternRegistry.clear();
@@ -1180,6 +1205,50 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("imports the source of an exported pattern when its code has another version", () => {
+      const rePattern = importPattern(
+        withChangedCode(exportPattern("exported"), "fallback", bumpVersion),
+      );
+
+      assertMatchResult(
+        Erlang_Re["run/3"](
+          Type.bitstring("exported fallback"),
+          rePattern,
+          Type.list(),
+        ),
+        [[9, 8]],
+      );
+    });
+
+    it("imports the source of an exported pattern when its code has another byte order", () => {
+      const rePattern = importPattern(
+        withChangedCode(exportPattern("exported"), "fallback", swapMagic),
+      );
+
+      assertMatchResult(
+        Erlang_Re["run/3"](
+          Type.bitstring("exported fallback"),
+          rePattern,
+          Type.list(),
+        ),
+        [[9, 8]],
+      );
+    });
+
+    it("raises ArgumentError on a code of another version with a source that doesn't compile", () => {
+      const tampered = withChangedCode(
+        exportPattern("exported"),
+        "(",
+        bumpVersion,
+      );
+
+      assertBoxedError(
+        () => importPattern(tampered),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an exported regular expression"),
+      );
+    });
+
     it("imports another node's pattern without the export option", () => {
       const rePattern = importPattern(
         buildExported("(a)b", [Type.atom("caseless")]),
@@ -1209,6 +1278,23 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("imports the source of a pattern with an unknown header version without checking its code", () => {
+      const rePattern = importPattern(
+        Type.tuple([
+          Type.atom("re_exported_pattern"),
+          Bitstring.fromText("re-PCRE2\0\0\0\0\u0002\0"),
+          Type.bitstring("ab"),
+          Type.list([Type.atom("export")]),
+          Type.atom("abc"),
+        ]),
+      );
+
+      assertMatchResult(
+        Erlang_Re["run/3"](Type.bitstring("xab"), rePattern, Type.list()),
+        [[1, 2]],
+      );
+    });
+
     it("raises ArgumentError on another node's pattern that doesn't compile", () => {
       const exported = buildExported("ab", [Type.atom("export")]);
 
@@ -1217,6 +1303,7 @@ describe("Erlang_Re", () => {
         buildExported("ab", [Type.atom("bad")]),
         buildExported("ab", [Type.atom("global")]),
         buildExported("ab", [Type.atom("unicode"), Type.atom("never_utf")]),
+        buildExported("(*UTF)ab", [Type.atom("never_utf")]),
         Type.tuple(Type.tupleToArray(exported).with(2, Type.charlist("ab"))),
         Type.tuple(Type.tupleToArray(exported).with(3, Type.atom("bad"))),
       ];
@@ -1276,7 +1363,7 @@ describe("Erlang_Re", () => {
         importPattern(exported);
 
         const rePattern = importPattern(
-          withCheckedCode(exported, Bitstring.fromText('S2RP"cd"')),
+          withCheckedCode(exported, Bitstring.fromText('S2RP0001"cd"')),
         );
 
         assertMatchResult(
@@ -1286,11 +1373,13 @@ describe("Erlang_Re", () => {
       });
 
       it("doesn't reuse an earlier import with the same code but another header", () => {
-        const code = Bitstring.fromText('S2RP"cd"');
+        const code = Bitstring.fromText('S2RP0001"cd"');
         const exported = withCheckedCode(exportPattern("ab"), code);
         importPattern(exported);
 
-        const rePattern = importPattern(withHeader(exported, header));
+        const rePattern = importPattern(
+          withHeader(exported, serverHeader(code)),
+        );
 
         assertMatchResult(
           Erlang_Re["run/3"](Type.bitstring("abcd"), rePattern, Type.list()),
@@ -1300,12 +1389,17 @@ describe("Erlang_Re", () => {
 
       it("raises ArgumentError on a code that is not a parsed pattern", () => {
         const codes = [
-          Bitstring.fromText("S2RP"),
-          Bitstring.fromText("S2RP["),
-          Bitstring.fromText("S2RPnull"),
-          Bitstring.fromText("S2RP[99]"),
-          Bitstring.fromText("S2RP[2,1]"),
-          Bitstring.fromBytes([0x53, 0x32, 0x52, 0x50, 0x22, 0xff, 0x22]),
+          Bitstring.fromText("S2RP0001"),
+          Bitstring.fromText("S2RP0001["),
+          Bitstring.fromText("S2RP0001null"),
+          Bitstring.fromText("S2RP0001[99]"),
+          Bitstring.fromText("S2RP0001[2,1]"),
+          Bitstring.fromBytes([
+            ...[..."S2RP0001"].map((char) => char.charCodeAt(0)),
+            0x22,
+            0xff,
+            0x22,
+          ]),
         ];
 
         for (const code of codes) {
@@ -1315,11 +1409,11 @@ describe("Erlang_Re", () => {
 
       it("raises ArgumentError on a code changed without its checksum", () => {
         const codes = [
-          "S2RP[4,97,98]",
-          'S2RP[8,"length"]',
-          'S2RP[23,"a","b"]',
-          'S2RP[2,1,null,"length","a"]',
-          'S2RP"b"',
+          "S2RP0001[4,97,98]",
+          'S2RP0001[8,"length"]',
+          'S2RP0001[23,"a","b"]',
+          'S2RP0001[2,1,null,"length","a"]',
+          'S2RP0001"b"',
         ];
 
         for (const code of codes) {
@@ -1347,7 +1441,9 @@ describe("Erlang_Re", () => {
         const exported = exportPattern("ab");
         importPattern(exported);
 
-        assertNotExported(withCode(exported, Bitstring.fromText('S2RP"cd"')));
+        assertNotExported(
+          withCode(exported, Bitstring.fromText('S2RP0001"cd"')),
+        );
       });
 
       it("raises ArgumentError on an invalid option of a client-exported pattern", () => {
@@ -1356,6 +1452,28 @@ describe("Erlang_Re", () => {
         assertNotExported(
           Type.tuple(Type.tupleToArray(exportPattern("a")).with(3, options)),
         );
+      });
+
+      it("raises ArgumentError on the never_utf option of a client-exported pattern in unicode mode", () => {
+        const neverUtf = Type.atom("never_utf");
+        const unicode = Type.atom("unicode");
+
+        const withOptions = (exported, options) =>
+          Type.tuple(Type.tupleToArray(exported).with(3, Type.list(options)));
+
+        assertNotExported(
+          withOptions(exportPattern("a", [unicode]), [unicode, neverUtf]),
+        );
+
+        assertNotExported(withOptions(exportPattern("(*UTF)a"), [neverUtf]));
+      });
+
+      it("imports a client-exported pattern with the never_utf option", () => {
+        const rePattern = importPattern(
+          exportPattern("a", [Type.atom("never_utf")]),
+        );
+
+        assertRePattern(rePattern, 0, 0, 0);
       });
 
       it("registers the pattern compiled by an earlier import of the same source and options", () => {
@@ -1530,9 +1648,38 @@ describe("Erlang_Re", () => {
     });
 
     it("raises ArgumentError on tampered code blob", () => {
-      const exported = buildExported("ab", [Type.atom("export")]);
+      const exported = exportPattern("ab");
       const tampered = Type.tuple(
         Type.tupleToArray(exported).with(4, Bitstring.fromBytes([1, 2, 3])),
+      );
+
+      assertBoxedError(
+        () => importPattern(tampered),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an exported regular expression"),
+      );
+    });
+
+    it("raises ArgumentError on another node's pattern with a wrong checksum", () => {
+      const exported = buildExported("ab", [Type.atom("export")]);
+      const bytes = Bitstring.toBytes(Type.tupleGet(exported, 1)).slice();
+      bytes[11] ^= 1;
+
+      const tampered = Type.tuple(
+        Type.tupleToArray(exported).with(1, Bitstring.fromBytes(bytes)),
+      );
+
+      assertBoxedError(
+        () => importPattern(tampered),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an exported regular expression"),
+      );
+    });
+
+    it("raises ArgumentError on another node's pattern with a code that isn't a binary", () => {
+      const exported = buildExported("ab", [Type.atom("export")]);
+      const tampered = Type.tuple(
+        Type.tupleToArray(exported).with(4, Type.atom("abc")),
       );
 
       assertBoxedError(
@@ -1650,7 +1797,7 @@ describe("Erlang_Re", () => {
         Bitstring.fromText("re-PCRE2\0\0\0\0\0\0"),
         Type.bitstring("a"),
         Type.list([Type.atom("export")]),
-        Bitstring.fromText('S2RP"a"'),
+        Bitstring.fromText('S2RP0001"a"'),
       ]);
 
       assertMissingEngine(() => Erlang_Re["import/1"](exported));
@@ -1737,13 +1884,32 @@ describe("Erlang_Re", () => {
       ERTS.regexPatternRegistry.clear();
       ERTS.regexCompiler = null;
 
+      const code = Type.bitstring("S2RP");
+
       const exported = Type.tuple([
         Type.atom("re_exported_pattern"),
-        Bitstring.fromText("re-PCRE2\0\0\0\0\u0001\0"),
+        serverHeader(code),
         Type.bitstring("a"),
         Type.list([Type.atom("export")]),
-        Type.bitstring("S2RP"),
+        code,
       ]);
+
+      assertMissingCompiler(() => Erlang_Re["import/1"](exported));
+    });
+
+    it("import/1 raises the missing compiler's error on a client-exported pattern of another version", () => {
+      const code = Bitstring.fromText('S2RP0000"a"');
+
+      const exported = Type.tuple([
+        Type.atom("re_exported_pattern"),
+        ERTS.regex.clientHeader(code),
+        Type.bitstring("a"),
+        Type.list([Type.atom("export")]),
+        code,
+      ]);
+
+      ERTS.regexPatternRegistry.clear();
+      ERTS.regexCompiler = null;
 
       assertMissingCompiler(() => Erlang_Re["import/1"](exported));
     });
@@ -2288,6 +2454,61 @@ describe("Erlang_Re", () => {
       for (const [subject, pattern, opts] of calls) {
         assertMatchResult(run(subject, pattern, opts), [[0, 2]]);
       }
+    });
+
+    it("reads a list subject as UTF-8 bytes when only a UTF verb turns unicode mode on", () => {
+      const bytes = [Type.integer(0xc3), Type.integer(0xa9)];
+
+      const subjects = [
+        Type.list(bytes),
+        Type.list([Type.integer(0xc3), Bitstring.fromBytes([0xa9])]),
+        Type.improperList([Type.integer(0xc3), Bitstring.fromBytes([0xa9])]),
+      ];
+
+      const patterns = [
+        Type.bitstring("(*UTF)^.$"),
+        Type.bitstring("(*UTF8)^.$"),
+        compilePattern("(*UTF)^.$"),
+      ];
+
+      for (const subject of subjects) {
+        for (const pattern of patterns) {
+          assertMatchResult(run(subject, pattern), [[0, 2]]);
+
+          assertBoxedStrictEqual(
+            run(subject, pattern, [captureOption(Type.atom("all"), "binary")]),
+            matchTuple([Type.bitstring("é")]),
+          );
+        }
+      }
+
+      const pattern = Type.bitstring("(*UTF)a");
+
+      const subjectWithByteOrderMark = Type.list(
+        [0xef, 0xbb, 0xbf, 0x61].map((byte) => Type.integer(byte)),
+      );
+
+      assertMatchResult(run(subjectWithByteOrderMark, pattern), [[3, 1]]);
+
+      assertMatchResult(
+        run(Type.list([...bytes, Type.integer(0x61)]), pattern, [
+          offsetOption(2),
+        ]),
+        [[2, 1]],
+      );
+    });
+
+    it("reads a list subject as code points when a UTF verb is given with the unicode option", () => {
+      const subject = Type.list([Type.integer(0xe9)]);
+      const unicode = Type.atom("unicode");
+
+      assertMatchResult(run(subject, Type.bitstring("(*UTF)^.$"), [unicode]), [
+        [0, 2],
+      ]);
+
+      assertMatchResult(run(subject, compilePattern("(*UTF)^.$", [unicode])), [
+        [0, 2],
+      ]);
     });
 
     it("caseless unicode matches a literal across a folding class", () => {
@@ -4006,6 +4227,157 @@ describe("Erlang_Re", () => {
       assertGlobalMatchResult(result, [[[0, 0]], [[5, 0]]]);
     });
 
+    it("global advances over one byte after an empty match when only a UTF verb turns unicode mode on", () => {
+      for (const pattern of [
+        Type.bitstring("(*UTF)x*"),
+        Type.bitstring("(*UTF8)x*"),
+        compilePattern("(*UTF)x*"),
+      ]) {
+        assertGlobalMatchResult(
+          run(Type.bitstring("é"), pattern, [Type.atom("global")]),
+          [[[0, 0]], [[1, 0]], [[2, 0]]],
+        );
+      }
+
+      assertGlobalMatchResult(
+        run(Type.bitstring("😀"), Type.bitstring("(*UTF)x*"), [
+          Type.atom("global"),
+        ]),
+        [[[0, 0]], [[1, 0]], [[2, 0]], [[3, 0]], [[4, 0]]],
+      );
+
+      assertGlobalMatchResult(
+        run(Type.bitstring("éa"), Type.bitstring("(*UTF)a|"), [
+          Type.atom("global"),
+        ]),
+        [[[0, 0]], [[1, 0]], [[2, 1]], [[3, 0]]],
+      );
+    });
+
+    it("global reads a list subject as UTF-8 bytes when only a UTF verb turns unicode mode on", () => {
+      const bytes = Type.list([Type.integer(0xc3), Type.integer(0xa9)]);
+
+      for (const pattern of [
+        Type.bitstring("(*UTF)."),
+        compilePattern("(*UTF)."),
+      ]) {
+        assertBoxedStrictEqual(
+          run(bytes, pattern, [
+            Type.atom("global"),
+            captureOption(Type.atom("all"), "list"),
+          ]),
+          matchTuple([Type.list([bytes])]),
+        );
+      }
+
+      assertGlobalMatchResult(
+        run(bytes, Type.bitstring("(*UTF)x*"), [Type.atom("global")]),
+        [[[0, 0]], [[1, 0]], [[2, 0]]],
+      );
+    });
+
+    it("global advances over a whole character with a UTF verb and the unicode option", () => {
+      const result = run(Type.bitstring("é"), Type.bitstring("(*UTF)x*"), [
+        Type.atom("global"),
+        Type.atom("unicode"),
+      ]);
+
+      assertGlobalMatchResult(result, [[[0, 0]], [[2, 0]]]);
+    });
+
+    it("global advances over a CRLF pair as one newline with a UTF verb", () => {
+      const result = run(
+        Type.bitstring("é\r\na"),
+        Type.bitstring("(*UTF)(*CRLF)x*"),
+        [Type.atom("global")],
+      );
+
+      assertGlobalMatchResult(result, [
+        [[0, 0]],
+        [[1, 0]],
+        [[2, 0]],
+        [[4, 0]],
+        [[5, 0]],
+      ]);
+    });
+
+    it("global matches from inside a character with a UTF verb", () => {
+      assertGlobalMatchResult(
+        run(Type.bitstring("é"), Type.bitstring("(*UTF)x*|[\\x{80}-\\x{bf}]"), [
+          Type.atom("global"),
+        ]),
+        [[[0, 0]], [[1, 0]], [[1, 1]], [[2, 0]]],
+      );
+
+      assertGlobalMatchResult(
+        run(Type.bitstring("é"), Type.bitstring("(*UTF)\\Gx*"), [
+          Type.atom("global"),
+        ]),
+        [[[0, 0]], [[1, 0]], [[2, 0]]],
+      );
+
+      assertGlobalMatchResult(
+        run(Type.bitstring("aé"), Type.bitstring("(*UTF)(?<=(.))|x*"), [
+          Type.atom("global"),
+        ]),
+        [
+          [[0, 0]],
+          [
+            [1, 0],
+            [0, 1],
+          ],
+          [
+            [2, 0],
+            [1, 2],
+          ],
+          [
+            [3, 0],
+            [1, 2],
+          ],
+        ],
+      );
+    });
+
+    it("global captures a part of a character with a UTF verb", () => {
+      const subject = Type.bitstring("é");
+      const pattern = Type.bitstring("(*UTF)(?=(.))|x*");
+
+      assertGlobalMatchResult(run(subject, pattern, [Type.atom("global")]), [
+        [
+          [0, 0],
+          [0, 2],
+        ],
+        [
+          [1, 0],
+          [1, 1],
+        ],
+        [[2, 0]],
+      ]);
+
+      assertBoxedStrictEqual(
+        run(subject, pattern, [
+          Type.atom("global"),
+          captureOption(Type.list([Type.integer(1)]), "binary"),
+        ]),
+        Type.tuple([
+          Type.atom("match"),
+          Type.list([
+            Type.list([Type.bitstring("é")]),
+            Type.list([Bitstring.fromBytes([169])]),
+            Type.list([Type.bitstring("")]),
+          ]),
+        ]),
+      );
+    });
+
+    it("global skips the starts inside a character with a UTF verb when it's known what a match starts with", () => {
+      const result = run(Type.bitstring("é"), Type.bitstring("(*UTF)(?=\\W)"), [
+        Type.atom("global"),
+      ]);
+
+      assertGlobalMatchResult(result, [[[0, 0]]]);
+    });
+
     it("global reports byte offsets of captures before the match start in unicode mode", () => {
       const result = run(
         Type.bitstring("aé😀b"),
@@ -4272,6 +4644,41 @@ describe("Erlang_Re", () => {
       ]);
 
       assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("global returns nomatch on offset beyond a subject that isn't valid UTF-8", () => {
+      const binary = Bitstring.fromBytes([0xe9]);
+      const list = Type.list([Type.integer(0xe9)]);
+      const unicode = Type.atom("unicode");
+
+      const calls = [
+        [list, Type.bitstring("(*UTF)."), []],
+        [list, compilePattern("(*UTF)."), []],
+        [binary, Type.bitstring("(*UTF)."), []],
+        [binary, compilePattern("(*UTF)."), []],
+        [binary, Type.bitstring("."), [unicode]],
+        [binary, compilePattern(".", [unicode]), []],
+      ];
+
+      for (const [subject, pattern, opts] of calls) {
+        const result = run(subject, pattern, [
+          Type.atom("global"),
+          offsetOption(5),
+          ...opts,
+        ]);
+
+        assert.deepEqual(result, Type.atom("nomatch"));
+      }
+    });
+
+    it("global matches at the end of a list subject with a UTF verb", () => {
+      const result = run(
+        Type.list([Type.integer(0xc3), Type.integer(0xa9)]),
+        Type.bitstring("(*UTF)x*"),
+        [Type.atom("global"), offsetOption(2)],
+      );
+
+      assertGlobalMatchResult(result, [[[2, 0]]]);
     });
 
     it("global returns nomatch on offset beyond the subject with an invalid capture list", () => {
@@ -5861,6 +6268,15 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("raises ArgumentError on an integer above 255 in a list subject with a compiled UTF verb pattern", () => {
+      const compiled = compilePattern("(*UTF).");
+      const subject = Type.list([Type.integer(300)]);
+
+      assertRunError(() => run(subject, compiled), 1, "not an iodata term");
+
+      assertPlainRunError(() => run(subject, compiled, [Type.atom("global")]));
+    });
+
     it("raises ArgumentError on parse error with an invalid UTF-8 subject in a global run with the unicode option", () => {
       assertRunError(
         () =>
@@ -5910,6 +6326,32 @@ describe("Erlang_Re", () => {
     it("raises plain ArgumentError on invalid UTF-8 subject with a UTF verb pattern", () => {
       assertPlainRunError(() =>
         run(Bitstring.fromBytes([255]), Type.bitstring("(*UTF)é")),
+      );
+    });
+
+    it("raises plain ArgumentError on a list subject that isn't valid UTF-8 with a UTF verb pattern", () => {
+      const subject = Type.list([Type.integer(0xe9)]);
+
+      for (const pattern of [
+        Type.bitstring("(*UTF)."),
+        compilePattern("(*UTF)."),
+      ]) {
+        assertPlainRunError(() => run(subject, pattern));
+        assertPlainRunError(() => run(subject, pattern, [Type.atom("global")]));
+      }
+    });
+
+    it("raises plain ArgumentError on invalid UTF-8 in a list subject in a global run with an offset beyond the subject and the unicode option", () => {
+      const subject = Type.list([Bitstring.fromBytes([0xe9])]);
+      const unicode = Type.atom("unicode");
+      const opts = [Type.atom("global"), offsetOption(5)];
+
+      assertPlainRunError(() =>
+        run(subject, Type.bitstring("."), [unicode, ...opts]),
+      );
+
+      assertPlainRunError(() =>
+        run(subject, compilePattern(".", [unicode]), opts),
       );
     });
 

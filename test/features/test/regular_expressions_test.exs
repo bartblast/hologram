@@ -22,7 +22,9 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
         {:match, [[~c"a"]]},
         {:match, [{0, 2}]},
         "argument error",
-        :nomatch
+        :nomatch,
+        {:match, ["é"]},
+        {:match, ["é"]}
       ])
     )
   end
@@ -39,6 +41,21 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> visit(RegularExpressionsPage)
     |> click(css("button[id='dynamic compilation']"))
     |> assert_text(css("#result"), inspect(["bb"]))
+  end
+
+  feature "empty matches inside a character", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='empty matches inside a character']"))
+    |> assert_text(
+      css("#result"),
+      inspect([
+        ["", <<195>>, <<169>>, "a", ""],
+        ["", <<195>>, <<169>>, "a", ""],
+        [[{0, 0}]],
+        [[{0, 0}]]
+      ])
+    )
   end
 
   feature "escapes and group references", %{session: session} do
@@ -58,6 +75,13 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
         "> a\n> b\n"
       ])
     )
+  end
+
+  feature "import of another version", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='import of another version']"))
+    |> assert_text(css("#result"), inspect([{:match, [{0, 8}]}, :nomatch]))
   end
 
   feature "initial state regex", %{session: session} do

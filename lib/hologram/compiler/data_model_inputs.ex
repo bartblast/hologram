@@ -3,8 +3,8 @@ defmodule Hologram.Compiler.DataModelInputs do
   What a validation of the data model from the beams is decided by, recorded in the build dir when
   the validation passes: the Elixir compile manifest of every loaded application that has one,
   digested (see `Hologram.Compiler.CompileInputs.list_manifest_digests/1`). The Elixir compiler
-  rewrites an application's manifest whenever it compiles or removes a module of it, so a record
-  equal to the world now means the beams are the ones the model was valid for.
+  changes what an application's manifest holds whenever it compiles or removes a module of it, so a
+  record equal to the world now means the beams are the ones the model was valid for.
   """
 
   alias Hologram.Commons.FileUtils
