@@ -2263,8 +2263,8 @@ defmodule Hologram.Compiler do
 
   ## Examples
 
-      iex> get_async_erlang_function_js(:lists, :map, 2, "/path/to/erlang")
-      "async (fun, list) => { ... }"
+      iex> get_async_erlang_function_js(:erlang, :apply, 2, "/path/to/erlang")
+      "async (fun, args) => { ... }"
   """
   @spec get_async_erlang_function_js(module, atom, non_neg_integer, T.file_path()) ::
           String.t() | nil

@@ -422,10 +422,6 @@ describe("ActionLock", () => {
         contextFixture(),
       );
 
-    const lessOrEqual = callback(["a", "b"], (context) =>
-      Erlang["=</2"](context.vars.a, context.vars.b),
-    );
-
     const truthy = (names) => callback(names, () => Type.boolean(true));
     const first = (names) =>
       callback(names, (context) => context.vars[names[0]]);
@@ -451,21 +447,7 @@ describe("ActionLock", () => {
         ],
       },
       Erlang_Lists: {
-        "filter@async/2": () => [truthy(["x"]), list],
-        "flatmap@async/2": () => [
-          callback(["x"], (context) => Type.list([context.vars.x])),
-          list,
-        ],
         "foldr@async/3": () => [last(["x", "acc"]), one, list],
-        "map@async/2": () => [first(["x"]), list],
-        "mapfoldl@async/3": () => [
-          callback(["x", "acc"], (context) =>
-            Type.tuple([context.vars.x, context.vars.acc]),
-          ),
-          one,
-          list,
-        ],
-        "sort@async/2": () => [lessOrEqual, list],
       },
       Erlang_Maps: {
         "map@async/2": () => [last(["k", "v"]), map],

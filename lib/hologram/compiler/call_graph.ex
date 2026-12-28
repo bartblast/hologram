@@ -815,7 +815,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
     {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
-    {{:lists, :filter, 2}, {:erlang, :error, 1}},
     {{:lists, :flatten, 1}, {:lists, :_do_flatten, 2}},
     {{:lists, :flatten, 2}, {:lists, :_do_flatten, 2}},
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
@@ -882,17 +881,15 @@ defmodule Hologram.Compiler.CallGraph do
   # TODO: in #2304, compile these functions instead of using their ports once pausable execution is
   # on, since a callback a port calls can't wait. :erlang.apply/2 stays a port, since pausable code
   # doesn't go through it. :elixir_erl_pass.no_parens_remote/2 stays one for the bundle size, so it
-  # needs another way to let the function it calls pause.
+  # needs another way to let the function it calls pause. :lists.foldr/3 has its own TODO below.
   @async_ported_erlang_mfas [
     {:binary, :replace, 4},
     {:elixir_erl_pass, :no_parens_remote, 2},
     {:erlang, :apply, 2},
-    {:lists, :filter, 2},
-    {:lists, :flatmap, 2},
+    # TODO: in #2996, compile foldr/3 instead of using this port, once waiting code doesn't run on
+    # the JS stack. OTP's version recurses to the end of the list before it calls the fun, so its
+    # waiting copy would overflow the stack on a long list.
     {:lists, :foldr, 3},
-    {:lists, :map, 2},
-    {:lists, :mapfoldl, 3},
-    {:lists, :sort, 2},
     {:maps, :map, 2},
     {:sets, :filter, 2}
   ]

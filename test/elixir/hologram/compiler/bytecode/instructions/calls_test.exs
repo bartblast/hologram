@@ -1075,8 +1075,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     end
 
     test "awaits the async port of an Erlang function" do
-      assert compile_waiting([{:call_ext, 2, {:extfunc, :lists, :map, 2}}, :return]) =~
-               ~s/\nreturn (await (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["map@async\/2"](x0, x1));\n/
+      assert compile_waiting([{:call_ext, 3, {:extfunc, :lists, :foldr, 3}}, :return]) =~
+               ~s/\nreturn (await (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["foldr@async\/3"](x0, x1, x2));\n/
     end
 
     test "awaits an Erlang function's waiting version, looked up at run time" do

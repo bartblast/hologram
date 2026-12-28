@@ -1134,7 +1134,8 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       result = hand_ported_functions(:lists, @erlang_js_dir)
 
       assert MapSet.member?(result, {:reverse, 2})
-      assert MapSet.member?(result, {:map, 2})
+      assert MapSet.member?(result, {:member, 2})
+      refute MapSet.member?(result, {:map, 2})
       refute MapSet.member?(result, {:nonexistent, 1})
     end
 

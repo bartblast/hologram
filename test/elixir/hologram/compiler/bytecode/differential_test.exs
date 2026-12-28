@@ -27,6 +27,97 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  test ":lists functions that call callbacks", %{tmp_dir: tmp_dir} do
+    many = Enum.to_list(1..60)
+    mixed = [3, 1, 2.0, :b, "x", {1}, 2, [], 1.0, :a, [1], 3]
+
+    lists = [[], [1], [2, 1], many, mixed]
+
+    sort_lists =
+      lists ++ [Enum.reverse(many), List.duplicate(1, 60), scrambled(60), [2, 2.0, 2, 1]]
+
+    calls =
+      for(
+        function <- [:filter, :flatmap, :map, :mapfoldl],
+        list <- lists ++ [[1, 2 | 3], :abc],
+        do: {function, [list]}
+      ) ++
+        for(
+          order <- [:ascending, :descending, :strict, :always, :never, :inconsistent, :by_parity],
+          list <- sort_lists,
+          do: {:sort, [order, list]}
+        ) ++
+        for(list <- [[1 | 2], [1, 2 | 3], [1, 2, 3 | 4], :abc], do: {:sort, [:ascending, list]}) ++
+        for(
+          function <- [:filter, :flatmap, :map, :mapfoldl, :sort, :sort_arity],
+          list <- [[], [1, 2]],
+          do: {:bad_fun, [function, list]}
+        ) ++
+        [
+          bad_result: [:filter, [1, 2]],
+          bad_result: [:flatmap, [1, 2]],
+          bad_result: [:mapfoldl, [1, 2]],
+          bad_result: [:sort, [1, 2]],
+          bad_result: [:sort, [1, 2 | 3]]
+        ]
+
+    BytecodeRunner.assert_runs_like_beam(lists_callbacks_source(), calls, tmp_dir,
+      other_modules: [object_code(:lists)]
+    )
+  end
+
+  # As plain functions, all but sort/2 run out of the JS stack here, so only the pausable ones run.
+  test ":lists functions that call callbacks, on 50,000 items", %{tmp_dir: tmp_dir} do
+    binary = BytecodeRunner.compile_erlang(lists_callbacks_source())
+    calls = long_lists_callbacks_calls()
+
+    js_results =
+      BytecodeRunner.run_js(binary, calls, tmp_dir,
+        other_modules: [object_code(:lists)],
+        pausable: :listed,
+        timeout: 60_000
+      )
+
+    assert js_results == BytecodeRunner.run_beam(binary, calls)
+  end
+
+  # The callback of an action that waits, like one that calls a JS function with a promise. It has no
+  # counterpart on the BEAM, where the same calls get a fun that returns the same value at once.
+  test ":lists functions that call callbacks that wait, on 50,000 items", %{tmp_dir: tmp_dir} do
+    binary = BytecodeRunner.compile_erlang(lists_callbacks_source())
+    lists_binary = object_code(:lists)
+    calls = long_lists_callbacks_calls()
+
+    copy_mfas =
+      for module_binary <- [binary, lists_binary],
+          beam_file = BeamFile.read(module_binary),
+          function <- beam_file.functions,
+          into: MapSet.new(),
+          do: {beam_file.module, function.name, function.arity}
+
+    # The first argument of each call is the fun that every callback of the module calls with its result.
+    # Its plain version raises, so a call that doesn't go through the waiting code fails.
+    waiting_fun = """
+    Type.compiledFunction(Type.atom("m"), "-f/0-fun-0-", 1, 0, 0, [],
+      () => { throw new Error("plain version called"); }, null, null,
+      async (result) => { await null; return result; })
+    """
+
+    js_calls =
+      for {function, args} <- calls,
+          # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+          do: {:"#{function}_through@async", [{:js, waiting_fun} | args]}
+
+    js_results =
+      BytecodeRunner.run_js(binary, js_calls, tmp_dir,
+        copy_mfas: copy_mfas,
+        other_modules: [lists_binary],
+        timeout: 60_000
+      )
+
+    assert js_results == BytecodeRunner.run_beam(binary, calls)
+  end
+
   test ":ordsets", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:ordsets, tmp_dir, other_modules: [:lists])
   end
@@ -2048,6 +2139,74 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           do: [fun, list1, list2, list3]
         )
     }
+  end
+
+  defp lists_callbacks_source do
+    """
+    -module(lists_callbacks).
+    -export([bad_fun/2, bad_result/2, filter/1, filter_through/2, flatmap/1, flatmap_through/2,
+             map/1, map_through/2, mapfoldl/1, mapfoldl_through/2, sort/2, sort_through/3]).
+
+    filter(List) -> filter_through(fun(X) -> X end, List).
+    flatmap(List) -> flatmap_through(fun(X) -> X end, List).
+    map(List) -> map_through(fun(X) -> X end, List).
+    mapfoldl(List) -> mapfoldl_through(fun(X) -> X end, List).
+    sort(Order, List) -> sort_through(fun(X) -> X end, Order, List).
+
+    filter_through(F, List) -> lists:filter(fun(X) -> F(is_integer(X) andalso X rem 2 =:= 1) end, List).
+    flatmap_through(F, List) -> lists:flatmap(fun(X) -> F(items(X)) end, List).
+    map_through(F, List) -> lists:map(fun(X) -> F({X}) end, List).
+    mapfoldl_through(F, List) -> lists:mapfoldl(fun(X, Acc) -> F({{X, Acc}, Acc + 1}) end, 0, List).
+    sort_through(F, Order, List) -> lists:sort(fun(A, B) -> F(ordered(Order, A, B)) end, List).
+
+    items(X) when is_integer(X), X rem 3 =:= 0 -> [];
+    items(X) -> [X, {X}].
+
+    ordered(ascending, A, B) -> A =< B;
+    ordered(descending, A, B) -> A >= B;
+    ordered(strict, A, B) -> A < B;
+    ordered(always, _A, _B) -> true;
+    ordered(never, _A, _B) -> false;
+    ordered(inconsistent, A, B) -> erlang:phash2({A, B}, 2) =:= 0;
+    ordered(by_parity, A, B) -> is_integer(A) andalso is_integer(B) andalso A rem 2 =< B rem 2.
+
+    bad_fun(mapfoldl, List) -> lists:mapfoldl(fun(X) -> X end, 0, List);
+    bad_fun(sort, List) -> lists:sort(not_a_fun, List);
+    bad_fun(sort_arity, List) -> lists:sort(fun(X) -> X end, List);
+    bad_fun(Function, List) -> lists:Function(fun(X, _Y) -> X end, List).
+
+    bad_result(mapfoldl, List) -> lists:mapfoldl(fun(X, _Acc) -> X end, 0, List);
+    bad_result(sort, List) -> lists:sort(fun(_A, _B) -> maybe_not end, List);
+    bad_result(Function, List) -> lists:Function(fun(_X) -> maybe_not end, List).
+    """
+  end
+
+  defp long_lists_callbacks_calls do
+    count = 50_000
+    list = Enum.to_list(1..count)
+
+    [
+      filter: [list],
+      flatmap: [list],
+      map: [list],
+      mapfoldl: [list],
+      sort: [:ascending, list],
+      sort: [:ascending, Enum.reverse(list)],
+      sort: [:ascending, List.duplicate(1, count)],
+      sort: [:ascending, scrambled(count)],
+      sort: [:inconsistent, scrambled(count)]
+    ]
+  end
+
+  defp object_code(module) do
+    {^module, binary, _path} = :code.get_object_code(module)
+    binary
+  end
+
+  # The numbers from 1 to the count in a fixed mixed-up order, each once, as 7,919 is a prime that
+  # divides none of the counts used here.
+  defp scrambled(count) do
+    for index <- 1..count, do: rem(index * 7_919, count) + 1
   end
 
   # fetch/2 returns a value only for a key that is found, and the others call their fun only for one

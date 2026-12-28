@@ -1584,29 +1584,29 @@ defmodule Hologram.FrameworkTest do
       clean_dir(test_dir)
 
       content = """
-      const Erlang_Lists = {
-        // Start map/2
-        "map/2": (fun, list) => {
-          return list.map(fun);
+      const Erlang = {
+        // Start apply/2
+        "apply/2": (fun, args) => {
+          return fun(...args);
         },
-        // End map/2
+        // End apply/2
         // Deps: []
 
-        // Start async map/2
-        "map@async/2": async (fun, list) => {
-          return list.map(fun);
+        // Start async apply/2
+        "apply@async/2": async (fun, args) => {
+          return await fun(...args);
         },
-        // End async map/2
+        // End async apply/2
       };
       """
 
       test_dir
-      |> Path.join("lists.mjs")
+      |> Path.join("erlang.mjs")
       |> File.write!(content)
 
       result = list_ported_erlang_funs(test_dir)
 
-      assert result == [{:lists, :map, 2}]
+      assert result == [{:erlang, :apply, 2}]
     end
 
     test "returns empty list for files without ported functions" do

@@ -498,8 +498,8 @@ defmodule Hologram.Compiler.JsCodeTest do
     end
 
     test "awaits the waiting version of an Erlang function with an async port" do
-      assert encode_waiting_remote_call("Ref", {:lists, :map, 2}, "x, y", MapSet.new()) ==
-               ~s'(await Ref["map@async/2"](x, y))'
+      assert encode_waiting_remote_call("Ref", {:erlang, :apply, 2}, "x, y", MapSet.new()) ==
+               ~s'(await Ref["apply@async/2"](x, y))'
     end
 
     test "awaits an Erlang function outside the :erlang module through what the interpreter finds" do

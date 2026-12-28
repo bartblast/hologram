@@ -5127,13 +5127,13 @@ defmodule Hologram.CompilerTest do
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
     } do
-      mfas = [{:lists, :map, 2}]
+      mfas = [{:lists, :foldr, 3}]
 
       result =
         build_chunk_js(mfas, ir_plt, @mfa_sets, erlang_info_plt: erlang_info_plt, js_dir: @js_dir)
 
-      function_def = JsCode.encode_erlang_function(:lists, :map, 2, @erlang_js_dir)
-      async_function_def = JsCode.encode_async_erlang_function(:lists, :map, 2, @erlang_js_dir)
+      function_def = JsCode.encode_erlang_function(:lists, :foldr, 3, @erlang_js_dir)
+      async_function_def = JsCode.encode_async_erlang_function(:lists, :foldr, 3, @erlang_js_dir)
 
       assert String.contains?(result, function_def <> "\n\n" <> async_function_def)
     end

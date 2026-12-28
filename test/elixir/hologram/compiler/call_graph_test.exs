@@ -5348,7 +5348,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph =
         start()
         |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, {:lists, :map, 2})
+        |> add_edge({MyModule, :helper, 1}, {:lists, :foldr, 3})
         |> add_non_discoverable_edges()
 
       assert list_async_copy_mfas(call_graph, async_mfas) == MapSet.new([{MyModule, :helper, 1}])
@@ -5361,13 +5361,13 @@ defmodule Hologram.Compiler.CallGraphTest do
         start()
         |> add_edge({MyModule, :action, 3}, {MyModule, :plain_port_caller, 1})
         |> add_edge({MyModule, :plain_port_caller, 1}, {:my_erlang_module, :fun, 1})
-        |> add_edge({:my_erlang_module, :fun, 1}, {:lists, :map, 2})
-        |> add_edge({MyModule, :action, 3}, {MyModule, :map_caller, 1})
-        |> add_edge({MyModule, :map_caller, 1}, {:lists, :map, 2})
+        |> add_edge({:my_erlang_module, :fun, 1}, {:lists, :foldr, 3})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :foldr_caller, 1})
+        |> add_edge({MyModule, :foldr_caller, 1}, {:lists, :foldr, 3})
         |> add_non_discoverable_edges()
 
       assert list_async_copy_mfas(call_graph, async_mfas) ==
-               MapSet.new([{MyModule, :map_caller, 1}])
+               MapSet.new([{MyModule, :foldr_caller, 1}])
     end
 
     test "lists functions that reach the callback only through :binary.replace/4" do
@@ -5444,7 +5444,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       result =
         start()
-        |> add_edge({MyModule, :action, 3}, {:lists, :map, 2})
+        |> add_edge({MyModule, :action, 3}, {:lists, :foldr, 3})
         |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
         |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
         |> add_non_discoverable_edges()
@@ -8861,12 +8861,14 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {"elixir/io.mjs", "unicode.characters_to_binary/2"} in calls
       assert {"elixir/hologram/db.mjs", "erlang.error/1"} in calls
 
-      # The scheduler calls erlang:apply/2 and erlang:hibernate/3 only for a compiled block that calls
-      # them, and that call is an edge of the graph, so the port ships with the block. A hibernate/3
-      # called by a name known only at run time reaches the scheduler only when its port is there.
+      # The scheduler calls erlang:apply/2, erlang:hibernate/3 and erlang:yield/0 only for a compiled
+      # block that calls them, and that call is an edge of the graph, so the port ships with the block.
+      # A hibernate/3 or a yield/0 called by a name known only at run time reaches the scheduler only
+      # when its port is there.
       called_for_blocks = [
         {"erts/scheduler.mjs", "erlang.apply/2"},
-        {"erts/scheduler.mjs", "erlang.hibernate/3"}
+        {"erts/scheduler.mjs", "erlang.hibernate/3"},
+        {"erts/scheduler.mjs", "erlang.yield/0"}
       ]
 
       # The callers of the port that calls it ship it (see @manually_ported_elixir_mfa_edges in
@@ -9663,8 +9665,9 @@ defmodule Hologram.Compiler.CallGraphTest do
     result = async_ported_erlang_mfas()
 
     assert {:binary, :replace, 4} in result
+    assert {:erlang, :apply, 2} in result
     assert {:lists, :foldr, 3} in result
-    assert {:lists, :map, 2} in result
+    refute {:lists, :map, 2} in result
   end
 
   test "manually_ported_elixir_mfas/0" do
