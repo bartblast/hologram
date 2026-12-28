@@ -16113,6 +16113,22 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "render_manually_ported_clause_heads/2" do
+    test "leaves out a private function with the name of a port", %{ir_plt: ir_plt} do
+      js = render_manually_ported_clause_heads(ir_plt, [])
+
+      assert String.contains?(
+               js,
+               ~s/Interpreter.defineFunctionClauseHeads("Inspect.Algebra", "format", 2, "public"/
+             )
+
+      refute String.contains?(
+               js,
+               ~s/Interpreter.defineFunctionClauseHeads("Inspect.Algebra", "format", 4/
+             )
+    end
+  end
+
   describe "render_rules/1" do
     # A server sends these to a client built with other rules, so they keep the values a rule
     # compares a server-only attribute with off the wire as the bundle does.

@@ -3,11 +3,13 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedStrictEqual,
   buildFunctionClauseErrorMsg,
   DEEP_NESTING,
   defineRuntimeGlobals,
 } from "./support/helpers.mjs";
 
+import Bitstring from "../../assets/js/bitstring.mjs";
 import InspectAlgebra from "../../assets/js/inspect_algebra.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -736,6 +738,89 @@ describe("InspectAlgebra", () => {
 
       assert.equal(format(weirdFits, 80), "a");
       assert.equal(format(groupAs(weirdFits, "pessimistic"), Infinity), "a");
+    });
+  });
+
+  describe("formatToIodata()", () => {
+    const formatToIodata = (doc, width) =>
+      InspectAlgebra.formatToIodata(doc, boxWidth(width));
+
+    const invalid = (...bytes) => Bitstring.fromBytes(bytes);
+
+    it("gives one binary without a collapse", () => {
+      const doc = group(glue(text("a"), " ", text("b")));
+
+      assert.deepStrictEqual(formatToIodata(doc, 80), text("a b"));
+      assert.deepStrictEqual(formatToIodata(doc, 1), text("a\nb"));
+      assert.deepStrictEqual(formatToIodata(empty(), 80), text(""));
+    });
+
+    it("gives a list of the pieces with a collapse", () => {
+      const doc = all(text("a"), nest(collapse(1), 2), LINE, LINE, text("b"));
+
+      assert.deepStrictEqual(
+        formatToIodata(doc, 80),
+        Type.list([text("a"), text("\n"), text("  "), text("b")]),
+      );
+
+      assert.deepStrictEqual(
+        formatToIodata(collapse(1), 80),
+        Type.list([text(""), text(""), text("")]),
+      );
+    });
+
+    it("keeps the bytes of a text that isn't valid UTF-8", () => {
+      assertBoxedStrictEqual(
+        formatToIodata(invalid(0x61, 0xff, 0x80), 80),
+        invalid(0x61, 0xff, 0x80),
+      );
+
+      // Next to a character of 4 bytes, whose UTF-16 units look like the escaped bytes
+      assertBoxedStrictEqual(
+        formatToIodata(all(text("😀"), invalid(0xf0), text("😀é")), 80),
+        invalid(
+          ...[0xf0, 0x9f, 0x98, 0x80, 0xf0],
+          ...[0xf0, 0x9f, 0x98, 0x80, 0xc3, 0xa9],
+        ),
+      );
+
+      // The parts of a character
+      assertBoxedStrictEqual(
+        formatToIodata(concat(invalid(0xc3), invalid(0xa9)), 80),
+        text("é"),
+      );
+
+      const pieces = Type.listToArray(
+        formatToIodata(all(invalid(0xff), collapse(1), text("a")), 80),
+      );
+
+      assert.equal(pieces.length, 4);
+      assertBoxedStrictEqual(pieces[0], invalid(0xff));
+      assert.deepStrictEqual(pieces[3], text("a"));
+    });
+
+    it("counts each byte of a text that isn't valid UTF-8 as one", () => {
+      const doc = group(glue(invalid(0xff, 0xf0, 0x61), " ", text("b")));
+
+      assertBoxedStrictEqual(
+        formatToIodata(doc, 5),
+        invalid(0xff, 0xf0, 0x61, 0x20, 0x62),
+      );
+
+      assertBoxedStrictEqual(
+        formatToIodata(doc, 4),
+        invalid(0xff, 0xf0, 0x61, 0x0a, 0x62),
+      );
+    });
+
+    it("raises FunctionClauseError of format/2 for what isn't a document", () => {
+      const args = [Type.integer(1), Type.integer(80)];
+
+      assertBoxedError(
+        () => InspectAlgebra.formatToIodata(...args),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Inspect.Algebra.format/2", args),
+      );
     });
   });
 

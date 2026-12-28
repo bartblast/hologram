@@ -3633,12 +3633,16 @@ defmodule Hologram.Compiler do
     |> Enum.reject(fn {module, _function, _arity} ->
       module in optional_modules and module not in shipped_modules
     end)
-    |> Enum.map(fn {module, function, _arity} -> {module, function} end)
-    |> Enum.concat(@clause_error_private_functions)
+    |> Enum.map(fn {module, function, _arity} -> {module, function, :public} end)
+    |> Enum.concat(
+      Enum.map(@clause_error_private_functions, fn {module, function} ->
+        {module, function, :private}
+      end)
+    )
     |> Enum.uniq()
     |> Enum.sort()
-    |> Enum.flat_map(fn {module, function} ->
-      render_manually_ported_clause_heads(ir_plt, module, function)
+    |> Enum.flat_map(fn {module, function, visibility} ->
+      render_manually_ported_clause_heads(ir_plt, module, function, visibility)
     end)
     |> Enum.join("\n")
   end
@@ -8007,14 +8011,16 @@ defmodule Hologram.Compiler do
 
   # A raise reports the arity the function was defined with, which a default
   # argument makes differ from the arity the port replaces - Task.await/1 is
-  # ported, but its clause is await/2 - so every arity is registered.
-  defp render_manually_ported_clause_heads(ir_plt, module, function) do
+  # ported, but its clause is await/2 - so every arity is registered. Only those
+  # of the given visibility are, since a private function can share the name of
+  # a ported one and have many clauses, like Inspect.Algebra.format/4.
+  defp render_manually_ported_clause_heads(ir_plt, module, function, visibility) do
     case PLT.get(ir_plt, module) do
       {:ok, module_def} ->
         function_defs =
           Enum.filter(
             module_def.body.expressions,
-            &match?(%IR.FunctionDefinition{name: ^function}, &1)
+            &match?(%IR.FunctionDefinition{name: ^function, visibility: ^visibility}, &1)
           )
 
         render_clause_heads(module, %{module_def | body: %IR.Block{expressions: function_defs}})

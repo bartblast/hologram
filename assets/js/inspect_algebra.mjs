@@ -70,16 +70,19 @@ export default class InspectAlgebra {
 
   // Returns the text of the document. The width is boxed: :infinity or a non-negative integer.
   static format(doc, width) {
-    if (!isDoc(doc) || !isWidth(width)) {
-      Interpreter.raiseFunctionClauseError("Inspect.Algebra", "format", 2, [
-        doc,
-        width,
-      ]);
-    }
-
-    const pieces = InspectAlgebra.#layOut(doc, toMaxColumn(width));
+    const pieces = InspectAlgebra.#formatToPieces(doc, width);
 
     return pieces.length === 1 ? pieces[0] : pieces.join("");
+  }
+
+  // Returns what Inspect.Algebra.format/2 does: a binary, or a list of binaries for a document with
+  // collapses.
+  static formatToIodata(doc, width) {
+    const binaries = InspectAlgebra.#formatToPieces(doc, width).map(
+      pieceToBinary,
+    );
+
+    return binaries.length === 1 ? binaries[0] : Type.list(binaries);
   }
 
   // Puts a strict break between the documents: it becomes a new line whenever the group it's in
@@ -171,7 +174,7 @@ export default class InspectAlgebra {
         }
 
         if (Type.isBinary(doc)) {
-          column += byteCount(Bitstring.toText(doc));
+          column += byteCount(textOf(doc));
           continue;
         }
       }
@@ -183,7 +186,7 @@ export default class InspectAlgebra {
           checkSize(doc, 3, "fits?");
           if (isBreaking) return true;
 
-          column += byteCount(Bitstring.toText(Type.tupleGet(doc, 1)));
+          column += byteCount(textOf(Type.tupleGet(doc, 1)));
           hasBreak = true;
           break;
 
@@ -286,6 +289,17 @@ export default class InspectAlgebra {
     }
   }
 
+  static #formatToPieces(doc, width) {
+    if (!isDoc(doc) || !isWidth(width)) {
+      Interpreter.raiseFunctionClauseError("Inspect.Algebra", "format", 2, [
+        doc,
+        width,
+      ]);
+    }
+
+    return InspectAlgebra.#layOut(doc, toMaxColumn(width));
+  }
+
   static #join(left, breakText, breakMode, right) {
     const breakDoc = Type.tuple([
       Type.atom("doc_break"),
@@ -344,7 +358,7 @@ export default class InspectAlgebra {
         }
 
         if (Type.isBinary(doc)) {
-          write(Bitstring.toText(doc));
+          write(textOf(doc));
           continue;
         }
       }
@@ -352,7 +366,7 @@ export default class InspectAlgebra {
       switch (tagOf(doc)) {
         case "doc_break": {
           checkSize(doc, 3, "format");
-          const breakText = Bitstring.toText(Type.tupleGet(doc, 1));
+          const breakText = textOf(Type.tupleGet(doc, 1));
           const breakMode = Type.atomToString(Type.tupleGet(doc, 2));
 
           if (breakMode !== "flex" && breakMode !== "strict") {
@@ -434,13 +448,13 @@ export default class InspectAlgebra {
           checkSize(doc, 3, "format");
           startCounting();
           column += Type.integerToNumber(Type.tupleGet(doc, 2));
-          text += Bitstring.toText(Type.tupleGet(doc, 1));
+          text += textOf(Type.tupleGet(doc, 1));
           break;
 
         case "doc_color":
           checkSize(doc, 3, "format");
           startCounting();
-          text += Bitstring.toText(Type.tupleGet(doc, 2));
+          text += textOf(Type.tupleGet(doc, 2));
           entries = {indent, mode, doc: Type.tupleGet(doc, 1), next};
           break;
 
@@ -503,14 +517,15 @@ function applyNesting(indent, column, nesting) {
 }
 
 // Widths are counted in UTF-8 bytes, as in Elixir. They're counted from the UTF-16 units, so that
-// no text is encoded only to know its length: each half of a surrogate pair stands for 2 bytes of 4.
+// no text is encoded only to know its length: each half of a surrogate pair stands for 2 bytes of 4,
+// and an escaped byte (see textOf()) for 1.
 function byteCount(text) {
   let count = text.length;
 
   for (let i = 0; i < text.length; ++i) {
     const unit = text.charCodeAt(i);
 
-    if (unit >= 0x80) {
+    if (unit >= 0x80 && !isEscapedByte(text, i)) {
       count += unit < 0x800 || (unit >= 0xd800 && unit <= 0xdfff) ? 1 : 2;
     }
   }
@@ -522,6 +537,17 @@ function byteCount(text) {
 // tag alone, as an atom.
 function checkSize(doc, size, functionName) {
   if (Type.tupleSize(doc) !== size) raiseNoClause(functionName);
+}
+
+// Whether the unit at the index is a byte escaped by textOf().
+function isEscapedByte(text, index) {
+  const unit = text.charCodeAt(index);
+  if (unit < 0xd880 || unit > 0xd8ff) return false;
+
+  const nextUnit = text.charCodeAt(index + 1);
+
+  // Any other high surrogate is followed by a low one. NaN at the end of the text.
+  return !(nextUnit >= 0xdc00 && nextUnit <= 0xdfff);
 }
 
 // Whether the term passes for a document at the top.
@@ -539,6 +565,26 @@ function isWidth(term) {
   return Type.isAtom(term)
     ? Type.atomToString(term) === "infinity"
     : Type.isInteger(term) && term >= 0;
+}
+
+// Returns the binary of a piece of the text, with the bytes escaped by textOf() put back.
+function pieceToBinary(piece) {
+  if (piece.isWellFormed()) return Bitstring.fromWellFormedText(piece);
+
+  const runs = [];
+  let start = 0;
+
+  for (let i = 0; i < piece.length; ++i) {
+    if (!isEscapedByte(piece, i)) continue;
+
+    if (start < i) runs.push(piece.slice(start, i));
+    runs.push([piece.charCodeAt(i) - 0xd800]);
+    start = i + 1;
+  }
+
+  if (start < piece.length) runs.push(piece.slice(start));
+
+  return Bitstring.fromUtf8Runs(runs);
 }
 
 // Puts the two documents of a cell before the entries, or nothing for the empty document.
@@ -625,6 +671,17 @@ function tagOf(term) {
   return Type.tupleSize(term) === 0
     ? undefined
     : Type.atomToString(Type.tupleGet(term, 0));
+}
+
+// Returns the text of a binary. Only a document made by hand has one that isn't valid UTF-8: each of
+// its bytes from 0x80 up is escaped as a lone high surrogate, which no valid text has.
+function textOf(binary) {
+  const text = Bitstring.toText(binary);
+  if (text !== false) return text;
+
+  return Array.from(Bitstring.toBytes(binary), (byte) =>
+    String.fromCharCode(byte < 0x80 ? byte : 0xd800 + byte),
+  ).join("");
 }
 
 // Returns the width as a JS number, where only the boxed :infinity is Infinity. A larger integer than

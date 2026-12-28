@@ -1046,6 +1046,7 @@ defmodule Hologram.Compiler.CallGraph do
     {IO, :warn, 1},
     {IO, :warn, 2},
     {IO, :warn_once, 3},
+    {Inspect.Algebra, :format, 2},
     {Kernel, :inspect, 1},
     {Kernel, :inspect, 2},
     {Protocol.UndefinedError, :message, 1},
