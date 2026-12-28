@@ -3,7 +3,7 @@
 "use strict";
 
 import {patternCaseless} from "./regex_analyzer.mjs";
-import {caseVariants} from "./regex_case_folding.mjs";
+import {casedCodePoints, caseVariants} from "./regex_case_folding.mjs";
 import {posixSet, SHORTHAND_SETS} from "./regex_char_sets.mjs";
 import {applyOptionSetting, startOptionSettings} from "./regex_options.mjs";
 import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
@@ -13,9 +13,6 @@ const CLASS_METACHARS = new Set([..."\\]^-"]);
 
 // Chars that must be escaped outside character classes.
 const METACHARS = new Set([..."$()*+.?[\\]^{|}"]);
-
-// The last code point that has case variants (ADLAM SMALL LETTER SHA).
-const LAST_CASED_CODE_POINT = 0x1e943;
 
 // Newline-convention-dependent translations. The dot excludes the chars that
 // alone form a complete newline. There are none under crlf, where the dot
@@ -110,9 +107,8 @@ export default class RegexTranslator {
     if (!context.expandsCase || !context.caseless) return "";
 
     const variants = new Set();
-    const last = Math.min(to, LAST_CASED_CODE_POINT);
 
-    for (let codePoint = from; codePoint <= last; codePoint++) {
+    for (const codePoint of casedCodePoints(from, to)) {
       for (const variant of caseVariants(codePoint)) {
         if (
           variant <= context.maxCodePoint &&
