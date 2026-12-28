@@ -676,7 +676,9 @@ defmodule Hologram.WriteBatch do
   # refused one was sent it and has nothing to go without. The earlier write is found only when both set every
   # field of the key themselves. A row made for a write can have the value from the oplog, and nothing says
   # whether it does, so it's the one to go without. So is a row a value moved to, unless it was moved as sent.
+  # Positions are looked up by index once a write, so they're made a tuple.
   defp blamed_index(index, reason, writes, %{info: info} = translation) do
+    translation = put_in(translation.info.positions, List.to_tuple(info.positions))
     rewritten = List.to_tuple(writes)
     keys = taken_keys(reason)
 
