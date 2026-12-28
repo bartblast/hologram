@@ -3784,7 +3784,7 @@ Component middleware lets a distributable component gate its own commands regard
 
 Middleware operates on a `Server` struct - the same struct `init/3` and `command/3` receive. It has three zones:
 
-- **Request** (read-only) - the incoming request, read as struct fields: `method`, `scheme`, `host`, `port`, `path`, `query`, `raw_query`, `params`, and `ip`. `params` holds the params of the request being handled: the page's params, cast to the types the page declares, on a page load, and the command's params, as the client sent them, on a command.
+- **Request** (read-only) - the incoming request, read as struct fields: `method`, `scheme`, `host`, `port`, `path`, `query`, `raw_query`, `params`, and `ip`. `params` holds the params of the request being handled: the page's params, cast to the types the page declares, on a page load, and the command's params, as the client sent them, on a command. On a page request, `method`, `path`, `query` and `raw_query` describe the page's own URL. In-app navigation gives the same values as a full page load, so `method` is `:get` there too. On a command they describe Hologram's internal request, a `:post` to `/hologram/command`, so a check on the path alone doesn't cover commands.
 - **Response** - the response being built: its `status`, headers, and body. A header set here goes out with whatever response the request ends in - the rendered page, a navigation's page data, a command's reply, or a terminal response - the same way cookies and session changes do.
 - **Stash** - a request-scoped scratchpad for passing data to later middleware in the chain and on to `init/3` or `command/3`.
 
@@ -3943,7 +3943,7 @@ These helpers are imported into pages, components, and `use Hologram.Middleware`
 
 - `get_request_header(server, name)` - reads a request header by case-insensitive name.
 - `referrer_url(server)` - the referring URL, or `nil`.
-- `request_url(server)` - the full request URL assembled from the request fields. Client-claimed, so never use it for security-sensitive links (see Proxy and trust model).
+- `request_url(server)` - the full request URL assembled from the request fields. For a page it's the page's own URL, after in-app navigation too, and on a command it's the URL of Hologram's internal request. Client-claimed, so never use it for security-sensitive links (see Proxy and trust model).
 
 ##### Building the Response
 
@@ -4091,7 +4091,7 @@ An error page has a layout, state, `init/3`, middleware, actions and commands, l
 
 #### What Carries Over from the Requested Page
 
-When middleware or a page's `init/3` set the status, the error page's middleware and `init/3` continue with the server struct the requested page left. The stash, session, cookies, user ID and response headers are all there, so middleware can stash the reason for a denial and the error page can read it. The requested page's middleware doesn't run again.
+When middleware or a page's `init/3` set the status, the error page's middleware and `init/3` continue with the server struct the requested page left. The stash, session, cookies, user ID and response headers are all there, so middleware can stash the reason for a denial and the error page can read it. `server.path` is still the path of the requested page, so the error page can show it. The requested page's middleware doesn't run again.
 
 Some of it is left out:
 
