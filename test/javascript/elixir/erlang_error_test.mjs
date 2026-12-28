@@ -299,6 +299,17 @@ describe("Elixir_ErlangError", () => {
           ),
           expected,
         );
+
+        for (const opts of [
+          nil,
+          Type.map(),
+          Type.map([[Type.atom("error_info"), int1]]),
+        ]) {
+          assert.deepStrictEqual(
+            normalize("badarg", frame(myModule, myFun, int1, opts)),
+            expected,
+          );
+        }
       });
 
       it(":badarith", () => {

@@ -121,6 +121,10 @@ defmodule Hologram.ExJsConsistency.Elixir.ErlangErrorTest do
       assert normalize_with_fragments(:badarg, %{general: nil}) == expected
       assert normalize_with_fragments(:badarg, %{reason: "my reason"}) == expected
       assert normalize(:badarg, [{:my_module, :my_fun, 1, [error_info: 1]}]) == expected
+
+      for opts <- [nil, %{}, %{error_info: 1}] do
+        assert normalize(:badarg, [{:my_module, :my_fun, 1, opts}]) == expected
+      end
     end
 
     test ":badarith" do

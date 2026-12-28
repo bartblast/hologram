@@ -82,11 +82,12 @@ const errorDetails = (reason, stacktrace, frame) => {
   const {arityOrArgs, functionName, location, module} = frame;
   const errorInfoKey = Type.atom("error_info");
 
-  const errorInfo = Interpreter.accessKeywordListElement(
-    location,
-    errorInfoKey,
-    Type.nil(),
-  );
+  // The server reads the options with Access, so they can also be nil or a map.
+  if (Type.isNil(location)) return null;
+
+  const errorInfo = Type.isMap(location)
+    ? (Type.mapGet(location, errorInfoKey) ?? Type.nil())
+    : Interpreter.accessKeywordListElement(location, errorInfoKey, Type.nil());
 
   if (!Type.isMap(errorInfo)) return null;
 
