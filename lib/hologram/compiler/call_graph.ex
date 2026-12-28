@@ -95,18 +95,22 @@ defmodule Hologram.Compiler.CallGraph do
   # added) or what Hologram.Reflection.beam_info/1 records about a module. A kept dump holds the
   # graph and the module infos of every module whose beam did not change, as the Hologram that wrote
   # it built them, so without a bump an upgrade keeps them as they were, and the pages built from
-  # them can miss functions without any error. An edge or walk entry for a function that only modules
-  # compiled against the new Hologram define, like __state__/0, needs no bump when the module it
-  # belongs to is one of them: a module compiled against an older Hologram gets the function only
-  # when it is recompiled, which changes its beam. One bump per release is enough: if the value
-  # already differs from the one at the last release tag, leave it
-  # (`git show <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`, nothing printed
-  # meaning 0).
-  @dump_version 5
+  # them can miss functions without any error. A new edge that add_non_discoverable_edges/1 adds from
+  # an unchanged module to one the graph may not hold needs a bump too: every compile adds the edge,
+  # but the walk starts only from changed modules, so the kept module set and reach go stale. An edge
+  # or walk entry for a function that only modules compiled against the new Hologram define, like
+  # __state__/0, needs no bump when the module it belongs to is one of them: a module compiled
+  # against an older Hologram gets the function only when it is recompiled, which changes its beam.
+  # One bump per release is enough: if the value already differs from the one at the last release
+  # tag, leave it (`git show <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`,
+  # nothing printed meaning 0).
+  @dump_version 6
 
   # Edges for dynamic dispatch: the caller reads the callee module from data
-  # (e.g. a struct's calendar field), so static IR analysis can't see the
-  # target. Each edge points at the known implementation.
+  # (e.g. a struct's calendar field) or gets it as an argument (e.g. the time
+  # zone database), so static IR analysis can't see the target. Each edge
+  # points at the known implementation. For the time zone database that is
+  # the default one, the only one the client's application env holds.
   @dynamic_dispatch_edges [
     {{Date, :day_of_era, 1}, {Calendar.ISO, :day_of_era, 3}},
     {{Date, :day_of_week, 2}, {Calendar.ISO, :day_of_week, 4}},
@@ -121,11 +125,15 @@ defmodule Hologram.Compiler.CallGraph do
     {{Date, :year_of_era, 1}, {Calendar.ISO, :year_of_era, 3}},
     {{DateTime, :from_gregorian_seconds, 3}, {Calendar.ISO, :naive_datetime_from_iso_days, 1}},
     {{DateTime, :from_iso_days, 4}, {Calendar.ISO, :naive_datetime_from_iso_days, 1}},
+    {{DateTime, :from_naive, 3},
+     {Calendar.UTCOnlyTimeZoneDatabase, :time_zone_periods_from_wall_datetime, 2}},
     {{DateTime, :shift, 3}, {Calendar.ISO, :naive_datetime_to_iso_days, 7}},
     {{DateTime, :shift, 3}, {Calendar.ISO, :shift_naive_datetime, 8}},
     {{DateTime, :shift_by_offset, 2}, {Calendar.ISO, :naive_datetime_from_iso_days, 1}},
     {{DateTime, :shift_zone_for_iso_days_utc, 5},
      {Calendar.ISO, :naive_datetime_from_iso_days, 1}},
+    {{DateTime, :shift_zone_for_iso_days_utc, 5},
+     {Calendar.UTCOnlyTimeZoneDatabase, :time_zone_period_from_utc_iso_days, 2}},
     {{DateTime, :to_iso_days, 1}, {Calendar.ISO, :naive_datetime_to_iso_days, 7}},
     {{DateTime, :to_string, 1}, {Calendar.ISO, :datetime_to_string, 11}},
     {{Inspect.Date, :inspect, 2}, {Calendar.ISO, :date_to_string, 3}},
@@ -731,10 +739,11 @@ defmodule Hologram.Compiler.CallGraph do
   @doc """
   Adds call graph edges that can't be discovered from static IR analysis:
   Erlang functions depending on other Erlang functions, dynamic dispatch
-  where the callee module is read from data (e.g. a struct's calendar field),
-  edges needed by client-runtime mechanisms (e.g. error message derivation),
-  and an edge from each ported Erlang function that calls callbacks to the
-  callback call vertex (see `callback_call_vertex/0`).
+  where the callee module is read from data (e.g. a struct's calendar field)
+  or passed as an argument (e.g. the time zone database), edges needed by
+  client-runtime mechanisms (e.g. error message derivation), and an edge
+  from each ported Erlang function that calls callbacks to the callback call
+  vertex (see `callback_call_vertex/0`).
   """
   @spec add_non_discoverable_edges(t) :: t
   def add_non_discoverable_edges(%{pid: pid} = call_graph) do
