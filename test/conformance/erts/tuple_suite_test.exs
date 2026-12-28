@@ -7,9 +7,7 @@ defmodule Hologram.Conformance.ERTS.TupleSuiteTest do
       case_timeout: 50_000,
       failing: [
         {"compiles code at runtime, and the client doesn't have the compiler",
-         [:get_two_tuple_elements]},
-        {"calls garbage_collect/2, which receives a message, and the client can't do that yet (#2304)",
-         [:record_update]}
+         [:get_two_tuple_elements]}
       ],
       not_run: [
         {"skips itself without memsup, which the client doesn't have",

@@ -6,7 +6,8 @@ defmodule Hologram.Conformance.ERTS.CountersSuiteTest do
       failing: [
         {"lists the functions a module exports, which the client can't do yet (#2973)",
          [:error_info]},
-        {"spawns processes, which the client can't do yet (#2304)", [:indep, :write_concurrency]}
+        {"wait for a message, which a case can't do until it runs in its own process (#2996)",
+         [:indep, :write_concurrency]}
       ]
     )
   end

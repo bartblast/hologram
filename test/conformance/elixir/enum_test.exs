@@ -2,25 +2,10 @@ defmodule Hologram.Conformance.Elixir.EnumTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [
-    {"their helper receives messages, which needs pausable execution (#2304)",
-     [
-       :"test max/3",
-       :"test max_by/4",
-       :"test min/3",
-       :"test min_by/4",
-       :"test min_max/2",
-       :"test min_max_by/3",
-       :"test min_max_by/4"
-     ]},
-    {"captures IO, which starts a process, and the client can't do that yet (#2304)",
-     [:"test take/2 with side effects"]},
+    {"captures IO, which reads the group leader with process_info/2, and the client can't " <>
+       "do that yet (#2312)", [:"test take/2 with side effects"]},
     {"needs a temporary directory, and the client has no files yet (#1532)",
      [:"test take/2 does not consume next without a need"]}
-  ]
-
-  # The test file of Elixir 1.19 doesn't have this test.
-  @failing_since_1_20 [
-    {"its helper receives messages, which needs pausable execution (#2304)", [:"test min_max/3"]}
   ]
 
   test "enum_test.exs", %{tmp_dir: tmp_dir} do
@@ -28,7 +13,7 @@ defmodule Hologram.Conformance.Elixir.EnumTest do
       # Tests that sort by a module, like Enum.sort(dates, Date), call Date.compare/2 by a name known
       # only at run time, which a page doesn't bundle on its own yet (#1288).
       called: [Date],
-      failing: @failing ++ from_elixir("1.20.0", @failing_since_1_20)
+      failing: @failing
     )
   end
 end

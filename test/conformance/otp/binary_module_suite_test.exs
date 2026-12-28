@@ -17,12 +17,9 @@ defmodule Hologram.Conformance.OTP.BinaryModuleSuiteTest do
         {"expects a part of a binary that starts or ends inside a byte to keep the whole binary in " <>
            "memory, and the client keeps a copy of the part once its bytes are read",
          [:referenced]},
-        {"overflows the browser's stack until compiled code can pause (#2304)",
-         [:bin_to_list, :parts]},
-        {"spawns a process, which the client can't do yet (#2304), and can overflow the browser's " <>
-           "stack before that, depending on the size of a random string", [:copy]},
-        {"uses up reductions with bump_reductions/1, which the client doesn't have yet (#2311), " <>
-           "and past that spawns a process, which it can't do yet either (#2304)",
+        {"waits for a message, which a case can't do until it runs in its own process (#2996)",
+         [:copy]},
+        {"uses up reductions with bump_reductions/1, which the client doesn't have yet (#2311)",
          [:longest_common_trap]}
       ],
       not_run: [

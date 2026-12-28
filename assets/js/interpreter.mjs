@@ -1881,7 +1881,7 @@ export default class Interpreter {
   // For compiled receive: called when no message matches and the process would have to wait for one
   // (the wait instruction, and wait_timeout when there is time left to wait). A pausable function makes
   // its process wait instead of running a wait, so only plain code and waiting copies call it for one.
-  // TODO: in #2304, remove this with the waiting copies.
+  // TODO: in #2996, remove this with the waiting copies.
   static raiseReceiveWouldWait() {
     // The next receive has to start at the first message.
     Interpreter.receiveReset();
@@ -1983,7 +1983,7 @@ export default class Interpreter {
   // wait_timeout instruction). With timeout 0 it returns, and the code after it, which starts with
   // the timeout instruction, runs the after clause. A pausable function makes its process wait
   // instead, so only plain code and waiting copies call it.
-  // TODO: in #2304, remove this with the waiting copies.
+  // TODO: in #2996, remove this with the waiting copies.
   static receiveWaitTimeout(term) {
     if (Interpreter.receiveTimeout(term) !== 0) {
       Interpreter.raiseReceiveWouldWait();

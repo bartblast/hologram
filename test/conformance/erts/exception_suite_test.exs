@@ -11,8 +11,8 @@ defmodule Hologram.Conformance.ERTS.ExceptionSuiteTest do
            "(#2312)", [:line_numbers]},
         {"sets the depth of the BEAM's stack traces with system_flag/2, which the client " <>
            "doesn't have", [:backtrace_depth, :raise]},
-        {"spawns a process, which the client can't do yet (#2304)",
-         [:error_info, :exception_with_heap_frag, :pending_errors]}
+        {"wait for a message, which a case can't do until it runs in its own process (#2996)",
+         [:error_info, :pending_errors]}
       ]
     )
   end

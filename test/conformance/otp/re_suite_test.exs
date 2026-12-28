@@ -17,9 +17,7 @@ defmodule Hologram.Conformance.OTP.ReSuiteTest do
          [:opt_ucp]},
         {"expects a binary built by a comprehension to have no spare room in memory, and the " <>
            "client keeps some", [:sub_binaries]},
-        {"spawns a process, which the client can't do yet (#2304)", [:kill_yielding]},
-        {"spawns a process, which the client can't do yet (#2304), and past that traces it, which " <>
-           "it can't do yet either (#2329)", [:yield_on_subject_validation]},
+        {"traces calls, which the client can't do yet (#2329)", [:yield_on_subject_validation]},
         {"asks for the functions the module exports with module_info/1, which the client doesn't " <>
            "have yet (#2973)", [:error_info]},
         {"computes a checksum with :erlang.crc32/1, which the client doesn't have yet (#2986)",

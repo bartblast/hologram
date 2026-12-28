@@ -6,8 +6,10 @@ defmodule Hologram.Conformance.OTP.ErlEvalSuiteTest do
       # The code the cases evaluate calls functions of the suite, like simple/0.
       called: [:erl_eval_SUITE],
       failing: [
-        {"overflows the browser's stack until compiled code can pause (#2304)", [:funs]},
-        {"receives a message, which the client can't do yet (#2304)", [:simple_cases]}
+        {"evaluates the send operator by calling :erlang.!/2, which the client doesn't have, and " <>
+           "past that evaluates a receive, which uses up reductions with bump_reductions/1, which " <>
+           "the client doesn't have yet (#2311), and waits for a message, which a case can't do " <>
+           "until it runs in its own process (#2996)", [:simple_cases]}
       ]
     )
   end

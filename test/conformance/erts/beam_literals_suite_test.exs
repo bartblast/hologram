@@ -6,7 +6,8 @@ defmodule Hologram.Conformance.ERTS.BeamLiteralsSuiteTest do
       failing: [
         {"compiles code at runtime, and the client doesn't have the compiler",
          [:literal_case_expression, :literal_type_tests]},
-        {"spawns a process, which the client can't do yet (#2304)", [:receiving]}
+        {"waits for a message, which a case can't do until it runs in its own process (#2996)",
+         [:receiving]}
       ]
     )
   end

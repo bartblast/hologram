@@ -542,7 +542,8 @@ defmodule Hologram.Compiler.BytecodeTest do
       source = """
       -module(compile_test).
       -export([f/0, g/1, h/1]).
-      f() -> receive X -> X end.
+      -nifs([f/0]).
+      f() -> ok.
       g(X) -> {f(), X}.
       h(X) -> X.
       """
@@ -2036,7 +2037,8 @@ defmodule Hologram.Compiler.BytecodeTest do
     test "function with an instruction no family claims" do
       assert calls("""
              -export([f/0, g/1]).
-             f() -> receive X -> X end.
+             -nifs([f/0]).
+             f() -> ok.
              g(X) -> lists:reverse(X).
              """) == %{{:f, 0} => :unsupported, {:g, 1} => [{:lists, :reverse, 1}]}
     end

@@ -1764,10 +1764,10 @@ defmodule Hologram.CompilerTest do
     end
 
     test "names the pausable execution setting", %{opts: opts} do
-      assert build_bundle_inputs(opts).pausable_execution? == false
-
-      Application.put_env(:hologram, :pausable_execution, true)
       assert build_bundle_inputs(opts).pausable_execution? == true
+
+      Application.put_env(:hologram, :pausable_execution, false)
+      assert build_bundle_inputs(opts).pausable_execution? == false
     end
 
     test "names the version of esbuild", %{opts: opts} do
@@ -1840,7 +1840,7 @@ defmodule Hologram.CompilerTest do
     refute CallGraph.has_vertex?(call_graph, {Kernel, :inspect, 1})
     refute CallGraph.has_vertex?(call_graph, {Enum, :into, 2})
 
-    assert %{held_types: %MapSet{}, ir_plt: ^ir_plt, pausable_execution?: false} = gate
+    assert %{held_types: %MapSet{}, ir_plt: ^ir_plt, pausable_execution?: true} = gate
 
     # Taken before the runtime's MFAs are removed.
     assert %{exposed: %{}, indirect_calls: [_call | _calls], open: %MapSet{}} = gate.runtime
@@ -5342,8 +5342,9 @@ defmodule Hologram.CompilerTest do
       write_erlang_module(
         """
         -module(compiler_test_erlang_render_stubs).
-        -export([wait/0]).
-        wait() -> receive X -> X end.
+        -export([native/0]).
+        -nifs([native/0]).
+        native() -> ok.
         """,
         module,
         tmp_dir
@@ -5354,8 +5355,8 @@ defmodule Hologram.CompilerTest do
         {:erlang, :load_nif, 2},
         # implemented in C, in a module with no port file
         {:erl_ddll, :try_load, 3},
-        # uses an instruction that can't be compiled yet
-        {module, :wait, 0},
+        # can be replaced with C code when its module loads
+        {module, :native, 0},
         # in a module with no BEAM file
         {:compiler_test_erlang_render_no_beam, :run, 0}
       ]
@@ -5553,21 +5554,22 @@ defmodule Hologram.CompilerTest do
         """
         -module(compiler_test_erlang_render_proxy).
         -export([run/0]).
-        run() -> {wait()}.
-        wait() -> receive X -> X end.
+        -nifs([native/0]).
+        run() -> {native()}.
+        native() -> ok.
         """,
         module,
         tmp_dir
       )
 
-      result = render.([{module, :run, 0}, {module, :wait, 0}], [module], ir_plt)
+      result = render.([{module, :run, 0}, {module, :native, 0}], [module], ir_plt)
 
       assert [module_js] = erlang_iifes(result)
-      assert module_js =~ ~s/Erlang_Compiler_Test_Erlang_Render_Proxy["wait\/0"]()/
-      refute compiled_module_js(module_js, module) =~ ~s/defineErlangFunction(m, "wait"/
+      assert module_js =~ ~s/Erlang_Compiler_Test_Erlang_Render_Proxy["native\/0"]()/
+      refute compiled_module_js(module_js, module) =~ ~s/defineErlangFunction(m, "native"/
 
       assert result =~
-               ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
+               ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "native", 0);/
     end
 
     if NativeRecord.supported?() do
@@ -5733,13 +5735,11 @@ defmodule Hologram.CompilerTest do
       write_elixir_module(
         """
         defmodule :compiler_test_unprefixed do
+          @nifs native: 0
+
           def run(x), do: {helper(x), :queue.peek(x)}
 
-          def wait do
-            receive do
-              x -> x
-            end
-          end
+          def native, do: :ok
 
           defp helper(x), do: [x]
         end
@@ -5748,11 +5748,11 @@ defmodule Hologram.CompilerTest do
         tmp_dir
       )
 
-      [module: module, mfas: [{module, :run, 1}, {module, :wait, 0}]]
+      [module: module, mfas: [{module, :run, 1}, {module, :native, 0}]]
     end
 
-    # Asserts that the script holds the compiled code of run/1 and a stub of wait/0, which uses an
-    # instruction that can't be compiled yet.
+    # Asserts that the script holds the compiled code of run/1 and a stub of native/0, which C code
+    # can replace.
     defp assert_unprefixed_module_rendered(js, module) do
       assert [module_js] = erlang_iifes(js)
 
@@ -5762,9 +5762,9 @@ defmodule Hologram.CompilerTest do
       assert compiled_module_js(module_js, module) =~
                ~s/$Interpreter_defineErlangFunction(m, "helper", 1,/
 
-      refute module_js =~ ~s/"wait"/
+      refute module_js =~ ~s/"native"/
 
-      assert js =~ ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
+      assert js =~ ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "native", 0);/
     end
 
     @tag :tmp_dir
@@ -6185,23 +6185,23 @@ defmodule Hologram.CompilerTest do
       write_elixir_module(
         """
         defmodule #{inspect(module)} do
-          def run(x), do: {x, wait()}
+          @nifs native: 0
 
-          def wait do
-            receive do
-              x -> x
-            end
-          end
+          def run(x), do: {x, native()}
+
+          def native, do: :ok
         end
         """,
         module,
         tmp_dir
       )
 
-      result = render.([{module, :run, 1}, {module, :wait, 0}], [module], [])
+      result = render.([{module, :run, 1}, {module, :native, 0}], [module], [])
 
       assert defined_erlang_functions(result, module) == ["run/1"]
-      assert result =~ ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
+
+      assert result =~
+               ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "native", 0);/
     end
 
     test "holds nothing for a function the module doesn't define", %{render: render} do
@@ -7869,14 +7869,11 @@ defmodule Hologram.CompilerTest do
       assert ir_modules == Enum.sort([page | elixir_modules])
     end
 
-    # has_role?/2 is ported to JavaScript. Its Elixir body calls Hologram.DB, whose callbacks, which a
-    # walk follows with pausable execution on, start the migrator.
+    # has_role?/2 is ported to JavaScript. Its Elixir body calls Hologram.DB, whose callbacks start the
+    # migrator.
     test "doesn't build what only the Elixir body of a ported function reaches", %{
       module_info_plt: module_info_plt
     } do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-      Application.put_env(:hologram, :pausable_execution, true)
-
       modules =
         Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
         |> grow_page_graph({Hologram.Auth, :has_role?, 2}, module_info_plt)
@@ -8139,21 +8136,22 @@ defmodule Hologram.CompilerTest do
       write_erlang_module(
         """
         -module(compiler_test_erlang_skipped).
-        -export([wait/0]).
-        wait() -> receive X -> queue:peek(X) end.
+        -export([native/1]).
+        -nifs([native/1]).
+        native(X) -> queue:peek(X).
         """,
         module,
         tmp_dir
       )
 
-      built_modules = build_reach.([{module, :wait, 0}])
+      built_modules = build_reach.([{module, :native, 1}])
 
       assert module in built_modules
-      assert {:wait, 0} in PLT.get!(erlang_info_plt, module).skipped
-      assert {module, :wait, 0} in reached_vertices(call_graph)
+      assert {:native, 1} in PLT.get!(erlang_info_plt, module).skipped
+      assert {module, :native, 1} in reached_vertices(call_graph)
 
       edges = CallGraph.edges(call_graph)
-      refute Enum.any?(edges, fn {source, _target} -> source == {module, :wait, 0} end)
+      refute Enum.any?(edges, fn {source, _target} -> source == {module, :native, 1} end)
     end
 
     test "gives a module with no BEAM file an entry", %{

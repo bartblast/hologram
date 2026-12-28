@@ -10002,8 +10002,8 @@ const Erlang = {
   // End xor/2
   // Deps: []
 
-  // Code that can pause doesn't call this port: it lets the other processes run (see
-  // Scheduler.yield). Plain code can't stop in the middle, so it goes on at once.
+  // For code that can't pause: it can't stop in the middle, so it goes on at once. Code that can
+  // pause lets the other processes run instead (see Scheduler.yield).
   // Start yield/0
   "yield/0": () => {
     return Type.boolean(true);

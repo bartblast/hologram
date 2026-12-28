@@ -1251,7 +1251,7 @@ defmodule Hologram.Compiler.CallGraph do
   # The edges only a build with pausable execution on needs. The error formatter of :io, which is in
   # every app's runtime, explains a POSIX error with :erl_posix_msg. Only a device process the app
   # wrote answers with such an error, and :io.execute_request/3 is what waits for its answer.
-  # TODO: in #2304, move these edges to @erlang_mfa_edges once pausable execution is always on.
+  # TODO: in #2305, move these edges to @erlang_mfa_edges once pausable execution is always on.
   @pausable_execution_edges [
     {{:io, :execute_request, 3}, {:erl_posix_msg, :message, 1}}
   ]

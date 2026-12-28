@@ -1,7 +1,6 @@
 defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   # OTP code that uses kernel processes, run on nothing but the functions the call graph finds for it.
-  # Not async, since the pausable execution setting is global.
-  use Hologram.Test.BasicCase, async: false
+  use Hologram.Test.BasicCase, async: true
 
   import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_beam: 2, run_js: 4]
   import Hologram.Test.OtpModules
@@ -9,11 +8,6 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   alias Hologram.Compiler.CallGraph
 
   @moduletag :tmp_dir
-
-  setup do
-    on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-    Application.put_env(:hologram, :pausable_execution, true)
-  end
 
   # Runs the calls of the module on nothing but the given functions it calls and what they reach, and
   # checks that the results are the BEAM's.

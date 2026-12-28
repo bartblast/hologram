@@ -73,11 +73,10 @@ defmodule Hologram.FrameworkTest do
       assert erlc_made_vertices != []
     end
 
-    test "function the bytecode compiler refuses has a vertex with no outgoing edges", %{
-      stdlib_call_graph: result
-    } do
-      assert Map.has_key?(result.vertices, {Process, :sleep, 1})
-      refute Map.has_key?(result.outgoing_edges, {Process, :sleep, 1})
+    test "follows the calls of a function that waits for a message", %{stdlib_call_graph: result} do
+      assert result.outgoing_edges
+             |> Map.fetch!({Task, :yield, 2})
+             |> Map.has_key?({Task, :yield_receive, 3})
     end
 
     test "graph only includes Elixir stdlib modules", %{stdlib_call_graph: result} do
@@ -153,17 +152,17 @@ defmodule Hologram.FrameworkTest do
       # Without the override it would be done, as macros have no Erlang dependencies.
       assert %{status: :todo, progress: 0, dependencies: []} =
                status.elixir_funs_info[{Kernel.SpecialForms, :receive, 1}]
-
-      # Without the override it would be done, as :erlang.hibernate/3 is ported.
-      assert %{status: :todo, progress: 0} = status.elixir_funs_info[{Process, :hibernate, 3}]
-      assert status.erlang_funs_info[{:erlang, :hibernate, 3}].status == :done
     end
 
-    test "a function the bytecode compiler refuses lowers its callers", %{
+    test "a function that waits for a message is done", %{
       client_runtime_status: {status, _warnings}
     } do
-      assert %{status: :todo, progress: 0} = status.elixir_funs_info[{Task, :shutdown, 2}]
-      assert %{status: :in_progress} = status.elixir_funs_info[{Task, :yield, 2}]
+      for mfa <- [
+            {Process, :hibernate, 3},
+            {Process, :sleep, 1}
+          ] do
+        assert %{status: :done, progress: 100} = status.elixir_funs_info[mfa]
+      end
     end
 
     test "has the method of each Erlang function", %{client_runtime_status: {status, _warnings}} do
@@ -175,7 +174,7 @@ defmodule Hologram.FrameworkTest do
       assert status.erlang_funs_info[{:lists, :keyfind, 3}].method == :manual
 
       assert %{method: :manual, status: :todo} =
-               status.erlang_funs_info[{:init, :restart, 1}]
+               status.erlang_funs_info[{:erlang, :module_loaded, 1}]
     end
 
     test "returns the warnings about the labels", %{client_runtime_status: {_status, warnings}} do
@@ -1051,29 +1050,10 @@ defmodule Hologram.FrameworkTest do
   end
 
   describe "elixir_stdlib_refused_deps/0" do
-    test "function the bytecode compiler refuses depends on itself", %{
+    test "is empty, as the bytecode compiler refuses none of the functions", %{
       stdlib_refused_deps: result
     } do
-      assert result[{Task, :shutdown, 2}] == [{Task, :shutdown, 2}]
-    end
-
-    test "function that calls a refused one depends on it", %{stdlib_refused_deps: result} do
-      assert {Task, :yield_receive, 3} in result[{Task, :yield, 2}]
-    end
-
-    test "leaves out functions with no refused dependency", %{stdlib_refused_deps: result} do
-      refute Map.has_key?(result, {Kernel, :hd, 1})
-    end
-
-    test "leaves out hand-ported functions", %{stdlib_refused_deps: result} do
-      # The bytecode compiler skips it too, but it runs on the client.
-      assert {Task, :await, 1} in CallGraph.manually_ported_elixir_mfas()
-      refute Map.has_key?(result, {Task, :await, 1})
-    end
-
-    test "counts what a protocol can dispatch to", %{stdlib_refused_deps: result} do
-      # The implementation of Enumerable for GenEvent.Stream uses receive.
-      assert {Enumerable.GenEvent.Stream, :next, 2} in result[{Enum, :map, 2}]
+      assert result == %{}
     end
   end
 
@@ -1394,7 +1374,7 @@ defmodule Hologram.FrameworkTest do
     test "returns :manual for a function neither ported by hand nor compiled", %{
       erlang_funs_availability: availability
     } do
-      mfa = {:init, :restart, 1}
+      mfa = {:erlang, :module_loaded, 1}
 
       assert availability[mfa] == :missing
       assert erlang_funs_methods([mfa], @erlang_js_dir) == %{mfa => :manual}
@@ -1658,15 +1638,7 @@ defmodule Hologram.FrameworkTest do
                stdlib_status_opts()
 
       assert in_progress_erlang_funs == []
-      assert overrides[{Process, :hibernate, 3}] == {:todo, 0}
-    end
-
-    test "receive override is needed, as the compiler doesn't support it", %{
-      stdlib_refused_deps: refused_deps
-    } do
-      assert refused_deps[{Process, :sleep, 1}] == [{Process, :sleep, 1}],
-             "The compiler supports receive now, so remove the override of " <>
-               "Kernel.SpecialForms.receive/1 from Hologram.Framework"
+      assert overrides == %{{Kernel.SpecialForms, :receive, 1} => {:todo, 0}}
     end
   end
 

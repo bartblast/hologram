@@ -603,11 +603,6 @@ defmodule Hologram.Test.StdlibRunnerTest do
   end
 
   describe "run/4 with pausable execution on" do
-    setup do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-      Application.put_env(:hologram, :pausable_execution, true)
-    end
-
     test "runs an OTP suite in the root process, cleared before each case", %{tmp_dir: tmp_dir} do
       statuses =
         @fixtures_dir

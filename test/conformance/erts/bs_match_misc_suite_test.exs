@@ -5,7 +5,8 @@ defmodule Hologram.Conformance.ERTS.BsMatchMiscSuiteTest do
     assert_suite_passes({:erts, "bs_match_misc_SUITE"}, tmp_dir,
       failing: [
         {"compiles code at runtime, and the client doesn't have the compiler", [:bad_bs_match]},
-        {"spawns a process, which the client can't do yet (#2304)", [:otp_7198]}
+        {"waits for a message, which a case can't do until it runs in its own process (#2996)",
+         [:otp_7198]}
       ]
     )
   end

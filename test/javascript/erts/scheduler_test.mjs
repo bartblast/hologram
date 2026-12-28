@@ -4067,9 +4067,131 @@ describe("Scheduler", () => {
         assert.deepStrictEqual(depths, []);
       });
     }
+
+    describe("in code that can't pause", () => {
+      // Hibernates in a call from JS made by the running code. Returns the error, and the stacks
+      // before the call and when it threw.
+      function hibernateFromJs() {
+        const {stack} = Scheduler.current();
+
+        const readStacks = () => ({
+          frames: CallStack.snapshot(),
+          stack: [...stack],
+        });
+
+        let after;
+        let error;
+
+        CallStack.push(buildFrame("caller"));
+        stack.push("unfinished");
+
+        const before = readStacks();
+
+        const port = sinon.stub(Erlang, "hibernate/3").callsFake((...args) => {
+          // The call's own exit block is on top of what was there.
+          after = readStacks();
+          after.stack.pop();
+
+          return port.wrappedMethod(...args);
+        });
+
+        try {
+          Scheduler.callEntry(Scheduler.hibernate, [
+            module,
+            fun,
+            Type.list([a, b]),
+          ]);
+        } catch (thrown) {
+          error = thrown;
+        } finally {
+          port.restore();
+        }
+
+        const end = readStacks();
+
+        stack.pop();
+        CallStack.pop();
+
+        return {after, before, end, error};
+      }
+
+      function assertRefused({after, before, end, error}) {
+        assert.instanceOf(error, HologramInterpreterError);
+
+        assert.strictEqual(
+          error.message,
+          ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
+        );
+
+        assert.deepStrictEqual(after, before);
+        assert.deepStrictEqual(end, before);
+        assert.deepStrictEqual(depths, []);
+      }
+
+      for (const [description, messages] of [
+        ["with a message waiting", [a]],
+        ["with no message waiting", []],
+      ]) {
+        it(`throws like the port in the root process, ${description}`, () => {
+          const root = Scheduler.current();
+
+          messages.forEach((message) => Scheduler.send(root.pid, message));
+
+          assertRefused(hibernateFromJs());
+          assert.deepStrictEqual(liveMessages(root), messages);
+        });
+
+        it(`throws like the port in a function JS code calls from a spawned process, ${description}`, () => {
+          let outcome;
+
+          const process = Scheduler.spawn(() => {
+            outcome = hibernateFromJs();
+            x[0] = "finished";
+
+            return state.stack.pop();
+          }, []);
+
+          messages.forEach((message) => Scheduler.send(process.pid, message));
+
+          Scheduler.run();
+
+          assertRefused(outcome);
+          assert.strictEqual(process.status, "done");
+          assert.strictEqual(process.result, "finished");
+        });
+      }
+    });
   });
 
   describe("yield()", () => {
+    it("returns true at once in the root process", () => {
+      const log = [];
+
+      Scheduler.spawn(() => {
+        log.push("spawned");
+        return state.stack.pop();
+      }, []);
+
+      const result = Scheduler.callEntry(Scheduler.yield, []);
+
+      assert.deepStrictEqual(result, Type.boolean(true));
+      assert.deepStrictEqual(log, []);
+    });
+
+    it("returns true at once in a function JS code calls from a spawned process", () => {
+      let result;
+
+      const process = Scheduler.spawn(() => {
+        result = Scheduler.callEntry(Scheduler.yield, []);
+        return state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(result, Type.boolean(true));
+    });
+
     it("lets the processes that are ready run before it returns", () => {
       const log = [];
 
