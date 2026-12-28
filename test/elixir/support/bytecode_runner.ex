@@ -70,13 +70,14 @@ defmodule Hologram.Test.BytecodeRunner do
   @type call :: {atom, [term | {:js, String.t()}]}
 
   # Compiled other modules: each one's JS with short names for what it uses from the runtime, those
-  # names, the atoms that only its function bodies name, and the functions the modules import or call
-  # without defining them.
+  # names, the atoms that only its function bodies name, the functions the modules import or call
+  # without defining them, and the JS that registers the field names of their struct types.
   @type prepared_other_modules :: %{
           body_atoms: [String.t()],
           imports: [mfa],
           js: [String.t()],
-          names: MapSet.t(SharedNames.name())
+          names: MapSet.t(SharedNames.name()),
+          struct_fields_js: String.t()
         }
 
   @type result :: {:ok, term} | {:error, atom, term}
@@ -399,7 +400,7 @@ defmodule Hologram.Test.BytecodeRunner do
       |> Enum.concat([main_js])
       |> extract_shared_names()
 
-    {other_js, other_names, other_body_atoms} =
+    {other_js, other_names, other_body_atoms, other_struct_fields_js} =
       case opts[:prepared_other_modules] do
         nil ->
           {js, names} =
@@ -407,15 +408,22 @@ defmodule Hologram.Test.BytecodeRunner do
             |> compile_other_modules(families, Keyword.get(opts, :ported, []), other_opts)
             |> extract_shared_names()
 
-          {js, names, body_atoms(js, names)}
+          {js, names, body_atoms(js, names), struct_fields_js(other_beam_files)}
 
         prepared ->
-          {prepared.js, prepared.names, prepared.body_atoms}
+          {prepared.js, prepared.names, prepared.body_atoms, prepared.struct_fields_js}
       end
 
     js = declare_shared_names(own_js ++ other_js, MapSet.union(own_names, other_names))
 
-    "{\n#{register_atoms_js(body_atoms(own_js, own_names) ++ other_body_atoms)}\n#{js}\n}"
+    """
+    {
+    #{register_atoms_js(body_atoms(own_js, own_names) ++ other_body_atoms)}
+    #{struct_fields_js([beam_file])}
+    #{other_struct_fields_js}
+    #{js}
+    }\
+    """
   end
 
   # The atoms that the function bodies of the modules name (see Hologram.Compiler.BodyAtoms). The
@@ -429,6 +437,17 @@ defmodule Hologram.Test.BytecodeRunner do
   # A run has no page bundle, which would register the atoms.
   defp register_atoms_js(names) do
     "Type.registerAtoms([#{Enum.map_join(names, ", ", &JsCode.encode_as_string/1)}]);"
+  end
+
+  # As a bundle registers them. A module that is only a binary, not loaded in the VM or on its code
+  # path, registers nothing, since the names are read from the loaded module.
+  defp struct_fields_js(beam_files) do
+    modules =
+      for beam_file <- beam_files,
+          Enum.any?(beam_file.functions, &(&1.name == :__struct__ and &1.arity == 0)),
+          do: beam_file.module
+
+    JsCode.encode_struct_fields_registration(modules)
   end
 
   defp compile_other_modules(beam_files, families, ported, opts) do
@@ -453,7 +472,13 @@ defmodule Hologram.Test.BytecodeRunner do
       |> compile_other_modules(families, [], pausable_mfas: MapSet.new())
       |> extract_shared_names()
 
-    %{body_atoms: body_atoms(js, names), imports: imports(own_beam_files), js: js, names: names}
+    %{
+      body_atoms: body_atoms(js, names),
+      imports: imports(own_beam_files),
+      js: js,
+      names: names,
+      struct_fields_js: struct_fields_js(own_beam_files)
+    }
   end
 
   defp pausable_mfas(nil, _beam_files, _opts), do: MapSet.new()

@@ -8,6 +8,37 @@ defmodule Hologram.Compiler.JsCodeTest do
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
   @fixtures_compiler_dir Path.join(@fixtures_dir, "compiler")
 
+  defmodule StructFixture do
+    @moduledoc false
+
+    defstruct [:b, :c, a: 1]
+  end
+
+  defmodule ExceptionFixture do
+    @moduledoc false
+
+    defexception [:message, :detail]
+  end
+
+  defmodule HandWrittenStructFixture do
+    @moduledoc false
+
+    @spec __struct__() :: map
+    def __struct__, do: %{__struct__: __MODULE__, a: 1}
+  end
+
+  defmodule :js_code_test_struct_fixture do
+    @moduledoc false
+
+    defstruct [:a]
+  end
+
+  defmodule QuotedFieldFixture do
+    @moduledoc false
+
+    defstruct [:"a\"b\\c</script>"]
+  end
+
   defp random_text(max_length) do
     for _index <- 1..:rand.uniform(max_length), into: <<>> do
       code =
@@ -474,6 +505,64 @@ defmodule Hologram.Compiler.JsCodeTest do
       module_metadata = %{Aaa.Bbb => %{app: :my_app}}
 
       assert encode_module_metadata_registration([Aaa.Bbb], module_metadata) == ""
+    end
+  end
+
+  describe "encode_struct_fields_registration/1" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      :ok
+    end
+
+    test "registers the field names in the order of defstruct" do
+      assert encode_struct_fields_registration([StructFixture]) ==
+               ~s/ERTS.registerStructFields({"Hologram.Compiler.JsCodeTest.StructFixture": ["b", "c", "a"]});/
+    end
+
+    test "registers the __exception__ field of an exception" do
+      assert encode_struct_fields_registration([ExceptionFixture]) ==
+               ~s/ERTS.registerStructFields({"Hologram.Compiler.JsCodeTest.ExceptionFixture": ["__exception__", "message", "detail"]});/
+    end
+
+    test "sorts the modules" do
+      assert encode_struct_fields_registration([Range, MapSet]) ==
+               ~s/ERTS.registerStructFields({"MapSet": ["map"], "Range": ["first", "last", "step"]});/
+    end
+
+    test "leaves out a module with no struct" do
+      assert encode_struct_fields_registration([Enum, Range]) ==
+               encode_struct_fields_registration([Range])
+    end
+
+    test "registers nothing for a module with a hand-written __struct__/0" do
+      assert encode_struct_fields_registration([HandWrittenStructFixture]) == ""
+    end
+
+    test "registers nothing for an Erlang module or one that doesn't exist" do
+      assert encode_struct_fields_registration([:lists, Aaa.Bbb]) == ""
+    end
+
+    test "registers nothing for a struct type named without the Elixir prefix" do
+      assert encode_struct_fields_registration([:js_code_test_struct_fixture]) == ""
+    end
+
+    test "registers nothing without modules" do
+      assert encode_struct_fields_registration([]) == ""
+    end
+
+    test "escapes the field names" do
+      assert encode_struct_fields_registration([QuotedFieldFixture]) ==
+               ~S'ERTS.registerStructFields({"Hologram.Compiler.JsCodeTest.QuotedFieldFixture": ["a\"b\\c\u{3C}/script>"]});'
+    end
+
+    test "registers the field names whether client stacktraces are on or off" do
+      Application.put_env(:hologram, :client_stacktraces, true)
+      with_stacktraces = encode_struct_fields_registration([Range])
+
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      assert encode_struct_fields_registration([Range]) == with_stacktraces
+      assert with_stacktraces != ""
     end
   end
 

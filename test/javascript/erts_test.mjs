@@ -334,6 +334,35 @@ describe("ERTS", () => {
     });
   });
 
+  describe("registerStructFields()", () => {
+    afterEach(() => {
+      ERTS.structFields = {};
+    });
+
+    it("takes in the entries of a bundle", () => {
+      ERTS.registerStructFields({"Aaa.Bbb": ["b", "a"]});
+
+      assert.deepStrictEqual(ERTS.structFields, {"Aaa.Bbb": ["b", "a"]});
+    });
+
+    it("keeps the entries of the bundles registered before it", () => {
+      ERTS.registerStructFields({"Aaa.Bbb": ["b", "a"]});
+      ERTS.registerStructFields({"Ccc.Ddd": ["c"]});
+
+      assert.deepStrictEqual(ERTS.structFields, {
+        "Aaa.Bbb": ["b", "a"],
+        "Ccc.Ddd": ["c"],
+      });
+    });
+
+    it("replaces the entry of a type registered before", () => {
+      ERTS.registerStructFields({"Aaa.Bbb": ["b", "a"]});
+      ERTS.registerStructFields({"Aaa.Bbb": ["a", "b"]});
+
+      assert.deepStrictEqual(ERTS.structFields, {"Aaa.Bbb": ["a", "b"]});
+    });
+  });
+
   describe("registerNativeObject()", () => {
     it("returns a reference", () => {
       const obj = {a: 1};

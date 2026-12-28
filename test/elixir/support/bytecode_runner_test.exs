@@ -31,6 +31,9 @@ defmodule Hologram.Test.BytecodeRunnerTest do
   id(X) -> X.
   """
 
+  # The registered field names of Range as a binary.
+  @range_fields_js ~s/Type.bitstring(ERTS.structFields["Range"].join(","))/
+
   defp ending_beam_file(instruction) do
     %BeamFile{
       module: :bytecode_runner_test_ending,
@@ -507,6 +510,31 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     refute {:io, :execute_request, 3} in opts[:ported]
   end
 
+  test "the field names of the other modules' struct types are registered", %{tmp_dir: tmp_dir} do
+    {Range, range_binary, _file} = :code.get_object_code(Range)
+    binary = compile_erlang(@identity_source)
+    calls = [{:id, [{:js, @range_fields_js}]}]
+
+    assert run_js(binary, calls, tmp_dir, other_modules: [range_binary]) ==
+             [{:ok, "first,last,step"}]
+  end
+
+  test "the field names of the main module's struct type are registered", %{tmp_dir: tmp_dir} do
+    {:module, module, binary, _result} =
+      defmodule MainStruct do
+        @moduledoc false
+
+        defstruct [:b, :a]
+
+        @spec id(term) :: term
+        def id(term), do: term
+      end
+
+    fields_js = ~s/Type.bitstring(ERTS.structFields["#{inspect(module)}"].join(","))/
+
+    assert run_js(binary, [{:id, [{:js, fields_js}]}], tmp_dir) == [{:ok, "b,a"}]
+  end
+
   describe "the :prepared_other_modules option" do
     setup do
       other_binary =
@@ -546,6 +574,16 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       assert [{:ok, {{:prepared, [1]}}}, {:error, :error, _undef}, {:ok, _fun}] = expected
       assert run_js(binary, calls, tmp_dir, prepared_other_modules: prepared) == expected
       assert File.read!(script_path) == expected_script
+    end
+
+    test "registers the field names of the struct types", %{tmp_dir: tmp_dir} do
+      {Range, range_binary, _file} = :code.get_object_code(Range)
+      prepared = prepare_other_modules([BeamFile.read(range_binary)], families())
+      binary = compile_erlang(@identity_source)
+      calls = [{:id, [{:js, @range_fields_js}]}]
+
+      assert run_js(binary, calls, tmp_dir, prepared_other_modules: prepared) ==
+               [{:ok, "first,last,step"}]
     end
 
     test "raises together with an option it can't take", %{

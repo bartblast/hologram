@@ -182,6 +182,10 @@ export default class ERTS {
     return StandardDevices;
   }
 
+  // The names of each struct type's fields in the order of its defstruct, which a struct's map doesn't
+  // keep, keyed by module name. Filled per bundle, by each one that defines the type's __struct__/0.
+  static structFields = {};
+
   // The class the compiled table lookups of :unicode_util call, see StringUnicode.
   // Lazy getter for the same reason as regex: string unicode -> type -> erts is a module cycle.
   static get StringUnicode() {
@@ -300,6 +304,11 @@ export default class ERTS {
     $.promiseRegistry.put(ref, promise);
 
     return Type.taskStruct($.#TASK_MFA, $.INIT_PID, ref);
+  }
+
+  // Takes in the field names of the struct types of one bundle, like registerModuleMetadata().
+  static registerStructFields(entries) {
+    Object.assign($.structFields, entries);
   }
 
   static takePromise(taskStruct) {

@@ -751,14 +751,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert_data_layer_pages_match_cold(opts)
   end
 
-  # The bytecode of the implementation the given source defines, with debug info, which code compiled
+  # The bytecode of the module the given source defines, with debug info, which code compiled
   # inside the test run carries only when asked for. The compiler warns about the redefinition.
-  defp compile_impl(source) do
+  defp compile_module(source) do
     debug_info? = Code.get_compiler_option(:debug_info)
     Code.put_compiler_option(:debug_info, true)
 
     try do
-      {[{_impl, bytecode}], _diagnostics} =
+      {[{_module, bytecode}], _diagnostics} =
         Code.with_diagnostics(fn -> Code.compile_string(source) end)
 
       bytecode
@@ -7669,6 +7669,31 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_chunk_bundles(opts)
     end
 
+    test "rebundles the chunk of a struct type whose field order alone changed", %{opts: opts} do
+      type = @unnamed_struct_type
+      beam_path = :code.which(type)
+      remove_beam(type)
+
+      run_with_fields = fn fields ->
+        source = "defmodule #{inspect(type)} do defstruct #{inspect(fields)} end"
+        File.write!(beam_path, compile_module(source))
+        reload_beam(type)
+        report_compiled(type)
+        run(opts)
+
+        assert [digest] = load_chunk_registry_items(opts)[{:type, type}]
+
+        opts[:static_dir]
+        |> Path.join("chunk-#{digest}.js")
+        |> File.read!()
+      end
+
+      registration = &~s/registerStructFields({"#{Reflection.module_name(type)}":#{&1}})/
+
+      assert run_with_fields.([:my_field, :a]) =~ registration.(~s/["my_field","a"]/)
+      assert run_with_fields.([:a, :my_field]) =~ registration.(~s/["a","my_field"]/)
+    end
+
     # A new VM has no compiled JS. Every chunk's size is kept, so the chunks are folded
     # again with none of them rendered, and a kept chunk is not rendered either.
     test "a page edit in a new VM renders no chunk", %{opts: opts} do
@@ -10026,7 +10051,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       File.write!(
         beam_path,
-        compile_impl("""
+        compile_module("""
         defimpl String.Chars, for: #{inspect(type)} do
           def to_string(_wrapper), do: "edited"
         end

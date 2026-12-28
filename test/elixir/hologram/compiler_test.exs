@@ -1218,6 +1218,19 @@ defmodule Hologram.CompilerTest do
       refute result =~ "defineNotImplementedErlangFunction"
     end
 
+    test "registers the field names of the struct types it defines", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir]
+      render = fn mfas -> build_page_js(mfas, ir_plt, @mfa_sets, opts) end
+
+      registration = ~s/ERTS.registerStructFields({"Range": ["first", "last", "step"]});/
+
+      assert render.([{Range, :__struct__, 0}]) =~ registration
+      refute render.([{Range, :__struct__, 1}]) =~ "registerStructFields"
+    end
+
     test "registers the atoms of its function bodies when it looks up atoms", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
@@ -5150,6 +5163,19 @@ defmodule Hologram.CompilerTest do
       refute String.contains?(result, "defineAsyncErlangFunction")
     end
 
+    test "registers the field names of the struct types it defines", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir]
+      render = fn mfas -> build_chunk_js(mfas, ir_plt, @mfa_sets, opts) end
+
+      registration = ~s/ERTS.registerStructFields({"Range": ["first", "last", "step"]});/
+
+      assert render.([{Range, :__struct__, 0}]) =~ registration
+      refute render.([{Range, :__struct__, 1}]) =~ "registerStructFields"
+    end
+
     test "registers the atoms of its function bodies", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
@@ -8700,6 +8726,19 @@ defmodule Hologram.CompilerTest do
                js,
                ~s/ERTS.registerModuleMetadata({"Access": {app: "elixir"}/
              )
+    end
+
+    test "registers the field names of the struct types it defines", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir, subsystems: [:data_layer]]
+      render = fn mfas -> build_runtime_js(mfas, ir_plt, @mfa_sets, [], opts) end
+
+      registration = ~s/ERTS.registerStructFields({"Range": ["first", "last", "step"]});/
+
+      assert render.([{Range, :__struct__, 0}]) =~ registration
+      refute render.([{Range, :__struct__, 1}]) =~ "registerStructFields"
     end
 
     test "injects the versions of the applications the frames name", %{

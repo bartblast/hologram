@@ -1532,6 +1532,11 @@ defmodule Hologram.Compiler do
       |> render_module_metadata_registration(ir_plt, opts[:module_metadata])
       |> render_block()
 
+    struct_fields_registration =
+      runtime_mfas
+      |> render_struct_fields_registration()
+      |> render_block()
+
     manually_ported_clause_heads =
       ir_plt
       |> render_manually_ported_clause_heads(subsystems)
@@ -1565,7 +1570,7 @@ defmodule Hologram.Compiler do
 
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
 
-    ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};#{module_metadata_registration}#{js_bindings_registration_call}#{subsystem_handles}#{defs}#{atom_list}
+    ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};#{module_metadata_registration}#{struct_fields_registration}#{js_bindings_registration_call}#{subsystem_handles}#{defs}#{atom_list}
 
     Hologram.run();
 
@@ -8116,7 +8121,8 @@ defmodule Hologram.Compiler do
   # What a script holding the given MFAs is made of besides its wrapper: the import statements of
   # the JavaScript its modules bind (none for the modules whose bindings the runtime script
   # registers, the `runtime_js_binding_modules:` opt), and the definitions, each a block of its
-  # own: the modules' stack trace metadata, the JS bindings and the functions.
+  # own: the modules' stack trace metadata, the field names of the struct types, the JS bindings and
+  # the functions.
   defp render_script_parts(mfas, ir_plt, mfa_sets, opts) do
     runtime_js_binding_modules = Keyword.get(opts, :runtime_js_binding_modules, MapSet.new())
 
@@ -8143,10 +8149,24 @@ defmodule Hologram.Compiler do
       |> render_module_metadata_registration(ir_plt, opts[:module_metadata])
       |> render_block()
 
+    struct_fields_registration =
+      mfas
+      |> render_struct_fields_registration()
+      |> render_block()
+
     %{
-      defs: module_metadata_registration <> js_bindings_registration_call <> function_defs,
+      defs:
+        module_metadata_registration <>
+          struct_fields_registration <> js_bindings_registration_call <> function_defs,
       import_statements: import_statements
     }
+  end
+
+  # Registers the types whose __struct__/0 is among the given MFAs.
+  defp render_struct_fields_registration(mfas) do
+    modules = for {module, :__struct__, 0} <- mfas, uniq: true, do: module
+
+    JsCode.encode_struct_fields_registration(modules)
   end
 
   # Spelled as the model's keys are, the way a query term names its entity type.
