@@ -68,7 +68,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
   # The ref a parked caller carries, which the connection's holder echoes back to address
   # exactly that waiter.
   defp parked_waiter_ref(instance_id) do
-    [{_from, waiter_ref, _adds, _drops, _user_id, _started_at}] =
+    [{_from, waiter_ref, _adds, _drops, _user_id, _started_at, _add_times}] =
       SubscriptionRegistry
       |> :sys.get_state()
       |> Map.fetch!(:waiters)
@@ -572,7 +572,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
-  describe "apply_deltas/5" do
+  describe "apply_deltas/6" do
     test "applies a command that started after the bindings were replaced" do
       :ok = register_connection("test-instance-id", self())
       replace_bindings("test-instance-id", [{:room_a, "page"}], "test-user-id")
@@ -746,9 +746,105 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       assert apply_deltas("test-instance-id", [key], [], "other-user", 1_000) == {[key], []}
       assert bindings_of("test-instance-id") == %{key => "other-user"}
     end
+
+    test "makes a bound key's binding again as of the command's start" do
+      key = {:room_a, "page"}
+      other_key = {:room_b, "page"}
+
+      attach_connection("test-instance-id", nil, "my-user", self(), [])
+      apply_deltas("test-instance-id", [key, other_key], [], "my-user")
+      put_time_at("test-instance-id", :since, key, 1_000)
+      put_time_at("test-instance-id", :since, other_key, 1_000)
+
+      assert apply_deltas("test-instance-id", [key], [], "my-user", 2_000, %{key => 3_000}) ==
+               {[], []}
+
+      assert since_of("test-instance-id") == %{key => 2_000, other_key => 1_000}
+    end
+
+    test "keeps the time of a bound key's binding made since the command started" do
+      key = {:room_a, "page"}
+
+      attach_connection("test-instance-id", nil, "my-user", self(), [])
+      apply_deltas("test-instance-id", [key], [], "my-user")
+      put_time_at("test-instance-id", :since, key, 2_000)
+
+      assert apply_deltas("test-instance-id", [key], [], "my-user", 1_000, %{key => 3_000}) ==
+               {[], []}
+
+      assert since_of("test-instance-id") == %{key => 2_000}
+    end
+
+    test "keeps the time of a bound key's binding when the start of the command isn't known" do
+      key = {:room_a, "page"}
+
+      attach_connection("test-instance-id", nil, "my-user", self(), [])
+      apply_deltas("test-instance-id", [key], [], "my-user")
+      put_time_at("test-instance-id", :since, key, 1_000)
+
+      assert apply_deltas("test-instance-id", [key], [], "my-user", nil, %{key => 3_000}) ==
+               {[], []}
+
+      assert since_of("test-instance-id") == %{key => 1_000}
+    end
+
+    test "makes the added bindings at the given times, and now without one" do
+      timed_key = {:room_a, "page"}
+      other_key = {:room_b, "page"}
+
+      attach_connection("test-instance-id", nil, "my-user", self(), [])
+      before_add = System.system_time(:millisecond)
+
+      apply_deltas("test-instance-id", [timed_key, other_key], [], "my-user", before_add, %{
+        timed_key => 3_000
+      })
+
+      assert %{^timed_key => 3_000, ^other_key => made_at} = since_of("test-instance-id")
+      assert made_at >= before_add
+    end
+
+    test "makes a withheld and an unheard binding at the given times" do
+      withheld_key = {:room_a, "page"}
+      unheard_key = {:room_b, "page"}
+
+      supersede("user-1", nil, [{withheld_key, "user-1"}])
+      apply_deltas("test-instance-id", [unheard_key], [], "user-1")
+      put_time_at("test-instance-id", :since, unheard_key, 1_000)
+
+      adds = [withheld_key, unheard_key]
+      add_times = %{withheld_key => 3_000, unheard_key => 4_000}
+
+      assert {_added, []} =
+               apply_deltas("test-instance-id", adds, [], "user-1", 2_000, add_times)
+
+      assert since_of("test-instance-id") == add_times
+      assert withheld_of("test-instance-id") == %{}
+    end
+
+    @tag attach_wait_ms: @parked_wait_ms
+    test "makes the bindings of a parked command at the given times" do
+      key = {:room_a, "page"}
+
+      task =
+        Task.async(fn ->
+          apply_deltas("test-instance-id", [key], [], "my-user", 2_000, %{key => 3_000})
+        end)
+
+      wait_until(fn ->
+        SubscriptionRegistry
+        |> :sys.get_state()
+        |> Map.fetch!(:waiters)
+        |> Map.has_key?("test-instance-id")
+      end)
+
+      attach_connection("test-instance-id", nil, "my-user", self(), [])
+
+      assert Task.await(task) == {[key], []}
+      assert since_of("test-instance-id") == %{key => 3_000}
+    end
   end
 
-  describe "attach_connection/7" do
+  describe "attach_connection/8" do
     test "creates a fresh entry whose bindings field equals the supplied validated_bindings" do
       sse_pid = spawn(fn -> Process.sleep(:infinity) end)
 
@@ -1004,13 +1100,24 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       put_user_since("test-instance-id", 2_000)
 
       next_pid = spawn(fn -> Process.sleep(:infinity) end)
-      attach_connection("test-instance-id", nil, "my-user", next_pid, [])
+      validated = [{key, "my-user"}]
+      attach_connection("test-instance-id", nil, "my-user", next_pid, validated, nil, nil, 3_000)
 
       assert since_of("test-instance-id") == %{key => 1_000}
       assert user_since_of("test-instance-id") == 2_000
 
       handed_over = hand_over("test-instance-id", next_pid, nil)
-      attach_connection("test-instance-id", nil, "my-user", self(), [], nil, handed_over)
+
+      attach_connection(
+        "test-instance-id",
+        nil,
+        "my-user",
+        self(),
+        validated,
+        nil,
+        handed_over,
+        3_000
+      )
 
       assert since_of("test-instance-id") == %{key => 1_000}
       assert user_since_of("test-instance-id") == 2_000
@@ -1033,6 +1140,101 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       assert made_at >= before_attach
       assert user_since_of("test-instance-id") >= before_attach
+    end
+
+    test "takes the validated bindings and the user as of the handshake's check" do
+      key = {:room_a, "page"}
+
+      attach_connection(
+        "test-instance-id",
+        "session-1",
+        "my-user",
+        self(),
+        [{key, "my-user"}],
+        nil,
+        nil,
+        1_000
+      )
+
+      assert since_of("test-instance-id") == %{key => 1_000}
+      assert user_since_of("test-instance-id") == 1_000
+
+      # An entry of another session gives no times.
+      attach_connection(
+        "test-instance-id",
+        "session-2",
+        "my-user",
+        self(),
+        [{key, "my-user"}],
+        nil,
+        nil,
+        500
+      )
+
+      assert since_of("test-instance-id") == %{key => 500}
+      assert user_since_of("test-instance-id") == 500
+    end
+
+    test "gives a validated binding the later of the check and the prior time when the user changed" do
+      older_key = {:room_a, "page"}
+      newer_key = {:room_b, "page"}
+      other_key = {:room_c, "page"}
+      prior_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      attach_connection("test-instance-id", nil, "user-1", prior_pid, [
+        {older_key, nil},
+        {newer_key, nil},
+        {other_key, nil}
+      ])
+
+      put_time_at("test-instance-id", :since, older_key, 1_000)
+      put_time_at("test-instance-id", :since, newer_key, 3_000)
+      put_time_at("test-instance-id", :since, other_key, 1_000)
+
+      attach_connection(
+        "test-instance-id",
+        nil,
+        "user-2",
+        self(),
+        [{older_key, nil}, {newer_key, nil}],
+        nil,
+        nil,
+        2_000
+      )
+
+      assert since_of("test-instance-id") == %{
+               older_key => 2_000,
+               newer_key => 3_000,
+               other_key => 1_000
+             }
+
+      assert user_since_of("test-instance-id") == 2_000
+    end
+
+    test "takes a validated binding that replaces another owner's as of the handshake's check" do
+      key = {:room_a, "page"}
+
+      for {prior_owner_id, owner_id} <- [{"user-1", "user-2"}, {"user-1", nil}, {nil, "user-2"}] do
+        prior_pid = spawn(fn -> Process.sleep(:infinity) end)
+        instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+
+        attach_connection(instance_id, nil, "user-1", prior_pid, [{key, prior_owner_id}])
+        put_time_at(instance_id, :since, key, 3_000)
+
+        attach_connection(
+          instance_id,
+          nil,
+          "user-2",
+          self(),
+          [{key, owner_id}],
+          nil,
+          nil,
+          2_000
+        )
+
+        assert bindings_of(instance_id) == %{key => owner_id}
+        assert since_of(instance_id) == %{key => 2_000}
+      end
     end
 
     test "takes no time from a binding left out of an entry handed over" do
@@ -2054,7 +2256,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
-  describe "grant_binding/5" do
+  describe "grant_binding/6" do
     test "binds the key tagged with authorizing_user_id and records the grant id" do
       :ok = register_connection("test-instance-id", self())
 
@@ -2112,6 +2314,70 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       assert bindings_of("test-instance-id") == %{{:room_a, "page"} => 7}
       assert grants_of("test-instance-id") == %{}
       assert_receive {:sub, :room_a}
+    end
+
+    test "makes the binding at the given time, one bound already too" do
+      key = {:room_a, "page"}
+      attach_connection("test-instance-id", nil, 7, self(), [])
+
+      :ok = grant_binding("test-instance-id", key, 7, 10, self(), 1_000)
+      assert since_of("test-instance-id") == %{key => 1_000}
+
+      :ok = grant_binding("test-instance-id", key, 7, 20, self(), 2_000)
+      assert since_of("test-instance-id") == %{key => 2_000}
+
+      # From a superseded stream, which records no grant id.
+      other_pid = spawn(fn -> Process.sleep(:infinity) end)
+      :ok = grant_binding("test-instance-id", key, 7, 30, other_pid, 3_000)
+      assert since_of("test-instance-id") == %{key => 3_000}
+    end
+
+    test "keeps the time of a bound key's binding made later than the given one" do
+      key = {:room_a, "page"}
+      attach_connection("test-instance-id", nil, 7, self(), [{key, 7}])
+      put_time_at("test-instance-id", :since, key, 2_000)
+
+      :ok = grant_binding("test-instance-id", key, 7, 10, self(), 1_000)
+
+      assert since_of("test-instance-id") == %{key => 2_000}
+    end
+
+    test "keeps a later time of an unheard binding, but not another owner's" do
+      own_key = {:room_a, "page"}
+      other_key = {:room_b, "page"}
+
+      attach_connection("test-instance-id", nil, nil, self(), [])
+      apply_deltas("test-instance-id", [own_key], [], 7)
+      apply_deltas("test-instance-id", [other_key], [], 8)
+      put_time_at("test-instance-id", :since, own_key, 2_000)
+      put_time_at("test-instance-id", :since, other_key, 2_000)
+
+      :ok = grant_binding("test-instance-id", own_key, 7, 10, self(), 1_000)
+      :ok = grant_binding("test-instance-id", other_key, 7, 20, self(), 1_000)
+
+      assert unheard_of("test-instance-id") == %{own_key => 2_000, other_key => 1_000}
+    end
+
+    test "keeps a later time of a withheld binding" do
+      key = {:room_a, "page"}
+      supersede("user-1", nil, [{key, "user-1"}])
+      put_time_at("test-instance-id", :since, key, 2_000)
+
+      :ok = grant_binding("test-instance-id", key, "user-1", 10, self(), 1_000)
+
+      assert since_of("test-instance-id") == %{key => 2_000}
+      assert withheld_of("test-instance-id") == %{}
+    end
+
+    test "makes a binding that is bound already again now when no time is given" do
+      key = {:room_a, "page"}
+      attach_connection("test-instance-id", nil, 7, self(), [{key, 7}])
+      put_time_at("test-instance-id", :since, key, 1_000)
+
+      before_grant = System.system_time(:millisecond)
+      :ok = grant_binding("test-instance-id", key, 7, 10, self())
+
+      assert since_of("test-instance-id")[key] >= before_grant
     end
 
     test "writes nothing when no entry exists" do
@@ -2184,7 +2450,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
-  describe "replace_bindings/5" do
+  describe "replace_bindings/6" do
     test "keeps the silent time of a newer grant, and its grant id" do
       key = {:room_a, "page"}
 
@@ -2235,6 +2501,51 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       replace_bindings("test-instance-id", [{:room_a, "page"}], "test-new-user-id")
 
       assert bindings_of("test-instance-id") == %{{:room_a, "page"} => "test-new-user-id"}
+    end
+
+    test "makes the declared bindings at the given times, and now without one" do
+      timed_key = {:room_a, "page"}
+      other_key = {:room_b, "page"}
+
+      attach_connection("test-instance-id", nil, 7, self(), [{timed_key, 7}, {other_key, 7}])
+      put_time_at("test-instance-id", :since, timed_key, 1_000)
+      put_time_at("test-instance-id", :since, other_key, 1_000)
+
+      before_replacement = System.system_time(:millisecond)
+
+      replace_bindings("test-instance-id", [timed_key, other_key], 7, 1, nil, %{
+        timed_key => 3_000
+      })
+
+      assert %{^timed_key => 3_000, ^other_key => made_at} = since_of("test-instance-id")
+      assert made_at >= before_replacement
+    end
+
+    test "keeps a later time of a declared binding, but not another owner's" do
+      own_key = {:room_a, "page"}
+      other_key = {:room_b, "page"}
+
+      attach_connection("test-instance-id", nil, 7, self(), [{own_key, 7}, {other_key, nil}])
+      put_time_at("test-instance-id", :since, own_key, 2_000)
+      put_time_at("test-instance-id", :since, other_key, 2_000)
+
+      replace_bindings("test-instance-id", [own_key, other_key], 7, 1, nil, %{
+        own_key => 1_000,
+        other_key => 1_000
+      })
+
+      assert since_of("test-instance-id") == %{own_key => 2_000, other_key => 1_000}
+    end
+
+    test "keeps the time of an undeclared grant that stays" do
+      key = {:room_a, "page"}
+
+      attach_connection("test-instance-id", nil, 7, self(), [])
+      :ok = grant_binding("test-instance-id", key, 7, 10, self(), 1_000)
+
+      replace_bindings("test-instance-id", [], 7, 1, 9, %{key => 3_000})
+
+      assert since_of("test-instance-id") == %{key => 1_000}
     end
 
     test "takes every binding of a user the entry doesn't know as made now" do

@@ -286,6 +286,19 @@ defmodule Hologram.Realtime.SSETest do
     |> Tombstone.insert(revoked_at)
   end
 
+  # Gives the binding the time it was made at.
+  defp put_since(instance_id, key, time) do
+    [{^instance_id, entry}] = :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
+    new_entry = %{entry | since: Map.replace!(entry.since, key, time)}
+
+    :ets.insert(SubscriptionRegistry.ets_table_name(), {instance_id, new_entry})
+  end
+
+  defp since_of(instance_id) do
+    [{^instance_id, entry}] = :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
+    entry.since
+  end
+
   defp switch_number_of(instance_id) do
     [{^instance_id, entry}] = :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
     entry.switch_number
@@ -346,8 +359,14 @@ defmodule Hologram.Realtime.SSETest do
   end
 
   # Opens a stream whose handshake checked its receipts at the given time, lets it handle what is in
-  # its mailbox and closes it. Returns the bindings it had by then, and what it wrote.
-  defp open_stream(bindings, {instance_id, session_id, user_id} = identity, checked_at) do
+  # its mailbox and closes it. Returns the bindings it had by then, and what it wrote. The given function
+  # runs before the close.
+  defp open_stream(
+         bindings,
+         {instance_id, session_id, user_id} = identity,
+         checked_at,
+         before_close \\ fn -> :ok end
+       ) do
     handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
     expires_at = checked_at + Handshake.stash_ttl_ms()
 
@@ -375,6 +394,7 @@ defmodule Hologram.Realtime.SSETest do
     # before that.
     wait_until_pump_idle(task.pid)
 
+    before_close.()
     send(task.pid, {:close, :superseded})
 
     {stream_bindings, Task.await(task).resp_body}
@@ -1559,9 +1579,126 @@ defmodule Hologram.Realtime.SSETest do
 
       assert_receive {:sub, :room_a}
     end
+
+    test "makes the binding past the known removals, one bound already too" do
+      key = {:room_a, "page"}
+      removed_at = System.system_time(:millisecond) + 60_000
+
+      for identity <- [user: "test-user-id", session: "test-session-id", instance: nil] do
+        instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+        attach_stream(instance_id, "test-user-id", self())
+        initial_conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+        {conn, _grant_id} = grant_subscription(initial_conn, :room_a, "test-user-id")
+        assert since_of(instance_id)[key] < removed_at
+
+        tombstone_identity =
+          if identity == {:instance, nil}, do: {:instance, instance_id}, else: identity
+
+        Tombstone.insert({tombstone_identity, :room_a}, removed_at)
+
+        send(self(), {:add_subscription, :room_a, "page"})
+        {:cont, _conn} = process_message(conn, "test-session-id", "test-user-id")
+
+        assert since_of(instance_id) == %{key => removed_at + 1}
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
+    end
   end
 
   describe "process_message/4 on {:apply_deltas_remote, ...}" do
+    test "makes the added binding past the known removals" do
+      key = {:room_a, "page"}
+      removed_at = System.system_time(:millisecond) + 60_000
+
+      # Not this process, which would handle the reply in place of the next ask.
+      asker_pid = idle_process()
+
+      for identity_type <- [:user, :session, :instance] do
+        instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+        attach_stream(instance_id, "test-user-id", self())
+
+        identity_id =
+          case identity_type do
+            :user -> "test-user-id"
+            :session -> "test-session-id"
+            :instance -> instance_id
+          end
+
+        Tombstone.insert({{identity_type, identity_id}, :room_a, "page"}, removed_at)
+
+        send(
+          self(),
+          {:apply_deltas_remote, instance_id, [key], [], "test-user-id", asker_pid,
+           {make_ref(), nil}}
+        )
+
+        # The user of the message counts, not the one the stream knows, which can lag.
+        process_message(prepared_test_conn(), "test-session-id", nil)
+        assert_receive {:sub, :room_a}
+
+        assert since_of(instance_id) == %{key => removed_at + 1}
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
+    end
+
+    test "makes a bound binding again as of the command's start, however often it's asked" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      attach_stream(instance_id, "test-user-id", self())
+
+      key = {:room_a, "page"}
+      SubscriptionRegistry.apply_deltas(instance_id, [key], [], "test-user-id")
+      assert_receive {:sub, :room_a}
+      put_since(instance_id, key, 1_000)
+
+      conn = prepared_test_conn()
+
+      # Not this process, which would handle the reply in place of the repeated ask.
+      asker_pid = idle_process()
+
+      request =
+        {:apply_deltas_remote, instance_id, [key], [], "test-user-id", asker_pid,
+         {make_ref(), 2_000}}
+
+      for _ask <- 1..2 do
+        send(self(), request)
+        process_message(conn, nil, nil)
+
+        assert since_of(instance_id) == %{key => 2_000}
+      end
+    end
+
+    test "leaves the time of a new binding alone when the ask is repeated" do
+      key = {:room_a, "page"}
+
+      # Not this process, which would handle the reply in place of the repeated ask.
+      asker_pid = idle_process()
+
+      # With no start time it's an ask from a node on an earlier release.
+      for started_at <- [System.system_time(:millisecond), nil] do
+        instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+        attach_stream(instance_id, "test-user-id", self())
+        conn = prepared_test_conn()
+
+        request =
+          {:apply_deltas_remote, instance_id, [key], [], "test-user-id", asker_pid,
+           {make_ref(), started_at}}
+
+        send(self(), request)
+        process_message(conn, nil, nil)
+        assert_receive {:sub, :room_a}
+
+        made_at = since_of(instance_id)[key]
+        Tombstone.insert({{:user, "test-user-id"}, :room_a, "page"}, made_at + 60_000)
+
+        send(self(), request)
+        process_message(conn, nil, nil)
+
+        assert since_of(instance_id) == %{key => made_at}
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
+    end
+
     test "applies the deltas to the addressed instance's bindings" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       :ok = SubscriptionRegistry.register_connection(instance_id, self())
@@ -3711,6 +3848,28 @@ defmodule Hologram.Realtime.SSETest do
       assert updated_conn.resp_body == conn.resp_body
     end
 
+    test "makes the page's subscriptions past the known removals" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      attach_stream(instance_id, "test-user-id", self())
+
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+      valid_from = System.system_time(:millisecond)
+      removed_at = valid_from + 60_000
+
+      # A command's delete_subscription, which doesn't keep the page's subscription out.
+      Tombstone.insert({{:instance, instance_id}, :room_a, "page"}, removed_at)
+
+      subscriptions = [{{:room_a, "page"}, valid_from}, {{:room_b, "page"}, valid_from}]
+      send(self(), {:replace_subscriptions, subscriptions, "test-user-id", 20, nil})
+      assert {:cont, _updated_conn} = process_message(conn, nil, "test-user-id")
+
+      assert %{{:room_a, "page"} => made_at, {:room_b, "page"} => other_made_at} =
+               since_of(instance_id)
+
+      assert made_at == removed_at + 1
+      assert other_made_at in valid_from..System.system_time(:millisecond)
+    end
+
     # A command's delete_subscription leaves only the plain tombstone.
     test "keeps a subscription a command deleted since the page's request" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
@@ -4812,6 +4971,25 @@ defmodule Hologram.Realtime.SSETest do
       wait_until(fn ->
         SubscriptionRegistry.bindings_of(instance_id) == %{{:room_a, "page"} => "test-user-id"}
       end)
+    end
+
+    test "makes the subscriptions as of the handshake's check" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      identity = {instance_id, "my-session", "my-user"}
+      key = {:room_a, "page"}
+      checked_at = System.system_time(:millisecond) - 5_000
+
+      # The entry goes with the stream, so it's read before the stream closes.
+      read_entry = fn ->
+        [{^instance_id, entry}] =
+          :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
+
+        send(self(), {:times, entry.since, entry.user_since})
+      end
+
+      open_stream([{key, "my-user"}], identity, checked_at, read_entry)
+
+      assert_received {:times, %{^key => ^checked_at}, ^checked_at}
     end
 
     test "leaves out the subscriptions removed since the handshake checked them" do

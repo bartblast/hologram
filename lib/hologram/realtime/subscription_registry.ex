@@ -66,7 +66,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   @typedoc """
   Bindings with their times, each key with the user who authorized it, or `nil`, the time the
-  binding was made, and the time since when no stream may have heard a kick of that user, or
+  binding was last made, and the time since when no stream may have heard a kick of that user, or
   `nil` when one hears them. The times are system times in milliseconds.
   """
   @type timed_bindings :: %{{any, String.t()} => {term | nil, integer, integer | nil}}
@@ -79,9 +79,11 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   Idempotent:
 
-    * Re-adding an already-present key is a no-op; the existing binding's
-      `authorizing_user_id` is not retagged. A withheld binding (see
-      `attach_connection/7`) and an unheard one (see `register_connection/2`)
+    * Re-adding an already-present key is a no-op for the caller: the existing
+      binding's `authorizing_user_id` is not retagged and the key isn't among the
+      returned adds. Only the time the binding was made can change (see
+      `apply_deltas/6`). A withheld binding (see
+      `attach_connection/8`) and an unheard one (see `register_connection/2`)
       are the exception: an add for it counts as new, so it takes the new
       `authorizing_user_id`, is withheld no more and is among the returned adds.
 
@@ -111,7 +113,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   So a parked caller is released by whichever of these resolves first:
 
-    * `attach_connection/7`, which applies the deltas against the entry it has
+    * `attach_connection/8`, which applies the deltas against the entry it has
       just created and replies with the real result. Ordering is therefore
       correct by construction: the attach establishes the handshake baseline and
       the parked deltas fold in on top of it, rather than the two racing.
@@ -135,7 +137,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   This form is ungated: it applies whatever page the entry's bindings belong to,
   which is right for changes made outside any command. A command's changes go
-  through `apply_deltas/5`.
+  through `apply_deltas/6`.
   """
   @spec apply_deltas(String.t(), [{any, String.t()}], [{any, String.t()}], term | nil) ::
           {[{any, String.t()}], [{any, String.t()}]}
@@ -148,7 +150,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   the tab's page moved on after the command started.
 
   `started_at` is the system time in milliseconds at which the command request
-  came in. When `replace_bindings/5` swapped in another page's binding set after
+  came in. When `replace_bindings/6` swapped in another page's binding set after
   that (the entry's `replaced_at` is later than `started_at`), the command's
   changes are for the page the tab left, so they are refused: nothing is
   written, no zero-crossing messages are emitted, a warning is logged and
@@ -158,20 +160,39 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   the `replaced_at` of the entry that attach creates: none for a fresh one, so the
   changes apply, or the one handed over from another node. The ask routed to the
   node holding the connection carries `started_at`, and that node gates it.
+
+  `add_times` has the system time in milliseconds each added binding counts as made at (see
+  `Hologram.Realtime.Tombstone.binding_times/2`). A key without one is made now. The routed
+  ask doesn't carry them: the node holding the connection works out its own.
+
+  An add for a key that is bound already, and neither withheld nor unheard, makes the
+  subscription again as of `started_at`, unless the binding's time is later. So a removal the
+  stream missed before the command says nothing about it, one made while the command ran does,
+  and a repeated ask changes nothing, as long as the clocks of the two nodes agree. With
+  `started_at` as `nil` the binding keeps its time.
   """
   @spec apply_deltas(
           String.t(),
           [{any, String.t()}],
           [{any, String.t()}],
           term | nil,
-          integer | nil
+          integer | nil,
+          %{{any, String.t()} => integer}
         ) ::
           {[{any, String.t()}], [{any, String.t()}]} | :stale
-  def apply_deltas(instance_id, adds, drops, authorizing_user_id, started_at) do
-    message = {:apply_deltas, instance_id, adds, drops, authorizing_user_id, started_at}
+  def apply_deltas(
+        instance_id,
+        adds,
+        drops,
+        authorizing_user_id,
+        started_at,
+        add_times \\ %{}
+      ) do
+    message =
+      {:apply_deltas, instance_id, adds, drops, authorizing_user_id, started_at, add_times}
 
     # The server bounds this call on its own: a parked caller is released either by
-    # attach_connection/7 or by its own timer, so every path replies. A client-side
+    # attach_connection/8 or by its own timer, so every path replies. A client-side
     # timeout would be a second bound that has to track whatever wait `start_link/1`
     # was given, and would cut the caller off early whenever the two drift.
     # `GenServer.call/3` monitors the server regardless, so a dead registry still
@@ -182,7 +203,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   @doc """
   Attaches a fresh SSE connection to `instance_id`. The handshake endpoint
   owns all signature / identity / tombstone verification ahead of this
-  call - `attach_connection/7` itself trusts the supplied bindings.
+  call - `attach_connection/8` itself trusts the supplied bindings.
 
   `validated_bindings` is a list of `{{channel, cid}, authorizing_user_id}`
   pairs (map-compatible). The function monitors `sse_pid` so the entry is
@@ -242,13 +263,17 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   withheld delivers again, so the caller drops the ones revoked since that time first (see
   `drop_revoked/2`): this process doesn't look at tombstones.
 
-  A binding whose key was bound in the prior entry of the session keeps the time from there,
-  and any other is taken as made now. The time the entry's user became known carries over
-  from a prior entry of the same session and user. Otherwise it's the time of this attach.
+  `checked_at` is the system time in milliseconds at which the handshake began to check the
+  receipts behind the `validated_bindings`, or `nil` for now. They count as made then, as a
+  removal before it was judged by the handshake. One that the prior entry of the session has
+  for the same owner keeps the time from there when that is later. One that takes its key over
+  from another owner doesn't. The bindings kept from a prior entry keep their times, so with
+  one of the same session and user `checked_at` isn't used. The time the entry's user became
+  known carries over from such an entry too. Otherwise it's `checked_at`.
 
   `switch_number` is the latest number the client gave to a request that switches
   its subscriptions, or `nil` when it gave none. An entry with no prior one, or with
-  one of another session, records it, so that after a reconnect `replace_bindings/5`
+  one of another session, records it, so that after a reconnect `replace_bindings/6`
   still refuses the switch of a page the tab left before the stream dropped. When it's
   `nil`, the number of the other session's entry stays. An entry attached onto a prior
   one of the same session and user keeps the prior number and takes the given one only
@@ -264,7 +289,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
           pid,
           [{{any, String.t()}, term | nil}],
           integer | nil,
-          handed_over | nil
+          handed_over | nil,
+          integer | nil
         ) :: [any] | :stale
   def attach_connection(
         instance_id,
@@ -273,11 +299,12 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
         sse_pid,
         validated_bindings,
         switch_number \\ nil,
-        handed_over \\ nil
+        handed_over \\ nil,
+        checked_at \\ nil
       ) do
     message =
       {:attach_connection, instance_id, session_id, user_id, sse_pid, validated_bindings,
-       switch_number, handed_over}
+       switch_number, handed_over, checked_at}
 
     GenServer.call(__MODULE__, message)
   end
@@ -306,7 +333,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   @doc """
   Returns the bindings of the entry for `instance_id` that broadcasts are delivered
-  on: all but the withheld ones (see `attach_connection/7`). Empty when no entry
+  on: all but the withheld ones (see `attach_connection/8`). Empty when no entry
   exists. Reads ETS directly to bypass the registry's GenServer mailbox.
   """
   @spec deliverable_bindings_of(String.t()) :: %{{any, String.t()} => term | nil}
@@ -395,7 +422,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   @doc """
   Drops the given bindings from the entry for `instance_id` and returns their keys. For
-  the ones revoked with no stream acting on it (see `attach_connection/7` and
+  the ones revoked with no stream acting on it (see `attach_connection/8` and
   `update_identity/4`).
 
   They are given the way `timed_bindings_of/1`, `unwatched_bindings_of/1` or
@@ -421,12 +448,18 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   `authorizing_user_id`, and records `grant_id` as the last grant of that key.
 
   `grant_id` is the id of the event that carries the grant's receipt to the client.
-  The ids rise in the order the stream sends the events, so `replace_bindings/5` can
+  The ids rise in the order the stream sends the events, so `replace_bindings/6` can
   tell a grant the client had heard of from one it hadn't.
 
   The binding is added the way `apply_deltas/4` does it: a key that is bound already
   isn't retagged, and `{:sub, channel}` is sent only for the channel's first
   cid-binding. The grant id is recorded for a key that is bound already too.
+
+  `granted_at` is the system time in milliseconds the binding counts as made at (see
+  `Hologram.Realtime.Tombstone.binding_times/2`), or `nil` for now. A key that is bound already
+  takes it too, so that a removal from before the grant doesn't count against it. When its own
+  time is later it keeps that, except for a withheld or an unheard binding of another user than
+  `authorizing_user_id`, which the grant makes anew for that one.
 
   `sse_pid` is the stream that sends the receipt. When it isn't the entry's own, the
   key is bound but the grant id isn't recorded, since a superseded stream still handles
@@ -434,17 +467,31 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   tab. Nothing is written when no entry exists. Unlike `apply_deltas/4` this doesn't wait
   for one to attach, since the caller is the stream itself.
   """
-  @spec grant_binding(String.t(), {any, String.t()}, term | nil, integer, pid) :: :ok
-  def grant_binding(instance_id, sub_key, authorizing_user_id, grant_id, sse_pid) do
+  @spec grant_binding(
+          String.t(),
+          {any, String.t()},
+          term | nil,
+          integer,
+          pid,
+          integer | nil
+        ) :: :ok
+  def grant_binding(
+        instance_id,
+        sub_key,
+        authorizing_user_id,
+        grant_id,
+        sse_pid,
+        granted_at \\ nil
+      ) do
     GenServer.call(
       __MODULE__,
-      {:grant_binding, instance_id, sub_key, authorizing_user_id, grant_id, sse_pid}
+      {:grant_binding, instance_id, sub_key, authorizing_user_id, grant_id, sse_pid, granted_at}
     )
   end
 
   @doc """
   Removes the entry for `instance_id` and returns what of it goes to the node where
-  the tab's new stream attaches (see `attach_connection/7`), or `nil`, with nothing
+  the tab's new stream attaches (see `attach_connection/8`), or `nil`, with nothing
   removed, when no entry exists, `sse_pid` isn't the connection that owns it, or the entry is
   of a session other than `session_id`, the new stream's (see `same_session?/2`).
 
@@ -517,19 +564,19 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   `apply_deltas/4`. `session_id` and `user_id` are initialized to `nil` and
   populated later via the identity-update helpers.
 
-  `since` has the system time in milliseconds each binding was made, and `user_since` the one
-  at which the entry's user became known.
+  `since` has the system time in milliseconds each binding was last made, from which a removal
+  counts against it, and `user_since` the one at which the entry's user became known.
 
-  Four more keys are absent here. `attach_connection/7` and `replace_bindings/5` set
+  Four more keys are absent here. `attach_connection/8` and `replace_bindings/6` set
   `replaced_at`, the system time in milliseconds of the last replacement, and
   `switch_number`, the number of the last numbered one. Either can be `nil`.
 
-  `grants`, a map of the bound keys granted by `grant_binding/5` to the id of their last
-  grant, is set by `attach_connection/7` and by every function that writes bindings to
+  `grants`, a map of the bound keys granted by `grant_binding/6` to the id of their last
+  grant, is set by `attach_connection/8` and by every function that writes bindings to
   the entry later.
 
   `withheld`, a map of the keys of the withheld bindings to the system
-  time in milliseconds each went silent, is set by `attach_connection/7` and by every
+  time in milliseconds each went silent, is set by `attach_connection/8` and by every
   change of the bindings or the identity.
 
   The other bindings authorized by a user who isn't the entry's are the unheard ones. They
@@ -549,8 +596,13 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   `apply_deltas/4` every declared key is retagged - including keys that were bound
   already. None of the declared ones is withheld afterwards.
 
+  Every declared key counts as made anew too, at its time in `declared_times`, a system time in
+  milliseconds (see `Hologram.Realtime.Tombstone.binding_times/2`), or now without one. A
+  key with a given time that is bound for the same user already keeps its own when that is
+  later. An undeclared key that stays keeps its time.
+
   `last_grant_id` is the id of the last grant the client had heard of when it sent the
-  request behind the replacement. A key granted by `grant_binding/5` with a higher id
+  request behind the replacement. A key granted by `grant_binding/6` with a higher id
   is one the client couldn't take into account, so it stays bound, with the tag it
   has, even when `new_sub_keys` doesn't list it. A grant with an equal or lower id
   belongs to the page the tab left. `nil` keeps no undeclared key.
@@ -582,26 +634,28 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
           [{any, String.t()}],
           term | nil,
           integer | nil,
-          integer | nil
+          integer | nil,
+          %{{any, String.t()} => integer}
         ) :: [{any, String.t()}]
   def replace_bindings(
         instance_id,
         new_sub_keys,
         authorizing_user_id,
         switch_number \\ nil,
-        last_grant_id \\ nil
+        last_grant_id \\ nil,
+        declared_times \\ %{}
       ) do
     GenServer.call(
       __MODULE__,
       {:replace_bindings, instance_id, new_sub_keys, authorizing_user_id, switch_number,
-       last_grant_id}
+       last_grant_id, declared_times}
     )
   end
 
   @doc """
   Whether a connection of the given session may take over the given entry, or what was
   handed over of one: only when the entry is of that session. The one rule for an attach
-  onto an entry on this node (see `attach_connection/7`) and for one handed over from
+  onto an entry on this node (see `attach_connection/8`) and for one handed over from
   another node (see `hand_over/3`).
   """
   @spec same_session?(%{:session_id => term | nil, optional(any) => any}, term | nil) :: boolean
@@ -625,7 +679,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   @doc """
   Returns the number of the last numbered switch the entry for `instance_id` took (see
-  `replace_bindings/5`), or `nil` when it took none or no entry exists. Reads ETS
+  `replace_bindings/6`), or `nil` when it took none or no entry exists. Reads ETS
   directly to bypass the registry's GenServer mailbox.
   """
   @spec switch_number_of(String.t()) :: integer | nil
@@ -777,14 +831,22 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   @impl GenServer
   def handle_call(
-        {:apply_deltas, instance_id, adds, drops, authorizing_user_id, started_at},
+        {:apply_deltas, instance_id, adds, drops, authorizing_user_id, started_at, add_times},
         from,
         state
       ) do
     case :ets.lookup(@table_name, instance_id) do
       [{^instance_id, entry}] ->
         reply =
-          apply_gated_deltas(instance_id, entry, adds, drops, authorizing_user_id, started_at)
+          apply_gated_deltas(
+            instance_id,
+            entry,
+            adds,
+            drops,
+            authorizing_user_id,
+            started_at,
+            add_times
+          )
 
         {:reply, reply, state}
 
@@ -793,7 +855,16 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       # releases it.
       [] ->
         {new_state, waiter_ref} =
-          park_caller(state, instance_id, from, adds, drops, authorizing_user_id, started_at)
+          park_caller(
+            state,
+            instance_id,
+            from,
+            adds,
+            drops,
+            authorizing_user_id,
+            started_at,
+            add_times
+          )
 
         publish_remote_request(
           instance_id,
@@ -811,7 +882,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   @impl GenServer
   def handle_call(
         {:attach_connection, instance_id, session_id, _user_id, _sse_pid, _validated_bindings,
-         given_switch_number, _handed_over} = message,
+         given_switch_number, _handed_over, _checked_at} = message,
         _from,
         state
       ) do
@@ -906,10 +977,13 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   @impl GenServer
   def handle_call(
-        {:grant_binding, instance_id, sub_key, authorizing_user_id, grant_id, sse_pid},
+        {:grant_binding, instance_id, sub_key, authorizing_user_id, grant_id, sse_pid,
+         given_granted_at},
         _from,
         state
       ) do
+    granted_at = given_granted_at || System.system_time(:millisecond)
+
     case :ets.lookup(@table_name, instance_id) do
       [{^instance_id, %{sse_pid: ^sse_pid} = entry}] ->
         new_grants =
@@ -918,10 +992,10 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
           |> Map.put(sub_key, grant_id)
 
         granted_entry = Map.put(entry, :grants, new_grants)
-        apply_deltas_to_entry(instance_id, granted_entry, [sub_key], [], authorizing_user_id)
+        apply_grant_to_entry(instance_id, granted_entry, sub_key, authorizing_user_id, granted_at)
 
       [{^instance_id, entry}] ->
-        apply_deltas_to_entry(instance_id, entry, [sub_key], [], authorizing_user_id)
+        apply_grant_to_entry(instance_id, entry, sub_key, authorizing_user_id, granted_at)
 
       [] ->
         :noop
@@ -972,7 +1046,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   @impl GenServer
   def handle_call(
         {:replace_bindings, instance_id, new_sub_keys, authorizing_user_id, switch_number,
-         last_grant_id},
+         last_grant_id, declared_times},
         _from,
         state
       ) do
@@ -990,7 +1064,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
               new_sub_keys,
               authorizing_user_id,
               switch_number,
-              last_grant_id
+              last_grant_id,
+              declared_times
             )
           end
 
@@ -1037,7 +1112,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       {nil, _waiters} ->
         {:noreply, state}
 
-      {{from, _ref, _adds, _drops, _user_id, _started_at}, new_waiters} ->
+      {{from, _ref, _adds, _drops, _user_id, _started_at, _add_times}, new_waiters} ->
         GenServer.reply(from, result)
 
         {:noreply, %{state | waiters: new_waiters}}
@@ -1051,7 +1126,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       nil ->
         {:noreply, state}
 
-      {_from, _ref, adds, drops, authorizing_user_id, started_at} ->
+      {_from, _ref, adds, drops, authorizing_user_id, started_at, _add_times} ->
         publish_remote_request(
           instance_id,
           adds,
@@ -1074,7 +1149,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       {nil, _waiters} ->
         {:noreply, state}
 
-      {{from, _ref, adds, drops, _user_id, _started_at}, new_waiters} ->
+      {{from, _ref, adds, drops, _user_id, _started_at, _add_times}, new_waiters} ->
         log_unapplied_deltas(instance_id, adds, drops, state.attach_wait_ms)
         GenServer.reply(from, {adds, drops})
 
@@ -1100,7 +1175,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
          adds,
          drops,
          authorizing_user_id,
-         started_at \\ nil
+         started_at,
+         add_times
        ) do
     prior_bindings = entry.bindings
     prior_unwatched = unwatched_bindings(entry)
@@ -1127,9 +1203,13 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       |> withheld_of()
       |> Map.drop(actually_added)
 
-    kept_since = Map.drop(entry.since, actually_added)
+    new_since =
+      entry
+      |> renewed_since(adds, started_at)
+      |> Map.drop(actually_added)
+      |> Map.merge(Map.take(add_times, actually_added))
 
-    new_entry = put_bindings(entry, new_bindings, kept_withheld, kept_since)
+    new_entry = put_bindings(entry, new_bindings, kept_withheld, new_since)
 
     :ets.insert(@table_name, {instance_id, new_entry})
 
@@ -1141,25 +1221,65 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     {actually_added, actually_dropped}
   end
 
-  defp apply_gated_deltas(instance_id, entry, adds, drops, authorizing_user_id, started_at) do
+  defp apply_gated_deltas(
+         instance_id,
+         entry,
+         adds,
+         drops,
+         authorizing_user_id,
+         started_at,
+         add_times
+       ) do
     if replaced_since?(entry, started_at) do
       log_stale_deltas(instance_id, adds, drops)
       :stale
     else
-      apply_deltas_to_entry(instance_id, entry, adds, drops, authorizing_user_id, started_at)
+      apply_deltas_to_entry(
+        instance_id,
+        entry,
+        adds,
+        drops,
+        authorizing_user_id,
+        started_at,
+        add_times
+      )
     end
+  end
+
+  # The time is put in the entry first, for a key that is bound already, which the add leaves alone. A
+  # later time there stays, as the binding can have been made since the caller read the clock. The add
+  # takes a withheld or an unheard one as new, so it's given the later time too, for the same owner.
+  defp apply_grant_to_entry(instance_id, entry, sub_key, authorizing_user_id, granted_at) do
+    granted_entry = %{
+      entry
+      | since: Map.update(entry.since, sub_key, granted_at, &max(&1, granted_at))
+    }
+
+    add_times = %{sub_key => renewed_time(entry, sub_key, authorizing_user_id, granted_at)}
+
+    apply_deltas_to_entry(
+      instance_id,
+      granted_entry,
+      [sub_key],
+      [],
+      authorizing_user_id,
+      nil,
+      add_times
+    )
   end
 
   defp attach(
          {:attach_connection, instance_id, session_id, user_id, sse_pid, validated_bindings,
-          given_switch_number, handed_over},
+          given_switch_number, handed_over, given_checked_at},
          state
        ) do
     {local_prior, refs_without_prior} = release_prior(instance_id, state.refs)
     prior = local_prior || handed_over
 
-    {bindings, replaced_at, switch_number} =
+    {kept_bindings, added_bindings, replaced_at, switch_number} =
       attached_state(prior, session_id, user_id, validated_bindings, given_switch_number)
+
+    bindings = Map.merge(kept_bindings, added_bindings)
 
     # One that was withheld or unheard before this attach keeps its time, since a revocation since
     # then was missed as well, and one before then is older than the binding. Any other that was
@@ -1167,6 +1287,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     # a revocation it got after the ask.
     prior_unwatched = if prior, do: unwatched_bindings(prior), else: %{}
     now = System.system_time(:millisecond)
+    checked_at = given_checked_at || now
     withheld_from = if prior, do: Map.get(prior, :asked_at, now), else: now
 
     # None with a prior entry of another session, as the handshake only validates the bindings of
@@ -1181,8 +1302,6 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
         end
       end)
 
-    {prior_since, user_since} = attached_times(prior, session_id, user_id, now)
-
     sse_ref = Process.monitor(sse_pid)
 
     entry = %{
@@ -1190,12 +1309,12 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       grants: %{},
       replaced_at: replaced_at,
       session_id: session_id,
-      since: Map.new(bindings, fn {key, _user_id} -> {key, Map.get(prior_since, key, now)} end),
+      since: attached_since(prior, kept_bindings, added_bindings, checked_at),
       sse_pid: sse_pid,
       sse_ref: sse_ref,
       switch_number: switch_number,
       user_id: user_id,
-      user_since: user_since,
+      user_since: attached_user_since(prior, session_id, user_id, checked_at),
       withheld: withheld
     }
 
@@ -1220,11 +1339,27 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     {:reply, validated_channels, %{state | refs: new_refs, waiters: new_waiters}}
   end
 
-  # What a new stream's entry takes over from the prior one: its bindings, the time of its
-  # last switch and that switch's number. An entry with no prior one has no replaced_at, so
-  # commands parked during page boot drain normally.
+  # When each binding of a new stream's entry was made. The kept ones carry their times over. The added
+  # ones count from the handshake's check of their receipts, unless the prior entry held the same
+  # binding, for the same owner, with a later time.
+  defp attached_since(prior, kept_bindings, added_bindings, checked_at) do
+    # Only of the kept bindings: a handed-over entry can still have the time of one the caller left out
+    # as revoked, which says nothing about one made anew with that key.
+    kept_since = if prior, do: Map.take(prior.since, Map.keys(kept_bindings)), else: %{}
+
+    Enum.reduce(added_bindings, kept_since, fn {key, owner_id}, acc ->
+      case kept_bindings do
+        %{^key => ^owner_id} -> Map.update!(acc, key, &max(&1, checked_at))
+        _another_owner_or_new -> Map.put(acc, key, checked_at)
+      end
+    end)
+  end
+
+  # What a new stream's entry is made of: the bindings it keeps from the prior one, the validated ones
+  # added to them, the time of the prior one's last switch and that switch's number. An entry with no
+  # prior one has no replaced_at, so commands parked during page boot drain normally.
   defp attached_state(nil, _session_id, _user_id, validated_bindings, switch_number) do
-    {Map.new(validated_bindings), nil, switch_number}
+    {%{}, Map.new(validated_bindings), nil, switch_number}
   end
 
   defp attached_state(prior, session_id, user_id, validated_bindings, given_switch_number) do
@@ -1236,36 +1371,31 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       # started on a page the tab left before its session changed is still refused. A given number is
       # at least the prior one here, since an older one is refused before (see stale_attach?/3).
       not same_session?(prior, session_id) ->
-        {Map.new(validated_bindings), replaced_at, given_switch_number || prior_number}
+        {%{}, Map.new(validated_bindings), replaced_at, given_switch_number || prior_number}
 
       prior.user_id == user_id ->
-        {prior.bindings, replaced_at, prior_number || given_switch_number}
+        {prior.bindings, %{}, replaced_at, prior_number || given_switch_number}
 
       switched_past?(prior, given_switch_number) ->
-        {prior.bindings, replaced_at, prior_number}
+        {prior.bindings, %{}, replaced_at, prior_number}
 
       true ->
         {
-          Map.merge(prior.bindings, Map.new(validated_bindings)),
+          prior.bindings,
+          Map.new(validated_bindings),
           replaced_at,
           given_switch_number || prior_number
         }
     end
   end
 
-  # The times a new stream's entry takes over from the prior one: when each binding was made, and when
-  # the entry's user became known. A handed-over entry can still have the time of a binding the caller
-  # left out as revoked, which says nothing about one made anew with that key.
-  defp attached_times(nil, _session_id, _user_id, now), do: {%{}, now}
+  # When the user of a new stream's entry became known.
+  defp attached_user_since(nil, _session_id, _user_id, checked_at), do: checked_at
 
-  defp attached_times(prior, session_id, user_id, now) do
-    since = Map.take(prior.since, Map.keys(prior.bindings))
-
-    cond do
-      not same_session?(prior, session_id) -> {%{}, now}
-      prior.user_id == user_id -> {since, prior.user_since}
-      true -> {since, now}
-    end
+  defp attached_user_since(prior, session_id, user_id, checked_at) do
+    if same_session?(prior, session_id) and prior.user_id == user_id,
+      do: prior.user_since,
+      else: checked_at
   end
 
   defp channels_of(bindings) do
@@ -1289,12 +1419,20 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     |> Enum.reverse()
     # Gated, as the entry the attach just created has a replaced_at when it was handed over
     # from another node.
-    |> Enum.each(fn {from, _timer_ref, adds, drops, authorizing_user_id, started_at} ->
+    |> Enum.each(fn {from, _timer_ref, adds, drops, authorizing_user_id, started_at, add_times} ->
       # Re-read per waiter so each set of deltas folds into the result of the last.
       [{^instance_id, entry}] = :ets.lookup(@table_name, instance_id)
 
       reply =
-        apply_gated_deltas(instance_id, entry, adds, drops, authorizing_user_id, started_at)
+        apply_gated_deltas(
+          instance_id,
+          entry,
+          adds,
+          drops,
+          authorizing_user_id,
+          started_at,
+          add_times
+        )
 
       GenServer.reply(from, reply)
     end)
@@ -1315,7 +1453,9 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   defp find_waiter(waiters, instance_id, waiter_ref) do
     waiters
     |> Map.get(instance_id, [])
-    |> Enum.find(fn {_from, ref, _adds, _drops, _user_id, _started_at} -> ref == waiter_ref end)
+    |> Enum.find(fn {_from, ref, _adds, _drops, _user_id, _started_at, _add_times} ->
+      ref == waiter_ref
+    end)
   end
 
   defp handed_over_of(entry) do
@@ -1365,7 +1505,16 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     |> Map.filter(fn {_key, grant_id} -> grant_id > last_grant_id end)
   end
 
-  defp park_caller(state, instance_id, from, adds, drops, authorizing_user_id, started_at) do
+  defp park_caller(
+         state,
+         instance_id,
+         from,
+         adds,
+         drops,
+         authorizing_user_id,
+         started_at,
+         add_times
+       ) do
     timer_ref = make_ref()
     timeout_message = {:apply_deltas_timeout, instance_id, timer_ref}
     republish_message = {:apply_deltas_republish, instance_id, timer_ref}
@@ -1377,7 +1526,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     # matches on timer_ref, finds nothing, and returns - cheaper than tracking a
     # second reference solely to cancel it.
     # started_at is kept for the routed ask, which the holder gates, and for the drain.
-    waiter = {from, timer_ref, adds, drops, authorizing_user_id, started_at}
+    # add_times is kept for the drain only.
+    waiter = {from, timer_ref, adds, drops, authorizing_user_id, started_at, add_times}
 
     # Prepended for O(1) insert. The drain reverses, so deltas parked for the same
     # instance apply in the order they were issued.
@@ -1396,7 +1546,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     waiter_list = Map.get(waiters, instance_id, [])
 
     {matching, remaining} =
-      Enum.split_with(waiter_list, fn {_from, ref, _adds, _drops, _user_id, _started_at} ->
+      Enum.split_with(waiter_list, fn {_from, ref, _adds, _drops, _user_id, _started_at,
+                                       _add_times} ->
         ref == waiter_ref
       end)
 
@@ -1487,7 +1638,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
          new_sub_keys,
          authorizing_user_id,
          switch_number,
-         last_grant_id
+         last_grant_id,
+         declared_times
        ) do
     # The grants of declared keys are kept too: the request for the page after this one can
     # have been sent before the client heard of them, and that page may not declare the keys.
@@ -1504,7 +1656,9 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
     new_bindings = Map.merge(kept_bindings, declared_bindings)
 
-    # A declared binding is made anew, so it keeps no earlier time.
+    # A declared binding is made anew, so it keeps no earlier time. A later one stays, as the
+    # same subscription can have been made since the caller read the clock. A binding of an undeclared
+    # key is kept, and so is its time.
     kept_keys = Map.keys(kept_bindings)
 
     kept_withheld =
@@ -1512,14 +1666,17 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       |> withheld_of()
       |> Map.take(kept_keys)
 
-    kept_since = Map.take(entry.since, kept_keys)
+    new_since =
+      entry.since
+      |> Map.take(kept_keys)
+      |> Map.merge(renewed_declared_times(entry, declared_bindings, declared_times))
 
     # replaced_at is recorded so that a command which started before the swap - on the page
-    # the tab left - is refused by apply_deltas/5 rather than landing on this page's set.
+    # the tab left - is refused by apply_deltas/6 rather than landing on this page's set.
     new_entry =
       entry
       |> Map.put(:grants, newer_grants)
-      |> put_bindings(new_bindings, kept_withheld, kept_since)
+      |> put_bindings(new_bindings, kept_withheld, new_since)
       |> Map.put(:replaced_at, System.system_time(:millisecond))
       |> Map.put(:switch_number, switch_number || Map.get(entry, :switch_number))
 
@@ -1531,6 +1688,36 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     emit_zero_crossings(entry.sse_pid, prior_channels, new_channels)
 
     Map.keys(refused_bindings)
+  end
+
+  # The times of the declared bindings that have a given one (see renewed_time/4).
+  defp renewed_declared_times(entry, declared_bindings, declared_times) do
+    declared_times
+    |> Map.take(Map.keys(declared_bindings))
+    |> Map.new(fn {key, declared_at} ->
+      {key, renewed_time(entry, key, declared_bindings[key], declared_at)}
+    end)
+  end
+
+  # The times of the entry's bindings, with the added ones that are bound already made again as of the
+  # command's start. Not as of now: a removal can come while the command runs, and an ask from another
+  # node is repeated until it's answered. An ask from a node on an earlier release has no start time.
+  defp renewed_since(entry, _adds, nil), do: entry.since
+
+  defp renewed_since(entry, adds, started_at) do
+    entry.since
+    |> Map.take(adds)
+    |> Map.new(fn {key, made_at} -> {key, max(made_at, started_at)} end)
+    |> then(&Map.merge(entry.since, &1))
+  end
+
+  # The given time of a binding made again, or the entry's own time of the same binding, for the same
+  # owner, when that is later.
+  defp renewed_time(entry, key, owner_id, given_at) do
+    case entry.bindings do
+      %{^key => ^owner_id} -> max(entry.since[key], given_at)
+      _another_owner_or_new -> given_at
+    end
   end
 
   # Strictly later, so a tie applies.

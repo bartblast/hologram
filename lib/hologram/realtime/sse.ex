@@ -494,7 +494,7 @@ defmodule Hologram.Realtime.SSE do
           known_switch_number(conn.query_params["instance_id"], handed_over)
         ]
 
-        # Refused by the same rule as in the registry (see `SubscriptionRegistry.replace_bindings/5`).
+        # Refused by the same rule as in the registry (see `SubscriptionRegistry.replace_bindings/6`).
         if Enum.any?(known_numbers, &(&1 != nil and switch_number < &1)) do
           {:cont, conn}
         else
@@ -642,7 +642,11 @@ defmodule Hologram.Realtime.SSE do
         instance_id = conn.query_params["instance_id"]
         id = System.unique_integer([:positive, :monotonic])
 
-        SubscriptionRegistry.grant_binding(instance_id, {channel, cid}, user_id, id, self())
+        sub_key = {channel, cid}
+        identities = own_identities(instance_id, session_id, user_id)
+        %{^sub_key => granted_at} = Tombstone.binding_times([sub_key], identities)
+
+        SubscriptionRegistry.grant_binding(instance_id, sub_key, user_id, id, self(), granted_at)
 
         token = Receipt.issue(channel, cid, instance_id, user_id)
         chunk_data = encode_add_sub_receipts_envelope(id, [{channel, cid, token}])
@@ -671,13 +675,16 @@ defmodule Hologram.Realtime.SSE do
       # that's what the asker finds its waiter by.
       {:apply_deltas_remote, instance_id, adds, drops, authorizing_user_id, reply_to, slot} ->
         if SubscriptionRegistry.bindings_of(instance_id) do
+          identities = own_identities(instance_id, session_id, authorizing_user_id)
+
           result =
             SubscriptionRegistry.apply_deltas(
               instance_id,
               adds,
               drops,
               authorizing_user_id,
-              command_started_at(slot)
+              command_started_at(slot),
+              Tombstone.binding_times(adds, identities)
             )
 
           send(reply_to, {:apply_deltas_remote_reply, instance_id, slot, result})
@@ -1321,7 +1328,9 @@ defmodule Hologram.Realtime.SSE do
         {kept_bindings, removed_keys} =
           split_removed_bindings(validated_bindings, claimed, checked_at)
 
-        case attach_validated_subscriptions(listening_conn, kept_bindings, opts) do
+        attach_opts = Keyword.put(opts, :checked_at, checked_at)
+
+        case attach_validated_subscriptions(listening_conn, kept_bindings, attach_opts) do
           # The client does a new handshake then, with the receipts of the page it shows now. The
           # process has joined topics by now, so it doesn't serve the connection's next request.
           :stale ->
@@ -1387,7 +1396,8 @@ defmodule Hologram.Realtime.SSE do
         self(),
         validated_bindings,
         parse_switch_number(conn.query_params["switch_number"]),
-        handed_over
+        handed_over,
+        Keyword.get(opts, :checked_at)
       )
 
     case attach_result do
@@ -2413,6 +2423,13 @@ defmodule Hologram.Realtime.SSE do
     instance_id = conn.query_params["instance_id"]
     identities = own_identities(instance_id, session_id, authorizing_user_id)
 
+    # Read before the check, so that a removal it's too early for is found by the check. The other way
+    # round, the binding would be made past a removal nobody judged.
+    declared_times =
+      subscriptions
+      |> Enum.map(fn {sub_key, _valid_from} -> sub_key end)
+      |> Tombstone.binding_times(identities)
+
     {removed, kept} =
       Enum.split_with(subscriptions, fn {sub_key, valid_from} ->
         valid_from == nil or Tombstone.revoked?(sub_key, identities, valid_from)
@@ -2424,7 +2441,8 @@ defmodule Hologram.Realtime.SSE do
         Enum.map(kept, fn {sub_key, _valid_from} -> sub_key end),
         authorizing_user_id,
         switch_number,
-        own_last_grant_id(conn, last_grant)
+        own_last_grant_id(conn, last_grant),
+        declared_times
       )
 
     removed_keys = Enum.map(removed, fn {sub_key, _valid_from} -> sub_key end)

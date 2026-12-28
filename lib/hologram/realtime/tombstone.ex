@@ -24,6 +24,29 @@ defmodule Hologram.Realtime.Tombstone do
   @table_name :hologram_tombstones
   @tombstone_ttl_ms 72 * 60 * 60 * 1000
 
+  # The time each of the given subscription keys counts as made at when it's made now, for the
+  # subscription registry: now, or past the newest tombstone known under the given identities when
+  # that isn't older. A handler can remove a subscription and make it again in one millisecond, and a
+  # tombstone can come from a node whose clock runs ahead. The new subscription would count as removed
+  # then.
+  #
+  # It says nothing about whether the subscription may be made: the callers check that with revoked?/4.
+  # The clock is read before the tombstones, so that one which arrives in between isn't outlived by
+  # more than it has to be.
+  @doc false
+  @spec binding_times([{atom | tuple, String.t()}], [{atom, term}]) ::
+          %{{atom | tuple, String.t()} => integer}
+  def binding_times(sub_keys, identities) do
+    now = System.system_time(:millisecond)
+
+    Map.new(sub_keys, fn sub_key ->
+      case newest(sub_key, identities) do
+        nil -> {sub_key, now}
+        removed_at -> {sub_key, max(now, removed_at + 1)}
+      end
+    end)
+  end
+
   @doc """
   Returns the name of the ETS table that backs the tombstone store.
   """

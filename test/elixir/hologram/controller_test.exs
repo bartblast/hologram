@@ -4977,6 +4977,26 @@ defmodule Hologram.ControllerTest do
       end
     end
 
+    test "makes a subscription the command removed before subscribing past the removal" do
+      removed_at = System.system_time(:millisecond) + 60_000
+
+      for identity <- [instance: "my-instance-id", session: @hologram_session_id, user: 7] do
+        execute_subscribing_command_request(fn server ->
+          # Stands in for a removal by the command itself, in the millisecond its changes are applied in.
+          Tombstone.insert({identity, :room_a, "my_target_1"}, removed_at)
+
+          put_subscription(server, :room_a)
+        end)
+
+        assert %{{:room_a, "my_target_1"} => {7, made_at, _silent_from}} =
+                 SubscriptionRegistry.timed_bindings_of("my-instance-id")
+
+        assert made_at == removed_at + 1
+
+        reset_removals()
+      end
+    end
+
     test "keeps a subscription removed before the command started" do
       removed_at = System.system_time(:millisecond) - 1
       Tombstone.insert({{:user, 7}, :room_a, "my_target_1"}, removed_at)
@@ -8178,7 +8198,7 @@ defmodule Hologram.ControllerTest do
 
       # Page 2 (Module20) reuses that same layout, so the layout's binding is declared
       # again rather than dropped. Asking for it on both sides is what lets the holder
-      # skip the zero-crossing - see replace_bindings/5 for that half.
+      # skip the zero-crossing - see replace_bindings/6 for that half.
       render_page_with_instance(Module20, "test-instance-id")
 
       assert_receive {:replace_subscriptions, second_keys, nil}

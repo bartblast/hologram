@@ -1575,6 +1575,7 @@ defmodule Hologram.Controller do
        ) do
     adds = for {key, :put} <- ops, do: key
     drops = for {key, :delete} <- ops, do: key
+    add_times = Tombstone.binding_times(adds, Server.identities(server))
 
     result =
       SubscriptionRegistry.apply_deltas(
@@ -1582,7 +1583,8 @@ defmodule Hologram.Controller do
         adds,
         drops,
         server.user_id,
-        meta.command_started_at
+        meta.command_started_at,
+        add_times
       )
 
     applied_at = System.system_time(:millisecond)

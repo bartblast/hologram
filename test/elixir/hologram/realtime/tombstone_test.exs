@@ -21,6 +21,41 @@ defmodule Hologram.Realtime.TombstoneTest do
     :ok
   end
 
+  describe "binding_times/2" do
+    test "returns the current time for a key without a tombstone" do
+      before_call = System.system_time(:millisecond)
+
+      assert %{@sub_key => made_at} = binding_times([@sub_key], @identities)
+      assert made_at in before_call..System.system_time(:millisecond)
+    end
+
+    test "returns the current time for a key with an older tombstone" do
+      insert({{:user, 7}, :notifications, "c1"}, @timestamp)
+      before_call = System.system_time(:millisecond)
+
+      assert %{@sub_key => made_at} = binding_times([@sub_key], @identities)
+      assert made_at in before_call..System.system_time(:millisecond)
+    end
+
+    test "returns a time past the newest tombstone when that isn't older than now" do
+      removed_at = System.system_time(:millisecond) + 60_000
+      other_key = {:alerts, "c1"}
+
+      insert({{:session, "session-1"}, :notifications}, removed_at)
+      insert({{:user, 7}, :notifications, "c1"}, removed_at - 1)
+
+      assert %{@sub_key => made_at, ^other_key => other_made_at} =
+               binding_times([@sub_key, other_key], @identities)
+
+      assert made_at == removed_at + 1
+      assert other_made_at < removed_at
+    end
+
+    test "returns an empty map for no keys" do
+      assert binding_times([], @identities) == %{}
+    end
+  end
+
   describe "insert/2" do
     test "writes a binding-level tombstone {identity, channel, cid} to ETS with the timestamp" do
       key = {{:user, 7}, :notifications, "c1"}
