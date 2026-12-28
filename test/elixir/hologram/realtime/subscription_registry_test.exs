@@ -3239,12 +3239,43 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
+  describe "user_since/2" do
+    test "returns the time the user became known" do
+      assert user_since(%{user_id: "my-user", user_since: 1_000}, "my-user") == 1_000
+    end
+
+    test "returns nil for another user" do
+      assert user_since(%{user_id: "my-user", user_since: 1_000}, "other-user") == nil
+    end
+  end
+
+  describe "user_since_of/2" do
+    test "returns the time the user of the entry became known" do
+      attach_connection("test-instance-id", nil, "my-user", self(), [])
+      put_user_since("test-instance-id", 1_000)
+
+      assert user_since_of("test-instance-id", "my-user") == 1_000
+    end
+
+    test "returns nil for another user" do
+      attach_connection("test-instance-id", nil, "my-user", self(), [])
+
+      assert user_since_of("test-instance-id", "other-user") == nil
+    end
+
+    test "returns nil when there is no entry" do
+      assert user_since_of("test-instance-id", "my-user") == nil
+    end
+  end
+
   describe "watched_bindings_of/1" do
     test "leaves out the withheld and the unheard bindings" do
       supersede("user-1", nil, [{{:room_a, "page"}, "user-1"}, {{:room_b, "page"}, nil}])
       apply_deltas("test-instance-id", [{:room_c, "page"}], [], "user-2")
 
-      assert watched_bindings_of("test-instance-id") == %{{:room_b, "page"} => nil}
+      put_time_at("test-instance-id", :since, {:room_b, "page"}, 1_000)
+
+      assert watched_bindings_of("test-instance-id") == %{{:room_b, "page"} => {nil, 1_000, nil}}
     end
 
     test "returns an empty map when there is no entry" do

@@ -423,11 +423,11 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   @doc """
   Drops the given bindings from the entry for `instance_id` and returns their keys. For
   the ones revoked with no stream acting on it (see `attach_connection/8` and
-  `update_identity/4`).
+  `update_identity/4`), also because the message of the removal was lost.
 
-  They are given the way `timed_bindings_of/1`, `unwatched_bindings_of/1` or
-  `withheld_bindings_of/1` returned them. A key bound anew since then has another time, so
-  it stays.
+  They are given the way `timed_bindings_of/1`, `unwatched_bindings_of/1`,
+  `watched_bindings_of/1` or `withheld_bindings_of/1` returned them. A key bound anew since
+  then has another time, so it stays.
 
   Emits the zero-crossing `{:unsub, channel}` messages to the entry's `sse_pid`, which
   may not be the caller.
@@ -774,17 +774,38 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   end
 
   @doc """
-  Returns the bindings of the entry for `instance_id` without the withheld and the unheard
-  ones (see `unwatched_bindings/1`), all from one read, so that a stream attaching meanwhile
-  can't make one of them count as watched. Empty when no entry exists. Reads ETS directly to
+  Returns the time at which `user_id` became known as the user of an entry or of what
+  `hand_over/3` gave, or `nil` when its user is another one. A system time in milliseconds.
+  """
+  @spec user_since(map, term | nil) :: integer | nil
+  def user_since(entry, user_id) do
+    if entry.user_id == user_id, do: entry.user_since
+  end
+
+  @doc """
+  Returns the time at which `user_id` became known as the user of the entry for
+  `instance_id` (see `user_since/2`), or `nil` when no entry exists. Reads ETS directly to
   bypass the registry's GenServer mailbox.
   """
-  @spec watched_bindings_of(String.t()) :: %{{any, String.t()} => term | nil}
-  def watched_bindings_of(instance_id) do
+  @spec user_since_of(String.t(), term | nil) :: integer | nil
+  def user_since_of(instance_id, user_id) do
     case :ets.lookup(@table_name, instance_id) do
-      [{^instance_id, entry}] -> Map.drop(entry.bindings, Map.keys(unwatched_bindings(entry)))
-      [] -> %{}
+      [{^instance_id, entry}] -> user_since(entry, user_id)
+      [] -> nil
     end
+  end
+
+  @doc """
+  Returns the bindings of the entry for `instance_id` without the withheld and the unheard
+  ones (see `unwatched_bindings/1`), with their times (see `t:timed_bindings/0`). All from one
+  read, so that a stream attaching meanwhile can't make one of them count as watched. Empty
+  when no entry exists. Reads ETS directly to bypass the registry's GenServer mailbox.
+  """
+  @spec watched_bindings_of(String.t()) :: timed_bindings
+  def watched_bindings_of(instance_id) do
+    instance_id
+    |> timed_bindings_of()
+    |> Map.filter(fn {_key, {_owner_id, _made_at, silent_from}} -> silent_from == nil end)
   end
 
   @doc """

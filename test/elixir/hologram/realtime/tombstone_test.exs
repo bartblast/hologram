@@ -293,6 +293,51 @@ defmodule Hologram.Realtime.TombstoneTest do
 
       assert :ets.lookup(ets_table_name(), key) == [{key, @timestamp + 10}]
     end
+
+    # Readers look the keys up while the reply is merged, so the order shows only in the inserts.
+    test "merges the tombstones under revoked keys before the others" do
+      key_1 = {{:instance, "i1"}, :notifications, "c1"}
+      key_2 = {{:instance, "i2"}, :notifications, "c2"}
+      revoked_key_1 = revoked_key(key_1)
+      revoked_key_2 = revoked_key(key_2)
+
+      # The second pair is of a database instance (see key/1).
+      reply = [
+        {key_1, @timestamp},
+        {{"my-db", key_2}, @timestamp},
+        {revoked_key_1, @timestamp},
+        {{"my-db", revoked_key_2}, @timestamp}
+      ]
+
+      tombstone_pid = Process.whereis(Tombstone)
+      :erlang.trace_pattern({:ets, :insert, 2}, true, [])
+      on_exit(fn -> :erlang.trace_pattern({:ets, :insert, 2}, false, []) end)
+      :erlang.trace(tombstone_pid, true, [:call])
+
+      send(tombstone_pid, {:sync_reply, reply})
+      :sys.get_state(Tombstone)
+      :erlang.trace(tombstone_pid, false, [:call])
+
+      ref = :erlang.trace_delivered(tombstone_pid)
+      assert_receive {:trace_delivered, ^tombstone_pid, ^ref}
+
+      table_name = ets_table_name()
+
+      inserted_keys =
+        for _entry <- reply do
+          assert_received {:trace, ^tombstone_pid, :call,
+                           {:ets, :insert, [^table_name, {key, @timestamp}]}}
+
+          key
+        end
+
+      assert inserted_keys == [
+               revoked_key_1,
+               {"my-db", revoked_key_2},
+               key_1,
+               {"my-db", key_2}
+             ]
+    end
   end
 
   describe "handle {:nodeup, ...}" do
