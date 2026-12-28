@@ -1,5 +1,5 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-defmodule Hologram.Test.Fixtures.Query.Shape.Module5 do
+defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module10 do
   # Chains starting at __MODULE__ or a module attribute, pins the stages take, and pinned includes:
   # an include holding a pin is left out of its chain, and a list keeps its known entries.
 

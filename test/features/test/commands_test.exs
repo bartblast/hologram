@@ -237,5 +237,43 @@ defmodule HologramFeatureTests.CommandsTest do
       |> assert_page(LateReplyPage)
       |> assert_replies_ran()
     end
+
+    # The test's session runs Chrome with the back/forward cache turned off, so Back loads a new
+    # document, where the reply can't come any more. The page loads fresh there, rather than saving
+    # for good. The mark makes the test fail if the browser still brings the old document back.
+    @sessions [[capabilities: capabilities_without_back_forward_cache()]]
+    feature "going back from a page outside the app before the reply loads the page fresh",
+            %{session: session} do
+      session
+      |> visit(LateReplyPage)
+      |> mark_document()
+      |> click(button("Save"))
+      |> assert_text(css("#page_status"), ~s/"saving"/)
+      |> click(link("External link"))
+      |> assert_text("External Page")
+      |> go_back()
+      |> assert_page(LateReplyPage)
+      |> wait_for_unmarked_document()
+      |> await_page_mount(LateReplyPage)
+      |> assert_text(css("#page_status"), ~s/"idle"/)
+    end
+
+    # A reply that came before the page was left is in its state, so nothing stops another document
+    # from restoring it.
+    @sessions [[capabilities: capabilities_without_back_forward_cache()]]
+    feature "going back from a page outside the app after the reply restores the page",
+            %{session: session} do
+      session
+      |> visit(LateReplyPage)
+      |> mark_document()
+      |> click(button("Save"))
+      |> assert_text(css("#page_status"), ~s/"saved"/)
+      |> click(link("External link"))
+      |> assert_text("External Page")
+      |> go_back()
+      |> assert_page(LateReplyPage)
+      |> wait_for_unmarked_document()
+      |> assert_text(css("#page_status"), ~s/"saved"/)
+    end
   end
 end

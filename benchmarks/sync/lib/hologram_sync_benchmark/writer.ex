@@ -8,10 +8,12 @@ defmodule HologramSyncBenchmark.Writer do
   use Hologram.DB
 
   alias Hologram.DB
-  alias Hologram.DB.Connection
+  alias Hologram.DB.Instance
   alias Hologram.DB.Oplog
+  alias Hologram.Entity
+  alias Hologram.Sync.ReadEdge
 
-  # How long a transaction elsewhere on the database server may hold the log's edge back.
+  # How long the place a filling client is given may take to reach the warm-up write.
   @warm_up_wait_ms 30_000
 
   @warm_up_poll_ms 10
@@ -27,7 +29,7 @@ defmodule HologramSyncBenchmark.Writer do
     ~s(SELECT "id" FROM "#{DB.schema_name()}"."#{table}" ORDER BY "position")
     |> DB.sql!()
     |> Map.fetch!(:rows)
-    |> Enum.map(&hd/1)
+    |> Enum.map(fn [uuid] -> Entity.uuid_to_id(uuid) end)
     |> List.to_tuple()
   end
 
@@ -53,39 +55,44 @@ defmodule HologramSyncBenchmark.Writer do
 
   @doc """
   Sets the given attribute of the given entity's row with the given id to the given value, waits
-  until no transaction older than that write still runs, and returns :ok. Runs on the server node.
+  until the node has read the log up to that write, and returns :ok. Runs on the server node.
 
-  For before a step's clients fill. A returning client's place below the log's oldest change reads
-  as one from before the log, and it's sent everything again, so the log needs a change first. The
-  edge a fill's place is read from counts every transaction on the database server, so the write
-  alone doesn't put the place above it (#1763).
+  For before a step's clients fill. The place a filling client is given is how far the node has read
+  the log, so after this it's an entry of the log, this write's or a later one, as a client of an app
+  in use has, rather than the place before the log's first entry. Only a save elsewhere still running
+  in the same database can delay it. A transaction that never writes to the log doesn't.
   """
   @spec warm_up(module, term, atom, term) :: :ok
   def warm_up(entity_type, id, attribute, value) do
-    {:ok, xid} =
-      DB.transaction(fn ->
-        _committed_at = update(entity_type, id, attribute, value)
-        {:ok, %{rows: [[xid]]}} = Connection.query("SELECT pg_current_xact_id()::text", [])
+    seq_before = Oplog.last_seq()
+    _committed_at = update(entity_type, id, attribute, value)
+    seq = Oplog.last_seq()
 
-        {:ok, String.to_integer(xid)}
-      end)
+    # Every place is at or past a seq of 0, so the wait would pass at once.
+    if seq <= seq_before, do: raise("the warm-up write logged nothing")
 
-    await_edge_past(xid, System.monotonic_time(:millisecond) + @warm_up_wait_ms)
+    await_place(seq, System.monotonic_time(:millisecond) + @warm_up_wait_ms)
   end
 
-  defp await_edge_past(xid, deadline) do
+  defp await_place(seq, deadline) do
     cond do
-      Oplog.current_xmin() > xid ->
+      place_reached?(seq) ->
         :ok
 
       System.monotonic_time(:millisecond) >= deadline ->
-        raise "a transaction elsewhere on the database server kept running for " <>
-                "#{@warm_up_wait_ms} ms, so a returning client's place would read as one from " <>
-                "before the log"
+        raise "the place a filling client is given didn't reach the warm-up write in " <>
+                "#{@warm_up_wait_ms} ms, which a save still running in the same database can cause"
 
       true ->
         Process.sleep(@warm_up_poll_ms)
-        await_edge_past(xid, deadline)
+        await_place(seq, deadline)
+    end
+  end
+
+  defp place_reached?(seq) do
+    case ReadEdge.get(Instance.current!().read_edge) do
+      {{place_seq, _transaction_id, _server_written_at}, _sync_tokens_digest} -> place_seq >= seq
+      nil -> false
     end
   end
 end

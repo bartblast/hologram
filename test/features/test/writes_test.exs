@@ -308,6 +308,12 @@ defmodule HologramFeatureTests.WritesTest do
     |> Enum.find(&(&1.email == "session@example.com"))
   end
 
+  # The user's row as stored. DB.read reads a sequence number as nil until it's final, so two reads
+  # of an unchanged row can differ.
+  defp stored_user(id) do
+    EntityOperations.get(User, id)
+  end
+
   feature "applies a batch posted from the page and shows its row through the stream, not a reload",
           %{session: session} do
     session = log_in(session)
@@ -346,7 +352,7 @@ defmodule HologramFeatureTests.WritesTest do
 
   feature "refuses a batch that deletes the session's user", %{session: session} do
     session = log_in(session)
-    user = session_user()
+    user = stored_user(session_user().id)
 
     post_batch(session, 1, [delete_user_write(user.id)])
 
@@ -356,7 +362,7 @@ defmodule HologramFeatureTests.WritesTest do
     assert response["rejection_write_index"] == 0
     assert response["rejection_reason"] =~ Validator.user_delete_message(User)
 
-    assert session_user() == user
+    assert stored_user(user.id) == user
   end
 
   feature "applies a batch that arrives twice once", %{session: session} do
@@ -901,24 +907,24 @@ defmodule HologramFeatureTests.WritesTest do
 
   feature "refuses deleting the session's user in a command", %{session: session} do
     session = log_in(session)
-    user = session_user()
+    user = stored_user(session_user().id)
 
     session
     |> click(button("Delete own user"))
     |> assert_text(css("#result"), Validator.user_delete_message(User))
 
-    assert session_user() == user
+    assert stored_user(user.id) == user
   end
 
   feature "refuses deleting a trusted user in a command", %{session: session} do
     session = log_in(session)
-    user = session_user()
+    user = stored_user(session_user().id)
 
     session
     |> click(button("Delete trusted user"))
     |> assert_text(css("#result"), Validator.user_delete_message(User))
 
-    assert session_user() == user
+    assert stored_user(user.id) == user
   end
 
   feature "refuses putting a relationship as an attribute in the browser", %{session: session} do
@@ -969,11 +975,10 @@ defmodule HologramFeatureTests.WritesTest do
     end
   end
 
-  # The browser holds a query as a plain object and prints it as its JSON - its type and bound are
-  # matched, not the whole shape, which may still change.
+  # The browser holds a query as a plain object and prints it as the struct the server prints.
   feature "prints the query a by-id read was handed in the browser", %{session: session} do
     expected_msg =
-      ~r/^\{"cardinality":"set","entity":"HologramFeatureTests\.Entities\.Note",.*"take":10.*\} is not an entity type module - a by-id read takes the entity type, a query term is read with read\/1$/
+      "%Hologram.Query{entity: HologramFeatureTests.Entities.Note, take: 10} is not an entity type module - a by-id read takes the entity type, a query term is read with read/1"
 
     assert_client_error session, Hologram.MisuseError, expected_msg, fn ->
       session

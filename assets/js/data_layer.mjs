@@ -6,6 +6,7 @@ import ComponentRegistry from "./component_registry.mjs";
 import Deltas from "./deltas.mjs";
 import Durability from "./durability.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
+import Inspector from "./inspector.mjs";
 import Interpreter from "./interpreter.mjs";
 import LazyQueries from "./lazy_queries.mjs";
 import LocalDatabase from "./local_database.mjs";
@@ -15,7 +16,9 @@ import ManuallyPortedElixirHologramEntity, {
   defineStructFunctions,
 } from "./elixir/hologram/entity.mjs";
 import ManuallyPortedElixirHologramJob from "./elixir/hologram/job.mjs";
-import ManuallyPortedElixirHologramQueryStage from "./elixir/hologram/query/stage.mjs";
+import ManuallyPortedElixirHologramQueryStage, {
+  structFromTerm,
+} from "./elixir/hologram/query/stage.mjs";
 import Model from "./model.mjs";
 import OldDatabases from "./old_databases.mjs";
 import PageAnswers from "./page_answers.mjs";
@@ -362,8 +365,11 @@ export default class DataLayer {
   // Hologram.Job and Hologram.Query.Stage functions as the functions of their modules. No bundle
   // carries their Elixir originals. With them, the struct functions of the model's entity types,
   // before any chunk's definitions run, so that a chunk's own functions replace them.
+  // It also gives the inspector what it needs to print the query terms the stages build.
   static defineManuallyPortedFunctions() {
     defineStructFunctions();
+
+    Inspector.structFromQueryTerm = structFromTerm;
 
     Interpreter.defineManuallyPortedFunction(
       "Hologram.Auth",
@@ -1004,6 +1010,9 @@ export default class DataLayer {
     IdentityTracker.observe(identityTag);
     SyncStream.followedTag = identityTag ?? null;
 
+    // The broadcasts held for the user the tab leaves are dropped (see Sse.noteIdentity).
+    Sse.noteIdentity({actorKey: owner, identityTag});
+
     // A cookie set back brings an earlier tag back, stamp and all, which a catch-up has to see.
     $.caughtUpTag = null;
 
@@ -1092,8 +1101,10 @@ export default class DataLayer {
   // the last two (see catchUpIdentity).
   //
   // The stream in front can be one that missed the change, so its frames wait for a new one, in a
-  // group too. The handshake presents the receipts the reply added, so they go in first. The new
-  // stream closes any sync session the old one held.
+  // group too. The new stream takes over the subscriptions the server keeps for the tab. The
+  // receipts the handshake presents count only when the server has none kept, and the ones the reply
+  // added have to be among them then, so they go in first. The old stream's sync session ends as the
+  // new one takes over.
   static followReplyIdentity(identity) {
     if (!$.holdsOtherUser(identity.actorKey)) {
       return;
@@ -1312,10 +1323,11 @@ export default class DataLayer {
   }
 
   // A page arrived for another user than this tab holds. The stream in front of it can still be
-  // serving the previous user, so its frames wait for a new one, opened once the mount is done:
-  // its handshake presents the receipts of the page now mounted, and a login made outside Hologram
-  // announces nothing. The page's response carries no replica pair, so writes wait for one (see
-  // followIdentity).
+  // serving the previous user, so its frames wait for a new one: a login made outside Hologram
+  // announces nothing. The new one takes over the subscriptions the server keeps for the tab, and
+  // opens once the mount is done, so that its handshake presents the receipts of the page now mounted
+  // in case the server has none kept. The page's response carries no replica pair, so writes wait for
+  // one (see followIdentity).
   static #followMountedIdentity(mountData) {
     $.followIdentity({
       actorEntityId: mountData.actorEntityId,

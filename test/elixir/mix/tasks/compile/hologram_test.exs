@@ -182,6 +182,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Compiler.CallGraph.Protocol2
     Compiler.Module41
     Compiler.Module47
+    Compiler.QueryChains.Module6
+    Compiler.QueryChains.Module7
     Compiler.QueryExtractor.Module53
     Compiler.QueryExtractor.Module55
     Component.Module40
@@ -209,8 +211,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Page.Module5
     Page.Module18
     Page.Module23
-    Query.Shape.Module1
-    Query.Shape.Module2
     Reflection.Module5
     Reflection.Module7
     Reflection.Module9
@@ -540,7 +540,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @copy_page Hologram.Test.Fixtures.UI.Link.Module3
 
   # A module no page reaches that writes queries on an entity type, and the need of its read.
-  @query_shape_module Hologram.Test.Fixtures.Query.Shape.Module1
+  @query_shape_module Hologram.Test.Fixtures.Compiler.QueryChains.Module6
   @query_shape_need %{
     table: "test_fixtures_entity_module2",
     eq: MapSet.new(["a"]),
@@ -587,6 +587,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
       {:list, from} ->
         send(from, {:ir_builds, Enum.reverse(modules)})
     end
+  end
+
+  defp compilers_order_msg(late_compilers) do
+    "mix.exs runs the :hologram compiler before #{inspect(late_compilers)}, but it builds from what they compile - put :hologram after them, like compilers: Mix.compilers() ++ [:hologram]"
   end
 
   # Whether the function's run compiles the module's functions to JavaScript. Meta tracing sees the
@@ -1141,6 +1145,17 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Agent.update(tracker, fn state -> %{state | current: state.current - 1} end)
   end
 
+  # Calls the given function in a project that depends on Hologram and has the given compilers, whose app
+  # isn't on the code path.
+  defp in_app_with_compilers(compilers, fun) do
+    app_dir = Path.join(@fixtures_dir, "app_with_hologram_dep")
+    post_config = [compilers: compilers, lockfile: Path.join(app_dir, "mix.lock")]
+
+    Mix.Project.in_project(:app_with_hologram_dep_fixture, app_dir, post_config, fn _module ->
+      fun.()
+    end)
+  end
+
   # Registering a fake app changes the data model for as long as it is loaded, and the compile
   # task's validation caches what it resolves against that model - so the caches go with the app.
   # Unloading alone leaves every later test reading a grant store resolved against the fixture.
@@ -1519,6 +1534,31 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end)
 
     File.rm!(beam_path)
+  end
+
+  # Compiles the module again with its source moved down a line, as an edit adding a line at its top
+  # does. The beam and its code are put back when the test exits.
+  defp move_down_a_line(module) do
+    beam_path = :code.which(module)
+    source_path = to_string(module.module_info(:compile)[:source])
+    code = "\n" <> File.read!(source_path)
+
+    remove_beam(module)
+    unload(module)
+
+    # Code compiled inside the test run carries no debug info unless asked for.
+    debug_info? = Code.get_compiler_option(:debug_info)
+    Code.put_compiler_option(:debug_info, true)
+
+    try do
+      [{^module, bytecode}] = Code.compile_string(code, source_path)
+      File.write!(beam_path, bytecode)
+    after
+      Code.put_compiler_option(:debug_info, debug_info?)
+    end
+
+    reload_beam(module)
+    report_compiled(module)
   end
 
   # Writes the module info dump again with the given change to its entries, as another OS process's
@@ -1949,7 +1989,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   # The needs of what the server runs: here, a registered query's filter, an entity type's read
-  # rule and a query server code writes (Hologram.Test.Fixtures.Query.Shape.Module1).
+  # rule and a query server code writes (Hologram.Test.Fixtures.Compiler.QueryChains.Module6).
   defp test_index_needs_plt(opts) do
     dump_path = Path.join(opts[:build_dir], Reflection.index_needs_plt_dump_file_name())
 
@@ -3023,6 +3063,99 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert length(types_with_chunk) > 500
   end
 
+  describe "compilers order" do
+    test "refuses a build whose compilers run Hologram before Mix's own" do
+      compilers = [:hologram] ++ Mix.compilers()
+
+      in_app_with_compilers(compilers, fn ->
+        assert_raise Hologram.CompileError, compilers_order_msg(Mix.compilers()), fn ->
+          run([])
+        end
+      end)
+    end
+
+    test "refuses it when Mix runs the task with command line args" do
+      compilers = [:hologram] ++ Mix.compilers()
+
+      in_app_with_compilers(compilers, fn ->
+        assert_raise Hologram.CompileError, compilers_order_msg(Mix.compilers()), fn ->
+          run(["--force"])
+        end
+      end)
+    end
+
+    test "refuses to run outside mix compile, with the app not on the code path" do
+      compilers = [:erlang, :elixir, :app, :hologram]
+
+      expected_msg =
+        "the :app_with_hologram_dep_fixture app isn't on the code path - run mix compile instead, which runs the Hologram compiler too"
+
+      in_app_with_compilers(compilers, fn ->
+        assert_raise Hologram.CompileError, expected_msg, fn -> run([]) end
+      end)
+    end
+  end
+
+  describe "validate_compilers_order!/1" do
+    test "raises when Hologram is first" do
+      assert_raise Hologram.CompileError, compilers_order_msg([:erlang, :elixir, :app]), fn ->
+        validate_compilers_order!([:hologram, :erlang, :elixir, :app])
+      end
+    end
+
+    test "raises when Hologram is between :erlang and :elixir" do
+      assert_raise Hologram.CompileError, compilers_order_msg([:elixir, :app]), fn ->
+        validate_compilers_order!([:erlang, :hologram, :elixir, :app])
+      end
+    end
+
+    test "raises when Hologram is between :elixir and :app" do
+      assert_raise Hologram.CompileError, compilers_order_msg([:app]), fn ->
+        validate_compilers_order!([:erlang, :elixir, :hologram, :app])
+      end
+    end
+
+    test "names only Mix's own compilers" do
+      compilers = [:phoenix_live_view, :hologram, :my_compiler, :erlang, :elixir, :app]
+
+      assert_raise Hologram.CompileError, compilers_order_msg([:erlang, :elixir, :app]), fn ->
+        validate_compilers_order!(compilers)
+      end
+    end
+
+    test "goes by the first Hologram when it's listed twice" do
+      compilers = [:hologram, :erlang, :elixir, :app, :hologram]
+
+      assert_raise Hologram.CompileError, compilers_order_msg([:erlang, :elixir, :app]), fn ->
+        validate_compilers_order!(compilers)
+      end
+    end
+
+    test "passes when Hologram is after Mix's compilers" do
+      assert validate_compilers_order!([:erlang, :elixir, :app, :hologram]) == :ok
+    end
+
+    test "passes with other compilers before and after Hologram" do
+      compilers = [:phoenix_live_view, :erlang, :elixir, :app, :hologram, :my_compiler]
+
+      assert validate_compilers_order!(compilers) == :ok
+    end
+
+    test "goes by the first of Mix's own compilers when it's listed twice" do
+      compilers = [:erlang, :elixir, :app, :hologram, :elixir]
+
+      assert validate_compilers_order!(compilers) == :ok
+    end
+
+    test "passes without Hologram" do
+      assert validate_compilers_order!([:erlang, :elixir, :app]) == :ok
+    end
+
+    test "passes without a compilers list" do
+      assert validate_compilers_order!(nil) == :ok
+    end
+  end
+
   describe "migrations directory check" do
     setup %{opts: opts} do
       app_dir = Path.join(@tmp_dir, "migrations_check_app")
@@ -3794,6 +3927,37 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_data_layer_dumps(fn -> run(opts) end) == [0, 0, 0]
     end
 
+    test "an edit that only moves a module's queries to other lines keeps the data layer", %{
+      opts: opts
+    } do
+      run(opts)
+
+      %{data_layer: data_layer, module_infos: module_infos} = cache_state()
+      assert Map.has_key?(data_layer.query_shapes, @query_shape_module)
+
+      move_down_a_line(@query_shape_module)
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [0, 0, 0]
+
+      new_module_infos = cache_state().module_infos
+
+      assert new_module_infos[@query_shape_module].query_stages?
+
+      assert new_module_infos[@query_shape_module].digest !=
+               module_infos[@query_shape_module].digest
+
+      assert cache_state().data_layer.query_shapes == data_layer.query_shapes
+    end
+
+    test "the IR built to read the queries of a module no page reaches isn't kept", %{opts: opts} do
+      run(opts)
+
+      %{data_layer: data_layer, ir_plt: ir_plt} = cache_state()
+
+      assert Map.has_key?(data_layer.query_shapes, @query_shape_module)
+      refute PLT.member?(ir_plt, @query_shape_module)
+    end
+
     test "a removed module's query shapes are forgotten", %{opts: opts} do
       run(opts)
 
@@ -3809,7 +3973,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       Cache.put_data_layer(%{data_layer | query_shapes: query_shapes})
 
       module_infos
-      |> Map.put(:removed_module, %{digest: "removed", query_shapes: removed_shapes})
+      |> Map.put(:removed_module, %{digest: "removed", query_stages?: true})
       |> put_kept_module_infos(dumped_at, MapSet.put(editable_modules, :removed_module))
 
       assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
@@ -4284,6 +4448,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         line: 1,
         mfa: {PageModule18, :template, 0},
         root: Hologram.Test.Fixtures.Entity.Module1,
+        start: Hologram.Test.Fixtures.Entity.Module1,
         steps: []
       }
 
@@ -4423,6 +4588,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         line: 1,
         mfa: {page_module, :template, 0},
         root: Entity1,
+        start: Entity1,
         steps: []
       }
 

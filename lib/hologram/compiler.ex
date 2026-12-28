@@ -9,6 +9,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Commons.SystemUtils
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
+  alias Hologram.Compiler.AST
   alias Hologram.Compiler.BodyAtoms
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.Constant
@@ -24,8 +25,10 @@ defmodule Hologram.Compiler do
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.JsCode
+  alias Hologram.Compiler.Normalizer
   alias Hologram.Compiler.QueryChains
   alias Hologram.Compiler.QueryExtractor
+  alias Hologram.Compiler.Transformer
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.DB.Codec
   alias Hologram.DB.IndexPlan
@@ -39,7 +42,6 @@ defmodule Hologram.Compiler do
   alias Hologram.Policy
   alias Hologram.Policy.Edges
   alias Hologram.Query.Ordering
-  alias Hologram.Query.Shape
   alias Hologram.Query.Stage
   alias Hologram.Query.Window
   alias Hologram.Reflection
@@ -874,22 +876,23 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the access needs of the statements the server runs that the build knows of (see
   `Hologram.DB.IndexPlan.needs/3`), given the shapes of the queries the code writes (see
-  `list_query_shapes/1`):
+  `list_query_shapes/3`):
 
     * each synced type's fill, policied,
     * each entity type bare, as `DB.read/1` reads it, raw and policied,
-    * each query chain the code writes, raw - recorded wherever it is written, a derived field's
+    * each query chain the code writes, raw, after each of its stages (see
+      `Hologram.Compiler.QueryChains.terms/1`) - read wherever it is written, a derived field's
       body included, so a chain only the browser reads can add an index no statement uses, which
-      costs writes where missing one would cost a scan. A shape the stages refuse when replayed,
-      or one on a type the mapping doesn't hold, gives nothing.
+      costs writes where missing one would cost a scan. A stage that refuses its query gives
+      nothing, nor do the ones after it, and nor does a shape on a type the mapping doesn't hold.
 
   Policied is under the read rules of a logged-in session and of an anonymous one. The read rules
   give the needs a policied read of any shape shares, so a query the code writes - raw, policied
   as `DB.read/1` reads it, or as a derived field's render reads it - needs no more than its raw
-  needs and its type's bare ones. A query built at run time, which records no shape, has its
-  type's bare needs.
+  needs and its type's bare ones. A query built at run time, which has no shape, has its type's
+  bare needs.
   """
-  @spec build_index_needs(list(module), list(Shape.t()), %{module => %{atom => any}}) ::
+  @spec build_index_needs(list(module), list(QueryChains.shape()), %{module => %{atom => any}}) ::
           list(IndexPlan.need())
   def build_index_needs(synced_types, query_shapes, mapping) do
     fill_terms = Enum.map(synced_types, &Fill.term(&1, synced_types))
@@ -902,7 +905,7 @@ defmodule Hologram.Compiler do
 
     server_terms =
       for shape <- query_shapes,
-          {:ok, term} <- [Shape.replay(shape)],
+          term <- QueryChains.terms(shape),
           Map.has_key?(mapping, term.entity),
           do: term
 
@@ -2807,31 +2810,31 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Returns the shapes of the queries the modules recorded in the given module info PLT write on an
-  entity type (see `Hologram.Query.Shape`), by module. A module recording none is left out.
-  """
-  @spec list_query_shapes(PLT.t()) :: %{module => list(Shape.t())}
-  def list_query_shapes(module_info_plt) do
-    for {module, info} <- PLT.get_all(module_info_plt),
-        shapes = Map.get(info, :query_shapes, []),
-        shapes != [],
-        into: %{},
-        do: {module, shapes}
-  end
+  Returns the shapes of the queries the given modules write in one piece (see
+  `Hologram.Compiler.QueryChains.shapes/1`), by module, whatever tier their functions run on. Without
+  modules given, the ones of every module the given module info PLT holds.
 
-  @doc """
-  Returns the shapes of the queries the given modules write on an entity type, by module, read
-  from the given module info PLT (see `list_query_shapes/1`). A module recording none, or one the
-  PLT doesn't hold, is left out.
+  Only the modules the PLT records as calling a query stage are read, their IR built into the IR PLT
+  where it's missing. A query a macro's body builds itself counts in the macro's module, read from the
+  module's code, since the IR holds no macros. One in a macro's `quote` counts in the modules it lands
+  in. A module writing no such query is left out.
   """
-  @spec list_query_shapes(PLT.t(), list(module)) :: %{module => list(Shape.t())}
-  def list_query_shapes(module_info_plt, modules) do
-    for module <- modules,
-        {:ok, info} <- [PLT.get(module_info_plt, module)],
-        shapes = Map.get(info, :query_shapes, []),
-        shapes != [],
-        into: %{},
-        do: {module, shapes}
+  @spec list_query_shapes(PLT.t(), PLT.t(), [module] | nil) ::
+          %{module => [QueryChains.shape(), ...]}
+  def list_query_shapes(module_info_plt, ir_plt, modules \\ nil) do
+    all_stage_callers = list_modules_where(module_info_plt, :query_stages?)
+
+    stage_callers =
+      if modules do
+        listed = MapSet.new(modules)
+        Enum.filter(all_stage_callers, &(&1 in listed))
+      else
+        all_stage_callers
+      end
+
+    build_missing_ir!(ir_plt, stage_callers)
+
+    query_shapes_by_module(stage_callers, ir_plt)
   end
 
   @doc """
@@ -3165,7 +3168,7 @@ defmodule Hologram.Compiler do
     # to `Task.__struct__/1`, `Task.new(...)` calls an MFA of `Task`, and `Entity.new(Task, ...)`
     # hands the module over as a value. All three reach the module itself, because the call graph
     # links every module it reaches to its own `__struct__/0` and `__struct__/1` whenever the
-    # module has a struct (`CallGraph.maybe_add_struct_call_graph_edges/2`). Every entity type has
+    # module has a struct (`CallGraph.list_struct_edges/2`). Every entity type has
     # one, so every spelling lands among the struct types the page names (its MFAs leave the
     # struct functions out, which ship in the type's chunks), and telling a mention apart from a
     # call would answer nothing this does not. Each page's modules are asked about the entity types
@@ -4128,6 +4131,85 @@ defmodule Hologram.Compiler do
       :error ->
         %{}
     end
+  end
+
+  # The shapes of the queries each given module writes, the modules writing none left out. A module's
+  # macros are read from the beam build_ir_plt/1 builds its IR from.
+  defp query_shapes_by_module([], _ir_plt), do: %{}
+
+  defp query_shapes_by_module(modules, ir_plt) do
+    consolidated_beams = Reflection.list_consolidated_beams()
+
+    # TODO: Remove this flag and the argument it feeds to resolve_beam_source/3
+    # when resolve_beam_source/2 goes (see the removal note there).
+    umbrella? = Reflection.umbrella?()
+
+    modules
+    |> TaskUtils.map_concurrently(fn module ->
+      macro_chains =
+        if defines_macro?(ir_plt, module) do
+          beam_source = resolve_beam_source(module, consolidated_beams, umbrella?)
+          macro_query_chains(module, beam_source)
+        else
+          []
+        end
+
+      {module, QueryChains.shapes(function_query_chains(ir_plt, module) ++ macro_chains)}
+    end)
+    |> Enum.reject(fn {_module, shapes} -> shapes == [] end)
+    |> Map.new()
+  end
+
+  # Whether the given module defines a macro. The IR marks where one stood, without its code.
+  defp defines_macro?(ir_plt, module) do
+    case PLT.get(ir_plt, module) do
+      {:ok, ir} ->
+        Enum.any?(ir.body.expressions, fn expression ->
+          is_struct(expression, IR.IgnoredExpression) and
+            expression.type in [:private_macro_definition, :public_macro_definition]
+        end)
+
+      :error ->
+        false
+    end
+  end
+
+  # The query chains the given module's functions write, whoever calls them.
+  defp function_query_chains(ir_plt, module) do
+    ir_plt
+    |> module_funs(module)
+    |> Enum.flat_map(fn {{function, arity}, {_visibility, clauses}} ->
+      QueryChains.collect(clauses, {module, function, arity})
+    end)
+  end
+
+  # The query chains the bodies of the given module's macros write, read from its code, since the IR
+  # leaves macros out. A module whose beam is gone since its IR was built gives none.
+  defp macro_query_chains(_module, nil), do: []
+
+  defp macro_query_chains(module, beam_source) do
+    {:defmodule, _meta, [_name, [do: {:__block__, _block_meta, definitions}]]} =
+      AST.for_module(module, beam_source)
+
+    Enum.flat_map(definitions, fn
+      {:defmacro, meta, args} -> macro_clause_query_chains({:def, meta, args}, module)
+      {:defmacrop, meta, args} -> macro_clause_query_chains({:defp, meta, args}, module)
+      _definition -> []
+    end)
+  end
+
+  # The query chains of one clause of a macro, given as a function's. Only the compiler runs a macro,
+  # so a clause that can't be read gives none and the build goes on. The code is normalized again, since a
+  # definition's body is normalized as a block only in a function.
+  defp macro_clause_query_chains(definition, module) do
+    %IR.FunctionDefinition{name: name, arity: arity, clause: clause} =
+      definition
+      |> Normalizer.normalize()
+      |> Transformer.transform(%Context{module: module})
+
+    QueryChains.collect([clause], {module, name, arity})
+  rescue
+    _error -> []
   end
 
   # Every atom literal in the given IR - lists, maps (structs included) and tuples walked, as
@@ -8284,7 +8366,7 @@ defmodule Hologram.Compiler do
   # pointing at purged consolidated beams. That means this function,
   # Reflection.beam_source/1 and Reflection.umbrella?/0 (if nothing else uses
   # them by then), plus unwinding the umbrella? flag threaded through
-  # build_ir_plt/1, build_module_info_plt!/3 and
+  # build_ir_plt/1, build_module_info_plt!/3, query_shapes_by_module/2 and
   # rebuild_module_info_plt_entry!/6 - resolve_beam_source/3 stays, with
   # the lookup of the single-app clause below as its fallback, the cases for a
   # cover-compiled module and one recompiled in memory included.

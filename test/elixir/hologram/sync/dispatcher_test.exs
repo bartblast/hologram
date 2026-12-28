@@ -32,6 +32,24 @@ defmodule Hologram.Sync.DispatcherTest do
   # before the dispatcher says so.
   @unstarted_warning_ms :timer.minutes(1) + 1_000
 
+  # Lets the calling dispatcher into the test's transaction, which has to come before its first query:
+  # one run earlier checks out a connection of its own, where none of the test's rows are and where
+  # every write commits. Letting it in again changes nothing.
+  #
+  # Raises a RuntimeError rather than failing a match, since the dispatcher rescues a MatchError.
+  defp allow_dispatcher(test_pid) do
+    case DBConnection.Ownership.ownership_allow(DB.pool_name(), test_pid, self(), []) do
+      :ok ->
+        :ok
+
+      {:already, :allowed} ->
+        :ok
+
+      {:already, :owner} ->
+        raise "the dispatcher ran a query before it was let into the test's transaction"
+    end
+  end
+
   # Brings the poll interval within reach and hands over the first poll, whose handler is what arms
   # a timer at the new interval.
   defp arm_polling(dispatcher) do
@@ -44,10 +62,9 @@ defmodule Hologram.Sync.DispatcherTest do
   # holding the serial lock, and this test's transaction holds it from its first seed until the
   # sandbox rolls it back, so it would never reach a row a test writes.
   #
-  # Lets the dispatcher into the test's transaction first, before its first query. The first round
-  # runs as the dispatcher starts, ahead of anything the test does once start_supervised returns,
-  # and a query run before the allowance would check out a connection of its own, where none of
-  # the test's rows are.
+  # Lets the dispatcher into the test's transaction first. The first round runs as the dispatcher
+  # starts, ahead of anything the test does once start_supervised returns. Only a recovery left owed
+  # runs a query before it, which start_dispatcher!/1 lets in the same way.
   defp sandbox_advance(opts \\ []) do
     test_pid = self()
     high = Keyword.get(opts, :high)
@@ -58,7 +75,7 @@ defmodule Hologram.Sync.DispatcherTest do
       |> MapSet.new()
 
     fn state ->
-      DBConnection.Ownership.ownership_allow(DB.pool_name(), test_pid, self(), [])
+      allow_dispatcher(test_pid)
 
       {_entry, run} = Oplog.entry_at(0)
       high = high || Oplog.last_serial()
@@ -120,6 +137,19 @@ defmodule Hologram.Sync.DispatcherTest do
     stop_supervised!(Dispatcher)
   end
 
+  # The digest of the sync tokens as every other test sees it. A task reads through the test's
+  # connection only because it lists the test among its callers, so this one drops them.
+  defp committed_sync_tokens_digest do
+    task =
+      Task.async(fn ->
+        Process.delete(:"$callers")
+
+        Oplog.sync_tokens_digest()
+      end)
+
+    Task.await(task)
+  end
+
   # What a crash or a promoted standby does to the sync token renewed on write loss (see
   # `Hologram.DB.Oplog.ensure_sync_token_renewed_on_write_loss/0`), which changes the digest of the
   # sync tokens.
@@ -146,12 +176,21 @@ defmodule Hologram.Sync.DispatcherTest do
         send(test_pid, {:sent, sent})
     end
 
+    # A recovery left owed changes the digest before the first round. Outside the test's transaction
+    # the change would commit, under every test running alongside.
+    rotate_sync_tokens_digest = fn old_sync_tokens_digest ->
+      allow_dispatcher(test_pid)
+
+      Oplog.rotate_sync_tokens_digest(old_sync_tokens_digest)
+    end
+
     opts =
       opts
       |> Keyword.put_new_lazy(:advance, fn -> sandbox_advance() end)
       |> Keyword.put_new(:handler, handler)
       |> Keyword.put_new(:on_loss, fn -> send(test_pid, :lost) end)
       |> Keyword.put_new(:poll_interval_ms, :timer.minutes(1))
+      |> Keyword.put_new(:rotate_sync_tokens_digest, rotate_sync_tokens_digest)
       |> Keyword.put_new(:start_place, fn -> nil end)
 
     start_supervised!({Dispatcher, opts})
@@ -1612,7 +1651,7 @@ defmodule Hologram.Sync.DispatcherTest do
 
     # One that died between clearing the edge and stopping the sessions left the rest owed.
     test "finishes a recovery the dispatcher before it died in the middle of" do
-      seed(200, @entity_id)
+      place = seed(200, @entity_id)
       sync_tokens_digest = Oplog.sync_tokens_digest()
       read_edge = start_read_edge!()
       :ok = ReadEdge.lose(read_edge, sync_tokens_digest)
@@ -1621,8 +1660,9 @@ defmodule Hologram.Sync.DispatcherTest do
 
       assert_receive :lost, 1_000
       refute Oplog.sync_tokens_digest() == sync_tokens_digest
+      assert committed_sync_tokens_digest() == sync_tokens_digest
 
-      :sys.get_state(dispatcher)
+      assert :sys.get_state(dispatcher).cursor == place
       assert ReadEdge.recovery(read_edge) == nil
 
       settle(dispatcher)

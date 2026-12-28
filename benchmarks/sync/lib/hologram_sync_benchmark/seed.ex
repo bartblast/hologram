@@ -9,6 +9,7 @@ defmodule HologramSyncBenchmark.Seed do
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
+  alias Hologram.DB.Oplog
   alias Hologram.Sync.Search
   alias HologramSyncBenchmark.Entities.Doc
   alias HologramSyncBenchmark.Entities.Member
@@ -129,9 +130,10 @@ defmodule HologramSyncBenchmark.Seed do
     WITH hidden AS (
       INSERT INTO #{posts}
         ("id", "position", "title", "visible", "created_at", "server_created_at",
-         "server_updated_at", "updated_at", "$revisions")
+         "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at",
+         "$revisions")
       SELECT gen_random_uuid(), $1::bigint + number, 'hidden ' || number, false,
-             now(), now(), now(), now(), '{}'::jsonb
+             now(), now(), $4::bigint, now(), $4::bigint, now(), '{}'::jsonb
       FROM generate_series(1, $2::bigint) AS number
       RETURNING "id"
     )
@@ -139,9 +141,12 @@ defmodule HologramSyncBenchmark.Seed do
     SELECT "id", $3::uuid FROM hidden
     """
 
+    # The log's last seq, since these rows count as written before any client came.
+    params = [first_position, hidden, Codec.encode(tag_id, :id), Oplog.last_seq()]
+
     {:ok, _result} =
       Connection.with_timeout(:infinity, fn ->
-        Connection.query(statement, [first_position, hidden, Codec.encode(tag_id, :uuid)])
+        Connection.query(statement, params)
       end)
 
     :ok

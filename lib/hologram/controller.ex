@@ -3347,29 +3347,16 @@ defmodule Hologram.Controller do
     end
   end
 
-  defp tombstone_at_or_after?(key, threshold) do
-    case :ets.lookup(Tombstone.ets_table_name(), key) do
-      [{^key, tombstone_at}] -> tombstone_at >= threshold
-      [] -> false
-    end
-  end
-
   defp tombstoned?(receipt, instance_id, session_id, authorizing_user_id) do
-    identities = [
-      {:instance, instance_id},
-      {:session, session_id},
-      {:user, authorizing_user_id}
-    ]
+    identities =
+      Enum.reject(
+        [instance: instance_id, session: session_id, user: authorizing_user_id],
+        fn {_kind, id} -> is_nil(id) end
+      )
 
-    identities
-    |> Enum.reject(fn {_kind, id} -> is_nil(id) end)
-    |> Enum.any?(fn identity ->
-      binding_key = Tombstone.key({identity, receipt.channel, receipt.cid})
-      channel_key = Tombstone.key({identity, receipt.channel})
+    removed_at = Tombstone.newest({receipt.channel, receipt.cid}, identities)
 
-      tombstone_at_or_after?(binding_key, receipt.created_at) or
-        tombstone_at_or_after?(channel_key, receipt.created_at)
-    end)
+    removed_at != nil and removed_at >= receipt.created_at
   end
 
   # The keys of the given `{sub_key, valid_from}` pairs, without the ones refused already, whose time

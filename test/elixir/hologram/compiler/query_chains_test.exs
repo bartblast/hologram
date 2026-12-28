@@ -4,9 +4,22 @@ defmodule Hologram.Compiler.QueryChainsTest do
   import Hologram.Compiler.QueryChains
 
   alias Hologram.Compiler.IR
+  alias Hologram.Query
+  alias Hologram.Query.Placeholder
+  alias Hologram.Query.Stage
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module1
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module10
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module11
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module2
   alias Hologram.Test.Fixtures.Compiler.QueryChains.Module4
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module5
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module6
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module7
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module8
+  alias Hologram.Test.Fixtures.Compiler.QueryChains.Module9
+  alias Hologram.Test.Fixtures.Entity.Module15, as: Entity15
+  alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
+  alias Hologram.Test.Fixtures.Entity.Module26, as: Entity26
 
   defp chains(module, function, arity) do
     {_visibility, clauses} =
@@ -17,6 +30,22 @@ defmodule Hologram.Compiler.QueryChainsTest do
       |> Map.fetch!({function, arity})
 
     collect(clauses, {module, function, arity})
+  end
+
+  defp function_shapes(module, function, arity) do
+    module
+    |> chains(function, arity)
+    |> shapes()
+  end
+
+  defp module_shapes(module) do
+    module
+    |> IR.for_module()
+    |> IR.aggregate_module_funs()
+    |> Enum.flat_map(fn {{function, arity}, {_visibility, clauses}} ->
+      collect(clauses, {module, function, arity})
+    end)
+    |> shapes()
   end
 
   defp lazy_message(subject) do
@@ -52,8 +81,7 @@ defmodule Hologram.Compiler.QueryChainsTest do
                chains(Module1, :valid, 1)
 
       assert [
-               {:filter, [[a: {:==, true}, b: {:>=, %Hologram.Query.Placeholder{name: :min_b}}]],
-                _filter_line},
+               {:filter, [[a: {:==, true}, b: {:>=, %Placeholder{name: :min_b}}]], _filter_line},
                {:sort, [:c], _sort_line},
                {:take, [5], _take_line}
              ] = steps
@@ -88,7 +116,7 @@ defmodule Hologram.Compiler.QueryChainsTest do
     end
 
     test "reads an exact search, its pinned term standing in" do
-      placeholder = %Hologram.Query.Placeholder{name: :query}
+      placeholder = %Placeholder{name: :query}
 
       assert [%{steps: [{:filter, [[c: {:starts_with, ^placeholder, [mode: :exact]}]], _line}]}] =
                chains(Module1, :exact_search, 1)
@@ -96,22 +124,342 @@ defmodule Hologram.Compiler.QueryChainsTest do
 
     # Both modes ask the same of the attribute and the term, so the search is checked without one.
     test "reads a search whose mode only the run knows as one without options" do
-      placeholder = %Hologram.Query.Placeholder{name: :query}
+      placeholder = %Placeholder{name: :query}
 
       assert [%{steps: [{:filter, [[c: {:contains, ^placeholder}]], _line}]}] =
                chains(Module1, :runtime_mode_search, 2)
     end
 
     test "reads a list of operators holding an exact search" do
-      placeholder = %Hologram.Query.Placeholder{name: :query}
+      placeholder = %Placeholder{name: :query}
 
       assert [%{steps: [{:filter, [[c: [{:contains, ^placeholder, [mode: :exact]}]]], _line}]}] =
                chains(Module1, :listed_search, 1)
     end
 
     test "reads a list holding an exact search beside a pinned value as one stand-in" do
-      assert [%{steps: [{:filter, [[b: %Hologram.Query.Placeholder{}]], _line}]}] =
+      assert [%{steps: [{:filter, [[b: %Placeholder{}]], _line}]}] =
                chains(Module1, :listed_search_beside_pinned, 2)
+    end
+
+    test "leaves out an include only the run knows and goes on after it" do
+      assert [%{steps: [{:take, [5], _line}]}] = chains(Module1, :pinned_include, 1)
+    end
+
+    test "keeps the known entries of an include list" do
+      assert [%{steps: [{:include, [[:topic]], _include_line}, {:take, [5], _take_line}]}] =
+               chains(Module1, :pinned_include_entry, 1)
+    end
+
+    test "leaves out an include list with no known entry" do
+      assert [%{steps: [{:take, [5], _line}]}] = chains(Module1, :pinned_include_entries, 2)
+    end
+
+    test "drops an include list's entry whose path has a pinned end" do
+      assert [%{steps: [{:include, [[topic: [:channel]]], _include_line}, {:take, [5], _line}]}] =
+               chains(Module1, :pinned_include_path_end, 1)
+    end
+
+    test "ends a chain at the cut after a pinned include" do
+      assert [%{steps: [{:take, [5], _line}]}] = chains(Module1, :pinned_include_before_cut, 2)
+    end
+
+    test "reads a range with pinned ends as one holding their stand-ins" do
+      first = %Placeholder{name: :first}
+      last = %Placeholder{name: :last}
+
+      assert [%{steps: [{:filter, [[b: {:in, both_pinned}]], _line}]}] =
+               chains(Module1, :pinned_range, 2)
+
+      assert both_pinned == %Range{first: first, last: last, step: 1}
+
+      assert [%{steps: [{:filter, [[b: {:in, end_pinned}]], _line}]}] =
+               chains(Module1, :pinned_range_end, 1)
+
+      assert end_pinned == %Range{first: 1, last: last, step: 1}
+
+      assert [%{steps: [{:filter, [[b: {:in, stepped}]], _line}]}] =
+               chains(Module1, :pinned_range_step_1, 2)
+
+      assert stepped == both_pinned
+
+      assert [%{steps: [{:filter, [[b: bare]], _line}]}] = chains(Module1, :bare_pinned_range, 2)
+      assert bare == both_pinned
+    end
+
+    test "reads a range with a pinned end inside an alternative" do
+      assert [%{steps: [{:filter, [[or: [[a: {:==, true}], [b: {:in, range}]]]], _line}]}] =
+               chains(Module1, :pinned_range_alternative, 1)
+
+      assert range == %Range{first: %Placeholder{name: :first}, last: 5, step: 1}
+    end
+
+    test "reads a pinned range the stages can't check as one stand-in" do
+      for {function, arity} <- [
+            pinned_range_step_2: 2,
+            pinned_whole_range: 1
+          ] do
+        assert [%{steps: [{:filter, [[b: {:in, %Placeholder{}}]], _line}]}] =
+                 chains(Module1, function, arity)
+      end
+    end
+
+    test "reads pagination options only the run knows as a page and a size it knows" do
+      placeholder = %Placeholder{name: :opts}
+
+      assert [
+               %{
+                 steps: [
+                   {:sort, [:c], _sort_line},
+                   {:paginate, [[page: ^placeholder, size: ^placeholder]], _paginate_line}
+                 ]
+               }
+             ] = chains(Module1, :pinned_pagination, 1)
+    end
+
+    test "starts a chain with an entity module" do
+      assert [%{root: Entity2, start: Entity2}] = chains(Module1, :valid, 1)
+    end
+
+    test "collects a query a module attribute holds, returned as it is" do
+      recent = Module5.returned()
+      line = source_line(Module5, "def returned,")
+
+      assert [
+               %{
+                 bare?: false,
+                 db_read: nil,
+                 final_sort?: false,
+                 line: ^line,
+                 root: Entity2,
+                 start: ^recent,
+                 steps: []
+               }
+             ] = chains(Module5, :returned, 0)
+    end
+
+    test "collects a query a module attribute holds, handed to the database" do
+      recent = Module5.returned()
+      line = source_line(Module5, "def read,")
+
+      assert [
+               %{
+                 bare?: false,
+                 db_read: {:line, ^line},
+                 final_sort?: true,
+                 line: ^line,
+                 start: ^recent,
+                 steps: []
+               }
+             ] = chains(Module5, :read, 0)
+    end
+
+    test "collects a query a module attribute holds, handed to another call" do
+      line = source_line(Module5, "def handed_on")
+
+      assert [%{db_read: nil, line: ^line, root: Entity2, steps: []}] =
+               chains(Module5, :handed_on, 0)
+    end
+
+    test "collects the stages called on a query a module attribute holds" do
+      recent = Module5.returned()
+      line = source_line(Module5, "|> sort(c)")
+
+      assert [
+               %{
+                 line: ^line,
+                 root: Entity2,
+                 start: ^recent,
+                 steps: [{:sort, [:c], ^line}, {:take, [%Placeholder{name: :limit}], _take_line}]
+               }
+             ] = chains(Module5, :staged, 1)
+    end
+
+    test "collects a module attribute's query in a branch stages are called on" do
+      line = source_line(Module5, "sort(if(all?")
+
+      assert [%{line: ^line, start: %Query{entity: Entity2}, steps: []}] =
+               chains(Module5, :staged_branch, 1)
+    end
+
+    test "collects no chain for a module attribute's query in a pattern" do
+      for {function, arity} <- [in_case: 1, in_fun_head: 0, in_head: 1, in_match: 1, in_with: 1] do
+        assert chains(Module5, function, arity) == []
+      end
+    end
+
+    test "collects no chain for a query struct written in place" do
+      assert chains(Module5, :handwritten, 0) == []
+    end
+
+    test "collects no chain for a query struct with no entity" do
+      assert chains(Module5, :no_entity, 0) == []
+    end
+  end
+
+  describe "shapes/1" do
+    test "gives a chain written twice once, with all its stages" do
+      assert module_shapes(Module6) == [
+               {Entity2, [filter: [[a: {:==, %Placeholder{name: :a}}]], sort: [:b], take: [5]]}
+             ]
+    end
+
+    test "gives nested stage calls and the cardinality stages" do
+      assert module_shapes(Module7) ==
+               Enum.sort([
+                 {Entity2, [filter: [[a: {:==, true}]], count: []]},
+                 {Entity2, [filter: [[b: {:==, %Placeholder{name: :b}}]], one: []]}
+               ])
+    end
+
+    test "gives none for a query held in a variable, a pinned predicate list or a pinned include spec on the type alone" do
+      assert module_shapes(Module8) == []
+    end
+
+    test "gives stages called through the module, trust and the values a stage was given" do
+      outer_name = {:attribute, {:outer, 1, :name}}
+
+      assert module_shapes(Module9) ==
+               Enum.sort([
+                 {Entity26, [filter: [[any: {[:messages], [body: {:==, outer_name}]}]]]},
+                 {Entity2,
+                  [filter: [[c: {:starts_with, %Placeholder{name: :query}, mode: :exact}]]]},
+                 {Entity2,
+                  [
+                    sort: [[c: :desc]],
+                    paginate: [[page: %Placeholder{name: :pinned}, size: 10]]
+                  ]},
+                 {Entity2, [filter: [[b: {:in, 1..3}]], take: [2]]},
+                 {Entity2, [trust: [], filter: [[b: {:>=, -1}, c: {:==, "x"}]]]}
+               ])
+    end
+
+    test "gives chains starting at __MODULE__ or a module attribute, pins the stages take, and leaves what an include pins out of its chain" do
+      bounds = %Range{first: %Placeholder{name: :lo}, last: %Placeholder{name: :hi}, step: 1}
+      opts = %Placeholder{name: :opts}
+
+      assert module_shapes(Module10) ==
+               Enum.sort([
+                 {Entity2, [filter: [[a: {:==, true}]]]},
+                 {Module10, [take: [1]]},
+                 {Entity2, [filter: [[b: {:in, bounds}]], take: [%Placeholder{name: :n}]]},
+                 {Entity2, [filter: [[b: {:in, bounds}]], take: [3]]},
+                 {Entity2, [filter: [[a: {:==, %Placeholder{name: :a}}]], take: [5]]},
+                 {Entity26, [include: [[:topic]]]},
+                 {Entity2, [sort: [:b], paginate: [[page: opts, size: opts]]]},
+                 {Entity26,
+                  [filter: [[any: {[:messages], [body: {:==, %Placeholder{name: :body}}]}]]]},
+                 {Entity2, [count: []]},
+                 {Entity2, [one: []]}
+               ])
+    end
+
+    test "gives the chains of a derived field starting at an alias or a module attribute" do
+      assert module_shapes(Module11) ==
+               Enum.sort([
+                 {Entity2, [filter: [[a: {:==, true}]], sort: [:created_at], take: [5]]},
+                 {Entity2, [filter: [[b: {:==, 1}]], sort: [:a], take: [5]]}
+               ])
+    end
+
+    test "gives a query a module attribute holds, with no stage called on it" do
+      assert function_shapes(Module5, :returned, 0) == [{Module5.returned(), []}]
+    end
+
+    test "gives the stages called on a query a module attribute holds" do
+      assert function_shapes(Module5, :staged, 1) == [
+               {Module5.returned(), [sort: [:c], take: [%Placeholder{name: :limit}]]}
+             ]
+    end
+
+    test "gives the steps of a chain before one only the run knows" do
+      assert function_shapes(Module1, :take_before_pinned, 1) == [{Entity2, [take: [5]]}]
+    end
+
+    test "gives none for a chain cut at its first stage" do
+      assert [%{steps: []}] = chains(Module1, :pinned_predicates, 1)
+      assert function_shapes(Module1, :pinned_predicates, 1) == []
+    end
+
+    test "gives none for an entity module handed to the database as it is" do
+      assert [%{bare?: true}] = chains(Module4, :bare, 0)
+      assert function_shapes(Module4, :bare, 0) == []
+    end
+
+    test "leaves out the names the query macros saw" do
+      hints = [{:key, 0, :a, nil, []}]
+      step = {:filter, [[a: {:==, true}], hints], 1}
+
+      assert shapes([%{start: Entity2, steps: [step]}]) == [
+               {Entity2, [filter: [[a: {:==, true}]]]}
+             ]
+    end
+  end
+
+  describe "terms/1" do
+    test "gives the normalized term after each stage" do
+      predicates = [a: {:==, %Placeholder{name: :a}}]
+
+      filtered = Stage.filter(Entity2, predicates)
+      sorted = Stage.sort(filtered, :b)
+      taken = Stage.take(sorted, 5)
+
+      assert terms({Entity2, [filter: [predicates], sort: [:b], take: [5]]}) ==
+               Enum.map([filtered, sorted, taken], &Stage.normalize/1)
+    end
+
+    test "gives the term of a query a module attribute holds, then one after each stage called on it" do
+      recent = Module5.returned()
+      sorted = Stage.sort(recent, :c)
+
+      assert terms({recent, []}) == [Stage.normalize(recent)]
+
+      assert terms({recent, [sort: [:c]]}) == [Stage.normalize(recent), Stage.normalize(sorted)]
+    end
+
+    test "gives a range with pinned ends the comparisons a range gives" do
+      bounds = %Range{first: %Placeholder{name: :lo}, last: %Placeholder{name: :hi}, step: 1}
+
+      assert [%{filter: [{:b, :<=, {:placeholder, :hi}}, {:b, :>=, {:placeholder, :lo}}]}] =
+               terms({Entity2, [filter: [[b: {:in, bounds}]]]})
+
+      assert [%{filter: [{:b, :<=, 3}, {:b, :>=, 1}]}] =
+               terms({Entity2, [filter: [[b: {:in, 1..3}]]]})
+    end
+
+    test "gives an exact search with a pinned term" do
+      predicates = [c: {:starts_with, %Placeholder{name: :query}, mode: :exact}]
+
+      assert [%{filter: [{:c, :starts_with_exact, {:placeholder, :query}}]}] =
+               terms({Entity2, [filter: [predicates]]})
+    end
+
+    test "gives pinned pagination options as placeholder bounds" do
+      opts = %Placeholder{name: :opts}
+
+      assert [%{skip: {:placeholder, :opts}, take: {:placeholder, :opts}}] =
+               terms({Entity2, [paginate: [[page: opts, size: opts]]]})
+    end
+
+    test "stops at the first stage that refuses" do
+      assert [%{take: 5, sort: [id: :asc]}] =
+               terms({Entity2, [take: [5], filter: [[unknown: {:==, 1}]], sort: [:b]]})
+
+      assert terms({Entity2, [filter: [[unknown: {:==, 1}]], take: [5]]}) == []
+    end
+
+    test "stops at a stage raising something else than a refusal" do
+      improper_predicates = [b: {:in, [1 | 2]}]
+
+      assert_raise FunctionClauseError, fn -> Stage.filter(Entity2, improper_predicates) end
+
+      assert [%{take: 5, sort: [id: :asc]}] =
+               terms({Entity2, [take: [5], filter: [improper_predicates], sort: [:b]]})
+    end
+
+    test "gives none for a shape whose root is no entity type" do
+      assert terms({Enum, [take: [1]]}) == []
+      assert terms({%Query{entity: Enum}, []}) == []
     end
   end
 
@@ -501,6 +849,131 @@ defmodule Hologram.Compiler.QueryChainsTest do
     test "leaves a query a variable holds to the run" do
       assert [%{db_read: nil}] = chains(Module4, :through_variable, 0)
       assert validate_all!(Module4, :through_variable, 0) == :ok
+    end
+
+    test "refuses a mistake in a stage after a pinned include, at its line" do
+      error =
+        assert_raise Hologram.CompileError, ~r/builds an invalid query - .*missing/, fn ->
+          validate_all!(Module1, :sorted_after_pinned_include, 1)
+        end
+
+      assert error.line == source_line(Module1, "|> sort(missing)")
+    end
+
+    test "refuses an unknown entry beside a pinned one in an include list" do
+      assert_raise Hologram.CompileError, ~r/builds an invalid query - .*nonexistent/, fn ->
+        validate_all!(Module1, :pinned_include_beside_unknown, 1)
+      end
+    end
+
+    test "refuses an empty include list" do
+      assert_raise Hologram.CompileError, ~r/include spec must not be empty/, fn ->
+        validate_all!(Module1, :empty_include, 0)
+      end
+    end
+
+    test "passes a pinned include" do
+      for {function, arity} <- [
+            pinned_include: 1,
+            pinned_include_before_cut: 2,
+            pinned_include_entries: 2,
+            pinned_include_entry: 1
+          ] do
+        assert validate_all!(Module1, function, arity) == :ok
+      end
+    end
+
+    test "refuses a derived field's sort after a pinned include" do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :sorted_after_include in .+ filters or sorts on server_only attributes/,
+                   fn -> validate_all!(Module2, :__derived_sorted_after_include__, 1) end
+    end
+
+    test "passes a derived field's sort a stage after a pinned include replaces" do
+      assert validate_all!(Module2, :__derived_sorted_again_after_include__, 1) == :ok
+    end
+
+    test "passes a range with pinned ends on an integer attribute" do
+      for {function, arity} <- [
+            bare_pinned_range: 2,
+            pinned_range: 2,
+            pinned_range_alternative: 1,
+            pinned_range_end: 1,
+            pinned_range_step_1: 2
+          ] do
+        assert validate_all!(Module1, function, arity) == :ok
+      end
+    end
+
+    test "refuses a range with pinned ends on an attribute that isn't an integer" do
+      for {function, arity, range, attribute, needle} <- [
+            {:pinned_range_on_boolean, 1, "1..^last", ":a", "def pinned_range_on_boolean"},
+            {:pinned_range_on_date, 1, "^(...)..^(...)", ":starts_on", "|> filter(starts_on in"},
+            {:pinned_range_on_string, 2, "^first..^last", ":c", "def pinned_range_on_string"}
+          ] do
+        error =
+          assert_raise Hologram.CompileError, fn -> validate_all!(Module1, function, arity) end
+
+        assert error.message =~
+                 "builds an invalid query - range #{range} requires an integer attribute - attribute #{attribute} in"
+
+        refute error.message =~ ">="
+        assert error.line == source_line(Module1, needle)
+      end
+    end
+
+    test "passes pagination options only the run knows" do
+      assert validate_all!(Module1, :pinned_pagination, 1) == :ok
+    end
+
+    test "passes a query a module attribute holds" do
+      for {function, arity} <- [handed_on: 0, read: 0, returned: 0, staged: 1] do
+        assert validate_all!(Module5, function, arity) == :ok
+      end
+    end
+
+    test "refuses a mistake in a stage called on a module attribute's query, at its line" do
+      error =
+        assert_raise Hologram.CompileError, ~r/builds an invalid query - .*nonexistent/, fn ->
+          validate_all!(Module5, :unknown_attribute, 0)
+        end
+
+      assert error.line == source_line(Module5, "|> sort(nonexistent)")
+    end
+
+    test "refuses the sort of a module attribute's query handed to the database, at the read" do
+      error =
+        assert_raise Hologram.CompileError, ~r/filters or sorts on server_only attributes/, fn ->
+          validate_all!(Module5, :read_secrets, 0)
+        end
+
+      assert error.line == source_line(Module5, "def read_secrets")
+    end
+
+    test "refuses the sort of a module attribute's query a derived field returns" do
+      error =
+        assert_raise Hologram.CompileError,
+                     ~r/derived field :attribute_secrets in .+ filters or sorts on server_only attributes/,
+                     fn -> validate_all!(Module5, :__derived_attribute_secrets__, 0) end
+
+      assert error.line == source_line(Module5, "derived :attribute_secrets")
+    end
+
+    test "passes the sort of a module attribute's query that can be sorted again" do
+      assert [%{start: %Query{entity: Entity15}}] = chains(Module5, :returned_secrets, 0)
+      assert validate_all!(Module5, :returned_secrets, 0) == :ok
+      assert validate_all!(Module5, :__derived_sorted_attribute_again__, 0) == :ok
+    end
+
+    test "refuses a module attribute's query claiming trust" do
+      error =
+        assert_raise Hologram.CompileError,
+                     ~r/claims the server's authority with trust\(\)/,
+                     fn ->
+                       validate_all!(Module5, :returned_trusted, 0)
+                     end
+
+      assert error.line == source_line(Module5, "def returned_trusted")
     end
 
     test "names a derived field by its name" do
