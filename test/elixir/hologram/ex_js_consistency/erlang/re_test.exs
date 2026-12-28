@@ -1239,6 +1239,55 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("a", "a", [{:capture, :none}, {:capture, :first}]) == {:match, [{0, 1}]}
     end
 
+    test "keeps the capture type of an earlier capture option in a global run" do
+      calls = [
+        {[{:capture, :all, :list}, {:capture, :all}], ~c"a"},
+        {[{:capture, :all, :binary}, {:capture, :first}, {:capture, :all}], "a"},
+        {[{:capture, :all, :binary}, {:capture, :all, :list}, {:capture, :first}], ~c"a"},
+        {[{:capture, :all, :binary}, {:capture, :first, :index}, {:capture, :all}], {0, 1}}
+      ]
+
+      for {capture_opts, expected} <- calls do
+        assert :re.run("ab", "a", [:global | capture_opts]) == {:match, [[expected]]}
+      end
+    end
+
+    test "keeps the capture type of an earlier capture option with char data in unicode mode" do
+      {:ok, compiled} = :re.compile("a", [:unicode])
+
+      calls = [
+        {~c"ab", "a", [:unicode, {:capture, :all, :binary}, {:capture, :all}]},
+        {"ab", ~c"a", [:unicode, {:capture, :all, :binary}, {:capture, :all}]},
+        {~c"ab", compiled, [{:capture, :all, :binary}, {:capture, :all}]},
+        {~c"ab", "a", [:unicode, {:capture, :bogus, :binary}, {:capture, :all}]}
+      ]
+
+      for {subject, pattern, opts} <- calls do
+        assert :re.run(subject, pattern, opts) == {:match, ["a"]}
+      end
+    end
+
+    test "ignores the capture type of an earlier capture option in other runs" do
+      {:ok, compiled} = :re.compile("a", [:unicode])
+
+      calls = [
+        {"ab", "a", [{:capture, :all, :list}, {:capture, :all}]},
+        {~c"ab", "a", [{:capture, :all, :list}, {:capture, :all}]},
+        {"ab", "a", [:unicode, {:capture, :all, :list}, {:capture, :all}]},
+        {"ab", compiled, [{:capture, :all, :list}, {:capture, :all}]}
+      ]
+
+      for {subject, pattern, opts} <- calls do
+        assert :re.run(subject, pattern, opts) == {:match, [{0, 1}]}
+      end
+    end
+
+    test "takes a bad capture type of an earlier capture option as index with char data in unicode mode" do
+      opts = [:unicode, {:capture, :all, :bogus}, {:capture, :all}]
+
+      assert :re.run(~c"ab", "a", opts) == {:match, [{0, 1}]}
+    end
+
     test "applies the capture spec to a compiled pattern" do
       {:ok, compiled} = :re.compile("a(b+)")
 

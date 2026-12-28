@@ -2952,6 +2952,107 @@ describe("Erlang_Re", () => {
       assertMatchResult(result, [[0, 1]]);
     });
 
+    it("keeps the capture type of an earlier capture option in a global run", () => {
+      const all = Type.atom("all");
+      const first = Type.atom("first");
+
+      const assertCaptured = (captureOptions, expected) => {
+        const result = run(Type.bitstring("ab"), Type.bitstring("a"), [
+          Type.atom("global"),
+          ...captureOptions,
+        ]);
+
+        assert.deepEqual(result, matchTuple([Type.list([expected])]));
+      };
+
+      assertCaptured(
+        [captureOption(all, "list"), captureOption(all)],
+        Type.charlist("a"),
+      );
+
+      assertCaptured(
+        [
+          captureOption(all, "binary"),
+          captureOption(first),
+          captureOption(all),
+        ],
+        Bitstring.fromBytes([97]),
+      );
+
+      assertCaptured(
+        [
+          captureOption(all, "binary"),
+          captureOption(all, "list"),
+          captureOption(first),
+        ],
+        Type.charlist("a"),
+      );
+
+      assertCaptured(
+        [
+          captureOption(all, "binary"),
+          captureOption(first, "index"),
+          captureOption(all),
+        ],
+        Type.tuple([Type.integer(0), Type.integer(1)]),
+      );
+    });
+
+    it("keeps the capture type of an earlier capture option with char data in unicode mode", () => {
+      const unicode = Type.atom("unicode");
+      const typed = captureOption(Type.atom("all"), "binary");
+      const untyped = captureOption(Type.atom("all"));
+
+      const compiled = compilePattern("a", [unicode]);
+
+      const calls = [
+        [Type.charlist("ab"), Type.bitstring("a"), [unicode, typed, untyped]],
+        [Type.bitstring("ab"), Type.charlist("a"), [unicode, typed, untyped]],
+        [Type.charlist("ab"), compiled, [typed, untyped]],
+        [
+          Type.charlist("ab"),
+          Type.bitstring("a"),
+          [unicode, captureOption(Type.atom("bogus"), "binary"), untyped],
+        ],
+      ];
+
+      for (const [subject, pattern, opts] of calls) {
+        assert.deepEqual(
+          run(subject, pattern, opts),
+          matchTuple([Type.bitstring("a")]),
+        );
+      }
+    });
+
+    it("ignores the capture type of an earlier capture option in other runs", () => {
+      const unicode = Type.atom("unicode");
+      const typed = captureOption(Type.atom("all"), "list");
+      const untyped = captureOption(Type.atom("all"));
+
+      const compiled = compilePattern("a", [unicode]);
+
+      const calls = [
+        [Type.bitstring("ab"), Type.bitstring("a"), [typed, untyped]],
+        [Type.charlist("ab"), Type.bitstring("a"), [typed, untyped]],
+        [Type.bitstring("ab"), Type.bitstring("a"), [unicode, typed, untyped]],
+        [Type.bitstring("ab"), compiled, [typed, untyped]],
+      ];
+
+      for (const [subject, pattern, opts] of calls) {
+        assertMatchResult(run(subject, pattern, opts), [[0, 1]]);
+      }
+    });
+
+    it("takes a bad capture type of an earlier capture option as index with char data in unicode mode", () => {
+      const result = run(Type.charlist("ab"), Type.bitstring("a"), [
+        Type.atom("unicode"),
+        captureOption(Type.atom("all"), "bogus"),
+        captureOption(Type.atom("all")),
+      ]);
+
+      assertMatchResult(result, [[0, 1]]);
+    });
+
     it("applies the capture spec to a compiled pattern", () => {
       const result = run(Type.bitstring("abbc"), compilePattern("a(b+)"), [
         captureOption(Type.atom("all_but_first"), "binary"),

@@ -355,6 +355,16 @@ const Erlang_Re = {
           }
 
           captureType = Type.atomToString(typeTerm);
+        } else if (isGlobal || usesUnicodeWrapper()) {
+          // OTP's wrappers in re.erl keep the type an earlier capture option
+          // gave, while the BIF looks at the last capture option alone. A bad
+          // type kept this way counts as index.
+          captureType =
+            givenCaptureType !== null &&
+            Type.isAtom(givenCaptureType) &&
+            CAPTURE_TYPE_ATOMS.has(Type.atomToString(givenCaptureType))
+              ? Type.atomToString(givenCaptureType)
+              : "index";
         }
 
         const valueSpec = Type.tupleGet(captureOption, 1);
@@ -425,7 +435,8 @@ const Erlang_Re = {
     };
 
     // Parses the :re.run options list. Later occurrences win for the capture,
-    // offset and limit options. optionsValid turns false on the first invalid
+    // offset and limit options. givenCaptureType is the type term of the last
+    // capture option that has one. optionsValid turns false on the first invalid
     // option.
     const parseRunOptions = () => {
       const acc = {
@@ -444,6 +455,7 @@ const Erlang_Re = {
 
       let captureOption = null;
       let compileOnlyOptionUsed = false;
+      let givenCaptureType = null;
       let isGlobal = false;
 
       const limitOptions = {
@@ -485,6 +497,9 @@ const Erlang_Re = {
           // The last capture option wins
           if (isCapture) {
             captureOption = option;
+
+            if (tupleSize === 3) givenCaptureType = Type.tupleGet(option, 2);
+
             continue;
           }
 
@@ -553,6 +568,7 @@ const Erlang_Re = {
         acc,
         captureOption,
         compileOnlyOptionUsed,
+        givenCaptureType,
         isGlobal,
         limitOptions,
         offsetOption,
@@ -899,6 +915,7 @@ const Erlang_Re = {
       acc,
       captureOption,
       compileOnlyOptionUsed,
+      givenCaptureType,
       isGlobal,
       limitOptions,
       offsetOption,
