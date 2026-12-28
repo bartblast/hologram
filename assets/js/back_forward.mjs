@@ -509,9 +509,7 @@ export default class BackForward {
         () => {
           // When superseded, the scripts required and the mount waiting are the later navigation's.
           if (!isSuperseded()) {
-            // The mount that would have closed this transition is never going to run.
-            PageEpochs.markDead(epoch);
-            Navigation.loadAfresh(navigation, null);
+            Navigation.recoverEntry(navigation);
           }
 
           // Last, so that a throw from this callback itself still surfaces: with the socket down,
@@ -746,9 +744,8 @@ export default class BackForward {
         {isTakenOver: isSuperseded, previousClaim},
       );
     } catch (error) {
-      // The mount that would have closed this transition is never going to run.
       if (!isSuperseded()) {
-        PageEpochs.markDead(epoch);
+        Navigation.recoverEntry(navigation);
       }
 
       throw error;

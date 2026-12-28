@@ -144,29 +144,43 @@ export default class Navigation {
       return $.loadAfresh(navigation, pagePath, historyEntryId !== null);
     }
 
-    // Ahead of the redirect's check, since where a kept redirect leads was the server's answer for
-    // the previous identity too.
-    if (PageUser.isOfEndedIdentity(payload)) {
-      return $.#fetchForCurrentIdentity(
-        payload,
-        pagePath,
-        hopCount,
-        historyEntryId,
-        navigation,
-      );
-    }
+    // The requests are awaited here so that their failures reach the catch. A redirect's hop or a
+    // page asked for again loads under a navigation of its own, so when that one failed, it has
+    // recovered the entry already, and this one is taken over.
+    try {
+      // Ahead of the redirect's check, since where a kept redirect leads was the server's answer for
+      // the previous identity too.
+      if (PageUser.isOfEndedIdentity(payload)) {
+        return await $.#fetchForCurrentIdentity(
+          payload,
+          pagePath,
+          hopCount,
+          historyEntryId,
+          navigation,
+        );
+      }
 
-    if (payload.type === "redirect") {
-      return $.#followRedirect(payload, hopCount, historyEntryId, navigation);
-    }
+      if (payload.type === "redirect") {
+        return await $.#followRedirect(
+          payload,
+          hopCount,
+          historyEntryId,
+          navigation,
+        );
+      }
 
-    const pageModule = Deserializer.deserialize(payload.pageModule);
+      const pageModule = Deserializer.deserialize(payload.pageModule);
 
-    // The tab holds this page's code from an earlier visit, and a live reload has rebuilt it since.
-    // Running the held copy would show the page as it was before the edit, so the browser loads
-    // the page afresh instead.
-    if (LiveReload.holdsOldPageBundle(pageModule, payload.pageDigest)) {
-      return $.loadAfresh(navigation, pagePath, historyEntryId !== null);
+      // The tab holds this page's code from an earlier visit, and a live reload has rebuilt it since.
+      // Running the held copy would show the page as it was before the edit, so the browser loads
+      // the page afresh instead.
+      if (LiveReload.holdsOldPageBundle(pageModule, payload.pageDigest)) {
+        return $.loadAfresh(navigation, pagePath, historyEntryId !== null);
+      }
+    } catch (error) {
+      $.#recoverUnlessTakenOver(navigation, pagePath, historyEntryId);
+
+      throw error;
     }
 
     // A page going into an entry the browser went to saves nothing here: the page being left was
@@ -196,6 +210,22 @@ export default class Navigation {
     return Bitstring.toText(
       Elixir_Hologram_Router_Helpers["page_path/1"](toParam),
     );
+  }
+
+  // Hands the history entry the browser went back or forward to over to the browser, when its page
+  // can't be had. The page on screen counts as left since that Back or Forward was decided on, so it
+  // runs no actions and can't stay. The browser then shows the entry's page, or its own error page
+  // when there is no connection.
+  //
+  // Given the path of the page asked for last, that page is loaded in the entry. Given none, the
+  // entry is reloaded as it stands. The caller checks first that no later navigation took over,
+  // since the latest epoch is then that navigation's. Not awaited, so that the caller can report
+  // its error at once.
+  static recoverEntry(navigation, pagePath = null) {
+    // The mount that would have closed the transition is never going to run.
+    PageEpochs.markDead(PageEpochs.latest());
+
+    $.loadAfresh(navigation, pagePath, true);
   }
 
   // A fetched page that won't be mounted lets go of the receipts its request claimed, which the
@@ -317,6 +347,14 @@ export default class Navigation {
     BackForward.markPageAtLocation();
   }
 
+  // Recovers the entry a page that can't be had was meant for (see recoverEntry). A page meant for a
+  // new entry leaves the page on screen working, so there is nothing to recover then.
+  static #recoverUnlessTakenOver(navigation, pagePath, historyEntryId) {
+    if (historyEntryId !== null && !$.isTakenOver(navigation)) {
+      $.recoverEntry(navigation, pagePath);
+    }
+  }
+
   // The part of loadNewPage that runs in the page's frame. What was checked when the page was asked
   // for can have changed since, so it's checked again.
   static #showInFrame(
@@ -350,7 +388,11 @@ export default class Navigation {
         hopCount,
         historyEntryId,
         navigation,
-      );
+      ).catch((error) => {
+        $.#recoverUnlessTakenOver(navigation, pagePath, historyEntryId);
+
+        throw error;
+      });
 
       return;
     }

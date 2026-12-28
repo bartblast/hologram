@@ -892,7 +892,7 @@ describe("Navigation", () => {
     describe("a page loaded into the history entry the browser went to", () => {
       const module7 = Type.atom("Elixir.Hologram.Test.Fixtures.Module7");
 
-      let pushStateStub, replaceLocationStub, replaceStateStub;
+      let pushStateStub, reloadStub, replaceLocationStub, replaceStateStub;
 
       beforeEach(() => {
         window.requestAnimationFrame = (callback) => callback();
@@ -900,11 +900,13 @@ describe("Navigation", () => {
 
         pushStateStub = sinon.stub(history, "pushState");
         replaceStateStub = sinon.stub(history, "replaceState");
+        reloadStub = sinon.stub(BrowserLocation, "reload");
         replaceLocationStub = sinon.stub(BrowserLocation, "replace");
       });
 
       afterEach(() => {
         replaceLocationStub.restore();
+        reloadStub.restore();
         replaceStateStub.restore();
         pushStateStub.restore();
 
@@ -1001,6 +1003,100 @@ describe("Navigation", () => {
 
         sinon.assert.notCalled(pushStateStub);
         assert.isNotNull(bundleScript("entry-4"));
+      });
+
+      // The page on screen counts as left, so it can't stay when the entry's page can't be had.
+      describe("when the page can't be had", () => {
+        const requestError = new Error("Failed to fetch");
+
+        const load = async (pagePath, payload, historyEntryId) => {
+          try {
+            await Navigation.loadNewPage(pagePath, payload, 0, historyEntryId);
+          } catch (error) {
+            return error;
+          } finally {
+            await waitForEventLoop();
+          }
+
+          return null;
+        };
+
+        afterEach(() => {
+          PageEpochs.deadEpochs.clear();
+        });
+
+        it("loads the entry's own path in the entry when a redirect's first hop fails", async () => {
+          fetchPageStub.rejects(requestError);
+
+          const error = await load(
+            "/entry",
+            redirectTo("/target"),
+            "history-entry-5",
+          );
+
+          assert.strictEqual(error, requestError);
+          sinon.assert.calledOnceWithExactly(replaceLocationStub, "/entry");
+          sinon.assert.notCalled(reloadStub);
+          assert.deepStrictEqual(assignedUrls, []);
+          assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+        });
+
+        it("loads the last path asked for in the entry when the hop limit is reached", async () => {
+          let hopCount = 0;
+
+          fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
+            hopCount += 1;
+
+            return onSuccess(redirectTo(`/hop-${hopCount + 1}`));
+          });
+
+          const error = await load(
+            "/entry",
+            redirectTo("/hop-1"),
+            "history-entry-6",
+          );
+
+          assert.match(error?.message ?? "", /Too many redirects/);
+
+          sinon.assert.calledOnceWithExactly(
+            replaceLocationStub,
+            `/hop-${hopCount}`,
+          );
+
+          sinon.assert.notCalled(reloadStub);
+          assert.deepStrictEqual(assignedUrls, []);
+        });
+
+        it("changes nothing when a later navigation began meanwhile", async () => {
+          fetchPageStub.callsFake(() => {
+            Navigation.begin();
+
+            return Promise.reject(requestError);
+          });
+
+          const error = await load(
+            "/entry",
+            redirectTo("/target"),
+            "history-entry-7",
+          );
+
+          assert.strictEqual(error, requestError);
+          sinon.assert.notCalled(replaceLocationStub);
+          sinon.assert.notCalled(reloadStub);
+          assert.isFalse(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+        });
+
+        it("only rejects when the page was meant for a new entry", async () => {
+          fetchPageStub.rejects(requestError);
+
+          const error = await load("/clicked", redirectTo("/target"), null);
+
+          assert.strictEqual(error, requestError);
+          sinon.assert.notCalled(replaceLocationStub);
+          sinon.assert.notCalled(reloadStub);
+          assert.deepStrictEqual(assignedUrls, []);
+          assert.isFalse(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+        });
       });
     });
 
@@ -1392,6 +1488,53 @@ describe("Navigation", () => {
         sinon.assert.notCalled(reloadStub);
         assert.deepStrictEqual(assignedUrls, []);
         assert.deepStrictEqual(frames, []);
+      });
+
+      // Nothing awaits the request made in the frame, so its failure surfaces as an unhandled
+      // rejection.
+      it("is loaded afresh in the entry the browser went to when the request made in its frame fails", async () => {
+        const requestError = new Error("Failed to fetch");
+        const replaceLocationStub = sinon.stub(BrowserLocation, "replace");
+        const unhandledRejections = [];
+        const onUnhandledRejection = (reason) =>
+          unhandledRejections.push(reason);
+
+        process.on("unhandledRejection", onUnhandledRejection);
+
+        try {
+          await Navigation.loadNewPage(
+            "/entry",
+            {
+              ...payloadFor("stale-12"),
+              identityPeriod: IdentityTracker.period,
+              fetchedPage: fetchedPage,
+            },
+            0,
+            "history-entry-stale",
+          );
+
+          IdentityTracker.observe("2.tag-2");
+          fetchPageStub.rejects(requestError);
+
+          frames.splice(0).forEach((frame) => frame());
+
+          await waitForEventLoop();
+
+          sinon.assert.calledOnce(fetchPageStub);
+          sinon.assert.calledOnceWithExactly(replaceLocationStub, "/entry");
+          assert.deepStrictEqual(assignedUrls, []);
+          assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+
+          // Mocha emits a rejection it sees once more, so the same error can come twice.
+          assert.deepStrictEqual(
+            [...new Set(unhandledRejections)],
+            [requestError],
+          );
+        } finally {
+          process.off("unhandledRejection", onUnhandledRejection);
+          replaceLocationStub.restore();
+          PageEpochs.deadEpochs.clear();
+        }
       });
 
       // Where it led was the server's answer for the previous identity.

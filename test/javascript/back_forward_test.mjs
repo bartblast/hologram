@@ -4669,6 +4669,97 @@ describe("BackForward", () => {
           Hologram.dataLayer = null;
         }
       });
+
+      // The page being left runs no actions any more, so it can't stay on screen.
+      describe("when the request for the entry's page fails", () => {
+        const requestError = new Error("Failed to fetch");
+
+        let epoch, originalVirtualDocument, reloadStub;
+
+        // The popstate's handler rejects with the error, which is returned.
+        const goToEntry = async (historyId) => {
+          seedSnapshot(historyId, {identityPeriod: endPeriod()});
+
+          let thrownError = null;
+
+          try {
+            await BackForward.handlePopstateEvent({state: historyId});
+          } catch (error) {
+            thrownError = error;
+          }
+
+          epoch = PageEpochs.registryEpoch;
+
+          return thrownError;
+        };
+
+        beforeEach(() => {
+          // A document with no page rendered is reloaded before anything is asked for.
+          originalVirtualDocument = PageRender.virtualDocument;
+          PageRender.virtualDocument = {};
+
+          reloadStub = sinon.stub(BrowserLocation, "reload");
+          fetchPageStub.rejects(requestError);
+        });
+
+        afterEach(() => {
+          reloadStub.restore();
+          Hologram.dataLayer = null;
+          PageEpochs.deadEpochs.delete(epoch);
+          PageRender.virtualDocument = originalVirtualDocument;
+        });
+
+        it("reloads the entry and still rejects with the error", async () => {
+          const error = await goToEntry("history-identity-14");
+          await flushPromises();
+
+          assert.strictEqual(error, requestError);
+          sinon.assert.calledOnce(fetchPageStub);
+          sinon.assert.calledOnce(reloadStub);
+          assert.isTrue(PageEpochs.deadEpochs.has(epoch));
+        });
+
+        it("waits for the store before reloading the entry", async () => {
+          let record;
+
+          fetchPageStub.callsFake(() => {
+            Hologram.dataLayer = {
+              saved: () =>
+                new Promise((resolve) => {
+                  record = resolve;
+                }),
+              stopped: () => false,
+            };
+
+            return Promise.reject(requestError);
+          });
+
+          await goToEntry("history-identity-15");
+          await flushPromises();
+
+          sinon.assert.notCalled(reloadStub);
+
+          record();
+          await flushPromises();
+
+          sinon.assert.calledOnce(reloadStub);
+        });
+
+        it("changes nothing when a later navigation began meanwhile", async () => {
+          fetchPageStub.callsFake(() => {
+            Navigation.begin();
+
+            return Promise.reject(requestError);
+          });
+
+          const error = await goToEntry("history-identity-16");
+          await flushPromises();
+
+          assert.strictEqual(error, requestError);
+          sinon.assert.notCalled(reloadStub);
+          assert.isFalse(PageEpochs.deadEpochs.has(epoch));
+        });
+      });
     });
   });
 
