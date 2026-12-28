@@ -69,6 +69,8 @@ export default class InspectAlgebra {
   }
 
   // Returns the text of the document. The width is boxed: :infinity or a non-negative integer.
+  // Unlike in formatToIodata(), the document isn't checked: it comes from the runtime's own code, and
+  // the check is a measurable part of inspecting a small term.
   static format(doc, width) {
     const pieces = InspectAlgebra.#formatToPieces(doc, width);
 
@@ -78,6 +80,8 @@ export default class InspectAlgebra {
   // Returns what Inspect.Algebra.format/2 does: a binary, or a list of binaries for a document with
   // collapses.
   static formatToIodata(doc, width) {
+    if (!isDoc(doc)) raiseNoFormatClause(doc, width);
+
     const binaries = InspectAlgebra.#formatToPieces(doc, width).map(
       pieceToBinary,
     );
@@ -290,12 +294,7 @@ export default class InspectAlgebra {
   }
 
   static #formatToPieces(doc, width) {
-    if (!isDoc(doc) || !isWidth(width)) {
-      Interpreter.raiseFunctionClauseError("Inspect.Algebra", "format", 2, [
-        doc,
-        width,
-      ]);
-    }
+    if (!isWidth(width)) raiseNoFormatClause(doc, width);
 
     return InspectAlgebra.#layOut(doc, toMaxColumn(width));
   }
@@ -518,7 +517,7 @@ function applyNesting(indent, column, nesting) {
 
 // Widths are counted in UTF-8 bytes, as in Elixir. They're counted from the UTF-16 units, so that
 // no text is encoded only to know its length: each half of a surrogate pair stands for 2 bytes of 4,
-// and an escaped byte (see textOf()) for 1.
+// and an escaped byte (see escapedTextOf()) for 1.
 function byteCount(text) {
   let count = text.length;
 
@@ -539,7 +538,15 @@ function checkSize(doc, size, functionName) {
   if (Type.tupleSize(doc) !== size) raiseNoClause(functionName);
 }
 
-// Whether the unit at the index is a byte escaped by textOf().
+// Returns the text of a binary that isn't valid UTF-8, with each of its bytes from 0x80 up escaped as
+// a lone high surrogate, which no valid text has.
+function escapedTextOf(binary) {
+  return Array.from(Bitstring.toBytes(binary), (byte) =>
+    String.fromCharCode(byte < 0x80 ? byte : 0xd800 + byte),
+  ).join("");
+}
+
+// Whether the unit at the index is a byte escaped by escapedTextOf().
 function isEscapedByte(text, index) {
   const unit = text.charCodeAt(index);
   if (unit < 0xd880 || unit > 0xd8ff) return false;
@@ -567,7 +574,7 @@ function isWidth(term) {
     : Type.isInteger(term) && term >= 0;
 }
 
-// Returns the binary of a piece of the text, with the bytes escaped by textOf() put back.
+// Returns the binary of a piece of the text, with the bytes escaped by escapedTextOf() put back.
 function pieceToBinary(piece) {
   if (piece.isWellFormed()) return Bitstring.fromWellFormedText(piece);
 
@@ -620,6 +627,14 @@ function raiseNoClause(functionName) {
   Interpreter.raiseFunctionClauseError("Inspect.Algebra", functionName, 4);
 }
 
+// Raises the error of format/2 for what isn't a document or a width.
+function raiseNoFormatClause(doc, width) {
+  Interpreter.raiseFunctionClauseError("Inspect.Algebra", "format", 2, [
+    doc,
+    width,
+  ]);
+}
+
 // Returns the pieces of the text, where text is what comes after the last collapse. A collapse takes
 // the new lines, and the spaces after each of them, up to the first piece that starts with something
 // else. The new lines and spaces of a later collapse are pieces of their own, so the collapses are
@@ -662,26 +677,24 @@ function resolveCollapses(collapses, text) {
 }
 
 // Returns the tag of a tuple or the text of an atom, or undefined when there is none. The first
-// element isn't checked, as only an atom gives a text and this runs for each tuple.
+// element isn't checked, as only an atom gives a text and this runs for each tuple. It's undefined in
+// an empty tuple, and reading it is faster than asking for the size first.
 function tagOf(term) {
   if (!Type.isTuple(term)) {
     return Type.isAtom(term) ? Type.atomToString(term) : undefined;
   }
 
-  return Type.tupleSize(term) === 0
-    ? undefined
-    : Type.atomToString(Type.tupleGet(term, 0));
+  const tag = Type.tupleGet(term, 0);
+
+  return tag === undefined ? undefined : Type.atomToString(tag);
 }
 
-// Returns the text of a binary. Only a document made by hand has one that isn't valid UTF-8: each of
-// its bytes from 0x80 up is escaped as a lone high surrogate, which no valid text has.
+// Returns the text of a binary. Only a document made by hand has one that isn't valid UTF-8. That
+// case has a function of its own, as it makes this one, which runs for each text, faster.
 function textOf(binary) {
   const text = Bitstring.toText(binary);
-  if (text !== false) return text;
 
-  return Array.from(Bitstring.toBytes(binary), (byte) =>
-    String.fromCharCode(byte < 0x80 ? byte : 0xd800 + byte),
-  ).join("");
+  return text === false ? escapedTextOf(binary) : text;
 }
 
 // Returns the width as a JS number, where only the boxed :infinity is Infinity. A larger integer than

@@ -3,7 +3,9 @@ defmodule Hologram.CompilerTest do
   use Hologram.DB
 
   import Hologram.Compiler
-  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_beam: 2, run_js: 4]
+
+  import Hologram.Test.BytecodeRunner,
+    only: [compile_erlang: 1, import_url: 1, run_beam: 2, run_js: 4]
 
   require Hologram.NativeRecord
 
@@ -3488,6 +3490,41 @@ defmodule Hologram.CompilerTest do
       relationship :board, BigIntegerBoard, optional: true
 
       allow :read
+    end
+
+    @tag :tmp_dir
+    test "renders a model that gives the client an entity type's field names in the server's order",
+         %{tmp_dir: tmp_dir} do
+      put_derived_definitions([Entity32, Entity33])
+
+      # The first has an inverse, the second a to-one relationship, and both have derived fields.
+      entity_types = [Entity32, Entity33]
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new(entity_types)}
+
+      data_layer_url = import_url("assets/js/data_layer.mjs")
+
+      setup_js = """
+      const {default: DataLayer} = await import("#{data_layer_url}");
+      #{build_sync_constants_js(sync_constants)}
+      DataLayer.defineManuallyPortedFunctions();
+      """
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_entity_field_names).
+        -export([run/1]).
+        run(X) -> X.
+        """)
+
+      calls =
+        for type <- entity_types do
+          type_js = "Type.alias(#{inspect(inspect(type))})"
+          {:run, [{:js, ~s/Type.bitstring(ERTS.structFieldNames(#{type_js}).join(","))/}]}
+        end
+
+      expected = Enum.map(entity_types, &{:ok, Enum.join(struct_fields(&1), ",")})
+
+      assert run_js(caller, calls, tmp_dir, setup_js: setup_js) == expected
     end
 
     test "marks a big integer literal wherever a rule or a derived field holds one" do

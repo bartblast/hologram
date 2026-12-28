@@ -671,28 +671,6 @@ describe("InspectAlgebra", () => {
       }
     });
 
-    it("raises FunctionClauseError if the term isn't a document", () => {
-      for (const term of [
-        Type.integer(1),
-        atom("abc"),
-        atom("doc_break"),
-        Type.bitstring([1, 0, 1]),
-        Type.map(),
-        Type.tuple(),
-        Type.tuple([LINE]),
-        Type.tuple([Type.integer(1), text("a")]),
-      ]) {
-        assertBoxedError(
-          () => format(term, 80),
-          "FunctionClauseError",
-          buildFunctionClauseErrorMsg("Inspect.Algebra.format/2", [
-            term,
-            Type.integer(80),
-          ]),
-        );
-      }
-    });
-
     it("raises FunctionClauseError of format/4 if a term with a document's tag isn't one", () => {
       for (const term of [
         tagged("doc_break"),
@@ -813,14 +791,26 @@ describe("InspectAlgebra", () => {
       );
     });
 
-    it("raises FunctionClauseError of format/2 for what isn't a document", () => {
-      const args = [Type.integer(1), Type.integer(80)];
-
-      assertBoxedError(
-        () => InspectAlgebra.formatToIodata(...args),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("Inspect.Algebra.format/2", args),
-      );
+    it("raises FunctionClauseError of format/2 if the term isn't a document", () => {
+      for (const term of [
+        Type.integer(1),
+        atom("abc"),
+        atom("doc_break"),
+        Type.bitstring([1, 0, 1]),
+        Type.map(),
+        Type.tuple(),
+        Type.tuple([LINE]),
+        Type.tuple([Type.integer(1), text("a")]),
+      ]) {
+        assertBoxedError(
+          () => formatToIodata(term, 80),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg("Inspect.Algebra.format/2", [
+            term,
+            Type.integer(80),
+          ]),
+        );
+      }
     });
   });
 
