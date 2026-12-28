@@ -194,11 +194,16 @@ defmodule Mix.Tasks.Compile.Hologram do
   # clean every env. So with --only test the other envs' Hologram builds go too: each of them needs
   # one full build, and a server running in such an env has no bundles until its next compile.
   def clean do
-    Enum.each(list_build_dirs(), &clean_build_dir/1)
+    # One VM lock over it all: a live reload's compile between the two steps would build on what the
+    # last compile kept, with its files gone, and a reset during a compile would take that state away
+    # from it.
+    with_vm_lock(fn ->
+      Enum.each(list_build_dirs(), &clean_build_dir/1)
 
-    # Not Cache.reset/0: the modules of this VM's last compile are still loaded, and the next one has
-    # to know that (see unload_replaced_modules/3).
-    Cache.reset_kept_state()
+      # Not Cache.reset/0: the modules of this VM's last compile are still loaded, and the next one
+      # has to know that (see unload_replaced_modules/3).
+      Cache.reset_kept_state()
+    end)
   end
 
   @impl Mix.Task.Compiler
@@ -1774,18 +1779,19 @@ defmodule Mix.Tasks.Compile.Hologram do
     |> Enum.concat()
   end
 
-  # Under the lock, since a dev server's live reload can be compiling into the build dir, and it
-  # doesn't take Mix's build lock. The compile inputs dump goes first, so that a clean that stops
-  # halfway leaves no record for the next compile to skip on. The markers of a stopped compile go
-  # last, so that such a clean doesn't leave the dumps they say not to trust without them (see
-  # compile/1). The lock file is left for with_lock/2 to remove: without it a compile in another VM
-  # could take the lock, and the release here would then remove that one's file.
+  # Under the lock file, since a dev server's live reload can be compiling into the build dir, and it
+  # doesn't take Mix's build lock. The caller holds the VM lock (see with_vm_lock/1). The compile
+  # inputs dump goes first, so that a clean that stops halfway leaves no record for the next compile
+  # to skip on. The markers of a stopped compile go last, so that such a clean doesn't leave the dumps
+  # they say not to trust without them (see compile/1). The lock file is left for with_file_lock/2 to
+  # remove: without it a compile in another VM could take the lock, and the release here would then
+  # remove that one's file.
   defp clean_build_dir(build_dir) do
     lock_file_name = Reflection.compiler_lock_file_name()
 
     build_dir
     |> Path.join(lock_file_name)
-    |> with_lock(fn ->
+    |> with_file_lock(fn ->
       build_dir
       |> Path.join(Reflection.compile_inputs_dump_file_name())
       |> File.rm_rf!()
@@ -3600,7 +3606,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   # and by the time File.rm/1 runs, the file at this path may no longer be the one
   # that was diagnosed. Two invocations in different OS processes reading the same lock
   # left behind by a killed process both diagnose it dead (two in one VM can't, since
-  # they take the stale check in turns, see with_lock/2); the first removes it, acquires
+  # they take the stale check in turns, see with_vm_lock/1); the first removes it, acquires
   # its own lock and starts compiling; the second's removal then deletes that live
   # lock, and both compile at once.
   #
@@ -3624,7 +3630,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     File.rm(lock_path)
   end
 
-  # Can't race an acquire in this VM, since the VM lock orders them (see with_lock/2), and another
+  # Can't race an acquire in this VM, since the VM lock orders them (see with_vm_lock/1), and another
   # OS process never removes a lock naming a live process. Two containers that share the build dir
   # and whose VMs got the same OS-level PID would take each other's live locks for their own, which
   # isn't supported: the liveness check can't see into another container's processes anyway.
@@ -3804,7 +3810,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   # An empty lock file is a lock in the middle of being acquired, not an invalid one:
   # with_file_lock/2 creates the file with File.open/2 and only then writes the owner's PID
   # into it, so an invocation in another OS process can read it in between and must leave
-  # it alone (one in this VM can't, see with_lock/2).
+  # it alone (one in this VM can't, see with_vm_lock/1).
   # Treating it as invalid would delete a lock that was just legitimately acquired and
   # let both compilations run at once.
   #
@@ -3823,7 +3829,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # A lock naming this VM's OS-level PID is held by no process of this VM, since each holder in it
-  # holds the VM lock as well, and so does the caller (see with_lock/2). Its holder was killed,
+  # holds the VM lock as well, and so does the caller (see with_vm_lock/1). Its holder was killed,
   # which skips the removal in with_file_lock/2, or an earlier VM with the same OS-level PID left
   # it, as after a container restart. The OS-level liveness check would always find this VM alive.
   defp validate_lock_file_and_proceed_accordingly(lock_path, os_pid_str) do
@@ -3938,8 +3944,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       Enum.any?(mfa_sets.copy_mfas, in_changed_module?)
   end
 
-  # Retries within itself, not with_lock/2: the VM lock is granted to its holder again, and the
-  # inner release would free the outer one.
+  # The caller holds the VM lock (see with_vm_lock/1). Retries within itself, not with_lock/2: the VM
+  # lock is granted to its holder again, and the inner release would free the outer one.
   defp with_file_lock(lock_path, fun) do
     lock_path
     |> Path.dirname()
@@ -3973,7 +3979,13 @@ defmodule Mix.Tasks.Compile.Hologram do
     end
   end
 
-  # Runs the given function while it holds the compiler lock, whose file is at the given path.
+  # Runs the given function while it holds the compiler lock: the VM lock, then the lock file at the
+  # given path.
+  defp with_lock(lock_path, fun) do
+    with_vm_lock(fn -> with_file_lock(lock_path, fun) end)
+  end
+
+  # Runs the given function while it holds the compiler's VM lock.
   #
   # The lock file keeps out compiles in other OS processes. Within this VM a VM lock keeps them out,
   # a :global lock on this node alone, taken before the file is touched and held until it is
@@ -3983,19 +3995,19 @@ defmodule Mix.Tasks.Compile.Hologram do
   # spellings of one path can't get two VM locks. Released on node() read again, since distribution
   # may have started or stopped meanwhile, which would make a release on the old node name a no-op.
   # Not re-entrant: the function must not take the same lock again.
-  defp with_lock(lock_path, fun) do
+  defp with_vm_lock(fun) do
     vm_lock_id = {{__MODULE__, :compiler}, self()}
 
     if :global.set_lock(vm_lock_id, [node()], 0) do
       try do
-        with_file_lock(lock_path, fun)
+        fun.()
       after
         :global.del_lock(vm_lock_id, [node()])
       end
     else
       Logger.info("Hologram: compiler already running, waiting...")
       :timer.sleep(1_000)
-      with_lock(lock_path, fun)
+      with_vm_lock(fun)
     end
   end
 

@@ -3237,6 +3237,32 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert File.ls!(build_dir) == []
     end
 
+    # With no build dir to clean, only the reset can wait for the lock.
+    test "waits for a compile in the same VM before it forgets what the last one kept", %{
+      build_path: build_path,
+      opts: opts
+    } do
+      run(opts)
+
+      vm_lock_id = {{Mix.Tasks.Compile.Hologram, :compiler}, self()}
+      assert :global.set_lock(vm_lock_id, [node()], 0)
+      on_exit(fn -> :global.del_lock(vm_lock_id, [node()]) end)
+
+      in_app_with_build_path(build_path, fn ->
+        task = Task.async(&clean/0)
+
+        # Long enough for the task to have tried to take the lock.
+        Process.sleep(500)
+
+        assert %{module_infos: %{}} = cache_state()
+
+        :global.del_lock(vm_lock_id, [node()])
+        Task.await(task, :infinity)
+      end)
+
+      assert %{module_infos: nil} = cache_state()
+    end
+
     test "forgets what the last compile kept, but not that this VM compiled", %{
       build_path: build_path,
       opts: opts
