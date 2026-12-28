@@ -385,20 +385,10 @@ defmodule Hologram.Compiler.CallGraph do
 
   # Each group names the client-runtime mechanism that needs its edges.
   # They can't be discovered from static IR analysis, because the target
-  # module is read from data planted by manually ported JavaScript code -
-  # e.g. the error_info entry that maps.mjs raise sites put on the raising
-  # stacktrace frame, which ErlangError.normalize/2 applies at format time.
-  # Deps annotations can't carry these either: the raise sites reference the
-  # format module only as data, and the format function name is implicit
-  # (the :format_error default), so the MFA is not visible in the JS code.
-  # Exception.blame/3 dispatches the same way, on the module of the exception
-  # struct it is given.
+  # module is read from data - e.g. Exception.blame/3 dispatches on the module
+  # of the exception struct it is given.
   @edges_used_by_client_runtime [
     error_message_derivation: [
-      {{ErlangError, :normalize, 2}, {:erl_erts_errors, :format_bs_fail, 2}},
-      {{ErlangError, :normalize, 2}, {:erl_erts_errors, :format_error, 2}},
-      {{ErlangError, :normalize, 2}, {:erl_kernel_errors, :format_error, 2}},
-      {{ErlangError, :normalize, 2}, {:erl_stdlib_errors, :format_error, 2}},
       {{Exception, :blame, 3}, {ArithmeticError, :blame, 2}},
       {{Exception, :blame, 3}, {FunctionClauseError, :blame, 2}}
     ],
@@ -944,6 +934,7 @@ defmodule Hologram.Compiler.CallGraph do
   # * the function has only a client-side implementation
   @manually_ported_elixir_mfas [
     {Code, :ensure_compiled, 1},
+    {ErlangError, :normalize, 2},
     {Exception, :format_stacktrace, 1},
     {FunctionClauseError, :blame, 2},
     {FunctionClauseError, :message, 1},
@@ -1070,6 +1061,30 @@ defmodule Hologram.Compiler.CallGraph do
     {{String, :contains?, 2}, {:binary, :match, 2}}
   ]
 
+  # The exceptions that the port of ErlangError.normalize/2 builds. Elixir 1.20 has no BadStructError.
+  @erlang_error_exceptions Enum.filter(
+                             [
+                               ArgumentError,
+                               ArithmeticError,
+                               BadArityError,
+                               BadBooleanError,
+                               BadFunctionError,
+                               BadMapError,
+                               BadStructError,
+                               CaseClauseError,
+                               CondClauseError,
+                               ErlangError,
+                               FunctionClauseError,
+                               KeyError,
+                               MatchError,
+                               SystemLimitError,
+                               TryClauseError,
+                               UndefinedFunctionError,
+                               WithClauseError
+                             ],
+                             &Code.ensure_loaded?/1
+                           )
+
   @mfas_used_by_all_pages_and_components [
     # Used by __params__/0 and __props__/0 functions injected into page and component modules respectively.
     {Enum, :reverse, 1},
@@ -1157,6 +1172,28 @@ defmodule Hologram.Compiler.CallGraph do
     manually_ported_entity_module: [
       {:re, :run, 3}
     ],
+    # The port builds the exceptions by name, for the reason given at manually_ported_auth_module.
+    # Client code that rescues one can build another of its type, and can hold a protocol
+    # implementation for it, so the functions that make its struct are listed too. The formatters
+    # are read from the error_info that the raise sites of ports put on the raising stacktrace
+    # frame, so they're visible only as data.
+    manually_ported_erlang_error_module:
+      [
+        {IO, :chardata_to_string, 1},
+        {String.Chars, :to_string, 1},
+        {:erl_erts_errors, :format_bs_fail, 2},
+        {:erl_erts_errors, :format_error, 2},
+        {:erl_kernel_errors, :format_error, 2},
+        {:erl_stdlib_errors, :format_error, 2},
+        {:erlang, :error, 1},
+        {:erlang, :length, 1},
+        {:lists, :keydelete, 3}
+      ] ++
+        for(
+          module <- @erlang_error_exceptions,
+          {function, arity} <- [__struct__: 0, __struct__: 1, exception: 1, message: 1],
+          do: {module, function, arity}
+        ),
     manually_ported_function_clause_error_module: [
       {Exception, :format_mfa, 3}
     ],

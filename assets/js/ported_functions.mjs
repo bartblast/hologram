@@ -3,6 +3,7 @@
 import Interpreter from "./interpreter.mjs";
 
 import ManuallyPortedElixirCode from "./elixir/code.mjs";
+import ManuallyPortedElixirErlangError from "./elixir/erlang_error.mjs";
 import ManuallyPortedElixirException from "./elixir/exception.mjs";
 import ManuallyPortedElixirFunctionClauseError from "./elixir/function_clause_error.mjs";
 import ManuallyPortedElixirHologramJS from "./elixir/hologram/js.mjs";
@@ -25,6 +26,13 @@ export default class PortedFunctions {
       "ensure_compiled/1",
       "public",
       ManuallyPortedElixirCode["ensure_compiled/1"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "ErlangError",
+      "normalize/2",
+      "public",
+      ManuallyPortedElixirErlangError["normalize/2"],
     );
 
     Interpreter.defineManuallyPortedFunction(

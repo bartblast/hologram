@@ -8973,7 +8973,12 @@ defmodule Hologram.Compiler.CallGraphTest do
     test "includes every entry except the manually ported Elixir functions", %{
       bundle_runtime_mfas: result
     } do
-      ported_mfas = [{IO, :warn, 1}, {Kernel, :inspect, 2}, {Macro, :inspect_atom, 3}]
+      ported_mfas = [
+        {FunctionClauseError, :message, 1},
+        {IO, :warn, 1},
+        {Kernel, :inspect, 2},
+        {Macro, :inspect_atom, 3}
+      ]
 
       assert Enum.sort(list_runtime_entry_mfas() -- result) == ported_mfas
       assert ported_mfas -- manually_ported_elixir_mfas() == []
@@ -8989,6 +8994,54 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {Hologram.WriteBatchTooLargeError, :message, 1} in result
       assert {Hologram.MisuseError, :message, 1} in result
       assert {Hologram.WriteError, :message, 1} in result
+    end
+
+    # The port of ErlangError.normalize/2 builds the exceptions by name and reads the formatters from
+    # data, so no edge reaches them.
+    test "includes what the port of ErlangError.normalize/2 needs", %{
+      bundle_runtime_mfas: result
+    } do
+      error_modules = [
+        ArgumentError,
+        ArithmeticError,
+        BadArityError,
+        BadBooleanError,
+        BadFunctionError,
+        BadMapError,
+        CaseClauseError,
+        CondClauseError,
+        ErlangError,
+        FunctionClauseError,
+        KeyError,
+        MatchError,
+        SystemLimitError,
+        TryClauseError,
+        UndefinedFunctionError,
+        WithClauseError
+      ]
+
+      # Elixir 1.20 doesn't have it.
+      optional_error_modules = Enum.filter([BadStructError], &Code.ensure_loaded?/1)
+
+      error_mfas =
+        for module <- error_modules ++ optional_error_modules,
+            {function, arity} <- [__struct__: 0, __struct__: 1, exception: 1, message: 1] do
+          {module, function, arity}
+        end
+
+      # The one that is a port itself.
+      assert error_mfas -- result == [{FunctionClauseError, :message, 1}]
+
+      assert {:erl_erts_errors, :format_bs_fail, 2} in result
+      assert {:erl_erts_errors, :format_error, 2} in result
+      assert {:erl_kernel_errors, :format_error, 2} in result
+      assert {:erl_stdlib_errors, :format_error, 2} in result
+
+      assert {:lists, :keydelete, 3} in result
+      assert {IO, :chardata_to_string, 1} in result
+      assert {String.Chars, :to_string, 1} in result
+
+      refute {ErlangError, :normalize, 2} in result
     end
 
     test "includes only what the port of Macro.inspect_atom/3 calls", %{
@@ -9730,6 +9783,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     result = manually_ported_elixir_mfas()
 
     assert is_list(result)
+    assert {ErlangError, :normalize, 2} in result
     assert {Kernel, :inspect, 1} in result
     assert {Macro, :inspect_atom, 3} in result
     assert {String, :trim, 1} in result

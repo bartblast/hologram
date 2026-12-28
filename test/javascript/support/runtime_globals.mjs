@@ -4,8 +4,8 @@
 // or helpers.mjs, which are slow to load.
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
-import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Elixir_Code from "../../../assets/js/elixir/code.mjs";
+import Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
 import Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
 import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
 import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
@@ -44,7 +44,6 @@ import Erlang_String from "../../../assets/js/erlang/string.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
-import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import RegexCompiler from "../../../assets/js/erts/regex/regex_compiler.mjs";
@@ -177,22 +176,6 @@ function defineElixirEnumModule() {
   };
 }
 
-// The module, function and arity of a boxed stacktrace's raising frame, as
-// ErlangError.normalize/2 reads them: all nil without a frame.
-function topFrameMfa(stacktrace) {
-  const topFrame = CallStack.unboxTopFrame(stacktrace);
-
-  if (topFrame === null) {
-    return [Type.nil(), Type.nil(), Type.nil()];
-  }
-
-  const arity = Type.isList(topFrame.arityOrArgs)
-    ? Type.integer(Type.listLength(topFrame.arityOrArgs))
-    : topFrame.arityOrArgs;
-
-  return [topFrame.module, topFrame.function, arity];
-}
-
 function defineElixirExceptionModule() {
   const moduleObj = {
     // Mirrors Exception.blame(:error, reason, stacktrace): the reason is
@@ -258,188 +241,12 @@ function defineElixirExceptionModule() {
     },
 
     // Mirrors Exception.normalize(:error, reason, stacktrace): an exception
-    // struct passes through unchanged, bare reasons become their exception
-    // structs via the ErlangError.normalize clauses (only the ones exercised
-    // by tests are mirrored), and any other bare reason is wrapped in an
-    // ErlangError struct.
-    "normalize/3": (_kind, reason, stacktrace) => {
-      if (
-        Type.isStruct(reason) &&
-        Type.mapHas(reason, Type.atom("__exception__"))
-      ) {
-        return reason;
-      }
-
-      if (Type.isAtom(reason) && Type.atomToString(reason) === "badarg") {
-        const applyMessage = deriveApplyErrorMessage(stacktrace);
-
-        if (applyMessage !== null) {
-          return Type.errorStruct("ArgumentError", applyMessage);
-        }
-
-        const message = deriveErrorInfoMessage(reason, stacktrace);
-
-        return Type.errorStruct("ArgumentError", message ?? "argument error");
-      }
-
-      if (Type.isAtom(reason) && Type.atomToString(reason) === "undef") {
-        // Mirrors ErlangError.normalize(:undef, stacktrace), which reads the
-        // missing function from the raising frame.
-        const [module, fun, arity] = topFrameMfa(stacktrace);
-
-        return Type.struct("UndefinedFunctionError", [
-          [Type.atom("__exception__"), Type.boolean(true)],
-          [Type.atom("arity"), arity],
-          [Type.atom("function"), fun],
-          [Type.atom("message"), Type.nil()],
-          [Type.atom("module"), module],
-          [Type.atom("reason"), Type.nil()],
-        ]);
-      }
-
-      if (
-        Type.isAtom(reason) &&
-        Type.atomToString(reason) === "function_clause"
-      ) {
-        // Mirrors ErlangError.normalize(:function_clause, stacktrace), which
-        // reads the function from the raising frame and leaves the args, the
-        // clauses and the kind to blame/2.
-        const [module, fun, arity] = topFrameMfa(stacktrace);
-
-        return Type.struct("FunctionClauseError", [
-          [Type.atom("__exception__"), Type.boolean(true)],
-          [Type.atom("args"), Type.nil()],
-          [Type.atom("arity"), arity],
-          [Type.atom("clauses"), Type.nil()],
-          [Type.atom("function"), fun],
-          [Type.atom("kind"), Type.nil()],
-          [Type.atom("module"), module],
-        ]);
-      }
-
-      if (Type.isAtom(reason) && Type.atomToString(reason) === "system_limit") {
-        const message = deriveErrorInfoMessage(
-          reason,
-          stacktrace,
-          "a system limit has been reached due to errors at the given arguments",
-        );
-
-        return Type.errorStruct(
-          "SystemLimitError",
-          message ?? "a system limit has been reached",
-        );
-      }
-
-      if (Type.isAtom(reason) && Type.atomToString(reason) === "badarith") {
-        return Type.errorStruct(
-          "ArithmeticError",
-          "bad argument in arithmetic expression",
-        );
-      }
-
-      const isTaggedTuple = (tag) =>
-        Type.isTuple(reason) &&
-        Type.tupleSize(reason) === 2 &&
-        Type.isAtom(Type.tupleGet(reason, 0)) &&
-        Type.atomToString(Type.tupleGet(reason, 0)) === tag;
-
-      if (isTaggedTuple("badarg")) {
-        return Type.errorStruct(
-          "ArgumentError",
-          `argument error: ${Interpreter.inspect(Type.tupleGet(reason, 1))}`,
-        );
-      }
-
-      if (isTaggedTuple("badarity")) {
-        const [fun, args] = Type.tupleToArray(Type.tupleGet(reason, 1));
-
-        return Type.struct("BadArityError", [
-          [Type.atom("__exception__"), Type.boolean(true)],
-          [Type.atom("args"), args],
-          [Type.atom("function"), fun],
-        ]);
-      }
-
-      if (
-        Type.isTuple(reason) &&
-        Type.tupleSize(reason) === 3 &&
-        Type.atomText(Type.tupleGet(reason, 0)) === "badbool"
-      ) {
-        return Type.struct("BadBooleanError", [
-          [Type.atom("__exception__"), Type.boolean(true)],
-          [Type.atom("operator"), Type.tupleGet(reason, 1)],
-          [Type.atom("term"), Type.tupleGet(reason, 2)],
-        ]);
-      }
-
-      if (isTaggedTuple("badfun")) {
-        return Type.struct("BadFunctionError", [
-          [Type.atom("__exception__"), Type.boolean(true)],
-          [Type.atom("term"), Type.tupleGet(reason, 1)],
-        ]);
-      }
-
-      if (isTaggedTuple("badmap")) {
-        return Type.struct("BadMapError", [
-          [Type.atom("__exception__"), Type.boolean(true)],
-          [Type.atom("term"), Type.tupleGet(reason, 1)],
-        ]);
-      }
-
-      if (isTaggedTuple("badkey")) {
-        // Mirrors the term recovery from the known stacktrace frame shapes -
-        // only the :maps and :erlang.map_get ones are mirrored.
-        let term = Type.nil();
-
-        if (Type.isList(stacktrace) && !Type.isEmptyList(stacktrace)) {
-          const topFrame = Type.listHead(stacktrace);
-
-          if (
-            Type.isTuple(topFrame) &&
-            Type.tupleSize(topFrame) === 4 &&
-            Type.isAtom(Type.tupleGet(topFrame, 0)) &&
-            Type.isList(Type.tupleGet(topFrame, 2))
-          ) {
-            const moduleName = Type.atomToString(Type.tupleGet(topFrame, 0));
-            const funName = Type.atomToString(Type.tupleGet(topFrame, 1));
-            const args = Type.listToArray(Type.tupleGet(topFrame, 2));
-
-            if (
-              moduleName === "maps" &&
-              funName === "get" &&
-              args.length === 2
-            ) {
-              term = args[1];
-            } else if (
-              moduleName === "maps" &&
-              funName === "update" &&
-              args.length === 3
-            ) {
-              term = args[2];
-            } else if (
-              moduleName === "erlang" &&
-              funName === "map_get" &&
-              args.length === 2
-            ) {
-              term = args[1];
-            }
-          }
-        }
-
-        return Type.struct("KeyError", [
-          [Type.atom("__exception__"), Type.boolean(true)],
-          [Type.atom("key"), Type.tupleGet(reason, 1)],
-          [Type.atom("message"), Type.nil()],
-          [Type.atom("term"), term],
-        ]);
-      }
-
-      return Type.struct("ErlangError", [
-        [Type.atom("__exception__"), Type.boolean(true)],
-        [Type.atom("original"), reason],
-        [Type.atom("reason"), Type.nil()],
-      ]);
-    },
+    // struct passes through unchanged, any other reason goes to the port of
+    // ErlangError.normalize/2.
+    "normalize/3": (_kind, reason, stacktrace) =>
+      Type.isStruct(reason) && Type.mapHas(reason, Type.atom("__exception__"))
+        ? reason
+        : Elixir_ErlangError["normalize/2"](reason, stacktrace),
   };
 
   return moduleObj;
@@ -649,6 +456,13 @@ function defineElixirStringCharsModule() {
         return Renderer.toBitstring(term);
       }
 
+      if (Type.isList(term)) {
+        return Erlang_Unicode["characters_to_binary/2"](
+          term,
+          Type.atom("utf8"),
+        );
+      }
+
       return Type.bitstring("Dummy String.Chars protocol result");
     },
   };
@@ -828,7 +642,9 @@ export function defineRuntimeGlobals() {
 
   defineGlobalModule("Elixir_ErlangError", {
     // Mirrors ErlangError.message/1: an eager message passes through,
-    // otherwise the text derives from the inspected original reason.
+    // otherwise the text derives from the inspected original reason. The details
+    // in the reason field are left out, since the Elixir twins compare rescued
+    // errors, and rescue gives no details for the reasons that end up here.
     "message/1": (struct) => {
       const message = Type.mapGet(struct, Type.atom("message"));
 
@@ -840,6 +656,8 @@ export function defineRuntimeGlobals() {
 
       return Type.bitstring(`Erlang error: ${Interpreter.inspect(original)}`);
     },
+
+    "normalize/2": Elixir_ErlangError["normalize/2"],
   });
 
   defineGlobalModule("Elixir_Exception", {
@@ -855,6 +673,14 @@ export function defineRuntimeGlobals() {
     "Elixir_Hologram_Router_Helpers",
     defineElixirHologramRouterHelpersModule(),
   );
+
+  defineGlobalModule("Elixir_IO", {
+    // Mirrors IO.chardata_to_string/1, for valid chardata.
+    "chardata_to_string/1": (chardata) =>
+      Type.isBinary(chardata)
+        ? chardata
+        : Erlang_Unicode["characters_to_binary/2"](chardata, Type.atom("utf8")),
+  });
 
   defineGlobalModule("Elixir_Kernel", Elixir_Kernel);
 
@@ -968,190 +794,6 @@ export function defineRuntimeGlobals() {
     "Elixir_WithClauseError",
     defineElixirTermErrorModule("no with clause matching:"),
   );
-}
-
-// Mirrors the ErlangError.normalize(:badarg, stacktrace) clause that reports
-// a non-atom module given to apply/3, picking the hint from what the module
-// term turns out to be. Returns null when the raising frame is not such a
-// call, leaving the message to the error_info path.
-function deriveApplyErrorMessage(stacktrace) {
-  if (!Type.isList(stacktrace) || Type.isEmptyList(stacktrace)) {
-    return null;
-  }
-
-  const topFrame = Type.listHead(stacktrace);
-
-  if (!Type.isTuple(topFrame) || Type.tupleSize(topFrame) !== 4) {
-    return null;
-  }
-
-  const [frameModule, frameFun, frameArgs] = Type.tupleToArray(topFrame);
-
-  if (
-    !Type.isAtom(frameModule) ||
-    Type.atomToString(frameModule) !== "erlang" ||
-    !Type.isAtom(frameFun) ||
-    Type.atomToString(frameFun) !== "apply" ||
-    !Type.isList(frameArgs) ||
-    Type.listLength(frameArgs) !== 3
-  ) {
-    return null;
-  }
-
-  const [module, functionName, args] = Type.listToArray(frameArgs);
-
-  if (Type.isAtom(module)) {
-    return null;
-  }
-
-  const applyHint =
-    "If you are using Kernel.apply/3, make sure the module is an atom. ";
-
-  const dotSyntaxHint =
-    "If you are using the dot syntax, such as module.function(), make sure the left-hand side of the dot is an atom representing a module";
-
-  if (Type.isMap(module) && Type.isAtom(functionName)) {
-    const value = Type.mapGet(module, functionName);
-
-    if (value !== undefined) {
-      const name = Type.atomToString(functionName);
-
-      const mapHint = Type.isAnonymousFunction(value)
-        ? `If you are trying to invoke an anonymous function in a map/struct, add a dot between the function name and the parenthesis: map.${name}.()`
-        : `If you are using the dot syntax, ensure there are no parentheses after the field name, such as map.${name}`;
-
-      return `you attempted to apply a function named ${Interpreter.inspect(functionName)} on a map/struct. ${applyHint}${mapHint}`;
-    }
-  }
-
-  if (Type.isAtom(functionName) && Type.isEmptyList(args)) {
-    return `you attempted to apply a function named ${Interpreter.inspect(functionName)} on ${Interpreter.inspect(module)}. ${applyHint}${dotSyntaxHint}`;
-  }
-
-  return `you attempted to apply a function on ${Interpreter.inspect(module)}. Modules (the first argument of apply) must always be an atom`;
-}
-
-// Mirrors ErlangError.error_info/3: reads error_info from the top stacktrace
-// frame, dispatches to the format module's format_error/2 (or to the function
-// the error_info names instead), and renders the fragments into the message -
-// the positional ones into the multi-argument listing, a general one into the
-// reason-prefixed one-liner. Returns null when no message can be derived (no
-// error_info, no format module, a formatter that raises, or no fragments).
-function deriveErrorInfoMessage(
-  reason,
-  stacktrace,
-  defaultReason = DEFAULT_ERROR_INFO_REASON,
-) {
-  if (!Type.isList(stacktrace) || Type.isEmptyList(stacktrace)) {
-    return null;
-  }
-
-  const topFrame = Type.listHead(stacktrace);
-
-  if (!Type.isTuple(topFrame) || Type.tupleSize(topFrame) !== 4) {
-    return null;
-  }
-
-  const [frameModule, _frameFun, argsOrArity, opts] =
-    Type.tupleToArray(topFrame);
-
-  if (!Type.isList(opts)) {
-    return null;
-  }
-
-  const errorInfoMap = findErrorInfoMap(opts);
-
-  if (errorInfoMap === undefined) {
-    return null;
-  }
-
-  const errorModule =
-    Type.mapGet(errorInfoMap, Type.atom("module")) ?? frameModule;
-  const errorModuleProxy = Interpreter.moduleProxy(errorModule);
-
-  const errorFunAtom = Type.mapGet(errorInfoMap, Type.atom("function"));
-
-  const errorFun =
-    errorFunAtom === undefined
-      ? "format_error"
-      : Type.atomToString(errorFunAtom);
-  const errorFunKey = `${errorFun}/2`;
-
-  if (!errorModuleProxy || !(errorFunKey in errorModuleProxy)) {
-    return null;
-  }
-
-  let fragments;
-
-  try {
-    fragments = errorModuleProxy[errorFunKey](reason, stacktrace);
-  } catch (error) {
-    if (
-      error instanceof HologramBoxedError &&
-      Type.atomToString(error.kind) === "error"
-    ) {
-      return null;
-    }
-
-    throw error;
-  }
-
-  const arity = Type.isInteger(argsOrArity)
-    ? Type.integerToNumber(argsOrArity)
-    : Type.listLength(argsOrArity);
-
-  const flattenChardata = (term) =>
-    Type.isList(term)
-      ? Array.from(Type.listItems(term), flattenChardata).join("")
-      : Bitstring.toText(term);
-
-  const entries = Type.mapEntries(fragments)
-    .filter(
-      ([key, _value]) =>
-        Type.isInteger(key) && Type.integerToNumber(key) <= arity,
-    )
-    .map(([key, value]) => [Type.integerToNumber(key), flattenChardata(value)])
-    .toSorted(([n1, _msg1], [n2, _msg2]) => n1 - n2);
-
-  if (entries.length > 0) {
-    return buildMultiArgumentErrorMsg(entries).replace(
-      DEFAULT_ERROR_INFO_REASON,
-      defaultReason,
-    );
-  }
-
-  const general = Type.mapGet(fragments, Type.atom("general"));
-
-  if (general === undefined) {
-    return null;
-  }
-
-  const reasonFragment = Type.mapGet(fragments, Type.atom("reason"));
-
-  const reasonText = reasonFragment
-    ? flattenChardata(reasonFragment)
-    : defaultReason;
-
-  return `${reasonText}: ${flattenChardata(general)}`;
-}
-
-// Returns the map of the error_info option in a stacktrace frame's options, or
-// undefined when there's no such option or it isn't a map.
-function findErrorInfoMap(opts) {
-  for (const opt of Type.listItems(opts)) {
-    if (
-      Type.isTuple(opt) &&
-      Type.tupleSize(opt) === 2 &&
-      Type.isAtom(Type.tupleGet(opt, 0)) &&
-      Type.atomToString(Type.tupleGet(opt, 0)) === "error_info"
-    ) {
-      const value = Type.tupleGet(opt, 1);
-
-      return Type.isMap(value) ? value : undefined;
-    }
-  }
-
-  return undefined;
 }
 
 // Mirrors Code.Identifier.extract_anonymous_fun_parent/1: the name the BEAM

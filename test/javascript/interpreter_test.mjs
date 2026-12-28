@@ -8559,7 +8559,7 @@ describe("Interpreter", () => {
 
       afterEach(() => {
         console.warn.restore();
-        delete globalThis.Elixir_IO;
+        delete globalThis.Elixir_IO["warn/1"];
       });
 
       it(":as_char_lists, acts as :as_charlists of the charlists option", () => {
