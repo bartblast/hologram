@@ -1776,9 +1776,10 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # Under the lock, since a dev server's live reload can be compiling into the build dir, and it
   # doesn't take Mix's build lock. The compile inputs dump goes first, so that a clean that stops
-  # halfway leaves no record for the next compile to skip on. The lock file is left for with_lock/2 to
-  # remove: without it a compile in another VM could take the lock, and the release here would then
-  # remove that one's file.
+  # halfway leaves no record for the next compile to skip on. The markers of a stopped compile go
+  # last, so that such a clean doesn't leave the dumps they say not to trust without them (see
+  # compile/1). The lock file is left for with_lock/2 to remove: without it a compile in another VM
+  # could take the lock, and the release here would then remove that one's file.
   defp clean_build_dir(build_dir) do
     lock_file_name = Reflection.compiler_lock_file_name()
 
@@ -1789,11 +1790,18 @@ defmodule Mix.Tasks.Compile.Hologram do
       |> Path.join(Reflection.compile_inputs_dump_file_name())
       |> File.rm_rf!()
 
-      build_dir
-      |> File.ls!()
-      |> List.delete(lock_file_name)
-      |> Enum.map(&Path.join(build_dir, &1))
-      |> Enum.each(&File.rm_rf!/1)
+      marker_file_names = [
+        Reflection.before_picture_pending_file_name(),
+        Reflection.data_layer_pending_file_name()
+      ]
+
+      other_file_names = File.ls!(build_dir) -- [lock_file_name | marker_file_names]
+
+      Enum.each(other_file_names ++ marker_file_names, fn file_name ->
+        build_dir
+        |> Path.join(file_name)
+        |> File.rm_rf!()
+      end)
     end)
   end
 

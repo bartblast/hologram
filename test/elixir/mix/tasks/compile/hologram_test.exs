@@ -1197,6 +1197,36 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
   end
 
+  # The paths File.rm_rf!/1 is called with while the given function runs, in call order. The function
+  # runs in a task, since a process can't be its own tracer.
+  defp list_removed_paths(fun) do
+    task =
+      Task.async(fn ->
+        receive do
+          :traced -> fun.()
+        end
+      end)
+
+    :erlang.trace_pattern({File, :rm_rf!, 1}, true, [:global])
+
+    try do
+      :erlang.trace(task.pid, true, [:call])
+      send(task.pid, :traced)
+      Task.await(task, :infinity)
+    after
+      :erlang.trace_pattern({File, :rm_rf!, 1}, false, [:global])
+    end
+
+    # Every trace message is in this process's mailbox once this arrives.
+    ref = :erlang.trace_delivered(:all)
+
+    receive do
+      {:trace_delivered, :all, ^ref} -> :ok
+    end
+
+    receive_removed_paths([])
+  end
+
   # The kept call graph with what the compile task puts into it for each compile.
   defp kept_call_graph do
     %{call_graph: call_graph, module_info_plt: module_info_plt} = cache_state()
@@ -1621,6 +1651,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   # Tells the process that says it's done whether a trace message came before that.
+  defp receive_removed_paths(paths) do
+    receive do
+      {:trace, _pid, :call, {File, :rm_rf!, [path]}} -> receive_removed_paths([path | paths])
+    after
+      0 -> Enum.reverse(paths)
+    end
+  end
+
   defp report_traced_call(traced_call? \\ false) do
     receive do
       {:trace_ts, _pid, :call, _mfa, _timestamp} -> report_traced_call(true)
@@ -3133,6 +3171,41 @@ defmodule Mix.Tasks.Compile.HologramTest do
       in_app_with_build_path(build_path, &clean/0)
 
       assert File.ls!(build_path) == []
+    end
+
+    # A clean that stops halfway must not leave the dumps a stopped compile wrote without its markers.
+    test "removes the markers of a stopped compile last", %{build_path: build_path} do
+      build_dir = Path.join([build_path, "dev", "lib", "hologram", "priv"])
+
+      marker_paths =
+        for file_name <- [
+              Reflection.before_picture_pending_file_name(),
+              Reflection.data_layer_pending_file_name()
+            ] do
+          Path.join(build_dir, file_name)
+        end
+
+      dump_paths =
+        for file_name <- [
+              Reflection.call_graph_dump_file_name(),
+              Reflection.index_needs_plt_dump_file_name(),
+              Reflection.module_info_plt_dump_file_name(),
+              Reflection.page_types_plt_dump_file_name(),
+              Reflection.queries_plt_dump_file_name()
+            ] do
+          Path.join(build_dir, file_name)
+        end
+
+      Enum.each(marker_paths ++ dump_paths, &FileUtils.write_p!(&1, "dummy"))
+
+      removed_paths =
+        in_app_with_build_path(build_path, fn ->
+          list_removed_paths(&clean/0)
+        end)
+
+      assert Enum.take(removed_paths, -2) == marker_paths
+      assert dump_paths -- removed_paths == []
+      assert File.ls!(build_dir) == []
     end
 
     test "waits for a compile that holds the lock, then leaves no lock file", %{
