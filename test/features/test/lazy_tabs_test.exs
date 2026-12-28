@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.LazyTabsTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Shoe
@@ -8,9 +7,6 @@ defmodule HologramFeatureTests.LazyTabsTest do
 
   # The tabs of one browser share one sync session, held by the tab that leads. The tab that follows
   # has no stream, so what it asks for and what it is told go through the leading one.
-  setup do
-    truncate_entity_tables([Shoe])
-  end
 
   defp create_shoe(category, name) do
     %{category: category, name: name}

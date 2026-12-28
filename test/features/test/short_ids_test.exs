@@ -1,18 +1,11 @@
 defmodule HologramFeatureTests.ShortIdsTest do
-  # async: false - each test truncates the shared notice table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Notice
   alias HologramFeatureTests.ShortIds.Page1
   alias HologramFeatureTests.ShortIds.Page2
   alias Wallaby.Browser
-
-  setup do
-    truncate_entity_tables([Notice])
-
-    :ok
-  end
 
   feature "a link to a page with an id param carries the short id", %{session: session} do
     notice =

@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.SignedOutRulesTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Memo
@@ -8,8 +7,6 @@ defmodule HologramFeatureTests.SignedOutRulesTest do
   alias HologramFeatureTests.SignedOutRulesPage
 
   setup do
-    truncate_every_entity_table()
-
     memo =
       %{body: "private"}
       |> Memo.new()

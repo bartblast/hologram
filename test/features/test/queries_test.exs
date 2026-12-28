@@ -1,21 +1,16 @@
 defmodule HologramFeatureTests.QueriesTest do
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   import Hologram.Query, only: [add_relationship: 3, delete_relationship: 3]
 
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
-  alias HologramFeatureTests.Entities.Booking
   alias HologramFeatureTests.Entities.Channel
   alias HologramFeatureTests.Entities.Label
-  alias HologramFeatureTests.Entities.Leg
   alias HologramFeatureTests.Entities.Membership
   alias HologramFeatureTests.Entities.Message
   alias HologramFeatureTests.Entities.Post
   alias HologramFeatureTests.Entities.Product
   alias HologramFeatureTests.Entities.Review
-  alias HologramFeatureTests.Entities.Stop
   alias HologramFeatureTests.Entities.Ticket
   alias HologramFeatureTests.Entities.Topic
   alias HologramFeatureTests.Entities.Trip
@@ -34,40 +29,6 @@ defmodule HologramFeatureTests.QueriesTest do
   alias HologramFeatureTests.Queries.Page7
   alias HologramFeatureTests.Queries.Page8
   alias HologramFeatureTests.Queries.Page9
-
-  # The tables truncate in one statement: the foreign keys between them - a review's to its product, a
-  # message's to its channel and the message labels' join table's to both its sides, among others -
-  # make Postgres reject truncating a referenced table alone.
-  setup do
-    entity_tables =
-      Enum.map(
-        [
-          Booking,
-          Channel,
-          Label,
-          Leg,
-          Membership,
-          Message,
-          Post,
-          Product,
-          Review,
-          Stop,
-          Ticket,
-          Topic,
-          Trip
-        ],
-        &Mapper.table_name/1
-      )
-
-    tables =
-      entity_tables
-      |> Enum.concat([DB.join_table_name(Message, :labels)])
-      |> Enum.map_join(", ", &~s("hologram_data"."#{&1}"))
-
-    {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
-
-    :ok
-  end
 
   feature "renders a query filtering on a field of an entity prop", %{session: session} do
     seed_products_and_reviews()
@@ -203,7 +164,7 @@ defmodule HologramFeatureTests.QueriesTest do
     |> visit(Page6)
     |> assert_text(css("#reversed_bookings"), ~r/^bravo,delta$/)
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/queries/6")
+    html = fetch_html("/queries/6")
 
     assert html =~ ~r{<strong id="reversed_bookings"><code>bravo,delta</code></strong>}
   end
@@ -234,7 +195,7 @@ defmodule HologramFeatureTests.QueriesTest do
     |> assert_text(css("#active_stops"), ~r/^a1,a2,b1$/)
     |> assert_same_page_load()
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/queries/7")
+    html = fetch_html("/queries/7")
 
     assert html =~ ~r{<strong id="active_stops"><code>a1,a2,b1</code></strong>}
   end
@@ -284,7 +245,7 @@ defmodule HologramFeatureTests.QueriesTest do
     |> assert_text(css("#label_messages"), ~r/^urgent: hi, there$/)
     |> assert_same_page_load()
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/queries/8")
+    html = fetch_html("/queries/8")
 
     assert html =~
              ~r{<strong id="channel_messages"><code>general: hi, there \| topic: welcome</code></strong>}
@@ -306,7 +267,7 @@ defmodule HologramFeatureTests.QueriesTest do
     # The page the server sent carries neither row, rendered or handed over beside the render - a
     # handed-over value is a JSON string, so it is looked for quoted, which no token on the page is,
     # and a message the render read is there in that form.
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/queries/8")
+    html = fetch_html("/queries/8")
 
     assert html =~ ~s("there")
     refute html =~ ~s("bye")
@@ -598,7 +559,7 @@ defmodule HologramFeatureTests.QueriesTest do
     |> assert_text(css("#early_labels"), ~r/^later$/)
     |> assert_same_page_load()
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/queries/9")
+    html = fetch_html("/queries/9")
 
     assert html =~ ~r{<strong id="chatty_channels"><code>general</code></strong>}
     assert html =~ ~r{<strong id="quiet_channels"><code>empty</code></strong>}
@@ -647,7 +608,7 @@ defmodule HologramFeatureTests.QueriesTest do
   } do
     %{general: general} = seed_memberships()
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/queries/10")
+    html = fetch_html("/queries/10")
 
     assert html =~ ~r{<strong id="unread_count"><code>1</code></strong>}
 
@@ -699,7 +660,7 @@ defmodule HologramFeatureTests.QueriesTest do
     |> await_local_fill()
     |> assert_text(css("#loose_search"), ~r/^José,Joseph,JOSEPHINE$/)
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/queries/11")
+    html = fetch_html("/queries/11")
 
     assert html =~ ~r{<strong id="loose_search"><code>José,Joseph,JOSEPHINE</code></strong>}
   end
@@ -713,7 +674,7 @@ defmodule HologramFeatureTests.QueriesTest do
     |> await_local_fill()
     |> assert_text(css("#exact_search"), ~r/^JOSEPHINE$/)
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/queries/11")
+    html = fetch_html("/queries/11")
 
     assert html =~ ~r{<strong id="exact_search"><code>JOSEPHINE</code></strong>}
   end
@@ -727,7 +688,7 @@ defmodule HologramFeatureTests.QueriesTest do
     |> await_local_fill()
     |> assert_text(css("#runtime_exact_search"), ~r/^JOSEPHINE$/)
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/queries/11")
+    html = fetch_html("/queries/11")
 
     assert html =~ ~r{<strong id="runtime_exact_search"><code>JOSEPHINE</code></strong>}
   end
@@ -754,7 +715,7 @@ defmodule HologramFeatureTests.QueriesTest do
     |> await_local_fill()
     |> assert_text(css("#exact_search"), ~r/^50% off$/)
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/queries/12")
+    html = fetch_html("/queries/12")
 
     assert html =~ ~r{<strong id="exact_search"><code>50% off</code></strong>}
   end
@@ -782,7 +743,7 @@ defmodule HologramFeatureTests.QueriesTest do
     )
     |> assert_same_page_load()
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/queries/13")
+    html = fetch_html("/queries/13")
 
     assert html =~ ~r{<strong id="busy_channels"><code>random:1,general:4</code></strong>}
 
@@ -901,7 +862,7 @@ defmodule HologramFeatureTests.QueriesTest do
     |> assert_text(css("#sent_counts"), ~r/^later:2,urgent:2$/)
     |> assert_text(css("#statuses"), ~r/^again:sent,bye:sent,draft:draft,hi:sent,there:sent$/)
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/queries/14")
+    html = fetch_html("/queries/14")
 
     assert html =~ ~r{<strong id="sent_counts"><code>later:2,urgent:2</code></strong>}
 

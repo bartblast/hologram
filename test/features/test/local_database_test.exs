@@ -1,14 +1,10 @@
 defmodule HologramFeatureTests.LocalDatabaseTest do
-  # async: false - each test truncates the shared table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   import Hologram.DB.EntityOperations, only: [delete: 2, update: 3]
 
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.Entities.Product
-  alias HologramFeatureTests.Entities.Review
   alias HologramFeatureTests.Entities.Ticket
   alias HologramFeatureTests.Queries.Page2
 
@@ -16,19 +12,6 @@ defmodule HologramFeatureTests.LocalDatabaseTest do
   # and these assert what the CLIENT does with it. Nothing here dispatches an action or reloads -
   # a row moves in Postgres, and the DOM that read it through a derived field follows, because
   # the field re-resolves against the client's own database on every render the stream schedules.
-
-  # Both tables truncate in one statement: the review table's foreign key to the product table
-  # makes Postgres reject truncating the referenced table alone.
-  setup do
-    tables =
-      Enum.map_join([Product, Review, Ticket], ", ", fn entity_type ->
-        ~s("hologram_data"."#{Mapper.table_name(entity_type)}")
-      end)
-
-    {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
-
-    :ok
-  end
 
   feature "shows a value changed after the page was rendered", %{session: session} do
     product =
