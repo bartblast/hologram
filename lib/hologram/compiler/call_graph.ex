@@ -172,10 +172,11 @@ defmodule Hologram.Compiler.CallGraph do
   # would not write. That is not only a change in the structure of what dump/2 writes (a key added
   # to or removed from the state, a value of another kind), but also a change in what the code puts
   # in it: what build_beam_module/4 adds to the graph for a module (a new kind of vertex or edge, an
-  # edge no longer added) or what Hologram.Reflection.beam_info/1 records about a module. A kept
-  # dump holds the graph and the module infos of every module whose beam did not change, as the
-  # Hologram that wrote it built them, so without a bump an upgrade keeps them as they were, and the
-  # pages built from them can miss functions without any error. An edge or walk entry for a function
+  # edge no longer added), which functions Hologram.Compiler.LibraryIR keeps, since the edges of Elixir's
+  # and Hologram's own modules come from them, or what Hologram.Reflection.beam_info/1 records about a
+  # module. A kept dump holds the graph and the module infos of every module whose beam did not change,
+  # as the Hologram that wrote it built them, so without a bump an upgrade keeps them as they were, and
+  # the pages built from them can miss functions without any error. An edge or walk entry for a function
   # that only modules compiled against the new Hologram define, like __state__/0, needs no bump when
   # the module it belongs to is one of them: a module compiled against an older Hologram gets the
   # function only when it is recompiled, which changes its beam. One bump per release is enough: if
@@ -1551,7 +1552,8 @@ defmodule Hologram.Compiler.CallGraph do
   The setting is in the info's digest, so a change of it builds the module again.
   """
   # WARNING: a change in what this adds to the graph needs a bump of @dump_version (see the warning
-  # there), or a kept graph dump keeps what the previous code added.
+  # there), or a kept graph dump keeps what the previous code added. So does a change of which functions
+  # Hologram.Compiler.LibraryIR keeps, when it changes the edges.
   @spec build_beam_module(t, module, CompiledErlang.info(), IR.ModuleDefinition.t() | nil) :: t
   def build_beam_module(call_graph, module, info, module_def) do
     if Reflection.alias?(module) do
@@ -4352,7 +4354,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   # Whether the module's IR holds a map or a pattern of a struct of one of the given types, or the
   # given IR PLT holds no IR of the module to tell. A module with only library IR holds none: it's
-  # compiled before the app that defines the types.
+  # Elixir's or Hologram's own, compiled before the app that defines the types.
   defp holds_struct?(ir_plt, module, types) do
     case PLT.get(ir_plt, module) do
       {:ok, module_ir} -> struct_in_ir?(module_ir, types)
