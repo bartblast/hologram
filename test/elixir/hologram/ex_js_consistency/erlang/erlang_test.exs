@@ -7411,10 +7411,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                :erlang.crc32(first <> second)
     end
 
+    # A size of 0 isn't tested here, as its result depends on the zlib the BEAM is linked against.
     test "combines any 32-bit integers" do
       cases = [
-        {5, 7, 0, 2},
-        {4_294_967_295, 4_294_967_295, 0, 0},
         {4_294_967_295, 4_294_967_295, 1, 3_523_407_757},
         {4_294_967_280, 4_294_967_260, 1, 1_119_744_575},
         {4_294_967_295, 4_294_967_295, 4_294_967_295, 0},
