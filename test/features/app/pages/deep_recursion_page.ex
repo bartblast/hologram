@@ -4,20 +4,25 @@ defmodule HologramFeatureTests.DeepRecursionPage do
   # Deep enough to overflow the JavaScript stack in code that takes a stack frame per call.
   @count 50_000
 
+  # Deep enough for that too, and few enough for the browser to render quickly.
+  @rendered_count 5_000
+
   route "/deep-recursion"
 
   layout HologramFeatureTests.Components.DefaultLayout
 
+  state :items, :list
   state :result, :string
 
   def init(_params, component, _server) do
-    put_state(component, :result, "none")
+    put_state(component, items: [], result: "none")
   end
 
   # The actions don't await a task, since code that waits still uses the JavaScript stack.
   def template do
     ~HOLO"""
     <p>
+      <button $click="render_list"> Render list </button>
       <button $click="run_enum"> Run Enum </button>
       <button $click="run_list"> Run List </button>
       <button $click="run_map"> Run Map </button>
@@ -27,7 +32,16 @@ defmodule HologramFeatureTests.DeepRecursionPage do
     <p>
       Result: <strong id="result"><code>{@result}</code></strong>
     </p>
+    <ul id="items">
+      {%for item <- @items}
+        <li>Item {item}</li>
+      {/for}
+    </ul>
     """
+  end
+
+  def action(:render_list, _params, component) do
+    put_state(component, :items, Enum.to_list(1..@rendered_count))
   end
 
   def action(:run_enum, _params, component) do

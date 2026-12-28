@@ -39,4 +39,12 @@ defmodule HologramFeatureTests.DeepRecursionTest do
     |> click(button("Run String"))
     |> assert_text(css("#result"), DeepRecursionPage.string_result())
   end
+
+  feature "a template renders a list of 5,000 items", %{session: session} do
+    # The selector checks the number of the elements too.
+    session
+    |> visit(DeepRecursionPage)
+    |> click(button("Render list"))
+    |> assert_text(css("#items li:nth-child(5000):last-child"), "Item 5000")
+  end
 end
