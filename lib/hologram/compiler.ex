@@ -7950,6 +7950,10 @@ defmodule Hologram.Compiler do
   # The function that tells which modules get library IR (see build_missing_module_defs!/3), of the ones
   # with these consolidated beams. A protocol is told by its consolidated beam, not by :code.which/1, since
   # after the code reloader's purge it stays loaded from its own beam (see resolve_beam_source/3).
+  #
+  # Elixir's and Hologram's own modules are told by where their code is, not by their name: an app or an
+  # extension can name a module Hologram.Foo, and only a module compiled before the app can't hold a struct
+  # of the app's entity types (see CallGraph.list_struct_dependents/4).
   defp library_module_checker(module_info_plt, consolidated_beams) do
     if module_info_plt == nil do
       fn _module -> false end
@@ -7958,9 +7962,18 @@ defmodule Hologram.Compiler do
 
       fn module ->
         PLT.member?(module_info_plt, module) and not is_map_key(consolidated_beams, module) and
-          not app_module?(module, lib_dirs, module_info_plt)
+          not test_fixture?(module) and
+          (loaded_from?(module, lib_dirs.elixir) or loaded_from?(module, lib_dirs.hologram))
       end
     end
+  end
+
+  # Whether the module is one of Hologram's test fixtures, which stand in for an app's modules but live in
+  # Hologram's build dir, or an implementation for one, whose name starts with the protocol's.
+  defp test_fixture?(module) do
+    module
+    |> Atom.to_string()
+    |> String.contains?(".Hologram.Test.")
   end
 
   defp lib_dirs do

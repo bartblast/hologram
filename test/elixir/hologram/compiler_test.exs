@@ -7893,16 +7893,113 @@ defmodule Hologram.CompilerTest do
     end
 
     @tag :tmp_dir
-    test "raises for a library module without debug info", %{tmp_dir: tmp_dir} do
-      # Hologram's own by its name.
-      module = Hologram.CompilerTestLibraryModuleWithoutDebugInfo
-      write_elixir_module_without_debug_info(module, tmp_dir)
+    test "builds full IR of a module in the Hologram namespace that isn't Hologram's own", %{
+      tmp_dir: tmp_dir
+    } do
+      module = Hologram.CompilerTestAppModule
+
+      write_elixir_module(
+        "defmodule #{inspect(module)}, do: def(run, do: :ok)",
+        module,
+        tmp_dir
+      )
 
       module_info_plt = PLT.start(items: [{module, %{}}])
+      ir_plt = build_missing_module_defs!(PLT.start(), [module], module_info_plt)
 
-      assert_raise Hologram.CompileError, ~r/#{inspect(module)} has no debug info/, fn ->
-        build_missing_module_defs!(PLT.start(), [module], module_info_plt)
+      assert PLT.get_all(ir_plt) == %{module => IR.for_module(module)}
+    end
+
+    @tag :tmp_dir
+    test "hides a default that becomes server-only between two builds in the clause heads of an app's module in the Hologram namespace",
+         %{tmp_dir: tmp_dir} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      entity = Hologram.CompilerTestAppEntity
+      holder = Hologram.CompilerTestAppEntityHolder
+
+      write_entity = fn opts ->
+        write_elixir_module(
+          """
+          defmodule #{inspect(entity)} do
+            use Hologram.Entity
+
+            attribute :token, :string, #{opts}
+          end
+          """,
+          entity,
+          tmp_dir
+        )
       end
+
+      write_entity.(~s/default: "token-default"/)
+
+      write_elixir_module(
+        """
+        defmodule #{inspect(holder)} do
+          @blank %#{inspect(entity)}{}
+
+          def blank?(@blank), do: true
+        end
+        """,
+        holder,
+        tmp_dir
+      )
+
+      holder_info =
+        holder
+        |> :code.which()
+        |> Reflection.beam_info()
+
+      module_info_plt = PLT.start(items: [{holder, holder_info}])
+      ir_plt = PLT.start()
+
+      call_graph =
+        CallGraph.start(
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      # The part of the holder's script that registers its clause heads.
+      clause_heads_js = fn ->
+        js =
+          build_page_js([{holder, :blank?, 1}], ir_plt, @mfa_sets,
+            erlang_info_plt: call_graph.erlang_info_plt,
+            js_dir: @js_dir,
+            module_info_plt: module_info_plt
+          )
+
+        [clause_heads_js] =
+          Regex.run(
+            ~r/Interpreter\.defineFunctionClauseHeads\("#{inspect(holder)}", .*/,
+            js
+          )
+
+        clause_heads_js
+      end
+
+      build_graph_modules!(call_graph, ir_plt, [holder])
+      assert clause_heads_js.() =~ "token-default"
+
+      # Compiling a module that is loaded or on the code path warns that it's redefined.
+      tmp_dir
+      |> Path.join("#{entity}.beam")
+      |> File.rm!()
+
+      :code.delete(entity)
+      :code.purge(entity)
+
+      # The holder's BEAM file stays the same.
+      write_entity.(~s/default: "token-default", server_only: true/)
+
+      # What the compile task does for a changed entity type.
+      dependents = CallGraph.list_struct_dependents(call_graph, ir_plt, [entity], [entity])
+      delete_module_ir(ir_plt, dependents.callers)
+      build_graph_modules!(call_graph, ir_plt, [holder])
+
+      assert dependents.callers == [holder]
+      refute clause_heads_js.() =~ "token-default"
     end
   end
 
