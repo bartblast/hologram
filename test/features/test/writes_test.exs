@@ -264,8 +264,7 @@ defmodule HologramFeatureTests.WritesTest do
     execute_script(session, script)
   end
 
-  # What the server kept of this browser's batches, scoped to the browser that sent them - the
-  # record is a shared table, and each of these features asks only about its own page's batches.
+  # What the server kept of this browser's batches, scoped to the browser that sent them.
   defp record_rows(replica_id) do
     statement = """
     SELECT "actor_id", "status", "rejection_write_index", "rejection_reason", "rejected_writes"

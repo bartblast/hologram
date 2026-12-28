@@ -2294,10 +2294,9 @@ defmodule HologramFeatureTests.Helpers do
   `@max_wait_time`.
 
   Resolves this browser's connection specifically. `wait_for_subscription/5`
-  counts every connection in the registry, so in a single-session test a tab
-  left by an earlier test on the same channel can satisfy it before this
-  session's binding exists: a departed tab's SSE process is only reaped once a
-  write to its dead socket fails, which may not happen until the next heartbeat.
+  counts every connection in the registry, so another one on the same channel
+  can satisfy it before this session's binding exists: another tab of the same
+  test, a stream that is being replaced, or a tab of a test running beside it.
   """
   def wait_for_own_subscription(session, channel, cid \\ nil, start_time \\ nil) do
     start_time = start_time || current_time()
@@ -2334,9 +2333,9 @@ defmodule HologramFeatureTests.Helpers do
 
   A connection counts once its SSE process can receive broadcasts on `channel`,
   not merely once the registry records the binding. Every connection in the
-  registry counts, a departed tab from an earlier test included, so a
-  single-session test on a channel other tests use gates with
-  `wait_for_own_subscription/4` instead.
+  registry counts, also a stream that is being replaced or a tab of a test
+  running beside this one, so a test that needs one session's own connection
+  gates with `wait_for_own_subscription/4` instead.
   """
   def wait_for_subscription(session, channel, count \\ 1, cid \\ nil, start_time \\ nil) do
     start_time = start_time || current_time()

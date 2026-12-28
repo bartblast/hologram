@@ -29,7 +29,7 @@ defmodule HologramFeatureTests.SyncTest do
   # arrive first - so a test names what it is waiting for rather than taking the next one.
   #
   # The wait is the suite's own limit: a live change is sent only once every Hologram save on the
-  # app's database holding a lower serial has ended, and then at the dispatcher's next round, which
+  # test's database holding a lower serial has ended, and then at the dispatcher's next round, which
   # can be its 5-second poll (#1878).
   defp await_deltas_carrying(client, text) do
     await_deltas_carrying(client, text, System.monotonic_time(:millisecond) + @max_wait_time)
@@ -55,8 +55,7 @@ defmodule HologramFeatureTests.SyncTest do
     end
   end
 
-  # The stream is cut when the test ends, taking the server-side session with it - a connection left
-  # open would keep it alive into the next test, telling it that test's writes.
+  # The stream is cut when the test ends, taking the server-side session with it.
   defp connect(opts \\ []) do
     opts =
       opts
