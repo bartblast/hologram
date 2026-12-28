@@ -2274,6 +2274,90 @@ describe("RegexParser", () => {
       });
     });
 
+    // Most of these patterns end in a missing parenthesis, because the passes that
+    // run after the parser recurse on the JS stack, which would overflow there.
+    describe("deep nesting", () => {
+      // The test functions run on the test runner's stack, and what comes after an
+      // await starts on an empty one
+      const assertUnclosed = async (source, opts = {}) => {
+        await null;
+
+        assertRegexParseError(
+          source,
+          "missing closing parenthesis",
+          source.length,
+          opts,
+        );
+      };
+
+      it("parses deeply nested capturing groups", async () => {
+        await null;
+
+        const source = `${"(".repeat(1179)}a${")".repeat(1179)}`;
+        let node = RegexParser.parse(source);
+
+        for (let number = 1; number <= 1179; number++) {
+          const {content, ...group} = node;
+
+          assert.deepEqual(group, {type: "group", number: number, name: null});
+          node = content;
+        }
+
+        assert.deepEqual(node, lit("a"));
+      });
+
+      // Each of these openers is nested alone
+      const openers = {
+        alternation: "(b|",
+        "atomic group": "(?>",
+        "atomic group in the (*atomic:...) form": "(*atomic:",
+        "capturing group": "(",
+        conditional: "(?(R)",
+        "conditional with an assertion": "(?(?=a)",
+        lookahead: "(?=",
+        "lookahead in the (*pla:...) form": "(*pla:",
+        lookbehind: "(?<=",
+        "negative lookahead": "(?!",
+        "non-atomic lookahead": "(?*",
+        "non-atomic lookbehind": "(?<*",
+        "script run": "(*sr:",
+      };
+
+      for (const [name, opener] of Object.entries(openers)) {
+        it(`raises on 9,000 unclosed groups: ${name}`, async () => {
+          await assertUnclosed(opener.repeat(9000));
+        });
+      }
+
+      it("raises on 9,000 unclosed groups: named group", async () => {
+        const names = Array.from({length: 9000}, (_item, index) => index);
+
+        await assertUnclosed(names.map((name) => `(?<n${name}>`).join(""));
+      });
+
+      // PCRE2 allows at most 375 of these to be open, so they stand in plain groups
+      const blockOpeners = {
+        "atomic script run": "(*asr:",
+        "branch reset group": "(?|",
+        "non-capturing group": "(?:",
+        "option group": "(?i:",
+      };
+
+      for (const [name, opener] of Object.entries(blockOpeners)) {
+        it(`raises on 375 unclosed groups in 9,000 others: ${name}`, async () => {
+          await assertUnclosed("(".repeat(9000) + opener.repeat(375));
+        });
+      }
+
+      it("raises on unclosed groups nested in the assertion of a condition", async () => {
+        await assertUnclosed(`(?(?=${"(".repeat(9000)}`);
+      });
+
+      it("raises on 9,000 unclosed groups with no_auto_capture", async () => {
+        await assertUnclosed("(".repeat(9000), {no_auto_capture: true});
+      });
+    });
+
     describe("dot", () => {
       it("parses . as dot", () => {
         assert.deepEqual(RegexParser.parse("."), {type: "dot"});

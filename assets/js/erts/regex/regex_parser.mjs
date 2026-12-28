@@ -319,7 +319,7 @@ export default class RegexParser {
 
   static parse(source, opts = {}) {
     const parser = new RegexParser(source, opts);
-    const parsedAst = parser.#parsePattern();
+    const parsedAst = ERTS.regex.runSteps(parser.#parsePattern());
     parser.#reportDeferredErrors(parsedAst);
 
     const settings = {
@@ -875,7 +875,7 @@ export default class RegexParser {
 
   // Parses the content of a (*name:...) alpha assertion, with the position
   // at the colon.
-  #parseAlphaAssertion(word) {
+  *#parseAlphaAssertion(word) {
     // Where PCRE2 reports a lookbehind, which is the start of the word only when
     // the word has three letters
     const lookbehindStart = this.#position - 3;
@@ -885,7 +885,7 @@ export default class RegexParser {
     const assertion = ALPHA_ASSERTIONS[word];
 
     if (assertion.type === "lookaround") {
-      return this.#parseLookaround(
+      return yield this.#parseLookaround(
         assertion.direction,
         assertion.negated,
         assertion.atomic,
@@ -895,15 +895,15 @@ export default class RegexParser {
 
     this.#hasAtomicGroup ||= assertion.type === "atomicGroup";
 
-    return {...assertion, content: this.#parseDelimitedContent()};
+    return {...assertion, content: yield this.#parseDelimitedContent()};
   }
 
-  #parseAlternation() {
-    const branches = [this.#parseConcatenation()];
+  *#parseAlternation() {
+    const branches = [yield this.#parseConcatenation()];
 
     while (this.#peek() === "|") {
       this.#position++;
-      branches.push(this.#parseConcatenation());
+      branches.push(yield this.#parseConcatenation());
     }
 
     return branches.length === 1
@@ -911,6 +911,7 @@ export default class RegexParser {
       : {type: "alternation", branches: branches};
   }
 
+  // Parses an atom other than a group, which #parseGroup() parses.
   #parseAtom() {
     const char = this.#peek();
 
@@ -932,8 +933,6 @@ export default class RegexParser {
       this.#position++;
       return {type: "anchor", kind: "lineEnd"};
     }
-
-    if (char === "(") return this.#parseGroup();
 
     return {type: "literal", codePoint: this.#takeCodePoint()};
   }
@@ -999,7 +998,7 @@ export default class RegexParser {
   // Parses a (?|...) branch reset group, with the position at the |.
   // Each top-level branch restarts group numbering from the same base, and
   // duplicate names are allowed across branches, matching PCRE2 behavior.
-  #parseBranchReset() {
+  *#parseBranchReset() {
     this.#position++;
 
     this.#hasBranchReset = true;
@@ -1014,7 +1013,7 @@ export default class RegexParser {
       this.#groupCount = baseGroupCount;
       this.#groupNames = new Set(outerNames);
 
-      branches.push(this.#parseConcatenation());
+      branches.push(yield this.#parseConcatenation());
 
       if (this.#groupCount > maxGroupCount) maxGroupCount = this.#groupCount;
 
@@ -1037,7 +1036,7 @@ export default class RegexParser {
     return {type: "branchResetGroup", content: content};
   }
 
-  #parseCapturingGroup(name) {
+  *#parseCapturingGroup(name) {
     // Groups are numbered by opening parenthesis order
     const number = ++this.#groupCount;
     const start = this.#position;
@@ -1049,7 +1048,7 @@ export default class RegexParser {
       else numbers.push(number);
     }
 
-    const content = this.#parseDelimitedContent();
+    const content = yield this.#parseDelimitedContent();
 
     // Lookbehind length checks resolve references through a duplicated
     // number to the first group that received it
@@ -1279,7 +1278,7 @@ export default class RegexParser {
     }
   }
 
-  #parseConcatenation() {
+  *#parseConcatenation() {
     const items = [];
 
     while (true) {
@@ -1319,7 +1318,10 @@ export default class RegexParser {
       const bounds = this.#tryParseQuantifierBounds();
 
       if (bounds === null) {
-        items.push(this.#parseAtom());
+        items.push(
+          this.#peek() === "(" ? yield this.#parseGroup() : this.#parseAtom(),
+        );
+
         continue;
       }
 
@@ -1359,7 +1361,7 @@ export default class RegexParser {
 
   // Parses the condition of a conditional group, with the position just past
   // the condition's opening parenthesis.
-  #parseCondition(conditionOpenPosition) {
+  *#parseCondition(conditionOpenPosition) {
     if (this.#atEnd()) {
       throw new RegexParseError("missing closing parenthesis", this.#position);
     }
@@ -1368,7 +1370,7 @@ export default class RegexParser {
 
     // Assertion condition: the condition parentheses are the assertion's own
     if (char === "?") {
-      const assertion = this.#parseInOptionScope(() =>
+      const assertion = yield this.#parseInOptionScope(
         this.#parseGroupExtension(),
       );
 
@@ -1487,14 +1489,14 @@ export default class RegexParser {
 
   // Parses a conditional group (?(condition)yes|no), with the position
   // at the condition's opening parenthesis.
-  #parseConditional() {
+  *#parseConditional() {
     const conditionalStart = this.#position - 2;
     const conditionOpenPosition = this.#position;
 
     this.#position++;
 
-    const condition = this.#parseCondition(conditionOpenPosition);
-    const content = this.#parseDelimitedContent();
+    const condition = yield this.#parseCondition(conditionOpenPosition);
+    const content = yield this.#parseDelimitedContent();
 
     const branches = this.#listBranches(content);
 
@@ -1542,8 +1544,8 @@ export default class RegexParser {
   }
 
   // Parses an alternation and consumes the required closing parenthesis.
-  #parseDelimitedContent() {
-    const content = this.#parseAlternation();
+  *#parseDelimitedContent() {
+    const content = yield this.#parseAlternation();
 
     this.#requireGroupClose();
 
@@ -1700,56 +1702,49 @@ export default class RegexParser {
     return this.#buildGBackreference(number);
   }
 
-  #parseGroup() {
+  *#parseGroup() {
     this.#position++;
 
-    return this.#parseInOptionScope(() => {
-      if (this.#peek() === "*") return this.#parseVerb();
+    const char = this.#peek();
+    let parsing;
 
-      if (this.#peek() === "?") return this.#parseGroupExtension();
+    if (char === "*") parsing = this.#parseVerb();
+    else if (char === "?") parsing = this.#parseGroupExtension();
+    else if (this.#noAutoCapture) parsing = this.#parseNonCapturingGroup();
+    else parsing = this.#parseCapturingGroup(null);
 
-      if (this.#noAutoCapture) {
-        const content = this.#parseDelimitedContent();
-
-        return {type: "nonCapturingGroup", content: content};
-      }
-
-      return this.#parseCapturingGroup(null);
-    });
+    return yield this.#parseInOptionScope(parsing);
   }
 
   // Parses a group form starting with (?, with the position at the ?.
-  #parseGroupExtension() {
+  *#parseGroupExtension() {
     this.#position++;
 
     const char = this.#peek();
 
     if (char === ":") {
       this.#position++;
-
-      const content = this.#parseDelimitedContent();
-
-      return {type: "nonCapturingGroup", content: content};
+      return yield this.#parseNonCapturingGroup();
     }
 
     if (char === ">") {
       this.#position++;
       this.#hasAtomicGroup = true;
 
-      const content = this.#parseDelimitedContent();
+      const content = yield this.#parseDelimitedContent();
 
       return {type: "atomicGroup", content: content};
     }
 
     if (char === "=" || char === "!") {
       this.#position++;
-      return this.#parseLookaround("ahead", char === "!", true, null);
+      return yield this.#parseLookaround("ahead", char === "!", true, null);
     }
 
     // (?* is a non-atomic positive lookahead
     if (char === "*") {
       this.#position++;
-      return this.#parseLookaround("ahead", false, false, null);
+      return yield this.#parseLookaround("ahead", false, false, null);
     }
 
     if (char === "<") {
@@ -1761,7 +1756,7 @@ export default class RegexParser {
 
         this.#position += 2;
 
-        return this.#parseLookaround(
+        return yield this.#parseLookaround(
           "behind",
           nextChar === "!",
           nextChar !== "*",
@@ -1770,12 +1765,12 @@ export default class RegexParser {
       }
 
       this.#position++;
-      return this.#parseNamedGroup(">");
+      return yield this.#parseNamedGroup(">");
     }
 
     if (char === "'") {
       this.#position++;
-      return this.#parseNamedGroup("'");
+      return yield this.#parseNamedGroup("'");
     }
 
     if (char === "P") {
@@ -1783,7 +1778,7 @@ export default class RegexParser {
 
       if (nextChar === "<") {
         this.#position += 2;
-        return this.#parseNamedGroup(">");
+        return yield this.#parseNamedGroup(">");
       }
 
       if (nextChar === "=") {
@@ -1859,12 +1854,12 @@ export default class RegexParser {
       return this.#parseNamedCall();
     }
 
-    if (char === "(") return this.#parseConditional();
+    if (char === "(") return yield this.#parseConditional();
 
     // (?) is an option setting without letters
-    if ("iJmnsUxa^-)".includes(char)) return this.#parseOptionSetting();
+    if ("iJmnsUxa^-)".includes(char)) return yield this.#parseOptionSetting();
 
-    if (char === "|") return this.#parseBranchReset();
+    if (char === "|") return yield this.#parseBranchReset();
 
     this.#position++;
     throw new RegexParseError(
@@ -1898,15 +1893,15 @@ export default class RegexParser {
     return parseInt(this.#source.slice(digitsStart, this.#position), 16);
   }
 
-  // Runs the given function, which parses a parenthesized item, and restores
+  // Runs the given generator, which parses a parenthesized item, and restores
   // the parse options its content changed, matching PCRE2 behavior.
-  #parseInOptionScope(parseItem) {
+  *#parseInOptionScope(parsing) {
     const savedDupnames = this.#dupnames;
     const savedExtended = this.#extended;
     const savedExtendedMore = this.#extendedMore;
     const savedNoAutoCapture = this.#noAutoCapture;
 
-    const node = parseItem();
+    const node = yield parsing;
 
     // Inline option settings persist to the end of the enclosing group
     if (node.type !== "optionSetting") {
@@ -1946,9 +1941,9 @@ export default class RegexParser {
   // Parses lookaround content up to the closing parenthesis and builds the
   // node, recording where a lookbehind starts for the length checks, which run
   // only after the whole pattern has been parsed.
-  #parseLookaround(direction, negated, atomic, start) {
+  *#parseLookaround(direction, negated, atomic, start) {
     this.#lookaroundDepth++;
-    const content = this.#parseDelimitedContent();
+    const content = yield this.#parseDelimitedContent();
     this.#lookaroundDepth--;
 
     const node = {
@@ -1976,7 +1971,7 @@ export default class RegexParser {
   }
 
   // Parses a named capturing group, with the position at the name start.
-  #parseNamedGroup(terminator) {
+  *#parseNamedGroup(terminator) {
     const {name} = this.#parseSubpatternName(terminator);
 
     if (!this.#dupnames && this.#groupNames.has(name)) {
@@ -1988,7 +1983,7 @@ export default class RegexParser {
 
     this.#groupNames.add(name);
 
-    return this.#parseCapturingGroup(name);
+    return yield this.#parseCapturingGroup(name);
   }
 
   // Parses a subpattern name followed by the given terminator, if any, into
@@ -2001,6 +1996,13 @@ export default class RegexParser {
       {type: type, number: null, name: name},
       nameStart,
     );
+  }
+
+  // Parses the content of a non-capturing group, with the position at its start.
+  *#parseNonCapturingGroup() {
+    const content = yield this.#parseDelimitedContent();
+
+    return {type: "nonCapturingGroup", content: content};
   }
 
   // Parses \N (not-newline), which a quantifier can follow, or the \N{U+hhhh}
@@ -2072,7 +2074,7 @@ export default class RegexParser {
   // Parses an inline option setting (?imsx-imsx) or option group
   // (?imsx-imsx:...), incl. the (?^...) reset forms, with the position
   // at the first option char.
-  #parseOptionSetting() {
+  *#parseOptionSetting() {
     let reset = false;
 
     if (this.#peek() === "^") {
@@ -2100,7 +2102,7 @@ export default class RegexParser {
       this.#position++;
       this.#applyOptionLetters(reset, set, unset);
 
-      const content = this.#parseDelimitedContent();
+      const content = yield this.#parseDelimitedContent();
 
       return {
         type: "optionGroup",
@@ -2129,9 +2131,9 @@ export default class RegexParser {
     );
   }
 
-  #parsePattern() {
+  *#parsePattern() {
     const startOptions = this.#parseStartOptions();
-    const node = this.#parseAlternation();
+    const node = yield this.#parseAlternation();
 
     // Only an unmatched ) can stop the top-level alternation before the end
     if (!this.#atEnd()) {
@@ -2350,7 +2352,7 @@ export default class RegexParser {
 
   // Parses a (*VERB) or (*VERB:name) backtracking control verb,
   // with the position at the *.
-  #parseVerb() {
+  *#parseVerb() {
     const asteriskPosition = this.#position;
 
     this.#position++;
@@ -2373,7 +2375,7 @@ export default class RegexParser {
 
     if (kind === undefined) {
       if (Object.hasOwn(ALPHA_ASSERTIONS, word) && this.#peek() === ":") {
-        return this.#parseAlphaAssertion(word);
+        return yield this.#parseAlphaAssertion(word);
       }
 
       if (/[a-z]/.test(word)) {
@@ -2560,7 +2562,7 @@ export default class RegexParser {
   // at the end of the pattern.
   #reportDeferredErrors(ast) {
     if (this.#lookbehindPositions.size > 0) {
-      this.#runSteps(this.#checkLookbehinds(ast));
+      ERTS.regex.runSteps(this.#checkLookbehinds(ast));
     }
 
     let missingPosition = null;
@@ -2663,23 +2665,6 @@ export default class RegexParser {
     }
 
     return group;
-  }
-
-  // Runs a generator method that yields its calls of other generator methods and
-  // gets their results back. The calls wait in a list and not on the JS stack,
-  // which long chains of regex groups that call each other would overflow.
-  #runSteps(generator) {
-    const calls = [generator];
-    let result;
-
-    while (calls.length > 0) {
-      const {done, value} = calls.at(-1).next(result);
-
-      if (done) calls.pop();
-      else calls.push(value);
-
-      result = done ? value : undefined;
-    }
   }
 
   #scanOptionLetters() {
