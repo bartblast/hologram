@@ -9,14 +9,22 @@ defmodule Hologram.Conformance.ERTS.PersistentTermSuiteTest do
         {"asks for the BEAM's own hash of a term with erts_debug:get_internal_state/1, which the " <>
            "client doesn't have, and past that spawns processes, which it can't do yet (#2304)",
          [:get_put_colliding_bucket]},
+        {"checks the BEAM's exact memory sizes, reads the state of its table of persistent terms " <>
+           "with erts_debug:get_internal_state/1 and calls erts_debug:size_shared/1, which the " <>
+           "client doesn't have, and past that receives messages, which it can't do yet (#2304)",
+         [:info]},
         {"loads a NIF, which the client can't do", [:destruction]},
+        {"reads the state of the BEAM's table of persistent terms and the BEAM's own hash of a " <>
+           "term with erts_debug:get_internal_state/1 and calls erts_debug:size_shared/1, which " <>
+           "the client doesn't have, and past that receives messages, which it can't do yet (#2304)",
+         [:collisions]},
         {"reads the state of the BEAM's table of persistent terms with " <>
-           "erts_debug:get_internal_state/1, which the client doesn't have, and past that " <>
-           "receives messages, which it can't do yet (#2304)",
-         [:collisions, :info, :keys, :off_heap_values]},
+           "erts_debug:get_internal_state/1 and calls erts_debug:size_shared/1, which the client " <>
+           "doesn't have, and past that receives messages, which it can't do yet (#2304)",
+         [:keys, :off_heap_values]},
         {"reads the state of the BEAM's table of persistent terms with " <>
-           "erts_debug:get_internal_state/1, which the client doesn't have, and past that " <>
-           "spawns processes, which it can't do yet (#2304)",
+           "erts_debug:get_internal_state/1 and calls erts_debug:size_shared/1, which the client " <>
+           "doesn't have, and past that spawns processes, which it can't do yet (#2304)",
          [
            :basic,
            :get_trapping,
@@ -34,7 +42,8 @@ defmodule Hologram.Conformance.ERTS.PersistentTermSuiteTest do
            :killed_while_trapping_put,
            :whole_message
          ]},
-        {"starts another node, which the client can't do", [:init_restart]}
+        {"writes a file, which the client can't do yet (#1532), and past that starts another " <>
+           "node, which it can't do", [:init_restart]}
       ]
     )
   end
