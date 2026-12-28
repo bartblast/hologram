@@ -121,11 +121,7 @@ export default class Navigation {
       return;
     }
 
-    if (pagePath === null) {
-      BrowserLocation.reload();
-    } else {
-      BrowserLocation.handOver(pagePath, isInEntry);
-    }
+    $.#handOver(pagePath, isInEntry);
   }
 
   // Takes the page the server described, or where it says to go instead. A redirect is followed by
@@ -230,8 +226,10 @@ export default class Navigation {
     // The mount that would have closed the transition is never going to run.
     PageEpochs.markDead(PageEpochs.latest());
 
+    // Not through loadAfresh, which would wait for the store again: a hung write would hold the entry
+    // back twice, and a leaving that starts during the second wait would be cancelled.
     if (await $.waitToRecover(navigation)) {
-      $.loadAfresh(navigation, pagePath, true);
+      $.#handOver(pagePath, true);
     }
   }
 
@@ -363,6 +361,16 @@ export default class Navigation {
       historyEntryId,
       navigation,
     );
+  }
+
+  // Hands the page to the browser, or has it reload the entry it is on when given no path (see
+  // loadAfresh).
+  static #handOver(pagePath, isInEntry) {
+    if (pagePath === null) {
+      BrowserLocation.reload();
+    } else {
+      BrowserLocation.handOver(pagePath, isInEntry);
+    }
   }
 
   // Puts the page just shown into a new history entry, or into the entry it was meant for.

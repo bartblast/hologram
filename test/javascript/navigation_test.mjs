@@ -1924,13 +1924,34 @@ describe("Navigation", () => {
 
         AwaitedReplies.noteBeforeunload();
         clock.tick(10);
-        Hologram.dataLayer.saved = () => Promise.resolve();
         record();
 
         await clock.tickAsync(4_999);
         sinon.assert.notCalled(reloadStub);
 
         await clock.tickAsync(1);
+        sinon.assert.calledOnce(reloadStub);
+      } finally {
+        Hologram.dataLayer = null;
+      }
+    });
+
+    // A store write that hangs makes every wait for it last until its deadline.
+    it("waits for the store once before it reloads the entry", async () => {
+      const saving = sinon.spy(
+        () => new Promise((resolve) => setTimeout(resolve, 3_000)),
+      );
+
+      Hologram.dataLayer = {saved: saving};
+
+      try {
+        Navigation.recoverEntry(Navigation.begin());
+
+        await clock.tickAsync(2_999);
+        sinon.assert.notCalled(reloadStub);
+
+        await clock.tickAsync(1);
+        sinon.assert.calledOnce(saving);
         sinon.assert.calledOnce(reloadStub);
       } finally {
         Hologram.dataLayer = null;
