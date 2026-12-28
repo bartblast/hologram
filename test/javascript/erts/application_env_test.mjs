@@ -12,18 +12,41 @@ describe("ApplicationEnv", () => {
     ApplicationEnv.clear();
   });
 
-  it("clear()", () => {
-    ApplicationEnv.put(
-      Type.atom("my_app"),
-      Type.atom("my_key"),
-      Type.integer(1),
-    );
+  describe("clear()", () => {
+    it("removes the values that were put", () => {
+      ApplicationEnv.put(
+        Type.atom("my_app"),
+        Type.atom("my_key"),
+        Type.integer(1),
+      );
 
-    assert.equal(ApplicationEnv.data.size, 1);
+      assert.equal(ApplicationEnv.data.size, 1);
 
-    ApplicationEnv.clear();
+      ApplicationEnv.clear();
 
-    assert.equal(ApplicationEnv.data.size, 0);
+      assert.equal(ApplicationEnv.data.size, 0);
+    });
+
+    it("brings back a default that was overwritten", () => {
+      ApplicationEnv.put(
+        Type.atom("elixir"),
+        Type.atom("time_zone_database"),
+        Type.alias("MyDatabase"),
+      );
+
+      ApplicationEnv.clear();
+
+      const result = ApplicationEnv.get(
+        Type.atom("elixir"),
+        Type.atom("time_zone_database"),
+        Type.nil(),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.alias("Calendar.UTCOnlyTimeZoneDatabase"),
+      );
+    });
   });
 
   describe("get()", () => {
@@ -69,9 +92,83 @@ describe("ApplicationEnv", () => {
 
       assert.deepStrictEqual(result, defaultValue);
     });
+
+    it("returns the default :ansi_syntax_colors of :elixir", () => {
+      const result = ApplicationEnv.get(
+        Type.atom("elixir"),
+        Type.atom("ansi_syntax_colors"),
+        Type.nil(),
+      );
+
+      const expected = Type.keywordList([
+        [Type.atom("atom"), Type.atom("cyan")],
+        [Type.atom("binary"), Type.atom("default_color")],
+        [Type.atom("boolean"), Type.atom("magenta")],
+        [Type.atom("charlist"), Type.atom("yellow")],
+        [Type.atom("list"), Type.atom("default_color")],
+        [Type.atom("map"), Type.atom("default_color")],
+        [Type.atom("nil"), Type.atom("magenta")],
+        [Type.atom("number"), Type.atom("yellow")],
+        [Type.atom("string"), Type.atom("green")],
+        [Type.atom("tuple"), Type.atom("default_color")],
+        [Type.atom("variable"), Type.atom("light_cyan")],
+        [Type.atom("call"), Type.atom("default_color")],
+        [Type.atom("operator"), Type.atom("default_color")],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("returns the default :time_zone_database of :elixir", () => {
+      const result = ApplicationEnv.get(
+        Type.atom("elixir"),
+        Type.atom("time_zone_database"),
+        Type.nil(),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.alias("Calendar.UTCOnlyTimeZoneDatabase"),
+      );
+    });
+
+    it("returns a default when another key of the same app was put", () => {
+      ApplicationEnv.put(
+        Type.atom("elixir"),
+        Type.atom("other_key"),
+        Type.integer(1),
+      );
+
+      const result = ApplicationEnv.get(
+        Type.atom("elixir"),
+        Type.atom("time_zone_database"),
+        Type.nil(),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.alias("Calendar.UTCOnlyTimeZoneDatabase"),
+      );
+    });
   });
 
   describe("put()", () => {
+    it("wins over a default", () => {
+      ApplicationEnv.put(
+        Type.atom("elixir"),
+        Type.atom("time_zone_database"),
+        Type.alias("MyDatabase"),
+      );
+
+      const result = ApplicationEnv.get(
+        Type.atom("elixir"),
+        Type.atom("time_zone_database"),
+        Type.nil(),
+      );
+
+      assert.deepStrictEqual(result, Type.alias("MyDatabase"));
+    });
+
     it("stores values for different apps", () => {
       ApplicationEnv.put(Type.atom("app_1"), Type.atom("key"), Type.integer(1));
       ApplicationEnv.put(Type.atom("app_2"), Type.atom("key"), Type.integer(2));
