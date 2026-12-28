@@ -8147,13 +8147,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       items = load_chunk_registry_items(opts)
 
+      # Both callbacks call code that can wait, so they can pause.
       for {callback, type, arity} <- [{:blame, KeyError, 2}, {:exception, URI.Error, 1}] do
         assert Enum.any?(items[{callback, type}], fn digest ->
                  opts[:static_dir]
                  |> Path.join("chunk-#{digest}.js")
                  |> File.read!()
                  |> defined_in_minified?(
-                   "defineErlangFunction",
+                   "definePausableFunction",
                    type,
                    Atom.to_string(callback),
                    arity

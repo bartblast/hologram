@@ -4,9 +4,9 @@ import {
   assert,
   assertBoxedError,
   assertCallbackCantWaitError,
-  asyncFunFixture,
   defineRuntimeGlobals,
   syncFunFixture,
+  waitingFunFixture,
 } from "../../support/helpers.mjs";
 
 import Elixir_Module_ParallelChecker from "../../../../assets/js/elixir/module/parallel_checker.mjs";
@@ -58,7 +58,7 @@ describe("Elixir_Module_ParallelChecker", () => {
 
     // Client-only, so this one has no consistency twin.
     it("raises when the function waits", () => {
-      const fun = asyncFunFixture([], () => Type.integer(1));
+      const fun = waitingFunFixture([], () => Type.integer(1));
 
       assertCallbackCantWaitError(() => verify(fun));
     });

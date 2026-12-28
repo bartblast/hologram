@@ -2011,7 +2011,9 @@ defmodule Hologram.Compiler.CallGraph do
   pages that get one call neither, so the type's own chunks don't hold them.
 
   The types are the exceptions list_chunk_entries/2 lists `message/1` for. The `blame/2` of
-  `UndefinedFunctionError` is left out, since it raises in the browser for a missing module.
+  `UndefinedFunctionError` is left out, since it raises in the browser for a missing module. Mix's
+  exceptions are left out too: a release has no Mix, and the `exception/1` of `Mix.NoTaskError` reaches
+  Mix's processes, which look up atoms, so every page would list its atoms.
   """
   @spec list_chunk_callback_entries(PLT.t()) :: %{exception_callback => [vertex]}
   def list_chunk_callback_entries(module_info_plt) do
@@ -2029,6 +2031,7 @@ defmodule Hologram.Compiler.CallGraph do
     for {callback, vertex} <- exception_entries ++ blame_entries,
         vertices = reject_hex_mfas([vertex]),
         vertices != [],
+        not mix_exception?(callback),
         into: %{} do
       {callback, vertices}
     end
@@ -5157,6 +5160,13 @@ defmodule Hologram.Compiler.CallGraph do
     Map.merge(entries, more_entries, fn _kind, vertices, more_vertices ->
       vertices ++ more_vertices
     end)
+  end
+
+  # Whether the given exception callback is one of Mix's own exceptions.
+  defp mix_exception?({_callback, type}) do
+    type
+    |> to_string()
+    |> String.starts_with?("Elixir.Mix.")
   end
 
   defp module_flag?(%CallGraph{module_info_plt: module_info_plt}, module, flag) do

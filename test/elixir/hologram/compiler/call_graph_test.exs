@@ -6272,6 +6272,14 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert list_chunk_callback_entries(module_info_plt) == %{}
     end
 
+    test "leaves out Mix's exceptions", %{module_info_plt: module_info_plt} do
+      assert PLT.get!(module_info_plt, Mix.NoTaskError).exception?
+
+      result = list_chunk_callback_entries(module_info_plt)
+
+      refute Map.has_key?(result, {:exception, Mix.NoTaskError})
+    end
+
     test "leaves out a module that is no exception" do
       module_info_plt = PLT.start()
 

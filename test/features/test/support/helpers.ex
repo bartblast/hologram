@@ -1071,13 +1071,14 @@ defmodule HologramFeatureTests.Helpers do
   def bundle_defines?(bundle, {module, function, arity}) do
     args = ~s'"#{function}",#{arity},'
 
-    # What calls the runtime's define function: its short name, or its full name in a hand port.
+    # What calls a define function of the runtime: its short name, or its full name in a hand port.
+    # A function that can pause has a define function of its own.
     short_names =
-      ~r/[{,]defineErlangFunction:([\w$]+)[,}]/
+      ~r/[{,]define(?:Erlang|Pausable)Function:([\w$]+)(?=[,}])/
       |> Regex.scan(bundle, capture: :all_but_first)
       |> Enum.map(fn [short_name] -> "(?<![\\w$.])" <> Regex.escape(short_name) end)
 
-    callees = Enum.join(["\\.defineErlangFunction" | short_names], "|")
+    callees = Enum.join(["\\.define(?:Erlang|Pausable)Function" | short_names], "|")
 
     # A module's code ends with its IIFE, as another module can use the same variable name.
     code_by_name =
