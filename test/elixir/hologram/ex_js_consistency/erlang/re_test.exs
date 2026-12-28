@@ -1929,6 +1929,88 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert run_with_limit.(text <> "a", "\\w+@", []) == :nomatch
     end
 
+    test "a start where no match can begin doesn't count towards a match limit" do
+      for {subject, pattern, opts} <- [
+            {"eb", "a", [{:match_limit, 0}]},
+            {"eb", "a", [{:match_limit, 1}]},
+            {"eb", "a", [{:match_limit, 2}]},
+            {"eb", "a", [{:match_limit_recursion, 0}]},
+            {"eb", "a", [:anchored, {:match_limit, 0}]},
+            {"eb", "a", [:global, {:match_limit, 0}]},
+            {"eb", "a", [:firstline, {:match_limit, 0}]},
+            {"eb", "ab", [{:match_limit, 0}]},
+            {"eb", "a|c", [{:match_limit, 0}]},
+            {"eb", "(a)", [{:match_limit, 0}]},
+            {"eb", "\\d", [{:match_limit, 0}]},
+            {"eb", "[xyz]", [{:match_limit, 0}]},
+            {"eb", "(?i)A", [{:match_limit, 0}]},
+            {"eb", "^a", [{:match_limit, 0}]},
+            {"eb", "^b", [{:match_limit, 0}]},
+            {"ab", "^c", [{:offset, 1}, {:match_limit, 0}]},
+            {"eb", "\\Ab", [{:match_limit, 0}]},
+            {"eb", "(?i)^a", [{:match_limit, 0}]},
+            {"eb", "\\Kx", [{:match_limit, 0}]},
+            {"eb", "(?:a|c)?d", [{:match_limit, 0}]},
+            {"eb", "(-?)\\d", [{:match_limit, 0}]},
+            {"eb", "(*LIMIT_MATCH=0)a", []},
+            {"e1", "^\\d+$", [{:match_limit, 0}]},
+            {"éb", "a", [:unicode, {:match_limit, 0}]},
+            {"e", "ab", [{:match_limit, 0}]}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:report_errors | opts])} ==
+                 {pattern, :nomatch}
+      end
+
+      {:ok, compiled} = :re.compile("a")
+
+      assert :re.run("eb", compiled, [:report_errors, {:match_limit, 0}]) == :nomatch
+    end
+
+    test "a start where a match may begin counts towards a match limit" do
+      for {subject, pattern, opts} <- [
+            {"eb", "[ab]", []},
+            {"eb", "a*", []},
+            {"eb", "a?b", []},
+            {"eb", "(*NO_START_OPT)a", []},
+            {"eb", "a", [:no_start_optimize]},
+            {"\n", ".", []},
+            {"a", "[^a]", []},
+            {"eb", "\\d", [:ucp]},
+            {"  ", "\\H", []},
+            {"éĨ", "è", [:unicode]},
+            {"xa", "^a|b", []},
+            {"ab", "^b", [{:offset, 1}]},
+            {"eb\na", "a", [:firstline]},
+            {"eb", "\\A\\d", []},
+            {"eb", "\\G[xyz]", []},
+            {"eb", "\\K\\d", []},
+            {"ae", "(?=a)\\d", []},
+            {"eb", "(?i)k?[xy]", [:unicode]},
+            {"", ".(*ACCEPT)", []},
+            {"", "\\C", [:unicode]}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:report_errors, {:match_limit, 0} | opts])} ==
+                 {pattern, {:error, :match_limit}}
+      end
+
+      opts = [:report_errors, {:match_limit, 0}, :ucp, :caseless]
+
+      # Letters with a case variant above U+00FF
+      for {byte, pattern} <- [
+            {0xFF, "K"},
+            {0xFF, "k"},
+            {0xFF, "S"},
+            {0xFF, "s"},
+            {0xFF, "\\xb5"},
+            {0xFF, "\\xc5"},
+            {0xFF, "\\xe5"},
+            {0x9E, "\\xdf"},
+            {0x78, "\\xff"}
+          ] do
+        assert {pattern, :re.run(<<byte>>, pattern, opts)} == {pattern, {:error, :match_limit}}
+      end
+    end
+
     test "a needed character can be any case variant" do
       opts = [:unicode, :caseless]
 

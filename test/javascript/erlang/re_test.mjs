@@ -4427,6 +4427,114 @@ describe("Erlang_Re", () => {
       assert.deepEqual(runWithLimit(text + "a", "\\w+@"), nomatch);
     });
 
+    it("a start where no match can begin doesn't count towards a match limit", () => {
+      const limit = (value) => limitOption("match_limit", value);
+
+      for (const [subject, pattern, opts] of [
+        ["eb", "a", [limit(0)]],
+        ["eb", "a", [limit(1)]],
+        ["eb", "a", [limit(2)]],
+        ["eb", "a", [limitOption("match_limit_recursion", 0)]],
+        ["eb", "a", [Type.atom("anchored"), limit(0)]],
+        ["eb", "a", [Type.atom("global"), limit(0)]],
+        ["eb", "a", [Type.atom("firstline"), limit(0)]],
+        ["eb", "ab", [limit(0)]],
+        ["eb", "a|c", [limit(0)]],
+        ["eb", "(a)", [limit(0)]],
+        ["eb", "\\d", [limit(0)]],
+        ["eb", "[xyz]", [limit(0)]],
+        ["eb", "(?i)A", [limit(0)]],
+        ["eb", "^a", [limit(0)]],
+        ["eb", "^b", [limit(0)]],
+        ["ab", "^c", [offsetOption(1), limit(0)]],
+        ["eb", "\\Ab", [limit(0)]],
+        ["eb", "(?i)^a", [limit(0)]],
+        ["eb", "\\Kx", [limit(0)]],
+        ["eb", "(?:a|c)?d", [limit(0)]],
+        ["eb", "(-?)\\d", [limit(0)]],
+        ["eb", "(*LIMIT_MATCH=0)a", []],
+        ["e1", "^\\d+$", [limit(0)]],
+        ["éb", "a", [Type.atom("unicode"), limit(0)]],
+        ["e", "ab", [limit(0)]],
+      ]) {
+        assert.deepEqual(
+          run(Type.bitstring(subject), Type.bitstring(pattern), [
+            Type.atom("report_errors"),
+            ...opts,
+          ]),
+          Type.atom("nomatch"),
+          pattern,
+        );
+      }
+
+      assert.deepEqual(
+        run(Type.bitstring("eb"), compilePattern("a"), [
+          Type.atom("report_errors"),
+          limit(0),
+        ]),
+        Type.atom("nomatch"),
+      );
+    });
+
+    it("a start where a match may begin counts towards a match limit", () => {
+      for (const [subject, pattern, ...opts] of [
+        ["eb", "[ab]"],
+        ["eb", "a*"],
+        ["eb", "a?b"],
+        ["eb", "(*NO_START_OPT)a"],
+        ["eb", "a", Type.atom("no_start_optimize")],
+        ["\n", "."],
+        ["a", "[^a]"],
+        ["eb", "\\d", Type.atom("ucp")],
+        ["  ", "\\H"],
+        ["éĨ", "è", Type.atom("unicode")],
+        ["xa", "^a|b"],
+        ["ab", "^b", offsetOption(1)],
+        ["eb\na", "a", Type.atom("firstline")],
+        ["eb", "\\A\\d"],
+        ["eb", "\\G[xyz]"],
+        ["eb", "\\K\\d"],
+        ["ae", "(?=a)\\d"],
+        ["eb", "(?i)k?[xy]", Type.atom("unicode")],
+        ["", ".(*ACCEPT)"],
+        ["", "\\C", Type.atom("unicode")],
+      ]) {
+        assert.deepEqual(
+          run(Type.bitstring(subject), Type.bitstring(pattern), [
+            Type.atom("report_errors"),
+            limitOption("match_limit", 0),
+            ...opts,
+          ]),
+          Type.tuple([Type.atom("error"), Type.atom("match_limit")]),
+          pattern,
+        );
+      }
+
+      // Letters with a case variant above U+00FF
+      for (const [byte, pattern] of [
+        [0xff, "K"],
+        [0xff, "k"],
+        [0xff, "S"],
+        [0xff, "s"],
+        [0xff, "\\xb5"],
+        [0xff, "\\xc5"],
+        [0xff, "\\xe5"],
+        [0x9e, "\\xdf"],
+        [0x78, "\\xff"],
+      ]) {
+        assert.deepEqual(
+          run(Bitstring.fromBytes([byte]), Type.bitstring(pattern), [
+            Type.atom("report_errors"),
+            limitOption("match_limit", 0),
+            Type.atom("ucp"),
+            Type.atom("caseless"),
+          ]),
+          Type.tuple([Type.atom("error"), Type.atom("match_limit")]),
+          pattern,
+        );
+      }
+    });
+
     it("a needed character can be any case variant", () => {
       const opts = [Type.atom("unicode"), Type.atom("caseless")];
 
