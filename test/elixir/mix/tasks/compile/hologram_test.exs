@@ -2164,27 +2164,27 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert num_runtime_source_maps == 1
   end
 
-  # Helper function to wait for lock file to appear with content and return the content. An empty one
-  # is in the middle of being acquired.
-  defp wait_for_lock_file(lock_path, timeout_ms, end_time \\ nil) do
+  # Helper function to wait for a file to appear with content and return the content. An empty one is
+  # in the middle of being written.
+  defp wait_for_file(path, timeout_ms, end_time \\ nil) do
     end_time = end_time || System.system_time(:millisecond) + timeout_ms
 
     if System.system_time(:millisecond) > end_time do
-      flunk("Lock file did not appear within timeout")
+      flunk("File did not appear within timeout")
     end
 
-    if File.exists?(lock_path) do
-      case File.read(lock_path) do
+    if File.exists?(path) do
+      case File.read(path) do
         {:ok, content} when content != "" ->
           content
 
         _empty_or_error ->
           Process.sleep(10)
-          wait_for_lock_file(lock_path, timeout_ms, end_time)
+          wait_for_file(path, timeout_ms, end_time)
       end
     else
       Process.sleep(10)
-      wait_for_lock_file(lock_path, timeout_ms, end_time)
+      wait_for_file(path, timeout_ms, end_time)
     end
   end
 
@@ -10546,6 +10546,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute File.exists?(@lock_path)
     end
 
+    test "records the build env again when a mix clean it waited for removed it", %{opts: opts} do
+      build_env_path = Path.join(opts[:build_dir], Reflection.build_env_file_name())
+      File.rm_rf!(build_env_path)
+      FileUtils.write_p!(@lock_path, "#{start_os_process()}")
+
+      task = Task.async(fn -> run(opts) end)
+
+      # The compile records it before it waits for the lock.
+      wait_for_file(build_env_path, 10_000)
+
+      File.rm!(build_env_path)
+      File.rm!(@lock_path)
+      Task.await(task, :infinity)
+
+      assert File.read!(build_env_path) == Atom.to_string(Mix.env())
+    end
+
     test "lock file with this VM's OS-level PID is removed", %{opts: opts} do
       # No process of this VM holds it: its holder was killed, or an earlier VM with the same OS-level
       # PID left it.
@@ -10560,7 +10577,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "lock file left by a compilation killed in this VM is removed", %{opts: opts} do
       # A kill skips the compilation's own removal of the lock file.
       {pid, ref} = spawn_monitor(fn -> run(opts) end)
-      wait_for_lock_file(@lock_path, 5_000)
+      wait_for_file(@lock_path, 5_000)
 
       # The processes the compilation is linked to exit along with it, and are waited for, so that
       # none is still running when the next compilation starts.
@@ -10651,7 +10668,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         end)
 
       # Wait for lock file to appear and read its content
-      lock_content = wait_for_lock_file(@lock_path, 5_000)
+      lock_content = wait_for_file(@lock_path, 5_000)
 
       # Verify the OS-level PID format
       assert is_binary(lock_content)

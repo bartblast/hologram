@@ -1818,6 +1818,12 @@ defmodule Mix.Tasks.Compile.Hologram do
     # model step: it is what validates the code the hold is about, and a hold put during its later
     # steps doesn't stop those steps, which still read the model.
     with_lock(lock_path, fn ->
+      # Again, since run/1 wrote it before the lock, and a mix clean that held the lock may have
+      # removed it.
+      if not language_server_build?(opts) do
+        write_build_env_file(opts[:build_dir])
+      end
+
       Model.compiling(fn -> compile(opts) end)
     end)
   end
