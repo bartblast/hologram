@@ -1373,20 +1373,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
     map_size(cache_state().chunks.bundle_infos)
   end
 
-  defp put_build_path_env(build_path) do
-    original_build_path = System.get_env("MIX_BUILD_PATH")
-
-    on_exit(fn ->
-      if original_build_path do
-        System.put_env("MIX_BUILD_PATH", original_build_path)
-      else
-        System.delete_env("MIX_BUILD_PATH")
-      end
-    end)
-
-    System.put_env("MIX_BUILD_PATH", build_path)
-  end
-
   # Puts the kept chunk bundle that carries the chunk-only implementation under another digest,
   # files and kept state alike, as it is before an edit of the implementation changes the chunk's
   # content, and returns a struct type of the chunk's signature with the bundle's old info.
@@ -3117,6 +3103,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
       build_path = Path.join(@test_dir, "clean_build")
       clean_dir(build_path)
 
+      # Mix takes them over the project's build path, so the tests would clean the build they run from.
+      build_env_vars = ["MIX_BUILD_PATH", "MIX_BUILD_ROOT"]
+      original_env = Map.new(build_env_vars, &{&1, System.get_env(&1)})
+      on_exit(fn -> System.put_env(original_env) end)
+      Enum.each(build_env_vars, &System.delete_env/1)
+
       [build_path: build_path]
     end
 
@@ -3166,7 +3158,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     test "keeps the builds beside the path MIX_BUILD_PATH names", %{build_path: build_path} do
       [build_file_path, other_build_file_path] = write_build_files(build_path, ["app_a", "app_b"])
-      put_build_path_env(Path.join(build_path, "app_a"))
+      System.put_env("MIX_BUILD_PATH", Path.join(build_path, "app_a"))
 
       in_app_with_build_path(build_path, &clean/0)
 
@@ -3177,7 +3169,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     # As a wildcard, app[1] matches app1.
     test "takes the path MIX_BUILD_PATH names literally", %{build_path: build_path} do
       [build_file_path, other_build_file_path] = write_build_files(build_path, ["app[1]", "app1"])
-      put_build_path_env(Path.join(build_path, "app[1]"))
+      System.put_env("MIX_BUILD_PATH", Path.join(build_path, "app[1]"))
 
       in_app_with_build_path(build_path, &clean/0)
 
