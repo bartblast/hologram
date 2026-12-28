@@ -335,7 +335,8 @@ defmodule Hologram.Realtime do
     # too. It signs its receipts past a plain one with nothing else beside it (see
     # Tombstone.revoked?/4). The order holds for the calling node, for live gossip and for a sync
     # reply, which the store merges in this order too. Only a node that joins between the two can have
-    # the plain one alone, until the sync reply comes.
+    # the plain one alone, and for longer than until the sync reply comes, as that can be read before
+    # the removal.
     if kind == :instance do
       revoked_key = revoked_tombstone_key(identity, channel, cid)
       Tombstone.insert(revoked_key, removed_at)

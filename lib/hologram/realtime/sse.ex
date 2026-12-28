@@ -401,9 +401,8 @@ defmodule Hologram.Realtime.SSE do
   # on there could take its effect from that stream.
   #
   # The exception is a kick of a withheld binding. The new stream isn't on the topics of that
-  # binding's user, and a kick made just before it attached is older than the time the binding is
-  # withheld from, so nobody else would ever act on it. One subscribed again isn't withheld any more,
-  # so it stays.
+  # binding's user, so it finds the kick only if it's told of that user later, and the client would
+  # keep the receipt until then. One subscribed again isn't withheld any more, so it stays.
   #
   # The bindings are the entry's, so a subscription removed or withheld since is not delivered to.
   # The client may have become somebody else with the new stream, so a broadcast is left out for the
@@ -1763,11 +1762,10 @@ defmodule Hologram.Realtime.SSE do
 
   defp drop_kicked_withheld(conn, _handed_over, _session_id, _matches?), do: {:cont, conn}
 
-  # Drops the bindings of the given user that were revoked while no stream was told of it, from the
-  # entry here, and returns their keys. A stream isn't on the announce topic of a user it doesn't
-  # know of, so it missed the message of the kick. The bindings are the withheld ones and the ones
-  # made for that user before the stream knew of them (see
-  # `SubscriptionRegistry.unwatched_bindings/1`).
+  # Drops the bindings of the given user, or of nobody, that were removed while no stream acted on it,
+  # from the entry here, and returns their keys. Any of them can have missed a removal. The message can
+  # be lost while the nodes are cut off from each other, or wait at a stream that is replaced before it
+  # reads it. And a stream isn't on the announce topic of a user it doesn't know of.
   #
   # Decided by filter_revoked/5. Checked in the stream's process rather than the registry's, as the
   # tombstone keys are of the calling process's database instance.
@@ -1777,7 +1775,7 @@ defmodule Hologram.Realtime.SSE do
     if SubscriptionRegistry.of_another_session?(instance_id, self(), session_id) do
       []
     else
-      bindings = SubscriptionRegistry.unwatched_bindings_of(instance_id)
+      bindings = SubscriptionRegistry.timed_bindings_of(instance_id)
       user_since = SubscriptionRegistry.user_since_of(instance_id, user_id)
       revoked = filter_revoked(bindings, user_since, instance_id, session_id, user_id)
 
@@ -1785,7 +1783,7 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
-  # The same for what another node hands over. Returns it without the revoked bindings, and their
+  # The same for what another node hands over. Returns it without the removed bindings, and their
   # keys.
   defp drop_missed_kicks(nil = _handed_over, _instance_id, _session_id, _user_id),
     do: {nil, []}
@@ -1795,7 +1793,7 @@ defmodule Hologram.Realtime.SSE do
 
     keys =
       handed_over
-      |> SubscriptionRegistry.unwatched_bindings()
+      |> SubscriptionRegistry.timed_bindings()
       |> filter_revoked(user_since, instance_id, session_id, user_id)
       |> Map.keys()
 

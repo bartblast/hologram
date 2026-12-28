@@ -2478,7 +2478,7 @@ defmodule Hologram.Realtime.SSETest do
       instance_id: instance_id
     } do
       %{{^channel, "chat"} => {"bob", made_at, made_at}} =
-        SubscriptionRegistry.unwatched_bindings_of(instance_id)
+        SubscriptionRegistry.timed_bindings_of(instance_id)
 
       revoke("bob", channel, made_at - 1)
 
@@ -2656,6 +2656,25 @@ defmodule Hologram.Realtime.SSETest do
 
       assert handed_over.bindings == %{{{:room, 2}, "chat"} => "bob"}
       assert subscriber?(Realtime.user_announce_topic("bob"), self())
+    end
+
+    test "leaves out what was removed without a message to this stream", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      now = System.system_time(:millisecond)
+
+      attach_stream_at(instance_id, "my-session", "bob", now - 10_000, [
+        {{{:room, 1}, "chat"}, "bob"},
+        {{{:room, 2}, "chat"}, "bob"}
+      ])
+
+      revoke("bob", {:room, 1}, now - 5_000)
+      revoke("bob", {:room, 2}, now - 10_001)
+      send(self(), {:hand_over, self(), make_ref(), "my-session", "bob"})
+
+      assert {:drain, _conn, handed_over} = process_message(conn, "my-session", "bob")
+      assert handed_over.bindings == %{{{:room, 2}, "chat"} => "bob"}
     end
 
     test "follows the channel changes that arrived after the ask", %{
@@ -3483,6 +3502,42 @@ defmodule Hologram.Realtime.SSETest do
       Phoenix.PubSub.broadcast(Hologram.PubSub, topic, :hello)
 
       refute_receive :hello
+    end
+
+    test "drops the bindings whose removal the stream wasn't told of" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      now = System.system_time(:millisecond)
+
+      attach_stream_at(instance_id, "session-1", nil, now - 10_000, [
+        {{:room_a, "cid-removed"}, nil},
+        {{:room_b, "cid-made-later"}, nil},
+        {{:room_c, "cid-before-login"}, nil}
+      ])
+
+      remove({:session, "session-1"}, :room_a, "cid-removed", now - 5_000)
+      remove({:session, "session-1"}, :room_b, "cid-made-later", now - 10_001)
+
+      # A removal of the user from before the login isn't about a binding with no user.
+      revoke("bob", :room_c, now - 5_000)
+
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+      send(self(), {:identity_changed, "session-1", "bob", "1.tag"})
+
+      assert {:cont, updated_conn, "session-1", "bob", nil} =
+               process_message(conn, "session-1", nil)
+
+      assert updated_conn.resp_body =~ "event: drop_sub_receipts\n"
+      assert updated_conn.resp_body =~ "cid-removed"
+      refute updated_conn.resp_body =~ "cid-made-later"
+      refute updated_conn.resp_body =~ "cid-before-login"
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{
+               {:room_b, "cid-made-later"} => nil,
+               {:room_c, "cid-before-login"} => nil
+             }
+
+      assert_received {:unsub, :room_a}
+      refute_received {:unsub, _channel}
     end
 
     # Both messages can wait ahead of the {:close, :superseded} the stream has yet to read.
@@ -4825,6 +4880,129 @@ defmodule Hologram.Realtime.SSETest do
       assert_received {:missed_kicks, [{:room_a, "page"}]}
     end
 
+    test "drops what was removed without a message to the other node's stream", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      now = System.system_time(:millisecond)
+
+      stream_on_other_node_stub(instance_id, %{
+        bindings: %{{:room_a, "page"} => "new-user", {:room_b, "page"} => "new-user"},
+        replaced_at: nil,
+        session_id: "my-session",
+        # The second one was made again after its removal.
+        since: %{{:room_a, "page"} => now - 10_000, {:room_b, "page"} => now - 1_000},
+        switch_number: nil,
+        user_id: "new-user",
+        user_since: now - 10_000,
+        withheld: %{}
+      })
+
+      revoke("new-user", :room_a, now - 5_000)
+      revoke("new-user", :room_b, now - 5_000)
+
+      attach_validated_subscriptions(conn, [], hand_over_wait_ms: 5_000)
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{{:room_b, "page"} => "new-user"}
+      refute subscriber?(Realtime.channel_topic(:room_a), self())
+      assert_received {:missed_kicks, [{:room_a, "page"}]}
+    end
+
+    test "drops what was removed without a message to this node's stream", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      now = System.system_time(:millisecond)
+      stream_pid = idle_process()
+
+      SubscriptionRegistry.attach_connection(
+        instance_id,
+        "my-session",
+        "new-user",
+        stream_pid,
+        [{{:room_a, "page"}, "new-user"}, {{:room_b, "page"}, "new-user"}],
+        nil,
+        nil,
+        now - 10_000
+      )
+
+      revoke("new-user", :room_a, now - 5_000)
+      revoke("new-user", :room_b, now - 5_000)
+
+      SubscriptionRegistry.grant_binding(
+        instance_id,
+        {:room_b, "page"},
+        "new-user",
+        1,
+        stream_pid
+      )
+
+      attach_validated_subscriptions(conn, [])
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{{:room_b, "page"} => "new-user"}
+      refute subscriber?(Realtime.channel_topic(:room_a), self())
+      assert_received {:missed_kicks, [{:room_a, "page"}]}
+    end
+
+    # The stream replaced here has learned of another user, but hasn't dropped the bindings of the
+    # one before yet. They are withheld from that moment on, which is later than the removal.
+    test "drops what its user was kicked from before this node's stream learned of another one",
+         %{
+           conn: conn,
+           instance_id: instance_id
+         } do
+      now = System.system_time(:millisecond)
+      stream_pid = idle_process()
+
+      SubscriptionRegistry.attach_connection(
+        instance_id,
+        "my-session",
+        "new-user",
+        stream_pid,
+        [{{:room_a, "page"}, "new-user"}, {{:room_b, "page"}, "new-user"}],
+        nil,
+        nil,
+        now - 10_000
+      )
+
+      revoke("new-user", :room_a, now - 5_000)
+      revoke("new-user", :room_b, now - 10_001)
+
+      SubscriptionRegistry.update_identity(instance_id, stream_pid, "my-session", "next-user")
+      attach_validated_subscriptions(conn, [])
+
+      assert SubscriptionRegistry.deliverable_bindings_of(instance_id) == %{
+               {:room_b, "page"} => "new-user"
+             }
+
+      assert_received {:missed_kicks, [{:room_a, "page"}]}
+    end
+
+    test "leaves a removal heard of only after the attach for the refresh to find", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      checked_at = System.system_time(:millisecond) - 10_000
+
+      attach_validated_subscriptions(
+        conn,
+        [{{:room_a, "cid-a"}, "new-user"}, {{:room_b, "cid-b"}, "new-user"}],
+        checked_at: checked_at,
+        hand_over_wait_ms: 10
+      )
+
+      revoke("new-user", :room_a, checked_at + 1)
+      revoke("new-user", :room_b, checked_at - 1)
+
+      {dropped_cids, tokens} =
+        [instance_id: instance_id]
+        |> prepared_test_conn_with_identities()
+        |> refresh_receipts("my-session", "new-user")
+
+      assert dropped_cids == ["cid-a"]
+      assert Map.keys(tokens) == ["cid-b"]
+    end
+
     test "drops what was withheld for longer than a kick is remembered", %{
       conn: conn,
       instance_id: instance_id
@@ -5436,14 +5614,12 @@ defmodule Hologram.Realtime.SSETest do
       assert resp_body == ""
     end
 
-    test "keeps a removed subscription the stream it takes over from holds" do
+    test "keeps a removed subscription that was made again on the stream it takes over from" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       checked_at = System.system_time(:millisecond)
       sub_key = {:room_a, "page"}
 
-      SubscriptionRegistry.attach_connection(instance_id, "test-session-id", nil, self(), [
-        {sub_key, nil}
-      ])
+      attach_stream_at(instance_id, "test-session-id", nil, checked_at + 1, [{sub_key, nil}])
 
       Tombstone.insert({{:instance, instance_id}, :room_a}, checked_at)
 

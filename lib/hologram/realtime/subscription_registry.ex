@@ -260,8 +260,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   the time of this attach, or `asked_at` for one handed over. One the prior entry
   already withheld keeps that time, and one that was unheard there (see
   `register_connection/2`) went silent when it was made. A binding of `user_id` that was
-  withheld delivers again, so the caller drops the ones revoked since that time first (see
-  `drop_revoked/2`): this process doesn't look at tombstones.
+  withheld delivers again, and any kept one can have missed a removal, so the caller drops the
+  removed ones first (see `drop_revoked/2`): this process doesn't look at tombstones.
 
   `checked_at` is the system time in milliseconds at which the handshake began to check the
   receipts behind the `validated_bindings`, or `nil` for now. They count as made then, as a
@@ -425,9 +425,9 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   the ones revoked with no stream acting on it (see `attach_connection/8` and
   `update_identity/4`), also because the message of the removal was lost.
 
-  They are given the way `timed_bindings_of/1`, `unwatched_bindings_of/1`,
-  `watched_bindings_of/1` or `withheld_bindings_of/1` returned them. A key bound anew since
-  then has another time, so it stays.
+  They are given the way `timed_bindings_of/1`, `watched_bindings_of/1` or
+  `withheld_bindings_of/1` returned them. A key bound anew since then has another time, so
+  it stays.
 
   Emits the zero-crossing `{:unsub, channel}` messages to the entry's `sse_pid`, which
   may not be the caller.
@@ -738,19 +738,6 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   end
 
   @doc """
-  Returns the withheld and the unheard bindings of the entry for `instance_id` (see
-  `unwatched_bindings/1`). Empty when no entry exists. Reads ETS directly to bypass the
-  registry's GenServer mailbox.
-  """
-  @spec unwatched_bindings_of(String.t()) :: timed_bindings
-  def unwatched_bindings_of(instance_id) do
-    case :ets.lookup(@table_name, instance_id) do
-      [{^instance_id, entry}] -> unwatched_bindings(entry)
-      [] -> %{}
-    end
-  end
-
-  @doc """
   Updates the `session_id` and `user_id` fields of the entry for the given
   `instance_id`. No-op when no entry exists, or when `sse_pid` isn't the connection
   that owns it. A superseded stream can still have an outdated change of user waiting
@@ -765,8 +752,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   `register_connection/2`). The bindings keep the times they were made. The time the
   entry's user became known is now when `user_id` is another user than before.
 
-  The caller first drops the ones revoked before the stream knew of the user (see
-  `drop_revoked/2`).
+  The caller first drops the ones whose removal the stream missed, also since it didn't know of
+  the user yet (see `drop_revoked/2`).
   """
   @spec update_identity(String.t(), pid, term | nil, term | nil) :: :ok
   def update_identity(instance_id, sse_pid, session_id, user_id) do
@@ -1302,10 +1289,9 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
     bindings = Map.merge(kept_bindings, added_bindings)
 
-    # One that was withheld or unheard before this attach keeps its time, since a revocation since
-    # then was missed as well, and one before then is older than the binding. Any other that was
-    # handed over counts from when the new stream asked for it, as the old one may not have acted on
-    # a revocation it got after the ask.
+    # One that was withheld or unheard before this attach keeps its time, as no stream was told of a
+    # kick since then. Any other that was handed over counts from when the new stream asked for it, as
+    # the old one may not have acted on a kick it got after the ask.
     prior_unwatched = if prior, do: unwatched_bindings(prior), else: %{}
     now = System.system_time(:millisecond)
     checked_at = given_checked_at || now

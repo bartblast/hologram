@@ -124,7 +124,8 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
   defp unheard_of(instance_id) do
     withheld_keys = withheld_keys_of(instance_id)
 
-    for {key, {_owner_id, _made_at, silent_from}} <- unwatched_bindings_of(instance_id),
+    for {key, {_owner_id, _made_at, silent_from}} <- timed_bindings_of(instance_id),
+        silent_from != nil,
         key not in withheld_keys,
         into: %{},
         do: {key, silent_from}
@@ -2088,7 +2089,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       attach_connection("test-instance-id", nil, nil, self(), [])
       replace_bindings("test-instance-id", [{:room_a, "page"}], "my-user")
 
-      revoked = unwatched_bindings_of("test-instance-id")
+      revoked = timed_bindings_of("test-instance-id")
 
       assert drop_revoked("test-instance-id", revoked) == [{:room_a, "page"}]
       assert bindings_of("test-instance-id") == %{}
@@ -3217,25 +3218,6 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
                {:room_a, "page"} => {"user-1", 1_000, 1_500},
                {:room_c, "page"} => {"user-2", 2_000, 2_000}
              }
-    end
-  end
-
-  describe "unwatched_bindings_of/1" do
-    test "returns the withheld and the unheard bindings of the entry" do
-      supersede("user-1", nil, [{{:room_a, "page"}, "user-1"}, {{:room_b, "page"}, nil}])
-      apply_deltas("test-instance-id", [{:room_c, "page"}], [], "user-2")
-      put_time_at("test-instance-id", :since, {:room_a, "page"}, 1_000)
-      put_time_at("test-instance-id", :withheld, {:room_a, "page"}, 1_500)
-      put_time_at("test-instance-id", :since, {:room_c, "page"}, 2_000)
-
-      assert unwatched_bindings_of("test-instance-id") == %{
-               {:room_a, "page"} => {"user-1", 1_000, 1_500},
-               {:room_c, "page"} => {"user-2", 2_000, 2_000}
-             }
-    end
-
-    test "returns an empty map when there is no entry" do
-      assert unwatched_bindings_of("test-instance-id") == %{}
     end
   end
 
