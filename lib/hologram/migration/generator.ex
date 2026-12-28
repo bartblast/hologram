@@ -1166,12 +1166,16 @@ defmodule Hologram.Migration.Generator do
   # the final model lets the create leave out, or give a nil, is written above it: the whole line,
   # or an added optional: true, with the rest of the change staying in place, so any backfill
   # still reads the old values. A to-one the create gives needs its new target above it, so there a
-  # retarget making it optional goes whole. The ops to go above are put in the plan's :lifted_ops.
-  # Lifting can empty a block, which can change the order of the others, and it can make a create
-  # below give a nil, so it repeats until there's nothing more to lift.
+  # retarget making it optional goes whole. So does the delete of a key, as the rows the create makes
+  # can repeat it, and a nil they hold counts as a value there. The ops to go above are put in the
+  # plan's :lifted_ops. Lifting can empty a block, which can change the order of the others, and it
+  # can make a create below give a nil, so it repeats until there's nothing more to lift.
   defp lift_requirements(plan, replayed, current_model) do
     models = {replayed, current_model}
-    lifted_members = for op <- Map.get(plan, :lifted_ops, []), do: {op.entity_type, op.name}
+
+    lifted_members =
+      for %{name: name} = op <- Map.get(plan, :lifted_ops, []), do: {op.entity_type, name}
+
     nil_members = lifted_optional_members(plan)
 
     lifts =
@@ -1192,14 +1196,21 @@ defmodule Hologram.Migration.Generator do
 
   # The members the rows made by a create can hold nil in, as a lift makes them optional above it.
   defp lifted_optional_members(plan) do
-    for op <- Map.get(plan, :lifted_ops, []),
-        op.changes[:optional] == true,
+    for %{changes: changes} = op <- Map.get(plan, :lifted_ops, []),
+        changes[:optional] == true,
         do: {op.entity_type, op.name}
   end
 
-  # The op with what lifting it makes of it and why, or nil when it stays in place. A retarget going
-  # up whole gets no reason, as no line is added for it. In a block asking a fill it isn't lifted for
-  # a create giving its to-one, since the block's own backfill can read through the old target.
+  # The op with what lifting it makes of it and why, or nil when it stays in place. A key delete or a
+  # retarget going up whole gets no reason, as no line is added for it. In a block asking a fill a
+  # retarget isn't lifted for a create giving its to-one, since the block's own backfill can read
+  # through the old target.
+  defp find_lift(%{op: :delete_unique}, [], _asks_fill?, _nil_members, _models), do: nil
+
+  defp find_lift(%{op: :delete_unique} = op, _creates, _asks_fill?, _nil_members, _models) do
+    {op, {op, []}, nil}
+  end
+
   defp find_lift(op, creates, asks_fill?, nil_members, models) do
     if not asks_fill? and retargets_to_optional?(op) and Enum.any?(creates, &gives?(&1, op)) do
       {op, {op, []}, nil}

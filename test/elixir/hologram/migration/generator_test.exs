@@ -1102,7 +1102,21 @@ defmodule Hologram.Migration.GeneratorTest do
              [lifted_boss, "    update_relationship :boss, type: MyApp.Depot\n  end\nend\n"]},
             {"losing an attribute in a unique key", "delete_key",
              "add_attribute :kind, :string\n  add_unique [:city, :kind]", [city], [],
-             [lifted_kind, "    delete_attribute :kind\n    delete_attribute :m\n  end\nend\n"]}
+             [
+               "  update_entity_type MyApp.Zone do\n    delete_unique [:city, :kind]\n\n" <>
+                 "    # The create(...) suggested below gives no value for the attribute :kind, so the " <>
+                 "attribute\n    # can't be required above it.\n" <>
+                 "    update_attribute :kind, optional: true\n  end\n\n" <>
+                 "  update_entity_type MyApp.Trip do\n",
+               "    delete_attribute :kind\n    delete_attribute :m\n  end\nend\n"
+             ]},
+            {"dropping a unique key of attributes that stay", "drop_key",
+             "add_attribute :state, :string, optional: true\n  add_unique [:city, :state]",
+             [city, {:state, :string, [optional: true]}], [],
+             [
+               "  update_entity_type MyApp.Zone do\n    delete_unique [:city, :state]\n  end\n\n" <>
+                 "  update_entity_type MyApp.Trip do\n"
+             ]}
           ] do
         {"an extract into a target #{label}, with one the other way", "extract_lifted_#{dir}",
          [create_city_trip, both_ways_zone.(member)],

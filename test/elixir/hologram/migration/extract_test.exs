@@ -2710,6 +2710,44 @@ defmodule Hologram.Migration.ExtractTest do
     end)
   end
 
+  # The lines a draft writes when the target loses an attribute in a unique key.
+  test "run/3, makes rows repeating a key deleted above the create",
+       %{scratch: scratch} = context do
+    zone = """
+    create_entity_type MyApp.Zone do
+      add_attribute :city, :string
+      add_attribute :kind, :string
+      add_unique [:city, :kind]
+    end
+    """
+
+    extract = """
+    update_entity_type MyApp.Zone do
+      delete_unique [:city, :kind]
+      update_attribute :kind, optional: true
+    end
+
+    update_entity_type MyApp.Trip do
+      add_relationship :zone, MyApp.Zone, optional: true, backfill: create(city: street)
+      delete_attribute :street
+    end
+
+    update_entity_type MyApp.Zone do
+      delete_attribute :kind
+    end
+    """
+
+    route(scratch, fn ->
+      {files, model} = compiled(context, [zone, extract])
+
+      insert_trip("a", street: "Main")
+      insert_trip("b", street: "Main")
+
+      assert run(files, model, @context) == :ok
+      assert rows("my_app_zone", ["city"], "city") == [["Main"], ["Main"]]
+    end)
+  end
+
   # The line a draft writes when the create links each row back through a to-one that gets its
   # target in the same file.
   test "run/3, links the rows made through a to-one retargeted to the source above the create",
