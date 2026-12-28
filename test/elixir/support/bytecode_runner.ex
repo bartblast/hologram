@@ -416,14 +416,17 @@ defmodule Hologram.Test.BytecodeRunner do
 
     js = declare_shared_names(own_js ++ other_js, MapSet.union(own_names, other_names))
 
-    """
-    {
-    #{register_atoms_js(body_atoms(own_js, own_names) ++ other_body_atoms)}
-    #{struct_fields_js([beam_file])}
-    #{other_struct_fields_js}
-    #{js}
-    }\
-    """
+    Enum.join(
+      [
+        "{",
+        register_atoms_js(body_atoms(own_js, own_names) ++ other_body_atoms),
+        struct_fields_js([beam_file]),
+        other_struct_fields_js,
+        js,
+        "}"
+      ],
+      "\n"
+    )
   end
 
   # The atoms that the function bodies of the modules name (see Hologram.Compiler.BodyAtoms). The
