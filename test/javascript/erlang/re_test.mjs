@@ -1303,6 +1303,7 @@ describe("Erlang_Re", () => {
         buildExported("ab", [Type.atom("bad")]),
         buildExported("ab", [Type.atom("global")]),
         buildExported("ab", [Type.atom("unicode"), Type.atom("never_utf")]),
+        buildExported("(*UTF)ab", [Type.atom("never_utf")]),
         Type.tuple(Type.tupleToArray(exported).with(2, Type.charlist("ab"))),
         Type.tuple(Type.tupleToArray(exported).with(3, Type.atom("bad"))),
       ];
@@ -1451,6 +1452,28 @@ describe("Erlang_Re", () => {
         assertNotExported(
           Type.tuple(Type.tupleToArray(exportPattern("a")).with(3, options)),
         );
+      });
+
+      it("raises ArgumentError on the never_utf option of a client-exported pattern in unicode mode", () => {
+        const neverUtf = Type.atom("never_utf");
+        const unicode = Type.atom("unicode");
+
+        const withOptions = (exported, options) =>
+          Type.tuple(Type.tupleToArray(exported).with(3, Type.list(options)));
+
+        assertNotExported(
+          withOptions(exportPattern("a", [unicode]), [unicode, neverUtf]),
+        );
+
+        assertNotExported(withOptions(exportPattern("(*UTF)a"), [neverUtf]));
+      });
+
+      it("imports a client-exported pattern with the never_utf option", () => {
+        const rePattern = importPattern(
+          exportPattern("a", [Type.atom("never_utf")]),
+        );
+
+        assertRePattern(rePattern, 0, 0, 0);
       });
 
       it("registers the pattern compiled by an earlier import of the same source and options", () => {
@@ -2431,6 +2454,61 @@ describe("Erlang_Re", () => {
       for (const [subject, pattern, opts] of calls) {
         assertMatchResult(run(subject, pattern, opts), [[0, 2]]);
       }
+    });
+
+    it("reads a list subject as UTF-8 bytes when only a UTF verb turns unicode mode on", () => {
+      const bytes = [Type.integer(0xc3), Type.integer(0xa9)];
+
+      const subjects = [
+        Type.list(bytes),
+        Type.list([Type.integer(0xc3), Bitstring.fromBytes([0xa9])]),
+        Type.improperList([Type.integer(0xc3), Bitstring.fromBytes([0xa9])]),
+      ];
+
+      const patterns = [
+        Type.bitstring("(*UTF)^.$"),
+        Type.bitstring("(*UTF8)^.$"),
+        compilePattern("(*UTF)^.$"),
+      ];
+
+      for (const subject of subjects) {
+        for (const pattern of patterns) {
+          assertMatchResult(run(subject, pattern), [[0, 2]]);
+
+          assertBoxedStrictEqual(
+            run(subject, pattern, [captureOption(Type.atom("all"), "binary")]),
+            matchTuple([Type.bitstring("é")]),
+          );
+        }
+      }
+
+      const pattern = Type.bitstring("(*UTF)a");
+
+      const subjectWithByteOrderMark = Type.list(
+        [0xef, 0xbb, 0xbf, 0x61].map((byte) => Type.integer(byte)),
+      );
+
+      assertMatchResult(run(subjectWithByteOrderMark, pattern), [[3, 1]]);
+
+      assertMatchResult(
+        run(Type.list([...bytes, Type.integer(0x61)]), pattern, [
+          offsetOption(2),
+        ]),
+        [[2, 1]],
+      );
+    });
+
+    it("reads a list subject as code points when a UTF verb is given with the unicode option", () => {
+      const subject = Type.list([Type.integer(0xe9)]);
+      const unicode = Type.atom("unicode");
+
+      assertMatchResult(run(subject, Type.bitstring("(*UTF)^.$"), [unicode]), [
+        [0, 2],
+      ]);
+
+      assertMatchResult(run(subject, compilePattern("(*UTF)^.$", [unicode])), [
+        [0, 2],
+      ]);
     });
 
     it("caseless unicode matches a literal across a folding class", () => {
@@ -4176,6 +4254,28 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("global reads a list subject as UTF-8 bytes when only a UTF verb turns unicode mode on", () => {
+      const bytes = Type.list([Type.integer(0xc3), Type.integer(0xa9)]);
+
+      for (const pattern of [
+        Type.bitstring("(*UTF)."),
+        compilePattern("(*UTF)."),
+      ]) {
+        assertBoxedStrictEqual(
+          run(bytes, pattern, [
+            Type.atom("global"),
+            captureOption(Type.atom("all"), "list"),
+          ]),
+          matchTuple([Type.list([bytes])]),
+        );
+      }
+
+      assertGlobalMatchResult(
+        run(bytes, Type.bitstring("(*UTF)x*"), [Type.atom("global")]),
+        [[[0, 0]], [[1, 0]], [[2, 0]]],
+      );
+    });
+
     it("global advances over a whole character with a UTF verb and the unicode option", () => {
       const result = run(Type.bitstring("é"), Type.bitstring("(*UTF)x*"), [
         Type.atom("global"),
@@ -4544,6 +4644,41 @@ describe("Erlang_Re", () => {
       ]);
 
       assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("global returns nomatch on offset beyond a subject that isn't valid UTF-8", () => {
+      const binary = Bitstring.fromBytes([0xe9]);
+      const list = Type.list([Type.integer(0xe9)]);
+      const unicode = Type.atom("unicode");
+
+      const calls = [
+        [list, Type.bitstring("(*UTF)."), []],
+        [list, compilePattern("(*UTF)."), []],
+        [binary, Type.bitstring("(*UTF)."), []],
+        [binary, compilePattern("(*UTF)."), []],
+        [binary, Type.bitstring("."), [unicode]],
+        [binary, compilePattern(".", [unicode]), []],
+      ];
+
+      for (const [subject, pattern, opts] of calls) {
+        const result = run(subject, pattern, [
+          Type.atom("global"),
+          offsetOption(5),
+          ...opts,
+        ]);
+
+        assert.deepEqual(result, Type.atom("nomatch"));
+      }
+    });
+
+    it("global matches at the end of a list subject with a UTF verb", () => {
+      const result = run(
+        Type.list([Type.integer(0xc3), Type.integer(0xa9)]),
+        Type.bitstring("(*UTF)x*"),
+        [Type.atom("global"), offsetOption(2)],
+      );
+
+      assertGlobalMatchResult(result, [[[2, 0]]]);
     });
 
     it("global returns nomatch on offset beyond the subject with an invalid capture list", () => {
@@ -6133,6 +6268,15 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("raises ArgumentError on an integer above 255 in a list subject with a compiled UTF verb pattern", () => {
+      const compiled = compilePattern("(*UTF).");
+      const subject = Type.list([Type.integer(300)]);
+
+      assertRunError(() => run(subject, compiled), 1, "not an iodata term");
+
+      assertPlainRunError(() => run(subject, compiled, [Type.atom("global")]));
+    });
+
     it("raises ArgumentError on parse error with an invalid UTF-8 subject in a global run with the unicode option", () => {
       assertRunError(
         () =>
@@ -6182,6 +6326,32 @@ describe("Erlang_Re", () => {
     it("raises plain ArgumentError on invalid UTF-8 subject with a UTF verb pattern", () => {
       assertPlainRunError(() =>
         run(Bitstring.fromBytes([255]), Type.bitstring("(*UTF)é")),
+      );
+    });
+
+    it("raises plain ArgumentError on a list subject that isn't valid UTF-8 with a UTF verb pattern", () => {
+      const subject = Type.list([Type.integer(0xe9)]);
+
+      for (const pattern of [
+        Type.bitstring("(*UTF)."),
+        compilePattern("(*UTF)."),
+      ]) {
+        assertPlainRunError(() => run(subject, pattern));
+        assertPlainRunError(() => run(subject, pattern, [Type.atom("global")]));
+      }
+    });
+
+    it("raises plain ArgumentError on invalid UTF-8 in a list subject in a global run with an offset beyond the subject and the unicode option", () => {
+      const subject = Type.list([Bitstring.fromBytes([0xe9])]);
+      const unicode = Type.atom("unicode");
+      const opts = [Type.atom("global"), offsetOption(5)];
+
+      assertPlainRunError(() =>
+        run(subject, Type.bitstring("."), [unicode, ...opts]),
+      );
+
+      assertPlainRunError(() =>
+        run(subject, compilePattern(".", [unicode]), opts),
       );
     });
 

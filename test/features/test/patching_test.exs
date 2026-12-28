@@ -1,7 +1,10 @@
 defmodule HologramFeatureTests.PatchingTest do
+  # async: false - the setup lowers Wallaby's max_wait_time for the whole node, and tests running
+  # beside these may need to wait longer.
+  #
   # TODO: make the tests async when it's possible to set Wallaby max_wait_time per assert_has/2 or refute_has/2 call,
   # or implement custom versions of assert_has/2 and refute_has/2 functions.
-  use HologramFeatureTests.TestCase, async: true
+  use HologramFeatureTests.TestCase, async: false
 
   alias HologramFeatureTests.Patching.Page1
   alias HologramFeatureTests.Patching.Page10

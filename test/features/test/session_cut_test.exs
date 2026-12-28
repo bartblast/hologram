@@ -1,30 +1,20 @@
 defmodule HologramFeatureTests.SessionCutTest do
-  # async: false - the test truncates the shared table and cuts every session on the node.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias Hologram.Sync.Sessions
   alias HologramFeatureTests.ActionWritesPage
   alias HologramFeatureTests.Entities.Todo
 
-  setup do
-    table = ~s("hologram_data"."#{Mapper.table_name(Todo)}")
-
-    {:ok, _result} = Connection.query("TRUNCATE #{table}", [])
-
-    :ok
-  end
-
-  # Polls until the node runs exactly one sync session other than the given one, and returns it. A
-  # cut session leaves the list when it ends, and the one after it joins once the browser is back.
+  # Polls until the test's database has exactly one sync session other than the given one, and
+  # returns it. A cut session leaves the list when it ends, and the one after it joins once the
+  # browser is back.
   defp await_one_session(other_than \\ nil, attempts_left \\ 100)
 
   defp await_one_session(other_than, 0) do
     flunk(
-      "the node never ran exactly one sync session other than #{inspect(other_than)}, " <>
-        "it runs #{inspect(Sessions.list())}"
+      "the database never had exactly one sync session other than #{inspect(other_than)}, " <>
+        "it has #{inspect(Sessions.list())}"
     )
   end
 
@@ -47,6 +37,9 @@ defmodule HologramFeatureTests.SessionCutTest do
   #
   # The reason given is a bare one, as the session's own cuts give it, so the wrap into a shutdown
   # is what this reads.
+  #
+  # The log holds what every process of the node logs, other running tests' included, so each entry
+  # is captured with the pid that logged it, and only the session's and its stream's are looked for.
   feature "ends a cut session's stream quietly, and the browser comes back to a new one", %{
     session: session
   } do
@@ -72,7 +65,7 @@ defmodule HologramFeatureTests.SessionCutTest do
     stream_ref = Process.monitor(stream)
 
     {reason, log} =
-      ExUnit.CaptureLog.with_log(fn ->
+      ExUnit.CaptureLog.with_log([format: "$metadata$message\n", metadata: [:pid]], fn ->
         :ok = Sessions.cut_all(:client_stalled)
 
         assert_receive {:DOWN, ^session_ref, :process, ^cut_session, reason}, 1_000
@@ -81,7 +74,10 @@ defmodule HologramFeatureTests.SessionCutTest do
         reason
       end)
 
-    refute log =~ "terminating"
+    for pid <- [cut_session, stream] do
+      refute log =~ "pid=#{:erlang.pid_to_list(pid)}"
+    end
+
     assert reason == {:shutdown, :client_stalled}
 
     await_one_session(cut_session)

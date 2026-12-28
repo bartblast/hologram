@@ -3,7 +3,9 @@ defmodule Hologram.CompilerTest do
   use Hologram.DB
 
   import Hologram.Compiler
-  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_beam: 2, run_js: 4]
+
+  import Hologram.Test.BytecodeRunner,
+    only: [compile_erlang: 1, import_url: 1, run_beam: 2, run_js: 4]
 
   require Hologram.NativeRecord
 
@@ -345,6 +347,31 @@ defmodule Hologram.CompilerTest do
     build_sync_constants(reach_by_page, module_info_plt, [])
   end
 
+  # The struct types the JavaScript sources build, as {file, type} with the type as the source spells
+  # it, a string literal or a variable: the first arg of the functions that build or raise a struct,
+  # and the type in a __struct__ pair written out. It doesn't see a call without a dot before the
+  # function's name, or a struct put together in another way.
+  defp list_built_struct_types do
+    call_regex =
+      ~r/\.#?(?:struct|errorStruct|exceptionStruct|raiseError|raiseFieldBearingError)\(\s*("[^"]*"(?=\s*[,)])|[^,)]+)/
+
+    pair_regex =
+      ~r/\[\s*Type\.atom\("__struct__"\),\s*(?:Type\.alias\(\s*([^)]+?)\s*\)|([^\]]+?)),?\s*\]/
+
+    @js_dir
+    |> Path.join("**/*.mjs")
+    |> Path.wildcard()
+    |> Enum.flat_map(fn path ->
+      source = File.read!(path)
+
+      for regex <- [call_regex, pair_regex],
+          [_match | captures] <- Regex.scan(regex, source) do
+        {Path.relative_to(path, @js_dir), List.last(captures)}
+      end
+    end)
+    |> Enum.sort()
+  end
+
   # Names the pages checking permissions as the compile task does, with the reach through protocol
   # implementations listed.
   defp list_checking_pages(page_modules, call_graph) do
@@ -366,6 +393,19 @@ defmodule Hologram.CompilerTest do
         reads_session_user?: reads_session_user?
       }
     }
+  end
+
+  # The field names of the struct types the given script registers, by type.
+  defp registered_struct_fields(js) do
+    [[_statement, entries]] = Regex.scan(~r/ERTS\.registerStructFields\((\{.*?\})\);/, js)
+
+    Jason.decode!(entries)
+  end
+
+  defp struct_fields(module) do
+    [_first | _rest] = field_infos = module.__info__(:struct)
+
+    Enum.map(field_infos, &Atom.to_string(&1.field))
   end
 
   # The names the given script registers as atoms.
@@ -1231,6 +1271,19 @@ defmodule Hologram.CompilerTest do
       refute result =~ "defineNotImplementedErlangFunction"
     end
 
+    test "registers the field names of the struct types it defines", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir]
+      render = fn mfas -> build_page_js(mfas, ir_plt, @mfa_sets, opts) end
+
+      registration = ~s/ERTS.registerStructFields({"Range": ["first", "last", "step"]});/
+
+      assert render.([{Range, :__struct__, 0}]) =~ registration
+      refute render.([{Range, :__struct__, 1}]) =~ "registerStructFields"
+    end
+
     test "registers the atoms of its function bodies when it looks up atoms", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
@@ -1844,7 +1897,28 @@ defmodule Hologram.CompilerTest do
   end
 
   test "build_bundle_pages_graph!/1", %{ir_plt: ir_plt} do
+    test_pid = self()
+
+    # A process can't be its own tracer.
+    tracer =
+      spawn_link(fn ->
+        receive do
+          {:trace, _pid, :call, {_module, _function, args}} -> send(test_pid, {:rules_args, args})
+        end
+      end)
+
+    traced_mfa = {CallGraph, :list_chunk_mfas_with_off_rules, 5}
+    :erlang.trace_pattern(traced_mfa, true, [:global])
+    :erlang.trace(self(), true, [:call, {:tracer, tracer}])
+
+    on_exit(fn -> :erlang.trace_pattern(traced_mfa, false, [:global]) end)
+
     {call_graph, gate} = build_bundle_pages_graph!(ir_plt)
+
+    # The rules are read from the code of the types and of the exception callbacks, as in the build.
+    assert_receive {:rules_args, [_call_graph, _pages, entries_by_key, _protocols, _runtime_mfas]}
+    assert Map.has_key?(entries_by_key, KeyError)
+    assert Map.has_key?(entries_by_key, {:exception, KeyError})
 
     page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
     assert CallGraph.has_vertex?(call_graph, {page, :template, 0})
@@ -2107,6 +2181,18 @@ defmodule Hologram.CompilerTest do
                  Hologram.Entity,
                  Hologram.Job,
                  Hologram.Query.Stage
+               ],
+               struct_modules: [
+                 Date,
+                 DateTime,
+                 Hologram.AccessDeniedError,
+                 Hologram.Entity.Metadata,
+                 Hologram.Entity.NotIncluded,
+                 Hologram.Entity.ServerOnly,
+                 Hologram.Query,
+                 Hologram.WriteBatchTooLargeError,
+                 Hologram.WriteError,
+                 Time
                ]
              },
              scheduler: %{
@@ -2114,7 +2200,8 @@ defmodule Hologram.CompilerTest do
                file: "erts/scheduler.mjs",
                handle: "scheduler",
                owner: "ERTS",
-               ported_modules: []
+               ported_modules: [],
+               struct_modules: []
              }
            ]
   end
@@ -3438,6 +3525,41 @@ defmodule Hologram.CompilerTest do
       relationship :board, BigIntegerBoard, optional: true
 
       allow :read
+    end
+
+    @tag :tmp_dir
+    test "renders a model that gives the client an entity type's field names in the server's order",
+         %{tmp_dir: tmp_dir} do
+      put_derived_definitions([Entity32, Entity33])
+
+      # The first has an inverse, the second a to-one relationship, and both have derived fields.
+      entity_types = [Entity32, Entity33]
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new(entity_types)}
+
+      data_layer_url = import_url("assets/js/data_layer.mjs")
+
+      setup_js = """
+      const {default: DataLayer} = await import("#{data_layer_url}");
+      #{build_sync_constants_js(sync_constants)}
+      DataLayer.defineManuallyPortedFunctions();
+      """
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_entity_field_names).
+        -export([run/1]).
+        run(X) -> X.
+        """)
+
+      calls =
+        for type <- entity_types do
+          type_js = "Type.alias(#{inspect(inspect(type))})"
+          {:run, [{:js, ~s/Type.bitstring(ERTS.structFieldNames(#{type_js}).join(","))/}]}
+        end
+
+      expected = Enum.map(entity_types, &{:ok, Enum.join(struct_fields(&1), ",")})
+
+      assert run_js(caller, calls, tmp_dir, setup_js: setup_js) == expected
     end
 
     test "marks a big integer literal wherever a rule or a derived field holds one" do
@@ -5164,6 +5286,19 @@ defmodule Hologram.CompilerTest do
       refute String.contains?(result, "defineAsyncErlangFunction")
     end
 
+    test "registers the field names of the struct types it defines", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir]
+      render = fn mfas -> build_chunk_js(mfas, ir_plt, @mfa_sets, opts) end
+
+      registration = ~s/ERTS.registerStructFields({"Range": ["first", "last", "step"]});/
+
+      assert render.([{Range, :__struct__, 0}]) =~ registration
+      refute render.([{Range, :__struct__, 1}]) =~ "registerStructFields"
+    end
+
     test "registers the atoms of its function bodies", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
@@ -6851,6 +6986,66 @@ defmodule Hologram.CompilerTest do
                {:type, DateTime} => ["BBBBBBBB"],
                {:type, Time} => ["CCCCCCCC"]
              }
+    end
+
+    test "adds only the callbacks' own items for the chunks of exception callbacks",
+         %{
+           bundle_infos_by_signature: bundle_infos_by_signature,
+           opts: opts
+         } do
+      bundle_infos_with_callbacks =
+        Map.merge(bundle_infos_by_signature, %{
+          MapSet.new([{:blame, KeyError}]) => %{bundle_name: "chunk", digest: "DDDDDDDD"},
+          MapSet.new([{:blame, KeyError}, {:exception, KeyError}]) => %{
+            bundle_name: "chunk",
+            digest: "EEEEEEEE"
+          }
+        })
+
+      build_items = fn bundle_infos ->
+        {plt, _dump_path} =
+          build_chunk_registry_plt(bundle_infos, %{MyPage1 => [Date]}, [Time], opts)
+
+        plt
+        |> PLT.get_all()
+        |> Map.delete(:chunks_digest)
+      end
+
+      expected =
+        bundle_infos_by_signature
+        |> build_items.()
+        |> Map.merge(%{
+          {:blame, KeyError} => ["DDDDDDDD", "EEEEEEEE"],
+          {:exception, KeyError} => ["EEEEEEEE"]
+        })
+
+      assert build_items.(bundle_infos_with_callbacks) == expected
+    end
+
+    test "gives an exception callback the scripts its chunks need", %{
+      bundle_infos_with_regex: bundle_infos_with_regex,
+      bundle_infos_with_runtime_atoms: bundle_infos_with_runtime_atoms,
+      opts: opts
+    } do
+      bundle_infos =
+        bundle_infos_with_regex
+        |> Map.merge(bundle_infos_with_runtime_atoms)
+        |> Map.merge(%{
+          MapSet.new([KeyError]) => %{bundle_name: "chunk", digest: "IIIIIIII"},
+          MapSet.new([{:blame, KeyError}]) => %{bundle_name: "chunk", digest: "GGGGGGGG"},
+          MapSet.new([{:exception, KeyError}]) => %{bundle_name: "chunk", digest: "HHHHHHHH"}
+        })
+
+      script_opts = [
+        atom_lookup_types: [{:blame, KeyError}],
+        pattern_making_types: %{{:exception, KeyError} => [:regex_engine]}
+      ]
+
+      {plt, _dump_path} = build_chunk_registry_plt(bundle_infos, %{}, [], opts ++ script_opts)
+
+      assert PLT.get!(plt, {:blame, KeyError}) == ["FFFFFFFF", "GGGGGGGG"]
+      assert PLT.get!(plt, {:exception, KeyError}) == ["EEEEEEEE", "HHHHHHHH"]
+      assert PLT.get!(plt, {:type, KeyError}) == ["IIIIIIII"]
     end
 
     test "gives a page the regex engine's chunk when its code makes a regex pattern", %{
@@ -8766,6 +8961,133 @@ defmodule Hologram.CompilerTest do
              )
     end
 
+    test "registers the field names of the struct types it defines", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir, subsystems: [:data_layer]]
+      render = fn mfas -> build_runtime_js(mfas, ir_plt, @mfa_sets, [], opts) end
+
+      fields_with_struct =
+        [{Date.Range, :__struct__, 0}]
+        |> render.()
+        |> registered_struct_fields()
+
+      fields_without_struct =
+        [{Date.Range, :__struct__, 1}]
+        |> render.()
+        |> registered_struct_fields()
+
+      assert fields_with_struct["Date.Range"] == struct_fields(Date.Range)
+      refute Map.has_key?(fields_without_struct, "Date.Range")
+    end
+
+    test "registers the field names of the struct types the runtime builds itself", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      render = fn subsystems ->
+        build_runtime_js([], ir_plt, @mfa_sets, [],
+          erlang_info_plt: erlang_info_plt,
+          js_dir: @js_dir,
+          subsystems: subsystems
+        )
+      end
+
+      without_data_layer = registered_struct_fields(render.([]))
+      with_data_layer = registered_struct_fields(render.([:data_layer]))
+
+      assert without_data_layer["Range"] == ["first", "last", "step"]
+      assert without_data_layer["ArgumentError"] == ["__exception__", "message"]
+      assert without_data_layer["Hologram.Component"] == struct_fields(Hologram.Component)
+
+      data_layer_types =
+        optional_runtime_subsystems()
+        |> get_in([:data_layer, :struct_modules])
+        |> Map.new(&{Reflection.module_name(&1), struct_fields(&1)})
+
+      assert with_data_layer == Map.merge(without_data_layer, data_layer_types)
+
+      assert without_data_layer
+             |> Map.take(Map.keys(data_layer_types))
+             |> Enum.empty?()
+    end
+
+    test "registers the field names of a struct type it defines and builds itself once", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      js =
+        build_runtime_js([{Range, :__struct__, 0}], ir_plt, @mfa_sets, [],
+          erlang_info_plt: erlang_info_plt,
+          js_dir: @js_dir,
+          subsystems: []
+        )
+
+      assert length(String.split(js, ~s/"Range": ["first", "last", "step"]/)) == 2
+    end
+
+    # Fails when the JavaScript sources build a struct type that is missing from
+    # @runtime_struct_modules or the subsystem's :struct_modules in Hologram.Compiler.
+    test "registers the field names of every struct type the JavaScript sources build", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      [always_registered, registered_with_data_layer] =
+        for subsystems <- [[], [:data_layer]] do
+          []
+          |> build_runtime_js(ir_plt, @mfa_sets, [],
+            erlang_info_plt: erlang_info_plt,
+            js_dir: @js_dir,
+            subsystems: subsystems
+          )
+          |> registered_struct_fields()
+        end
+
+      {literal, computed} =
+        Enum.split_with(list_built_struct_types(), fn {_file, type} ->
+          type =~ ~r/^"[^"]*"$/
+        end)
+
+      # So that a scan that finds nothing can't pass.
+      assert {"type.mjs", ~s/"Range"/} in literal
+      assert {"interpreter.mjs", ~s/"MatchError"/} in literal
+      assert {"errors/boxed_error.mjs", ~s/"BadMapError"/} in literal
+      assert {"model.mjs", ~s/"Date"/} in literal
+
+      missing =
+        Enum.reject(literal, fn {file, type} ->
+          registered =
+            if file in @data_layer_js_files,
+              do: registered_with_data_layer,
+              else: always_registered
+
+          Map.has_key?(registered, Jason.decode!(type))
+        end)
+
+      assert missing == []
+
+      # The places that take the type from a variable, which the scan can't check. Before adding one
+      # here, make sure that every type it can get is registered.
+      assert computed == [
+               # The entity type of a gate check, whose field names come from the model.
+               {"elixir/hologram/auth.mjs", "entityType"},
+               {"elixir/hologram/auth.mjs", "entityType"},
+               {"elixir/hologram/auth.mjs", "entityType"},
+               # buildStruct(), which builds entities.
+               {"elixir/hologram/entity.mjs", "entityType"},
+               # #exceptionStruct(), whose calls are scanned.
+               {"errors/boxed_error.mjs", "aliasStr"},
+               # raiseError() and #raiseFieldBearingError(), whose calls are scanned.
+               {"interpreter.mjs", "aliasStr"},
+               {"interpreter.mjs", "aliasStr"},
+               # Model.box(), which builds entities.
+               {"model.mjs", "type"},
+               # Type.errorStruct(), whose calls are scanned.
+               {"type.mjs", "aliasStr"}
+             ]
+    end
+
     test "injects the versions of the applications the frames name", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt,
@@ -10347,6 +10669,14 @@ defmodule Hologram.CompilerTest do
     test "is the same whatever order the types were put in" do
       assert chunk_signature_digest(MapSet.new([Time, Date])) ==
                chunk_signature_digest(MapSet.new([Date, Time]))
+    end
+
+    test "tells the callbacks of an exception from each other and from its type" do
+      digests =
+        for key <- [KeyError, {:blame, KeyError}, {:exception, KeyError}],
+            do: chunk_signature_digest(MapSet.new([key]))
+
+      assert digests == ["ff571cfc", "bd9e1f68", "a012a69c"]
     end
   end
 
@@ -11956,6 +12286,21 @@ defmodule Hologram.CompilerTest do
              }
     end
 
+    test "groups the MFAs of exception callbacks" do
+      mfas_by_callback = %{
+        {:blame, KeyError} => [{KeyError, :blame, 2}, {Module18, :my_fun, 0}],
+        {:exception, KeyError} => [{KeyError, :exception, 1}, {Module18, :my_fun, 0}]
+      }
+
+      assert group_mfas_by_signature(mfas_by_callback) == %{
+               MapSet.new([{:blame, KeyError}]) => [{KeyError, :blame, 2}],
+               MapSet.new([{:blame, KeyError}, {:exception, KeyError}]) => [
+                 {Module18, :my_fun, 0}
+               ],
+               MapSet.new([{:exception, KeyError}]) => [{KeyError, :exception, 1}]
+             }
+    end
+
     test "returns an empty map for no types" do
       assert group_mfas_by_signature(%{}) == %{}
     end
@@ -13553,6 +13898,16 @@ defmodule Hologram.CompilerTest do
       assert list_atom_lookup_types(mfas_by_signature) == [Date, Time, Version]
     end
 
+    test "lists the exception callbacks whose chunk looks up atoms" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{Module18, :my_fun, 0}],
+        MapSet.new([{:blame, KeyError}]) => [{Module18, :my_fun, 0}],
+        MapSet.new([{:exception, KeyError}]) => [{:erlang, :_existing_atom, 1}]
+      }
+
+      assert list_atom_lookup_types(mfas_by_signature) == [{:exception, KeyError}]
+    end
+
     test "lists none when no chunk looks up atoms" do
       assert list_atom_lookup_types(%{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}) == []
     end
@@ -14353,6 +14708,19 @@ defmodule Hologram.CompilerTest do
                Date => [:regex_engine],
                Time => [:regex_compiler, :regex_engine],
                Version => [:regex_compiler, :regex_engine]
+             }
+    end
+
+    test "gives an exception callback the scripts its chunk needs", %{
+      pattern_makers: pattern_makers
+    } do
+      mfas_by_signature = %{
+        MapSet.new([{:blame, KeyError}]) => [{Module18, :my_fun, 0}],
+        MapSet.new([{:exception, KeyError}]) => [{Module1, :my_fun, 0}]
+      }
+
+      assert list_pattern_making_types(mfas_by_signature, pattern_makers) == %{
+               {:exception, KeyError} => [:regex_engine]
              }
     end
 
@@ -16247,6 +16615,22 @@ defmodule Hologram.CompilerTest do
 
       assert remove_data_model_bundles(static_dir) == true
       assert File.ls!(static_dir) == []
+    end
+  end
+
+  describe "render_manually_ported_clause_heads/2" do
+    test "leaves out a private function with the name of a port", %{ir_plt: ir_plt} do
+      js = render_manually_ported_clause_heads(ir_plt, [])
+
+      assert String.contains?(
+               js,
+               ~s/Interpreter.defineFunctionClauseHeads("Inspect.Algebra", "format", 2, "public"/
+             )
+
+      refute String.contains?(
+               js,
+               ~s/Interpreter.defineFunctionClauseHeads("Inspect.Algebra", "format", 4/
+             )
     end
   end
 

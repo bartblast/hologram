@@ -269,6 +269,18 @@ defmodule Hologram.Compiler.FixedOptionsTest do
   end
 
   describe "call_signs/4, calls by name that can't be of a guarded function" do
+    test "in Ecto.Type.format/1" do
+      from = {Ecto.Type, :format, 1}
+
+      assert call_signs(from, :unknown, {:fixed, :format}, [:unknown]) == []
+
+      assert call_signs({Ecto.Type, :format, 2}, :unknown, {:fixed, :format}, [:unknown]) ==
+               [option_by_name: :pretty_print]
+
+      # A call with the module written out still counts.
+      assert fixed_call_signs({:io, :format, 1}, [:unknown], from) == [option: :pretty_print]
+    end
+
     test "in file:write/2" do
       args = [:unknown, :unknown]
 

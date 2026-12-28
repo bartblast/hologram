@@ -1499,6 +1499,28 @@ defmodule Hologram.EntityTest do
         new(Module32, message_count: 3)
       end
     end
+
+    test "raises on an undeclared field" do
+      error = assert_raise KeyError, "key :zzz not found", fn -> new(Module2, %{zzz: 1}) end
+
+      assert error.key == :zzz
+      assert error.term == nil
+    end
+
+    test "raises for a key that isn't an atom" do
+      error = assert_raise KeyError, fn -> new(Module2, %{"c" => "text_1"}) end
+
+      assert error.key == "c"
+    end
+
+    # A map holds an integer key before an atom one.
+    test "names the undeclared field a map of the values holds first" do
+      for values <- [%{:zzz => 1, 7 => 2}, [{:zzz, 1}, {7, 2}], [{7, 2}, {:zzz, 1}]] do
+        error = assert_raise KeyError, fn -> new(Module2, values) end
+
+        assert error.key == 7
+      end
+    end
   end
 
   describe "path_target/2" do

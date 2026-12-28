@@ -5,6 +5,7 @@ defmodule Hologram.Test.Fixtures.WriteBatch.Module14 do
   use Hologram.Entity
 
   attribute :code, :string, optional: true, unique: true
+  attribute :due_on, :date, optional: true, unique: true
   attribute :hidden, :boolean, default: false
   attribute :name, :string, optional: true
 

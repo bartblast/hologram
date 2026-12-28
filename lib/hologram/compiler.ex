@@ -126,12 +126,13 @@ defmodule Hologram.Compiler do
   @struct_key_ir %IR.AtomType{value: :__struct__}
 
   # The hand-written runtime modules a build ships only when it needs them, each with its file under
-  # the js dir, its class, the handle the runtime reads it through, the class that owns the handle
-  # and the Elixir modules whose manually ported functions it defines. The handle is a public static
-  # of its owner, null when the module is not shipped: the runtime calls the data layer's through
-  # `?.` and gets the scheduler's from Interpreter.scheduler(), which throws when it is null. The
-  # bundler only follows imports, so a module no other runtime module imports is left out of a
-  # bundle whose entry file does not import it either.
+  # the js dir, its class, the handle the runtime reads it through, the class that owns the handle,
+  # the Elixir modules whose manually ported functions it defines and the struct types it builds
+  # itself (see @runtime_struct_modules). The handle is a public static of its owner, null when the
+  # module is not shipped: the runtime calls the data layer's through `?.` and gets the scheduler's
+  # from Interpreter.scheduler(), which throws when it is null. The bundler only follows imports, so
+  # a module no other runtime module imports is left out of a bundle whose entry file does not import
+  # it either.
   @optional_runtime_subsystems [
     data_layer: %{
       class: "DataLayer",
@@ -144,6 +145,18 @@ defmodule Hologram.Compiler do
         Hologram.Entity,
         Hologram.Job,
         Hologram.Query.Stage
+      ],
+      struct_modules: [
+        Date,
+        DateTime,
+        Hologram.AccessDeniedError,
+        Hologram.Entity.Metadata,
+        Hologram.Entity.NotIncluded,
+        Hologram.Entity.ServerOnly,
+        Hologram.Query,
+        Hologram.WriteBatchTooLargeError,
+        Hologram.WriteError,
+        Time
       ]
     },
     scheduler: %{
@@ -151,8 +164,40 @@ defmodule Hologram.Compiler do
       file: "erts/scheduler.mjs",
       handle: "scheduler",
       owner: "ERTS",
-      ported_modules: []
+      ported_modules: [],
+      struct_modules: []
     }
+  ]
+
+  # The struct types the hand-written runtime modules build themselves whose field names every
+  # runtime script registers, since it can be that no script the page loads defines their
+  # __struct__/0. KeyError is here for the {:badkey, key} reasons the runtime modules raise, which
+  # become that struct when rescued. The types that only an optional subsystem builds are in its
+  # :struct_modules, except for Regex, which is here.
+  @runtime_struct_modules [
+    ArgumentError,
+    BadArityError,
+    BadFunctionError,
+    BadMapError,
+    CaseClauseError,
+    FunctionClauseError,
+    Hologram.AssetNotFoundError,
+    Hologram.Component,
+    Hologram.Component.Action,
+    Hologram.Component.Command,
+    Hologram.Component.Metadata,
+    Hologram.Component.NotComputed,
+    Hologram.File,
+    Hologram.JS.NativeValue,
+    Hologram.MisuseError,
+    Hologram.PropError,
+    Hologram.StateError,
+    KeyError,
+    MatchError,
+    Range,
+    Regex,
+    Task,
+    UndefinedFunctionError
   ]
 
   @typedoc """
@@ -499,11 +544,11 @@ defmodule Hologram.Compiler do
       runtime: CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
     }
 
-    {_mfas_by_type, off_rules} =
+    {_mfas_by_key, off_rules} =
       CallGraph.list_chunk_mfas_with_off_rules(
         call_graph,
         pages,
-        chunk_reach.entries_by_type,
+        Map.merge(chunk_reach.entries_by_type, chunk_reach.entries_by_callback),
         chunk_reach.client_protocols,
         runtime_mfas
       )
@@ -551,8 +596,8 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the optional runtime subsystems: the hand-written runtime modules a build ships only when
   it needs them, by key, each with its file under the js dir, its class, the name of the
-  static the runtime reads it through, the runtime class that owns the static and the Elixir
-  modules whose manually ported functions it defines.
+  static the runtime reads it through, the runtime class that owns the static, the Elixir modules
+  whose manually ported functions it defines and the struct types it builds itself.
   """
   @spec optional_runtime_subsystems() ::
           keyword(%{
@@ -560,7 +605,8 @@ defmodule Hologram.Compiler do
             file: String.t(),
             handle: String.t(),
             owner: String.t(),
-            ported_modules: [module]
+            ported_modules: [module],
+            struct_modules: [module]
           })
   def optional_runtime_subsystems, do: @optional_runtime_subsystems
 
@@ -662,7 +708,8 @@ defmodule Hologram.Compiler do
   @doc """
   Builds JavaScript code for a chunk: a script holding the given MFAs, which are the code a set of
   struct types shares, of their struct functions, an exception type's `message/1` and their
-  protocol implementations (see `group_mfas_by_signature/1`).
+  protocol implementations, or the code a set of exception callbacks shares (see
+  `group_mfas_by_signature/1`).
 
   The script does not define its functions when it runs: it leaves them, with its own digest, for
   the runtime to define, and announces itself with a `hologram:scriptLoaded` event (see
@@ -702,8 +749,8 @@ defmodule Hologram.Compiler do
   @doc """
   Grows the call graph until it holds the code of every chunk (see `CallGraph.build_chunk_reach/4`),
   building the IR of each Elixir module the walk asks for into the IR PLT first, and returns what
-  that walk returns: the chunks' entry vertices by type, the client protocols, the modules built and
-  what it reached.
+  that walk returns: the chunks' entry vertices by type and by exception callback, the client protocols,
+  the modules built and what it reached.
   Those modules are ones the graph's module info PLT holds, so each has a beam to build IR from.
   Erlang modules are built as in `build_reach!/2`.
   """
@@ -728,6 +775,12 @@ defmodule Hologram.Compiler do
       too, since the client runs the regexes the server sends it. They come parsed, so it doesn't
       need the regex compiler's.
 
+    * `{:exception, type}` and `{:blame, type}` - the digests of the chunks the `exception/1` or the
+      `blame/2` of an exception type needs besides the type's own, sorted, with the regex chunks and
+      the chunk of the runtime's atoms as for a type. They leave out what the type's own chunks hold,
+      so whoever loads them must load the type's too. A callback no chunk's signature holds has no
+      entry, and no page preloads a chunk made for callbacks.
+
     * `{:page, page}` - the digests of the chunks a page preloads, sorted: the ones its own types
       need and the ones the given shared types need. A page that preloads none has an empty list.
       `Regex` among those types doesn't bring the engine: a page's code can name it, to match on
@@ -746,13 +799,13 @@ defmodule Hologram.Compiler do
   `CallGraph.list_page_reach/5`) and the types every page needs: the struct types the
   runtime's code names (see `CallGraph.runtime_analysis/1`), the ones whose implementations run
   on synced rows (see `merge_held_chunks/2`) and the regex scripts every page needs (see
-  `list_shared_regex_scripts/3`). The types whose chunks make regex patterns are the
+  `list_shared_regex_scripts/3`). The types and callbacks whose chunks make regex patterns are the
   `:pattern_making_types` opt, each with the regex scripts it needs (see
   `list_pattern_making_types/2`), and the ones whose chunks look up atoms are the
   `:atom_lookup_types` opt (see `list_atom_lookup_types/1`).
   """
   @spec build_chunk_registry_plt(
-          %{MapSet.t(module) => map},
+          %{CallGraph.chunk_signature() => map},
           %{module => [module]},
           Enumerable.t(module),
           T.opts()
@@ -763,24 +816,24 @@ defmodule Hologram.Compiler do
         shared_types,
         opts
       ) do
-    atom_scripts_by_type = Map.new(opts[:atom_lookup_types] || [], &{&1, [:runtime_atoms]})
+    atom_scripts_by_key = Map.new(opts[:atom_lookup_types] || [], &{&1, [:runtime_atoms]})
 
-    digests_by_type =
+    digests_by_key =
       bundle_infos_by_signature
       |> Enum.flat_map(fn {signature, bundle_info} ->
         Enum.map(signature, &{&1, bundle_info.digest})
       end)
       |> Enum.sort()
-      |> Enum.group_by(fn {type, _digest} -> type end, fn {_type, digest} -> digest end)
+      |> Enum.group_by(fn {key, _digest} -> key end, fn {_key, digest} -> digest end)
       |> put_script_digests(opts[:pattern_making_types] || %{})
-      |> put_script_digests(atom_scripts_by_type)
+      |> put_script_digests(atom_scripts_by_key)
 
     page_items =
       Enum.map(chunk_types_by_page, fn {page, types} ->
         digests =
           types
           |> Enum.concat(shared_types)
-          |> Enum.flat_map(&Map.get(digests_by_type, &1, []))
+          |> Enum.flat_map(&Map.get(digests_by_key, &1, []))
           |> Enum.uniq()
           |> Enum.sort()
 
@@ -789,10 +842,13 @@ defmodule Hologram.Compiler do
 
     # After the page items, which Regex must not bring the engine to: the runtime's code names it,
     # so every page would preload the engine.
-    type_items =
-      digests_by_type
+    chunk_items =
+      digests_by_key
       |> put_regex_digests()
-      |> Enum.map(fn {type, digests} -> {{:type, type}, digests} end)
+      |> Enum.map(fn
+        {{_callback, _type} = key, digests} -> {key, digests}
+        {type, digests} -> {{:type, type}, digests}
+      end)
 
     chunks_digest =
       bundle_infos_by_signature
@@ -803,7 +859,7 @@ defmodule Hologram.Compiler do
       |> Enum.join(",")
       |> CryptographicUtils.short_digest(16)
 
-    items = [{:chunks_digest, chunks_digest} | type_items ++ page_items]
+    items = [{:chunks_digest, chunks_digest} | chunk_items ++ page_items]
 
     chunk_registry_plt = PLT.start(items: items, supervisor: opts[:supervisor])
 
@@ -1476,8 +1532,9 @@ defmodule Hologram.Compiler do
       it; the modules it does not hold are read from the loaded modules (default: none).
     * `:subsystems` - the keys of the optional runtime subsystems the build ships (see
       `optional_runtime_subsystems/0`), each rendered as an import, a handle the runtime reads it
-      through and the clause heads of the functions it ports (required). Raises `ArgumentError` for
-      a key that is not an optional runtime subsystem.
+      through, the clause heads of the functions it ports and the field names of the struct types it
+      builds itself (required). Raises `ArgumentError` for a key that is not an optional runtime
+      subsystem.
   """
   @spec build_runtime_js(
           list(mfa),
@@ -1535,6 +1592,14 @@ defmodule Hologram.Compiler do
       |> render_module_metadata_registration(ir_plt, opts[:module_metadata])
       |> render_block()
 
+    hand_built_struct_modules =
+      @runtime_struct_modules ++ Enum.flat_map(subsystems, & &1.struct_modules)
+
+    struct_fields_registration =
+      runtime_mfas
+      |> render_struct_fields_registration(hand_built_struct_modules)
+      |> render_block()
+
     manually_ported_clause_heads =
       ir_plt
       |> render_manually_ported_clause_heads(subsystems)
@@ -1568,7 +1633,7 @@ defmodule Hologram.Compiler do
 
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
 
-    ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};#{module_metadata_registration}#{js_bindings_registration_call}#{subsystem_handles}#{defs}#{atom_list}
+    ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};#{module_metadata_registration}#{struct_fields_registration}#{js_bindings_registration_call}#{subsystem_handles}#{defs}#{atom_list}
 
     Hologram.run();
 
@@ -1634,13 +1699,14 @@ defmodule Hologram.Compiler do
   bundles share a bundle name, and the name says which page a file is for. An entry name that is a
   string names the build only, its output dir under the `:tmp_dir` opt, which keeps the entries of
   a shared bundle name apart while they are bundled at once: the chunks' files are named by the
-  bundle name and the hash alone, since no two chunks have the same content. The returned digest is
-  the hash. Next to the bundle goes its gzip copy, `<bundle_name>-<hash>.js.gz` (see
-  `gzip_path/1`).
+  bundle name and the hash alone. Two chunks can hold the same functions, one for struct types and one
+  for exception callbacks, but no two get the same hash: it covers the source map, which names the
+  entry file. The returned digest is the hash. Next to the bundle goes its gzip copy,
+  `<bundle_name>-<hash>.js.gz` (see `gzip_path/1`).
 
   A bundle bigger than the `:max_bundle_size` config value fails the build, unless its bundle name
-  is `"chunk"`: a chunk is downloaded only once a struct of one of its types is on the client, and
-  an app has chunks for types it never sends there.
+  is `"chunk"`: most chunks are downloaded only once the server sends something that needs them, and
+  an app has chunks for types it never sends.
 
   The returned `js_inputs` are the files esbuild read for the bundle besides the entry file and
   Hologram's own sources under the `:js_dir` opt, with their fingerprints (see
@@ -1832,20 +1898,24 @@ defmodule Hologram.Compiler do
 
   @doc """
   Returns the digest of a chunk's signature (see `group_mfas_by_signature/1`): the first 8 hex
-  digits of the MD5 of its type names, sorted. It names the chunk while it is built, its entry
-  file and its output dir, and not the file that is served (see `bundle/4`). The same signature
-  gives the same digest in every compile.
+  digits of the MD5 of its type names, sorted, or of its exception callbacks, each written like
+  `exception:Elixir.MyError`. It names the chunk while it is built, its entry file and its output
+  dir, and not the file that is served (see `bundle/4`). The same signature gives the same digest in
+  every compile.
   """
-  @spec chunk_signature_digest(MapSet.t(module)) :: String.t()
+  @spec chunk_signature_digest(CallGraph.chunk_signature()) :: String.t()
   # sobelow_skip ["Crypto.WeakHash"]
   def chunk_signature_digest(signature) do
-    type_names =
+    key_names =
       signature
       |> Enum.sort()
-      |> Enum.map_join(",", &Atom.to_string/1)
+      |> Enum.map_join(",", fn
+        {callback, type} -> "#{callback}:#{type}"
+        type -> Atom.to_string(type)
+      end)
 
     :md5
-    |> :crypto.hash(type_names)
+    |> :crypto.hash(key_names)
     |> Base.encode16(case: :lower)
     |> binary_part(0, 8)
   end
@@ -1881,11 +1951,11 @@ defmodule Hologram.Compiler do
   those is among the given ones.
   """
   @spec create_chunk_entry_files(
-          %{MapSet.t(module) => [mfa]},
+          %{CallGraph.chunk_signature() => [mfa]},
           PLT.t(),
           mfa_sets,
           T.opts()
-        ) :: list({MapSet.t(module), String.t(), T.file_path()})
+        ) :: list({CallGraph.chunk_signature(), String.t(), T.file_path()})
   def create_chunk_entry_files(mfas_by_signature, ir_plt, mfa_sets, opts) do
     script_opts = chunk_script_opts(opts)
 
@@ -2138,8 +2208,8 @@ defmodule Hologram.Compiler do
   rendered once. Takes the options `create_chunk_entry_files/4` takes, plus `:sizes`, and
   `:held_types` and `:pattern_makers`, which `fold_small_chunks/4` takes.
   """
-  @spec fold_chunks(%{MapSet.t(module) => [mfa]}, PLT.t(), mfa_sets, T.opts()) ::
-          %{chunks: %{MapSet.t(module) => [mfa]}, sizes: %{[mfa] => non_neg_integer}}
+  @spec fold_chunks(%{CallGraph.chunk_signature() => [mfa]}, PLT.t(), mfa_sets, T.opts()) ::
+          %{chunks: %{CallGraph.chunk_signature() => [mfa]}, sizes: %{[mfa] => non_neg_integer}}
   def fold_chunks(mfas_by_signature, ir_plt, mfa_sets, opts) do
     script_opts = chunk_script_opts(opts)
     known_sizes = opts[:sizes] || %{}
@@ -2178,7 +2248,8 @@ defmodule Hologram.Compiler do
   definitions as rendered. A small chunk is merged into the chunk whose signature is its smallest
   strict superset, so that every type that needs its MFAs still loads them: those types save a
   request, and the other types of the superset load a few bytes they have no use for. A small
-  chunk with no superset stays.
+  chunk with no superset stays. The chunks of exception callbacks are folded the same way, only
+  among themselves, since no signature holds both types and callbacks.
 
   The smallest chunks are folded first, and a chunk that grew to the bound by what was folded into
   it stays.
@@ -2212,11 +2283,11 @@ defmodule Hologram.Compiler do
       }
   """
   @spec fold_small_chunks(
-          %{MapSet.t(module) => [mfa]},
-          %{MapSet.t(module) => non_neg_integer},
+          %{CallGraph.chunk_signature() => [mfa]},
+          %{CallGraph.chunk_signature() => non_neg_integer},
           MapSet.t(module),
           CallGraph.pattern_makers()
-        ) :: %{MapSet.t(module) => [mfa]}
+        ) :: %{CallGraph.chunk_signature() => [mfa]}
   def fold_small_chunks(
         mfas_by_signature,
         size_by_signature,
@@ -2293,6 +2364,10 @@ defmodule Hologram.Compiler do
   signature: the set of types whose MFAs hold them. Each group is the MFAs of one chunk, sorted, so
   that an MFA several types need is in one chunk those types share, and in no other.
 
+  The MFAs of exception callbacks are grouped the same way, but apart from the types': grouped
+  together, a function that both hold would change the types' signatures, and with them the chunks
+  the pages preload.
+
   ## Examples
 
       iex> group_mfas_by_signature(%{
@@ -2307,18 +2382,21 @@ defmodule Hologram.Compiler do
         MapSet.new([Time]) => [{String.Chars.Time, :to_string, 1}]
       }
   """
-  @spec group_mfas_by_signature(%{module => [mfa]}) :: %{MapSet.t(module) => [mfa]}
-  def group_mfas_by_signature(mfas_by_type) do
-    mfas_by_type
-    |> Enum.flat_map(fn {type, mfas} -> Enum.map(mfas, &{&1, type}) end)
-    |> Enum.group_by(fn {mfa, _type} -> mfa end, fn {_mfa, type} -> type end)
-    |> Enum.group_by(fn {_mfa, types} -> MapSet.new(types) end, fn {mfa, _types} -> mfa end)
+  @spec group_mfas_by_signature(%{CallGraph.chunk_key() => [mfa]}) :: %{
+          CallGraph.chunk_signature() => [mfa]
+        }
+  def group_mfas_by_signature(mfas_by_key) do
+    mfas_by_key
+    |> Enum.flat_map(fn {key, mfas} -> Enum.map(mfas, &{&1, key}) end)
+    |> Enum.group_by(fn {mfa, _key} -> mfa end, fn {_mfa, key} -> key end)
+    |> Enum.group_by(fn {_mfa, keys} -> MapSet.new(keys) end, fn {mfa, _keys} -> mfa end)
     |> Map.new(fn {signature, mfas} -> {signature, Enum.sort(mfas)} end)
   end
 
   @doc """
-  Merges every chunk whose signature holds one of the given held types into one chunk, keyed by the
-  union of their signatures, with its MFAs sorted. Every page preloads it, so that the
+  Takes the chunks of the struct types, without the ones of the exception callbacks, and merges every
+  chunk whose signature holds one of the given held types into one chunk, keyed by the union of their
+  signatures, with its MFAs sorted. Every page preloads it, so that the
   implementations of the types a synced row can hold are there before any code reads a row, in one
   file however many types there are. A struct type that shares a helper with a held type is in the
   merged signature, so its lookup still gets that helper. Each MFA stays in one chunk. With no
@@ -2763,11 +2841,11 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Returns the sorted types whose chunks look up atoms (see `looks_up_atoms?/1`): every type of each
-  signature whose chunk does, since a type loads the whole chunk. Takes the chunks as bundled, folded
-  (see `fold_chunks/4`).
+  Returns the sorted types and exception callbacks whose chunks look up atoms (see
+  `looks_up_atoms?/1`): every one of each signature whose chunk does, since it loads the whole chunk.
+  Takes the chunks as bundled, folded (see `fold_chunks/4`).
   """
-  @spec list_atom_lookup_types(%{MapSet.t(module) => [mfa]}) :: [module]
+  @spec list_atom_lookup_types(%{CallGraph.chunk_signature() => [mfa]}) :: [CallGraph.chunk_key()]
   def list_atom_lookup_types(mfas_by_signature) do
     types =
       for {signature, mfas} <- mfas_by_signature,
@@ -2780,13 +2858,16 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Returns the types whose chunks hold a function that makes regex patterns, each with the sorted
-  list of the regex scripts it needs (see `list_regex_scripts/2`): the ones each chunk whose
-  signature holds the type needs, since a type loads the whole chunk. Takes the chunks as bundled,
+  Returns the types and exception callbacks whose chunks hold a function that makes regex patterns,
+  each with the sorted list of the regex scripts it needs (see `list_regex_scripts/2`): the ones each
+  chunk whose signature holds it needs, since it loads the whole chunk. Takes the chunks as bundled,
   folded (see `fold_chunks/4`), and the pattern makers `CallGraph.list_pattern_makers/1` returns.
   """
-  @spec list_pattern_making_types(%{MapSet.t(module) => [mfa]}, CallGraph.pattern_makers()) ::
-          %{module => [CallGraph.regex_script()]}
+  @spec list_pattern_making_types(
+          %{CallGraph.chunk_signature() => [mfa]},
+          CallGraph.pattern_makers()
+        ) ::
+          %{CallGraph.chunk_key() => [CallGraph.regex_script()]}
   def list_pattern_making_types(mfas_by_signature, pattern_makers) do
     type_scripts =
       for {signature, mfas} <- mfas_by_signature,
@@ -3567,7 +3648,9 @@ defmodule Hologram.Compiler do
   `build_regex_compiler_js/1`). They are put in after the folding, so they are never folded with
   another.
   """
-  @spec put_regex_chunks(%{MapSet.t(module) => [mfa]}) :: %{MapSet.t(module) => [mfa]}
+  @spec put_regex_chunks(%{CallGraph.chunk_signature() => [mfa]}) :: %{
+          CallGraph.chunk_signature() => [mfa]
+        }
   def put_regex_chunks(mfas_by_signature) do
     mfas_by_signature
     |> Map.put_new(MapSet.new([:regex_compiler]), [])
@@ -3580,8 +3663,8 @@ defmodule Hologram.Compiler do
   then. The chunk's signature holds `:runtime_atoms` in place of a struct type, and it has no MFAs (see
   `build_runtime_atoms_js/1`). Like the regex chunks, it's never folded with another.
   """
-  @spec put_runtime_atoms_chunk(%{MapSet.t(module) => [mfa]}, [mfa]) ::
-          %{MapSet.t(module) => [mfa]}
+  @spec put_runtime_atoms_chunk(%{CallGraph.chunk_signature() => [mfa]}, [mfa]) ::
+          %{CallGraph.chunk_signature() => [mfa]}
   def put_runtime_atoms_chunk(mfas_by_signature, runtime_mfas) do
     if looks_up_atoms?(runtime_mfas) do
       mfas_by_signature
@@ -3636,12 +3719,16 @@ defmodule Hologram.Compiler do
     |> Enum.reject(fn {module, _function, _arity} ->
       module in optional_modules and module not in shipped_modules
     end)
-    |> Enum.map(fn {module, function, _arity} -> {module, function} end)
-    |> Enum.concat(@clause_error_private_functions)
+    |> Enum.map(fn {module, function, _arity} -> {module, function, :public} end)
+    |> Enum.concat(
+      Enum.map(@clause_error_private_functions, fn {module, function} ->
+        {module, function, :private}
+      end)
+    )
     |> Enum.uniq()
     |> Enum.sort()
-    |> Enum.flat_map(fn {module, function} ->
-      render_manually_ported_clause_heads(ir_plt, module, function)
+    |> Enum.flat_map(fn {module, function, visibility} ->
+      render_manually_ported_clause_heads(ir_plt, module, function, visibility)
     end)
     |> Enum.join("\n")
   end
@@ -8089,14 +8176,16 @@ defmodule Hologram.Compiler do
 
   # A raise reports the arity the function was defined with, which a default
   # argument makes differ from the arity the port replaces - Task.await/1 is
-  # ported, but its clause is await/2 - so every arity is registered.
-  defp render_manually_ported_clause_heads(ir_plt, module, function) do
+  # ported, but its clause is await/2 - so every arity is registered. Only those
+  # of the given visibility are, since a private function can share the name of
+  # a ported one and have many clauses, like Inspect.Algebra.format/4.
+  defp render_manually_ported_clause_heads(ir_plt, module, function, visibility) do
     case PLT.get(ir_plt, module) do
       {:ok, module_def} ->
         function_defs =
           Enum.filter(
             module_def.body.expressions,
-            &match?(%IR.FunctionDefinition{name: ^function}, &1)
+            &match?(%IR.FunctionDefinition{name: ^function, visibility: ^visibility}, &1)
           )
 
         render_clause_heads(module, %{module_def | body: %IR.Block{expressions: function_defs}})
@@ -8134,24 +8223,24 @@ defmodule Hologram.Compiler do
   end
 
   # A regex the server sends is run by the engine, whatever else its type needs.
-  defp put_regex_digests(digests_by_type) do
-    case digests_by_type[:regex_engine] do
+  defp put_regex_digests(digests_by_key) do
+    case digests_by_key[:regex_engine] do
       nil ->
-        digests_by_type
+        digests_by_key
 
       engine_digests ->
-        Map.update(digests_by_type, Regex, engine_digests, &merge_digests(&1, engine_digests))
+        Map.update(digests_by_key, Regex, engine_digests, &merge_digests(&1, engine_digests))
     end
   end
 
-  # Gives each type the digests of the scripts it needs besides its own chunks, like the regex engine's.
-  # Only for the types with a chunk: one whose chunk is not built yet has no entry.
-  defp put_script_digests(digests_by_type, scripts_by_type) do
-    scripts_by_type
-    |> Enum.filter(fn {type, _scripts} -> Map.has_key?(digests_by_type, type) end)
-    |> Enum.reduce(digests_by_type, fn {type, scripts}, acc ->
-      script_digests = Enum.flat_map(scripts, &Map.get(digests_by_type, &1, []))
-      Map.update!(acc, type, &merge_digests(&1, script_digests))
+  # Gives each type and exception callback the digests of the scripts it needs besides its own chunks,
+  # like the regex engine's. Only for the ones with a chunk: one whose chunk is not built yet has no entry.
+  defp put_script_digests(digests_by_key, scripts_by_key) do
+    scripts_by_key
+    |> Enum.filter(fn {key, _scripts} -> Map.has_key?(digests_by_key, key) end)
+    |> Enum.reduce(digests_by_key, fn {key, scripts}, acc ->
+      script_digests = Enum.flat_map(scripts, &Map.get(digests_by_key, &1, []))
+      Map.update!(acc, key, &merge_digests(&1, script_digests))
     end)
   end
 
@@ -8192,7 +8281,8 @@ defmodule Hologram.Compiler do
   # What a script holding the given MFAs is made of besides its wrapper: the import statements of
   # the JavaScript its modules bind (none for the modules whose bindings the runtime script
   # registers, the `runtime_js_binding_modules:` opt), and the definitions, each a block of its
-  # own: the modules' stack trace metadata, the JS bindings and the functions.
+  # own: the modules' stack trace metadata, the field names of the struct types, the JS bindings and
+  # the functions.
   defp render_script_parts(mfas, ir_plt, mfa_sets, opts) do
     runtime_js_binding_modules = Keyword.get(opts, :runtime_js_binding_modules, MapSet.new())
 
@@ -8219,10 +8309,26 @@ defmodule Hologram.Compiler do
       |> render_module_metadata_registration(ir_plt, opts[:module_metadata])
       |> render_block()
 
+    struct_fields_registration =
+      mfas
+      |> render_struct_fields_registration()
+      |> render_block()
+
     %{
-      defs: module_metadata_registration <> js_bindings_registration_call <> function_defs,
+      defs:
+        module_metadata_registration <>
+          struct_fields_registration <> js_bindings_registration_call <> function_defs,
       import_statements: import_statements
     }
+  end
+
+  # Registers the types whose __struct__/0 is among the given MFAs, and the other given ones.
+  defp render_struct_fields_registration(mfas, other_struct_modules \\ []) do
+    defined_modules = for {module, :__struct__, 0} <- mfas, do: module
+
+    (defined_modules ++ other_struct_modules)
+    |> Enum.uniq()
+    |> JsCode.encode_struct_fields_registration()
   end
 
   # Spelled as the model's keys are, the way a query term names its entity type.

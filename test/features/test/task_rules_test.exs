@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.TaskRulesTest do
-  # async: false - each test truncates the shared tables, and the held task has one global name.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Memo
@@ -8,8 +7,6 @@ defmodule HologramFeatureTests.TaskRulesTest do
   alias HologramFeatureTests.TaskRulesPage
 
   setup do
-    truncate_every_entity_table()
-
     start_supervised!({Task.Supervisor, name: TaskRulesPage.TaskSupervisor})
 
     # A test that fails before letting the held task go would otherwise leave its name taken for the

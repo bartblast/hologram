@@ -1,21 +1,9 @@
 defmodule HologramFeatureTests.TimeAttributeTest do
-  # async: false - each test truncates the shared table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
   use Hologram.DB
 
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.Entities.Shop
   alias HologramFeatureTests.TimeAttributePage
-
-  # Shop references nothing, so it truncates alone - no other table's foreign keys reach it.
-  setup do
-    table = ~s("hologram_data"."#{Mapper.table_name(Shop)}")
-
-    {:ok, _result} = Connection.query("TRUNCATE #{table}", [])
-
-    :ok
-  end
 
   # Polls the SERVER until it holds the given number of shops, in the order IT puts them in -
   # the same claim the page makes, asked of the other tier.
