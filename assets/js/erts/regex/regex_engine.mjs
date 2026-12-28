@@ -150,8 +150,10 @@ export default class RegexEngine {
 
   // Compiles a parsed PCRE2 pattern into a matchable entry, routed to the
   // native JS RegExp engine when every construct translates with identical
-  // semantics, and to the interpreter otherwise. In UTF mode opts.unicode has
-  // to be set, also when a start option verb in the pattern enables it.
+  // semantics, and to the interpreter otherwise. Safari's engine gets a source
+  // that avoids its bugs, see RegexTranslator.translate(). In UTF mode
+  // opts.unicode has to be set, also when a start option verb in the pattern
+  // enables it.
   static compileAst(ast, opts = {}) {
     const groupMap = RegexAnalyzer.buildGroupMap(ast);
     const settings = startOptionSettings(ast);
@@ -159,6 +161,7 @@ export default class RegexEngine {
 
     const compiled = {
       ast: ast,
+      earlierCopies: null,
       groupMap: groupMap,
       groupMapping: null,
       newlineType: settings.newline ?? opts.newline ?? "lf",
@@ -173,10 +176,16 @@ export default class RegexEngine {
     };
 
     if (strategy === "native") {
-      const translated = RegexTranslator.translate(ast, opts);
+      const translated = RegexTranslator.translate(ast, opts, $.#isSafari());
+
+      if (translated === null) {
+        compiled.strategy = "interpreted";
+        return compiled;
+      }
 
       // The d flag provides match indices, the g flag makes lastIndex control
       // the match start position
+      compiled.earlierCopies = translated.earlierCopies;
       compiled.groupMapping = translated.groupMapping;
       compiled.regexp = new RegExp(translated.source, `${translated.flags}dg`);
     }
@@ -741,6 +750,12 @@ export default class RegexEngine {
     );
   }
 
+  // Returns true in the browsers that run on Safari's engine, by the vendor name
+  // it reports.
+  static #isSafari() {
+    return globalThis.navigator?.vendor === "Apple Computer, Inc.";
+  }
+
   // Returns true when PCRE2 doesn't try the position in a search from the start
   // position.
   //
@@ -856,12 +871,7 @@ export default class RegexEngine {
   // An anchored search needs no check here: it has a single start, where
   // #matchByStart() tells the two apart.
   static #mayHaveGivenUp(compiled, subject, position, anchored) {
-    if (
-      globalThis.navigator?.vendor !== "Apple Computer, Inc." ||
-      !/\)[*+{]/.test(compiled.regexp.source)
-    ) {
-      return false;
-    }
+    if (!$.#isSafari() || !/\)[*+{]/.test(compiled.regexp.source)) return false;
 
     if (anchored) return true;
 
@@ -873,13 +883,18 @@ export default class RegexEngine {
     return !jsMatch || jsMatch.at(-1) === undefined;
   }
 
-  // Builds the match result, with PCRE2 group numbering, from a JS match.
+  // Builds the match result, with PCRE2 group numbering, from a JS match. The
+  // capture of a group with several copies is the one of the latest copy that
+  // took part, see RegexTranslator.translate().
   static #nativeResult(compiled, jsMatch) {
     const captures = [null];
 
     for (let number = 1; number <= compiled.groupMap.count; number++) {
-      const jsNumber = compiled.groupMapping.get(number);
-      const indices = jsMatch.indices[jsNumber];
+      let indices = jsMatch.indices[compiled.groupMapping.get(number)];
+
+      for (const jsNumber of compiled.earlierCopies.get(number) ?? []) {
+        indices ??= jsMatch.indices[jsNumber];
+      }
 
       captures.push(
         indices === undefined ? null : {start: indices[0], end: indices[1]},
