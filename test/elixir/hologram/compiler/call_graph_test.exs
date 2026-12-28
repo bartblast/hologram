@@ -12688,11 +12688,12 @@ defmodule Hologram.Compiler.CallGraphTest do
          %{ir_plt: ir_plt} do
       assert [fun_def] = find_fun_defs(ir_plt, Date, :new, 3)
 
-      # The call in the clause's body points into Elixir's own source, so its line
-      # depends on the Elixir version - neutralize it before the exact comparison.
+      # The clause and the call in its body point into Elixir's own source, so
+      # their lines depend on the Elixir version - neutralize them before the
+      # exact comparison.
       [call] = fun_def.clause.body.expressions
       body = %{fun_def.clause.body | expressions: [%{call | line: nil}]}
-      fun_def = %{fun_def | clause: %{fun_def.clause | body: body}}
+      fun_def = %{fun_def | clause: %{fun_def.clause | line: nil, body: body}}
 
       assert fun_def == %IR.FunctionDefinition{
                name: :new,
@@ -14500,6 +14501,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                      body: %IR.Block{
                        expressions: [%IR.AtomType{value: Protocol1.Integer}]
                      },
+                     line: 2,
                      blame: %{params: [":target"], guards: []}
                    }
                  }
@@ -14517,6 +14519,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: Integer}]
                  },
+                 line: 2,
                  blame: %{params: [":for"], guards: []}
                }
              }
@@ -14531,6 +14534,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: Protocol1}]
                  },
+                 line: 2,
                  blame: %{params: [":protocol"], guards: []}
                }
              }
@@ -14562,6 +14566,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: Protocol1}]
                  },
+                 line: 2,
                  blame: %{params: [":module"], guards: []}
                }
              }
@@ -14587,6 +14592,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                      }
                    ]
                  },
+                 line: 2,
                  blame: %{params: [":functions"], guards: []}
                }
              }
@@ -14601,6 +14607,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: true}]
                  },
+                 line: 2,
                  blame: %{params: [":consolidated?"], guards: []}
                }
              }
@@ -14627,6 +14634,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                      }
                    ]
                  },
+                 line: 2,
                  blame: %{params: [":impls"], guards: []}
                }
              }
@@ -14676,7 +14684,8 @@ defmodule Hologram.Compiler.CallGraphTest do
                        line: 2
                      }
                    ]
-                 }
+                 },
+                 line: 2
                }
              }
 
@@ -14698,7 +14707,8 @@ defmodule Hologram.Compiler.CallGraphTest do
                    expressions: [
                      %IR.AtomType{value: Protocol1.Integer}
                    ]
-                 }
+                 },
+                 line: 2
                }
              }
 
@@ -14711,7 +14721,8 @@ defmodule Hologram.Compiler.CallGraphTest do
                  guards: [],
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: nil}]
-                 }
+                 },
+                 line: 2
                }
              }
     end
@@ -14859,7 +14870,8 @@ defmodule Hologram.Compiler.CallGraphTest do
                        ]
                      }
                    ]
-                 }
+                 },
+                 line: 2
                }
              }
     end
@@ -14890,6 +14902,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                      %IR.AtomType{value: Module.safe_concat(Protocol1, Struct1)}
                    ]
                  },
+                 line: 2,
                  blame: %{params: [inspect(Struct1)], guards: []}
                }
              }
@@ -14904,6 +14917,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: nil}]
                  },
+                 line: 2,
                  # Consolidation gives the catch-all param a context that Macro
                  # walking rejects, so its clause head can't be rendered.
                  blame: nil
