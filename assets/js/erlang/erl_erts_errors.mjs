@@ -529,7 +529,8 @@ const Erlang_Erl_Erts_Errors = {
       case "trunc":
         return ["not_number"];
 
-      case "adler32": {
+      case "adler32":
+      case "crc32": {
         if (args?.length === 1) {
           return ["not_iodata"];
         }
@@ -541,6 +542,7 @@ const Erlang_Erl_Erts_Errors = {
 
       // A size of 2^32 or more gets no message on the BEAM either.
       case "adler32_combine":
+      case "crc32_combine":
         return args?.length === 3
           ? [
               mustBeUint32(args[0]),

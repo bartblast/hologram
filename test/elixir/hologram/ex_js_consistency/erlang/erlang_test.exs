@@ -7312,6 +7312,165 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "crc32/1" do
+    test "sums iodata" do
+      cases = [
+        {"Wikipedia", 2_913_648_686},
+        {"", 0},
+        {[], 0},
+        {["he", [?l, ["lo"]], ?\s | "world"], 222_957_957},
+        {for(i <- 0..9_999, into: <<>>, do: <<rem(i, 251)>>), 2_780_508_273},
+        {String.duplicate(<<255>>, 10_000), 322_730_253}
+      ]
+
+      for {data, checksum} <- cases do
+        assert :erlang.crc32(data) == checksum
+      end
+    end
+
+    test "raises ArgumentError if the argument is not iodata" do
+      for data <- [:abc, <<5::3>>, [<<5::3>>], [256], ["a" | 1]] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an iodata term"),
+                     {:erlang, :crc32, [data]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.crc32(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :crc32, [:abc], @erts_info}
+    end
+  end
+
+  describe "crc32/2" do
+    test "goes on from the start sum" do
+      start = :erlang.crc32("Wiki")
+
+      cases = [
+        {start, "pedia", 2_913_648_686},
+        {start, ["pe", "dia"], 2_913_648_686},
+        {5, "a", 2_564_639_436},
+        {5, "abc", 871_334_697},
+        {4_294_967_295, "abc", 899_311_407},
+        {5, "", 5},
+        {4_294_967_295, [], 4_294_967_295}
+      ]
+
+      for {start_sum, data, checksum} <- cases do
+        assert :erlang.crc32(start_sum, data) == checksum
+      end
+    end
+
+    test "raises ArgumentError if an argument is invalid" do
+      cases = [
+        {-1, "a", [{1, "out of range"}]},
+        {4_294_967_296, "a", [{1, "out of range"}]},
+        {1.0, "a", [{1, "not an integer"}]},
+        {1, :abc, [{2, "not an iodata term"}]},
+        {-1, :abc, [{1, "out of range"}, {2, "not an iodata term"}]}
+      ]
+
+      for {start, data, errors} <- cases do
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg(errors),
+                     {:erlang, :crc32, [start, data]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.crc32(1, arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :crc32, [1, :abc], @erts_info}
+    end
+  end
+
+  describe "crc32_combine/3" do
+    test "gives the sum of the joined data" do
+      first = String.duplicate("abc", 5_000)
+      second = String.duplicate("xyz", 30_000)
+
+      first_sum = :erlang.crc32(first)
+      second_sum = :erlang.crc32(second)
+
+      assert :erlang.crc32_combine(first_sum, second_sum, 90_000) ==
+               :erlang.crc32(first <> second)
+    end
+
+    test "combines any 32-bit integers" do
+      cases = [
+        {5, 7, 0, 2},
+        {4_294_967_295, 4_294_967_295, 0, 0},
+        {4_294_967_295, 4_294_967_295, 1, 3_523_407_757},
+        {4_294_967_280, 4_294_967_260, 1, 1_119_744_575},
+        {4_294_967_295, 4_294_967_295, 4_294_967_295, 0},
+        {305_419_896, 7, 2_147_483_648, 3_969_631_808},
+        {1, 4_294_967_295, 1, 2_298_007_401}
+      ]
+
+      for {first, second, size, checksum} <- cases do
+        assert :erlang.crc32_combine(first, second, size) == checksum
+      end
+    end
+
+    test "raises ArgumentError if an argument is invalid" do
+      invalid = [
+        {-1, "out of range"},
+        {4_294_967_296, "out of range"},
+        {1.0, "not an integer"}
+      ]
+
+      for {term, message} <- invalid do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:erlang, :crc32_combine, [term, 1, 1]}
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, message),
+                     {:erlang, :crc32_combine, [1, term, 1]}
+      end
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:erlang, :crc32_combine, [1, 1, -1]}
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not an integer"),
+                   {:erlang, :crc32_combine, [1, 1, 1.0]}
+
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :crc32_combine, [1, 1, 4_294_967_296]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.crc32_combine(1, 2, arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :crc32_combine, [1, 2, :abc], @erts_info}
+    end
+  end
+
   describe "date/0" do
     test "returns a 3-tuple" do
       assert {year, month, day} = :erlang.date()

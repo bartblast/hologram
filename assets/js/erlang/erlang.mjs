@@ -5667,6 +5667,68 @@ const Erlang = {
   // End ceil/1
   // Deps: []
 
+  // The error for bad data can have other arguments on the BEAM (see adler32/1).
+  // Start crc32/1
+  "crc32/1": (data) => {
+    let binary;
+
+    try {
+      binary = Erlang["iolist_to_binary/1"](data);
+    } catch {
+      // Re-raise with this function's own identity - the BEAM reports the
+      // called function's frame, not the delegate's.
+      Interpreter.raiseBifError("badarg", "erlang", "crc32", [data]);
+    }
+
+    return Type.integer(Erlang_Zlib["_crc32/2"](Bitstring.toBytes(binary), 0));
+  },
+  // End crc32/1
+  // Deps: [:erlang.iolist_to_binary/1, :zlib._crc32/2]
+
+  // The error for bad data can have other arguments on the BEAM (see adler32/1).
+  // Start crc32/2
+  "crc32/2": (start, data) => {
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "crc32", [start, data]);
+    };
+
+    const startSum = Erlang["_uint32/1"](start);
+
+    if (startSum === null) {
+      raiseBadarg();
+    }
+
+    let binary;
+
+    try {
+      binary = Erlang["iolist_to_binary/1"](data);
+    } catch {
+      // Re-raise with this function's own identity - the BEAM reports the
+      // called function's frame, not the delegate's.
+      raiseBadarg();
+    }
+
+    return Type.integer(
+      Erlang_Zlib["_crc32/2"](Bitstring.toBytes(binary), startSum),
+    );
+  },
+  // End crc32/2
+  // Deps: [:erlang._uint32/1, :erlang.iolist_to_binary/1, :zlib._crc32/2]
+
+  // Start crc32_combine/3
+  "crc32_combine/3": (first, second, secondSize) => {
+    const args = [first, second, secondSize];
+    const numbers = args.map((arg) => Erlang["_uint32/1"](arg));
+
+    if (numbers.includes(null)) {
+      Interpreter.raiseBifError("badarg", "erlang", "crc32_combine", args);
+    }
+
+    return Type.integer(Erlang_Zlib["_crc32_combine/3"](...numbers));
+  },
+  // End crc32_combine/3
+  // Deps: [:erlang._uint32/1, :zlib._crc32_combine/3]
+
   // Start date/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "date/0": () => {

@@ -1,9 +1,10 @@
 "use strict";
 
-// The functions below are a translation of parts of zlib 1.2.11 to JavaScript, so they are an
-// altered version of it, not the original software. zlib's license notice:
+// The functions below, except _crc32/2, are a translation of parts of zlib to JavaScript, so they are
+// an altered version of it, not the original software. _crc32_combine/3 follows zlib 1.3.2, the others
+// zlib 1.2.11. zlib's license notice:
 //
-// Copyright (C) 1995-2017 Jean-loup Gailly and Mark Adler
+// Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler
 //
 // This software is provided 'as-is', without any express or implied
 // warranty.  In no event will the authors be held liable for any damages
@@ -82,6 +83,61 @@ const Erlang_Zlib = {
     return ((b << 16) | a) >>> 0;
   },
   // End _adler32_combine/3
+  // Deps: []
+
+  // Returns the CRC-32 checksum of the bytes, as an unsigned 32-bit number. start is the checksum of
+  // the bytes that come before them, or 0 when there are none. This isn't zlib's code: it goes bit by
+  // bit, since a lookup table would only make the bundle bigger.
+  // Start _crc32/2
+  "_crc32/2": (bytes, start) => {
+    let crc = ~start;
+
+    for (const byte of bytes) {
+      crc ^= byte;
+
+      for (let bit = 0; bit < 8; bit++) {
+        crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+      }
+    }
+
+    return ~crc >>> 0;
+  },
+  // End _crc32/2
+  // Deps: []
+
+  // Returns the CRC-32 checksum of two joined pieces of data, as an unsigned 32-bit number, from the
+  // checksum of each and the byte size of the second. Follows crc32_combine of zlib 1.3.2, without its
+  // table of powers. A size of 0 isn't a special case, so the result is then the xor of the two
+  // checksums. A BEAM linked against zlib 1.2.11 or older returns the first checksum instead.
+  // Start _crc32_combine/3
+  "_crc32_combine/3": (first, second, secondSize) => {
+    // Multiplies two polynomials modulo the CRC polynomial. The highest bit is the coefficient of x^0.
+    const multiply = (left, right) => {
+      let product = 0;
+
+      for (let mask = 0x80000000; mask !== 0; mask >>>= 1) {
+        if (left & mask) product ^= right;
+
+        right = (right >>> 1) ^ (right & 1 ? 0xedb88320 : 0);
+      }
+
+      return product;
+    };
+
+    // Appending a byte multiplies the first checksum by x^8, so by x^(8 * secondSize) in total.
+    // power goes over x^8, x^16, x^32 and so on, one for each bit of the size.
+    let power = 0x00800000;
+    let shifted = first;
+
+    for (let size = secondSize; size !== 0; size >>>= 1) {
+      if (size & 1) shifted = multiply(power, shifted);
+
+      power = multiply(power, power);
+    }
+
+    return (shifted ^ second) >>> 0;
+  },
+  // End _crc32_combine/3
   // Deps: []
 
   // Compresses the bytes into a zlib stream at a level from 1 to 9, and returns it as
