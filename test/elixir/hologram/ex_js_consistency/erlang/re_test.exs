@@ -1818,6 +1818,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("éb", "b", [:global, :unicode, {:offset, 9}]) == :nomatch
     end
 
+    test "global returns nomatch on offset beyond the subject with an invalid capture list" do
+      for value_spec <- [[[]], [-1], [1 | 2]] do
+        assert :re.run("a", "a", [:global, {:offset, 5}, {:capture, value_spec}]) == :nomatch
+      end
+    end
+
     test "global anchored continues while matches are adjacent" do
       assert :re.run("aab", "a", [:anchored, :global]) == {:match, [[{0, 1}], [{1, 1}]]}
     end
@@ -2892,6 +2898,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     test "raises plain ArgumentError on invalid capture spec without a match" do
       assert_error ArgumentError, "argument error", fn ->
         :re.run("z", "a", [{:capture, :bogus}])
+      end
+    end
+
+    test "raises plain ArgumentError on invalid capture spec atom in a global run with an offset beyond the subject" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("a", "a", [:global, {:offset, 5}, {:capture, :bogus}])
+      end
+    end
+
+    test "raises plain ArgumentError on invalid capture list element in a global run without a match" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("b", "a", [:global, {:capture, [[]]}])
       end
     end
 

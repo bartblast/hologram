@@ -3,8 +3,11 @@ defmodule Hologram.Regex.NeededCharacter do
   Works out the last character that every match of a parsed pattern has.
 
   The client's engine doesn't search a text that has no such character, which for `\\w+@` would take
-  time quadratic to the text's length. It's PCRE2's required code unit, one of its start
-  optimizations.
+  time quadratic to the text's length.
+
+  It's like PCRE2's required code unit, one of its start optimizations. But PCRE2 keeps none for a
+  caseless character above U+007F in UTF mode, or a caseless `k` or `s` in UTF mode or with `:ucp`,
+  so where the client finds no match there, the server can give a match limit error.
 
   WARNING: must give the same tree as the client's `putNeededCharacter()` in
   `regex_needed_character.mjs`.

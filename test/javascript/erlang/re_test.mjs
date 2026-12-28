@@ -4252,6 +4252,24 @@ describe("Erlang_Re", () => {
       assert.deepEqual(result, Type.atom("nomatch"));
     });
 
+    it("global returns nomatch on offset beyond the subject with an invalid capture list", () => {
+      const valueSpecs = [
+        Type.list([Type.list()]),
+        Type.list([Type.integer(-1)]),
+        Type.improperList([Type.integer(1), Type.integer(2)]),
+      ];
+
+      for (const valueSpec of valueSpecs) {
+        const result = run(Type.bitstring("a"), Type.bitstring("a"), [
+          Type.atom("global"),
+          Type.tuple([Type.atom("offset"), Type.integer(5)]),
+          captureOption(valueSpec),
+        ]);
+
+        assert.deepEqual(result, Type.atom("nomatch"));
+      }
+    });
+
     it("global anchored continues while matches are adjacent", () => {
       const result = run(Type.bitstring("aab"), Type.bitstring("a"), [
         Type.atom("anchored"),
@@ -5997,6 +6015,25 @@ describe("Erlang_Re", () => {
       assertPlainRunError(() =>
         run(Type.bitstring("z"), Type.bitstring("a"), [
           captureOption(Type.atom("bogus")),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on invalid capture spec atom in a global run with an offset beyond the subject", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("a"), Type.bitstring("a"), [
+          Type.atom("global"),
+          Type.tuple([Type.atom("offset"), Type.integer(5)]),
+          captureOption(Type.atom("bogus")),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on invalid capture list element in a global run without a match", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("b"), Type.bitstring("a"), [
+          Type.atom("global"),
+          captureOption(Type.list([Type.list()])),
         ]),
       );
     });

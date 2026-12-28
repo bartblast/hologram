@@ -366,11 +366,10 @@ const Erlang_Re = {
       return groupNameFromBinary(binary);
     };
 
-    // Validates the capture option and returns the capture kind, targets
-    // and type.
+    // Validates the capture option, except the elements of a capture list, and
+    // returns the capture kind and type.
     const parseCaptureSpec = () => {
       let captureKind = "all";
-      let captureTargets = null;
       let captureType = "index";
 
       if (captureOption !== null) {
@@ -404,46 +403,54 @@ const Erlang_Re = {
           CAPTURE_KIND_ATOMS.has(Type.atomToString(valueSpec))
         ) {
           captureKind = Type.atomToString(valueSpec);
-        } else if (Type.isProperList(valueSpec)) {
+        } else if (Type.isList(valueSpec)) {
           captureKind = "explicit";
-
-          captureTargets = Array.from(Type.listItems(valueSpec), (element) => {
-            if (Type.isInteger(element)) {
-              const number = Type.integerToBigInt(element);
-
-              if (number < 0n || number > MAX_INT32) {
-                raiseArgumentError();
-              }
-
-              return {number: Type.integerToNumber(element)};
-            }
-
-            if (Type.isAtom(element)) {
-              const binary = Type.bitstring(Type.atomToString(element));
-
-              return {name: groupNameFromBinary(binary)};
-            }
-
-            if (Type.isBitstring(element)) {
-              if (!Type.isBinary(element)) raiseArgumentError();
-
-              // An invalid UTF-8 name can't match any group name, which makes
-              // it an unset capture rather than an error
-              return {name: groupNameFromBinary(element)};
-            }
-
-            if (Type.isList(element)) {
-              return {name: groupNameFromList(element)};
-            }
-
-            raiseArgumentError();
-          });
         } else {
           raiseArgumentError();
         }
       }
 
-      return {captureKind, captureTargets, captureType};
+      return {captureKind, captureType};
+    };
+
+    // Validates the elements of a capture list and returns the group each one
+    // names.
+    const parseCaptureTargets = () => {
+      const valueSpec = Type.tupleGet(captureOption, 1);
+
+      if (!Type.isProperList(valueSpec)) raiseArgumentError();
+
+      return Array.from(Type.listItems(valueSpec), (element) => {
+        if (Type.isInteger(element)) {
+          const number = Type.integerToBigInt(element);
+
+          if (number < 0n || number > MAX_INT32) {
+            raiseArgumentError();
+          }
+
+          return {number: Type.integerToNumber(element)};
+        }
+
+        if (Type.isAtom(element)) {
+          const binary = Type.bitstring(Type.atomToString(element));
+
+          return {name: groupNameFromBinary(binary)};
+        }
+
+        if (Type.isBitstring(element)) {
+          if (!Type.isBinary(element)) raiseArgumentError();
+
+          // An invalid UTF-8 name can't match any group name, which makes
+          // it an unset capture rather than an error
+          return {name: groupNameFromBinary(element)};
+        }
+
+        if (Type.isList(element)) {
+          return {name: groupNameFromList(element)};
+        }
+
+        raiseArgumentError();
+      });
     };
 
     // Tells whether the last newline or bsr option given differs from what the
@@ -1109,7 +1116,8 @@ const Erlang_Re = {
     // The spec content is validated before matching, so an invalid spec
     // raises even when the subject wouldn't match. The server doesn't always
     // raise for an invalid capture type in a global run or in the urun wrapper.
-    const {captureKind, captureTargets, captureType} = parseCaptureSpec();
+    // The elements of a capture list are validated after the start position.
+    const {captureKind, captureType} = parseCaptureSpec();
 
     // PCRE2 stores the name table sorted by the byte order of the names
     const sortedNames =
@@ -1136,6 +1144,11 @@ const Erlang_Re = {
     const startPosition = resolveStartPosition();
 
     if (startPosition === null) return Type.atom("nomatch");
+
+    // The server looks at the elements of a capture list only when it runs the
+    // match, which a global run doesn't do for an offset beyond the subject
+    const captureTargets =
+      captureKind === "explicit" ? parseCaptureTargets() : null;
 
     // A global run compiles a raw pattern first and then matches it with the same
     // options, so a newline or bsr option that a verb beats raises here too
