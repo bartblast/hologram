@@ -108,6 +108,10 @@ defmodule Hologram.Compiler.CompiledErlang do
   # trusted_stamp/2).
   @stamp_min_age_s 2
 
+  # The chunks of a BEAM file that hold a term Elixir and Erlang/OTP write in an order that depends on
+  # the VM (see beam_md5/1).
+  @term_chunks [~c"Attr", ~c"CInf", ~c"Dbgi"]
+
   # What tells that a BEAM file is still the same one: its ctime, inode, mtime and size, the times in
   # POSIX seconds. Nil when nothing can (see trusted_stamp/2).
   @type beam_stamp :: {integer, non_neg_integer, integer, non_neg_integer} | nil
@@ -121,8 +125,9 @@ defmodule Hologram.Compiler.CompiledErlang do
           named_types: [module]
         }
 
-  # beam_md5 is the MD5 of the BEAM file's content, which list_changed/2 uses instead of reading the
-  # file while the file's stamp is beam_stamp. Both are nil for a module with no BEAM file.
+  # beam_md5 is the MD5 of the BEAM file's content (see beam_md5/1), which list_changed/2 uses instead
+  # of reading the file while the file's stamp is beam_stamp. Both are nil for a module with no BEAM
+  # file.
   #
   # compiled maps each compiled function to what it calls or refers to, pause_targets maps each one to
   # the functions it calls, or to :pauses (see Hologram.Compiler.Bytecode.PauseTargets), skipped holds
@@ -250,6 +255,10 @@ defmodule Hologram.Compiler.CompiledErlang do
   the compiler's own code, the Erlang/OTP and Elixir versions and whether pausable execution is on.
   Returns `:missing` when the module has no BEAM file.
 
+  An Elixir module's BEAM file counts without its type signatures, which aren't compiled, and
+  the order its debug info is written in doesn't count. Both can change when Mix consolidates a
+  protocol again with nothing edited.
+
   The BEAM file is looked up in the given consolidated ones first, as in `info/3`.
 
   The entity types count because the module's BEAM file doesn't change when one of their defaults
@@ -313,8 +322,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   which are not, along with the functions that OTP calls when the module runs as a server (see
   `Hologram.Compiler.OtpBehaviours`), whether the module defines native records, the struct types it
   names (see `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_named_types/1`), the module's BEAM
-  path and digest (see `digest/4`), and the MD5 and the stamp of its BEAM file, which
-  `list_changed/2` checks the file by.
+  path and digest (see `digest/4`), and the MD5 of its BEAM file's content and the file's stamp,
+  which `list_changed/2` checks the file by.
 
   The BEAM file is looked up in the given consolidated ones first (see `consolidated_beams/1`).
   During `mix compile` the consolidated files are off the code path, where only a protocol's own
@@ -339,7 +348,7 @@ defmodule Hologram.Compiler.CompiledErlang do
       hand_ported = hand_ported_functions(module, erlang_js_dir)
       manually_ported = manually_ported_functions(module)
       beam_file = beam_file(binary)
-      beam_md5 = md5(binary)
+      beam_md5 = beam_md5(binary)
       named_types = ServerOnlyDefaults.list_named_types(binary)
 
       digest =
@@ -404,8 +413,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   @doc """
   Lists the modules of the given entries whose digest isn't the one in their entry any more (see
   `digest/4`), sorted, with a consolidated protocol read from its consolidated BEAM file. An entry
-  holds the digest, the named types and the BEAM file's MD5 and stamp of the module's info, or is the
-  info itself.
+  holds the digest, the named types, the MD5 of the BEAM file's content and the file's stamp of the
+  module's info, or is the info itself.
 
   A BEAM file is read only when it may have changed: when its stamp isn't the one in the entry, or the
   entry has none. A moved stamp alone doesn't make a module changed, the digest decides.
@@ -413,8 +422,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   Also returns the new stamps, by module, of the unchanged modules whose file was read and has a stamp
   that can be kept now. Kept in the entries, they save the next call from reading those files.
 
-  No debug info is decoded, so a module whose new BEAM file has none is listed as any other edited
-  one, and `info/3` raises for it.
+  Debug info is decoded only to hash it, so a module whose new BEAM file has none is listed as any
+  other edited one, and `info/3` raises for it.
 
   The cache of the code path directories is cleared first, or a BEAM file added to one of them after
   it was cached wouldn't be found. Mix caches the directories of the dependencies.
@@ -463,6 +472,36 @@ defmodule Hologram.Compiler.CompiledErlang do
     {Enum.sort(changed_modules), new_stamps}
   end
 
+  # What beam_md5/1 hashes of a BEAM file. A file without the type signatures' chunk (ExCk), like every
+  # one of Erlang/OTP, is taken whole: Mix never consolidates it, and decoding its debug info costs
+  # time. So is a damaged one, which raises here.
+  defp beam_content(binary) do
+    {:ok, _module, chunks} = :beam_lib.all_chunks(binary)
+
+    if List.keymember?(chunks, ~c"ExCk", 0) do
+      content = for {id, data} <- chunks, id != ~c"ExCk", do: {id, chunk_content(id, data)}
+      :erlang.term_to_binary(content, [:deterministic, minor_version: 2])
+    else
+      binary
+    end
+  rescue
+    _error -> binary
+  end
+
+  # The MD5 of a BEAM file's content, not of its bytes. Elixir writes the type signatures, which aren't
+  # compiled, and the debug info in an order that depends on when the VM created the atoms, so when Mix
+  # consolidates a protocol again, only the bytes can change. The signatures are left out, and the
+  # terms are written in one order. Every other chunk counts, so that one the compiler starts to read
+  # later is covered too.
+  #
+  # Only tells changed files apart, it isn't used for security.
+  # sobelow_skip ["Crypto.WeakHash"]
+  defp beam_md5(binary) do
+    binary
+    |> beam_content()
+    |> :erlang.md5()
+  end
+
   # The path counts because the info holds it: an OTP upgrade can move a BEAM file without changing
   # it. The OTP version counts because OTP reads the BEAM file and says which functions are in C.
   # The Elixir version counts because Elixir's code makes the forms that the named types and the
@@ -492,8 +531,8 @@ defmodule Hologram.Compiler.CompiledErlang do
     |> :erlang.md5()
   end
 
-  # The path, the MD5 and the stamp of the module's BEAM file as it is now, or nil when there is none.
-  # The file is read only when its stamp isn't the entry's, which goes with the entry's MD5.
+  # The path, the content's MD5 and the stamp of the module's BEAM file as it is now, or nil when there
+  # is none. The file is read only when its stamp isn't the entry's, which goes with the entry's MD5.
   defp check_beam(module, entry, consolidated_beams, clock) do
     case find_beam(module, consolidated_beams) do
       {beam_path, stat} = beam ->
@@ -507,6 +546,12 @@ defmodule Hologram.Compiler.CompiledErlang do
         nil
     end
   end
+
+  # The chunk is as trusted as the module it's in, whose code the VM loads and runs.
+  # sobelow_skip ["Misc.BinToTerm"]
+  defp chunk_content(id, data) when id in @term_chunks, do: :erlang.binary_to_term(data)
+
+  defp chunk_content(_id, data), do: data
 
   # The module's digest as it is now, see digest/4, with the hidden types among its named types, and
   # the stamp to keep for its BEAM file.
@@ -600,10 +645,10 @@ defmodule Hologram.Compiler.CompiledErlang do
     }
   end
 
-  # The path, the MD5 and the stamp to keep of the BEAM file find_beam/2 found, which is read, or nil
-  # when it's gone.
+  # The path, the content's MD5 and the stamp to keep of the BEAM file find_beam/2 found, which is read,
+  # or nil when it's gone.
   defp hash_beam({beam_path, _stat} = beam, clock) do
-    with {binary, stamp} <- read_beam(beam, clock), do: {beam_path, md5(binary), stamp}
+    with {binary, stamp} <- read_beam(beam, clock), do: {beam_path, beam_md5(binary), stamp}
   end
 
   # The entity types with server-only attributes among the given types, sorted, each with the
@@ -625,10 +670,6 @@ defmodule Hologram.Compiler.CompiledErlang do
         into: MapSet.new(),
         do: {function, arity}
   end
-
-  # Only tells changed files apart, it isn't used for security.
-  # sobelow_skip ["Crypto.WeakHash"]
-  defp md5(binary), do: :erlang.md5(binary)
 
   defp original_fun_identity(
          {:make_fun3, {_module, name, total_arity} = mfa, own_index, own_old_uniq, dst, env},

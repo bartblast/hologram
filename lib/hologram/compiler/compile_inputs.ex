@@ -6,8 +6,8 @@ defmodule Hologram.Compiler.CompileInputs do
   types named by an Elixir-compiled module whose JS is built from its BEAM file: their server-only
   attributes are part of that module's digest. The struct types such a module names are recorded next
   to its digest, so that the digest is worked out again without searching the module's debug info for
-  them. So are the MD5 and the stamp of its BEAM file, so that the file is read only when it may have
-  changed.
+  them. So are the MD5 of its BEAM file's content and the file's stamp, so that the file is read only
+  when it may have changed.
 
   For the modules: the Elixir compile manifest of every loaded application that has one, digested.
   The Elixir compiler rewrites an application's manifest whenever it compiles a module of it and
