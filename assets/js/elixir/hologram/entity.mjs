@@ -166,7 +166,7 @@ function newEntity(entityType, values) {
   refuseDerivedAssignment(entry, type, pairs);
   refuseFrameworkField(entry, type, pairs);
   refuseRelationshipAssignment(entry, type, pairs);
-  refuseUnknownField(entry, pairs);
+  refuseUnknownField(entry, pairs, values);
 
   return buildStruct(entityType, entry, pairs);
 }
@@ -226,10 +226,12 @@ function refuseRelationshipAssignment(entry, type, pairs) {
   }
 }
 
-// What struct!/2 refuses on the server, in its words: a name that is no field of the struct.
+// What struct!/2 refuses on the server, with the reason it raises: a key that is no field of the
+// struct, whatever its type. The server folds the values into a map first, so of several unknown
+// keys the one the map's order puts first is named, not the one written first.
 // Relationship names are fields and are refused above instead, with the message that teaches the
 // reference field to use.
-function refuseUnknownField(entry, pairs) {
+function refuseUnknownField(entry, pairs, values) {
   const referenceFields = Object.entries(entry.relationships)
     .filter(([_name, relationship]) => !relationship.toMany)
     .map(([name]) => referenceFieldName(name));
@@ -240,14 +242,21 @@ function refuseUnknownField(entry, pairs) {
     ...referenceFields,
   ]);
 
-  const unknown = pairs.find(([name]) => !settable.has(name));
-
-  if (unknown) {
-    Interpreter.raiseError(
-      "KeyError",
-      `key ${Interpreter.inspect(Type.atom(unknown[0]))} not found`,
-    );
+  if (pairs.every(([name]) => settable.has(name))) {
+    return;
   }
+
+  const map = Type.isMap(values)
+    ? values
+    : Type.map(
+        Array.from(Type.listItems(values), (pair) => Type.tupleToArray(pair)),
+      );
+
+  const unknown = Type.mapKeys(map).find(
+    (key) => !settable.has(Type.atomText(key)),
+  );
+
+  Interpreter.raiseFramelessError(["badkey", unknown]);
 }
 
 function attributeDataErrors(entry, data, name, attributeType) {

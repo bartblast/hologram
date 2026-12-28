@@ -303,6 +303,16 @@ describe("Elixir_Hologram_Entity", () => {
 
   const field = (struct, name) => Type.mapGet(struct, Type.atom(name));
 
+  const capturedError = (fun) => {
+    try {
+      fun();
+    } catch (error) {
+      return error;
+    }
+
+    return null;
+  };
+
   const structField = field;
 
   // A default the model would hold of DOC's server-only attribute, as a build before it was left
@@ -407,16 +417,6 @@ describe("Elixir_Hologram_Entity", () => {
         Type.atom(functionName),
       );
       assert.deepEqual(field(error.struct, "arity"), Type.integer(arity));
-    };
-
-    const capturedError = (fun) => {
-      try {
-        fun();
-      } catch (error) {
-        return error;
-      }
-
-      return null;
     };
 
     describe("__struct__/0", () => {
@@ -1091,6 +1091,72 @@ describe("Elixir_Hologram_Entity", () => {
         "KeyError",
         "key :zzz not found",
       );
+    });
+
+    it("raises a KeyError with the server's fields on an undeclared field", () => {
+      const values = Type.map([[Type.atom("zzz"), Type.integer(1)]]);
+
+      const error = capturedError(() =>
+        newEntityWithValues(Type.alias(ACCOUNT), values),
+      );
+
+      assert.deepEqual(field(error.struct, "key"), Type.atom("zzz"));
+      assert.deepEqual(field(error.struct, "term"), Type.nil());
+      assert.deepEqual(field(error.struct, "message"), Type.nil());
+    });
+
+    it("raises for a key that isn't an atom", () => {
+      const key = Type.bitstring("handle");
+      const values = Type.map([[key, Type.bitstring("bart")]]);
+
+      const error = capturedError(() =>
+        newEntityWithValues(Type.alias(ACCOUNT), values),
+      );
+
+      assert.deepEqual(
+        field(error.struct, "__struct__"),
+        Type.alias("KeyError"),
+      );
+
+      assertBoxedStrictEqual(field(error.struct, "key"), key);
+    });
+
+    // The server folds a keyword list into a map, so the order the keys are written in doesn't
+    // matter. A map holds an integer key before an atom one.
+    it("names the undeclared field a map of the values holds first", () => {
+      const atomPair = [Type.atom("zzz"), Type.integer(1)];
+      const integerPair = [Type.integer(7), Type.integer(2)];
+
+      const valuesList = [
+        Type.map([atomPair, integerPair]),
+        Type.list([Type.tuple(atomPair), Type.tuple(integerPair)]),
+        Type.list([Type.tuple(integerPair), Type.tuple(atomPair)]),
+      ];
+
+      for (const values of valuesList) {
+        const error = capturedError(() =>
+          newEntityWithValues(Type.alias(ACCOUNT), values),
+        );
+
+        assertBoxedStrictEqual(field(error.struct, "key"), Type.integer(7));
+      }
+    });
+
+    it("names the same undeclared field whatever order a keyword list has", () => {
+      const pairA = [Type.atom("zzz_a"), Type.integer(1)];
+      const pairB = [Type.atom("zzz_b"), Type.integer(2)];
+      const [expectedKey] = Type.mapKeys(Type.map([pairA, pairB]));
+
+      for (const pairs of [
+        [pairA, pairB],
+        [pairB, pairA],
+      ]) {
+        const error = capturedError(() =>
+          newEntityWithValues(Type.alias(ACCOUNT), Type.keywordList(pairs)),
+        );
+
+        assert.deepEqual(field(error.struct, "key"), expectedKey);
+      }
     });
 
     // A type this build never told the client about is one it cannot construct - which is what a

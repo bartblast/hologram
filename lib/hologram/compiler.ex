@@ -169,8 +169,9 @@ defmodule Hologram.Compiler do
 
   # The struct types the hand-written runtime modules build themselves whose field names every
   # runtime script registers, since it can be that no script the page loads defines their
-  # __struct__/0. The types that only an optional subsystem builds are in its :struct_modules, except
-  # for Regex and KeyError, which are here.
+  # __struct__/0. KeyError is here for the {:badkey, key} reasons the runtime modules raise, which
+  # become that struct when rescued. The types that only an optional subsystem builds are in its
+  # :struct_modules, except for Regex, which is here.
   @runtime_struct_modules [
     ArgumentError,
     BadArityError,
