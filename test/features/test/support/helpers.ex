@@ -1859,6 +1859,21 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Makes the browser keep the arguments of each call of the given `console` method in
+  `globalThis.__printed`, instead of printing them, and returns the `session`. The runtime logs its
+  own timings to the console too, so those lines are left out.
+  """
+  @spec record_console(Wallaby.Session.t(), String.t()) :: Wallaby.Session.t()
+  def record_console(session, method) do
+    Browser.execute_script(session, """
+    globalThis.__printed = [];
+    console.#{method} = (...args) => {
+      if (!String(args[0]).startsWith("Hologram: ")) globalThis.__printed.push(args);
+    };
+    """)
+  end
+
+  @doc """
   Records every row the sync frames send this page from here on, for `sent_row_ids/2`, then returns
   the `session`. A row already held that only changed is not one sent.
 
