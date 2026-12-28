@@ -953,6 +953,236 @@ defmodule Hologram.Migration.GeneratorTest do
          "    delete_relationship :place\n    delete_attribute :n"}
     ]
 
+    # Trip's create stands above the block of Zone, which both ways or in the ring has to stay below
+    # it, so what it leaves out of Zone is lifted above it.
+    both_ways_zone = fn member ->
+      """
+      create_entity_type MyApp.Depot
+
+      create_entity_type MyApp.Order
+
+      create_entity_type MyApp.Zone do
+        add_attribute :city, :string
+        add_attribute :m, :string, optional: true
+        #{member}
+      end
+      """
+    end
+
+    both_ways_current = fn attributes, relationships ->
+      %{
+        MyApp.Depot => %{},
+        MyApp.Order => %{},
+        MyApp.Trip => zone_trip,
+        MyApp.Zone => %{
+          attributes: attributes,
+          relationships: [{:trip, MyApp.Trip, [optional: true]} | relationships]
+        }
+      }
+    end
+
+    city = {:city, :string, []}
+
+    # Zone's block above the create, with the line lifting the given member, up to the next block.
+    lifted = fn verb, name, next_type ->
+      reason =
+        if verb == "update_attribute",
+          do: "attribute #{name}, so the attribute\n    # can't be required above it.\n",
+          else: "to-one #{name}, so the to-one can't be\n    # required above it.\n"
+
+      "  update_entity_type MyApp.Zone do\n" <>
+        "    # The create(...) suggested below gives no value for the #{reason}" <>
+        "    #{verb} #{name}, optional: true\n  end\n\n" <>
+        "  update_entity_type #{next_type} do\n"
+    end
+
+    lifted_kind = lifted.("update_attribute", ":kind", "MyApp.Trip")
+    lifted_boss = lifted.("update_relationship", ":boss", "MyApp.Trip")
+
+    lifted_cases =
+      for {label, dir, member, attributes, relationships, draft_lines} <- [
+            {"losing an attribute, with a default for one the create gives", "delete",
+             "add_attribute :kind, :string", [{:city, :string, [default: "none"]}], [],
+             [
+               lifted_kind,
+               "    update_attribute :city, default: \"none\"\n    delete_attribute :kind\n" <>
+                 "    delete_attribute :m\n  end\nend\n"
+             ]},
+            {"giving attributes a default, or making one optional beside another change",
+             "default",
+             "add_attribute :kind, :string\n  add_attribute :note, :string\n" <>
+               "  add_attribute :state, :enum, values: [:a]",
+             [
+               city,
+               {:kind, :string, [default: "none"]},
+               {:note, :string, [max_length: 9, optional: true]},
+               {:state, :enum, [default: :a, values: [:a]]}
+             ], [],
+             [
+               "\n  update_entity_type MyApp.Zone do\n    update_attribute :kind, default: \"none\"\n",
+               "    update_attribute :note, max_length: 9, optional: true\n" <>
+                 "    update_attribute :state, default: :a\n  end\n\n" <>
+                 "  update_entity_type MyApp.Trip do\n",
+               "    add_relationship :trip, MyApp.Trip, optional: true\n    delete_attribute :m\n  end\nend\n"
+             ]},
+            {"turning an attribute optional with a new type", "retype_optional",
+             "add_attribute :kind, :integer", [city, {:kind, :float, [optional: true]}], [],
+             [
+               lifted_kind,
+               "    update_attribute :kind, type: :float\n    delete_attribute :m\n  end\nend\n"
+             ]},
+            {"giving an attribute a new type and a default", "retype_default",
+             "add_attribute :kind, :integer", [city, {:kind, :float, [default: 1.5]}], [],
+             [
+               lifted_kind,
+               "    update_attribute :kind, default: 1.5, type: :float\n" <>
+                 "    update_attribute :kind, optional: false, backfill: 1.5\n" <>
+                 "    delete_attribute :m\n  end\nend\n"
+             ]},
+            {"giving an attribute a new type and a default written pinned", "retype_date",
+             "add_attribute :kind, :datetime", [city, {:kind, :date, [default: ~D[2026-08-13]]}],
+             [],
+             [
+               lifted_kind,
+               "    update_attribute :kind, default: ~D[2026-08-13], type: :date\n" <>
+                 "    update_attribute :kind, optional: false, backfill: ^~D[2026-08-13]\n"
+             ]},
+            {"giving an enum a default added in the same file", "enum_default",
+             "add_attribute :kind, :enum, values: [:a]",
+             [city, {:kind, :enum, [default: :b, values: [:a, :b]]}], [],
+             [
+               lifted_kind,
+               "    add_relationship :trip, MyApp.Trip, optional: true\n" <>
+                 "    update_attribute :kind, default: :b, optional: false\n    delete_attribute :m\n"
+             ]},
+            {"turning a to-one into a to-many", "widen", "add_relationship :boss, MyApp.Order",
+             [city], [{:boss, [MyApp.Order], []}],
+             [
+               lifted_boss,
+               "    update_relationship :boss, optional: false, type: [MyApp.Order]\n  end\nend\n"
+             ]},
+            {"turning a to-one optional with a new target", "retarget",
+             "add_relationship :boss, MyApp.Order", [city],
+             [{:boss, MyApp.Depot, [optional: true]}],
+             [lifted_boss, "    update_relationship :boss, type: MyApp.Depot\n  end\nend\n"]},
+            {"losing an attribute in a unique key", "delete_key",
+             "add_attribute :kind, :string\n  add_unique [:city, :kind]", [city], [],
+             [lifted_kind, "    delete_attribute :kind\n    delete_attribute :m\n  end\nend\n"]}
+          ] do
+        {"an extract into a target #{label}, with one the other way", "extract_lifted_#{dir}",
+         [create_city_trip, both_ways_zone.(member)],
+         both_ways_current.(attributes, relationships), draft_lines, both_ways}
+      end
+
+    # Trip gives Zone's members values that can be nil, beside one that makes the row anyway.
+    lifted_nil_cases = [
+      {"an extract giving nils to attributes its target turns optional, with one the other way",
+       "extract_lifted_nil",
+       [
+         """
+         create_entity_type MyApp.Trip do
+           add_attribute :city, :string, optional: true
+           add_attribute :code, :string, optional: true
+           add_attribute :kind, :enum, optional: true, values: [:a]
+           add_attribute :street, :string
+         end
+         """,
+         both_ways_zone.("""
+         add_attribute :code, :string, default: "none"
+         add_attribute :kind, :enum, values: [:a]
+         add_attribute :street, :string
+         """)
+       ],
+       both_ways_current.(
+         [
+           {:city, :string, [max_length: 9, optional: true]},
+           {:code, :string, [optional: true]},
+           {:kind, :enum, [default: :b, optional: true, values: [:a, :b]]},
+           {:street, :string, []}
+         ],
+         []
+       ),
+       [
+         """
+           update_entity_type MyApp.Zone do
+             # Tabs opened before the deploy expect a value in :city, so rows with none are missing there.
+             # To show one there, give update_attribute old_clients_get: <value or expression> before the
+             # migration is applied.
+             update_attribute :city, max_length: 9, optional: true
+             # Tabs opened before the deploy expect a value in :code, so rows with none are missing there.
+             # To show one there, give update_attribute old_clients_get: <value or expression> before the
+             # migration is applied.
+             update_attribute :code, default: nil, optional: true
+             # The create(...) suggested below can give :kind a nil, so :kind can't be required above it.
+             # Tabs opened before the deploy expect a value in :kind, so rows with none are missing there.
+             # To show one there, give update_attribute old_clients_get: <value or expression> before the
+             # migration is applied.
+             update_attribute :kind, optional: true
+           end
+
+           update_entity_type MyApp.Trip do
+         """,
+         "    update_attribute :kind, default: :b\n"
+       ],
+       [
+         {"resolve! :attributes, deleted: [:city, :code, :kind, :street], added: [:m]",
+          "add_attribute :m, :string, optional: true"},
+         {"resolve! :move, attributes: [:city, :code, :kind, :street], to: MyApp.Zone\n", ""},
+         {"    add_relationship :zone, MyApp.Zone, optional: true\n",
+          "    add_relationship :zone, MyApp.Zone, optional: true, " <>
+            "backfill: create(city: city, code: code, kind: kind, street: street)\n" <>
+            Enum.map_join(~w(city code kind street), &"    delete_attribute :#{&1}\n")},
+         {"resolve! :move, attributes: [:m], to: MyApp.Trip\n", ""},
+         {"    add_relationship :trip, MyApp.Trip, optional: true\n",
+          "    add_relationship :trip, MyApp.Trip, optional: true, " <>
+            "backfill: create(m: m, zone_id: id)\n"}
+       ]}
+    ]
+
+    create_kind_ring = fn type ->
+      String.replace(
+        create_ring,
+        "  add_relationship :boss, MyApp.Order\n",
+        "  add_attribute :kind, #{type}\n"
+      )
+    end
+
+    lifted_ring_cases = [
+      {"an extract into a target losing an attribute, in a ring with a merge from it",
+       "extract_ring_lifted_delete", [create_kind_ring.(":string")],
+       Map.put(ring, MyApp.Zone, %{attributes: zone_fields}),
+       [
+         lifted.("update_attribute", ":kind", "MyApp.Carrier"),
+         "  update_entity_type MyApp.Zone do\n    delete_attribute :kind\n  end\nend\n"
+       ], ring_edits},
+      {"an extract into a target turning an attribute optional with a new type, in a ring with a merge from it",
+       "extract_ring_lifted_retype", [create_kind_ring.(":integer")],
+       Map.put(ring, MyApp.Zone, %{
+         attributes: [{:kind, :float, [optional: true]} | zone_fields]
+       }),
+       [
+         lifted.("update_attribute", ":kind", "MyApp.Carrier"),
+         "    update_attribute :kind, type: :float\n  end\nend\n"
+       ], ring_edits},
+      {"an extract into a target whose to-one turned to-many frees a column a fill takes, in a ring with a merge from it",
+       "extract_ring_lifted_freed", [create_ring],
+       Map.put(ring, MyApp.Zone, %{
+         attributes: [{:boss_id, :string, []} | zone_fields],
+         relationships: [{:boss, [MyApp.Order], []}]
+       }),
+       [
+         lifted.("update_relationship", ":boss", "MyApp.Carrier"),
+         "    update_relationship :boss, optional: false, type: [MyApp.Order]\n" <>
+           "    # RESOLVE: :boss_id is required",
+         "    #   update_relationship :boss, optional: false, type: [MyApp.Order]\n    resolve! :fill, "
+       ],
+       [
+         {"resolve! :fill, attributes: [:boss_id]",
+          "add_attribute :boss_id, :string, backfill: \"none\""}
+         | ring_edits
+       ]}
+    ]
+
     for {label, dir, bodies, current, draft_lines, edits} <- [
           {"dropped values of an extract", "extract_dropped", [create_trip], extracted,
            ["#   #{line}, backfill: create(city: city,\n    #       street: street)  - "],
@@ -1451,6 +1681,7 @@ defmodule Hologram.Migration.GeneratorTest do
                relationships: [{:boss, MyApp.Depot, [optional: true]}]
              }
            }), ["    update_relationship :boss, optional: true, type: MyApp.Depot\n"], ring_edits}
+          | lifted_cases ++ lifted_nil_cases ++ lifted_ring_cases
         ] do
       @tag :database
       test "writes a draft whose answer stands: #{label}" do
@@ -1466,7 +1697,7 @@ defmodule Hologram.Migration.GeneratorTest do
           |> answer_deletes()
           |> drop_kept_id_notes()
 
-        for line <- unquote(draft_lines), do: assert(draft =~ line)
+        for line <- unquote(draft_lines), do: assert(draft =~ normalize_newlines(line))
 
         answered =
           Enum.reduce(unquote(edits), draft, fn {from, to}, text ->
@@ -1480,6 +1711,582 @@ defmodule Hologram.Migration.GeneratorTest do
 
         assert_builds(migrations, path, current, opts)
       end
+    end
+
+    # The history and current model of Trip and Zone each moving a value to the other, with the
+    # given members of Zone besides.
+    defp both_ways_case(old_members, attributes, relationships, extra_types \\ [MyApp.User]) do
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.User
+
+           create_entity_type MyApp.Trip do
+             add_attribute :city, :string
+           end
+
+           create_entity_type MyApp.Zone do
+             add_attribute :city, :string
+             add_attribute :m, :string, optional: true
+             #{old_members}
+           end
+           """}
+        ])
+
+      current =
+        extra_types
+        |> Map.new(&{&1, %{}})
+        |> Map.merge(%{
+          MyApp.Trip => %{
+            attributes: [{:m, :string, [optional: true]}],
+            relationships: [{:zone, MyApp.Zone, [optional: true]}]
+          },
+          MyApp.Zone => %{
+            attributes: [{:city, :string, []} | attributes],
+            relationships: [{:trip, MyApp.Trip, [optional: true]} | relationships]
+          }
+        })
+        |> model()
+
+      {migrations, current}
+    end
+
+    @tag :database
+    test "writes what old tabs miss where a member turned optional above a create needs it" do
+      opts = opts!("lifted_old_tabs")
+
+      {migrations, current} =
+        both_ways_case(
+          """
+          add_attribute :kind, :string
+          add_attribute :rating, :integer
+          add_attribute :state, :enum, values: [:a]
+          """,
+          [
+            {:kind, :integer, [optional: true]},
+            {:rating, :float, [optional: true]},
+            {:state, :enum, [default: :b, optional: true, values: [:a, :b]]}
+          ],
+          []
+        )
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      draft = File.read!(path)
+
+      for line <- [
+            """
+                # The create(...) suggested below gives no value for the attribute :kind, so the attribute
+                # can't be required above it.
+                # Tabs opened before the deploy expect a value in :kind, so rows with none are missing there.
+                # To show one there, give update_attribute old_clients_get: <value or expression> before the
+                # migration is applied.
+                update_attribute :kind, optional: true
+
+                # The create(...) suggested below gives no value for the attribute :rating, so the attribute
+                # can't be required above it.
+                update_attribute :rating, optional: true
+
+                # The create(...) suggested below gives no value for the attribute :state, so the attribute
+                # can't be required above it.
+                # Tabs opened before the deploy expect a value in :state, so rows with none are missing there.
+                # To show one there, give update_attribute old_clients_get: <value or expression> before the
+                # migration is applied.
+                update_attribute :state, optional: true
+              end
+
+              update_entity_type MyApp.Trip do
+            """,
+            """
+                add_relationship :trip, MyApp.Trip, optional: true
+                update_attribute :kind, type: :integer
+
+                # Tabs opened before the deploy read :rating as :integer, so rows with none or with a value
+                # that doesn't fit it are missing there.
+                # To show another value there, in the rows whose value fits too, give the type change of
+                # :rating old_clients_get: <value or expression> before the migration is applied. Rows it has
+                # no value for are missing there then.
+                update_attribute :rating, type: :float
+                update_attribute :state, default: :b
+            """
+          ] do
+        assert draft =~ normalize_newlines(line)
+      end
+
+      answers = [
+        {"resolve! :attributes, deleted: [:city], added: [:m]",
+         "add_attribute :m, :string, optional: true"},
+        {"resolve! :move, attributes: [:city], to: MyApp.Zone\n", ""},
+        {"    add_relationship :zone, MyApp.Zone, optional: true\n",
+         "    add_relationship :zone, MyApp.Zone, optional: true, backfill: create(city: city)\n" <>
+           "    delete_attribute :city, old_clients_get: \"\"\n"},
+        {"resolve! :move, attributes: [:m], to: MyApp.Trip\n", ""},
+        {"delete_attribute :m, old_clients_get: <value or expression>\n",
+         "delete_attribute :m, old_clients_get: \"\"\n"},
+        {"update_attribute :kind, optional: true\n",
+         "update_attribute :kind, optional: true, old_clients_get: \"0\"\n"},
+        {"update_attribute :rating, type: :float\n",
+         "update_attribute :rating, type: :float, old_clients_get: 0\n"},
+        {"update_attribute :state, optional: true\n",
+         "update_attribute :state, optional: true, old_clients_get: :a\n"},
+        {"add_enum_value :state, :b, after: :a\n",
+         "add_enum_value :state, :b, after: :a, old_clients_get: :a\n"}
+      ]
+
+      answered =
+        Enum.reduce(answers, answer_deletes(draft, 1), fn {from, to}, text ->
+          assert [_before, _after] = String.split(text, from)
+          String.replace(text, from, to)
+        end)
+
+      File.write!(path, answered)
+
+      built = assert_builds(migrations, path, current, opts)
+
+      old_model = Enum.reduce(migrations, Model.empty(), &Model.fold(&2, &1.ops))
+
+      assert {:ok, _lens} = Lens.build(old_model, built.ops)
+    end
+
+    # The history and current model of Carrier creating rows of Trip with a value that can be nil,
+    # Trip rows of Zone and Zone rows of Carrier, so Trip's block stands below the create of its
+    # rows, with the given members of Trip and Zone.
+    defp create_ring_case(
+           old_trip,
+           old_zone,
+           zone,
+           trip \\ [{:city, :string, []}],
+           zone_links \\ []
+         ) do
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Carrier do
+             add_attribute :city, :string, optional: true
+           end
+
+           create_entity_type MyApp.Zone do
+             add_attribute :n, :string
+             #{old_zone}
+           end
+
+           create_entity_type MyApp.Trip do
+             add_attribute :city, :string
+             #{old_trip}
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Carrier => %{
+            attributes: [{:n, :string, [optional: true]}],
+            relationships: [{:trip, MyApp.Trip, [optional: true]}]
+          },
+          MyApp.Zone => %{
+            attributes: zone,
+            relationships: [{:carrier, MyApp.Carrier, [optional: true]} | zone_links]
+          },
+          MyApp.Trip => %{
+            attributes: trip,
+            relationships: [{:zone, MyApp.Zone, [optional: true]}]
+          }
+        })
+
+      {migrations, current}
+    end
+
+    test "writes a member optional above a create reading a value it needs from rows made without it" do
+      opts = opts!("lifted_chain")
+
+      # Zone creates rows of Trip too, so its block stands below Trip's create.
+      {migrations, current} =
+        create_ring_case(
+          """
+          add_attribute :kind, :string
+          add_attribute :s, :string, optional: true
+          add_attribute :x, :string, default: "x"
+          """,
+          """
+          add_attribute :kind, :string
+          add_attribute :s, :string
+          add_attribute :x, :string
+          """,
+          [{:kind, :string, [max_length: 9, optional: true]}, {:x, :string, []}],
+          [{:city, :string, []}, {:s, :string, [optional: true]}],
+          [{:stop, MyApp.Trip, [optional: true]}]
+        )
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      draft = File.read!(path)
+
+      [above, below] = String.split(draft, "update_entity_type MyApp.Carrier do", parts: 2)
+
+      assert above =~
+               normalize_newlines("""
+                   # The create(...) suggested below gives no value for the attribute :kind, so the attribute
+                   # can't be required above it.
+                   update_attribute :kind, optional: true
+               """)
+
+      assert above =~ "    update_attribute :kind, max_length: 9, optional: true\n"
+      assert below =~ "backfill: create(kind: kind, x:"
+      refute below =~ "update_attribute :kind"
+    end
+
+    test "leaves a member below a create that passes over the rows giving it a nil" do
+      opts = opts!("lifted_lone_nil")
+
+      {migrations, current} =
+        create_ring_case(
+          "add_attribute :kind, :string",
+          "add_attribute :kind, :string",
+          [{:kind, :string, []}],
+          [{:city, :string, [max_length: 9, optional: true]}]
+        )
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      draft = File.read!(path)
+      [above, below] = String.split(draft, "backfill: create(city: city)", parts: 2)
+
+      refute above =~ "max_length: 9"
+      assert below =~ "    update_attribute :city, max_length: 9, optional: true\n"
+    end
+
+    test "says nothing of nils when a create passes over the rows made without what it reads" do
+      opts = opts!("lifted_passed_over")
+
+      {migrations, current} =
+        create_ring_case(
+          "add_attribute :kind, :string\n  add_attribute :x, :string",
+          "",
+          [{:kind, :string, [default: "k"]}, {:x, :string, [default: "x"]}]
+        )
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      draft = File.read!(path)
+
+      assert draft =~ "    update_attribute :kind, optional: true\n"
+      assert draft =~ "    update_attribute :x, optional: true\n"
+      assert draft =~ "backfill: create(kind: kind, x:"
+      refute draft =~ "nil is refused"
+    end
+
+    for {label, dir, old_trip, zone, refused} <- [
+          {"with a default making the row", "default",
+           "add_attribute :kind, :string\nadd_attribute :x, :string, default: \"x\", optional: true",
+           [{:kind, :string, []}, {:x, :string, [optional: true]}], ":kind"},
+          {"with a value to add", "gives", "add_attribute :kind, :string",
+           [{:kind, :string, []}, {:y, :string, []}], ":kind"},
+          {"with a nil to replace", "replaced",
+           "add_attribute :kind, :string\nadd_attribute :x, :string, optional: true",
+           [{:kind, :string, []}, {:x, :string, []}], ":kind or :x"}
+        ] do
+      test "says that a create reading a lifted member is refused over its nils #{label}" do
+        opts = opts!("lifted_noted_#{unquote(dir)}")
+
+        {migrations, current} =
+          create_ring_case(
+            unquote(old_trip),
+            "add_attribute :y, :string",
+            unquote(Macro.escape(zone))
+          )
+
+        assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+        assert path
+               |> File.read!()
+               |> String.replace(~r/\s+(# *)?/, " ") =~
+                 "but a row whose #{unquote(refused)} is nil is refused"
+      end
+    end
+
+    # The history and current model of Zone losing its to-one to Order and gaining an attribute Order
+    # declares, with Zone's block below the create of its rows.
+    defp path_case(old_rank, rank, zone_rank) do
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Order do
+             #{old_rank}
+           end
+
+           create_entity_type MyApp.Carrier do
+             add_attribute :city, :string
+             add_attribute :n, :string
+           end
+
+           create_entity_type MyApp.Zone do
+             add_attribute :city, :string
+             add_attribute :code, :string
+             add_relationship :boss, MyApp.Order
+           end
+
+           create_entity_type MyApp.Trip do
+             add_attribute :n, :string
+             add_relationship :place, MyApp.Zone
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Carrier => %{
+            attributes: [{:n, :string, []}],
+            relationships: [{:zone, MyApp.Zone, [optional: true]}]
+          },
+          MyApp.Order => %{attributes: [rank]},
+          MyApp.Trip => %{
+            attributes: [{:code, :string, [optional: true]}],
+            relationships: [{:carrier, MyApp.Carrier, [optional: true]}]
+          },
+          MyApp.Zone => %{
+            attributes: [
+              {:city, :string, []},
+              {:code, :string, []},
+              zone_rank
+            ]
+          }
+        })
+
+      {migrations, current}
+    end
+
+    test "says that a path through a to-one lifted above a create is refused over its nils" do
+      opts = opts!("lifted_nil_path")
+
+      {migrations, current} =
+        path_case(
+          "add_attribute :rank, :integer",
+          {:rank, :integer, []},
+          {:rank, :integer, [default: 0]}
+        )
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      draft = File.read!(path)
+
+      assert draft =~ "    update_relationship :boss, optional: true\n"
+
+      assert String.replace(draft, ~r/\s+(# *)?/, " ") =~
+               "backfill: boss.rank - existing rows receive it, once, read through :boss, which is " <>
+                 "deleted below, but a row it's nil in is refused, so give those a value, like " <>
+                 "coalesce(boss.rank, <value>)"
+    end
+
+    test "says once that a path giving nils anyway is refused over them" do
+      opts = opts!("lifted_nil_path_once")
+
+      {migrations, current} =
+        path_case(
+          "add_attribute :rank, :integer, optional: true",
+          {:rank, :integer, [optional: true]},
+          {:rank, :integer, [default: 0]}
+        )
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      draft =
+        path
+        |> File.read!()
+        |> String.replace(~r/\s+(# *)?/, " ")
+
+      assert [_before, _after] = String.split(draft, "a row it's nil in is refused")
+    end
+
+    test "says nothing of nils when a path through a lifted to-one fills an optional attribute" do
+      opts = opts!("lifted_nil_path_optional")
+
+      {migrations, current} =
+        path_case(
+          "add_attribute :rank, :integer",
+          {:rank, :integer, []},
+          {:rank, :integer, [optional: true]}
+        )
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      draft = File.read!(path)
+
+      assert draft =~ "    update_relationship :boss, optional: true\n"
+      assert draft =~ "backfill: boss.rank"
+      refute draft =~ "nil in is refused"
+    end
+
+    test "leaves an attribute changing its type below a create giving it a nil" do
+      opts = opts!("lifted_nil_type")
+
+      {_migrations, current} = both_ways_case("", [{:code, :string, [optional: true]}], [])
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.User
+
+           create_entity_type MyApp.Trip do
+             add_attribute :city, :string
+             add_attribute :code, :string, optional: true
+           end
+
+           create_entity_type MyApp.Zone do
+             add_attribute :city, :string
+             add_attribute :code, :integer
+             add_attribute :m, :string, optional: true
+           end
+           """}
+        ])
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      [above, below] =
+        path
+        |> File.read!()
+        |> String.split("update_entity_type MyApp.Trip do", parts: 2)
+
+      refute above =~ "update_entity_type"
+      assert below =~ "    update_attribute :code, optional: true, type: :string\n"
+    end
+
+    test "writes an attribute optional above a create giving a to-one that takes over its name" do
+      opts = opts!("lifted_name")
+      {migrations, current} = both_ways_case("add_attribute :trip, :string", [], [])
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      [above, below] =
+        path
+        |> File.read!()
+        |> String.split("update_entity_type MyApp.Trip do", parts: 2)
+
+      # The create has a trip_id, so the comment says which :trip it leaves out.
+      assert above =~
+               normalize_newlines("""
+                   # The create(...) suggested below gives no value for the attribute :trip, so the attribute
+                   # can't be required above it.
+                   update_attribute :trip, optional: true
+               """)
+
+      assert below =~ "backfill: create(city: city, trip_id:"
+    end
+
+    test "says that a create reading a member lifted above another is refused over its nils" do
+      opts = opts!("lifted_nil_read")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Trip do
+             add_attribute :city, :string
+           end
+
+           create_entity_type MyApp.Zone do
+             add_attribute :city, :string
+             add_attribute :kind, :string
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Trip => %{
+            attributes: [{:kind, :string, []}],
+            relationships: [{:zone, MyApp.Zone, [optional: true]}]
+          },
+          MyApp.Zone => %{
+            attributes: [{:city, :string, []}],
+            relationships: [{:trip, MyApp.Trip, [optional: true]}]
+          }
+        })
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      draft = File.read!(path)
+
+      assert draft =~ "    update_attribute :kind, optional: true\n  end\n"
+
+      assert String.replace(draft, ~r/\s+(# *)?/, " ") =~
+               "backfill: create(kind: kind, zone_id: id) - each row gets a MyApp.Trip of its own, " <>
+                 "with what it reads deleted below, but a row whose :kind is nil is refused, so " <>
+                 "give it a value, like kind: coalesce(kind, <value>)"
+    end
+
+    test "writes the way out of a change of target below the line turning the to-one optional" do
+      opts = opts!("lifted_retarget_notes")
+
+      {migrations, current} =
+        both_ways_case(
+          "add_relationship :boss, MyApp.User",
+          [],
+          [{:boss, MyApp.Team, [optional: true]}],
+          [MyApp.Team, MyApp.User]
+        )
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      draft = File.read!(path)
+
+      assert draft =~
+               normalize_newlines("""
+                   # The create(...) suggested below gives no value for the to-one :boss, so the to-one can't be
+                   # required above it.
+                   update_relationship :boss, optional: true
+                 end
+               """)
+
+      assert draft =~
+               normalize_newlines("""
+                   # The rows keep the ids they hold in :boss, so this works only when :boss is empty or each id
+                   # is also a MyApp.Team's - otherwise the migration is refused.
+                   # To drop the values instead, write delete_relationship :boss and add_relationship :boss,
+                   # MyApp.Team, optional: true in place of this line.
+                   update_relationship :boss, type: MyApp.Team
+               """)
+    end
+
+    test "writes what old tabs miss above the line turning a to-one optional when its type may be renamed" do
+      opts = opts!("lifted_renamed_notes")
+
+      {migrations, current} =
+        both_ways_case(
+          "add_relationship :boss, MyApp.User",
+          [],
+          [{:boss, MyApp.Team, [optional: true]}],
+          [MyApp.Team]
+        )
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      draft = File.read!(path)
+
+      assert draft =~
+               normalize_newlines("""
+                   # The create(...) suggested below gives no value for the to-one :boss, so the to-one can't be
+                   # required above it.
+                   # If MyApp.Team is MyApp.User renamed:
+                   # Tabs opened before the deploy expect a value in :boss, so rows with none are missing there.
+                   # To show one there, give update_relationship old_clients_get: <entity or id> before the
+                   # migration is applied.
+                   update_relationship :boss, optional: true
+                 end
+               """)
+
+      assert draft =~
+               normalize_newlines("""
+                   # If MyApp.Team isn't MyApp.User renamed:
+                   # The rows keep the ids they hold in :boss, so this works only when :boss is empty or each id
+                   # is also a MyApp.Team's - otherwise the migration is refused.
+                   # To drop the values instead, write delete_relationship :boss and add_relationship :boss,
+                   # MyApp.Team, optional: true in place of this line.
+                   update_relationship :boss, type: MyApp.Team
+               """)
     end
 
     # The create can give a value the target gains, or leave out an attribute whose new default is one,
