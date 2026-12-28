@@ -907,25 +907,27 @@ defmodule Hologram.Migration.GeneratorTest do
 
     # Carrier creates rows of Zone, Trip creates rows of Carrier and reads Zone, so Zone's block, which
     # asks nothing, stands below the create of its rows.
-    create_ring = """
-    create_entity_type MyApp.Order
+    # Normalized, as cases below replace whole lines of it.
+    create_ring =
+      normalize_newlines("""
+      create_entity_type MyApp.Order
 
-    create_entity_type MyApp.Carrier do
-      add_attribute :city, :string
-      add_attribute :n, :string
-    end
+      create_entity_type MyApp.Carrier do
+        add_attribute :city, :string
+        add_attribute :n, :string
+      end
 
-    create_entity_type MyApp.Zone do
-      add_attribute :city, :string
-      add_attribute :code, :string
-      add_relationship :boss, MyApp.Order
-    end
+      create_entity_type MyApp.Zone do
+        add_attribute :city, :string
+        add_attribute :code, :string
+        add_relationship :boss, MyApp.Order
+      end
 
-    create_entity_type MyApp.Trip do
-      add_attribute :n, :string
-      add_relationship :place, MyApp.Zone
-    end
-    """
+      create_entity_type MyApp.Trip do
+        add_attribute :n, :string
+        add_relationship :place, MyApp.Zone
+      end
+      """)
 
     zone_fields = [{:city, :string, []}, {:code, :string, []}]
 
