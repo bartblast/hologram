@@ -2596,7 +2596,7 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the digest in each entry of the given Erlang info PLT, by module, with what
   `CompiledErlang.list_changed/2` needs to work out the digest again: the types the module names and
-  the MD5 and the stamp of its BEAM file.
+  the MD5 of its BEAM file's content and the file's stamp.
   """
   @spec list_erlang_digests(PLT.t()) :: %{module => CompiledErlang.entry()}
   def list_erlang_digests(erlang_info_plt) do

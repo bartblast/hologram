@@ -605,6 +605,37 @@ defmodule Hologram.ReflectionTest do
 
       assert compile_to_digest(code_1) != compile_to_digest(code_2)
     end
+
+    test "a protocol's debug info written in another way gives the same digest" do
+      {String.Chars, bytecode, _beam_path} = :code.get_object_code(String.Chars)
+      {:ok, _module, chunks} = :beam_lib.all_chunks(bytecode)
+      {~c"Dbgi", dbgi_chunk} = List.keyfind(chunks, ~c"Dbgi", 0)
+
+      # Elixir writes it compressed.
+      other_dbgi_chunk =
+        dbgi_chunk
+        |> :erlang.binary_to_term()
+        |> :erlang.term_to_binary()
+
+      assert other_dbgi_chunk != dbgi_chunk
+
+      {:ok, other_bytecode} =
+        chunks
+        |> List.keyreplace(~c"Dbgi", 0, {~c"Dbgi", other_dbgi_chunk})
+        |> :beam_lib.build_module()
+
+      assert beam_info(other_bytecode).digest == beam_info(bytecode).digest
+    end
+
+    test "a new implementation of a consolidated protocol changes the digest" do
+      [digest, other_digest] =
+        for impls <- [[Atom], [Atom, Integer]] do
+          {:ok, bytecode} = Protocol.consolidate(String.Chars, impls)
+          beam_info(bytecode).digest
+        end
+
+      assert other_digest != digest
+    end
   end
 
   # TODO: Remove this describe when Hologram.Reflection.beam_source/1 goes (see

@@ -2816,8 +2816,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The modules that ask about an entity operation now and didn't before this compile, the added ones
-  # included. The digest is taken of the debug info, which is the same for every module compiled
-  # without it, so an edit that adds the first ask to such a module is in no diff, only here.
+  # included. The digest is taken of the debug info, which stays the same when a module compiled
+  # without it is edited, so an edit that adds the first ask to such a module is in no diff, only here.
   defp list_new_operation_askers(module_info_plt, old_module_info_plt, previous_infos) do
     module_info_plt
     |> PLT.keys(%{operation_asker?: true})

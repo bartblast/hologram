@@ -113,8 +113,8 @@ defmodule Hologram.Reflection do
 
   @doc """
   Returns what the compiler needs to know about a module, read from its BEAM file in one pass and without
-  loading it: a digest of the raw `Dbgi` chunk bytes for change detection, the BEAM file's mtime (posix
-  seconds) and size for skipping unchanged files, and whether the module is a Hologram page or component,
+  loading it: a digest of the debug info for change detection, the BEAM file's mtime (posix seconds) and
+  size for skipping unchanged files, and whether the module is a Hologram page or component,
   an entity type, a policy, a role, a migration, the user entity type, a protocol, a protocol implementation, a struct,
   an exception or an Ecto schema, and whether it declares JS imports. Each flag is the export table check that the `Reflection` predicate of the same name
   performs after loading the module, read from the file instead - `migration?` the one `list_migrations/0`
@@ -138,6 +138,8 @@ defmodule Hologram.Reflection do
   The route is recorded as written: a route built at runtime (with interpolation, say) is nil here, and
   `Hologram.Compiler.validate_page_modules/2` checks that every page other than an error page has a route,
   that it is a string and that it has no empty segment (a leading slash and one trailing slash are fine).
+  The digest is taken of the raw `Dbgi` chunk bytes, except for a protocol, where it is taken of the
+  decoded term: when Mix consolidates a protocol again, the bytes can change with nothing edited.
   Returns nil when the BEAM is not an Elixir module (no `__info__/1` in its export table, as for an Erlang
   source named `Elixir.Something.erl`). Accepts the BEAM file path or the BEAM binary; with a binary, mtime
   and size are nil.
@@ -245,13 +247,20 @@ defmodule Hologram.Reflection do
       # Only the kinds of module that have literals to read, and the ones marked as calling a query
       # stage, get their debug info decoded; a plain module's chunk is hashed as bytes and never
       # decoded.
-      definitions =
+      debug_info =
         if Enum.any?([page?, protocol?, protocol_implementation?, query_stages_marked?]) do
-          debug_info_definitions(dbgi_chunk)
+          decode_debug_info(dbgi_chunk)
         end
 
+      definitions = debug_info_definitions(debug_info)
+
+      # Elixir writes the debug info in an order that depends on when the VM created the atoms, so when
+      # Mix consolidates a protocol again, only the bytes can change. The term's hash doesn't depend on
+      # that order. Mix writes every other module only when it compiles it, so its bytes are enough.
+      digest_source = if protocol?, do: debug_info, else: dbgi_chunk
+
       %{
-        digest: :erlang.phash2(dbgi_chunk),
+        digest: :erlang.phash2(digest_source),
         mtime: mtime,
         size: size,
         page?: page?,
@@ -1590,18 +1599,20 @@ defmodule Hologram.Reflection do
     |> Macro.camelize()
   end
 
-  # The function definitions from an Elixir debug info chunk, each {{name, arity}, kind, meta,
-  # clauses} with clauses as {meta, args, guards, body} in expanded quoted form, or nil for a module
-  # compiled without debug info, whose chunk holds no code.
+  # The function definitions from Elixir's decoded debug info, each {{name, arity}, kind, meta,
+  # clauses} with clauses as {meta, args, guards, body} in expanded quoted form, or nil when the debug
+  # info wasn't decoded, and for a module compiled without it, whose chunk holds no code.
+  defp debug_info_definitions(
+         {:debug_info_v1, _backend, {:elixir_v1, %{definitions: definitions}, _specs}}
+       ),
+       do: definitions
+
+  defp debug_info_definitions(_debug_info), do: nil
+
   # The chunk is bytes of a compiled BEAM on the code path, the same code the VM loads and runs,
   # so decoding its term is as trusted as loading the module.
   # sobelow_skip ["Misc.BinToTerm"]
-  defp debug_info_definitions(dbgi_chunk) do
-    case :erlang.binary_to_term(dbgi_chunk) do
-      {:debug_info_v1, _backend, {:elixir_v1, %{definitions: definitions}, _specs}} -> definitions
-      _other -> nil
-    end
-  end
+  defp decode_debug_info(dbgi_chunk), do: :erlang.binary_to_term(dbgi_chunk)
 
   # Both sides of a directory comparison are expanded, so that it does not depend on how each spells
   # the path.
