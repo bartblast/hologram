@@ -287,7 +287,12 @@ export default class RegexEngine {
       runOpts.notempty === true ||
       runOpts.notemptyAtStart === true;
 
-    if (compiled.strategy === "native" && !needsInterpreter) {
+    // A JS regexp can't start inside a character: lastIndex drops the fraction
+    if (
+      compiled.strategy === "native" &&
+      !needsInterpreter &&
+      !isTorn(startPosition)
+    ) {
       const settings = compiled.startOptionSettings;
 
       if (
@@ -368,6 +373,10 @@ export default class RegexEngine {
   // rejected - a successful retry counts as an additional match, a failed
   // one advances the scan by one character (a CRLF pair when the newline
   // convention treats it as one newline, a surrogate pair in unicode mode).
+  // With runOpts.stepsByByte it advances by one UTF-8 byte in unicode mode, so
+  // the next attempt can start inside a character. Erlang does that when only a
+  // UTF verb turns unicode mode on, without the unicode option. Copied on
+  // purpose to match the server.
   // An empty match past the attempt's position is searched for again from its
   // own start first, and counts once when the same match comes back. Erlang compares
   // only the captures that the capture option selects, which runOpts.selectCaptures
@@ -474,7 +483,13 @@ export default class RegexEngine {
       // With \K the retry can match empty past the start position
       position =
         retry === null || retry.end === retry.start
-          ? result.start + $.#scanAdvance(compiled, subject, result.start)
+          ? result.start +
+            $.#scanAdvance(
+              compiled,
+              subject,
+              result.start,
+              runOpts.stepsByByte === true,
+            )
           : $.#positionAfterRetry(compiled, subject, result.start, retry);
     }
 
@@ -774,8 +789,10 @@ export default class RegexEngine {
   }
 
   // Returns how many UTF-16 units the global scan advances over the
-  // character at the position, or over the byte inside a character.
-  static #scanAdvance(compiled, subject, position) {
+  // character at the position, or over the byte inside a character. With
+  // stepsByByte it's one byte in unicode mode also at the start of a character,
+  // see matchGlobal().
+  static #scanAdvance(compiled, subject, position, stepsByByte) {
     if (isTorn(position)) return nextBytePosition(subject, position) - position;
 
     const newlineLength = newlineLengthAt(
@@ -786,14 +803,12 @@ export default class RegexEngine {
 
     if (newlineLength === 2) return 2;
 
-    if (
-      compiled.opts.unicode === true &&
-      subject.codePointAt(position) > 0xffff
-    ) {
-      return 2;
-    }
+    // The end of the subject has no byte to step over
+    if (compiled.opts.unicode !== true || position === subject.length) return 1;
 
-    return 1;
+    if (stepsByByte) return nextBytePosition(subject, position) - position;
+
+    return subject.codePointAt(position) > 0xffff ? 2 : 1;
   }
 
   // The y flag makes the match start exactly at lastIndex instead of
