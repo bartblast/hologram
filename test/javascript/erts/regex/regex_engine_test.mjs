@@ -202,6 +202,10 @@ describe("RegexEngine", () => {
     });
   });
 
+  it("CLIENT_CODE_PREFIX", () => {
+    assert.equal(RegexEngine.CLIENT_CODE_PREFIX, "S2RP0001");
+  });
+
   describe("clientHeader()", () => {
     const headerOf = (...rest) =>
       Bitstring.fromBytes([
@@ -220,9 +224,9 @@ describe("RegexEngine", () => {
     it("computes the CRC32 of the UTF-8 bytes of a non-ASCII code", () => {
       assertBoxedStrictEqual(
         RegexEngine.clientHeader(
-          Type.bitstring('S2RP[0,[[26,1,null,"é"],[5,"d",0]]]'),
+          Type.bitstring('S2RP0001[0,[[26,1,null,"é"],[5,"d",0]]]'),
         ),
-        headerOf(58, 221, 220, 124, 0, 0),
+        headerOf(37, 143, 149, 245, 0, 0),
       );
     });
   });

@@ -135,14 +135,14 @@ const Erlang_Re = {
       Interpreter.raiseBifError("badarg", "re", "import", [exportedPattern]);
     };
 
-    const hasMagicPrefix = (binary, magic) => {
+    const hasPrefix = (binary, prefix) => {
       if (!Type.isBinary(binary)) return false;
 
       const bytes = Bitstring.toBytes(binary);
 
-      if (bytes.length < magic.length) return false;
+      if (bytes.length < prefix.length) return false;
 
-      return [...magic].every(
+      return [...prefix].every(
         (char, index) => bytes[index] === char.charCodeAt(0),
       );
     };
@@ -154,12 +154,12 @@ const Erlang_Re = {
     const [_tag, header, source, options, code] =
       Type.tupleToArray(exportedPattern);
 
-    // Both forms of an exported pattern have the serialization magic bytes
-    // ("re-PCRE2" and "S2RP") and a header of this size.
+    // Both forms of an exported pattern have a header of this size that starts
+    // with these magic bytes
     if (
-      !hasMagicPrefix(header, "re-PCRE2") ||
+      !hasPrefix(header, "re-PCRE2") ||
       Bitstring.byteCount(header) < 14 ||
-      !hasMagicPrefix(code, "S2RP")
+      !Type.isBinary(code)
     ) {
       raiseNotExported();
     }
@@ -191,14 +191,22 @@ const Erlang_Re = {
 
     const headerBytes = Bitstring.toBytes(header);
 
-    // The client's own form, where the code is the parsed pattern. These bytes
-    // are the version, which is never zero on a server.
-    if (headerBytes[12] === 0 && headerBytes[13] === 0) {
-      // The header holds a checksum of the code, as the server's own does
-      if (!Interpreter.isStrictlyEqual(header, ERTS.regex.clientHeader(code))) {
-        raiseNotExported();
-      }
+    // The client's own form. These bytes are the version, which is never zero
+    // on a server.
+    const isClientForm = headerBytes[12] === 0 && headerBytes[13] === 0;
 
+    // The header holds a checksum of the code, as the server's own does
+    if (
+      isClientForm &&
+      !Interpreter.isStrictlyEqual(header, ERTS.regex.clientHeader(code))
+    ) {
+      raiseNotExported();
+    }
+
+    let entry;
+
+    if (isClientForm && hasPrefix(code, ERTS.regex.CLIENT_CODE_PREFIX)) {
+      // The code is the parsed pattern, in the format this client reads
       const codeText = Bitstring.wellFormedText(code);
 
       if (codeText === null) raiseNotExported();
@@ -206,27 +214,25 @@ const Erlang_Re = {
       let parsed;
 
       try {
-        parsed = JSON.parse(codeText.slice("S2RP".length));
+        parsed = JSON.parse(
+          codeText.slice(ERTS.regex.CLIENT_CODE_PREFIX.length),
+        );
       } catch {
         raiseNotExported();
       }
 
-      const entry = ERTS.regex.entryFromParsed(options, parsed);
-
-      if (entry === null) raiseNotExported();
-
-      ERTS.regexPatternRegistry.putImport(key, {entry, exportedPattern});
-
-      return registerEntry(entry);
+      entry = ERTS.regex.entryFromParsed(options, parsed);
+    } else {
+      // A server's form, whose code only PCRE2 can read, or the client's form
+      // of another version, so the pattern is compiled from its source, as the
+      // server does with a code it can't read. This calls the compiler itself,
+      // not compile/2, so that importing a static regex doesn't make a page
+      // load it.
+      entry = ERTS.regex.entryFromSource(options, source);
     }
 
-    // A server's form, whose code only PCRE2 can read, so the pattern is
-    // compiled from its source. This calls the compiler itself, not
-    // compile/2, so that importing a static regex doesn't make a page load it.
-    const entry = ERTS.regex.entryFromSource(options, source);
-
-    // Only a tampered source fails to compile, since the exported one has
-    // already compiled
+    // Only a tampered pattern fails here, since the exported one has already
+    // compiled
     if (entry === null) raiseNotExported();
 
     ERTS.regexPatternRegistry.putImport(key, {entry, exportedPattern});

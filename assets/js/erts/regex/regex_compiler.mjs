@@ -110,7 +110,9 @@ export default class RegexCompiler {
   //
   // WARNING: must build the same tuple as Hologram.Regex.to_client_pattern/1.
   static exportedPatternTuple(source, options, ast) {
-    const code = Bitstring.fromText(`S2RP${$.encodeAst(ast)}`);
+    const code = Bitstring.fromText(
+      `${ERTS.regex.CLIENT_CODE_PREFIX}${$.encodeAst(ast)}`,
+    );
 
     return Type.tuple([
       Type.atom("re_exported_pattern"),

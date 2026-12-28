@@ -10,8 +10,8 @@ defmodule Hologram.RegexTest do
 
       # The same tuple as in test/javascript/erts/regex/regex_compiler_test.mjs
       assert to_client_pattern(exported) ==
-               {:re_exported_pattern, <<"re-PCRE2", 58, 221, 220, 124, 0, 0>>, "(é)\\d", options,
-                ~s'S2RP[0,[[26,1,null,"é"],[5,"d",0]]]'}
+               {:re_exported_pattern, <<"re-PCRE2", 37, 143, 149, 245, 0, 0>>, "(é)\\d", options,
+                ~s'S2RP0001[0,[[26,1,null,"é"],[5,"d",0]]]'}
     end
 
     test "puts the parsed regex of a non-ASCII pattern without the unicode option" do
@@ -19,8 +19,8 @@ defmodule Hologram.RegexTest do
 
       # The same tuple as in test/javascript/erts/regex/regex_compiler_test.mjs
       assert to_client_pattern(exported) ==
-               {:re_exported_pattern, <<"re-PCRE2", 74, 172, 228, 231, 0, 0>>, "é+", [:export],
-                ~s'S2RP[0,["Ã",[2,1,null,0,"\u00A9"]]]'}
+               {:re_exported_pattern, <<"re-PCRE2", 48, 243, 170, 246, 0, 0>>, "é+", [:export],
+                ~s'S2RP0001[0,["Ã",[2,1,null,0,"\u00A9"]]]'}
     end
 
     test "returns the server's pattern when the parser doesn't handle a construct" do
@@ -35,7 +35,7 @@ defmodule Hologram.RegexTest do
       assert {:re_exported_pattern, _header, "(*UTF)é", [:export], code} =
                to_client_pattern(exported)
 
-      assert code == ~s'S2RP[0,[[25,"UTF"],"é"]]'
+      assert code == ~s'S2RP0001[0,[[25,"UTF"],"é"]]'
     end
 
     test "returns a pattern in the client's form unchanged, also with another regex's source" do
@@ -45,6 +45,19 @@ defmodule Hologram.RegexTest do
 
       assert to_client_pattern(client_pattern) == client_pattern
       assert to_client_pattern(tampered) == tampered
+    end
+
+    test "builds a pattern in the client's form of another version again from its source" do
+      {:ok, exported} = :re.compile("ab", [:export])
+      client_pattern = to_client_pattern(exported)
+
+      # The second one is the form from before the version was added
+      for code <- [~s'S2RP0000"cd"', ~s'S2RP"cd"'] do
+        header = <<"re-PCRE2", :erlang.crc32(code)::32, 0, 0>>
+        other_version = {:re_exported_pattern, header, "ab", [:export], code}
+
+        assert to_client_pattern(other_version) == client_pattern
+      end
     end
 
     test "returns a tuple that isn't a valid exported pattern unchanged" do

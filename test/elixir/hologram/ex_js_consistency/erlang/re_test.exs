@@ -535,6 +535,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     {:re_exported_pattern, header, source, opts, code}
   end
 
+  # Changes the code and the source of a pattern this runtime exported, with the checksum that
+  # matches the changed code.
+  defp with_changed_code(exported, source, change_code) do
+    {:re_exported_pattern, <<"re-PCRE2", _checksum::32, version::binary>>, _source, opts, code} =
+      exported
+
+    changed_code = change_code.(code)
+    header = <<"re-PCRE2", :erlang.crc32(changed_code)::32, version::binary>>
+
+    {:re_exported_pattern, header, source, opts, changed_code}
+  end
+
+  # Byte 6 is part of the version of the code.
+  defp bump_version(<<start::binary-size(6), byte, rest::binary>>) do
+    <<start::binary, byte + 1, rest::binary>>
+  end
+
+  # The magic bytes of the other byte order.
+  defp swap_magic(<<"S2RP", rest::binary>>), do: "PR2S" <> rest
+
   describe "import/1" do
     test "imports an exported pattern" do
       {:ok, exported} = :re.compile("(a)b", [:export, :caseless])
@@ -606,6 +626,31 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
       assert_re_pattern(re_pattern, 1, 0, 0)
       assert :re.run("xab", re_pattern, []) == {:match, [{1, 2}, {1, 1}]}
+    end
+
+    test "imports the source of an exported pattern when its code has another version" do
+      {:ok, exported} = :re.compile("exported", [:export])
+      changed = with_changed_code(exported, "fallback", &bump_version/1)
+      re_pattern = :re.import(changed)
+
+      assert :re.run("exported fallback", re_pattern, []) == {:match, [{9, 8}]}
+    end
+
+    test "imports the source of an exported pattern when its code has another byte order" do
+      {:ok, exported} = :re.compile("exported", [:export])
+      changed = with_changed_code(exported, "fallback", &swap_magic/1)
+      re_pattern = :re.import(changed)
+
+      assert :re.run("exported fallback", re_pattern, []) == {:match, [{9, 8}]}
+    end
+
+    test "raises ArgumentError on a code of another version with a source that doesn't compile" do
+      {:ok, exported} = :re.compile("exported", [:export])
+      tampered = with_changed_code(exported, "(", &bump_version/1)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an exported regular expression"),
+                   fn -> :re.import(tampered) end
     end
 
     test "imports another node's pattern without the export option" do
