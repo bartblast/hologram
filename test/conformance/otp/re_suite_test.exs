@@ -21,9 +21,7 @@ defmodule Hologram.Conformance.OTP.ReSuiteTest do
            "client keeps some", [:sub_binaries]},
         {"spawns a process, which the client can't do yet (#2304)", [:kill_yielding]},
         {"spawns a process, which the client can't do yet (#2304), and past that traces it, which " <>
-           "it can't do yet either (#2329)", [:yield_on_subject_validation]},
-        {"changes the version in the code of an exported regex, and the client's own form has none " <>
-           "(#3060)", [:import]}
+           "it can't do yet either (#2329)", [:yield_on_subject_validation]}
       ],
       not_run: [
         {"runs a regex that backtracks for longer than a case may run, since the client has no " <>

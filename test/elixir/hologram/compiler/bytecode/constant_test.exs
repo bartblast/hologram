@@ -91,12 +91,12 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
     test "exported regex" do
       {:ok, exported} = :re.compile("a+", [:export])
 
-      header = <<"re-PCRE2", :erlang.crc32(~s'S2RP[2,1,null,0,"a"]')::32, 0, 0>>
+      header = <<"re-PCRE2", :erlang.crc32(~s'S2RP0001[2,1,null,0,"a"]')::32, 0, 0>>
 
       assert encode({:ok, exported}) ==
                ~s/Type.tuple([Type.atom("ok"), Type.tuple([Type.atom("re_exported_pattern"), / <>
                  ~s/#{encode(header)}, Type.bitstring("a+"), Type.list([Type.atom("export")]), / <>
-                 ~S/Type.bitstring("S2RP[2,1,null,0,\"a\"]")])])/
+                 ~S/Type.bitstring("S2RP0001[2,1,null,0,\"a\"]")])])/
     end
 
     test "external fun of an Erlang module" do

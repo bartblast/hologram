@@ -75,6 +75,13 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     )
   end
 
+  feature "import of another version", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='import of another version']"))
+    |> assert_text(css("#result"), inspect([{:match, [{0, 8}]}, :nomatch]))
+  end
+
   feature "initial state regex", %{session: session} do
     session
     |> visit(RegularExpressionsPage)

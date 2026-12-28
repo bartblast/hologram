@@ -84,6 +84,13 @@ export default class RegexEngine {
   // doesn't check again that it's well formed.
   static #utf8Texts = new WeakMap();
 
+  // What the code of the client's form of an exported pattern starts with:
+  // PCRE2's magic bytes and the version of the parsed pattern after them. The
+  // compiler and :re.import/1 read it here.
+  //
+  // WARNING: must equal the prefix in Hologram.Regex.to_client_pattern/1.
+  static CLIENT_CODE_PREFIX = `S2RP${RegexAstFormat.VERSION}`;
+
   // Builds the pattern registry entry of a compiled pattern from the options
   // that parseCompileOption() accumulated.
   static buildEntry(parsedOptions, compiled) {
@@ -107,6 +114,18 @@ export default class RegexEngine {
     if (Type.isList(charData)) return $.#textFromListCharData(charData);
 
     return null;
+  }
+
+  // Returns whether the boxed header of an exported pattern holds the checksum
+  // of its boxed code. Only the checksum's bytes are read, since a header can be
+  // longer than the known fields.
+  static checksumMatches(header, code) {
+    const bytes = Bitstring.toBytes(header);
+
+    const checksum =
+      (bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11];
+
+    return checksum === $.#crc32(Bitstring.toBytes(code));
   }
 
   // Compares two JS strings by the byte order of their UTF-8 encodings,

@@ -116,6 +116,13 @@ const assertExportedResult = (result, source, options) => {
 const exportPattern = (source, opts = []) =>
   compilePattern(source, [Type.atom("export"), ...opts]);
 
+// Builds the header a server gives an exported pattern with the given code. It
+// differs from the client's only in the version.
+const serverHeader = (code) =>
+  Bitstring.fromBytes(
+    Array.from(Bitstring.toBytes(ERTS.regex.clientHeader(code))).with(12, 1),
+  );
+
 const matchTuple = (values) =>
   Type.tuple([Type.atom("match"), Type.list(values)]);
 
@@ -1022,19 +1029,8 @@ describe("Erlang_Re", () => {
   describe("import/1", () => {
     const importPattern = Erlang_Re["import/1"];
 
-    // The form a server exports. The client validates only the serialization
-    // magic bytes of the header and code blobs, so synthetic blobs stand in
-    // for PCRE2-native ones.
-    const header = Bitstring.fromBytes([
-      ...[..."re-PCRE2"].map((char) => char.charCodeAt(0)),
-      207,
-      31,
-      115,
-      169,
-      1,
-      0,
-    ]);
-
+    // The form a server exports. The client checks only the header and the code's
+    // checksum in it, so a synthetic code stands in for a PCRE2-native one.
     const code = Bitstring.fromBytes([
       ...[..."S2RP"].map((char) => char.charCodeAt(0)),
       1,
@@ -1045,11 +1041,40 @@ describe("Erlang_Re", () => {
     const buildExported = (source, opts) =>
       Type.tuple([
         Type.atom("re_exported_pattern"),
-        header,
+        serverHeader(code),
         Type.bitstring(source),
         Type.list(opts),
         code,
       ]);
+
+    // Changes the bytes of the code and the source of a pattern this runtime
+    // exported, with the checksum that matches the changed code
+    const withChangedCode = (exported, source, changeBytes) => {
+      const [tag, _header, _source, options, exportedCode] =
+        Type.tupleToArray(exported);
+
+      const bytes = Bitstring.toBytes(exportedCode).slice();
+      changeBytes(bytes);
+      const changedCode = Bitstring.fromBytes(bytes);
+
+      return Type.tuple([
+        tag,
+        ERTS.regex.clientHeader(changedCode),
+        Type.bitstring(source),
+        options,
+        changedCode,
+      ]);
+    };
+
+    // Byte 6 is part of the version of the code
+    const bumpVersion = (bytes) => {
+      bytes[6]++;
+    };
+
+    // The magic bytes of the other byte order
+    const swapMagic = (bytes) => {
+      bytes.subarray(0, 4).reverse();
+    };
 
     beforeEach(() => {
       ERTS.regexPatternRegistry.clear();
@@ -1180,6 +1205,50 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("imports the source of an exported pattern when its code has another version", () => {
+      const rePattern = importPattern(
+        withChangedCode(exportPattern("exported"), "fallback", bumpVersion),
+      );
+
+      assertMatchResult(
+        Erlang_Re["run/3"](
+          Type.bitstring("exported fallback"),
+          rePattern,
+          Type.list(),
+        ),
+        [[9, 8]],
+      );
+    });
+
+    it("imports the source of an exported pattern when its code has another byte order", () => {
+      const rePattern = importPattern(
+        withChangedCode(exportPattern("exported"), "fallback", swapMagic),
+      );
+
+      assertMatchResult(
+        Erlang_Re["run/3"](
+          Type.bitstring("exported fallback"),
+          rePattern,
+          Type.list(),
+        ),
+        [[9, 8]],
+      );
+    });
+
+    it("raises ArgumentError on a code of another version with a source that doesn't compile", () => {
+      const tampered = withChangedCode(
+        exportPattern("exported"),
+        "(",
+        bumpVersion,
+      );
+
+      assertBoxedError(
+        () => importPattern(tampered),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an exported regular expression"),
+      );
+    });
+
     it("imports another node's pattern without the export option", () => {
       const rePattern = importPattern(
         buildExported("(a)b", [Type.atom("caseless")]),
@@ -1206,6 +1275,23 @@ describe("Erlang_Re", () => {
       assertMatchResult(
         Erlang_Re["run/3"](Type.bitstring("é"), rePattern, Type.list()),
         [[0, 2]],
+      );
+    });
+
+    it("imports the source of a pattern with an unknown header version without checking its code", () => {
+      const rePattern = importPattern(
+        Type.tuple([
+          Type.atom("re_exported_pattern"),
+          Bitstring.fromText("re-PCRE2\0\0\0\0\u0002\0"),
+          Type.bitstring("ab"),
+          Type.list([Type.atom("export")]),
+          Type.atom("abc"),
+        ]),
+      );
+
+      assertMatchResult(
+        Erlang_Re["run/3"](Type.bitstring("xab"), rePattern, Type.list()),
+        [[1, 2]],
       );
     });
 
@@ -1276,7 +1362,7 @@ describe("Erlang_Re", () => {
         importPattern(exported);
 
         const rePattern = importPattern(
-          withCheckedCode(exported, Bitstring.fromText('S2RP"cd"')),
+          withCheckedCode(exported, Bitstring.fromText('S2RP0001"cd"')),
         );
 
         assertMatchResult(
@@ -1286,11 +1372,13 @@ describe("Erlang_Re", () => {
       });
 
       it("doesn't reuse an earlier import with the same code but another header", () => {
-        const code = Bitstring.fromText('S2RP"cd"');
+        const code = Bitstring.fromText('S2RP0001"cd"');
         const exported = withCheckedCode(exportPattern("ab"), code);
         importPattern(exported);
 
-        const rePattern = importPattern(withHeader(exported, header));
+        const rePattern = importPattern(
+          withHeader(exported, serverHeader(code)),
+        );
 
         assertMatchResult(
           Erlang_Re["run/3"](Type.bitstring("abcd"), rePattern, Type.list()),
@@ -1300,12 +1388,17 @@ describe("Erlang_Re", () => {
 
       it("raises ArgumentError on a code that is not a parsed pattern", () => {
         const codes = [
-          Bitstring.fromText("S2RP"),
-          Bitstring.fromText("S2RP["),
-          Bitstring.fromText("S2RPnull"),
-          Bitstring.fromText("S2RP[99]"),
-          Bitstring.fromText("S2RP[2,1]"),
-          Bitstring.fromBytes([0x53, 0x32, 0x52, 0x50, 0x22, 0xff, 0x22]),
+          Bitstring.fromText("S2RP0001"),
+          Bitstring.fromText("S2RP0001["),
+          Bitstring.fromText("S2RP0001null"),
+          Bitstring.fromText("S2RP0001[99]"),
+          Bitstring.fromText("S2RP0001[2,1]"),
+          Bitstring.fromBytes([
+            ...[..."S2RP0001"].map((char) => char.charCodeAt(0)),
+            0x22,
+            0xff,
+            0x22,
+          ]),
         ];
 
         for (const code of codes) {
@@ -1315,11 +1408,11 @@ describe("Erlang_Re", () => {
 
       it("raises ArgumentError on a code changed without its checksum", () => {
         const codes = [
-          "S2RP[4,97,98]",
-          'S2RP[8,"length"]',
-          'S2RP[23,"a","b"]',
-          'S2RP[2,1,null,"length","a"]',
-          'S2RP"b"',
+          "S2RP0001[4,97,98]",
+          'S2RP0001[8,"length"]',
+          'S2RP0001[23,"a","b"]',
+          'S2RP0001[2,1,null,"length","a"]',
+          'S2RP0001"b"',
         ];
 
         for (const code of codes) {
@@ -1347,7 +1440,9 @@ describe("Erlang_Re", () => {
         const exported = exportPattern("ab");
         importPattern(exported);
 
-        assertNotExported(withCode(exported, Bitstring.fromText('S2RP"cd"')));
+        assertNotExported(
+          withCode(exported, Bitstring.fromText('S2RP0001"cd"')),
+        );
       });
 
       it("raises ArgumentError on an invalid option of a client-exported pattern", () => {
@@ -1530,9 +1625,38 @@ describe("Erlang_Re", () => {
     });
 
     it("raises ArgumentError on tampered code blob", () => {
-      const exported = buildExported("ab", [Type.atom("export")]);
+      const exported = exportPattern("ab");
       const tampered = Type.tuple(
         Type.tupleToArray(exported).with(4, Bitstring.fromBytes([1, 2, 3])),
+      );
+
+      assertBoxedError(
+        () => importPattern(tampered),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an exported regular expression"),
+      );
+    });
+
+    it("raises ArgumentError on another node's pattern with a wrong checksum", () => {
+      const exported = buildExported("ab", [Type.atom("export")]);
+      const bytes = Bitstring.toBytes(Type.tupleGet(exported, 1)).slice();
+      bytes[11] ^= 1;
+
+      const tampered = Type.tuple(
+        Type.tupleToArray(exported).with(1, Bitstring.fromBytes(bytes)),
+      );
+
+      assertBoxedError(
+        () => importPattern(tampered),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an exported regular expression"),
+      );
+    });
+
+    it("raises ArgumentError on another node's pattern with a code that isn't a binary", () => {
+      const exported = buildExported("ab", [Type.atom("export")]);
+      const tampered = Type.tuple(
+        Type.tupleToArray(exported).with(4, Type.atom("abc")),
       );
 
       assertBoxedError(
@@ -1650,7 +1774,7 @@ describe("Erlang_Re", () => {
         Bitstring.fromText("re-PCRE2\0\0\0\0\0\0"),
         Type.bitstring("a"),
         Type.list([Type.atom("export")]),
-        Bitstring.fromText('S2RP"a"'),
+        Bitstring.fromText('S2RP0001"a"'),
       ]);
 
       assertMissingEngine(() => Erlang_Re["import/1"](exported));
@@ -1737,13 +1861,32 @@ describe("Erlang_Re", () => {
       ERTS.regexPatternRegistry.clear();
       ERTS.regexCompiler = null;
 
+      const code = Type.bitstring("S2RP");
+
       const exported = Type.tuple([
         Type.atom("re_exported_pattern"),
-        Bitstring.fromText("re-PCRE2\0\0\0\0\u0001\0"),
+        serverHeader(code),
         Type.bitstring("a"),
         Type.list([Type.atom("export")]),
-        Type.bitstring("S2RP"),
+        code,
       ]);
+
+      assertMissingCompiler(() => Erlang_Re["import/1"](exported));
+    });
+
+    it("import/1 raises the missing compiler's error on a client-exported pattern of another version", () => {
+      const code = Bitstring.fromText('S2RP0000"a"');
+
+      const exported = Type.tuple([
+        Type.atom("re_exported_pattern"),
+        ERTS.regex.clientHeader(code),
+        Type.bitstring("a"),
+        Type.list([Type.atom("export")]),
+        code,
+      ]);
+
+      ERTS.regexPatternRegistry.clear();
+      ERTS.regexCompiler = null;
 
       assertMissingCompiler(() => Erlang_Re["import/1"](exported));
     });

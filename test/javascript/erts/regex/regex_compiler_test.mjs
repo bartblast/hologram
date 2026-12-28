@@ -407,16 +407,16 @@ describe("RegexCompiler", () => {
           Type.atom("re_exported_pattern"),
           Bitstring.fromBytes([
             ...[..."re-PCRE2"].map((char) => char.charCodeAt(0)),
-            58,
-            221,
-            220,
-            124,
+            37,
+            143,
+            149,
+            245,
             0,
             0,
           ]),
           source,
           options,
-          Type.bitstring('S2RP[0,[[26,1,null,"é"],[5,"d",0]]]'),
+          Type.bitstring('S2RP0001[0,[[26,1,null,"é"],[5,"d",0]]]'),
         ]),
       );
     });
@@ -433,16 +433,16 @@ describe("RegexCompiler", () => {
           Type.atom("re_exported_pattern"),
           Bitstring.fromBytes([
             ...[..."re-PCRE2"].map((char) => char.charCodeAt(0)),
-            74,
-            172,
-            228,
-            231,
+            48,
+            243,
+            170,
+            246,
             0,
             0,
           ]),
           source,
           options,
-          Type.bitstring('S2RP[0,["Ã",[2,1,null,0,"\u00A9"]]]'),
+          Type.bitstring('S2RP0001[0,["Ã",[2,1,null,0,"\u00A9"]]]'),
         ]),
       );
     });
