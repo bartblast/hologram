@@ -1453,14 +1453,23 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the definition IR to build the given module from its BEAM file with (see
-  `build_beam_module/4`): an Elixir module's when the IR PLT holds it, otherwise nil, as for an Erlang
-  module.
+  `build_beam_module/4`), which its clause heads are rendered from too: the module's full IR when the IR
+  PLT holds it, otherwise its library IR (see `Hologram.Compiler.LibraryIR`), otherwise nil, as for an
+  Erlang module.
+
+  The IR PLT holds full IR under the module, and library IR under `{:library_ir, module}`, as
+  `{client_stacktraces?, module_def}` with the client stacktraces setting it was built with. Library IR
+  built with another setting is left out.
   """
   @spec beam_module_def(PLT.t(), module) :: IR.ModuleDefinition.t() | nil
   def beam_module_def(ir_plt, module) do
-    case PLT.get(ir_plt, module) do
+    with :error <- PLT.get(ir_plt, module),
+         {:ok, {client_stacktraces?, module_def}} <- PLT.get(ir_plt, {:library_ir, module}),
+         true <- client_stacktraces? == Hologram.client_stacktraces?() do
+      module_def
+    else
       {:ok, module_def} -> module_def
-      :error -> nil
+      _no_ir -> nil
     end
   end
 
@@ -2432,7 +2441,8 @@ defmodule Hologram.Compiler.CallGraph do
     * `:callers` - the modules whose IR calls the type's `__struct__/1`, and the ones whose IR holds a
       map or a pattern of the struct, which have an edge to the type itself. A module that only names
       the type has that edge too, and the given IR PLT tells the two apart: a module with no IR there
-      counts, since what the graph holds of it can be out of date either way.
+      counts, since what the graph holds of it can be out of date either way. A module with only library
+      IR there doesn't, since it's compiled before the app and can't hold a struct of the app's types.
     * `:inspect_impls` - the types' `Inspect` implementations. A derived one compares the fields to
       their defaults, with no map of the struct and no call of `__struct__/1` in its IR.
 
@@ -4341,11 +4351,12 @@ defmodule Hologram.Compiler.CallGraph do
   defp gated_call?(_vertex), do: false
 
   # Whether the module's IR holds a map or a pattern of a struct of one of the given types, or the
-  # given IR PLT holds no IR of the module to tell.
+  # given IR PLT holds no IR of the module to tell. A module with only library IR holds none: it's
+  # compiled before the app that defines the types.
   defp holds_struct?(ir_plt, module, types) do
     case PLT.get(ir_plt, module) do
       {:ok, module_ir} -> struct_in_ir?(module_ir, types)
-      :error -> true
+      :error -> not PLT.member?(ir_plt, {:library_ir, module})
     end
   end
 

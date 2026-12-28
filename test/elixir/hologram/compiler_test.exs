@@ -6436,6 +6436,31 @@ defmodule Hologram.CompilerTest do
       assert js =~ ~s/Erlang["is_number\/1"]/
     end
 
+    test "are the same from library IR as from full IR", %{
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      render: render
+    } do
+      mfas = [{CallGraphModule50, :my_fun_1, 1}, {CallGraphModule50, :my_fun_2, 1}]
+      js = render.(mfas, [CallGraphModule50], true)
+
+      library_ir_plt =
+        PLT.put(
+          PLT.start(),
+          {:library_ir, CallGraphModule50},
+          {true, PLT.get!(ir_plt, CallGraphModule50)}
+        )
+
+      library_ir_js =
+        build_page_js(mfas, library_ir_plt, @mfa_sets,
+          erlang_info_plt: erlang_info_plt([CallGraphModule50]),
+          js_dir: @js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      assert library_ir_js == js
+    end
+
     test "aren't registered with client stacktraces off", %{render: render} do
       mfas = [{CallGraphModule50, :my_fun_1, 1}, {CallGraphModule50, :my_fun_2, 1}]
       js = render.(mfas, [CallGraphModule50], false)
@@ -10928,6 +10953,21 @@ defmodule Hologram.CompilerTest do
       assert PLT.get(ir_plt, Module1) == :error
       assert PLT.get(ir_plt, Module2) == {:ok, :ir_2}
       assert PLT.get(ir_plt, Module3) == :error
+    end
+
+    test "deletes the library IR of the given modules and keeps the rest", %{ir_plt: ir_plt} do
+      ir_plt
+      |> PLT.put({:library_ir, Module1}, {true, :library_ir_1})
+      |> PLT.put({:library_ir, Module2}, {true, :library_ir_2})
+      |> PLT.put({:library_ir, Module4}, {false, :library_ir_4})
+
+      delete_module_ir(ir_plt, [Module1, Module4])
+
+      assert PLT.get_all(ir_plt) == %{
+               Module2 => :ir_2,
+               Module3 => :ir_3,
+               {:library_ir, Module2} => {true, :library_ir_2}
+             }
     end
 
     test "a module with no entry is fine", %{ir_plt: ir_plt} do
@@ -16169,6 +16209,21 @@ defmodule Hologram.CompilerTest do
       assert PLT.get(ir_plt, Module3) == {:ok, :ir_3}
       assert PLT.get(ir_plt, Module4) == :error
     end
+
+    test "keeps the library IR of the listed modules only", %{ir_plt: ir_plt} do
+      ir_plt
+      |> PLT.put({:library_ir, Module1}, {true, :library_ir_1})
+      |> PLT.put({:library_ir, Module2}, {true, :library_ir_2})
+      |> PLT.put({:library_ir, Module4}, {false, :library_ir_4})
+
+      prune_ir_plt(ir_plt, [Module1, Module4])
+
+      assert PLT.get_all(ir_plt) == %{
+               Module1 => :ir_1,
+               {:library_ir, Module1} => {true, :library_ir_1},
+               {:library_ir, Module4} => {false, :library_ir_4}
+             }
+    end
   end
 
   describe "put_regex_chunks/1" do
@@ -16279,6 +16334,16 @@ defmodule Hologram.CompilerTest do
       Application.put_env(:hologram, :client_stacktraces, true)
 
       assert render_manually_ported_clause_heads(ir_plt, []) =~
+               ~s/Interpreter.defineFunctionClauseHeads("Code", "ensure_compiled", 1, "public"/
+    end
+
+    test "reads library IR when there's no full IR", %{ir_plt: ir_plt} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      library_ir_plt =
+        PLT.put(PLT.start(), {:library_ir, Code}, {true, PLT.get!(ir_plt, Code)})
+
+      assert render_manually_ported_clause_heads(library_ir_plt, []) =~
                ~s/Interpreter.defineFunctionClauseHeads("Code", "ensure_compiled", 1, "public"/
     end
 

@@ -2013,14 +2013,19 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Deletes the IR of the given modules from the IR PLT and returns the PLT. The compile task calls it
-  with the removed and edited modules of a compile, and the modules that depend on a changed entity
-  type's struct: a removed module's IR is not read again, and another module's is built again from its
-  beam, with `build_missing_ir!/2`, by whatever reads it in this compile or a later one.
+  Deletes the IR of the given modules, full and library IR, from the IR PLT and returns the PLT. The
+  compile task calls it with the removed and edited modules of a compile, and the modules that depend on
+  a changed entity type's struct: a removed module's IR is not read again, and another module's is built
+  again from its beam, with `build_missing_ir!/2`, by whatever reads it in this compile or a later one.
   """
   @spec delete_module_ir(PLT.t(), [module]) :: PLT.t()
   def delete_module_ir(ir_plt, modules) do
-    TaskUtils.map_concurrently(modules, &PLT.delete(ir_plt, &1))
+    TaskUtils.map_concurrently(modules, fn module ->
+      ir_plt
+      |> PLT.delete(module)
+      |> PLT.delete({:library_ir, module})
+    end)
+
     ir_plt
   end
 
@@ -3547,8 +3552,8 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Deletes from the IR PLT the entries of modules not in the given list. Reads the keys only, never
-  the values: the table can hold gigabytes.
+  Deletes from the IR PLT the entries of modules not in the given list, full and library IR. Reads the
+  keys only, never the values: the table can hold gigabytes.
   """
   @spec prune_ir_plt(PLT.t(), [module]) :: :ok
   def prune_ir_plt(ir_plt, modules) do
@@ -3556,7 +3561,10 @@ defmodule Hologram.Compiler do
 
     ir_plt
     |> PLT.keys()
-    |> Enum.reject(&MapSet.member?(kept_modules, &1))
+    |> Enum.reject(fn
+      {:library_ir, module} -> MapSet.member?(kept_modules, module)
+      module -> MapSet.member?(kept_modules, module)
+    end)
     |> Enum.each(&PLT.delete(ir_plt, &1))
   end
 
@@ -8026,7 +8034,7 @@ defmodule Hologram.Compiler do
   # none of the given dropped implementations, like its compiled code.
   defp render_compiled_clause_heads(module, functions, dropped_impls, ir_plt) do
     with true <- Reflection.alias?(module) and Hologram.client_stacktraces?(),
-         {:ok, module_def} <- PLT.get(ir_plt, module) do
+         %IR.ModuleDefinition{} = module_def <- CallGraph.beam_module_def(ir_plt, module) do
       functions = MapSet.new(functions)
 
       function_defs =
@@ -8096,8 +8104,8 @@ defmodule Hologram.Compiler do
   # argument makes differ from the arity the port replaces - Task.await/1 is
   # ported, but its clause is await/2 - so every arity is registered.
   defp render_manually_ported_clause_heads(ir_plt, module, function) do
-    case PLT.get(ir_plt, module) do
-      {:ok, module_def} ->
+    case CallGraph.beam_module_def(ir_plt, module) do
+      %IR.ModuleDefinition{} = module_def ->
         function_defs =
           Enum.filter(
             module_def.body.expressions,
@@ -8106,7 +8114,7 @@ defmodule Hologram.Compiler do
 
         render_clause_heads(module, %{module_def | body: %IR.Block{expressions: function_defs}})
 
-      :error ->
+      nil ->
         []
     end
   end

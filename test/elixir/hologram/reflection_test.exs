@@ -913,6 +913,14 @@ defmodule Hologram.ReflectionTest do
       assert elixir_module?(Aaa.Bbb, ir_plt)
     end
 
+    test "module the IR PLT holds only library IR of, without consulting the code path", %{
+      ir_plt: ir_plt
+    } do
+      PLT.put(ir_plt, {:library_ir, Aaa.Bbb}, {true, :ir})
+
+      assert elixir_module?(Aaa.Bbb, ir_plt)
+    end
+
     test "existing Elixir module the IR PLT does not hold", %{ir_plt: ir_plt} do
       assert elixir_module?(Calendar.ISO, ir_plt)
     end
