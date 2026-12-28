@@ -1034,10 +1034,13 @@ const Erlang_Re = {
 
     // --- Subject (validation phase) ---
 
-    // The subject is validated as iodata unless it is consumed as char data,
-    // which happens with the unicode option or a unicode compiled pattern
+    // The subject is iodata unless it is consumed as char data, which happens
+    // with the unicode option, given here or when the pattern was compiled.
+    // A UTF verb in the pattern doesn't count: the subject's bytes are then
+    // decoded as UTF-8.
     const byteModeSubject =
-      !acc.unicodeOption && !(registryEntry !== null && registryEntry.unicode);
+      !acc.unicodeOption &&
+      !(registryEntry !== null && registryEntry.unicodeOption);
 
     let subjectBinary = null;
     let subjectInvalid = false;
@@ -1130,13 +1133,24 @@ const Erlang_Re = {
     // --- Subject resolution ---
 
     if (subjectText === null) {
-      if (entry.unicode) {
-        subjectText = subjectCharDataToText();
+      // A global run doesn't look at the text of a subject that the offset is
+      // beyond, so the text doesn't have to be valid UTF-8
+      if (isGlobal && offsetOption !== null) {
+        const binary = byteModeSubject ? subjectBinary : subject;
 
-        if (subjectText === null) raiseArgumentError();
-      } else {
-        subjectText = ERTS.regex.textFromBinary(subjectBinary, false);
+        if (
+          Type.isBinary(binary) &&
+          offsetOption > Bitstring.byteCount(binary)
+        ) {
+          return Type.atom("nomatch");
+        }
       }
+
+      subjectText = byteModeSubject
+        ? ERTS.regex.textFromBinary(subjectBinary, entry.unicode)
+        : subjectCharDataToText();
+
+      if (subjectText === null) raiseArgumentError();
     }
 
     // --- Start position ---
