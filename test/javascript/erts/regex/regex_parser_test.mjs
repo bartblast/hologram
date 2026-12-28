@@ -3619,6 +3619,89 @@ describe("RegexParser", () => {
         );
       });
 
+      describe("too many named groups", () => {
+        const message = "too many named subpatterns (maximum 10000)";
+
+        const names = (count) =>
+          Array.from({length: count}, (_item, index) => `(?<n${index + 1}>)`);
+
+        // An unclosed group at the end gives this error only when the named groups fit
+        const assertFits = (source, opts = {}) =>
+          assertRegexParseError(
+            `${source}(`,
+            "missing closing parenthesis",
+            source.length + 1,
+            opts,
+          );
+
+        it("allows 10,000 named groups", () => {
+          const {items} = RegexParser.parse(names(10_000).join(""));
+
+          assert.equal(items.length, 10_000);
+          assert.equal(items[9999].name, "n10000");
+        });
+
+        it("raises on 10,001 named groups", () => {
+          assertRegexParseError(names(10_001).join(""), message, 98_904);
+        });
+
+        it("raises on 10,001 nested named groups", () => {
+          const openers = Array.from(
+            {length: 10_001},
+            (_item, index) => `(?<n${index}>`,
+          );
+
+          assertRegexParseError(
+            `${openers.join("")}a${")".repeat(10_001)}`,
+            message,
+            88_900,
+          );
+        });
+
+        it("raises before the error for a repeated name", () => {
+          const source = `${names(10_000).join("")}(?<n1>)`;
+
+          assertRegexParseError(source, message, 98_900);
+          assertRegexParseError(source, message, 98_900, {dupnames: true});
+        });
+
+        it("raises after the errors in the name", () => {
+          assertRegexParseError(
+            `${names(10_000).join("")}(?<a`,
+            "syntax error in subpattern name (missing terminator?)",
+            98_898,
+          );
+        });
+
+        it("counts a repeated name with another number", () => {
+          const opts = {dupnames: true};
+
+          assertFits("(?<n>)".repeat(10_000), opts);
+
+          assertRegexParseError("(?<n>)".repeat(10_001), message, 60_005, opts);
+        });
+
+        it("counts a repeated name with the same number once", () => {
+          const start = "(?|(?<a>)|(?<a>))";
+
+          assertFits(start + names(9999).join(""));
+
+          assertRegexParseError(
+            start + names(10_000).join(""),
+            message,
+            98_910,
+          );
+        });
+
+        it("raises on a repeated name with the same number past the limit", () => {
+          assertRegexParseError(
+            `(?|(?<a>)${names(9999).join("")}|(?<a>))`,
+            message,
+            98_898,
+          );
+        });
+      });
+
       it("raises on unrecognized character after (?P", () => {
         assertRegexParseError("(?Px)", "unrecognized character after (?P", 4);
       });

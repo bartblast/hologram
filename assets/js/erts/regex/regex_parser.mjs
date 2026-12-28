@@ -173,6 +173,9 @@ const MAX_LOOKBEHIND_BRANCHES = 2001;
 // Max length of a lookbehind branch, matching PCRE2 behavior.
 const MAX_LOOKBEHIND_LENGTH = 65535;
 
+// Max number of named groups (see #namedGroupCount), matching PCRE2 behavior.
+const MAX_NAMED_GROUPS = 10000;
+
 // Max number of groups open at the same time, matching PCRE2 behavior.
 const MAX_NESTING_DEPTH = 10000;
 
@@ -331,6 +334,8 @@ export default class RegexParser {
   #lookaroundDepth = 0;
   #lookbehindBranchCount = 0;
   #lookbehindPositions = new Map();
+  // A name counts once for each number it has
+  #namedGroupCount = 0;
   #namedGroupNumbers = new Map();
   #nestingDepth = 0;
   #neverUtf;
@@ -881,9 +886,7 @@ export default class RegexParser {
         if (kind === "define" || kind === "version") return 4;
 
         // A duplicated name takes two numbers instead of one
-        const numbers = this.#namedGroupNumbers.get(name) ?? [];
-
-        return numbers.some((number) => number !== numbers[0]) ? 8 : 6;
+        return this.#namedGroupNumbers.get(name)?.length > 1 ? 8 : 6;
       }
 
       case "group":
@@ -1221,12 +1224,7 @@ export default class RegexParser {
     const number = ++this.#groupCount;
     const start = this.#position;
 
-    if (name !== null) {
-      const numbers = this.#namedGroupNumbers.get(name);
-
-      if (numbers === undefined) this.#namedGroupNumbers.set(name, [number]);
-      else numbers.push(number);
-    }
+    if (name !== null) this.#recordNamedGroup(name, number);
 
     const content = yield this.#parseDelimitedContent();
 
@@ -2199,6 +2197,14 @@ export default class RegexParser {
   *#parseNamedGroup(terminator) {
     const {name} = this.#parseSubpatternName(terminator);
 
+    // PCRE2 checks this before it looks the name up, so also for a repeated name
+    if (this.#namedGroupCount >= MAX_NAMED_GROUPS) {
+      throw new RegexParseError(
+        `too many named subpatterns (maximum ${MAX_NAMED_GROUPS})`,
+        this.#position,
+      );
+    }
+
     if (!this.#dupnames && this.#groupNames.has(name)) {
       throw new RegexParseError(
         "two named subpatterns have the same name (PCRE2_DUPNAMES not set)",
@@ -2782,6 +2788,18 @@ export default class RegexParser {
       "length of lookbehind assertion is not limited",
       position,
     );
+  }
+
+  // Records the number of a named group. In a (?|...) a name can repeat with the
+  // number it already has, which PCRE2 doesn't count as another named group.
+  #recordNamedGroup(name, number) {
+    const numbers = this.#namedGroupNumbers.get(name);
+
+    if (numbers === undefined) this.#namedGroupNumbers.set(name, [number]);
+    else if (numbers.includes(number)) return;
+    else numbers.push(number);
+
+    this.#namedGroupCount++;
   }
 
   // Records where the given reference node ends, and the position to report when
