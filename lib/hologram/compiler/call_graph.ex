@@ -616,7 +616,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :integer_to_list, 1}, {:erlang, :integer_to_list, 2}},
     {{:erlang, :iolist_to_binary, 1}, {:erlang, :list_to_binary, 1}},
     {{:erlang, :iolist_to_iovec, 1}, {:erlang, :iolist_to_binary, 1}},
-    {{:erlang, :is_map_key, 2}, {:maps, :is_key, 2}},
     {{:erlang, :link, 1}, {:erlang, :_link, 2}},
     {{:erlang, :link, 2}, {:erlang, :_link, 2}},
     {{:erlang, :list_to_atom, 1}, {:erlang, :_list_atom_text, 1}},
@@ -628,7 +627,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :localtime, 0}, {:erlang, :universaltime, 0}},
     {{:erlang, :localtime, 0}, {:erlang, :universaltime_to_localtime, 1}},
     {{:erlang, :localtime_to_universaltime, 2}, {:erlang, :_parse_datetime, 2}},
-    {{:erlang, :map_get, 2}, {:maps, :get, 2}},
     {{:erlang, :match_spec_test, 3}, {:ets, :_ms_compile, 1}},
     {{:erlang, :md5, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:erlang, :md5, 1}, {:erlang, :md5_final, 1}},
@@ -1395,6 +1393,10 @@ defmodule Hologram.Compiler.CallGraph do
   that take a format, whose own callers are checked for it, and the one from the
   logger's formatting, which has an edge to the option vertex of its own, since the
   format it gets is only known at runtime.
+
+  Also adds the runtime's entry functions (see `list_runtime_entry_mfas/0`) as vertices. The client's
+  hand-written code calls them, which no edge shows, and a walk skips an entry the graph has no vertex
+  for, so one that nothing else calls would be missing from the runtime.
   """
   @spec add_non_discoverable_edges(t) :: t
   def add_non_discoverable_edges(%{pid: pid} = call_graph) do
@@ -1419,6 +1421,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     update_graph(pid, fn graph ->
       graph
+      |> Digraph.add_vertices(list_runtime_entry_mfas())
       |> Digraph.add_edges(@ansi_edges)
       |> Digraph.add_edges(client_runtime_edges)
       |> Digraph.add_edges(@dynamic_dispatch_edges)
@@ -2909,8 +2912,9 @@ defmodule Hologram.Compiler.CallGraph do
   `modules/1`) and its entry in the Erlang info PLT, so a later walk that reaches it builds it again. A
   vertex of it stays while kept code calls or names it.
 
-  A vertex without edges stays only when it's that of a function a kept module defines. Others are left
-  by removed code, which named a module or called a function its module lacks.
+  A vertex without edges stays only when it's that of a function a kept module defines or of one of the
+  runtime's entries (see `list_runtime_entry_mfas/0`). Others are left by removed code, which named a
+  module or called a function its module lacks.
   """
   @spec prune(t, chunk_reach) :: [module]
   def prune(%{pid: pid, erlang_info_plt: erlang_info_plt} = call_graph, chunk_reach) do
@@ -2942,7 +2946,8 @@ defmodule Hologram.Compiler.CallGraph do
 
     if erlang_info_plt, do: Enum.each(dropped_modules, &PLT.delete(erlang_info_plt, &1))
 
-    # Some of them start at a function of a module that was dropped.
+    # Some of them start at a function of a module that was dropped, and a runtime entry without edges
+    # lost its vertex.
     add_non_discoverable_edges(call_graph)
 
     dropped_modules
@@ -5463,7 +5468,8 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The graph without the vertices that have no edges, except those of the functions the given built
-  # modules define (see defined_functions/2).
+  # modules define (see defined_functions/2). It drops those of the runtime's entries too, which prune/2
+  # adds back.
   defp remove_stray_vertices(graph, built_modules, erlang_info_plt) do
     %{vertices: vertices, outgoing_edges: outgoing_edges, incoming_edges: incoming_edges} = graph
 

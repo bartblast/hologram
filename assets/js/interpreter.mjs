@@ -74,6 +74,10 @@ export default class Interpreter {
   // module's atom text (see missingModule()).
   static #missingModules = new Map();
 
+  // What builds the info of each module whose info is in a loaded bundle, by the module's atom text
+  // (see defineModuleInfo()).
+  static #moduleInfos = new Map();
+
   // The prototype of every module proxy, including a missing module's (see missingModule()). A
   // function that exists is the module proxy's own property, so it's read without this handler,
   // which only a missing key reaches. All modules share it, since the module proxy the key was read
@@ -1006,6 +1010,56 @@ export default class Interpreter {
     }
   }
 
+  // Registers what erlang:get_module_info/1,2 answers for a compiled module (see moduleInfo()). The
+  // module is atom text (a JS string). functions is a flat JS array with the name, the arity and 1 or
+  // 0 for exported of each function, and nifs one with the name and arity of each NIF, both in the
+  // module's code order. buildTerms returns the attributes, compile and md5 terms, and isn't called
+  // until the info is read for the first time. The function names, which the NIFs are among, become
+  // atoms as the page loads, since on the server they exist once the module is loaded. Two bundles may
+  // register the same module, with the same data.
+  static defineModuleInfo(module, functions, nifs, buildTerms) {
+    for (let i = 0; i < functions.length; i += 3) {
+      Type.atom(functions[i]);
+    }
+
+    let info = null;
+
+    const buildInfo = () => {
+      const allFunctions = [];
+      const exportedFunctions = [];
+      const nifFunctions = [];
+
+      const boxFunction = (name, arity) =>
+        Type.tuple([Type.atom(name), Type.integer(arity)]);
+
+      for (let i = 0; i < functions.length; i += 3) {
+        const fun = boxFunction(functions[i], functions[i + 1]);
+        allFunctions.push(fun);
+
+        if (functions[i + 2] === 1) {
+          exportedFunctions.push(fun);
+        }
+      }
+
+      for (let i = 0; i < nifs.length; i += 2) {
+        nifFunctions.push(boxFunction(nifs[i], nifs[i + 1]));
+      }
+
+      const [attributes, compile, md5] = buildTerms();
+
+      return {
+        attributes,
+        compile,
+        exports: Type.list(exportedFunctions),
+        functions: Type.list(allFunctions),
+        md5,
+        nifs: Type.list(nifFunctions),
+      };
+    };
+
+    Interpreter.#moduleInfos.set(module, () => (info ??= buildInfo()));
+  }
+
   // Registers a native record definition of a compiled module and returns its entry:
   // {definition, defaults}, where definition is built by Type.nativeRecordDefinition() and defaults
   // has a term, or undefined for a field without one, per field in declaration order. The module and
@@ -1488,6 +1542,12 @@ export default class Interpreter {
     return Type.atomToString(alias).slice(7);
   }
 
+  // Returns the info defineModuleInfo() registered for the given module (atom text), as an object of
+  // terms by the item's name, or undefined when there is none.
+  static moduleInfo(module) {
+    return Interpreter.#moduleInfos.get(module)?.();
+  }
+
   // Based on: Hologram.Compiler.JsCode.encode_as_class_name/1
   // Gives every module a distinct name that is a valid JS identifier, the same one the server
   // computes.
@@ -1568,7 +1628,7 @@ export default class Interpreter {
   // the raise site, so the frame is present in every environment. It stands
   // in place of the port function's own dispatch frame - the BEAM shows the
   // BIF frame, not both - which also lets it carry a different identity
-  // (e.g. :maps.get/2 reporting as :erlang.map_get/2).
+  // (e.g. :lists.flatmap/2 reporting as :erlang.++/2).
   // To keep raise sites small, the reason is given unboxed and args is a
   // plain array of boxed terms. A non-null cause is an unboxed atom or a
   // boxed term planted as the error_info map's cause entry, refining the
@@ -1915,8 +1975,9 @@ export default class Interpreter {
   // of its caller's, and a caller that tail-called it stays hidden. The struct's message/1 works
   // out why the call failed by asking whether the module exports module_info/0, which a module the
   // client has does, while one it doesn't have gives "is not available" (see
-  // :erlang.function_exported/3). The hint a missing reflection or struct function gets is added
-  // when the struct is derived (see #addUndefinedFunctionHint()).
+  // :erlang.function_exported/3). erlang:get_module_info/1,2 raise it for the module_info/0,1 of a
+  // module whose info isn't in a loaded bundle. The hint a missing reflection, struct or module_info
+  // function gets is added when the struct is derived (see #addUndefinedFunctionHint()).
   static raiseUndefinedFunctionError(module, functionName, args) {
     const error = HologramBoxedError.underived(Type.atom("undef"));
 
@@ -2682,6 +2743,7 @@ export default class Interpreter {
       return struct;
     }
 
+    const module = Type.mapGet(struct, Type.atom("module"));
     const functionName = Type.mapGet(struct, Type.atom("function"));
     const arity = Type.mapGet(struct, Type.atom("arity"));
     const message = Type.mapGet(struct, Type.atom("message"));
@@ -2697,6 +2759,7 @@ export default class Interpreter {
     const hint = Interpreter.#undefinedFunctionHint(
       Type.atomToString(functionName),
       Type.integerToNumber(arity),
+      Type.isAtom(module) && Interpreter.moduleProxy(module) !== undefined,
     );
 
     if (hint === null) {
@@ -3959,8 +4022,9 @@ export default class Interpreter {
   // compiler detects the call (see Hologram.Compiler.DynamicCallGate), so the
   // message says what makes such a call detectable. A missing struct function
   // gets a hint of its own: it is in no bundle, and loads with its type's
-  // chunks, so the message says what loads those.
-  static #undefinedFunctionHint(functionName, arity) {
+  // chunks, so the message says what loads those. Every module has module_info,
+  // so when the client has the module, the message says what ships it.
+  static #undefinedFunctionHint(functionName, arity, isModuleOnClient) {
     const key = `${functionName}/${arity}`;
 
     if (Interpreter.#REFLECTION_FUNCTIONS.has(key)) {
@@ -3969,6 +4033,14 @@ export default class Interpreter {
 
     if (Interpreter.#STRUCT_FUNCTIONS.has(key)) {
       return "The browser has an entity type's __struct__ functions from the data model, and loads another struct type's when a struct of the type or the type's module reaches it from the server, or when the page's client code names the type. It loads none for a module that client code builds from a string.";
+    }
+
+    if (key === "module_info/0" && isModuleOnClient) {
+      return "A module's module_info/0 is bundled only when client code names the module in the call, such as MyModule.module_info().";
+    }
+
+    if (key === "module_info/1" && isModuleOnClient) {
+      return "A module's module_info/1 is bundled only when client code names the module in the call, such as MyModule.module_info(:exports) or MyModule.__info__(:attributes).";
     }
 
     return null;

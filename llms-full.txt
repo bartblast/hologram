@@ -10247,7 +10247,29 @@ notify(%SomeLib.Error{schema: User})
 
 If nothing else ships the reflection function, a call in the struct's protocol implementation then raises an `UndefinedFunctionError` on the client. For an exception, `Exception.message/1` returns a fallback text that starts with "got UndefinedFunctionError" instead of the message. To fix it, name the type in the function that broadcasts, or call the reflection function on a module held in a variable somewhere in client code.
 
-A call through `apply/3` with a function name known only at runtime is not detected, as for any other function, so a reflection function reached only that way is not bundled and the call raises an `UndefinedFunctionError` on the client, whose message says why. Name the function in the call, or reference it anywhere in client-reachable code.
+A call through `apply/3` with a function name known only at runtime is not detected, as for any other function, so a reflection function reached only that way is not bundled and the call raises an `UndefinedFunctionError` on the client. If nothing rescues the error, the error report in the browser says why. A rescued error has only the server's message, which says that the function is undefined or private. Name the function in the call, or reference it anywhere in client-reachable code.
+
+##### Module Info
+
+`module_info/0` and `module_info/1` work in the browser when the call names the module. So does `__info__/1`, also with the keys that read the same data, `:attributes`, `:compile` and `:md5`:
+
+```elixir
+MyApp.Math.module_info(:exports)
+MyApp.Math.__info__(:attributes)
+```
+
+The browser gets a module's info only when client code asks for it. It then gets every item, not only the one the code reads, and anyone who can open your app can read them. They include the names of the module's private functions and the attributes that your app or a library registers with `persist: true`.
+
+The answers are the server's, with these differences:
+
+- `:compile` has only the compiler's `version`, so the source path and the compiler options stay on the server. In a release, the server gives `[]` for `:compile`, since `mix release` strips the modules by default. The browser still gives the version there
+- `:attributes` leaves out `:external_resource`, which holds paths, and Hologram's own attributes. It also leaves out an attribute that holds a pid, a port, a reference or an anonymous function
+- `:nifs` lists the functions in the module's `-nifs` attribute, and is empty for a module without one. The server lists the functions that the loaded C library defines
+- `:exports` can come in another order. The server's order isn't fixed either, so sort the list before you compare it
+
+A persisted attribute can hold a copy of an entity struct, of an entity attribute's options or of an access rule. Hologram hides the server-only values in it, and the values the rule compares with, as it does in the module's functions. It doesn't recognize a value on its own, like a server-only default copied out of its struct or options, so that one reaches the browser. The data model bundle still has the access rules, so don't write a secret into one.
+
+A call on a module the code does not name, like `mod.module_info(:exports)`, doesn't bring the info to the browser. It works only when other client code on the page calls the same function on that module by name, like `MyApp.Math.module_info(:exports)`. For `module_info/1`, a named `__info__/1` call with one of the three keys above counts too. Otherwise it raises an `UndefinedFunctionError`. If the browser has the module and nothing rescues the error, the error report in the browser says how to write the call. A rescued error has only the server's message, which says that the function is undefined or private.
 
 #### Dynamic Components
 

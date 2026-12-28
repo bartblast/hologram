@@ -11754,10 +11754,7 @@ defmodule Hologram.CompilerTest do
         normalize_newlines("""
         (key, map) => {
             if (!Type.isMap(map)) {
-              Interpreter.raiseBifError(["badmap", map], "erlang", "map_get", [
-                key,
-                map,
-              ]);
+              Interpreter.raiseBifError(["badmap", map], "maps", "get", [key, map]);
             }
 
             const value = Type.mapGet(map, key);
@@ -11766,7 +11763,7 @@ defmodule Hologram.CompilerTest do
               return value;
             }
 
-            Interpreter.raiseBifError(["badkey", key], "erlang", "map_get", [key, map]);
+            Interpreter.raiseBifError(["badkey", key], "maps", "get", [key, map]);
           }\
         """)
 
