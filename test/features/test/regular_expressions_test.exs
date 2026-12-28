@@ -41,6 +41,21 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> assert_text(css("#result"), inspect(["bb"]))
   end
 
+  feature "empty matches inside a character", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='empty matches inside a character']"))
+    |> assert_text(
+      css("#result"),
+      inspect([
+        ["", <<195>>, <<169>>, "a", ""],
+        ["", <<195>>, <<169>>, "a", ""],
+        [[{0, 0}]],
+        [[{0, 0}]]
+      ])
+    )
+  end
+
   feature "escapes and group references", %{session: session} do
     session
     |> visit(RegularExpressionsPage)

@@ -27,6 +27,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="client run options" $click="client run options"> client run options </button>
       <button id="client-sent regex" $click="client-sent regex"> client-sent regex </button>
       <button id="dynamic compilation" $click="dynamic compilation"> dynamic compilation </button>
+      <button id="empty matches inside a character" $click="empty matches inside a character"> empty matches inside a character </button>
       <button id="escapes and group references" $click="escapes and group references"> escapes and group references </button>
       <button id="initial state regex" $click="initial state regex"> initial state regex </button>
       <button id="long texts" $click="long texts"> long texts </button>
@@ -112,6 +113,28 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
   def action(:"dynamic compilation", _params, component) do
     regex = Regex.compile!(wrap_term("b") <> "+")
     put_state(component, :result, Regex.run(regex, "abbc"))
+  end
+
+  # The page's compiler parses the literals, the client parses the patterns made at runtime.
+  def action(:"empty matches inside a character", _params, component) do
+    runtime_repeated_letter =
+      "(*UTF)x*"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    runtime_lookahead =
+      "(*UTF)(?=\\W)"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    result = [
+      Regex.split(~r/(*UTF)x*/, "éa"),
+      Regex.split(runtime_repeated_letter, "éa"),
+      Regex.scan(~r/(*UTF)(?=\W)/, "é", return: :index),
+      Regex.scan(runtime_lookahead, "é", return: :index)
+    ]
+
+    put_state(component, :result, result)
   end
 
   # The page's compiler parses the literals, the client parses the patterns made at runtime.
