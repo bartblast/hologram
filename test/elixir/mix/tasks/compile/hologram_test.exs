@@ -2150,6 +2150,30 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert num_runtime_source_maps == 1
   end
 
+  # Waits until the given process sleeps, which the compiler does only between two tries to take one of
+  # its locks.
+  defp wait_for_lock_wait(pid, timeout_ms, end_time \\ nil) do
+    end_time = end_time || System.system_time(:millisecond) + timeout_ms
+
+    stacktrace =
+      case Process.info(pid, :current_stacktrace) do
+        {:current_stacktrace, stacktrace} -> stacktrace
+        nil -> flunk("Process exited without waiting for a lock")
+      end
+
+    cond do
+      Enum.any?(stacktrace, &match?({:timer, :sleep, _arity, _location}, &1)) ->
+        :ok
+
+      System.system_time(:millisecond) > end_time ->
+        flunk("Process did not wait for a lock within timeout")
+
+      true ->
+        Process.sleep(10)
+        wait_for_lock_wait(pid, timeout_ms, end_time)
+    end
+  end
+
   # Helper function to wait for a file to appear with content and return the content. An empty one is
   # in the middle of being written.
   defp wait_for_file(path, timeout_ms, end_time \\ nil) do
@@ -3245,8 +3269,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       in_app_with_build_path(build_path, fn ->
         task = Task.async(&clean/0)
 
-        # Long enough for the task to have tried to take the lock.
-        Process.sleep(500)
+        wait_for_lock_wait(task.pid, 30_000)
 
         assert build_dir
                |> Path.join("dummy.txt")
@@ -3273,8 +3296,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       in_app_with_build_path(build_path, fn ->
         task = Task.async(&clean/0)
 
-        # Long enough for the task to have tried to take the lock.
-        Process.sleep(500)
+        wait_for_lock_wait(task.pid, 30_000)
 
         assert %{module_infos: %{}} = cache_state()
 
