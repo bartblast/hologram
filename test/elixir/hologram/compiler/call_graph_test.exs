@@ -8964,7 +8964,9 @@ defmodule Hologram.Compiler.CallGraphTest do
     test "includes every entry except the manually ported Elixir functions", %{
       bundle_runtime_mfas: result
     } do
-      assert list_runtime_entry_mfas() -- result == [{Kernel, :inspect, 2}]
+      assert list_runtime_entry_mfas() -- result == [{IO, :warn, 1}, {Kernel, :inspect, 2}]
+
+      assert {IO, :warn, 1} in manually_ported_elixir_mfas()
       assert {Kernel, :inspect, 2} in manually_ported_elixir_mfas()
     end
 
