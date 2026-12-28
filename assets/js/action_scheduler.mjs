@@ -305,7 +305,9 @@ export default class ActionScheduler {
   // so it comes with a null count, and a change of user doesn't drop it. It waits for its own page
   // like any other, though.
   //
-  // The callback, when one is given, is called as the action starts, and never for one dropped.
+  // The first callback, when one is given, is called as the action starts, and never for one dropped.
+  // The second is called once the action's chunks are in, right before the action goes on the list of
+  // what its page waits for, or on to the queue to be dropped, and never when a chunk fails to load.
   // Deps: [:maps.get/2]
   static schedulePushed(
     action,
@@ -313,24 +315,53 @@ export default class ActionScheduler {
     epoch = PageEpochs.componentsEpoch,
     actorKeyChanges = PageUser.actorKeyChanges(),
     onRun = null,
+    onScheduled = null,
   ) {
     PageCode.requestChunks(chunkDigests);
 
-    if (ScriptRegistry.isLoaded(chunkDigests)) {
+    const scheduleLoaded = () => {
+      // First, since the page's snapshots can be stored again below, with what the caller changes.
+      onScheduled?.();
+
       $.#schedulePushedLoaded(action, epoch, actorKeyChanges, onRun);
+    };
+
+    if (ScriptRegistry.isLoaded(chunkDigests)) {
+      scheduleLoaded();
       return;
     }
 
-    ScriptRegistry.whenLoaded(chunkDigests).then(
-      () => $.#schedulePushedLoaded(action, epoch, actorKeyChanges, onRun),
-      (digest) => {
-        console.warn(
-          "Hologram: dropped a pushed action whose chunk failed to load:",
-          Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), action)),
-          digest,
-        );
-      },
-    );
+    ScriptRegistry.whenLoaded(chunkDigests).then(scheduleLoaded, (digest) => {
+      console.warn(
+        "Hologram: dropped a pushed action whose chunk failed to load:",
+        Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), action)),
+        digest,
+      );
+    });
+  }
+
+  // Stores the snapshots of the page of the given epoch again, after what it waits for changed while
+  // it's away, so that another document finds it as it is now. Does nothing while the page is the
+  // latest one, restored or never left, since it's saved when it's left, nor when no snapshot in
+  // memory can bring it back.
+  static storeLeftPageAgain(epoch) {
+    if (
+      !PageEpochs.isLeft(epoch) ||
+      PendingActions.isSamePage(epoch, PageEpochs.latest())
+    ) {
+      return;
+    }
+
+    const pageSnapshots = BackForward.restorableSnapshots(epoch);
+
+    if (pageSnapshots.length === 0) {
+      return;
+    }
+
+    // As before any save: it also drops the actions whose user changed since they were scheduled.
+    $.refreshPendingActions(epoch);
+
+    BackForward.storeAgain(pageSnapshots);
   }
 
   // Takes over what the shim buffered while the runtime was starting (see queuePendingJsInterop).
@@ -395,9 +426,7 @@ export default class ActionScheduler {
       return;
     }
 
-    const pageSnapshots = BackForward.restorableSnapshots(epoch);
-
-    if (pageSnapshots.length === 0) {
+    if (BackForward.restorableSnapshots(epoch).length === 0) {
       $.schedule(action, epoch, actorKeyChanges, true);
       return;
     }
@@ -411,10 +440,8 @@ export default class ActionScheduler {
       onRun,
     );
 
-    // As before any save: it also drops this action, when the user changed while its chunks loaded.
-    $.refreshPendingActions(epoch);
-
-    BackForward.storeAgain(pageSnapshots);
+    // This also drops the action, when the user changed while its chunks loaded.
+    $.storeLeftPageAgain(epoch);
   }
 
   static #setTimer(entry, epoch, delay) {

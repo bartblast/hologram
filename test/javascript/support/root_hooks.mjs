@@ -1,5 +1,6 @@
 "use strict";
 
+import AwaitedReplies from "../../../assets/js/awaited_replies.mjs";
 import AwaitingActions from "../../../assets/js/awaiting_actions.mjs";
 import PendingActions from "../../../assets/js/pending_actions.mjs";
 
@@ -198,6 +199,8 @@ export const mochaHooks = {
 
     // Tests put the page epochs back, so a later test's page can have the epoch of an earlier
     // test's one, and would take up what that one still waited for.
+    AwaitedReplies.beforeunloadAt = null;
+    AwaitedReplies.lists.clear();
     AwaitingActions.lists.clear();
     PendingActions.lists.clear();
 

@@ -2,6 +2,7 @@
 
 import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
+import AwaitedReplies from "./awaited_replies.mjs";
 import Bitstring from "./bitstring.mjs";
 import BrowserLocation from "./browser_location.mjs";
 import ComponentRegistry from "./component_registry.mjs";
@@ -23,11 +24,13 @@ import Utils from "./utils.mjs";
 
 export default class Client {
   // The commands on their way, each in an object of its own, so that a command sent twice at once is
-  // held until both are settled. A native value or a compiled pattern can come back in a reply's
-  // actions after only the command held it. It still resolves, because the command is held here, and
-  // its terms with it, until the copies in the reply are linked to their entries (see
-  // ERTS.copiedReference). A local variable wouldn't do: an engine may free it while the request is
-  // out.
+  // held until both are settled. The object also holds the command's entry on the list of replies its
+  // page waits for, and whether the reply's action is on its way to the page (see sendCommand).
+  //
+  // A native value or a compiled pattern can come back in a reply's actions after only the command
+  // held it. It still resolves, because the command is held here, and its terms with it, until the
+  // copies in the reply are linked to their entries (see ERTS.copiedReference). A local variable
+  // wouldn't do: an engine may free it while the request is out.
   static sentCommands = new Set();
 
   // How long to wait before each question in settleIdentity. They add up to about four seconds,
@@ -501,6 +504,14 @@ export default class Client {
   // A redirect the reply carries, which the command's middleware ended it with, is followed only
   // when no navigation began since the command was sent, so that what the visitor did last is what
   // they get.
+  //
+  // Until its reply is taken in, the command is on the list of what its page waits for, so that
+  // another document, or this one once leaving it failed the request, doesn't restore the page
+  // without what the reply brings (see AwaitedReplies). A reply's action takes over from it once its
+  // chunks are in, and it stays on the list when one can't be had. It stays there also when no whole
+  // answer came, since leaving the page can be what failed the request. Anything else that ends the
+  // command takes it off.
+  // Deps: [:maps.get/2]
   static async sendCommand(command, epoch = PageEpochs.registryEpoch) {
     // Read once, so that the reply is compared with the identity its own payload named.
     const sentIdentity = Hologram.dataLayer?.commandIdentity() ?? null;
@@ -519,12 +530,19 @@ export default class Client {
       ),
     );
 
-    const sentCommand = {command};
+    const commandName = Erlang_Maps["get/2"](Type.atom("name"), command);
+
+    const sentCommand = {
+      command,
+      isActionOnItsWay: false,
+      replyEntry: AwaitedReplies.add(epoch, commandName.value),
+    };
+
     $.sentCommands.add(sentCommand);
 
     try {
       const refusal = await $.#postCommand(
-        command,
+        sentCommand,
         epoch,
         sentIdentity,
         navigation,
@@ -533,10 +551,10 @@ export default class Client {
       );
 
       if (refusal !== null) {
-        await $.#recoverToken(refusal);
+        await $.#waitForAnswer($.#recoverToken(refusal), sentCommand);
 
         await $.#postCommand(
-          command,
+          sentCommand,
           epoch,
           sentIdentity,
           navigation,
@@ -546,6 +564,13 @@ export default class Client {
       }
     } finally {
       $.sentCommands.delete(sentCommand);
+
+      const {isActionOnItsWay, replyEntry} = sentCommand;
+
+      if (!isActionOnItsWay && replyEntry.failedAt === undefined) {
+        AwaitedReplies.remove(epoch, replyEntry);
+        ActionScheduler.storeLeftPageAgain(epoch);
+      }
     }
   }
 
@@ -680,7 +705,7 @@ export default class Client {
   // mayRecover allows it, and null otherwise.
   // Deps: [:maps.get/2]
   static async #postCommand(
-    command,
+    sentCommand,
     epoch,
     sentIdentity,
     navigation,
@@ -707,7 +732,9 @@ export default class Client {
       if ($.#userStamp() !== userStamp) {
         console.warn(
           "Hologram: dropped a command that was waiting to be sent when the logged-in user changed:",
-          Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), command)),
+          Interpreter.inspect(
+            Erlang_Maps["get/2"](Type.atom("name"), sentCommand.command),
+          ),
         );
 
         return null;
@@ -730,11 +757,14 @@ export default class Client {
     let identity = null;
 
     try {
-      const response = await fetch("/hologram/command", {
-        method: "POST",
-        headers,
-        body,
-      });
+      const response = await $.#waitForAnswer(
+        fetch("/hologram/command", {
+          method: "POST",
+          headers,
+          body,
+        }),
+        sentCommand,
+      );
 
       // Read before the status: a command turned away can still have come with another identity
       // than the one the client knew, and this reply is where the client learns of it.
@@ -743,7 +773,7 @@ export default class Client {
       const takeReply = () =>
         $.#takeReply(
           response,
-          command,
+          sentCommand,
           epoch,
           sentIdentity,
           navigation,
@@ -764,7 +794,7 @@ export default class Client {
         // Set only when the server itself refused the command over one of its limits, which the body
         // names. The body of a proxy's 413 can be anything, an HTML page say.
         if (response.headers.get("hologram-command-too-large") === "true") {
-          $.#failCommand(await response.text());
+          $.#failCommand(await $.#waitForAnswer(response.text(), sentCommand));
         }
 
         // Middleware that ended the command with this status changed its subscriptions first, and
@@ -1020,12 +1050,14 @@ export default class Client {
   // Deps: [:maps.get/2]
   static async #takeReply(
     response,
-    command,
+    sentCommand,
     epoch,
     sentIdentity,
     navigation,
     identity,
   ) {
+    const {command, replyEntry} = sentCommand;
+
     // The chunks are the ones the struct types in the next action and in the self echoes need
     // (see ActionScheduler.schedulePushed). A reply from a server that names none has none.
     const {
@@ -1039,7 +1071,7 @@ export default class Client {
       subReceiptAdds: serializedSubReceiptAdds,
       subReceiptDrops: serializedSubReceiptDrops,
       subReceiptDropsRefused = false,
-    } = await response.json();
+    } = await $.#waitForAnswer(response.json(), sentCommand);
 
     if (status === 0) {
       $.#failCommand(action);
@@ -1101,7 +1133,16 @@ export default class Client {
     }
 
     if (!Type.isNil(nextAction)) {
-      ActionScheduler.schedulePushed(nextAction, chunks, epoch);
+      ActionScheduler.schedulePushed(
+        nextAction,
+        chunks,
+        epoch,
+        undefined,
+        null,
+        () => AwaitedReplies.remove(epoch, replyEntry),
+      );
+
+      sentCommand.isActionOnItsWay = true;
     }
 
     // A self echo is the sender's own copy of a broadcast, so it goes where a broadcast from
@@ -1152,6 +1193,22 @@ export default class Client {
     return identity.period === IdentityTracker.SUPERSEDED
       ? IdentityTracker.isOlder(response.headers.get(IdentityTracker.HEADER))
       : identity.period !== IdentityTracker.period;
+  }
+
+  // Waits for a part of what answers a command: the response, its body or the token to send it again
+  // with. When the part never comes, that is noted at once, before the page can be saved again: a
+  // browser fails the requests of a page being left before its last save (see AwaitedReplies). A
+  // body that isn't the JSON it should be did come whole.
+  static async #waitForAnswer(promise, sentCommand) {
+    try {
+      return await promise;
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) {
+        AwaitedReplies.markFailed(sentCommand.replyEntry);
+      }
+
+      throw error;
+    }
   }
 
   static #warnOfDroppedActions(command) {
