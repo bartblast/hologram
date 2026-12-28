@@ -1050,7 +1050,15 @@ export default class DataLayer {
       // whose answer never came, and only under that pair do frames name it. A pair its group
       // shared comes back as shared: a number this tab spent under it would be recorded nowhere, so
       // a batch with none still waits for a pair minted for this tab (see Batches.#numbered).
-      if (Batches.heldFor(previous) && Replica.id !== null) {
+      //
+      // Nor is a pair kept that the tab was waiting to replace (see Replica.requestOwn): coming
+      // back, it would end that wait. With none, the batches wait for the next handshake's pair, as
+      // they did before the user changed. One the server already applied is found by its own id.
+      if (
+        Batches.heldFor(previous) &&
+        Replica.id !== null &&
+        !Replica.awaitingOwn
+      ) {
         $.#heldPairs.set(previous, {
           minted: Replica.minted,
           pair: Replica.current(),

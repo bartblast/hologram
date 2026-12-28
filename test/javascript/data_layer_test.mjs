@@ -3680,6 +3680,83 @@ describe("DataLayer", () => {
         assert.isTrue(Replica.minted);
       });
 
+      describe("in a tab waiting for a pair of its own", () => {
+        const page = {id: "replica-1", token: "token-1"};
+        const next = {id: "replica-3", token: "token-3"};
+
+        let batch, sent;
+
+        const takeNext = () =>
+          DataLayer.takeHandshake({
+            actorEntityId: "entity-1",
+            actorKey: "u1",
+            identityTag: "3.tag-3",
+            replica: next,
+          });
+
+        beforeEach(() => {
+          sent = [];
+
+          sinon.stub(Writes, "send").callsFake(async ({seq}) => {
+            sent.push({replicaId: Replica.id, seq});
+
+            return {
+              overridden_values: {},
+              replacement_values: {},
+              status: "confirmed",
+            };
+          });
+
+          batch = sealed("t1");
+
+          Replica.offer(page);
+          Replica.requestOwn();
+
+          followToSecondUser();
+        });
+
+        it("sends them once, under the pair of the handshake that brings the user back", async () => {
+          takeNext();
+          await DataLayer.wakeSender();
+
+          assert.deepStrictEqual(sent, [{replicaId: next.id, seq: 1}]);
+          assert.isTrue(Replica.minted);
+          assert.deepStrictEqual(Batches.pending, []);
+        });
+
+        // The reply names no pair, so the stream is opened again for one.
+        it("holds them after a command's reply until the next handshake", async () => {
+          const originalIsStarted = Sse.isStarted;
+          const originalIsStoreRestored = DataLayer.isStoreRestored;
+          const reconnecting = sinon.stub(Sse, "reconnect");
+
+          DataLayer.isStoreRestored = true;
+          Sse.isStarted = true;
+
+          try {
+            DataLayer.followReplyIdentity({
+              actorEntityId: "entity-1",
+              actorKey: "u1",
+              identityTag: "3.tag-3",
+            });
+
+            await Batches.flush();
+
+            sinon.assert.calledOnce(reconnecting);
+            assert.deepStrictEqual(sent, []);
+            assert.deepStrictEqual(Batches.pending, [batch]);
+
+            takeNext();
+            await DataLayer.wakeSender();
+
+            assert.deepStrictEqual(sent, [{replicaId: next.id, seq: 1}]);
+          } finally {
+            DataLayer.isStoreRestored = originalIsStoreRestored;
+            Sse.isStarted = originalIsStarted;
+          }
+        });
+      });
+
       it("holds no pair for a user with none waiting", () => {
         followToSecondUser();
         followBack();
@@ -5391,8 +5468,6 @@ describe("DataLayer", () => {
 
       // Minted for this tab alone, so its batches are numbered under it as under one it asked for.
       it("counts as the tab's own in a tab in no group that holds none", () => {
-        Replica.requestOwn();
-
         DataLayer.takeHandshake(answer());
 
         assert.isTrue(Replica.minted);
