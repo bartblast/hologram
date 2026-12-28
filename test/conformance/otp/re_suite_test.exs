@@ -11,8 +11,6 @@ defmodule Hologram.Conformance.OTP.ReSuiteTest do
            "with group references (#2759), conditions (#2760), backtracking verbs (#2761), " <>
            "repeated or optional groups (#2762), extended character classes (#2766) or too much " <>
            "backtracking (#2991)", [:replace_autogen, :split_autogen]},
-        {"nests groups deeper than the server allows, and the client compiles them or overflows " <>
-           "the browser's stack (#2910)", [:pcre_compile_workspace_overflow]},
         {"expects a match that depends on PCRE2's start optimizations, which the client doesn't " <>
            "have (#2761)", [:opt_no_start_optimize]},
         {"\\w matches only ASCII characters on the client, even with the ucp option (#1825)",
