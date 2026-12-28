@@ -54,17 +54,6 @@ const mapA10B20 = freeze(
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/maps_test.exs
 // Always update both together.
 
-function ertsErrorFrame(functionName, args) {
-  return {
-    module: "erlang",
-    function: functionName,
-    arityOrArgs: args,
-    file: null,
-    line: null,
-    errorInfo: Type.map([[Type.atom("module"), Type.atom("erl_erts_errors")]]),
-  };
-}
-
 // Builds {key1, value1, {key2, value2, tail}} from the pairs and the tail.
 function iteratorChain(pairs, tail) {
   return pairs.reduceRight(
@@ -418,7 +407,7 @@ describe("Erlang_Maps", () => {
       }
 
       assert.deepStrictEqual(caught.stacktrace, [
-        ertsErrorFrame("map_get", Type.list([atomA, atomB])),
+        mapsErrorFrame("get", Type.list([atomA, atomB])),
       ]);
     });
 
@@ -434,7 +423,7 @@ describe("Erlang_Maps", () => {
       }
 
       assert.deepStrictEqual(caught.stacktrace, [
-        ertsErrorFrame("map_get", Type.list([atomA, mapB2])),
+        mapsErrorFrame("get", Type.list([atomA, mapB2])),
       ]);
     });
   });
@@ -477,7 +466,7 @@ describe("Erlang_Maps", () => {
       }
 
       assert.deepStrictEqual(caught.stacktrace, [
-        ertsErrorFrame("is_map_key", Type.list([atomA, atomB])),
+        mapsErrorFrame("is_key", Type.list([atomA, atomB])),
       ]);
     });
   });

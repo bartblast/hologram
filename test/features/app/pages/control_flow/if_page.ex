@@ -52,6 +52,7 @@ defmodule HologramFeatureTests.ControlFlow.IfPage do
   end
 
   def action(:multiple_expression_condition, params, component) do
+    # credo:disable-for-lines:2 Credo.Check.Readability.ParenthesesInCondition
     result =
       if (
            false
@@ -107,6 +108,7 @@ defmodule HologramFeatureTests.ControlFlow.IfPage do
 
   # The "if" expression is a macro that uses "x" var internally
   def action(:versioned_x_var_handling, params, component) do
+    # credo:disable-for-lines:3 /Credo.Check.Readability.ParenthesesInCondition|Credo.Check.Refactor.MatchInCondition/
     result =
       if (
            x = 1
@@ -124,6 +126,7 @@ defmodule HologramFeatureTests.ControlFlow.IfPage do
   def action(:vars_scoping_in_if_body, params, component) do
     z = 3
 
+    # credo:disable-for-lines:4 /Credo.Check.Readability.ParenthesesInCondition|Credo.Check.Refactor.MatchInCondition/
     result =
       if (
            x = 1
@@ -140,6 +143,7 @@ defmodule HologramFeatureTests.ControlFlow.IfPage do
   def action(:vars_scoping_in_else_body, params, component) do
     z = 3
 
+    # credo:disable-for-lines:4 /Credo.Check.Readability.ParenthesesInCondition|Credo.Check.Refactor.MatchInCondition/
     result =
       if (
            x = 1
@@ -159,6 +163,7 @@ defmodule HologramFeatureTests.ControlFlow.IfPage do
     # The trailing params.expr keeps the condition dynamic so the Elixir 1.20 type checker
     # doesn't flag it as constant. It is never reached at runtime, because maybe_raise_error/1
     # raises first (the feature test always sets flag to true).
+    # credo:disable-for-next-line Credo.Check.Readability.ParenthesesInCondition
     if (
          maybe_raise_error(params.flag)
          params.expr

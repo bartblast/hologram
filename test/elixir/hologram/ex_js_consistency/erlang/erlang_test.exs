@@ -11690,6 +11690,144 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "get_module_info/1" do
+    # The client-only test has no counterpart here:
+    # "raises UndefinedFunctionError if the module's info isn't in a loaded bundle"
+
+    test "returns the items in the order of the BEAM" do
+      Code.ensure_loaded!(Module2)
+
+      assert :erlang.get_module_info(Module2) == [
+               module: Module2,
+               exports: :erlang.get_module_info(Module2, :exports),
+               attributes: :erlang.get_module_info(Module2, :attributes),
+               compile: :erlang.get_module_info(Module2, :compile),
+               md5: :erlang.get_module_info(Module2, :md5)
+             ]
+    end
+
+    test "raises ArgumentError if the module is not an atom" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :get_module_info, ["erlang"]}
+    end
+
+    test "raises ArgumentError if the module doesn't exist" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :get_module_info, [:nonexistent_module]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:nonexistent_module)
+
+      top_frame =
+        try do
+          :erlang.get_module_info(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :get_module_info, [:nonexistent_module], @erts_info}
+    end
+  end
+
+  describe "get_module_info/2" do
+    # The client-only tests have no counterpart here:
+    # "answers the items that are the same for every module if the module's info isn't in a loaded bundle"
+    # "raises UndefinedFunctionError if the module's info isn't in a loaded bundle"
+    # "raises ArgumentError for an unknown item if the module's info isn't in a loaded bundle"
+
+    setup do
+      Code.ensure_loaded!(Module2)
+      :ok
+    end
+
+    test "attributes" do
+      assert [_vsn | _rest] = :erlang.get_module_info(Module2, :attributes)[:vsn]
+    end
+
+    test "compile" do
+      version = :erlang.get_module_info(Module2, :compile)[:version]
+
+      assert List.ascii_printable?(version)
+    end
+
+    test "exports" do
+      exports = :erlang.get_module_info(Module2, :exports)
+
+      assert {:public_fun, 1} in exports
+      refute {:private_fun, 1} in exports
+    end
+
+    test "functions" do
+      functions = :erlang.get_module_info(Module2, :functions)
+
+      assert {:public_fun, 1} in functions
+      assert {:private_fun, 1} in functions
+    end
+
+    test "md5" do
+      assert <<_md5::binary-size(16)>> = :erlang.get_module_info(Module2, :md5)
+    end
+
+    test "module" do
+      assert :erlang.get_module_info(Module2, :module) == Module2
+    end
+
+    test "native" do
+      assert :erlang.get_module_info(Module2, :native) == false
+    end
+
+    test "native_addresses" do
+      assert :erlang.get_module_info(Module2, :native_addresses) == []
+    end
+
+    test "nifs" do
+      assert :erlang.get_module_info(Module2, :nifs) == []
+
+      nifs = :erlang.get_module_info(:erl_tracer, :nifs)
+      assert Enum.sort(nifs) == [enabled: 3, trace: 5]
+    end
+
+    test "raises ArgumentError if the module is not an atom" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :get_module_info, ["erlang", :md5]}
+    end
+
+    test "raises ArgumentError if the module doesn't exist" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :get_module_info, [:nonexistent_module, :module]}
+    end
+
+    test "raises ArgumentError if the item is not an atom" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :get_module_info, [Module2, "md5"]}
+    end
+
+    test "raises ArgumentError if the item is unknown" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :get_module_info, [Module2, :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.get_module_info(Module2, arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :get_module_info, [Module2, :abc], @erts_info}
+    end
+  end
+
   describe "group_leader/0" do
     # The client-only tests have no counterpart here:
     # "returns the user device by default, with and without the scheduler"
@@ -12643,6 +12781,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "raises BadMapError if the second argument is not a map" do
       assert_error BadMapError, build_bad_map_error_msg(:abc), {:erlang, :is_map_key, [:x, :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      map = wrap_term(:b)
+
+      top_frame =
+        try do
+          :erlang.is_map_key(:a, map)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :is_map_key, [:a, :b], @erts_info}
     end
   end
 
@@ -14843,6 +14994,32 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "raises KeyError if the map doesn't contain the given key" do
       assert_error KeyError, build_key_error_msg(:a, %{}), {:erlang, :map_get, [:a, %{}]}
+    end
+
+    test "error frame carries args and error_info" do
+      map = wrap_term(:b)
+
+      top_frame =
+        try do
+          :erlang.map_get(:a, map)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :map_get, [:a, :b], @erts_info}
+    end
+
+    test "error frame carries args and error_info for a missing key" do
+      map = wrap_term(%{b: 2})
+
+      top_frame =
+        try do
+          :erlang.map_get(:a, map)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :map_get, [:a, %{b: 2}], @erts_info}
     end
   end
 

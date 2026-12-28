@@ -251,7 +251,8 @@ defmodule Hologram.Compiler.TransformerTest do
 
       assert transform(ast, %Context{}) == %IR.AnonymousFunctionCall{
                function: %IR.Variable{name: :my_fun},
-               args: []
+               args: [],
+               line: 1
              }
     end
 
@@ -259,7 +260,8 @@ defmodule Hologram.Compiler.TransformerTest do
       assert transform_module_and_fetch_expr(Module9) ==
                %IR.AnonymousFunctionCall{
                  function: %IR.Variable{name: :my_fun, version: 0},
-                 args: []
+                 args: [],
+                 line: 4
                }
     end
 
@@ -271,7 +273,8 @@ defmodule Hologram.Compiler.TransformerTest do
                args: [
                  %IR.IntegerType{value: 1},
                  %IR.IntegerType{value: 2}
-               ]
+               ],
+               line: 1
              }
     end
 
@@ -281,7 +284,8 @@ defmodule Hologram.Compiler.TransformerTest do
                args: [
                  %IR.IntegerType{value: 1},
                  %IR.IntegerType{value: 2}
-               ]
+               ],
+               line: 4
              }
     end
   end
@@ -4453,6 +4457,7 @@ defmodule Hologram.Compiler.TransformerTest do
                      %IR.Variable{name: :x}
                    ]
                  },
+                 line: 1,
                  blame: %{params: ["x"], guards: [{:leaf, "is_integer(x)"}]}
                }
              }
@@ -4480,6 +4485,7 @@ defmodule Hologram.Compiler.TransformerTest do
                      %IR.Variable{name: :x, version: 0}
                    ]
                  },
+                 line: 3,
                  blame: %{params: ["x"], guards: [{:leaf, "is_integer(x)"}]}
                }
              }
@@ -4518,6 +4524,7 @@ defmodule Hologram.Compiler.TransformerTest do
                      %IR.Variable{name: :x}
                    ]
                  },
+                 line: 1,
                  blame: %{
                    params: ["x"],
                    guards: [{:leaf, "is_integer(x)"}, {:leaf, "x > 1"}]
@@ -4554,6 +4561,7 @@ defmodule Hologram.Compiler.TransformerTest do
                      %IR.Variable{name: :x, version: 0}
                    ]
                  },
+                 line: 3,
                  blame: %{
                    params: ["x"],
                    guards: [{:leaf, "is_integer(x)"}, {:leaf, "x > 1"}]
@@ -4600,6 +4608,7 @@ defmodule Hologram.Compiler.TransformerTest do
                      %IR.Variable{name: :x}
                    ]
                  },
+                 line: 1,
                  blame: %{
                    params: ["x"],
                    guards: [{:leaf, "is_integer(x)"}, {:leaf, "x > 1"}, {:leaf, "x < 9"}]
@@ -4642,6 +4651,7 @@ defmodule Hologram.Compiler.TransformerTest do
                      %IR.Variable{name: :x, version: 0}
                    ]
                  },
+                 line: 3,
                  blame: %{
                    params: ["x"],
                    guards: [{:leaf, "is_integer(x)"}, {:leaf, "x > 1"}, {:leaf, "x < 9"}]
@@ -5242,7 +5252,8 @@ defmodule Hologram.Compiler.TransformerTest do
                  args: [
                    %IR.IntegerType{value: 1},
                    %IR.IntegerType{value: 2}
-                 ]
+                 ],
+                 line: 1
                },
                function: :remote_fun,
                args: [],
@@ -5257,7 +5268,8 @@ defmodule Hologram.Compiler.TransformerTest do
                  args: [
                    %IR.IntegerType{value: 1},
                    %IR.IntegerType{value: 2}
-                 ]
+                 ],
+                 line: 4
                },
                function: :remote_fun,
                args: [],
@@ -5274,7 +5286,8 @@ defmodule Hologram.Compiler.TransformerTest do
                  args: [
                    %IR.IntegerType{value: 1},
                    %IR.IntegerType{value: 2}
-                 ]
+                 ],
+                 line: 1
                },
                function: :remote_fun,
                args: [
@@ -5292,7 +5305,8 @@ defmodule Hologram.Compiler.TransformerTest do
                  args: [
                    %IR.IntegerType{value: 1},
                    %IR.IntegerType{value: 2}
-                 ]
+                 ],
+                 line: 4
                },
                function: :remote_fun,
                args: [

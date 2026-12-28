@@ -3,10 +3,10 @@ defmodule Hologram.Conformance.OTP.MapsSuiteTest do
 
   test "maps_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "maps_SUITE"}, tmp_dir,
+      # error_info calls the functions of maps by a module name known only at run time.
+      called: [:maps],
       failing:
         [
-          {"asks for the functions the module exports with module_info/1, which the client doesn't " <>
-             "have yet (#2973)", [:error_info]},
           {"overflows the browser's stack until compiled code can pause (#2304)",
            [:t_intersect, :t_iterator_1, :t_iterator_2, :t_merge_with]},
           {"spawns a process, which the client can't do yet (#2304)",

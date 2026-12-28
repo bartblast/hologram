@@ -3,6 +3,12 @@ defmodule Mix.Tasks.Compile.Hologram do
   Builds Hologram project JavaScript bundles, the call graph of the code,
   PLTs needed by the runtime and PLTs needed to speed up future compilation.
 
+  ## Compiler order
+
+  The task builds from the modules and the `.app` file that Mix's own compilers write, so in the
+  project's `:compilers` it must come after all of them, like `Mix.compilers() ++ [:hologram]`.
+  Another order fails the build. Compilers that aren't Mix's own can go on either side of it.
+
   ## Batches
 
   The pages whose bundles a compile rebuilds are bundled in batches, which a caller that wants some
@@ -175,7 +181,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   @impl Mix.Task.Compiler
   # If the options are strings, it means that the task was executed directly by the Elixir compiler.
   def run([hd | _tail]) when is_binary(hd) do
-    run(build_default_opts())
+    run([])
   end
 
   @doc """
@@ -183,6 +189,11 @@ defmodule Mix.Tasks.Compile.Hologram do
   """
   @impl Mix.Task.Compiler
   def run(opts) do
+    # Before the default opts, which can't be built when the app isn't on the code path. The order goes
+    # first: the first build of an app with a wrong order fails both checks.
+    validate_compilers_order!(Mix.Project.config()[:compilers])
+    validate_otp_app_on_code_path!()
+
     opts = Keyword.merge(build_default_opts(), opts)
 
     # Every build, a release's included - the elixirc_paths are the current environment's. A migration
@@ -262,6 +273,31 @@ defmodule Mix.Tasks.Compile.Hologram do
         "warning: the data model has changes the migrations and the draft don't cover - " <>
           "run mix holo.db.migrate"
     end
+  end
+
+  @doc false
+  # Raises Hologram.CompileError when one of Mix's own compilers comes after :hologram in the given
+  # :compilers list of a project (nil for none). Only the first entry of a compiler counts, since Mix
+  # runs a task once. A list without :hologram passes: live reload and the tests call the task on
+  # their own.
+  @spec validate_compilers_order!(list(atom) | nil) :: :ok
+  def validate_compilers_order!(compilers) do
+    late_compilers =
+      compilers
+      |> List.wrap()
+      |> Enum.uniq()
+      |> Enum.drop_while(&(&1 != :hologram))
+      |> Enum.filter(&(&1 in Mix.compilers()))
+
+    if late_compilers != [] do
+      raise Hologram.CompileError,
+        message:
+          "mix.exs runs the :hologram compiler before #{inspect(late_compilers)}, but it builds " <>
+            "from what they compile - put :hologram after them, like " <>
+            "compilers: Mix.compilers() ++ [:hologram]"
+    end
+
+    :ok
   end
 
   defp beam_dir(beam_path) do
@@ -637,9 +673,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       derived_stale? = derived_stale?(cache.data_layer, module_digests_diff, data_model_changed?)
 
       # The shapes of the queries the code writes, which the index needs are derived from (see
-      # list_query_shapes/3).
+      # list_query_shapes/4). Before the IR prune, which drops the IR this builds for a module no
+      # page reaches.
       query_shapes =
-        list_query_shapes(cache.data_layer, new_module_info_plt, module_digests_diff)
+        list_query_shapes(cache.data_layer, new_module_info_plt, ir_plt, module_digests_diff)
 
       # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
       async_mfas = list_async_mfas(cache.encoding_inputs, call_graph, graph_unchanged?)
@@ -2637,11 +2674,17 @@ defmodule Mix.Tasks.Compile.Hologram do
     opts[:page_modules] || Compiler.list_pages(module_info_plt)
   end
 
-  # The shapes of the queries server code writes, by module (see Hologram.Query.Shape): the ones the
-  # kept data layer was derived with, the modules the edit added, edited or removed read again. A
-  # module's shapes are in its debug info, so a module whose shapes changed is an edited one. Every
-  # module's are read when nothing is kept, or what is kept was derived without them.
-  defp list_query_shapes(%{query_shapes: kept_shapes}, module_info_plt, module_digests_diff)
+  # The shapes of the queries the code writes, by module (see
+  # Hologram.Compiler.list_query_shapes/3): the ones the kept data layer was derived with, the
+  # modules the edit added, edited or removed read again. A module's shapes come from its own code,
+  # so a module whose shapes changed is an edited one. Every module's are read when nothing is kept,
+  # or what is kept was derived without them.
+  defp list_query_shapes(
+         %{query_shapes: kept_shapes},
+         module_info_plt,
+         ir_plt,
+         module_digests_diff
+       )
        when is_map(kept_shapes) do
     %{
       added_modules: added_modules,
@@ -2649,13 +2692,16 @@ defmodule Mix.Tasks.Compile.Hologram do
       removed_modules: removed_modules
     } = module_digests_diff
 
+    read_shapes =
+      Compiler.list_query_shapes(module_info_plt, ir_plt, added_modules ++ edited_modules)
+
     kept_shapes
     |> Map.drop(edited_modules ++ removed_modules)
-    |> Map.merge(Compiler.list_query_shapes(module_info_plt, added_modules ++ edited_modules))
+    |> Map.merge(read_shapes)
   end
 
-  defp list_query_shapes(_kept_data_layer, module_info_plt, _module_digests_diff) do
-    Compiler.list_query_shapes(module_info_plt)
+  defp list_query_shapes(_kept_data_layer, module_info_plt, ir_plt, _module_digests_diff) do
+    Compiler.list_query_shapes(module_info_plt, ir_plt)
   end
 
   # The modules that ask about an entity operation now and didn't before this compile, the added ones
@@ -3708,6 +3754,21 @@ defmodule Mix.Tasks.Compile.Hologram do
       :error ->
         remove_lock_file_with_invalid_os_pid(lock_path)
     end
+  end
+
+  # Only mix compile puts the app's ebin dir on the code path, so the app isn't there when the task
+  # runs on its own.
+  defp validate_otp_app_on_code_path! do
+    otp_app = Reflection.otp_app()
+
+    if :code.priv_dir(otp_app) == {:error, :bad_name} do
+      raise Hologram.CompileError,
+        message:
+          "the #{inspect(otp_app)} app isn't on the code path - run mix compile instead, " <>
+            "which runs the Hologram compiler too"
+    end
+
+    :ok
   end
 
   # Runs here rather than in each module's own compilation: every module is compiled by now, so a

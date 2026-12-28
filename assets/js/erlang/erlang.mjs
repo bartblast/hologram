@@ -3,7 +3,6 @@
 import Bitstring from "../bitstring.mjs";
 import Erlang_Erts_Internal from "../erlang/erts_internal.mjs";
 import Erlang_Ets from "../erlang/ets.mjs";
-import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Os from "../erlang/os.mjs";
 import Erlang_Zlib from "../erlang/zlib.mjs";
 import ERTS from "../erts.mjs";
@@ -6622,7 +6621,6 @@ const Erlang = {
 
     // Every loaded BEAM module exports module_info/0 and module_info/1,
     // so they're reported for every module on the client too.
-    // Calling them on the client still raises undef.
     if (name === "module_info" && (arityValue === 0n || arityValue === 1n)) {
       return Type.boolean(true);
     }
@@ -6667,6 +6665,88 @@ const Erlang = {
     return Type.list(keys);
   },
   // End get_keys/1
+  // Deps: []
+
+  // The client can have a module without its info, which ships only with the module's module_info/0
+  // or module_info/1. Then it raises undef for that function, like a call to any function that isn't
+  // in the bundle.
+  // Start get_module_info/1
+  "get_module_info/1": (module) => {
+    if (
+      !Type.isAtom(module) ||
+      typeof Interpreter.moduleProxy(module) === "undefined"
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "get_module_info", [
+        module,
+      ]);
+    }
+
+    const info = Interpreter.moduleInfo(Type.atomToString(module));
+
+    if (info === undefined) {
+      Interpreter.raiseUndefinedFunctionError(module, "module_info", []);
+    }
+
+    return Type.keywordList([
+      [Type.atom("module"), module],
+      ...["exports", "attributes", "compile", "md5"].map((itemName) => [
+        Type.atom(itemName),
+        info[itemName],
+      ]),
+    ]);
+  },
+  // End get_module_info/1
+  // Deps: []
+
+  // Start get_module_info/2
+  "get_module_info/2": (module, item) => {
+    const validItems = new Set([
+      "attributes",
+      "compile",
+      "exports",
+      "functions",
+      "md5",
+      "module",
+      "native",
+      "native_addresses",
+      "nifs",
+    ]);
+
+    if (
+      !Type.isAtom(module) ||
+      typeof Interpreter.moduleProxy(module) === "undefined" ||
+      !Type.isAtom(item) ||
+      !validItems.has(Type.atomToString(item))
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "get_module_info", [
+        module,
+        item,
+      ]);
+    }
+
+    const itemName = Type.atomToString(item);
+
+    // These are the same for every module, so they need no info from the bundle.
+    switch (itemName) {
+      case "module":
+        return module;
+
+      case "native":
+        return Type.boolean(false);
+
+      case "native_addresses":
+        return Type.list();
+    }
+
+    const info = Interpreter.moduleInfo(Type.atomToString(module));
+
+    if (info === undefined) {
+      Interpreter.raiseUndefinedFunctionError(module, "module_info", [item]);
+    }
+
+    return info[itemName];
+  },
+  // End get_module_info/2
   // Deps: []
 
   // Start group_leader/0
@@ -7061,10 +7141,17 @@ const Erlang = {
 
   // Start is_map_key/2
   "is_map_key/2": (key, map) => {
-    return Erlang_Maps["is_key/2"](key, map);
+    if (!Type.isMap(map)) {
+      Interpreter.raiseBifError(["badmap", map], "erlang", "is_map_key", [
+        key,
+        map,
+      ]);
+    }
+
+    return Type.boolean(Type.mapHas(map, key));
   },
   // End is_map_key/2
-  // Deps: [:maps.is_key/2]
+  // Deps: []
 
   // Start is_number/1
   "is_number/1": (term) => {
@@ -7833,10 +7920,23 @@ const Erlang = {
 
   // Start map_get/2
   "map_get/2": (key, map) => {
-    return Erlang_Maps["get/2"](key, map);
+    if (!Type.isMap(map)) {
+      Interpreter.raiseBifError(["badmap", map], "erlang", "map_get", [
+        key,
+        map,
+      ]);
+    }
+
+    const value = Type.mapGet(map, key);
+
+    if (value !== undefined) {
+      return value;
+    }
+
+    Interpreter.raiseBifError(["badkey", key], "erlang", "map_get", [key, map]);
   },
   // End map_get/2
-  // Deps: [:maps.get/2]
+  // Deps: []
 
   // Start map_size/1
   "map_size/1": (map) => {

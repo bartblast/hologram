@@ -7,6 +7,7 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
   use Hologram.Test.BasicCase, async: true
   import ExUnit.CaptureIO
 
+  alias Hologram.Query
   alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module1
   alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module2
 
@@ -27,6 +28,9 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
 
   # The order of a map's atom keys on the server depends on the VM.
   @sorted_maps [custom_options: [sort_maps: true]]
+
+  # A query with a filter on a list of integers and a take.
+  @filtered_query %Query{entity: MyApp.Task, filter: [{:priority, :in, [255]}], take: 20}
 
   # Gives the text of the term and the text of each char_lists warning. Other tests can write to the
   # same device in the meantime.
@@ -619,6 +623,62 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
                "%{__struct__: Range, extra: 2, first: 1, last: 10, step: 1}"
     end
 
+    test "map, query, only the entity" do
+      assert Kernel.inspect(%Query{entity: MyApp.Task}, []) ==
+               "%Hologram.Query{entity: MyApp.Task}"
+    end
+
+    test "map, query, every field set" do
+      term = %Query{
+        cardinality: :count,
+        entity: MyApp.Task,
+        filter: [{:priority, :in, [255]}],
+        include: %{comments: nil},
+        skip: 10,
+        sort: [title: :asc],
+        source: :my_source,
+        take: 20,
+        trust: true
+      }
+
+      assert Kernel.inspect(term, []) ==
+               "%Hologram.Query{cardinality: :count, entity: MyApp.Task, filter: [{:priority, :in, [255]}], include: %{comments: nil}, skip: 10, sort: [title: :asc], source: :my_source, take: 20, trust: true}"
+    end
+
+    test "map, query, skip 0" do
+      assert Kernel.inspect(%Query{entity: MyApp.Task, skip: 0}, []) ==
+               "%Hologram.Query{entity: MyApp.Task, skip: 0}"
+    end
+
+    test "map, query, nested query in include" do
+      term = %Query{
+        entity: MyApp.Task,
+        include: %{comments: %Query{entity: MyApp.Comment, take: 3}}
+      }
+
+      assert Kernel.inspect(term, []) ==
+               "%Hologram.Query{entity: MyApp.Task, include: %{comments: %Hologram.Query{entity: MyApp.Comment, take: 3}}}"
+    end
+
+    test "map, query, nil in include" do
+      assert Kernel.inspect(%Query{entity: MyApp.Task, include: %{project: nil}}, []) ==
+               "%Hologram.Query{entity: MyApp.Task, include: %{project: nil}}"
+    end
+
+    test "map, query, missing key" do
+      term = Map.delete(%Query{entity: MyApp.Task}, :trust)
+
+      assert Kernel.inspect(term, custom_options: [sort_maps: true]) ==
+               "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, filter: [], include: %{}, skip: nil, sort: [], source: nil, take: nil}"
+    end
+
+    test "map, query, extra key" do
+      term = Map.put(%Query{entity: MyApp.Task}, :extra, 1)
+
+      assert Kernel.inspect(term, custom_options: [sort_maps: true]) ==
+               "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, extra: 1, filter: [], include: %{}, skip: nil, sort: [], source: nil, take: nil, trust: false}"
+    end
+
     # TODO: maps / other structs
 
     test "PID" do
@@ -702,6 +762,32 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
 
     test "limit option, counts a range as one item" do
       assert Kernel.inspect({1..2, 3..4, 5..6}, limit: 2) == "{1..2, 3..4, ...}"
+    end
+
+    test "limit option, counts each field of a query as one item" do
+      term = @filtered_query
+
+      assert Kernel.inspect(term, limit: 0) == "%Hologram.Query{...}"
+      assert Kernel.inspect(term, limit: 1) == "%Hologram.Query{entity: MyApp.Task, ...}"
+
+      assert Kernel.inspect(term, limit: 2) ==
+               "%Hologram.Query{entity: MyApp.Task, filter: [...], ...}"
+
+      assert Kernel.inspect(term, limit: 3) ==
+               "%Hologram.Query{entity: MyApp.Task, filter: [{...}], take: 20}"
+
+      assert Kernel.inspect(term, limit: 4) ==
+               "%Hologram.Query{entity: MyApp.Task, filter: [{:priority, ...}], take: 20}"
+    end
+
+    test "limit option, counts a query as one item" do
+      term = [@filtered_query, 1, 2]
+
+      assert Kernel.inspect(term, limit: 2) ==
+               "[%Hologram.Query{entity: MyApp.Task, ...}, 1, ...]"
+
+      assert Kernel.inspect(term, limit: 3) ==
+               "[%Hologram.Query{entity: MyApp.Task, filter: [...], ...}, 1, 2]"
     end
 
     test "limit option, counts the bytes of a non-printable bitstring" do
@@ -807,6 +893,23 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
     test "pretty and width options, list of ranges, which count as texts" do
       assert Kernel.inspect([1..2, 3..4, 5..6//2], pretty: true, width: 12) ==
                "[1..2, 3..4,\n 5..6//2]"
+    end
+
+    test "pretty and width options, query with a nested container, which prints a field per line" do
+      term = @filtered_query
+
+      assert Kernel.inspect(term, pretty: true, width: 80) ==
+               "%Hologram.Query{entity: MyApp.Task, filter: [{:priority, :in, [255]}], take: 20}"
+
+      assert Kernel.inspect(term, pretty: true, width: 60) ==
+               "%Hologram.Query{\n  entity: MyApp.Task,\n  filter: [{:priority, :in, [255]}],\n  take: 20\n}"
+    end
+
+    test "pretty and width options, query with texts only, which fills the lines" do
+      term = %Query{entity: MyApp.Task, skip: 0, take: 20}
+
+      assert Kernel.inspect(term, pretty: true, width: 30) ==
+               "%Hologram.Query{entity: MyApp.Task,\n skip: 0, take: 20}"
     end
 
     test "pretty and width options, list with a nested container, which prints an item per line" do
@@ -916,6 +1019,11 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
     test "base option, prints the bounds and the step of a range" do
       assert Kernel.inspect(1..255, base: :hex) == "0x1..0xFF"
       assert Kernel.inspect(255..-1//-16, base: :hex) == "0xFF..-0x1//-0x10"
+    end
+
+    test "base option, prints the integers of a query" do
+      assert Kernel.inspect(@filtered_query, base: :hex) ==
+               "%Hologram.Query{entity: MyApp.Task, filter: [{:priority, :in, [0xFF]}], take: 0x14}"
     end
 
     test "base option, prints nested integers" do
@@ -1387,6 +1495,11 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
     test "structs option, false, with pretty and width" do
       assert Kernel.inspect(1..2, [structs: false, pretty: true, width: 20] ++ @sorted_maps) ==
                "%{\n  __struct__: Range,\n  first: 1,\n  last: 2,\n  step: 1\n}"
+    end
+
+    test "structs option, false, prints a query as a map" do
+      assert Kernel.inspect(@filtered_query, [structs: false] ++ @sorted_maps) ==
+               "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, filter: [{:priority, :in, [255]}], include: %{}, skip: nil, sort: [], source: nil, take: 20, trust: false}"
     end
 
     test "structs option, true, prints a range as a range" do

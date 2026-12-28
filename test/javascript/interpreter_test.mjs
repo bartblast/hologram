@@ -77,6 +77,41 @@ function orderingTermsFixture() {
   ];
 }
 
+// A boxed query struct of the MyApp.Task entity type, with the given fields in place of the defaults.
+function queryFixture(fields = {}) {
+  const values = {
+    cardinality: Type.atom("set"),
+    entity: Type.alias("MyApp.Task"),
+    filter: Type.list(),
+    include: Type.map(),
+    skip: Type.nil(),
+    sort: Type.list(),
+    source: Type.nil(),
+    take: Type.nil(),
+    trust: Type.boolean(false),
+    ...fields,
+  };
+
+  return Type.struct(
+    "Hologram.Query",
+    Object.entries(values).map(([name, value]) => [Type.atom(name), value]),
+  );
+}
+
+// A query with a filter on a list of integers and a take.
+function filteredQueryFixture() {
+  return queryFixture({
+    filter: Type.list([
+      Type.tuple([
+        Type.atom("priority"),
+        Type.atom("in"),
+        Type.list([Type.integer(255)]),
+      ]),
+    ]),
+    take: Type.integer(20),
+  });
+}
+
 // A compiled fun of arity 1 whose lambda returns its arg and env values in a tuple.
 function compiledFunFixture(env = [Type.atom("a"), Type.atom("b")]) {
   return Type.compiledFunction(
@@ -5549,6 +5584,111 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("defineModuleInfo()", () => {
+    const attributes = Type.keywordList([
+      [Type.atom("vsn"), Type.list([Type.integer(1)])],
+    ]);
+
+    const compile = Type.keywordList([
+      [Type.atom("version"), Type.charlist("9.0")],
+    ]);
+
+    const md5 = Type.bitstring("0123456789abcdef");
+    const buildTerms = () => [attributes, compile, md5];
+
+    const fun = (name, arity) =>
+      Type.tuple([Type.atom(name), Type.integer(arity)]);
+
+    it("registers the module's info", () => {
+      Interpreter.defineModuleInfo(
+        "define_module_info_test_1",
+        ["fun_c", 2, 1, "fun_a", 0, 0, "fun_b", 1, 1],
+        ["fun_b", 1, "fun_a", 0],
+        buildTerms,
+      );
+
+      assert.deepStrictEqual(
+        Interpreter.moduleInfo("define_module_info_test_1"),
+        {
+          attributes,
+          compile,
+          exports: Type.list([fun("fun_c", 2), fun("fun_b", 1)]),
+          functions: Type.list([
+            fun("fun_c", 2),
+            fun("fun_a", 0),
+            fun("fun_b", 1),
+          ]),
+          md5,
+          nifs: Type.list([fun("fun_b", 1), fun("fun_a", 0)]),
+        },
+      );
+    });
+
+    it("module without functions and NIFs", () => {
+      Interpreter.defineModuleInfo(
+        "define_module_info_test_2",
+        [],
+        [],
+        buildTerms,
+      );
+
+      const info = Interpreter.moduleInfo("define_module_info_test_2");
+
+      assert.deepStrictEqual(info.exports, Type.list());
+      assert.deepStrictEqual(info.functions, Type.list());
+      assert.deepStrictEqual(info.nifs, Type.list());
+    });
+
+    it("builds the terms once, when the info is first read", () => {
+      const spy = sinon.spy(buildTerms);
+
+      Interpreter.defineModuleInfo("define_module_info_test_3", [], [], spy);
+      sinon.assert.notCalled(spy);
+
+      Interpreter.moduleInfo("define_module_info_test_3");
+      Interpreter.moduleInfo("define_module_info_test_3");
+      sinon.assert.calledOnce(spy);
+    });
+
+    it("makes the function names atoms before the info is first read", () => {
+      const names = ["module_info_exported_fun", "module_info_private_nif"];
+
+      for (const name of names) {
+        assert.isNull(Type.existingAtom(name));
+      }
+
+      Interpreter.defineModuleInfo(
+        "define_module_info_test_5",
+        [names[0], 2, 1, names[1], 0, 0],
+        [names[1], 0],
+        buildTerms,
+      );
+
+      for (const name of names) {
+        assert.deepStrictEqual(Type.existingAtom(name), Type.atom(name));
+      }
+    });
+
+    it("the same module can be defined again", () => {
+      const define = () =>
+        Interpreter.defineModuleInfo(
+          "define_module_info_test_4",
+          ["fun_a", 0, 1],
+          [],
+          buildTerms,
+        );
+
+      define();
+      const info = Interpreter.moduleInfo("define_module_info_test_4");
+      define();
+
+      assert.deepStrictEqual(
+        Interpreter.moduleInfo("define_module_info_test_4"),
+        info,
+      );
+    });
+  });
+
   describe("defineNativeRecord()", () => {
     const fieldNames = [Type.atom("x"), Type.atom("y")];
     const defaults = [Type.integer(0n), undefined];
@@ -7227,6 +7367,103 @@ describe("Interpreter", () => {
             );
           });
         });
+
+        describe("query", () => {
+          // The keys are sorted, as their order on the server depends on the VM
+          const sortedMaps = Type.keywordList([
+            [
+              Type.atom("custom_options"),
+              Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+            ],
+          ]);
+
+          it("only the entity", () => {
+            assert.equal(
+              Interpreter.inspect(queryFixture()),
+              "%Hologram.Query{entity: MyApp.Task}",
+            );
+          });
+
+          it("every field set", () => {
+            const term = queryFixture({
+              cardinality: Type.atom("count"),
+              filter: Type.list([
+                Type.tuple([
+                  Type.atom("priority"),
+                  Type.atom("in"),
+                  Type.list([Type.integer(255)]),
+                ]),
+              ]),
+              include: Type.map([[Type.atom("comments"), Type.nil()]]),
+              skip: Type.integer(10),
+              sort: Type.keywordList([[Type.atom("title"), Type.atom("asc")]]),
+              source: Type.atom("my_source"),
+              take: Type.integer(20),
+              trust: Type.boolean(true),
+            });
+
+            assert.equal(
+              Interpreter.inspect(term),
+              "%Hologram.Query{cardinality: :count, entity: MyApp.Task, filter: [{:priority, :in, [255]}], include: %{comments: nil}, skip: 10, sort: [title: :asc], source: :my_source, take: 20, trust: true}",
+            );
+          });
+
+          it("skip 0", () => {
+            assert.equal(
+              Interpreter.inspect(queryFixture({skip: Type.integer(0)})),
+              "%Hologram.Query{entity: MyApp.Task, skip: 0}",
+            );
+          });
+
+          it("nested query in include", () => {
+            const comments = queryFixture({
+              entity: Type.alias("MyApp.Comment"),
+              take: Type.integer(3),
+            });
+
+            const term = queryFixture({
+              include: Type.map([[Type.atom("comments"), comments]]),
+            });
+
+            assert.equal(
+              Interpreter.inspect(term),
+              "%Hologram.Query{entity: MyApp.Task, include: %{comments: %Hologram.Query{entity: MyApp.Comment, take: 3}}}",
+            );
+          });
+
+          it("nil in include", () => {
+            const term = queryFixture({
+              include: Type.map([[Type.atom("project"), Type.nil()]]),
+            });
+
+            assert.equal(
+              Interpreter.inspect(term),
+              "%Hologram.Query{entity: MyApp.Task, include: %{project: nil}}",
+            );
+          });
+
+          it("missing key", () => {
+            const term = Type.mapDelete(queryFixture(), Type.atom("trust"));
+
+            assert.equal(
+              Interpreter.inspect(term, sortedMaps),
+              "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, filter: [], include: %{}, skip: nil, sort: [], source: nil, take: nil}",
+            );
+          });
+
+          it("extra key", () => {
+            const term = Type.mapPut(
+              queryFixture(),
+              Type.atom("extra"),
+              Type.integer(1),
+            );
+
+            assert.equal(
+              Interpreter.inspect(term, sortedMaps),
+              "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, extra: 1, filter: [], include: %{}, skip: nil, sort: [], source: nil, take: nil, trust: false}",
+            );
+          });
+        });
       });
     });
 
@@ -7669,6 +7906,37 @@ describe("Interpreter", () => {
         );
       });
 
+      it("counts each field of a query as one item", () => {
+        const term = filteredQueryFixture();
+
+        for (const [limit, expected] of [
+          [0, "%Hologram.Query{...}"],
+          [1, "%Hologram.Query{entity: MyApp.Task, ...}"],
+          [2, "%Hologram.Query{entity: MyApp.Task, filter: [...], ...}"],
+          [3, "%Hologram.Query{entity: MyApp.Task, filter: [{...}], take: 20}"],
+          [
+            4,
+            "%Hologram.Query{entity: MyApp.Task, filter: [{:priority, ...}], take: 20}",
+          ],
+        ]) {
+          assert.equal(inspectWithLimit(term, Type.integer(limit)), expected);
+        }
+      });
+
+      it("counts a query as one item", () => {
+        const term = Type.list([filteredQueryFixture(), ...integers(1, 2)]);
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(2)),
+          "[%Hologram.Query{entity: MyApp.Task, ...}, 1, ...]",
+        );
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(3)),
+          "[%Hologram.Query{entity: MyApp.Task, filter: [...], ...}, 1, 2]",
+        );
+      });
+
       it("counts the bytes of a non-printable bitstring", () => {
         const term = Bitstring.fromBytes([200, 1, 2]);
 
@@ -7889,6 +8157,32 @@ describe("Interpreter", () => {
         ]);
 
         assert.equal(inspectPretty(term, 12), "[1..2, 3..4,\n 5..6//2]");
+      });
+
+      it("query with a nested container, which prints a field per line", () => {
+        const term = filteredQueryFixture();
+
+        assert.equal(
+          inspectPretty(term, 80),
+          "%Hologram.Query{entity: MyApp.Task, filter: [{:priority, :in, [255]}], take: 20}",
+        );
+
+        assert.equal(
+          inspectPretty(term, 60),
+          "%Hologram.Query{\n  entity: MyApp.Task,\n  filter: [{:priority, :in, [255]}],\n  take: 20\n}",
+        );
+      });
+
+      it("query with texts only, which fills the lines", () => {
+        const term = queryFixture({
+          skip: Type.integer(0),
+          take: Type.integer(20),
+        });
+
+        assert.equal(
+          inspectPretty(term, 30),
+          "%Hologram.Query{entity: MyApp.Task,\n skip: 0, take: 20}",
+        );
       });
 
       it("list with a nested container, which prints an item per line", () => {
@@ -8124,6 +8418,13 @@ describe("Interpreter", () => {
         assert.equal(
           inspectInBase(Type.range(255, -1, -16), "hex"),
           "0xFF..-0x1//-0x10",
+        );
+      });
+
+      it("prints the integers of a query", () => {
+        assert.equal(
+          inspectInBase(filteredQueryFixture(), "hex"),
+          "%Hologram.Query{entity: MyApp.Task, filter: [{:priority, :in, [0xFF]}], take: 0x14}",
         );
       });
 
@@ -9153,6 +9454,13 @@ describe("Interpreter", () => {
         );
       });
 
+      it("false, prints a query as a map", () => {
+        assert.equal(
+          inspectWithStructs(filteredQueryFixture(), false),
+          "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, filter: [{:priority, :in, [255]}], include: %{}, skip: nil, sort: [], source: nil, take: 20, trust: false}",
+        );
+      });
+
       it("true, prints a range as a range", () => {
         assert.equal(
           inspectWithStructs(Type.list([Type.range(1, 2, 1)]), true),
@@ -9554,7 +9862,8 @@ describe("Interpreter", () => {
       });
     });
 
-    // A query term is the value that reaches this - the query stages build it as a plain object.
+    // A query term, the plain object the query stages build, prints this way when the data layer
+    // hasn't set Inspector.structFromQueryTerm, as in this file.
     describe("value with no boxed type", () => {
       it("plain object", () => {
         const term = {entity: "MyApp.Task", filter: [["done", "==", true]]};
@@ -17142,6 +17451,12 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("moduleInfo()", () => {
+    it("returns undefined when the module's info isn't registered", () => {
+      assert.isUndefined(Interpreter.moduleInfo("module_info_test"));
+    });
+  });
+
   describe("moduleJsName()", () => {
     describe("boxed alias argument", () => {
       it("Elixir module alias without camel case segments", () => {
@@ -19444,6 +19759,11 @@ describe("Interpreter", () => {
     const structHint =
       "The browser has an entity type's __struct__ functions from the data model, and loads another struct type's when a struct of the type or the type's module reaches it from the server, or when the page's client code names the type. It loads none for a module that client code builds from a string.";
 
+    const moduleInfoHints = [
+      "A module's module_info/0 is bundled only when client code names the module in the call, such as MyModule.module_info().",
+      "A module's module_info/1 is bundled only when client code names the module in the call, such as MyModule.module_info(:exports) or MyModule.__info__(:attributes).",
+    ];
+
     beforeEach(() => {
       Interpreter.maybeInitModuleProxy("Aaa.Bbb", "Elixir_Aaa_Bbb");
       delete globalThis.Elixir_MyModule;
@@ -19569,6 +19889,34 @@ describe("Interpreter", () => {
           ),
         "UndefinedFunctionError",
         `function Ccc.Ddd.__struct__/1 is undefined (module Ccc.Ddd is not available). ${structHint}`,
+      );
+    });
+
+    it("adds a hint of its own when the function is module_info of a module the client has", () => {
+      for (const args of [[], [Type.atom("md5")]]) {
+        assertBoxedError(
+          () =>
+            Interpreter.raiseUndefinedFunctionError(
+              Type.alias("Aaa.Bbb"),
+              "module_info",
+              args,
+            ),
+          "UndefinedFunctionError",
+          `function Aaa.Bbb.module_info/${args.length} is undefined or private. ${moduleInfoHints[args.length]}`,
+        );
+      }
+    });
+
+    it("adds no hint when the function is module_info of a module the client doesn't have", () => {
+      assertBoxedError(
+        () =>
+          Interpreter.raiseUndefinedFunctionError(
+            Type.alias("Ccc.Ddd"),
+            "module_info",
+            [],
+          ),
+        "UndefinedFunctionError",
+        "function Ccc.Ddd.module_info/0 is undefined (module Ccc.Ddd is not available)",
       );
     });
 

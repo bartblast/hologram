@@ -203,6 +203,12 @@ describe("PageUser", () => {
       assert.isTrue(PageUser.isCurrent(5, 2, true));
     });
 
+    it("is true whoever is logged in for an action with a null stamp", () => {
+      LocalDatabase.actorKeyChanges = 3;
+
+      assert.isTrue(PageUser.isCurrent(5, null, true));
+    });
+
     it("is false when the user changed since the stamp and no mount made the change", () => {
       LocalDatabase.actorKeyChanges = 3;
 

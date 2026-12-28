@@ -41,6 +41,7 @@ defmodule HologramFeatureTests.ControlFlow.CondPage do
 
   # single-expression clause condition / single clause / single-expression clause body
   def action(:basic_case, _params, component) do
+    # credo:disable-for-lines:2 Credo.Check.Refactor.CondStatements
     result =
       cond do
         true -> :a
@@ -138,6 +139,7 @@ defmodule HologramFeatureTests.ControlFlow.CondPage do
   end
 
   def action(:error_in_clause_body, _params, _component) do
+    # credo:disable-for-next-line Credo.Check.Refactor.CondStatements
     cond do
       true -> raise ArgumentError, "my message"
     end

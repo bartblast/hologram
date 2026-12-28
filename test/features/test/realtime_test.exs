@@ -3,6 +3,7 @@ defmodule HologramFeatureTests.RealtimeTest do
   use HologramFeatureTests.TestCase, async: false
 
   alias Hologram.Realtime
+  alias Hologram.Realtime.SSE
   alias Hologram.Router
   alias HologramFeatureTests.Realtime.Page1
   alias HologramFeatureTests.Realtime.Page10
@@ -32,6 +33,7 @@ defmodule HologramFeatureTests.RealtimeTest do
   alias HologramFeatureTests.Realtime.Page33
   alias HologramFeatureTests.Realtime.Page35
   alias HologramFeatureTests.Realtime.Page36
+  alias HologramFeatureTests.Realtime.Page37
   alias HologramFeatureTests.Realtime.Page4
   alias HologramFeatureTests.Realtime.Page5
   alias HologramFeatureTests.Realtime.Page6
@@ -78,6 +80,18 @@ defmodule HologramFeatureTests.RealtimeTest do
     .length;
   """
 
+  @stream_closed_script "return globalThis.Hologram?.['sseConnected?'] === false;"
+  @stream_open_script "return globalThis.Hologram?.['sseConnected?'] === true;"
+
+  # Waits for the stream the login opens too, so that the next stream to close is a later one.
+  defp log_in_and_await_reconnect(session) do
+    session
+    |> click(button("Log in"))
+    |> await_script(@stream_closed_script)
+    |> await_script(@stream_open_script)
+    |> wait_for_user_id(1)
+  end
+
   # Presses the link with the given text, which prefetches its page, and waits until the prefetch is
   # answered. The button stays down.
   defp press_link(session, text) do
@@ -93,6 +107,15 @@ defmodule HologramFeatureTests.RealtimeTest do
     |> hover(css("h1"))
     |> button_up(:left)
     |> assert_page(Page28)
+  end
+
+  # Opens the page with a live stream, then holds each later stream for a second before it attaches.
+  defp visit_with_slow_reconnects(session) do
+    session
+    |> visit(Page37)
+    |> wait_for_own_subscription(@channel_41)
+    |> await_script(@stream_open_script)
+    |> set_cookie(SSE.attach_delay_cookie(), "1000")
   end
 
   describe "broadcasting" do
@@ -161,6 +184,30 @@ defmodule HologramFeatureTests.RealtimeTest do
 
       assert_text(session_1, css("#received-widget"), "delivered to widget")
       refute_text(session_2, css("#received-widget"), "delivered to widget", wait_time: 1_000)
+    end
+
+    # Over HTTP/2, which the browser speaks only when HOLOGRAM_FEATURE_TESTS_HTTPS is set, Chrome
+    # gives a stream 6 MB of room to send and then grants more as it reads. Waiting for each message
+    # to show leaves the stream idle when a grant comes, and it must take the grant then too.
+    feature "goes on after the stream sent more than the browser's window", %{session: session} do
+      session =
+        session
+        |> visit(Page1)
+        |> wait_for_own_subscription(@channel_1)
+
+      instance_id = current_instance_id(session)
+      sse_pid = await_live_sse_pid(instance_id)
+      padding = String.duplicate("x", 1_000_000)
+
+      for number <- 1..10 do
+        message = "message #{number} of 10"
+        Realtime.broadcast_action(@channel_1, :show, message: message, padding: padding)
+
+        assert_text(session, css("#received"), message)
+      end
+
+      # A stream that broke off would be replaced by a new one, with a new window.
+      assert await_live_sse_pid(instance_id) == sse_pid
     end
   end
 
@@ -622,6 +669,38 @@ defmodule HologramFeatureTests.RealtimeTest do
       |> assert_text(css("#received-page"), "delivered")
       |> refute_text(css("#received-component-1"), "delivered", wait_time: 1_000)
       |> refute_text(css("#received-component-2"), "delivered", wait_time: 1_000)
+    end
+
+    feature "from outside a handler (a user id of another type leaves the subscription alone)", %{
+      session: session
+    } do
+      # Page37 logs in as user 1 and subscribes to @channel_42 under that user. User "1" is
+      # another user, so only the removal for 1 drops the subscription.
+      session
+      |> visit(Page37)
+      |> click(button("Log in"))
+      |> wait_for_user_id(1)
+      |> click(button("Subscribe"))
+      |> wait_for_own_subscription(@channel_42)
+
+      # There's no drop to wait for here. One sent by mistake would reach the connection before
+      # the broadcast does, since both come from this process.
+      Realtime.unsubscribe_all({:user, "1"}, @channel_42)
+      Realtime.broadcast_action(@channel_42, :count, message: "kept")
+
+      assert_text(session, css("#counts"), "[kept: 1]")
+
+      Realtime.unsubscribe_all({:user, 1}, @channel_42)
+      wait_for_no_subscription(session, @channel_42)
+
+      Realtime.broadcast_action(@channel_42, :count, message: "blocked")
+
+      # The page still gets broadcasts, so the earlier one would have shown by the time this does.
+      Realtime.broadcast_action(@channel_41, :count, message: "later")
+
+      session
+      |> assert_text(css("#counts"), "[later: 1]")
+      |> refute_text(css("#counts"), "blocked")
     end
   end
 
@@ -1389,6 +1468,77 @@ defmodule HologramFeatureTests.RealtimeTest do
 
       Realtime.broadcast_action(@channel_1, :show, message: "delivered after logout")
       assert_text(session, css("#received"), "delivered after logout")
+    end
+
+    # A login and a logout each make the tab open a new stream. These tests hold that stream from
+    # attaching for a second and broadcast meanwhile. They wait on the client's own state, since
+    # the registry shows the new user only around the time the new stream attaches.
+    feature "broadcast sent during a login is delivered once", %{session: session} do
+      session
+      |> visit_with_slow_reconnects()
+      |> click(button("Log in"))
+      |> await_script(@stream_closed_script)
+
+      Realtime.broadcast_action(@channel_41, :count, message: "during")
+
+      session
+      |> await_script(@stream_open_script)
+      |> assert_text(css("#counts"), "[during: 1]")
+
+      # A second copy of the first broadcast would have come before this one.
+      Realtime.broadcast_action(@channel_41, :count, message: "later")
+
+      session
+      |> assert_text(css("#counts"), "[later: 1]")
+      |> assert_text(css("#counts"), "[during: 1]")
+    end
+
+    feature "broadcast sent during a logout is delivered once", %{session: session} do
+      session
+      |> visit_with_slow_reconnects()
+      |> log_in_and_await_reconnect()
+      |> click(button("Log out"))
+      |> await_script(@stream_closed_script)
+
+      Realtime.broadcast_action(@channel_41, :count, message: "during")
+
+      session
+      |> await_script(@stream_open_script)
+      |> assert_text(css("#counts"), "[during: 1]")
+
+      # A second copy of the first broadcast would have come before this one.
+      Realtime.broadcast_action(@channel_41, :count, message: "later")
+
+      session
+      |> assert_text(css("#counts"), "[later: 1]")
+      |> assert_text(css("#counts"), "[during: 1]")
+    end
+
+    feature "broadcast sent during a logout isn't delivered on a user-authorized subscription",
+            %{session: session} do
+      session
+      |> visit_with_slow_reconnects()
+      |> log_in_and_await_reconnect()
+      |> click(button("Subscribe"))
+      |> wait_for_own_subscription(@channel_42)
+
+      Realtime.broadcast_action(@channel_42, :count, message: "before")
+
+      session
+      |> assert_text(css("#counts"), "[before: 1]")
+      |> click(button("Log out"))
+      |> await_script(@stream_closed_script)
+
+      Realtime.broadcast_action(@channel_42, :count, message: "during")
+
+      await_script(session, @stream_open_script)
+
+      # The page still gets broadcasts, so the earlier one would have shown by the time this does.
+      Realtime.broadcast_action(@channel_41, :count, message: "later")
+
+      session
+      |> assert_text(css("#counts"), "[later: 1]")
+      |> refute_text(css("#counts"), "during")
     end
   end
 

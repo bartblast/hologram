@@ -26,13 +26,16 @@ import Deserializer from "../../assets/js/deserializer.mjs";
 import Durability from "../../assets/js/durability.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
+import Inspector from "../../assets/js/inspector.mjs";
 import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import ManuallyPortedElixirHologramAuth from "../../assets/js/elixir/hologram/auth.mjs";
 import ManuallyPortedElixirHologramDB from "../../assets/js/elixir/hologram/db.mjs";
 import ManuallyPortedElixirHologramEntity from "../../assets/js/elixir/hologram/entity.mjs";
 import ManuallyPortedElixirHologramJob from "../../assets/js/elixir/hologram/job.mjs";
-import ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/hologram/query/stage.mjs";
+import ManuallyPortedElixirHologramQueryStage, {
+  structFromTerm,
+} from "../../assets/js/elixir/hologram/query/stage.mjs";
 import Model from "../../assets/js/model.mjs";
 import OldDatabases from "../../assets/js/old_databases.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
@@ -2302,11 +2305,15 @@ describe("DataLayer", () => {
     ];
 
     let originals;
+    let originalStructFromQueryTerm;
 
     beforeEach(() => {
       originals = Object.fromEntries(
         MODULES.map((name) => [name, globalThis[name]]),
       );
+
+      originalStructFromQueryTerm = Inspector.structFromQueryTerm;
+      Inspector.structFromQueryTerm = null;
 
       MODULES.forEach((name) => delete globalThis[name]);
     });
@@ -2319,6 +2326,14 @@ describe("DataLayer", () => {
           globalThis[name] = originals[name];
         }
       });
+
+      Inspector.structFromQueryTerm = originalStructFromQueryTerm;
+    });
+
+    it("gives the inspector the conversion of query terms", () => {
+      DataLayer.defineManuallyPortedFunctions();
+
+      assert.strictEqual(Inspector.structFromQueryTerm, structFromTerm);
     });
 
     it("defines the struct functions of the model's entity types", () => {
@@ -3645,6 +3660,26 @@ describe("DataLayer", () => {
         Tabs.name = null;
       }
     };
+
+    it("tells the stream's client who the user is, so it drops what it holds for others", () => {
+      const noting = sinon.stub(Sse, "noteIdentity");
+
+      followToSecondUser();
+
+      sinon.assert.calledOnceWithExactly(noting, {
+        actorKey: "u2",
+        identityTag: "2.tag-2",
+      });
+    });
+
+    it("tells the stream's client nothing for an identity from before the current one", () => {
+      const noting = sinon.stub(Sse, "noteIdentity");
+      sinon.stub(Client, "settleIdentity").returns(new Promise(() => {}));
+
+      followToSecondUser({identityTag: "0.tag-0"});
+
+      sinon.assert.notCalled(noting);
+    });
 
     // The server may have applied one whose answer never came, and only the pair it went under
     // tells it so.
