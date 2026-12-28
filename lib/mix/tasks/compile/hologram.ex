@@ -3190,7 +3190,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       |> Compiler.merge_held_chunks(context.held_types)
 
     # Grouped apart from the types, so that the types' chunks, which the pages preload, are the ones
-    # they would be without the callbacks. A function can be in a chunk of each kind.
+    # they would be without the callbacks, with one exception: a callback that calls a guarded function
+    # by its name turns that function's option rule off for the pages and the types' chunks too, so they
+    # can grow. With the rule on, the callback could run a copy of the function without the code it
+    # needs. A function can be in a chunk of each kind.
     callback_mfas_by_signature = Compiler.group_mfas_by_signature(mfas_by_callback)
 
     {Map.merge(type_mfas_by_signature, callback_mfas_by_signature), off_rules}
