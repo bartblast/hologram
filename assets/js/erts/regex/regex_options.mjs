@@ -78,7 +78,8 @@ function neededCharacterRegexp(codePoint, isCaseless) {
 // true when the parser found that PCRE2 skips the starts inside a character (see
 // putTornStarts()), minLength is the least number of characters that PCRE2 finds
 // a match to have (see putMinimumLength()), neededCharacter is a regexp for the character that the parser
-// found in every match (see putNeededCharacter()), and matchLimit and
+// found in every match (see putNeededCharacter()), noStartOptimize is true when a
+// NO_START_OPT verb is present, and matchLimit and
 // matchLimitRecursion hold the lowest value among their verbs. The limits matter
 // only to the interpreter, which takes the lower of a limit verb and the run
 // limit, and uses a limit verb in place of the default when no run limit is given.
@@ -109,6 +110,8 @@ export function startOptionSettings(ast) {
       settings.neededCharacter = neededCharacterRegexp(item.value, true);
     } else if (item.name === "neededCharacter") {
       settings.neededCharacter = neededCharacterRegexp(item.value, false);
+    } else if (item.name === "NO_START_OPT") {
+      settings.noStartOptimize = true;
     } else if (item.name === "skipsStartInsideCrlf") {
       settings.skipsStartInsideCrlf = true;
     } else if (item.name === "skipsTornStart") {

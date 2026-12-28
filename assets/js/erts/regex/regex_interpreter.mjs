@@ -297,6 +297,18 @@ export default class RegexInterpreter {
       unicode: opts.unicode === true || settings.unicode === true,
     };
 
+    // PCRE2 passes over the starts where no match can begin before it counts any step,
+    // which shows only when a limit is given. With firstline it does that only in a text
+    // without a newline, where maxStartPosition is infinite.
+    const skipsStarts =
+      (opts.matchLimit ??
+        opts.matchLimitRecursion ??
+        settings.matchLimit ??
+        settings.matchLimitRecursion) !== undefined &&
+      opts.no_start_optimize !== true &&
+      settings.noStartOptimize !== true &&
+      (opts.maxStartPosition ?? Infinity) === Infinity;
+
     const noCaptures = new Array(groupCount + 1).fill(null);
 
     // The last start with enough bytes left for a match, worked out when first needed
@@ -346,12 +358,16 @@ export default class RegexInterpreter {
       // PCRE2 applies match_limit to each start position on its own
       shared.steps = 0;
 
+      const isSkipped = skipsStarts && !$.#canStart(ast, state, start);
+
       try {
-        $.#enterFrame(state);
+        if (!isSkipped) {
+          $.#enterFrame(state);
 
-        let next = $.#matchGroupContent(ast, state, start, finish);
+          let next = $.#matchGroupContent(ast, state, start, finish);
 
-        while (next !== null) next = next(shared.position);
+          while (next !== null) next = next(shared.position);
+        }
       } catch (signal) {
         // A recursion loop abandons the whole match
         if (signal instanceof RecursionLoopSignal) return null;
@@ -458,6 +474,59 @@ export default class RegexInterpreter {
     const choice = state.shared.choices.pop();
 
     return choice === undefined ? null : $.#resume(state, choice);
+  }
+
+  // Returns false when PCRE2 passes over the start at the position, because no match of the
+  // whole pattern can begin there. A start that it tries is never passed over here, but
+  // some that it passes over are tried, like the ones of (^b) or (*COMMIT)a. That shows
+  // only with a very low limit.
+  static #canStart(ast, state, position) {
+    const items = ast.type === "concatenation" ? ast.items : [ast];
+    let isFirst = true;
+    let needsOneCharacter = false;
+
+    for (const item of items) {
+      if (item.type === "startOption") continue;
+
+      if (item.type === "optionSetting") {
+        state = applyOptionSetting(state, item);
+        continue;
+      }
+
+      if (isFirst && $.#isStartAnchor(item, state)) {
+        // PCRE2 tries only the first start then, without checking that the anchor holds
+        // there: ^b on "ab" from offset 1 exceeds a limit of 0
+        if (position !== state.startOffset) return false;
+
+        needsOneCharacter = item.kind !== "lineStart";
+      } else if (
+        item.type === "matchStartReset" ||
+        (item.type === "lookaround" &&
+          item.direction === "ahead" &&
+          !item.negated)
+      ) {
+        needsOneCharacter = true;
+      } else {
+        // After these items PCRE2 knows what a match starts with only when it's one
+        // character: it tries \K\d on "a", but not \Kb
+        if (
+          needsOneCharacter &&
+          item.type !== "anchor" &&
+          item.type !== "lookaround" &&
+          !$.#hasKnownFirstByte(item, state)
+        ) {
+          return true;
+        }
+
+        const startState = $.#startState(item, state, position);
+
+        if (startState !== "empty") return startState === "can";
+      }
+
+      isFirst = false;
+    }
+
+    return true;
   }
 
   // Returns the position after one match of a SINGLE_CHARACTER_TYPES node, or null
@@ -806,6 +875,18 @@ export default class RegexInterpreter {
     );
   }
 
+  // Returns true for an item that is one character, where PCRE2 also knows the first byte
+  // of its case variants.
+  static #hasKnownFirstByte(item, state) {
+    const codePoint = $.#onlyCodePoint(item);
+
+    return (
+      codePoint !== null &&
+      !(state.caseless && state.unicode && codePoint > 0x7f) &&
+      !$.#isCaseSet(item, state)
+    );
+  }
+
   // Returns the grapheme segments of the subject, kept per subject, since
   // finding the segment at a position in a fresh split walks the subject from
   // the start.
@@ -836,9 +917,30 @@ export default class RegexInterpreter {
       : newlineLengthAt(state.newline, state.subject, position) > 0;
   }
 
+  // Returns true for a character that PCRE2 compiles to a property, because it has more
+  // than one other case, like "k" or "s".
+  static #isCaseSet(node, state) {
+    if (!state.caseless || !(state.ucp || state.unicode)) return false;
+
+    const codePoint = $.#onlyCodePoint(node);
+
+    return codePoint !== null && caseVariants(codePoint).length > 1;
+  }
+
   // Returns true for a class that PCRE2 compiles like the one character in it.
   static #isOneCharacterClass(node) {
     return !node.negated && $.#hasOneCharacter(node);
+  }
+
+  // Returns true for an anchor that makes PCRE2 try only the first start when the pattern
+  // begins with it.
+  static #isStartAnchor({kind, type}, state) {
+    return (
+      type === "anchor" &&
+      (kind === "matchStart" ||
+        kind === "subjectStart" ||
+        (kind === "lineStart" && !state.multiline))
+    );
   }
 
   // Leaves an atomic group, an assertion or a call for good: drops the choices made
@@ -2127,6 +2229,143 @@ export default class RegexInterpreter {
   static #setCapture({shared}, number, start, end) {
     shared.captures = shared.captures.slice();
     shared.captures[number] = {start, end};
+  }
+
+  // Returns the character of a literal, or of a class that PCRE2 compiles like one, or
+  // null for any other node.
+  static #onlyCodePoint(node) {
+    if (node.type === "literal") return node.codePoint;
+    if (node.type !== "class" || !$.#isOneCharacterClass(node)) return null;
+
+    return node.items[0].codePoint ?? node.items[0].from;
+  }
+
+  // Returns "can" when a match may start with the node at the position, "cannot" when
+  // PCRE2 knows that it can't, and "empty" when the node may take no character, so what
+  // follows it decides.
+  static #startState(node, state, position) {
+    switch (node.type) {
+      case "alternation": {
+        let branchState = state;
+        let result = "cannot";
+
+        for (const branch of node.branches) {
+          const branchResult = $.#startState(branch, branchState, position);
+
+          if (branchResult === "can") return "can";
+          if (branchResult === "empty") result = "empty";
+
+          branchState = $.#stateAfterBranchOptions(branch, branchState);
+        }
+
+        return result;
+      }
+
+      case "anchor":
+        return node.kind === "wordBoundary" || node.kind === "nonWordBoundary"
+          ? "empty"
+          : "can";
+
+      case "atomicGroup":
+      case "branchResetGroup":
+      case "group":
+      case "nonCapturingGroup":
+        return $.#startState(node.content, state, position);
+
+      case "concatenation": {
+        for (const item of node.items) {
+          const result = $.#startState(item, state, position);
+
+          if (result !== "empty") return result;
+
+          if (item.type === "optionSetting") {
+            state = applyOptionSetting(state, item);
+          }
+        }
+
+        return "empty";
+      }
+
+      case "lookaround":
+        return node.direction === "ahead" && !node.negated ? "can" : "empty";
+
+      case "optionGroup":
+        return $.#startState(
+          node.content,
+          applyOptionSetting(state, node),
+          position,
+        );
+
+      case "optionSetting":
+        return "empty";
+
+      case "quantifier": {
+        const {item, max, min} = node;
+
+        if (max === 0) return "empty";
+
+        if (
+          item.type === "lookaround" ||
+          (min === 0 && $.#isCaseSet(item, state))
+        ) {
+          return "can";
+        }
+
+        const result = $.#startState(item, state, position);
+
+        return result === "cannot" && min === 0 ? "empty" : result;
+      }
+
+      default:
+        return $.#startsAreKnown(node, state, position) &&
+          $.#characterMatchEnd(node, state, position) === null
+          ? "cannot"
+          : "can";
+    }
+  }
+
+  // Returns true when PCRE2 knows whether a match can start with the node at the position.
+  // It knows that for some of the nodes that match one character, and in unicode mode it
+  // compares only the first byte.
+  static #startsAreKnown(node, state, position) {
+    const codePoint = $.#subjectCodePointAt(state, position);
+
+    if (state.unicode && codePoint > 0x7f) {
+      // Of the ASCII characters only the ones in a case set have a variant above U+007F
+      return (
+        node.type === "literal" &&
+        node.codePoint <= 0x7f &&
+        !$.#isCaseSet(node, state)
+      );
+    }
+
+    switch (node.type) {
+      case "class":
+        return (
+          !state.ucp &&
+          !node.negated &&
+          node.items.every((item) => item.type !== "unicodeProperty")
+        );
+
+      case "literal":
+        // With ucp in byte mode PCRE2 also tries some starts that can't match when the
+        // character has a case variant above U+00FF, like the byte 0xff for a caseless "k"
+        return !(
+          state.caseless &&
+          state.ucp &&
+          !state.unicode &&
+          caseVariants(node.codePoint).some((variant) => variant > 0xff)
+        );
+
+      case "newlineSequence":
+        return true;
+
+      case "shorthand":
+        return ["h", "v"].includes(node.letter) ? !node.negated : !state.ucp;
+
+      default:
+        return false;
+    }
   }
 
   // Returns the state as updated by option settings lexically contained in

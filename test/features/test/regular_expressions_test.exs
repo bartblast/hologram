@@ -12,6 +12,21 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     )
   end
 
+  feature "client run options", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='client run options']"))
+    |> assert_text(
+      css("#result"),
+      inspect([
+        {:match, [[~c"a"]]},
+        {:match, [{0, 2}]},
+        "argument error",
+        :nomatch
+      ])
+    )
+  end
+
   feature "client-sent regex", %{session: session} do
     session
     |> visit(RegularExpressionsPage)
