@@ -162,20 +162,6 @@ defmodule Hologram.Compiler.CallGraphTest do
     call_graph
   end
 
-  # Runs the change of the call graph in a task while the graph's agent is suspended, asserts that the
-  # change waits for the agent, and returns its result once the agent runs again. The change must not
-  # read the graph, since a read waits too.
-  defp assert_waits_for_agent(%{pid: pid}, change) do
-    :sys.suspend(pid)
-    task = Task.async(change)
-    early_result = Task.yield(task, 100)
-    :sys.resume(pid)
-
-    assert early_result == nil
-
-    Task.await(task)
-  end
-
   # Builds the module the way the compile task does: from its BEAM file, with its definition IR.
   defp build_module(call_graph, module) do
     info = CompiledErlang.info(module, @erlang_js_dir)

@@ -374,20 +374,6 @@ defmodule Hologram.CompilerTest do
     |> CallGraph.remove_manually_ported_mfas()
   end
 
-  # Runs the change of the call graph in a task while the graph's agent is suspended, asserts that the
-  # change waits for the agent, and returns its result once the agent runs again. The change must not
-  # read the graph, since a read waits too.
-  defp assert_waits_for_agent(%{pid: pid}, change) do
-    :sys.suspend(pid)
-    task = Task.async(change)
-    early_result = Task.yield(task, 100)
-    :sys.resume(pid)
-
-    assert early_result == nil
-
-    Task.await(task)
-  end
-
   # A copy of the given module info PLT in which no entity type is the user entity type: a data model
   # with no grant store.
   defp without_user_entity(module_info_plt) do
@@ -7272,15 +7258,13 @@ defmodule Hologram.CompilerTest do
       refute PLT.member?(call_graph.erlang_info_plt, Enumerable)
     end
 
-    # Two modules, since a single one is built in the caller and not in a task. Small ones, so that
-    # the build gets to the agent well before the check that it waits.
+    # Two modules, since a single one is built in the caller and not in a task.
     test "waits until the graph holds the modules", %{call_graph: call_graph} do
       ir_plt = PLT.start()
       modules = [CallGraphModule45, CallGraphModule46]
 
-      assert_waits_for_agent(call_graph, fn ->
-        build_graph_modules!(call_graph, ir_plt, modules)
-      end)
+      change = fn -> build_graph_modules!(call_graph, ir_plt, modules) end
+      assert_waits_for_agent(call_graph, change, 2)
 
       assert CallGraph.modules(call_graph) == MapSet.new(modules)
       assert CallGraph.has_vertex?(call_graph, {CallGraphModule45, :my_fun_3, 0})
