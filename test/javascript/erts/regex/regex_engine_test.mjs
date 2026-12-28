@@ -468,10 +468,12 @@ describe("RegexEngine", () => {
       assert.equal(compiled.strategy, "native");
       assert.equal(RegexEngine.match(compiled, "aa@").end, 3);
 
-      compiled.regexp.exec = () => assert.fail("the native engine ran");
+      const exec = sinon.spy(compiled.regexp, "exec");
 
       assert.isNull(RegexEngine.match(compiled, "aaaa"));
       assert.isNull(RegexEngine.match(compiled, "aa@a", {startPosition: 3}));
+
+      sinon.assert.notCalled(exec);
     });
 
     it("doesn't look for a needed character in a long text of an anchored run", () => {
