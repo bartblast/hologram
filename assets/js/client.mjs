@@ -3,7 +3,6 @@
 import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import AwaitedReplies from "./awaited_replies.mjs";
-import Bitstring from "./bitstring.mjs";
 import BrowserLocation from "./browser_location.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Config from "./config.mjs";
@@ -139,64 +138,6 @@ export default class Client {
     }
 
     return Type.map(entries);
-  }
-
-  static buildPageQueryString(params) {
-    if (Type.isList(params)) {
-      params = Type.map(
-        params.data.map((param) => [param.data[0], param.data[1]]),
-      );
-    }
-
-    let queryParts = [];
-
-    Object.values(params.data).forEach((param) => {
-      const key = param[0];
-
-      if (key.type !== "atom") {
-        throw new HologramRuntimeError(
-          `invalid param key type (only atom type is allowed), got: ${Interpreter.inspect(key)}`,
-        );
-      }
-
-      const value = param[1];
-
-      // A nil value is left out as if not given, so the server takes the param's default again,
-      // rather than sending the string "nil".
-      if (Type.isNil(value)) {
-        return;
-      }
-
-      if (
-        value.type !== "atom" &&
-        value.type !== "float" &&
-        value.type !== "integer" &&
-        !Type.isBinary(value)
-      ) {
-        throw new HologramRuntimeError(
-          `invalid param value type (only atom, float, integer and string types are allowed), got: ${Interpreter.inspect(value)}`,
-        );
-      }
-
-      const encodedKey = encodeURIComponent(key.value);
-
-      let rawValue;
-
-      if (Type.isBitstring(value)) {
-        rawValue = Bitstring.toText(value);
-      } else if (Object.is(value.value, -0)) {
-        // JS prints -0 as "0", which the server would read as 0.0.
-        rawValue = "-0";
-      } else {
-        rawValue = value.value.toString();
-      }
-
-      const encodedValue = encodeURIComponent(rawValue);
-
-      queryParts.push(`${encodedKey}=${encodedValue}`);
-    });
-
-    return queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
   }
 
   // The build values are the stream greeting's (see SyncStream.buildGreeting): a server of another
@@ -360,7 +301,6 @@ export default class Client {
   // A request that goes on with the navigation of an earlier one gives the claim of that one, which
   // is let go of here (see SubscriptionReceiptRegistry.claim).
   static async fetchPage(
-    toParam,
     onSuccess,
     onNotPage,
     {
@@ -437,9 +377,6 @@ export default class Client {
         // prefetched page can wait a while before it is shown, and the identity can change
         // meanwhile.
         payload.identityPeriod = identityPeriod;
-
-        // A redirect doesn't name the page it answers for, and a stale one is asked for again.
-        payload.fetchedPage = toParam;
 
         // The mount starts the registry from these (see PageMount.#mount).
         payload.claimedSubReceipts = claimedSubReceipts;

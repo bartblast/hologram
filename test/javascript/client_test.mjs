@@ -401,8 +401,6 @@ describe("Client", () => {
     });
 
     describe("the requests that wait for it", () => {
-      const pageModule = Type.alias("MyPage");
-
       const command = Type.commandStruct({
         name: Type.atom("my_command"),
         params: Type.map(),
@@ -417,7 +415,7 @@ describe("Client", () => {
       const pageUrl = `${window.location.origin}${pagePath}`;
 
       const fetchPage = (opts = {}) =>
-        Client.fetchPage(pageModule, sinon.stub(), sinon.stub(), {
+        Client.fetchPage(sinon.stub(), sinon.stub(), {
           pagePath,
           ...opts,
         });
@@ -705,7 +703,7 @@ describe("Client", () => {
         const previousClaim = App.subscriptionReceiptRegistry.claim();
         let isTakenOver = false;
 
-        const fetching = Client.fetchPage(pageModule, onSuccess, onNotPage, {
+        const fetching = Client.fetchPage(onSuccess, onNotPage, {
           isTakenOver: () => isTakenOver,
           pagePath,
           previousClaim,
@@ -917,224 +915,6 @@ describe("Client", () => {
         () => Client.buildCommandPayload(command),
         HologramRuntimeError,
         'invalid command target, there is no component with CID: "my_target"',
-      );
-    });
-  });
-
-  describe("buildPageQueryString()", () => {
-    it("returns empty string when params map is empty", () => {
-      const params = Type.map();
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "");
-    });
-
-    it("returns query string with single atom param", () => {
-      const params = Type.map([[Type.atom("status"), Type.atom("pending")]]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "?status=pending");
-    });
-
-    it("returns query string with single integer param", () => {
-      const params = Type.map([[Type.atom("user_id"), Type.integer(123)]]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "?user_id=123");
-    });
-
-    it("returns query string with single float param", () => {
-      const params = Type.map([[Type.atom("rating"), Type.float(4.5)]]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "?rating=4.5");
-    });
-
-    it("returns query string with single binary string param", () => {
-      const params = Type.map([
-        [Type.atom("username"), Type.bitstring("bartblast")],
-      ]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "?username=bartblast");
-    });
-
-    it("returns query string with multiple params separated by ampersands", () => {
-      const params = Type.map([
-        [Type.atom("status"), Type.atom("pending")],
-        [Type.atom("user_id"), Type.integer(123)],
-        [Type.atom("rating"), Type.float(4.5)],
-        [Type.atom("username"), Type.bitstring("bartblast")],
-      ]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(
-        result,
-        "?status=pending&user_id=123&rating=4.5&username=bartblast",
-      );
-    });
-
-    it("handles zero integer value", () => {
-      const params = Type.map([[Type.atom("count"), Type.integer(0)]]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "?count=0");
-    });
-
-    it("handles zero float value", () => {
-      const params = Type.map([[Type.atom("amount"), Type.float(0.0)]]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "?amount=0");
-    });
-
-    it("handles negative zero float value", () => {
-      const params = Type.map([[Type.atom("amount"), Type.float(-0)]]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "?amount=-0");
-    });
-
-    it("skips params whose value is nil", () => {
-      const params = Type.map([
-        [Type.atom("category"), Type.nil()],
-        [Type.atom("page"), Type.integer(2)],
-      ]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "?page=2");
-    });
-
-    it("returns empty string when every param is nil", () => {
-      const params = Type.map([[Type.atom("category"), Type.nil()]]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "");
-    });
-
-    it("handles empty string value", () => {
-      const params = Type.map([[Type.atom("search"), Type.bitstring("")]]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "?search=");
-    });
-
-    it("handles boolean values (converted to atoms)", () => {
-      const params = Type.map([
-        [Type.atom("active"), Type.boolean(true)],
-        [Type.atom("visible"), Type.boolean(false)],
-      ]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "?active=true&visible=false");
-    });
-
-    it("handles params as keyword list", () => {
-      const params = Type.keywordList([
-        [Type.atom("active"), Type.boolean(true)],
-        [Type.atom("visible"), Type.boolean(false)],
-      ]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "?active=true&visible=false");
-    });
-
-    it("encodes special characters in param keys", () => {
-      const params = Type.map([
-        [Type.atom("user name"), Type.bitstring("hello")],
-      ]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "?user%20name=hello");
-    });
-
-    it("encodes special characters in param values", () => {
-      const params = Type.map([
-        [Type.atom("name"), Type.bitstring("hello world")],
-      ]);
-
-      const result = Client.buildPageQueryString(params);
-
-      assert.strictEqual(result, "?name=hello%20world");
-    });
-
-    it("throws error when param key is not atom", () => {
-      const params = Type.map([
-        [Type.bitstring("status"), Type.atom("pending")],
-      ]);
-
-      assert.throws(
-        () => Client.buildPageQueryString(params),
-        HologramRuntimeError,
-        'invalid param key type (only atom type is allowed), got: "status"',
-      );
-    });
-
-    it("throws error when param value is tuple", () => {
-      const params = Type.map([
-        [
-          Type.atom("coordinates"),
-          Type.tuple([Type.integer(10), Type.integer(20)]),
-        ],
-      ]);
-
-      assert.throws(
-        () => Client.buildPageQueryString(params),
-        HologramRuntimeError,
-        "invalid param value type (only atom, float, integer and string types are allowed), got: {10, 20}",
-      );
-    });
-
-    it("throws error when param value is list", () => {
-      const params = Type.map([
-        [Type.atom("tags"), Type.list([Type.atom("tag1"), Type.atom("tag2")])],
-      ]);
-
-      assert.throws(
-        () => Client.buildPageQueryString(params),
-        HologramRuntimeError,
-        "invalid param value type (only atom, float, integer and string types are allowed), got: [:tag1, :tag2]",
-      );
-    });
-
-    it("throws error when param value is map", () => {
-      const params = Type.map([
-        [
-          Type.atom("metadata"),
-          Type.map([[Type.atom("key"), Type.atom("value")]]),
-        ],
-      ]);
-
-      assert.throws(
-        () => Client.buildPageQueryString(params),
-        HologramRuntimeError,
-        "invalid param value type (only atom, float, integer and string types are allowed), got: %{key: :value}",
-      );
-    });
-
-    it("throws error when param value is bitstring but not binary", () => {
-      const params = Type.map([
-        [Type.atom("data"), Type.bitstring([1, 0, 1, 0])],
-      ]);
-
-      assert.throws(
-        () => Client.buildPageQueryString(params),
-        HologramRuntimeError,
-        "invalid param value type (only atom, float, integer and string types are allowed), got: <<10::size(4)>>",
       );
     });
   });
@@ -1567,7 +1347,6 @@ describe("Client", () => {
       originalSwitchNumber,
       originalSync;
 
-    const pageModule = Type.alias("MyPage");
     const pagePath = "/my-page";
 
     const pageDataResponse = (payload) => ({
@@ -1620,7 +1399,7 @@ describe("Client", () => {
         .stub(globalThis, "fetch")
         .resolves(pageDataResponse({type: "page"}));
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+      await Client.fetchPage(onSuccessStub, onNotPageStub, {
         pagePath: "/my-page?x=1",
       });
 
@@ -1639,7 +1418,7 @@ describe("Client", () => {
 
     describe("the address a page path leads to", () => {
       const requestedUrl = async (pagePath) => {
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        await Client.fetchPage(onSuccessStub, onNotPageStub, {
           pagePath,
         });
 
@@ -1679,7 +1458,7 @@ describe("Client", () => {
       it("isn't asked when it is on another origin, which ends as something other than a page", async () => {
         const previousClaim = App.subscriptionReceiptRegistry.claim();
 
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        await Client.fetchPage(onSuccessStub, onNotPageStub, {
           pagePath: "/\\example.com/my-page",
           previousClaim,
         });
@@ -1698,7 +1477,7 @@ describe("Client", () => {
         let error = null;
 
         try {
-          await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+          await Client.fetchPage(onSuccessStub, onNotPageStub, {
             pagePath: "/\\[x",
             previousClaim,
           });
@@ -1726,7 +1505,7 @@ describe("Client", () => {
         "server",
       );
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+      await Client.fetchPage(onSuccessStub, onNotPageStub, {
         isPrefetch: true,
         pagePath,
       });
@@ -1740,7 +1519,7 @@ describe("Client", () => {
         .stub(globalThis, "fetch")
         .resolves(pageDataResponse({type: "page"}));
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+      await Client.fetchPage(onSuccessStub, onNotPageStub, {
         isPrefetch: true,
         pagePath,
       });
@@ -1756,7 +1535,7 @@ describe("Client", () => {
       // The clock moves on, stands still and goes back.
       for (const now of [2_000, 2_000, 1_500]) {
         dateNowStub.returns(now);
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        await Client.fetchPage(onSuccessStub, onNotPageStub, {
           pagePath,
         });
       }
@@ -1782,7 +1561,7 @@ describe("Client", () => {
         "server",
       );
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+      await Client.fetchPage(onSuccessStub, onNotPageStub, {
         pagePath,
       });
 
@@ -1804,7 +1583,7 @@ describe("Client", () => {
       let thrownError = null;
 
       try {
-        await Client.fetchPage(pageModule, failing, onNotPageStub, {pagePath});
+        await Client.fetchPage(failing, onNotPageStub, {pagePath});
       } catch (error) {
         thrownError = error;
       }
@@ -1825,7 +1604,7 @@ describe("Client", () => {
       let thrownError = null;
 
       try {
-        await Client.fetchPage(pageModule, onSuccessStub, failing, {pagePath});
+        await Client.fetchPage(onSuccessStub, failing, {pagePath});
       } catch (error) {
         thrownError = error;
       }
@@ -1840,7 +1619,7 @@ describe("Client", () => {
         .stub(globalThis, "fetch")
         .resolves(pageDataResponse(payload));
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+      await Client.fetchPage(onSuccessStub, onNotPageStub, {
         pagePath,
       });
 
@@ -1857,7 +1636,7 @@ describe("Client", () => {
         }),
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+      await Client.fetchPage(onSuccessStub, onNotPageStub, {
         pagePath,
       });
 
@@ -1876,7 +1655,7 @@ describe("Client", () => {
         }),
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+      await Client.fetchPage(onSuccessStub, onNotPageStub, {
         pagePath,
       });
 
@@ -1903,7 +1682,7 @@ describe("Client", () => {
         return pageDataResponse({type: "page"});
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+      await Client.fetchPage(onSuccessStub, onNotPageStub, {
         pagePath,
       });
 
@@ -1920,7 +1699,7 @@ describe("Client", () => {
         .stub(globalThis, "fetch")
         .resolves(pageDataResponse({type: "page"}));
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+      await Client.fetchPage(onSuccessStub, onNotPageStub, {
         pagePath,
       });
 
@@ -1951,7 +1730,7 @@ describe("Client", () => {
       });
 
       it("sends the current one", async () => {
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        await Client.fetchPage(onSuccessStub, onNotPageStub, {
           pagePath,
         });
 
@@ -1965,7 +1744,7 @@ describe("Client", () => {
       });
 
       it("sends none with a prefetch", async () => {
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        await Client.fetchPage(onSuccessStub, onNotPageStub, {
           isPrefetch: true,
           pagePath,
         });
@@ -1980,7 +1759,7 @@ describe("Client", () => {
         const previousClaim = App.subscriptionReceiptRegistry.claim();
         App.subscriptionReceiptRegistry.lastGrantId = 9;
 
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        await Client.fetchPage(onSuccessStub, onNotPageStub, {
           pagePath,
           previousClaim,
         });
@@ -2005,7 +1784,7 @@ describe("Client", () => {
         ok: true,
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+      await Client.fetchPage(onSuccessStub, onNotPageStub, {
         pagePath,
       });
 
@@ -2016,7 +1795,7 @@ describe("Client", () => {
       sinon.stub(globalThis, "fetch").rejects(new TypeError("Failed to fetch"));
 
       try {
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        await Client.fetchPage(onSuccessStub, onNotPageStub, {
           pagePath,
         });
       } catch {
@@ -2045,7 +1824,7 @@ describe("Client", () => {
       });
 
       it("marks the page as not of the current identity", async () => {
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        await Client.fetchPage(onSuccessStub, onNotPageStub, {
           pagePath,
         });
 
@@ -2058,28 +1837,12 @@ describe("Client", () => {
       });
 
       it("asks the server who is signed in", async () => {
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        await Client.fetchPage(onSuccessStub, onNotPageStub, {
           pagePath,
         });
 
         sinon.assert.calledOnce(settling);
       });
-    });
-
-    // A redirect names where it leads and not what it answered, and a stale one is asked for again.
-    it("records on the payload which page was asked for", async () => {
-      sinon
-        .stub(globalThis, "fetch")
-        .resolves(pageDataResponse({type: "redirect"}));
-
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
-        pagePath,
-      });
-
-      assert.strictEqual(
-        onSuccessStub.firstCall.args[0].fetchedPage,
-        pageModule,
-      );
     });
 
     // A page's middleware or init/3 can log the user in or out and answer with something other than
@@ -2091,7 +1854,7 @@ describe("Client", () => {
         status: 403,
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+      await Client.fetchPage(onSuccessStub, onNotPageStub, {
         pagePath,
       });
 
@@ -2119,7 +1882,7 @@ describe("Client", () => {
       });
 
       try {
-        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        await Client.fetchPage(onSuccessStub, onNotPageStub, {
           pagePath,
         });
       } finally {
@@ -2138,7 +1901,7 @@ describe("Client", () => {
         json: sinon.stub().resolves({}),
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+      await Client.fetchPage(onSuccessStub, onNotPageStub, {
         pagePath,
       });
 
@@ -2153,7 +1916,7 @@ describe("Client", () => {
         status: 403,
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+      await Client.fetchPage(onSuccessStub, onNotPageStub, {
         pagePath,
       });
 
@@ -2171,7 +1934,7 @@ describe("Client", () => {
         type: "opaqueredirect",
       });
 
-      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+      await Client.fetchPage(onSuccessStub, onNotPageStub, {
         pagePath,
       });
 

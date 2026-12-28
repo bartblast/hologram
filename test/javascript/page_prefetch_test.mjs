@@ -421,7 +421,7 @@ describe("PagePrefetch", () => {
 
       clientFetchPageStub = sinon
         .stub(Client, "fetchPage")
-        .callsFake((_toParam, successCallback, notPageCallback) => {
+        .callsFake((successCallback, notPageCallback) => {
           successCallbacks.push(successCallback);
           notPageCallbacks.push(notPageCallback);
         });
@@ -658,7 +658,6 @@ describe("PagePrefetch", () => {
 
         sinon.assert.calledOnceWithExactly(
           clientFetchPageStub,
-          module7,
           sinon.match.func,
           sinon.match.func,
           {isTakenOver: sinon.match.func, pagePath: pagePath},
@@ -804,7 +803,6 @@ describe("PagePrefetch", () => {
 
       sinon.assert.calledOnceWithExactly(
         clientFetchPageStub,
-        module7,
         sinon.match.func,
         sinon.match.func,
         {isTakenOver: sinon.match.func, pagePath: pagePath},
@@ -964,7 +962,7 @@ describe("PagePrefetch", () => {
 
       clientFetchPageDataStub = sinon
         .stub(Client, "fetchPage")
-        .callsFake((_toParam, successCallback) => {
+        .callsFake((successCallback) => {
           successCallbacks.push(successCallback);
         });
 
@@ -1032,7 +1030,6 @@ describe("PagePrefetch", () => {
 
       sinon.assert.calledOnceWithExactly(
         clientFetchPageDataStub,
-        module7,
         successCallbacks[0],
         sinon.match.func,
         {isPrefetch: true, pagePath: pagePath},
@@ -1080,7 +1077,6 @@ describe("PagePrefetch", () => {
 
       sinon.assert.calledOnceWithExactly(
         clientFetchPageDataStub,
-        module7,
         successCallbacks[0],
         sinon.match.func,
         {isPrefetch: true, pagePath: pagePath},

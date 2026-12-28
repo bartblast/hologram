@@ -209,9 +209,9 @@ defmodule Hologram.Controller do
   chunk digests name the chunks the page needs before it mounts (see
   `Hologram.Assets.ChunkRegistry`), which the client loads unless it has them.
 
-  An error page's payload also carries the page that was asked for, its module and params, so the
-  client can ask for that page again rather than for the error page. One shown for an exception
-  carries the exception's text too, in dev and test, when the client shows errors in the page (see
+  An error page's payload also carries the page that was asked for, its module and params, which tell
+  the client that an error page is shown in that page's place. One shown for an exception carries the
+  exception's text too, in dev and test, when the client shows errors in the page (see
   `Hologram.client_error_overlay?/0`): the lines `Hologram.LiveReload.Diagnostic` reads it into.
 
   Every value but the tree and the exception's text travels in Hologram's term format, as a nested
@@ -224,9 +224,10 @@ defmodule Hologram.Controller do
   one: a `fetch` following redirects consumes the 302 invisibly, and one set to leave it alone gets
   a response whose Location it is not allowed to read. Carrying the target as data is what lets the
   client go there without reloading the document, which is the whole point of navigating in the
-  first place. The target's own page module and params ride along, resolved server-side, which tells
-  the client that the target is one of the app's pages, whose data it can ask for at the target's
-  address. A target no page owns carries no module, and the client hands it to the browser.
+  first place. The target's own page module rides along, resolved server-side, which tells the client
+  that the target is one of the app's pages, whose data it can ask for at the target's address. A
+  target no page owns carries no module, and the client hands it to the browser. The params are there
+  for the client of an earlier release, which reads them along with the module.
   """
   @spec build_page_data_payload(map | {:redirect, String.t(), module | nil, map | nil}) :: map
   def build_page_data_payload({:redirect, to, nil, _params}) do
@@ -2934,7 +2935,7 @@ defmodule Hologram.Controller do
   # never got to when it raised, with the status of the given terminal server struct. The identity
   # announce and the decorations compare against the server struct the requested page's run started
   # from, so what the terminal server struct and the error page's run changed is applied once. The
-  # result names the requested page with its params, so the client can ask for it again.
+  # result names the requested page with its params, so the client knows which page it stands in for.
   defp run_error_page_lifecycle(
          conn,
          error_page,

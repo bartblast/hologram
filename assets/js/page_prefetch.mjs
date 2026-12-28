@@ -185,7 +185,6 @@ export default class PagePrefetch {
       // once the user commits to going there - following a redirect on hover would fetch pages
       // nobody asked for.
       Client.fetchPage(
-        toParam,
         (payload) => {
           // The entry can have timed out and been replaced by one of the same link, which this
           // answer then fills. The replaced fetch's switch of the subscriptions can be refused, as
