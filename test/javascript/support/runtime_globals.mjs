@@ -42,6 +42,7 @@ import Erlang_Records from "../../../assets/js/erlang/records.mjs";
 import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
 import Erlang_String from "../../../assets/js/erlang/string.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
+import Erlang_Unicode_Util from "../../../assets/js/erlang/unicode_util.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
@@ -577,6 +578,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Sets", Erlang_Sets);
   defineGlobalModule("Erlang_String", Erlang_String);
   defineGlobalModule("Erlang_Unicode", Erlang_Unicode);
+  defineGlobalModule("Erlang_Unicode_Util", Erlang_Unicode_Util);
   defineGlobalModule("Erlang_Zlib", Erlang_Zlib);
 
   defineGlobalModule(

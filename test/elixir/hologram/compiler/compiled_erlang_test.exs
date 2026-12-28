@@ -1386,12 +1386,12 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert compiled?(info, {:halt, 0})
     end
 
-    test "no function of :unicode_util is skipped" do
+    test "only the hand port of :unicode_util is skipped" do
       info = info(:unicode_util, @erlang_js_dir)
 
-      assert info.skipped == MapSet.new()
+      assert info.skipped == MapSet.new(gc: 1)
+      refute compiled?(info, {:gc, 1})
       assert compiled?(info, {:cp, 1})
-      assert compiled?(info, {:gc, 1})
       assert compiled?(info, {:gc_h_lv_lvt, 3})
     end
 

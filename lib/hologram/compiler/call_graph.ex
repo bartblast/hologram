@@ -851,6 +851,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:unicode, :characters_to_nfd_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
     {{:unicode, :characters_to_nfkc_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
     {{:unicode, :characters_to_nfkd_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
+    {{:unicode_util, :gc, 1}, {:unicode_util, :_starts_with_non_character, 1}},
+    {{:unicode_util, :gc, 1}, {:unicode_util, :cp, 1}},
     {{:zlib, :_deflate, 2}, {:zlib, :_adler32, 1}},
     {{:zlib, :_deflate, 2}, {:zlib, :_deflate_writer, 0}},
     {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
