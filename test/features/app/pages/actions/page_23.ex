@@ -40,6 +40,7 @@ defmodule HologramFeatureTests.Actions.Page23 do
   end
 
   def action(:append_fast, _params, component) do
+    # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
     put_state(component, :log, component.state.log ++ [:fast])
   end
 
@@ -50,6 +51,7 @@ defmodule HologramFeatureTests.Actions.Page23 do
     |> JS.call(:slowValue, [500])
     |> Task.await()
 
+    # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
     put_state(component, :log, component.state.log ++ [:slow])
   end
 

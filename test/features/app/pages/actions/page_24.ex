@@ -33,10 +33,12 @@ defmodule HologramFeatureTests.Actions.Page24 do
   end
 
   def action(:append_from_init, _params, component) do
+    # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
     put_state(component, :log, component.state.log ++ [init: component.props.via])
   end
 
   def action(:append_from_script, _params, component) do
+    # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
     put_state(component, :log, component.state.log ++ [script: component.props.via])
   end
 end

@@ -4,8 +4,8 @@
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
 //
 // The page runs the code that ships, except for a few functions (see defineApplicationControl(),
-// defineInternalState(), defineProtocolImpls(), defineRuntimeStatistics(), defineTimetrapScaleFactor()
-// and the replacements in start()).
+// defineInternalState(), defineProtocolImpls(), defineRuntimeStatistics(), defineTimetrapScaleFactor(),
+// defineTraceSessions() and the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -213,6 +213,27 @@ function addEntry(fun, arity) {
 // Puts the function in place of the compiled one, which can be a pausable one.
 function replaceFunction(module, name, arity, fun) {
   addEntry(Interpreter.defineErlangFunction(module, name, arity, fun), arity);
+}
+
+// Replaces three functions of trace_sessions, a helper module of the suites that trace, with ones that do
+// nothing. The real ones list the trace sessions with trace:session_info/1 and talk to a controller
+// process, which the client can't do, so a suite that calls them would run none of its cases, even the
+// ones that don't trace. To be removed once the client can trace (#2329).
+function defineTraceSessions() {
+  replaceFunction(
+    "trace_sessions",
+    "init_per_suite",
+    2,
+    (config, _suiteModule) => config,
+  );
+
+  replaceFunction("trace_sessions", "end_per_suite", 1, (_config) =>
+    Type.atom("ok"),
+  );
+
+  replaceFunction("trace_sessions", "end_per_testcase", 1, (_config) =>
+    Type.boolean(true),
+  );
 }
 
 // Calls the function and returns its result, or throws what it throws.
@@ -545,4 +566,5 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   defineProtocolImpls();
   defineRuntimeStatistics();
   defineTimetrapScaleFactor();
+  defineTraceSessions();
 }

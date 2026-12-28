@@ -513,6 +513,11 @@ describe("RegexAstFormat", () => {
     }
   });
 
+  // The same version as in test/elixir/hologram/regex/ast_format_test.exs
+  it("VERSION", () => {
+    assert.equal(RegexAstFormat.VERSION, "0001");
+  });
+
   it("decodes the encoded tree of each parity test pattern back to the tree", () => {
     let parsedCount = 0;
 

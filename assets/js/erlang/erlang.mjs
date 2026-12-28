@@ -3,7 +3,6 @@
 import Bitstring from "../bitstring.mjs";
 import Erlang_Erts_Internal from "../erlang/erts_internal.mjs";
 import Erlang_Ets from "../erlang/ets.mjs";
-import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Os from "../erlang/os.mjs";
 import Erlang_Zlib from "../erlang/zlib.mjs";
 import ERTS from "../erts.mjs";
@@ -40,6 +39,31 @@ MFAs for sorting:
 */
 
 const Erlang = {
+  // Returns the Adler-32 checksum of the iodata, as an unsigned 32-bit JS number, or JS null when the
+  // term isn't iodata. start is the checksum to go on from, also such a number.
+  // Start _adler32_iodata/2
+  "_adler32_iodata/2": (data, start) => {
+    const chunks = Type.isBinary(data)
+      ? [data]
+      : Erlang["_iolist_chunks/2"](data, Type.isBinary);
+
+    if (chunks === null) {
+      return null;
+    }
+
+    // The BEAM doesn't call zlib for a list with nothing in it, so the start sum isn't reduced.
+    if (chunks.length === 0) {
+      return start;
+    }
+
+    return Erlang_Zlib["_adler32/2"](
+      Bitstring.toBytes(Bitstring.concat(chunks)),
+      start,
+    );
+  },
+  // End _adler32_iodata/2
+  // Deps: [:erlang._iolist_chunks/2, :zlib._adler32/2]
+
   // Mirrors the atom hash of ERTS (atom_hash in atom.c), as an unsigned 32-bit JS number. It runs
   // over the name's UTF-8 bytes, except that a latin1 character counts as its one latin1 byte.
   // Start _atom_hash/1
@@ -985,7 +1009,7 @@ const Erlang = {
   // End _fun_identity/1
   // Deps: []
 
-  // Shared by list_to_binary/1 and list_to_bitstring/1. Returns the bitstrings the given iolist is made
+  // Shared by the functions that take an iolist apart. Returns the bitstrings the given iolist is made
   // of, in order, as an array, or null when the term isn't an iolist. isChunk tells which terms count
   // as a bitstring in it, as only list_to_bitstring/1 takes the ones with leftover bits.
   // Start _iolist_chunks/2
@@ -3433,6 +3457,21 @@ const Erlang = {
   // End _text_to_float/1
   // Deps: []
 
+  // Returns the term as a JS number when it's an integer that fits in 32 bits without a sign, or JS
+  // null otherwise.
+  // Start _uint32/1
+  "_uint32/1": (term) => {
+    if (!Type.isInteger(term)) {
+      return null;
+    }
+
+    const value = Type.integerToBigInt(term);
+
+    return value >= 0n && value < 2n ** 32n ? Number(value) : null;
+  },
+  // End _uint32/1
+  // Deps: []
+
   // Start */2
   "*/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
@@ -3853,6 +3892,63 @@ const Erlang = {
   },
   // End abs/1
   // Deps: []
+
+  // When the bad part of the data comes after 40,000 bytes or more, the BEAM raises from a later step of
+  // its own work, as adler32/2 with the sum so far and what's left of the data. Here the error is always
+  // the one of the call as written.
+  // Start adler32/1
+  "adler32/1": (data) => {
+    const checksum = Erlang["_adler32_iodata/2"](data, 1);
+
+    if (checksum === null) {
+      Interpreter.raiseBifError("badarg", "erlang", "adler32", [data]);
+    }
+
+    return Type.integer(checksum);
+  },
+  // End adler32/1
+  // Deps: [:erlang._adler32_iodata/2]
+
+  // A start sum with a half of 65521 or more, which no data gives, is reduced with a plain modulo.
+  // The BEAM can give another result only for data made of nothing but 1-byte pieces, when the high half
+  // is that large. There the result depends on the zlib it's linked against: stock zlib subtracts 65521
+  // only once for such a piece, and zlib-ng reduces fully, like here.
+  //
+  // The error for bad data can have other arguments on the BEAM (see adler32/1).
+  // Start adler32/2
+  "adler32/2": (start, data) => {
+    const startSum = Erlang["_uint32/1"](start);
+
+    const checksum =
+      startSum === null ? null : Erlang["_adler32_iodata/2"](data, startSum);
+
+    if (checksum === null) {
+      Interpreter.raiseBifError("badarg", "erlang", "adler32", [start, data]);
+    }
+
+    return Type.integer(checksum);
+  },
+  // End adler32/2
+  // Deps: [:erlang._adler32_iodata/2, :erlang._uint32/1]
+
+  // Start adler32_combine/3
+  "adler32_combine/3": (first, second, secondSize) => {
+    const args = [first, second, secondSize];
+    const numbers = args.map((arg) => Erlang["_uint32/1"](arg));
+
+    if (numbers.includes(null)) {
+      Interpreter.raiseBifError("badarg", "erlang", "adler32_combine", args);
+    }
+
+    // The BEAM doesn't call zlib for an empty second piece.
+    if (numbers[2] === 0) {
+      return first;
+    }
+
+    return Type.integer(Erlang_Zlib["_adler32_combine/3"](...numbers));
+  },
+  // End adler32_combine/3
+  // Deps: [:erlang._uint32/1, :zlib._adler32_combine/3]
 
   // Start alias/1
   "alias/1": (options) => {
@@ -5571,6 +5667,78 @@ const Erlang = {
   // End ceil/1
   // Deps: []
 
+  // The error for bad data can have other arguments on the BEAM (see adler32/1).
+  // Start crc32/1
+  "crc32/1": (data) => {
+    let binary;
+
+    try {
+      binary = Erlang["iolist_to_binary/1"](data);
+    } catch (error) {
+      // Re-raise with this function's own identity - the BEAM reports the
+      // called function's frame, not the delegate's.
+      if (error instanceof HologramBoxedError) {
+        Interpreter.raiseBifError("badarg", "erlang", "crc32", [data]);
+      }
+
+      // A JavaScript failure, like one to allocate the result, is passed on
+      throw error;
+    }
+
+    return Type.integer(Erlang_Zlib["_crc32/2"](Bitstring.toBytes(binary), 0));
+  },
+  // End crc32/1
+  // Deps: [:erlang.iolist_to_binary/1, :zlib._crc32/2]
+
+  // The error for bad data can have other arguments on the BEAM (see adler32/1).
+  // Start crc32/2
+  "crc32/2": (start, data) => {
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "crc32", [start, data]);
+    };
+
+    const startSum = Erlang["_uint32/1"](start);
+
+    if (startSum === null) {
+      raiseBadarg();
+    }
+
+    let binary;
+
+    try {
+      binary = Erlang["iolist_to_binary/1"](data);
+    } catch (error) {
+      // Re-raise with this function's own identity - the BEAM reports the
+      // called function's frame, not the delegate's.
+      if (error instanceof HologramBoxedError) {
+        raiseBadarg();
+      }
+
+      // A JavaScript failure, like one to allocate the result, is passed on
+      throw error;
+    }
+
+    return Type.integer(
+      Erlang_Zlib["_crc32/2"](Bitstring.toBytes(binary), startSum),
+    );
+  },
+  // End crc32/2
+  // Deps: [:erlang._uint32/1, :erlang.iolist_to_binary/1, :zlib._crc32/2]
+
+  // Start crc32_combine/3
+  "crc32_combine/3": (first, second, secondSize) => {
+    const args = [first, second, secondSize];
+    const numbers = args.map((arg) => Erlang["_uint32/1"](arg));
+
+    if (numbers.includes(null)) {
+      Interpreter.raiseBifError("badarg", "erlang", "crc32_combine", args);
+    }
+
+    return Type.integer(Erlang_Zlib["_crc32_combine/3"](...numbers));
+  },
+  // End crc32_combine/3
+  // Deps: [:erlang._uint32/1, :zlib._crc32_combine/3]
+
   // Start date/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "date/0": () => {
@@ -6622,7 +6790,6 @@ const Erlang = {
 
     // Every loaded BEAM module exports module_info/0 and module_info/1,
     // so they're reported for every module on the client too.
-    // Calling them on the client still raises undef.
     if (name === "module_info" && (arityValue === 0n || arityValue === 1n)) {
       return Type.boolean(true);
     }
@@ -6667,6 +6834,88 @@ const Erlang = {
     return Type.list(keys);
   },
   // End get_keys/1
+  // Deps: []
+
+  // The client can have a module without its info, which ships only with the module's module_info/0
+  // or module_info/1. Then it raises undef for that function, like a call to any function that isn't
+  // in the bundle.
+  // Start get_module_info/1
+  "get_module_info/1": (module) => {
+    if (
+      !Type.isAtom(module) ||
+      typeof Interpreter.moduleProxy(module) === "undefined"
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "get_module_info", [
+        module,
+      ]);
+    }
+
+    const info = Interpreter.moduleInfo(Type.atomToString(module));
+
+    if (info === undefined) {
+      Interpreter.raiseUndefinedFunctionError(module, "module_info", []);
+    }
+
+    return Type.keywordList([
+      [Type.atom("module"), module],
+      ...["exports", "attributes", "compile", "md5"].map((itemName) => [
+        Type.atom(itemName),
+        info[itemName],
+      ]),
+    ]);
+  },
+  // End get_module_info/1
+  // Deps: []
+
+  // Start get_module_info/2
+  "get_module_info/2": (module, item) => {
+    const validItems = new Set([
+      "attributes",
+      "compile",
+      "exports",
+      "functions",
+      "md5",
+      "module",
+      "native",
+      "native_addresses",
+      "nifs",
+    ]);
+
+    if (
+      !Type.isAtom(module) ||
+      typeof Interpreter.moduleProxy(module) === "undefined" ||
+      !Type.isAtom(item) ||
+      !validItems.has(Type.atomToString(item))
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "get_module_info", [
+        module,
+        item,
+      ]);
+    }
+
+    const itemName = Type.atomToString(item);
+
+    // These are the same for every module, so they need no info from the bundle.
+    switch (itemName) {
+      case "module":
+        return module;
+
+      case "native":
+        return Type.boolean(false);
+
+      case "native_addresses":
+        return Type.list();
+    }
+
+    const info = Interpreter.moduleInfo(Type.atomToString(module));
+
+    if (info === undefined) {
+      Interpreter.raiseUndefinedFunctionError(module, "module_info", [item]);
+    }
+
+    return info[itemName];
+  },
+  // End get_module_info/2
   // Deps: []
 
   // Start group_leader/0
@@ -7061,10 +7310,17 @@ const Erlang = {
 
   // Start is_map_key/2
   "is_map_key/2": (key, map) => {
-    return Erlang_Maps["is_key/2"](key, map);
+    if (!Type.isMap(map)) {
+      Interpreter.raiseBifError(["badmap", map], "erlang", "is_map_key", [
+        key,
+        map,
+      ]);
+    }
+
+    return Type.boolean(Type.mapHas(map, key));
   },
   // End is_map_key/2
-  // Deps: [:maps.is_key/2]
+  // Deps: []
 
   // Start is_number/1
   "is_number/1": (term) => {
@@ -7833,10 +8089,23 @@ const Erlang = {
 
   // Start map_get/2
   "map_get/2": (key, map) => {
-    return Erlang_Maps["get/2"](key, map);
+    if (!Type.isMap(map)) {
+      Interpreter.raiseBifError(["badmap", map], "erlang", "map_get", [
+        key,
+        map,
+      ]);
+    }
+
+    const value = Type.mapGet(map, key);
+
+    if (value !== undefined) {
+      return value;
+    }
+
+    Interpreter.raiseBifError(["badkey", key], "erlang", "map_get", [key, map]);
   },
   // End map_get/2
-  // Deps: [:maps.get/2]
+  // Deps: []
 
   // Start map_size/1
   "map_size/1": (map) => {

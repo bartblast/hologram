@@ -60,6 +60,8 @@ describe("RegexTornStarts", () => {
 
     it("reads the UTF start verb", () => {
       assert.isTrue(skips("(*UTF)\\S\\C", {}));
+      assert.isTrue(skips("(*UTF)(?=\\W)", {}));
+      assert.isFalse(skips("(*UTF)x*", {}));
     });
 
     it("puts nothing without start optimizations", () => {

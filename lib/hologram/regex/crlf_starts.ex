@@ -33,6 +33,66 @@ defmodule Hologram.Regex.CrlfStarts do
   defguardp is_newline_code_point(code_point) when code_point in [?\n, ?\r]
 
   @doc """
+  Returns the options in effect after an option setting. The letters are the ones of all the options,
+  and setting or unsetting x also unsets xx.
+  """
+  @spec apply_all_options(AutoPossessifier.item_options(), tuple) ::
+          AutoPossessifier.item_options()
+  def apply_all_options(options, {:option_setting, reset?, set, unset} = setting) do
+    added = list_option_letters(set)
+    unset_letters = list_option_letters(unset)
+
+    removed =
+      if ("x" in added and "xx" not in added) or "x" in unset_letters,
+        do: ["xx" | unset_letters],
+        else: unset_letters
+
+    kept =
+      if reset?,
+        do: MapSet.difference(options.letters, MapSet.new(~w(i m n s x xx))),
+        else: options.letters
+
+    letters =
+      kept
+      |> MapSet.union(MapSet.new(added))
+      |> MapSet.difference(MapSet.new(removed))
+
+    options
+    |> AutoPossessifier.apply_option_setting(setting)
+    |> Map.put(:letters, letters)
+  end
+
+  @doc """
+  Returns the item that PCRE2 compiles the given one to, where it matters for what a match can start
+  with, or `nil` for a character repeated zero times, which it leaves out.
+
+  PCRE2 also makes `(?!)` a `(*FAIL)`, unless it's repeated.
+  """
+  @spec compiled_item(tuple, AutoPossessifier.item_options()) :: tuple | nil
+  def compiled_item({:quantifier, min, max, mode, item} = node, options) do
+    cond do
+      not group?(item) ->
+        compiled_character_repeat(node, options)
+
+      AutoPossessifier.never_entered?(item) ->
+        item
+
+      max == 0 ->
+        node
+
+      max == nil and elem(item, 0) == :lookaround ->
+        compiled_group_repeat({:quantifier, min, min + 1, mode, item})
+
+      true ->
+        compiled_group_repeat(node)
+    end
+  end
+
+  def compiled_item(node, options) do
+    if empty_negative_lookahead?(node, options), do: {:verb, "fail", nil}, else: node
+  end
+
+  @doc """
   Returns the first byte that PCRE2 knows every match to start with, as the byte and whether its case
   doesn't matter. Returns `:none` when PCRE2 knows of none, and `nil` for a node that leaves the first
   byte to what comes after it.
@@ -156,6 +216,38 @@ defmodule Hologram.Regex.CrlfStarts do
   def list_items(node), do: [node]
 
   @doc """
+  Returns true for a lookaround, also one repeated a fixed number of times, since each copy is a
+  lookaround.
+  """
+  @spec lookaround?(tuple) :: boolean
+  def lookaround?({:quantifier, count, count, _mode, item}) when count > 0, do: lookaround?(item)
+
+  def lookaround?(node), do: elem(node, 0) == :lookaround
+
+  @doc """
+  Returns true for an item that PCRE2 compiles to nothing, or passes over when it looks for the first
+  item of a branch.
+  """
+  @spec passed_over?(tuple) :: boolean
+  def passed_over?({:conditional, _condition, _yes, _no} = node) do
+    AutoPossessifier.never_entered?(node)
+  end
+
+  def passed_over?({:option_setting, _reset?, _set, _unset}), do: true
+
+  def passed_over?({:quantifier, _min, max, _mode, item}) do
+    AutoPossessifier.never_entered?(item) or
+      (max == 0 and not match?([_first, _second | _rest], list_branches(item)))
+  end
+
+  def passed_over?({:start_option, _name, _value}), do: true
+
+  # One with a name starts with an item that holds the name, except for these
+  def passed_over?({:verb, verb, name}), do: name != nil and verb not in ["accept", "fail"]
+
+  def passed_over?(_node), do: false
+
+  @doc """
   Returns the given tree, with a start option in front when a match can't start inside a CRLF pair.
 
   No verb has the option's name, which is the setting that the client's engine reads it into. Reads
@@ -209,6 +301,14 @@ defmodule Hologram.Regex.CrlfStarts do
     )
   end
 
+  @doc """
+  Returns true for `\\b` and `\\B`.
+  """
+  @spec word_boundary?(tuple) :: boolean
+  def word_boundary?(node) do
+    node in [{:anchor, "wordBoundary"}, {:anchor, "nonWordBoundary"}]
+  end
+
   defp add_newlines(%{type: type}, state) when type in @newline_types do
     %{state | cr?: true, lf?: true}
   end
@@ -218,32 +318,6 @@ defmodule Hologram.Regex.CrlfStarts do
   end
 
   defp add_newlines(_item, state), do: state
-
-  # Returns the options in effect after an option setting. The letters are the ones of all the options,
-  # and setting or unsetting x also unsets xx.
-  defp apply_all_options(options, {:option_setting, reset?, set, unset} = setting) do
-    added = list_option_letters(set)
-    unset_letters = list_option_letters(unset)
-
-    removed =
-      if ("x" in added and "xx" not in added) or "x" in unset_letters,
-        do: ["xx" | unset_letters],
-        else: unset_letters
-
-    kept =
-      if reset?,
-        do: MapSet.difference(options.letters, MapSet.new(~w(i m n s x xx))),
-        else: options.letters
-
-    letters =
-      kept
-      |> MapSet.union(MapSet.new(added))
-      |> MapSet.difference(MapSet.new(removed))
-
-    options
-    |> AutoPossessifier.apply_option_setting(setting)
-    |> Map.put(:letters, letters)
-  end
 
   # Returns true for a possessive repeat of a single character that PCRE2 puts in an atomic group, like
   # \d{1,3}+. It writes that out as \d\d{0,2}, and has no possessive opcode for the first part.
@@ -339,33 +413,6 @@ defmodule Hologram.Regex.CrlfStarts do
   end
 
   defp compiled_group_repeat(node), do: node
-
-  # Returns the item that PCRE2 compiles the given one to, where it matters for what a match can start
-  # with, or nil for a character repeated zero times, which it leaves out.
-  #
-  # PCRE2 also makes (?!) a (*FAIL), unless it's repeated.
-  defp compiled_item({:quantifier, min, max, mode, item} = node, options) do
-    cond do
-      not group?(item) ->
-        compiled_character_repeat(node, options)
-
-      AutoPossessifier.never_entered?(item) ->
-        item
-
-      max == 0 ->
-        node
-
-      max == nil and elem(item, 0) == :lookaround ->
-        compiled_group_repeat({:quantifier, min, min + 1, mode, item})
-
-      true ->
-        compiled_group_repeat(node)
-    end
-  end
-
-  defp compiled_item(node, options) do
-    if empty_negative_lookahead?(node, options), do: {:verb, "fail", nil}, else: node
-  end
 
   # Returns true for a condition, also a repeated one, unless it's in an atomic group.
   defp conditional?({:conditional, _condition, _yes, _no}), do: true
@@ -523,12 +570,6 @@ defmodule Hologram.Regex.CrlfStarts do
     end)
   end
 
-  # Returns true for a lookaround, also one repeated a fixed number of times, since each copy is a
-  # lookaround.
-  defp lookaround?({:quantifier, count, count, _mode, item}) when count > 0, do: lookaround?(item)
-
-  defp lookaround?(node), do: elem(node, 0) == :lookaround
-
   # Returns true for a lookbehind, except for one of no characters, which PCRE2 takes for a lookahead.
   defp looks_back?({:lookaround, direction, _negated?, _atomic?, _content, lengths}) do
     direction == "behind" and not (is_list(lengths) and Enum.all?(lengths, &(&1 == 0)))
@@ -555,26 +596,6 @@ defmodule Hologram.Regex.CrlfStarts do
     |> Enum.filter(&(elem(&1, 0) == :option_setting))
     |> Enum.reduce(options, &AutoPossessifier.apply_option_setting(&2, &1))
   end
-
-  # Returns true for an item that PCRE2 compiles to nothing, or passes over when it looks for the
-  # first item of a branch.
-  defp passed_over?({:conditional, _condition, _yes, _no} = node) do
-    AutoPossessifier.never_entered?(node)
-  end
-
-  defp passed_over?({:option_setting, _reset?, _set, _unset}), do: true
-
-  defp passed_over?({:quantifier, _min, max, _mode, item}) do
-    AutoPossessifier.never_entered?(item) or
-      (max == 0 and not match?([_first, _second | _rest], list_branches(item)))
-  end
-
-  defp passed_over?({:start_option, _name, _value}), do: true
-
-  # One with a name starts with an item that holds the name, except for these
-  defp passed_over?({:verb, verb, name}), do: name != nil and verb not in ["accept", "fail"]
-
-  defp passed_over?(_node), do: false
 
   defp referenced_bits(state) do
     state.references
@@ -940,8 +961,4 @@ defmodule Hologram.Regex.CrlfStarts do
   end
 
   defp without_dot_star(flags), do: %{flags | dot_star_counts?: false}
-
-  defp word_boundary?(node) do
-    node in [{:anchor, "wordBoundary"}, {:anchor, "nonWordBoundary"}]
-  end
 end

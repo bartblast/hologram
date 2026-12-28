@@ -1,5 +1,9 @@
 defmodule HologramFeatureTests.InspectTest do
   use HologramFeatureTests.TestCase, async: true
+
+  import Hologram.Query, only: [filter: 2, include: 2, sort: 2, take: 2]
+
+  alias HologramFeatureTests.Entities.Track
   alias HologramFeatureTests.InspectPage
 
   feature "a keyword list with a nil key", %{session: session} do
@@ -14,6 +18,42 @@ defmodule HologramFeatureTests.InspectTest do
     |> visit(InspectPage)
     |> click(button("Descending range"))
     |> await_result(inspect({10..1//-1, 10..1//-2}))
+  end
+
+  feature "a query built in the browser", %{session: session} do
+    query =
+      Track
+      |> filter(title: "abc")
+      |> include(album)
+      |> sort(title)
+      |> take(10)
+
+    expected_text = inspect(query)
+
+    assert expected_text =~ "%Hologram.Query{entity: HologramFeatureTests.Entities.Track, filter:"
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Browser query"))
+    |> await_result(expected_text)
+  end
+
+  feature "a query the server put in state", %{session: session} do
+    query =
+      Track
+      |> filter(title != "abc")
+      |> include(album)
+      |> sort(title: :desc)
+      |> take(5)
+
+    expected_text = inspect(query)
+
+    assert expected_text =~ "%Hologram.Query{entity: HologramFeatureTests.Entities.Track, filter:"
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Server query"))
+    |> await_result(expected_text)
   end
 
   feature "the base option", %{session: session} do

@@ -13,6 +13,7 @@ import {
 
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
+import AwaitedReplies from "../../assets/js/awaited_replies.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
@@ -267,7 +268,7 @@ describe("Client", () => {
       await run;
 
       sinon.assert.calledTwice(fetchStub);
-      sinon.assert.calledOnce(reconnectStub);
+      sinon.assert.calledOnceWithExactly(reconnectStub, {closeFirst: true});
     });
 
     describe("when the identity changes while the request is out", () => {
@@ -327,7 +328,7 @@ describe("Client", () => {
         await run;
 
         sinon.assert.calledTwice(fetchStub);
-        sinon.assert.calledOnce(reconnectStub);
+        sinon.assert.calledOnceWithExactly(reconnectStub, {closeFirst: true});
       });
     });
 
@@ -580,6 +581,11 @@ describe("Client", () => {
           const sending = Client.sendCommand(command, epoch).catch(() => {});
           await waitForEventLoop();
 
+          // On the list of the replies its page waits for already.
+          assert.deepStrictEqual(AwaitedReplies.list(epoch), [
+            {command: "my_command"},
+          ]);
+
           change();
           leavePage();
           PageEpochs.registryEpoch = epoch + 1;
@@ -597,6 +603,8 @@ describe("Client", () => {
             "Hologram: dropped a command that was waiting to be sent when the logged-in user changed:",
             ":my_command",
           );
+
+          assert.deepStrictEqual(AwaitedReplies.list(epoch), []);
         };
 
         const assertSentWithOwnSeal = () => {
@@ -2560,6 +2568,28 @@ describe("Client", () => {
       target: target,
     });
 
+    // Asserts that a reply's next action was scheduled for the page of the given epoch, and then its
+    // self echo, for the page on screen.
+    const assertScheduled = (chunkDigests, epoch) => {
+      sinon.assert.calledTwice(schedulePushedActionStub);
+
+      sinon.assert.calledWithExactly(
+        schedulePushedActionStub.firstCall,
+        Type.actionStruct({name: Type.atom("next_action")}),
+        chunkDigests,
+        epoch,
+        undefined,
+        null,
+        sinon.match.func,
+      );
+
+      sinon.assert.calledWithExactly(
+        schedulePushedActionStub.secondCall,
+        Type.actionStruct({name: Type.atom("self_echo"), target: target}),
+        chunkDigests,
+      );
+    };
+
     beforeEach(() => {
       ComponentRegistry.clear();
       App.subscriptionReceiptRegistry.entries.clear();
@@ -2674,6 +2704,9 @@ describe("Client", () => {
         Type.actionStruct({name: Type.atom("dummy_action")}),
         [],
         3,
+        undefined,
+        null,
+        sinon.match.func,
       );
     });
 
@@ -2707,17 +2740,7 @@ describe("Client", () => {
       await Client.sendCommand(command);
       await waitForEventLoop();
 
-      assert.deepStrictEqual(schedulePushedActionStub.args, [
-        [
-          Type.actionStruct({name: Type.atom("next_action")}),
-          ["AAAAAAAA", "BBBBBBBB"],
-          3,
-        ],
-        [
-          Type.actionStruct({name: Type.atom("self_echo"), target: target}),
-          ["AAAAAAAA", "BBBBBBBB"],
-        ],
-      ]);
+      assertScheduled(["AAAAAAAA", "BBBBBBBB"], 3);
     });
 
     it("command succeeds, next action is nil", async () => {
@@ -3094,6 +3117,9 @@ describe("Client", () => {
           Type.actionStruct({name: Type.atom("next_action")}),
           [],
           3,
+          undefined,
+          null,
+          sinon.match.func,
         );
       });
 
@@ -4194,6 +4220,278 @@ describe("Client", () => {
       });
     });
 
+    describe("keeping the command on the list of the replies its page waits for", () => {
+      const epoch = 3;
+
+      const replyWith = (fields = {}, responseFields = {}) => ({
+        headers: new Headers(),
+        ok: true,
+        status: 200,
+        json: async () => ({
+          action: serialized(Type.nil()),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(Type.list()),
+          subReceiptDrops: serialized(Type.list()),
+          ...fields,
+        }),
+        ...responseFields,
+      });
+
+      const withAction = {
+        action: serialized(Type.actionStruct({name: Type.atom("next_action")})),
+      };
+
+      const refusal = () => ({
+        headers: new Headers({"hologram-csrf-token": "token-2"}),
+        ok: false,
+        status: 403,
+      });
+
+      const entries = () => AwaitedReplies.list(epoch);
+
+      const stubFetch = (...responses) => {
+        fetchStub = sinon.stub(globalThis, "fetch");
+
+        responses.forEach((response, index) =>
+          fetchStub.onCall(index).callsFake(async () => {
+            assert.deepStrictEqual(entries(), [{command: "my_command"}]);
+
+            return response;
+          }),
+        );
+      };
+
+      const send = () => Client.sendCommand(command).catch((error) => error);
+
+      const assertKeptAsFailed = () => {
+        assert.equal(entries().length, 1);
+        assert.equal(entries()[0].command, "my_command");
+        assert.isNumber(entries()[0].failedAt);
+      };
+
+      it("is by the epoch it is given", async () => {
+        sinon.stub(globalThis, "fetch").returns(new Promise(() => {}));
+
+        Client.sendCommand(command, 7);
+
+        assert.deepStrictEqual(AwaitedReplies.list(7), [
+          {command: "my_command"},
+        ]);
+
+        assert.deepStrictEqual(entries(), []);
+      });
+
+      it("ends once a reply with no action is taken in", async () => {
+        stubFetch(replyWith());
+
+        assert.isUndefined(await send());
+        assert.deepStrictEqual(entries(), []);
+      });
+
+      // The cases below build their responses inside the tests: Node loads its fetch code with the
+      // first Headers or Response, and loading it while the test files load, before tabs_test.mjs
+      // warms up the BroadcastChannel, breaks the channel for the whole run.
+      for (const [description, buildResponse] of [
+        ["a reply", () => replyWith(withAction)],
+        [
+          "an error status that carries a reply",
+          () =>
+            replyWith(withAction, {
+              headers: new Headers({"hologram-command-reply": "true"}),
+              ok: false,
+              status: 422,
+            }),
+        ],
+      ]) {
+        it(`ends only once the action of ${description} is scheduled`, async () => {
+          stubFetch(buildResponse());
+
+          await send();
+
+          sinon.assert.calledOnce(schedulePushedActionStub);
+          assert.deepStrictEqual(entries(), [{command: "my_command"}]);
+
+          const onScheduled = schedulePushedActionStub.firstCall.args[5];
+          onScheduled();
+
+          assert.deepStrictEqual(entries(), []);
+        });
+      }
+
+      it("ends when the reply's action can't be scheduled", async () => {
+        stubFetch(replyWith(withAction));
+        schedulePushedActionStub.throws(new Error("not scheduled"));
+
+        assert.instanceOf(await send(), HologramRuntimeError);
+        assert.deepStrictEqual(entries(), []);
+      });
+
+      for (const [description, buildResponse] of [
+        [
+          "the command raised",
+          () =>
+            replyWith({action: serialized(Type.bitstring("boom")), status: 0}),
+        ],
+        [
+          "the reply has an error status",
+          () => new Response("", {status: 500}),
+        ],
+        [
+          "the command goes over one of the server's limits",
+          () =>
+            new Response("too large", {
+              headers: {"hologram-command-too-large": "true"},
+              status: 413,
+            }),
+        ],
+        [
+          "the reply can't be deserialized",
+          () => replyWith({action: [3, "pinvalid"]}),
+        ],
+        [
+          "the reply isn't JSON",
+          () => new Response("<html></html>", {status: 200}),
+        ],
+      ]) {
+        it(`ends when ${description}`, async () => {
+          stubFetch(buildResponse());
+
+          assert.instanceOf(await send(), HologramRuntimeError);
+          assert.deepStrictEqual(entries(), []);
+        });
+      }
+
+      it("ends when the reply was made for another identity", async () => {
+        stubFetch(
+          replyWith({...withAction, identity: {identityTag: "2.tag-2"}}),
+        );
+        sinon.stub(console, "warn");
+
+        await send();
+
+        sinon.assert.notCalled(schedulePushedActionStub);
+        assert.deepStrictEqual(entries(), []);
+      });
+
+      it("ends when the page reloads for another user", async () => {
+        const reloadStub = sinon.stub(BrowserLocation, "reload");
+
+        stubFetch(
+          new Response("", {
+            headers: {"hologram-user-changed": "true"},
+            status: 403,
+          }),
+        );
+
+        await send();
+
+        sinon.assert.calledOnce(reloadStub);
+        assert.deepStrictEqual(entries(), []);
+      });
+
+      it("goes on through a resend", async () => {
+        sinon.stub(Sse, "reattach").callsFake(async () => {
+          assert.deepStrictEqual(entries(), [{command: "my_command"}]);
+
+          return true;
+        });
+
+        stubFetch(refusal(), replyWith());
+
+        assert.isUndefined(await send());
+        sinon.assert.calledTwice(fetchStub);
+        assert.deepStrictEqual(entries(), []);
+      });
+
+      it("goes on after the request failed", async () => {
+        sinon.stub(globalThis, "fetch").rejects(new TypeError("Failed"));
+
+        assert.instanceOf(await send(), HologramRuntimeError);
+        assertKeptAsFailed();
+      });
+
+      it("goes on after the resent request failed", async () => {
+        sinon.stub(Sse, "reattach").resolves(true);
+
+        fetchStub = sinon.stub(globalThis, "fetch");
+        fetchStub.onFirstCall().resolves(refusal());
+        fetchStub.onSecondCall().rejects(new TypeError("Failed"));
+
+        assert.instanceOf(await send(), HologramRuntimeError);
+        assertKeptAsFailed();
+      });
+
+      it("goes on after the tab failed to move onto the browser's session", async () => {
+        sinon.stub(Sse, "reattach").rejects(new Error("not reattached"));
+        stubFetch(refusal());
+
+        assert.equal((await send()).message, "not reattached");
+        assertKeptAsFailed();
+      });
+
+      for (const [description, buildResponseFields] of [
+        ["a reply", () => ({})],
+        [
+          "an error status that carries a reply",
+          () => ({
+            headers: new Headers({"hologram-command-reply": "true"}),
+            ok: false,
+            status: 422,
+          }),
+        ],
+        [
+          "a reply that names one of the server's limits",
+          () => ({
+            headers: new Headers({"hologram-command-too-large": "true"}),
+            ok: false,
+            status: 413,
+          }),
+        ],
+      ]) {
+        it(`goes on after the body of ${description} was cut off`, async () => {
+          const cutOff = async () => {
+            throw new TypeError("network error");
+          };
+
+          stubFetch(
+            replyWith(
+              {},
+              {...buildResponseFields(), json: cutOff, text: cutOff},
+            ),
+          );
+
+          assert.instanceOf(await send(), HologramRuntimeError);
+          assertKeptAsFailed();
+        });
+      }
+
+      it("tells apart a command sent twice at once", async () => {
+        const replies = [];
+
+        sinon
+          .stub(globalThis, "fetch")
+          .callsFake(() => new Promise((resolve) => replies.push(resolve)));
+
+        const first = Client.sendCommand(command);
+        const second = Client.sendCommand(command);
+        const [firstEntry] = entries();
+
+        assert.equal(entries().length, 2);
+
+        replies[1](replyWith());
+        await second;
+
+        assert.equal(entries().length, 1);
+        assert.strictEqual(entries()[0], firstEntry);
+
+        replies[0](replyWith());
+        await first;
+
+        assert.deepStrictEqual(entries(), []);
+      });
+    });
+
     it("dispatches each self-echoed action from the selfEchoes field", async () => {
       const mockResponse = {
         headers: new Headers(),
@@ -4532,10 +4830,7 @@ describe("Client", () => {
       await Client.sendCommand(command, 7);
       await waitForEventLoop();
 
-      assert.deepStrictEqual(schedulePushedActionStub.args, [
-        [Type.actionStruct({name: Type.atom("next_action")}), [], 7],
-        [Type.actionStruct({name: Type.atom("self_echo"), target: target}), []],
-      ]);
+      assertScheduled([], 7);
     });
 
     // The default's one job is to read the epoch before the request goes out. A navigation can
@@ -4582,10 +4877,7 @@ describe("Client", () => {
       await sendCommandPromise;
       await waitForEventLoop();
 
-      assert.deepStrictEqual(schedulePushedActionStub.args, [
-        [Type.actionStruct({name: Type.atom("next_action")}), [], 3],
-        [Type.actionStruct({name: Type.atom("self_echo"), target: target}), []],
-      ]);
+      assertScheduled([], 3);
     });
 
     it("command fails due to network error", async () => {

@@ -19,6 +19,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
+  alias Hologram.Entity.ServerOnly
   alias Hologram.Framework
   alias Hologram.NativeRecord
   alias Hologram.Policy
@@ -58,6 +59,20 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     path = String.to_charlist(dir)
     true = :code.add_patha(path)
     on_exit(fn -> :code.del_path(path) end)
+  end
+
+  # Gives the BEAM with the data of its chunk with the given id replaced by what the function makes of
+  # it.
+  defp replace_chunk(binary, id, fun) do
+    {:ok, _module, chunks} = :beam_lib.all_chunks(binary)
+    {^id, data} = List.keyfind(chunks, id, 0)
+
+    {:ok, new_binary} =
+      chunks
+      |> List.keyreplace(id, 0, {id, fun.(data)})
+      |> :beam_lib.build_module()
+
+    new_binary
   end
 
   # The source of an Erlang module with a function that returns the given integer. The BEAM files of
@@ -181,6 +196,19 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     :code.purge(module)
     :code.delete(module)
 
+    binary
+  end
+
+  # Compiles a module that names the given type only in a persisted attribute, nested in other values,
+  # and writes its BEAM to the dir, which goes on the code path. Returns the BEAM.
+  defp write_struct_attribute(module, type, dir) do
+    binary =
+      compile_source(module, """
+      Module.register_attribute(__MODULE__, :blank, persist: true)
+      @blank {1, [%#{inspect(type)}{}]}
+      """)
+
+    write_binary(binary, module, dir)
     binary
   end
 
@@ -357,6 +385,85 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       assert fun_identities(result) == Map.delete(original_identities, {:"-pick/0-fun-0-", 0})
       assert result.lambda_md5s == %{}
+    end
+
+    test "keeps the server's module info when it hides defaults" do
+      type = __MODULE__.BeamFileInfoType
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+
+      binary = compile_struct_builder(:compiled_erlang_test_beam_file_info, type)
+      original = BeamFile.read(binary)
+
+      # The rewritten module has other functions and another MD5.
+      hidden = read_hidden(binary)
+      assert hidden.info.functions != original.info.functions
+      assert hidden.info.md5 != original.info.md5
+
+      assert beam_file(binary).info == original.info
+    end
+
+    # Only the persisted attributes hold the values in the first module, so its code isn't rewritten.
+    test "hides server-only values in the persisted attributes of the module info" do
+      for {name, functions} <- [
+            {:compiled_erlang_test_attributes_only, ""},
+            {:compiled_erlang_test_attributes_and_code, "def opts, do: @opts"}
+          ] do
+        binary =
+          compile_source(name, """
+          for name <- [:opts, :plain, :rule, :tuple] do
+            Module.register_attribute(__MODULE__, name, persist: true)
+          end
+
+          @opts [server_only: true, default: "secret-1", max: 7001]
+          @plain [default: "public"]
+          @rule {:read, nil, nil, [code: {:==, "secret-2"}], nil, nil}
+          @tuple {:code, :string, [server_only: true, default: "secret-3"]}
+
+          #{functions}
+          """)
+
+        original = BeamFile.read(binary)
+        result = beam_file(binary)
+
+        assert result.md5 == original.md5
+        assert Map.delete(result.info, :attributes) == Map.delete(original.info, :attributes)
+
+        assert Keyword.take(result.info.attributes, [:opts, :plain, :rule, :tuple]) == [
+                 opts: [server_only: true, default: %ServerOnly{}],
+                 plain: [default: "public"],
+                 rule: [{:read, nil, nil, [code: {:==, %ServerOnly{}}], nil, nil}],
+                 tuple: [
+                   {:code, :string,
+                    [server_only: true, default: %ServerOnly{__meta__: %{field: :code}}]}
+                 ]
+               ]
+
+        js = Bytecode.compile(result)
+
+        assert js =~ "defineModuleInfo"
+        assert js =~ "public"
+        for text <- ["secret-", "7001"], do: refute(js =~ text)
+      end
+    end
+
+    @tag :tmp_dir
+    test "hides the server-only defaults of a struct only a persisted attribute holds", %{
+      tmp_dir: tmp_dir
+    } do
+      module = :compiled_erlang_test_attributes_struct
+      type = __MODULE__.AttributesStructType
+
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+      binary = write_struct_attribute(module, type, tmp_dir)
+      result = beam_file(binary)
+
+      assert [{1, [%{label: nil, token: %ServerOnly{__meta__: %{field: :token}}}]}] =
+               result.info.attributes[:blank]
+
+      js = Bytecode.compile(result)
+
+      assert js =~ "defineModuleInfo"
+      refute js =~ "token-default"
     end
 
     test "keeps the server's fun identities when it hides a copy of an attribute's options" do
@@ -629,6 +736,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       {:ok, {String.Chars, md5}} = :beam_lib.md5(binary)
 
       assert result.md5 == md5
+      assert result.info == BeamFile.read(binary).info
     end
 
     test "reads an Erlang module's BEAM as it is" do
@@ -795,6 +903,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                Hologram.Regex.AstFormat,
                Hologram.Regex.AutoPossessifier,
                Hologram.Regex.CrlfStarts,
+               Hologram.Regex.LaterCharacter,
                Hologram.Regex.LookbehindCaptures,
                Hologram.Regex.LookbehindLengths,
                Hologram.Regex.MinimumLength,
@@ -951,6 +1060,23 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
 
     @tag :tmp_dir
+    test "changes with the default of a server-only attribute of an entity type only a persisted attribute holds",
+         %{js_dir: js_dir, tmp_dir: tmp_dir} do
+      module = :compiled_erlang_test_digest_attribute
+      type = __MODULE__.DigestAttributeType
+
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+      write_struct_attribute(module, type, tmp_dir)
+      %{digest: digest, named_types: named_types} = info(module, js_dir)
+
+      assert digest(module, named_types, js_dir) == digest
+
+      compile_entity_type(type, ~s/default: "other-default", server_only: true/)
+
+      assert digest(module, named_types, js_dir) != digest
+    end
+
+    @tag :tmp_dir
     test "changes when an attribute of an entity type the module names becomes server-only", %{
       js_dir: js_dir,
       tmp_dir: tmp_dir
@@ -1058,12 +1184,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
         |> Enum.sort()
 
       path = beam_path(module)
-
-      beam_digest =
-        path
-        |> File.read!()
-        |> :erlang.md5()
-
+      beam_digest = info(module, js_dir).beam_md5
       compiler_digests = Enum.map(compiler_modules(), & &1.module_info(:md5))
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
@@ -1080,12 +1201,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   describe "digest/4, Elixir modules" do
     test "covers the manually ported functions" do
       path = beam_path(String)
-
-      beam_digest =
-        path
-        |> File.read!()
-        |> :erlang.md5()
-
+      beam_digest = info(String, @erlang_js_dir).beam_md5
       ported = Enum.sort(manually_ported_string_functions())
       compiler_digests = Enum.map(compiler_modules(), & &1.module_info(:md5))
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
@@ -1126,6 +1242,24 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     test "falls back to the code path when the given consolidated BEAM file is gone" do
       assert digest(Protocol1, [], @erlang_js_dir, %{Protocol1 => ~c"/nonexistent/protocol.beam"}) ==
                digest(Protocol1, [], @erlang_js_dir)
+    end
+
+    @tag :tmp_dir
+    test "changes when a consolidated protocol gets a new implementation", %{tmp_dir: tmp_dir} do
+      take_consolidated_protocol_off_code_path(Protocol1)
+      path = Path.join(tmp_dir, "#{Protocol1}.beam")
+      consolidated_beams = %{Protocol1 => String.to_charlist(path)}
+
+      [digest, other_digest] =
+        for impls <- [[Any], [Any, Integer]] do
+          {:ok, binary} = Protocol.consolidate(Protocol1, impls)
+          File.write!(path, binary)
+
+          digest(Protocol1, [], @erlang_js_dir, consolidated_beams)
+        end
+
+      assert is_binary(digest)
+      assert other_digest != digest
     end
   end
 
@@ -1681,6 +1815,24 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert {[^module], _new_stamps} = list_changed(entries, @erlang_js_dir)
     end
 
+    @tag :tmp_dir
+    test "lists a module that names a changed type only in a persisted attribute", %{
+      module: module,
+      tmp_dir: tmp_dir
+    } do
+      type = __MODULE__.ListChangedAttributeType
+
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+      write_struct_attribute(module, type, tmp_dir)
+      entries = %{module => info(module, @erlang_js_dir)}
+
+      assert {[], _new_stamps} = list_changed(entries, @erlang_js_dir)
+
+      compile_entity_type(type, ~s/default: "other-default", server_only: true/)
+
+      assert {[^module], _new_stamps} = list_changed(entries, @erlang_js_dir)
+    end
+
     test "lists the modules a changed setting counts for" do
       on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
 
@@ -1708,6 +1860,63 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       assert_raise Hologram.CompileError, ~r/has no debug info/, fn ->
         info(module, @erlang_js_dir)
+      end
+    end
+
+    @tag :tmp_dir
+    test "leaves out a module whose new BEAM file differs only in the type signatures", %{
+      module: module,
+      tmp_dir: tmp_dir
+    } do
+      binary = compile_source(module, "def run, do: 1")
+      other_binary = replace_chunk(binary, ~c"ExCk", &(&1 <> "other"))
+      assert other_binary != binary
+
+      write_binary(binary, module, tmp_dir)
+      entries = %{module => info(module, @erlang_js_dir)}
+      write_binary(other_binary, module, tmp_dir)
+
+      assert {[], _new_stamps} = list_changed(entries, @erlang_js_dir)
+    end
+
+    @tag :tmp_dir
+    test "leaves out a module whose new BEAM file has the same debug info written in another way",
+         %{module: module, tmp_dir: tmp_dir} do
+      binary = compile_source(module, "def run, do: 1")
+
+      # Elixir writes it compressed.
+      other_binary =
+        replace_chunk(binary, ~c"Dbgi", fn data ->
+          data
+          |> :erlang.binary_to_term()
+          |> :erlang.term_to_binary()
+        end)
+
+      assert other_binary != binary
+
+      write_binary(binary, module, tmp_dir)
+      entries = %{module => info(module, @erlang_js_dir)}
+      write_binary(other_binary, module, tmp_dir)
+
+      assert {[], _new_stamps} = list_changed(entries, @erlang_js_dir)
+    end
+
+    @tag :tmp_dir
+    test "lists a module whose new BEAM file is damaged", %{module: module, tmp_dir: tmp_dir} do
+      binary = compile_source(module, "def run, do: 1")
+      write_binary(binary, module, tmp_dir)
+      entries = %{module => info(module, @erlang_js_dir)}
+
+      cut_binary = binary_part(binary, 0, div(byte_size(binary), 2))
+
+      # Raises in :beam_lib, which returns an error for the cut one.
+      bad_atoms_binary =
+        replace_chunk(binary, ~c"AtU8", &:binary.copy(<<0xFF>>, byte_size(&1)))
+
+      for damaged_binary <- [cut_binary, bad_atoms_binary] do
+        write_binary(damaged_binary, module, tmp_dir)
+
+        assert {[^module], _new_stamps} = list_changed(entries, @erlang_js_dir)
       end
     end
 

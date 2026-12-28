@@ -45,6 +45,7 @@ defmodule HologramFeatureTests.Actions.Page9 do
     put_state(
       component,
       :combined_result,
+      # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
       component.state.combined_result ++ [params.action_result]
     )
   end

@@ -12,9 +12,13 @@ defmodule Hologram.Assets.ChunkRegistryTest do
 
   @items %{
     :chunks_digest => "fedcba9876543210fedcba9876543210",
+    {:blame, KeyError} => ["DDDDDDDD", "EEEEEEEE"],
+    {:exception, File.Error} => ["HHHHHHHH"],
+    {:exception, KeyError} => ["EEEEEEEE", "FFFFFFFF"],
     {:page, :module_a} => ["AAAAAAAA", "CCCCCCCC"],
     {:page, :module_b} => [],
     {:type, Date} => ["BBBBBBBB", "CCCCCCCC"],
+    {:type, KeyError} => ["GGGGGGGG"],
     {:type, Time} => ["AAAAAAAA", "CCCCCCCC"]
   }
 
@@ -74,8 +78,43 @@ defmodule Hologram.Assets.ChunkRegistryTest do
       :ok
     end
 
+    test "term holding a map with a module under :__struct__ among other keys" do
+      assert lookup_term(%{a: %{:__struct__ => KeyError, "b" => 1}}) == [
+               "DDDDDDDD",
+               "EEEEEEEE",
+               "GGGGGGGG"
+             ]
+    end
+
     test "term holding a module that is no struct type" do
       assert lookup_term(%{calendar: Calendar.ISO}) == []
+    end
+
+    # The module can come in the exception's own fields, like the term a KeyError is about.
+    test "term holding an exception and, inside it, its module" do
+      assert lookup_term(%KeyError{key: :a, term: KeyError}) == [
+               "DDDDDDDD",
+               "EEEEEEEE",
+               "FFFFFFFF",
+               "GGGGGGGG"
+             ]
+    end
+
+    # The chunks of blame/2 leave out what the type's own chunks hold, so both come.
+    test "term holding an exception, without the chunks of exception/1" do
+      assert lookup_term(%KeyError{key: :a}) == ["DDDDDDDD", "EEEEEEEE", "GGGGGGGG"]
+    end
+
+    test "term holding an exception at a depth" do
+      assert lookup_term({:error, [%{reason: %KeyError{key: :a}}]}) == [
+               "DDDDDDDD",
+               "EEEEEEEE",
+               "GGGGGGGG"
+             ]
+    end
+
+    test "term holding an exception of a type whose only chunk is of exception/1" do
+      assert lookup_term(%File.Error{reason: :enoent}) == []
     end
 
     test "term holding a struct of a type that has no chunk" do
@@ -89,6 +128,40 @@ defmodule Hologram.Assets.ChunkRegistryTest do
     # Client code can build a struct of the type from the module alone.
     test "term holding the module of a type that has chunks" do
       assert lookup_term(%{type: Date}) == ["BBBBBBBB", "CCCCCCCC"]
+    end
+
+    # Client code can raise a new exception from the module, which calls exception/1.
+    test "term holding the module of an exception" do
+      assert lookup_term(%{error_module: KeyError}) == [
+               "DDDDDDDD",
+               "EEEEEEEE",
+               "FFFFFFFF",
+               "GGGGGGGG"
+             ]
+    end
+
+    test "term holding the module of an exception as a map key" do
+      assert lookup_term(%{File.Error => 1}) == ["HHHHHHHH"]
+    end
+
+    test "term holding the module of an exception next to an exception of the type" do
+      digests = ["DDDDDDDD", "EEEEEEEE", "FFFFFFFF", "GGGGGGGG"]
+
+      assert lookup_term([KeyError, %KeyError{key: :a}]) == digests
+      assert lookup_term([%KeyError{key: :a}, KeyError]) == digests
+    end
+
+    test "term holding the module of an exception whose only chunk is of exception/1" do
+      assert lookup_term(File.Error) == ["HHHHHHHH"]
+    end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "term holding a native record that an exception's module defines" do
+        record = :records.create(KeyError, :info, [module: File.Error], %{is_exported: true})
+
+        assert lookup_term(record) == ["DDDDDDDD", "EEEEEEEE", "GGGGGGGG", "HHHHHHHH"]
+      end
     end
 
     test "term holding the modules of two types that share a chunk" do

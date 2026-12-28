@@ -2541,6 +2541,181 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "adler32/1" do
+    test "sums iodata" do
+      cases = [
+        {"Wikipedia", 300_286_872},
+        {"", 1},
+        {[], 1},
+        {["he", [?l, ["lo"]], ?\s | "world"], 436_929_629},
+        {for(i <- 0..9_999, into: <<>>, do: <<rem(i, 251)>>), 3_514_368_882},
+        {String.duplicate(<<255>>, 10_000), 3_055_807_275}
+      ]
+
+      for {data, checksum} <- cases do
+        assert :erlang.adler32(data) == checksum
+      end
+    end
+
+    test "raises ArgumentError if the argument is not iodata" do
+      for data <- [:abc, <<5::3>>, [<<5::3>>], [256], ["a" | 1]] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an iodata term"),
+                     {:erlang, :adler32, [data]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.adler32(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :adler32, [:abc], @erts_info}
+    end
+  end
+
+  describe "adler32/2" do
+    test "goes on from the start sum" do
+      start = :erlang.adler32("Wiki")
+
+      cases = [
+        {start, "pedia", 300_286_872},
+        {start, ["pe", "dia"], 300_286_872},
+        {5, "abc", 39_387_435},
+        {5, "", 5},
+        {0, [], 0}
+      ]
+
+      for {start_sum, data, checksum} <- cases do
+        assert :erlang.adler32(start_sum, data) == checksum
+      end
+    end
+
+    # Data made of nothing but 1-byte pieces isn't tested here, as its result depends on the zlib the
+    # BEAM is linked against when the high half of the start sum is over 65520.
+    test "reduces a start sum with halves over 65520, unless the data is a list with nothing in it" do
+      cases = [
+        {4_294_967_295, "abc", 42_074_420},
+        {4_294_967_295, String.duplicate(<<255>>, 10_000), 2_988_436_280},
+        {4_294_967_280, [], 4_294_967_280},
+        {4_294_967_280, [[]], 4_294_967_280},
+        {4_294_967_280, "", 983_024},
+        {4_294_967_280, [""], 983_024},
+        {4_294_967_280, [[""]], 983_024},
+        {4_294_967_280, [[] | ""], 983_024}
+      ]
+
+      for {start, data, checksum} <- cases do
+        assert :erlang.adler32(start, data) == checksum
+      end
+    end
+
+    test "raises ArgumentError if an argument is invalid" do
+      cases = [
+        {-1, "a", [{1, "out of range"}]},
+        {4_294_967_296, "a", [{1, "out of range"}]},
+        {1.0, "a", [{1, "not an integer"}]},
+        {1, :abc, [{2, "not an iodata term"}]},
+        {-1, :abc, [{1, "out of range"}, {2, "not an iodata term"}]}
+      ]
+
+      for {start, data, errors} <- cases do
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg(errors),
+                     {:erlang, :adler32, [start, data]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.adler32(1, arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :adler32, [1, :abc], @erts_info}
+    end
+  end
+
+  describe "adler32_combine/3" do
+    test "gives the sum of the joined data" do
+      first = String.duplicate("abc", 5_000)
+      second = String.duplicate("xyz", 30_000)
+
+      first_sum = :erlang.adler32(first)
+      second_sum = :erlang.adler32(second)
+
+      assert :erlang.adler32_combine(first_sum, second_sum, 90_000) ==
+               :erlang.adler32(first <> second)
+    end
+
+    test "combines any 32-bit integers" do
+      cases = [
+        {5, 7, 0, 5},
+        {4_294_967_295, 4_294_967_295, 0, 4_294_967_295},
+        {4_294_967_295, 4_294_967_295, 1, 2_686_988},
+        {4_294_967_280, 4_294_967_260, 1, 786_394},
+        {4_294_967_295, 4_294_967_295, 4_294_967_295, 192_741_388},
+        {1, 4_294_967_295, 1, 917_518}
+      ]
+
+      for {first, second, size, checksum} <- cases do
+        assert :erlang.adler32_combine(first, second, size) == checksum
+      end
+    end
+
+    test "raises ArgumentError if an argument is invalid" do
+      invalid = [
+        {-1, "out of range"},
+        {4_294_967_296, "out of range"},
+        {1.0, "not an integer"}
+      ]
+
+      for {term, message} <- invalid do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:erlang, :adler32_combine, [term, 1, 1]}
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, message),
+                     {:erlang, :adler32_combine, [1, term, 1]}
+      end
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:erlang, :adler32_combine, [1, 1, -1]}
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not an integer"),
+                   {:erlang, :adler32_combine, [1, 1, 1.0]}
+
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :adler32_combine, [1, 1, 4_294_967_296]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.adler32_combine(1, 2, arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :adler32_combine, [1, 2, :abc], @erts_info}
+    end
+  end
+
   describe "alias/1" do
     # The client-only tests have no counterparts here:
     # "keeps whether priority was given"
@@ -7137,6 +7312,164 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "crc32/1" do
+    test "sums iodata" do
+      cases = [
+        {"Wikipedia", 2_913_648_686},
+        {"", 0},
+        {[], 0},
+        {["he", [?l, ["lo"]], ?\s | "world"], 222_957_957},
+        {for(i <- 0..9_999, into: <<>>, do: <<rem(i, 251)>>), 2_780_508_273},
+        {String.duplicate(<<255>>, 10_000), 322_730_253}
+      ]
+
+      for {data, checksum} <- cases do
+        assert :erlang.crc32(data) == checksum
+      end
+    end
+
+    test "raises ArgumentError if the argument is not iodata" do
+      for data <- [:abc, <<5::3>>, [<<5::3>>], [256], ["a" | 1]] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an iodata term"),
+                     {:erlang, :crc32, [data]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.crc32(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :crc32, [:abc], @erts_info}
+    end
+  end
+
+  describe "crc32/2" do
+    test "goes on from the start sum" do
+      start = :erlang.crc32("Wiki")
+
+      cases = [
+        {start, "pedia", 2_913_648_686},
+        {start, ["pe", "dia"], 2_913_648_686},
+        {5, "a", 2_564_639_436},
+        {5, "abc", 871_334_697},
+        {4_294_967_295, "abc", 899_311_407},
+        {5, "", 5},
+        {4_294_967_295, [], 4_294_967_295}
+      ]
+
+      for {start_sum, data, checksum} <- cases do
+        assert :erlang.crc32(start_sum, data) == checksum
+      end
+    end
+
+    test "raises ArgumentError if an argument is invalid" do
+      cases = [
+        {-1, "a", [{1, "out of range"}]},
+        {4_294_967_296, "a", [{1, "out of range"}]},
+        {1.0, "a", [{1, "not an integer"}]},
+        {1, :abc, [{2, "not an iodata term"}]},
+        {-1, :abc, [{1, "out of range"}, {2, "not an iodata term"}]}
+      ]
+
+      for {start, data, errors} <- cases do
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg(errors),
+                     {:erlang, :crc32, [start, data]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.crc32(1, arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :crc32, [1, :abc], @erts_info}
+    end
+  end
+
+  describe "crc32_combine/3" do
+    test "gives the sum of the joined data" do
+      first = String.duplicate("abc", 5_000)
+      second = String.duplicate("xyz", 30_000)
+
+      first_sum = :erlang.crc32(first)
+      second_sum = :erlang.crc32(second)
+
+      assert :erlang.crc32_combine(first_sum, second_sum, 90_000) ==
+               :erlang.crc32(first <> second)
+    end
+
+    # A size of 0 isn't tested here, as its result depends on the zlib the BEAM is linked against.
+    test "combines any 32-bit integers" do
+      cases = [
+        {4_294_967_295, 4_294_967_295, 1, 3_523_407_757},
+        {4_294_967_280, 4_294_967_260, 1, 1_119_744_575},
+        {4_294_967_295, 4_294_967_295, 4_294_967_295, 0},
+        {305_419_896, 7, 2_147_483_648, 3_969_631_808},
+        {1, 4_294_967_295, 1, 2_298_007_401}
+      ]
+
+      for {first, second, size, checksum} <- cases do
+        assert :erlang.crc32_combine(first, second, size) == checksum
+      end
+    end
+
+    test "raises ArgumentError if an argument is invalid" do
+      invalid = [
+        {-1, "out of range"},
+        {4_294_967_296, "out of range"},
+        {1.0, "not an integer"}
+      ]
+
+      for {term, message} <- invalid do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:erlang, :crc32_combine, [term, 1, 1]}
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, message),
+                     {:erlang, :crc32_combine, [1, term, 1]}
+      end
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:erlang, :crc32_combine, [1, 1, -1]}
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not an integer"),
+                   {:erlang, :crc32_combine, [1, 1, 1.0]}
+
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :crc32_combine, [1, 1, 4_294_967_296]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.crc32_combine(1, 2, arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :crc32_combine, [1, 2, :abc], @erts_info}
+    end
+  end
+
   describe "date/0" do
     test "returns a 3-tuple" do
       assert {year, month, day} = :erlang.date()
@@ -11690,6 +12023,144 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "get_module_info/1" do
+    # The client-only test has no counterpart here:
+    # "raises UndefinedFunctionError if the module's info isn't in a loaded bundle"
+
+    test "returns the items in the order of the BEAM" do
+      Code.ensure_loaded!(Module2)
+
+      assert :erlang.get_module_info(Module2) == [
+               module: Module2,
+               exports: :erlang.get_module_info(Module2, :exports),
+               attributes: :erlang.get_module_info(Module2, :attributes),
+               compile: :erlang.get_module_info(Module2, :compile),
+               md5: :erlang.get_module_info(Module2, :md5)
+             ]
+    end
+
+    test "raises ArgumentError if the module is not an atom" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :get_module_info, ["erlang"]}
+    end
+
+    test "raises ArgumentError if the module doesn't exist" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :get_module_info, [:nonexistent_module]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:nonexistent_module)
+
+      top_frame =
+        try do
+          :erlang.get_module_info(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :get_module_info, [:nonexistent_module], @erts_info}
+    end
+  end
+
+  describe "get_module_info/2" do
+    # The client-only tests have no counterpart here:
+    # "answers the items that are the same for every module if the module's info isn't in a loaded bundle"
+    # "raises UndefinedFunctionError if the module's info isn't in a loaded bundle"
+    # "raises ArgumentError for an unknown item if the module's info isn't in a loaded bundle"
+
+    setup do
+      Code.ensure_loaded!(Module2)
+      :ok
+    end
+
+    test "attributes" do
+      assert [_vsn | _rest] = :erlang.get_module_info(Module2, :attributes)[:vsn]
+    end
+
+    test "compile" do
+      version = :erlang.get_module_info(Module2, :compile)[:version]
+
+      assert List.ascii_printable?(version)
+    end
+
+    test "exports" do
+      exports = :erlang.get_module_info(Module2, :exports)
+
+      assert {:public_fun, 1} in exports
+      refute {:private_fun, 1} in exports
+    end
+
+    test "functions" do
+      functions = :erlang.get_module_info(Module2, :functions)
+
+      assert {:public_fun, 1} in functions
+      assert {:private_fun, 1} in functions
+    end
+
+    test "md5" do
+      assert <<_md5::binary-size(16)>> = :erlang.get_module_info(Module2, :md5)
+    end
+
+    test "module" do
+      assert :erlang.get_module_info(Module2, :module) == Module2
+    end
+
+    test "native" do
+      assert :erlang.get_module_info(Module2, :native) == false
+    end
+
+    test "native_addresses" do
+      assert :erlang.get_module_info(Module2, :native_addresses) == []
+    end
+
+    test "nifs" do
+      assert :erlang.get_module_info(Module2, :nifs) == []
+
+      nifs = :erlang.get_module_info(:erl_tracer, :nifs)
+      assert Enum.sort(nifs) == [enabled: 3, trace: 5]
+    end
+
+    test "raises ArgumentError if the module is not an atom" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :get_module_info, ["erlang", :md5]}
+    end
+
+    test "raises ArgumentError if the module doesn't exist" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :get_module_info, [:nonexistent_module, :module]}
+    end
+
+    test "raises ArgumentError if the item is not an atom" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :get_module_info, [Module2, "md5"]}
+    end
+
+    test "raises ArgumentError if the item is unknown" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :get_module_info, [Module2, :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.get_module_info(Module2, arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :get_module_info, [Module2, :abc], @erts_info}
+    end
+  end
+
   describe "group_leader/0" do
     # The client-only tests have no counterpart here:
     # "returns the user device by default, with and without the scheduler"
@@ -12643,6 +13114,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "raises BadMapError if the second argument is not a map" do
       assert_error BadMapError, build_bad_map_error_msg(:abc), {:erlang, :is_map_key, [:x, :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      map = wrap_term(:b)
+
+      top_frame =
+        try do
+          :erlang.is_map_key(:a, map)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :is_map_key, [:a, :b], @erts_info}
     end
   end
 
@@ -14843,6 +15327,32 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "raises KeyError if the map doesn't contain the given key" do
       assert_error KeyError, build_key_error_msg(:a, %{}), {:erlang, :map_get, [:a, %{}]}
+    end
+
+    test "error frame carries args and error_info" do
+      map = wrap_term(:b)
+
+      top_frame =
+        try do
+          :erlang.map_get(:a, map)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :map_get, [:a, :b], @erts_info}
+    end
+
+    test "error frame carries args and error_info for a missing key" do
+      map = wrap_term(%{b: 2})
+
+      top_frame =
+        try do
+          :erlang.map_get(:a, map)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :map_get, [:a, %{b: 2}], @erts_info}
     end
   end
 

@@ -1,6 +1,6 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-defmodule Hologram.Test.Fixtures.Query.Shape.Module4 do
-  # Stages called through the module, trust, and the values a stage records.
+defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module9 do
+  # Stages called through the module, trust, and the values a stage takes.
 
   use Hologram.DB
 

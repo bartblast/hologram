@@ -82,6 +82,25 @@ defmodule Hologram.Regex.ParserTest do
              ]
     end
 
+    test "in front for the skipped starts of a pattern with a UTF verb" do
+      skips_torn_start = {:start_option, "skipsTornStart", nil}
+
+      assert parse("(*UTF)a", []) ==
+               {:ok, concat([skips_torn_start, {:start_option, "UTF", nil}, lit(?a)])}
+
+      assert parse("(*UTF8)a", []) ==
+               {:ok, concat([skips_torn_start, {:start_option, "UTF8", nil}, lit(?a)])}
+    end
+
+    test "not in front for the skipped starts with only the unicode option" do
+      assert parse("a", [:unicode]) == {:ok, lit(?a)}
+    end
+
+    test "not in front for the skipped starts when a match can start with anything" do
+      assert parse("(*UTF)x*", []) ==
+               {:ok, concat([{:start_option, "UTF", nil}, quantifier(0, nil, "greedy", lit(?x))])}
+    end
+
     test "in front for the least length of a pattern with a backreference in its group" do
       assert parse("(aa|b\\1?)", []) ==
                {:ok,
@@ -761,6 +780,7 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("a[[:<:]]?b", []) ==
                {:ok,
                 concat([
+                  needed(?b),
                   lit(?a),
                   {:anchor, "wordBoundary"},
                   quantifier(
@@ -1264,7 +1284,13 @@ defmodule Hologram.Regex.ParserTest do
     end
 
     test "a UTF verb switches to code points" do
-      assert parse("(*UTF)é", []) == {:ok, concat([{:start_option, "UTF", nil}, lit(?é)])}
+      assert parse("(*UTF)é", []) ==
+               {:ok,
+                concat([
+                  {:start_option, "skipsTornStart", nil},
+                  {:start_option, "UTF", nil},
+                  lit(?é)
+                ])}
     end
 
     test "a UTF verb with never_utf" do

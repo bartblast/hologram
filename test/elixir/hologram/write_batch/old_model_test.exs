@@ -35,9 +35,12 @@ defmodule Hologram.WriteBatch.OldModelTest do
   alias Hologram.Test.Fixtures.Job.Module5, as: Export
   alias Hologram.Test.Fixtures.Policy.Module2, as: Shared
   alias Hologram.Test.Fixtures.Policy.Module38, as: Room
+  alias Hologram.Test.Fixtures.Policy.Module46, as: Workshop
+  alias Hologram.Test.Fixtures.Policy.Module53, as: Bin
   alias Hologram.Test.Fixtures.Policy.Module59, as: Task
   alias Hologram.Test.Fixtures.Policy.Module60, as: Label
   alias Hologram.Test.Fixtures.Policy.Module61, as: Board
+  alias Hologram.Test.Fixtures.Policy.Module69, as: Notice
   alias Hologram.Test.Fixtures.Policy.Module70, as: Labelled
   alias Hologram.Test.Fixtures.WriteBatch.Module10, as: Trip
   alias Hologram.Test.Fixtures.WriteBatch.Module11, as: Tour
@@ -2116,6 +2119,229 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert total.() == 0
   end
 
+  test "reads no linked row at rest an old update's sender may not read" do
+    Lens.reset_cache()
+
+    optional = fn name, type ->
+      %{op: :add_attribute, entity_type: Stop, name: name, type: type, opts: [optional: true]}
+    end
+
+    fill = fn name, term ->
+      %{
+        op: :update_attribute,
+        entity_type: Stop,
+        line: 1,
+        name: name,
+        changes: [optional: false, backfill: %Value{term: term}]
+      }
+    end
+
+    helpers = {:relationship, [:helpers]}
+
+    stand_history(
+      %{@old_version => @old_digest, @current_version => Model.digest()},
+      {[
+         %{op: :create_entity_type, entity_type: Module14},
+         %{op: :add_attribute, entity_type: Module14, name: :email, type: :string, opts: []},
+         %{op: :create_entity_type, entity_type: Stop},
+         %{op: :add_relationship, entity_type: Stop, name: :helpers, type: [Module14], opts: []},
+         optional.(:label, :string),
+         optional.(:size, :integer)
+       ],
+       [
+         fill.(:label, {:most_common, helpers, :email}),
+         fill.(:size, {:count, helpers})
+       ]}
+    )
+
+    user = create_user("read@example.com")
+
+    # Two of them, so theirs would be the most common email.
+    hidden = for _index <- 1..2, do: create_user("hidden@example.com")
+
+    stop =
+      %{}
+      |> Stop.new()
+      |> DB.create!()
+
+    for helper <- [user | hidden] do
+      EntityOperations.add_relationship(Stop, stop.id, :helpers, helper.id)
+    end
+
+    write =
+      typed_write("update", Stop, stop.id, %{"label" => nil, "size" => nil},
+        stamp: stamp_above(stop)
+      )
+
+    assert {:ok, [filled], %{}} = translated([write], user.id)
+    assert filled["new_data"] == %{"label" => "read@example.com", "size" => 1}
+  end
+
+  # The batch's point has notes linked to a type the file after it deletes, once it filled the nils of
+  # their `size` with the count of those links.
+  defp stand_gone_links do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_digest, @current_version => Model.digest()},
+      {[
+         %{op: :create_entity_type, entity_type: @old_gone},
+         %{
+           op: :add_attribute,
+           entity_type: @old_note,
+           name: :size,
+           type: :integer,
+           opts: [optional: true]
+         },
+         %{
+           op: :add_relationship,
+           entity_type: @old_note,
+           name: :links,
+           type: [@old_gone],
+           opts: []
+         }
+       ],
+       [
+         %{
+           op: :update_attribute,
+           entity_type: Note,
+           line: 1,
+           name: :size,
+           changes: [
+             optional: false,
+             backfill: %Value{term: {:count, {:relationship, [:links]}}}
+           ]
+         },
+         %{op: :delete_relationship, entity_type: Note, name: :links},
+         %{op: :delete_entity_type, entity_type: @old_gone}
+       ]}
+    )
+  end
+
+  # Nothing tells how many there were, so the nil stays instead of becoming a zero.
+  test "counts no links at rest to rows of a deleted type for an old update" do
+    stand_gone_links()
+
+    write = old_note_update(create_note(%{title: "a"}), %{"size" => nil})
+
+    assert {:ok, [%{"new_data" => %{"size" => nil}}], %{}} = translated([write])
+  end
+
+  test "counts no links an old batch makes to rows at rest of a deleted type" do
+    stand_gone_links()
+
+    note = old_note_create(%{"size" => nil})
+
+    link = %{
+      "op" => "add_relationship",
+      "entity_type" => inspect(@old_note),
+      "entity_id" => note["entity_id"],
+      "relationship" => "links",
+      "stamp" => System.os_time(:microsecond),
+      "target_id" => Entity.generate_id()
+    }
+
+    assert {:ok, [%{"new_data" => %{"size" => 0}}], %{}} = translated([note])
+
+    # A count without the row would be wrong, and the size is required.
+    assert translated([note, link]) == {:rejected, 0, :backfill_failed}
+  end
+
+  # The batch's point has a note's `source` pointing at the given type, and the file after it fills the
+  # note's `flag` from the given boolean of the row there and deletes the reference.
+  defp stand_flag_fill(old_type, name, added) do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_digest, @current_version => Model.digest()},
+      {[
+         %{
+           op: :add_relationship,
+           entity_type: @old_note,
+           name: :source,
+           type: old_type,
+           opts: [optional: true]
+         }
+         | added
+       ],
+       [
+         %{
+           op: :add_attribute,
+           entity_type: Note,
+           line: 1,
+           name: :flag,
+           type: :boolean,
+           opts: [optional: true, backfill: %Value{term: {:name, [:source, name]}}]
+         },
+         %{op: :delete_relationship, entity_type: Note, name: :source}
+       ]}
+    )
+  end
+
+  # The flag an old create pointing at the given row lands with, sent by the given user.
+  defp landed_flag(source, user_id) do
+    write = old_note_create(%{"source_id" => source.id})
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server(user_id))
+    end)
+
+    EntityOperations.get(Note, write["entity_id"]).flag
+  end
+
+  test "fills an old create from a row only a role lets its sender read" do
+    stand_flag_fill(@old_shared, :public, [])
+
+    [member, other] = [create_user("member@example.com"), create_user("other@example.com")]
+    shared = DB.create!(Shared.new())
+
+    Auth.grant_role(member, :member, shared)
+
+    assert landed_flag(shared, member.id) == false
+    assert landed_flag(shared, other.id) == nil
+  end
+
+  test "fills an old create from a row only a related row lets its sender read" do
+    stand_flag_fill(Bin, :visible, [
+      %{op: :create_entity_type, entity_type: Bin},
+      %{op: :add_attribute, entity_type: Bin, name: :visible, type: :boolean, opts: []}
+    ])
+
+    [member, other] = [create_user("member@example.com"), create_user("other@example.com")]
+    workshop = DB.create!(Workshop.new())
+
+    bin =
+      %{workshop_id: workshop.id}
+      |> Bin.new()
+      |> DB.create!()
+
+    Auth.grant_role(member, :member, workshop)
+
+    assert landed_flag(bin, member.id) == false
+    assert landed_flag(bin, other.id) == nil
+  end
+
+  # An app's own serial id, which no user entity can have, so it reads as a signed-out visitor.
+  test "fills an old create of a sender with an integer user id only from a row anyone may read" do
+    stand_flag_fill(Notice, :public, [
+      %{op: :create_entity_type, entity_type: Notice},
+      %{op: :add_attribute, entity_type: Notice, name: :public, type: :boolean, opts: []}
+    ])
+
+    user = create_user("read@example.com")
+
+    [public, members_only] =
+      for public? <- [true, false] do
+        %{public: public?}
+        |> Notice.new()
+        |> DB.create!()
+      end
+
+    assert landed_flag(public, 7) == true
+    assert landed_flag(members_only, 7) == nil
+    assert landed_flag(members_only, user.id) == false
+  end
+
   test "judges a row at rest an old batch changes as it stands there, and one it creates not at all" do
     stand_title_fill({:name, [:channel, :summary]},
       before: [
@@ -2270,6 +2496,80 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
     assert {:ok, [filled | _writes], _untranslated_values} = translated([create, created])
     assert filled["new_data"] == %{"title" => "sent"}
+  end
+
+  # The batch's point has a note's `account`, whose `balance` isn't server-only yet, and the file after it
+  # fills the note's `size` from that.
+  defp stand_balance_fill do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_digest, @current_version => Model.digest()},
+      {[
+         %{op: :create_entity_type, entity_type: Module21},
+         %{op: :add_attribute, entity_type: Module21, name: :balance, type: :integer, opts: []},
+         %{
+           op: :add_relationship,
+           entity_type: @old_note,
+           name: :account,
+           type: Module21,
+           opts: [optional: true]
+         }
+       ],
+       [
+         %{
+           op: :add_attribute,
+           entity_type: Note,
+           line: 1,
+           name: :size,
+           type: :integer,
+           opts: [optional: true, backfill: %Value{term: {:name, [:account, :balance]}}]
+         },
+         %{op: :delete_relationship, entity_type: Note, name: :account},
+         %{
+           op: :update_attribute,
+           entity_type: Module21,
+           name: :balance,
+           changes: [server_only: true]
+         }
+       ]}
+    )
+  end
+
+  # The size an old create gets from the given account, which the given writes of its batch change.
+  defp filled_size(account, writes) do
+    create = old_note_create(%{"account_id" => account.id})
+
+    assert {:ok, [created | _writes], _untranslated_values} = translated([create | writes])
+
+    created["new_data"]["size"]
+  end
+
+  test "fills an old create from another row's server-only counter set after an amount moved it" do
+    stand_balance_fill()
+
+    account = create_account("a")
+    above = stamp_above(account)
+
+    moved =
+      "update"
+      |> typed_write(Module21, account.id, %{}, stamp: above)
+      |> Map.put("attribute_ops", %{"balance" => %{"increment" => 1}})
+
+    set = typed_write("update", Module21, account.id, %{"balance" => 7}, stamp: above + 1)
+
+    assert filled_size(account, [moved]) == nil
+    assert filled_size(account, [moved, set]) == 7
+  end
+
+  # What it lost to isn't read, so that nothing tells when the counter last changed.
+  test "fills an old create from a lost value of another row's server-only counter" do
+    stand_balance_fill()
+
+    account = create_account("a")
+    lost = typed_write("update", Module21, account.id, %{"balance" => 7}, stamp: 1)
+
+    assert filled_size(account, [lost]) == 7
   end
 
   test "fills an old create from no field of another row a fill made from a server-only one" do
@@ -5751,6 +6051,76 @@ defmodule Hologram.WriteBatch.OldModelTest do
              translated(writes, user.id)
   end
 
+  # The user's `alias` made from `login` is hidden, as with no `login` it's made from the password hash, which
+  # is server-only. The `alias` that was `nick` isn't.
+  test "fills another row from what an old update sends back under the name of a hidden field deleted since" do
+    text = fn name, opts ->
+      %{op: :add_attribute, entity_type: Module14, line: 1, name: name, type: :string, opts: opts}
+    end
+
+    made_alias = [
+      backfill: %Value{term: {:coalesce, [name: [:login], name: [:password_hash]]}},
+      optional: true
+    ]
+
+    delete_alias = %{op: :delete_attribute, entity_type: Module14, name: :alias}
+
+    user = create_secret_user()
+
+    writes = [
+      typed_write("update", Module14, user.id, %{"login" => "Eve", "nick" => "Ada"},
+        stamp: stamp_above(user)
+      ),
+      old_note_create(%{"user_id" => user.id})
+    ]
+
+    renamed = [
+      delete_alias,
+      %{op: :rename_attribute, entity_type: Module14, from: :nick, to: :alias}
+    ]
+
+    for {ops, title} <- [{[], nil}, {renamed, "Ada"}] do
+      Lens.reset_cache()
+
+      stand_history(
+        %{@old_version => @old_digest, @current_version => Model.digest()},
+        {[
+           %{op: :create_entity_type, entity_type: Module14},
+           text.(:login, optional: true),
+           text.(:nick, optional: true),
+           text.(:password_hash, optional: true, server_only: true),
+           %{
+             op: :add_relationship,
+             entity_type: @old_note,
+             name: :user,
+             type: Module14,
+             opts: [optional: true]
+           }
+         ],
+         [
+           text.(:alias, made_alias),
+           %{op: :delete_attribute, entity_type: Module14, name: :login}
+         ] ++
+           ops ++
+           [
+             add_note_text(:title, {:name, [:user, :alias]}),
+             delete_alias,
+             %{op: :delete_relationship, entity_type: Note, name: :user}
+           ]}
+      )
+
+      {:ok, steps} = History.steps_since(@old_client_digest)
+
+      assert {:ok, %{"writes" => translated}, _info} =
+               writes
+               |> envelope()
+               |> Translation.translate(steps, user.id, %{"0" => ["login", "nick"]})
+
+      assert %{"new_data" => new_data} = List.last(translated)
+      assert new_data["title"] == title
+    end
+  end
+
   test "fills from a value sent back as it was renamed, relabeled and cast since, if the casts take it" do
     Lens.reset_cache()
 
@@ -7908,6 +8278,50 @@ defmodule Hologram.WriteBatch.OldModelTest do
     end
   end
 
+  # The stop's `city` the batch knows was server-only, and the one there now is another field.
+  defp stand_logged_city_again do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :city, :string, optional: true, server_only: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        visit_member(Visit, :title, :string,
+          backfill: %Value{term: {:name, [:stop, :city]}},
+          optional: true
+        ),
+        %{op: :delete_attribute, entity_type: Stop, name: :city},
+        visit_member(Stop, :city, :string, optional: true)
+      ]
+    )
+  end
+
+  test "fills no old create from another row's deleted server-only field added again under its name" do
+    stand_logged_city_again()
+
+    stop = create_stop(%{city: "Voss"})
+    log_removal(Stop, stop.id, %{"city" => "Oslo"})
+
+    assert created_title([], stop) == nil
+  end
+
+  test "lands no old update's value of a deleted server-only field in the one added again under its name" do
+    stand_logged_city_again()
+
+    stop = create_stop(%{city: "Voss"})
+
+    # Above the revision of the new field, so only the delete keeps the value out.
+    write =
+      typed_write("update", Stop, stop.id, %{"city" => "Oslo", "label" => "North"},
+        stamp: stamp_above(stop)
+      )
+
+    assert_left_out(write, %{"city" => "Oslo"})
+    assert %Stop{city: "Voss", label: "North"} = stored_stop(stop)
+  end
+
   # Its access rules went with the type.
   test "refuses an old create whose required field is filled from a row of a deleted type" do
     base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
@@ -8827,6 +9241,51 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
     assert run(envelope([write]), server()) == confirmed(%{"0" => new_data})
     assert stored_label(row) == "stored"
+  end
+
+  @doc false
+  @spec open_title?(String.t() | nil) :: boolean | nil
+  def open_title?(nil), do: nil
+
+  def open_title?(title), do: title != "Closed"
+
+  # The nils of the title are filled from the city, and then those of `open` from the title, which is
+  # optional again at the end.
+  test "leaves out an old update's nil filled from another nil whose value was left out" do
+    base =
+      for op <- visit_base(), op[:name] != :keeper do
+        if op[:entity_type] == Visit and op[:name] == :open,
+          do: %{op | opts: [optional: true]},
+          else: op
+      end
+
+    fill = fn name, term ->
+      %{
+        op: :update_attribute,
+        entity_type: Visit,
+        line: 1,
+        name: name,
+        changes: [optional: false, backfill: %Value{term: term}]
+      }
+    end
+
+    stand_logged(base, [
+      fill.(:title, {:name, [:city]}),
+      fill.(:open, {:function, __MODULE__, :open_title?, [:title]}),
+      %{op: :delete_attribute, entity_type: Visit, name: :city},
+      %{op: :update_attribute, entity_type: Visit, name: :title, changes: [optional: true]}
+    ])
+
+    # Last edited before the update, so only what the oplog says keeps the nils from being filled.
+    visit = create_visit(%{})
+    set_revisions(Visit, visit.id, %{"open" => stamp_ago(60), "title" => stamp_ago(60)})
+    log_old_edit(Visit, visit.id, 20, %{"city" => "Oslo"})
+
+    new_data = %{"city" => "Closed", "open" => nil, "title" => nil}
+    write = visit_update(visit, new_data, stamp: stamp_ago(30))
+
+    assert run(envelope([write]), server()) == confirmed(%{"0" => new_data})
+    assert %Visit{open: true, title: nil} = stored_visit(visit)
   end
 
   # `middle` is made from `first`, which a newer edit replaced, and `last`, which none did. So whether it

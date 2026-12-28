@@ -99,14 +99,25 @@ defmodule Hologram.Compiler.CallGraph do
           types: MapSet.t(module)
         }
 
+  # What a chunk's code is listed for: a struct type, or a callback of an exception type that is listed
+  # apart from the type, `exception/1` or `blame/2` (see list_chunk_callback_entries/1).
+  @type chunk_key :: module | exception_callback
+
+  # What a chunk's code is shared by: struct types, or exception callbacks, never both (see
+  # Hologram.Compiler.group_mfas_by_signature/1).
+  @type chunk_signature :: MapSet.t(chunk_key)
+
   # What build_chunk_reach/4 returns: the modules it built, the client protocols, the chunks' entry
-  # vertices by struct type, and what its last round reached.
+  # vertices by exception callback and by struct type, and what its last round reached.
   @type chunk_reach :: %{
           built_modules: [module],
           client_protocols: MapSet.t(module),
+          entries_by_callback: %{exception_callback => [vertex]},
           entries_by_type: %{module => [vertex]},
           reach: reach
         }
+
+  @type exception_callback :: {:blame, module} | {:exception, module}
 
   # The scripts that run regexes on the client, and the names their chunks have in place of struct
   # types (see Hologram.Compiler.put_regex_chunks/1).
@@ -392,7 +403,8 @@ defmodule Hologram.Compiler.CallGraph do
   # format module only as data, and the format function name is implicit
   # (the :format_error default), so the MFA is not visible in the JS code.
   # Exception.blame/3 dispatches the same way, on the module of the exception
-  # struct it is given.
+  # struct it is given. The two exceptions here are the ones whose blame/2 the
+  # runtime always has: see @exceptions_without_blame_edge for those it leaves out.
   @edges_used_by_client_runtime [
     error_message_derivation: [
       {{ErlangError, :normalize, 2}, {:erl_erts_errors, :format_bs_fail, 2}},
@@ -406,6 +418,15 @@ defmodule Hologram.Compiler.CallGraph do
       {{:logger, :_format_gen_server_reason, 1}, {Exception, :format_exit, 1}}
     ]
   ]
+
+  # The exceptions whose module vertex gets no edge to their blame/2. The runtime names both, so the
+  # edge would add about 31 KB gzipped to it, for every page.
+  @exceptions_without_blame_edge [KeyError, UndefinedFunctionError]
+
+  # The exceptions whose blame/2 gets no chunk. For a missing module, the one of UndefinedFunctionError
+  # calls :code.all_available/0, which raises in the browser. Once loaded, it would also run for every
+  # such error on the page, and hide the hints the client's interpreter adds to the message.
+  @exceptions_without_blame_chunk [UndefinedFunctionError]
 
   # TODO: Determine automatically based on deps annotations next to function implementations
   @erlang_mfa_edges [
@@ -560,6 +581,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_math_error, 2}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_re_error, 3}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_unicode_error, 2}},
+    {{:erlang, :_adler32_iodata, 2}, {:erlang, :_iolist_chunks, 2}},
+    {{:erlang, :_adler32_iodata, 2}, {:zlib, :_adler32, 2}},
     {{:erlang, :_decode_external_term, 3}, {:erlang, :_local_term_hash, 1}},
     {{:erlang, :_decode_external_term, 3}, {:erlang, :_text_to_float, 1}},
     {{:erlang, :_decode_external_term, 3}, {:zlib, :_inflate, 2}},
@@ -575,6 +598,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :_spawn_options, 2}, {:erlang, :_process_flag_value, 2}},
     {{:erlang, :_spawn_with_options, 5}, {:erlang, :_spawn_options, 2}},
     {{:erlang, :_spawn_with_options, 5}, {:erlang, :_start_with_options, 5}},
+    {{:erlang, :adler32, 1}, {:erlang, :_adler32_iodata, 2}},
+    {{:erlang, :adler32, 2}, {:erlang, :_adler32_iodata, 2}},
+    {{:erlang, :adler32, 2}, {:erlang, :_uint32, 1}},
+    {{:erlang, :adler32_combine, 3}, {:erlang, :_uint32, 1}},
+    {{:erlang, :adler32_combine, 3}, {:zlib, :_adler32_combine, 3}},
     {{:erlang, :big_binary_to_int, 2}, {:erts_internal, :binary_to_integer, 2}},
     {{:erlang, :binary_part, 2}, {:erlang, :_binary_part, 3}},
     {{:erlang, :binary_part, 3}, {:erlang, :_binary_part, 3}},
@@ -587,6 +615,13 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :binary_to_term, 2}, {:erlang, :_existing_atom, 1}},
     {{:erlang, :cancel_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :cancel_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
+    {{:erlang, :crc32, 1}, {:erlang, :iolist_to_binary, 1}},
+    {{:erlang, :crc32, 1}, {:zlib, :_crc32, 2}},
+    {{:erlang, :crc32, 2}, {:erlang, :_uint32, 1}},
+    {{:erlang, :crc32, 2}, {:erlang, :iolist_to_binary, 1}},
+    {{:erlang, :crc32, 2}, {:zlib, :_crc32, 2}},
+    {{:erlang, :crc32_combine, 3}, {:erlang, :_uint32, 1}},
+    {{:erlang, :crc32_combine, 3}, {:zlib, :_crc32_combine, 3}},
     {{:erlang, :date, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :decode_packet, 3}, {:erlang, :_packet_get_length, 5}},
     {{:erlang, :decode_packet, 3}, {:erlang, :_packet_parse_http, 3}},
@@ -612,7 +647,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :integer_to_list, 1}, {:erlang, :integer_to_list, 2}},
     {{:erlang, :iolist_to_binary, 1}, {:erlang, :list_to_binary, 1}},
     {{:erlang, :iolist_to_iovec, 1}, {:erlang, :iolist_to_binary, 1}},
-    {{:erlang, :is_map_key, 2}, {:maps, :is_key, 2}},
     {{:erlang, :link, 1}, {:erlang, :_link, 2}},
     {{:erlang, :link, 2}, {:erlang, :_link, 2}},
     {{:erlang, :list_to_atom, 1}, {:erlang, :_list_atom_text, 1}},
@@ -624,7 +658,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :localtime, 0}, {:erlang, :universaltime, 0}},
     {{:erlang, :localtime, 0}, {:erlang, :universaltime_to_localtime, 1}},
     {{:erlang, :localtime_to_universaltime, 2}, {:erlang, :_parse_datetime, 2}},
-    {{:erlang, :map_get, 2}, {:maps, :get, 2}},
     {{:erlang, :match_spec_test, 3}, {:ets, :_ms_compile, 1}},
     {{:erlang, :md5, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:erlang, :md5, 1}, {:erlang, :md5_final, 1}},
@@ -806,6 +839,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :update_counter, 4}, {:ets, :_update_counter, 1}},
     {{:ets, :update_element, 3}, {:ets, :_update_element, 1}},
     {{:ets, :update_element, 4}, {:ets, :_update_element, 1}},
+    {{:file, :format_error, 1}, {:erl_posix_msg, :message, 1}},
+    {{:file, :format_error, 1}, {:file, :_text_to_chars, 1}},
+    {{:file, :format_error, 1}, {:file, :_write_term, 1}},
     {{:file, :read_file_info, 1}, {:file, :_is_path, 1}},
     {{:file, :read_link, 1}, {:file, :_is_path, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
@@ -853,10 +889,10 @@ defmodule Hologram.Compiler.CallGraph do
     {{:unicode, :characters_to_nfd_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
     {{:unicode, :characters_to_nfkc_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
     {{:unicode, :characters_to_nfkd_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
-    {{:zlib, :_deflate, 2}, {:zlib, :_adler32, 1}},
+    {{:zlib, :_deflate, 2}, {:zlib, :_adler32, 2}},
     {{:zlib, :_deflate, 2}, {:zlib, :_deflate_writer, 0}},
     {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
-    {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 1}}
+    {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 2}}
   ]
 
   # The private port that explains why a call of a function of :io that takes a format failed. The
@@ -872,6 +908,7 @@ defmodule Hologram.Compiler.CallGraph do
   # callbacks. Waiting code calls it, so a callback that awaits a task is waited for, and it's
   # rendered right after the port wherever the port is. An async version calls nothing but what the
   # port calls and the async versions of those, so it has no "Deps" comment of its own.
+  # :file.format_error/1 calls a callback too, but has no async version.
   @async_ported_erlang_mfas [
     # Stays a port for the bundle size.
     {:elixir_erl_pass, :no_parens_remote, 2},
@@ -1236,7 +1273,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The edges only a build with pausable execution on needs. The error formatter of :io, which is in
   # every app's runtime, explains a POSIX error with :erl_posix_msg. Only a device process the app
-  # wrote answers with such an error, and :io.execute_request/3 is what waits for its answer.
+  # wrote answers with such an error, and :io.execute_request/3 is what waits for its answer. In other
+  # builds only the pages whose code reaches :erl_posix_msg have it, like the ones that can raise a
+  # file error, through :file.format_error/1.
   # TODO: in #2305, move these edges to @erlang_mfa_edges once pausable execution is always on.
   @pausable_execution_edges [
     {{:io, :execute_request, 3}, {:erl_posix_msg, :message, 1}}
@@ -1382,6 +1421,10 @@ defmodule Hologram.Compiler.CallGraph do
   that take a format, whose own callers are checked for it, and the one from the
   logger's formatting, which has an edge to the option vertex of its own, since the
   format it gets is only known at runtime.
+
+  Also adds the runtime's entry functions (see `list_runtime_entry_mfas/0`) as vertices. The client's
+  hand-written code calls them, which no edge shows, and a walk skips an entry the graph has no vertex
+  for, so one that nothing else calls would be missing from the runtime.
   """
   @spec add_non_discoverable_edges(t) :: t
   def add_non_discoverable_edges(%{pid: pid} = call_graph) do
@@ -1406,6 +1449,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     update_graph(pid, fn graph ->
       graph
+      |> Digraph.add_vertices(list_runtime_entry_mfas())
       |> Digraph.add_edges(@ansi_edges)
       |> Digraph.add_edges(client_runtime_edges)
       |> Digraph.add_edges(@dynamic_dispatch_edges)
@@ -1540,9 +1584,10 @@ defmodule Hologram.Compiler.CallGraph do
   @doc """
   Grows the graph until it holds the code of every chunk: what the struct functions of the struct
   types, the `message/1` of the exception types and their implementations of the client protocols
-  (see list_client_protocols/4) reach. Returns those entry vertices by type (see
-  list_chunk_entries/2), the client protocols, the modules it asked to build, in the order asked, and
-  what the walk reached.
+  (see list_client_protocols/4) reach, and what the `exception/1` and `blame/2` of the exception types
+  do. Returns those entry vertices by type (see list_chunk_entries/2) and by callback (see
+  list_chunk_callback_entries/1), the client protocols, the modules it asked to build, in the order
+  asked, and what the walk reached.
 
   A graph build_reach/2 grew from nothing holds what the pages and the runtime reach, so a struct
   type no page names, its implementations, and what only they call, are not in it until this walk
@@ -1606,14 +1651,22 @@ defmodule Hologram.Compiler.CallGraph do
         :infinity
       )
 
+    entries_by_callback = list_chunk_callback_entries(module_info_plt)
     entries_by_type = list_chunk_entries(client_protocols, module_info_plt)
 
     {built_modules, reach} =
-      build_chunk_reach_rounds(call_graph, entries_by_type, client_protocols, build_modules, [])
+      build_chunk_reach_rounds(
+        call_graph,
+        Map.merge(entries_by_type, entries_by_callback),
+        client_protocols,
+        build_modules,
+        []
+      )
 
     %{
       built_modules: built_modules,
       client_protocols: client_protocols,
+      entries_by_callback: entries_by_callback,
       entries_by_type: entries_by_type,
       reach: reach
     }
@@ -1952,6 +2005,36 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
+  Returns the entry vertex of each exception callback that has chunks apart from those of its type, in a
+  list, by callback: `exception/1` under `{:exception, type}`, and under `{:blame, type}` the `blame/2`
+  of a type that exports it. Client code can call either on an exception only the server names, but most
+  pages that get one call neither, so the type's own chunks don't hold them.
+
+  The types are the exceptions list_chunk_entries/2 lists `message/1` for. The `blame/2` of
+  `UndefinedFunctionError` is left out, since it raises in the browser for a missing module.
+  """
+  @spec list_chunk_callback_entries(PLT.t()) :: %{exception_callback => [vertex]}
+  def list_chunk_callback_entries(module_info_plt) do
+    exception_entries =
+      for type <- PLT.keys(module_info_plt, %{exception?: true, struct?: true}) do
+        {{:exception, type}, {type, :exception, 1}}
+      end
+
+    blame_entries =
+      for type <- PLT.keys(module_info_plt, %{blame?: true, exception?: true, struct?: true}),
+          type not in @exceptions_without_blame_chunk do
+        {{:blame, type}, {type, :blame, 2}}
+      end
+
+    for {callback, vertex} <- exception_entries ++ blame_entries,
+        vertices = reject_hex_mfas([vertex]),
+        vertices != [],
+        into: %{} do
+      {callback, vertices}
+    end
+  end
+
+  @doc """
   Returns the entry vertices of each struct type's chunks, sorted: the type's own `__struct__/0`
   and `__struct__/1`, an exception type's own `message/1`, and `__impl__/1` and the protocol's
   functions of each of its implementations of the given protocols. The types are read from the
@@ -2005,6 +2088,11 @@ defmodule Hologram.Compiler.CallGraph do
   type none of whose MFAs is left is not among the keys: one the runtime's own code names, when no
   implementation of it is left either.
 
+  Entry vertices of exception callbacks (see list_chunk_callback_entries/1) can be among the given ones.
+  A callback's MFAs are listed under its own key the same way, as from its type, and without the ones
+  listed for the type, which the client always loads with it. A callback with none left is not among the
+  keys. The MFAs of the types are the same with callbacks given and without.
+
   The walk follows edges with the rules of reachable_mfas/5 from the type alone, so the
   implementations for the struct types the reached code names are entered too: code that turns a
   struct of the type into text can build a struct of another type on the way and dispatch on it,
@@ -2019,7 +2107,7 @@ defmodule Hologram.Compiler.CallGraph do
   The walk does not go through the type's own module vertex (the `:opaque_vertices` option of
   reachable_mfas/5): its struct functions name the type, and its entries, which hold those struct
   functions and an exception's `message/1`, are what the vertex would bring the client, but for an
-  exception's `exception/1`, which only code that names the type needs, and an Ecto schema's
+  exception's `exception/1` and `blame/2`, which are listed for keys of their own, and an Ecto schema's
   reflection functions.
 
   An Ecto schema's chunks list those of its reflection functions that the reached code calls on a
@@ -2038,14 +2126,14 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec list_chunk_mfas_by_type(
           t,
-          %{module => [vertex]},
+          %{chunk_key => [vertex]},
           MapSet.t(module),
           [mfa],
           MapSet.t(FixedOptions.rule())
-        ) :: %{module => [mfa]}
+        ) :: %{chunk_key => [mfa]}
   def list_chunk_mfas_by_type(
         %{module_info_plt: module_info_plt} = call_graph,
-        entries_by_type,
+        entries_by_key,
         client_protocols,
         runtime_mfas,
         off_rules \\ MapSet.new()
@@ -2061,20 +2149,25 @@ defmodule Hologram.Compiler.CallGraph do
     open_gated_calls = &open_gated_calls(&1, off_rules, runtime_mfa_set)
 
     # The tasks get the reader, which captures only the shared graph's key (see with_shared_graph/3).
-    with_shared_graph(call_graph, open_gated_calls, fn read_graph ->
-      entries_by_type
-      |> Map.to_list()
-      |> TaskUtils.map_concurrently(fn {type, entries} ->
-        {type, list_chunk_mfas(read_graph.(), type, entries, walk)}
+    mfas_by_key =
+      with_shared_graph(call_graph, open_gated_calls, fn read_graph ->
+        entries_by_key
+        |> Map.to_list()
+        |> TaskUtils.map_concurrently(fn {key, entries} ->
+          {key, list_chunk_mfas(read_graph.(), chunk_key_type(key), entries, walk)}
+        end)
+        |> Map.new()
       end)
-      |> Enum.reject(fn {_type, mfas} -> mfas == [] end)
-      |> Map.new()
-    end)
+
+    mfas_by_key
+    |> reject_type_mfas_of_callbacks()
+    |> Map.reject(fn {_key, mfas} -> mfas == [] end)
   end
 
   @doc """
-  Returns the MFAs of each chunked type (see `list_chunk_mfas_by_type/5`) with the option rules (see
-  `Hologram.Compiler.FixedOptions`) that are off for the pages and for the chunks.
+  Returns the MFAs of each chunked type and exception callback the given entry vertices are for (see
+  `list_chunk_mfas_by_type/5`) with the option rules (see `Hologram.Compiler.FixedOptions`) that are off
+  for the pages and for the chunks.
 
   Code in one bundle can call, by a name alone, a guarded function that only another bundle on the page
   holds (see `option_by_name_vertex/1`). That other bundle has no call that shows the function needs
@@ -2089,20 +2182,23 @@ defmodule Hologram.Compiler.CallGraph do
   With a rule off a bundle gets more code, which can make such a call too, so it's repeated until no
   other rule goes off.
 
+  Give it the entry vertices of the types and of the callbacks together: a rule that only a callback's
+  code turns off is missed without them.
+
   Reads the graph the runtime's MFAs were listed on, which still has them. Pages listed on the graph
   without them need `turn_off_option_rules/2`.
   """
   @spec list_chunk_mfas_with_off_rules(
           t,
           [module],
-          %{module => [vertex]},
+          %{chunk_key => [vertex]},
           MapSet.t(module),
           [mfa]
-        ) :: {%{module => [mfa]}, off_rules}
+        ) :: {%{chunk_key => [mfa]}, off_rules}
   def list_chunk_mfas_with_off_rules(
         %{pid: pid} = call_graph,
         pages,
-        entries_by_type,
+        entries_by_key,
         client_protocols,
         runtime_mfas
       ) do
@@ -2110,7 +2206,7 @@ defmodule Hologram.Compiler.CallGraph do
       by_name_callers: read_graph(pid, &by_name_callers/1),
       call_graph: call_graph,
       client_protocols: client_protocols,
-      entries_by_type: entries_by_type,
+      entries_by_key: entries_by_key,
       pages: pages,
       runtime_mfas: runtime_mfas
     }
@@ -2896,8 +2992,9 @@ defmodule Hologram.Compiler.CallGraph do
   `modules/1`) and its entry in the Erlang info PLT, so a later walk that reaches it builds it again. A
   vertex of it stays while kept code calls or names it.
 
-  A vertex without edges stays only when it's that of a function a kept module defines. Others are left
-  by removed code, which named a module or called a function its module lacks.
+  A vertex without edges stays only when it's that of a function a kept module defines or of one of the
+  runtime's entries (see `list_runtime_entry_mfas/0`). Others are left by removed code, which named a
+  module or called a function its module lacks.
   """
   @spec prune(t, chunk_reach) :: [module]
   def prune(%{pid: pid, erlang_info_plt: erlang_info_plt} = call_graph, chunk_reach) do
@@ -2929,7 +3026,8 @@ defmodule Hologram.Compiler.CallGraph do
 
     if erlang_info_plt, do: Enum.each(dropped_modules, &PLT.delete(erlang_info_plt, &1))
 
-    # Some of them start at a function of a module that was dropped.
+    # Some of them start at a function of a module that was dropped, and a runtime entry without edges
+    # lost its vertex.
     add_non_discoverable_edges(call_graph)
 
     dropped_modules
@@ -3396,21 +3494,6 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
-  # TODO: think how to avoid this
-  # A component module can be passed as a prop to another component, allowing dynamic usage.
-  # In such cases, when this scenario is identified, it becomes necessary
-  # to include the entire component on the client side.
-  # This is because we lack precise information about which specific component functions will be used.
-  defp add_component_call_graph_edges(call_graph, module) do
-    call_graph
-    |> add_edge(module, {module, :__derived__, 0})
-    |> add_edge(module, {module, :__props__, 0})
-    |> add_edge(module, {module, :__state__, 0})
-    |> add_edge(module, {module, :action, 3})
-    |> add_edge(module, {module, :init, 2})
-    |> add_edge(module, {module, :template, 0})
-  end
-
   # The functions with an edge to each rule's by-name vertex, by rule.
   defp by_name_callers(graph) do
     Map.new(FixedOptions.rules(), fn rule ->
@@ -3425,43 +3508,10 @@ defmodule Hologram.Compiler.CallGraph do
 
   # Puts a dump's state into the agent and its Erlang infos into the Erlang info PLT, if any.
   defp load_state(%{pid: pid, erlang_info_plt: erlang_info_plt}, state, erlang_infos) do
-    Agent.cast(pid, fn _state -> state end)
+    Agent.update(pid, fn _state -> state end, :infinity)
     if erlang_info_plt, do: PLT.put(erlang_info_plt, Map.to_list(erlang_infos))
 
     :ok
-  end
-
-  # __params__/0 and __route__/0 functions are needed to build page link href (e.g. in Hologram.UI.Link component).
-  # An error page has no __route__/0.
-  defp add_page_call_graph_edges(call_graph, module) do
-    add_edge(call_graph, module, {module, :__params__, 0})
-
-    if not error_page?(module, call_graph.module_info_plt) do
-      add_edge(call_graph, module, {module, :__route__, 0})
-    end
-
-    call_graph
-  end
-
-  defp add_protocol_call_graph_edges(call_graph, module) do
-    funs = protocol_functions(module, call_graph.module_info_plt)
-    impls = Reflection.list_protocol_implementations(module, call_graph.module_info_plt)
-
-    edges =
-      for impl <- impls,
-          {name, arity} <- funs,
-          edge <- [
-            {{module, name, arity}, {impl, :__impl__, 1}},
-            {{module, name, arity}, {impl, name, arity}}
-          ] do
-        edge
-      end
-
-    # impl_for!/1 raises Protocol.UndefinedError, whose message lists what __protocol__(:impls) returns.
-    # No code calls that function on the protocol by its name.
-    undefined_error_edge = {{module, :impl_for!, 1}, {module, :__protocol__, 1}}
-
-    add_edges(call_graph, [undefined_error_edge | edges])
   end
 
   # The reflection functions (see Hologram.Compiler.DynamicCallSites) of the types that can appear
@@ -3605,9 +3655,9 @@ defmodule Hologram.Compiler.CallGraph do
   defp build_elixir_beam_module(call_graph, module, info, module_def) do
     protocol? = module_flag?(call_graph, module, :protocol?)
 
-    if info.digest != :missing do
-      put_module_with_edges(call_graph, module)
-    end
+    built? = info.digest != :missing
+
+    kind_edges = if built?, do: list_module_kind_edges(call_graph, module), else: []
 
     function_vertices =
       for {function, arity} <- Map.keys(info.compiled), do: {module, function, arity}
@@ -3618,15 +3668,26 @@ defmodule Hologram.Compiler.CallGraph do
         else: []
 
     edges =
-      beam_call_edges(call_graph, module, info, protocol?) ++
+      kind_edges ++
+        beam_call_edges(call_graph, module, info, protocol?) ++
         beam_clause_head_edges(module, info, module_def) ++
         beam_ir_edges(call_graph, module, info, module_def, protocol?) ++ callback_edges
 
-    update_graph(call_graph.pid, fn graph ->
-      graph
-      |> Digraph.add_vertices(function_vertices)
-      |> Digraph.add_edges(edges)
-    end)
+    # One message with everything, since each change waits for the agent.
+    Agent.update(
+      call_graph.pid,
+      fn state ->
+        graph =
+          state.graph
+          |> Digraph.add_vertices(function_vertices)
+          |> Digraph.add_edges(edges)
+
+        modules = if built?, do: MapSet.put(state.modules, module), else: state.modules
+
+        %{state | graph: graph, modules: modules}
+      end,
+      :infinity
+    )
 
     call_graph
   end
@@ -3660,6 +3721,9 @@ defmodule Hologram.Compiler.CallGraph do
        do: OtpChildren.list(clause),
        else: []
   end
+
+  defp chunk_key_type({_callback, type}), do: type
+  defp chunk_key_type(type), do: type
 
   # The struct types a page's client code names, from the state of its walk (see
   # list_page_reach/5).
@@ -3695,12 +3759,12 @@ defmodule Hologram.Compiler.CallGraph do
     )
   end
 
-  # Walks a round from the given entries of the struct types (see list_chunk_entries/2), builds the
-  # modules it asks for, and goes on until a round asks for none. Returns the modules built and what
-  # the last round reached.
+  # Walks a round from the given entries of the struct types and the exception callbacks (see
+  # list_chunk_entries/2 and list_chunk_callback_entries/1), builds the modules it asks for, and goes on
+  # until a round asks for none. Returns the modules built and what the last round reached.
   defp build_chunk_reach_rounds(
          call_graph,
-         entries_by_type,
+         entries_by_key,
          client_protocols,
          build_modules,
          built_modules
@@ -3717,7 +3781,7 @@ defmodule Hologram.Compiler.CallGraph do
         pid,
         &walk_chunk_reach(
           &1,
-          entries_by_type,
+          entries_by_key,
           client_protocols,
           module_info_plt,
           erlang_info_plt,
@@ -3733,7 +3797,7 @@ defmodule Hologram.Compiler.CallGraph do
 
       build_chunk_reach_rounds(
         call_graph,
-        entries_by_type,
+        entries_by_key,
         client_protocols,
         build_modules,
         built_modules ++ frontier_modules
@@ -4682,24 +4746,24 @@ defmodule Hologram.Compiler.CallGraph do
       |> rules_called_by_name(context.by_name_callers)
       |> MapSet.union(page_off_rules)
 
-    mfas_by_type =
+    mfas_by_key =
       list_chunk_mfas_by_type(
         context.call_graph,
-        context.entries_by_type,
+        context.entries_by_key,
         context.client_protocols,
         context.runtime_mfas,
         chunk_off_rules
       )
 
     new_page_off_rules =
-      mfas_by_type
+      mfas_by_key
       |> Map.values()
       |> Enum.concat()
       |> rules_called_by_name(context.by_name_callers)
       |> MapSet.union(page_off_rules)
 
     if new_page_off_rules == page_off_rules do
-      {mfas_by_type, %{chunks: chunk_off_rules, pages: page_off_rules}}
+      {mfas_by_key, %{chunks: chunk_off_rules, pages: page_off_rules}}
     else
       list_chunk_mfas_with_page_off_rules(new_page_off_rules, context)
     end
@@ -4763,6 +4827,61 @@ defmodule Hologram.Compiler.CallGraph do
     end)
   end
 
+  # TODO: think how to avoid this
+  # A component module can be passed as a prop to another component, allowing dynamic usage.
+  # In such cases, when this scenario is identified, it becomes necessary
+  # to include the entire component on the client side.
+  # This is because we lack precise information about which specific component functions will be used.
+  defp list_component_edges(call_graph, module) do
+    if module_flag?(call_graph, module, :component?) do
+      [
+        {module, {module, :__derived__, 0}},
+        {module, {module, :__props__, 0}},
+        {module, {module, :__state__, 0}},
+        {module, {module, :action, 3}},
+        {module, {module, :init, 2}},
+        {module, {module, :template, 0}}
+      ]
+    else
+      []
+    end
+  end
+
+  defp list_ecto_schema_edges(call_graph, module) do
+    if module_flag?(call_graph, module, :ecto_schema?) do
+      [
+        {module, {module, :__changeset__, 0}},
+        {module, {module, :__schema__, 1}},
+        {module, {module, :__schema__, 2}}
+      ]
+    else
+      []
+    end
+  end
+
+  # Exception.message/1 dispatches on the module of the struct it is given, and
+  # raise/1,2 with the module in a variable calls its exception/1, so neither
+  # callback is reachable from a call site - a reached exception module brings
+  # its own. The same goes for the optional blame/2, which Exception.blame/3 calls
+  # when the module exports it.
+  defp list_exception_edges(call_graph, module) do
+    if module_flag?(call_graph, module, :exception?) do
+      blame_edges =
+        if module_flag?(call_graph, module, :blame?) and
+             module not in @exceptions_without_blame_edge,
+           do: [{module, {module, :blame, 2}}],
+           else: []
+
+      [
+        {module, {module, :exception, 1}},
+        {module, {module, :message, 1}}
+        | blame_edges
+      ]
+    else
+      []
+    end
+  end
+
   # The modules prune/2 keeps: those of the vertices the walks reached that need their module built, as
   # the walks ask for them (see frontier/6), those of the walks' entries, which the walks ask for even
   # when the module lacks the function, and the struct types. An Elixir module the module info PLT has
@@ -4770,7 +4889,11 @@ defmodule Hologram.Compiler.CallGraph do
   defp list_live_modules(
          %{module_info_plt: module_info_plt, pausable_execution?: pausable_execution?},
          reach,
-         %{entries_by_type: entries_by_type, reach: chunk_reach}
+         %{
+           entries_by_callback: entries_by_callback,
+           entries_by_type: entries_by_type,
+           reach: chunk_reach
+         }
        ) do
     client_vertices =
       reach.reached_vertices
@@ -4788,7 +4911,10 @@ defmodule Hologram.Compiler.CallGraph do
         &PLT.keys(module_info_plt, &1)
       )
 
-    chunk_entries = Enum.flat_map(entries_by_type, fn {_type, entries} -> entries end)
+    chunk_entries =
+      entries_by_type
+      |> Map.merge(entries_by_callback)
+      |> Enum.flat_map(fn {_key, entries} -> entries end)
 
     [
       client_vertices,
@@ -4824,6 +4950,24 @@ defmodule Hologram.Compiler.CallGraph do
     end)
   end
 
+  # The edges a module gets for what it is, like a page or a struct, whatever its functions call.
+  defp list_module_kind_edges(call_graph, module) do
+    protocol_edges =
+      if module_flag?(call_graph, module, :protocol?),
+        do: list_protocol_edges(call_graph, module),
+        else: []
+
+    Enum.concat([
+      list_page_edges(call_graph, module),
+      list_component_edges(call_graph, module),
+      protocol_edges,
+      list_struct_edges(call_graph, module),
+      list_ecto_schema_edges(call_graph, module),
+      list_exception_edges(call_graph, module),
+      list_otp_edges(call_graph, module)
+    ])
+  end
+
   defp list_modules_reaching_in_graph(graph, target_modules, module_info_plt) do
     # One pass over the vertices rather than a scan per module: the graph holds a vertex per
     # function of the app.
@@ -4852,6 +4996,24 @@ defmodule Hologram.Compiler.CallGraph do
     |> MapSet.union(target_modules)
   end
 
+  # The edges of the module's OTP vertex (see otp_vertex/1), and the one that leads to it from the
+  # module's own vertex.
+  defp list_otp_edges(%{pausable_execution?: false}, _module), do: []
+
+  defp list_otp_edges(%{module_info_plt: module_info_plt}, module) do
+    otp_vertex = otp_vertex(module)
+    otp_callbacks = fact(module_info_plt, module, :otp_callbacks) || []
+
+    module_edges = if otp_callbacks == [], do: [], else: [{module, otp_vertex}]
+
+    child_spec_edges =
+      if flag?(module_info_plt, module, :child_spec?),
+        do: [{otp_vertex, {module, :child_spec, 1}}],
+        else: []
+
+    module_edges ++ otp_callback_edges(otp_vertex, otp_callbacks) ++ child_spec_edges
+  end
+
   # The reflection functions of the given type that the code reached from its entries calls on a module
   # it does not name, when the type is an Ecto schema (see list_chunk_mfas_by_type/4).
   defp list_own_reflection_mfas(type, reached_vertices, module_info_plt) do
@@ -4864,6 +5026,18 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
+  # __params__/0 and __route__/0 functions are needed to build page link href (e.g. in Hologram.UI.Link component).
+  # An error page has no __route__/0.
+  defp list_page_edges(call_graph, module) do
+    params_edge = {module, {module, :__params__, 0}}
+
+    cond do
+      not module_flag?(call_graph, module, :page?) -> []
+      error_page?(module, call_graph.module_info_plt) -> [params_edge]
+      true -> [params_edge, {module, {module, :__route__, 0}}]
+    end
+  end
+
   # The functions that call one of the given functions of :re with a pattern of their own. An anonymous
   # function erlc made of a function that only runs a pattern is not among them either.
   defp list_pattern_makers(call_graph, re_mfas) do
@@ -4872,6 +5046,28 @@ defmodule Hologram.Compiler.CallGraph do
     |> MapSet.reject(fn {module, _function, _arity} = caller ->
       module == :re or enclosing_function(caller) in @pattern_running_mfas
     end)
+  end
+
+  # The edges of the given protocol's functions to its implementations.
+  defp list_protocol_edges(call_graph, module) do
+    funs = protocol_functions(module, call_graph.module_info_plt)
+    impls = Reflection.list_protocol_implementations(module, call_graph.module_info_plt)
+
+    edges =
+      for impl <- impls,
+          {name, arity} <- funs,
+          edge <- [
+            {{module, name, arity}, {impl, :__impl__, 1}},
+            {{module, name, arity}, {impl, name, arity}}
+          ] do
+        edge
+      end
+
+    # impl_for!/1 raises Protocol.UndefinedError, whose message lists what __protocol__(:impls) returns.
+    # No code calls that function on the protocol by its name.
+    undefined_error_edge = {{module, :impl_for!, 1}, {module, :__protocol__, 1}}
+
+    [undefined_error_edge | edges]
   end
 
   # The functions of named modules the given IR calls remotely, with repeats. :erlang.andalso/2 and
@@ -4937,84 +5133,15 @@ defmodule Hologram.Compiler.CallGraph do
     |> Enum.map(&vertex_module/1)
   end
 
-  defp maybe_add_ecto_schema_call_graph_edges(call_graph, module) do
-    if module_flag?(call_graph, module, :ecto_schema?) do
-      add_edges(call_graph, [
-        {module, {module, :__changeset__, 0}},
-        {module, {module, :__schema__, 1}},
-        {module, {module, :__schema__, 2}}
-      ])
-    end
-
-    call_graph
-  end
-
-  defp maybe_add_protocol_call_graph_edges(call_graph, module) do
-    if module_flag?(call_graph, module, :protocol?) do
-      add_protocol_call_graph_edges(call_graph, module)
-    end
-
-    call_graph
-  end
-
-  # Exception.message/1 dispatches on the module of the struct it is given, and
-  # raise/1,2 with the module in a variable calls its exception/1, so neither
-  # callback is reachable from a call site - a reached exception module brings
-  # its own.
-  defp maybe_add_exception_call_graph_edges(call_graph, module) do
-    if module_flag?(call_graph, module, :exception?) do
-      add_edges(call_graph, [
-        {module, {module, :exception, 1}},
-        {module, {module, :message, 1}}
-      ])
-    end
-
-    call_graph
-  end
-
-  # The edges of the module's OTP vertex (see otp_vertex/1), and the one that leads to it from the
-  # module's own vertex.
-  defp maybe_add_otp_call_graph_edges(%{pausable_execution?: false} = call_graph, _module),
-    do: call_graph
-
-  defp maybe_add_otp_call_graph_edges(%{module_info_plt: module_info_plt} = call_graph, module) do
-    otp_vertex = otp_vertex(module)
-    otp_callbacks = fact(module_info_plt, module, :otp_callbacks) || []
-
-    module_edges = if otp_callbacks == [], do: [], else: [{module, otp_vertex}]
-
-    child_spec_edges =
-      if flag?(module_info_plt, module, :child_spec?),
-        do: [{otp_vertex, {module, :child_spec, 1}}],
-        else: []
-
-    add_edges(
-      call_graph,
-      module_edges ++ otp_callback_edges(otp_vertex, otp_callbacks) ++ child_spec_edges
-    )
-  end
-
-  defp maybe_add_struct_call_graph_edges(call_graph, module) do
+  defp list_struct_edges(call_graph, module) do
     if module_flag?(call_graph, module, :struct?) do
-      add_edges(call_graph, [
+      [
         {module, {module, :__struct__, 0}},
         {module, {module, :__struct__, 1}}
-      ])
+      ]
+    else
+      []
     end
-
-    call_graph
-  end
-
-  defp maybe_add_templatable_call_graph_edges(call_graph, module) do
-    if module_flag?(call_graph, module, :page?) do
-      add_page_call_graph_edges(call_graph, module)
-    end
-
-    if module_flag?(call_graph, module, :component?) do
-      add_component_call_graph_edges(call_graph, module)
-    end
-
-    call_graph
   end
 
   defp maybe_put_struct_type(types, module, module_info_plt) do
@@ -5272,24 +5399,6 @@ defmodule Hologram.Compiler.CallGraph do
       MapSet.member?(types, implementation_for(impl, module_info_plt))
   end
 
-  # Records the module as one whose definition is built into the graph (see modules/1).
-  defp put_module(%{pid: pid} = call_graph, module) do
-    Agent.cast(pid, fn state -> %{state | modules: MapSet.put(state.modules, module)} end)
-    call_graph
-  end
-
-  # Records the module as built into the graph, with the edges of its module vertex.
-  defp put_module_with_edges(call_graph, module) do
-    call_graph
-    |> put_module(module)
-    |> maybe_add_templatable_call_graph_edges(module)
-    |> maybe_add_protocol_call_graph_edges(module)
-    |> maybe_add_struct_call_graph_edges(module)
-    |> maybe_add_ecto_schema_call_graph_edges(module)
-    |> maybe_add_exception_call_graph_edges(module)
-    |> maybe_add_otp_call_graph_edges(module)
-  end
-
   defp put_protocol_dispatch_types(types, vertices, module_info_plt) do
     Enum.reduce(vertices, types, fn
       module, acc when is_atom(module) ->
@@ -5352,11 +5461,11 @@ defmodule Hologram.Compiler.CallGraph do
 
   # When modules that are protocol implementations are added or edited, the protocol
   # module itself (e.g. Enumerable) is unchanged and not re-processed by patch. Its
-  # dispatch edges remain stale. This function re-runs add_protocol_call_graph_edges
+  # dispatch edges remain stale. This function adds the edges of list_protocol_edges
   # for each affected protocol so dispatch edges reflect the current set of implementations.
   # A protocol among the added or edited modules is built after the patch, with its edges taken
   # from the same PLT, so it is skipped. Removed modules are excluded because
-  # add_protocol_call_graph_edges auto-creates vertices, which would re-introduce vertices
+  # adding the edges auto-creates vertices, which would re-introduce vertices
   # that remove_module_vertices already cleaned up.
   defp refresh_protocol_dispatch_edges(call_graph, added_or_edited_modules) do
     built_modules = MapSet.new(added_or_edited_modules)
@@ -5366,7 +5475,7 @@ defmodule Hologram.Compiler.CallGraph do
     |> Enum.map(&implemented_protocol(&1, call_graph.module_info_plt))
     |> Enum.uniq()
     |> Enum.reject(&MapSet.member?(built_modules, &1))
-    |> Enum.each(&add_protocol_call_graph_edges(call_graph, &1))
+    |> Enum.each(&add_edges(call_graph, list_protocol_edges(call_graph, &1)))
   end
 
   defp reject_hex_mfas(mfas) do
@@ -5381,6 +5490,18 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   defp reject_server_only_mfas(mfas), do: Enum.reject(mfas, &(&1 in @server_only_mfas))
+
+  # Takes out of each exception callback's MFAs the ones listed for its type.
+  defp reject_type_mfas_of_callbacks(mfas_by_key) do
+    Map.new(mfas_by_key, fn
+      {{_callback, type} = key, mfas} ->
+        type_mfas = MapSet.new(Map.get(mfas_by_key, type, []))
+        {key, Enum.reject(mfas, &MapSet.member?(type_mfas, &1))}
+
+      type_entry ->
+        type_entry
+    end)
+  end
 
   # The graph without the edges that start at a vertex of a module that isn't among the given ones. The
   # vertices stay.
@@ -5421,14 +5542,17 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   defp remove_module_vertices(%{pid: pid} = call_graph, module) do
-    remove_vertices(call_graph, module_vertices(call_graph, module))
+    vertices = module_vertices(call_graph, module)
 
-    # A call, not a cast: it returns once the agent has handled it and the cast above, which the same
-    # process sent before it. patch/2 runs this in tasks, and the messages of different processes have
-    # no guaranteed order, so a cast could reach the agent after what a later step of the patch sends.
     Agent.update(
       pid,
-      fn state -> %{state | modules: MapSet.delete(state.modules, module)} end,
+      fn state ->
+        %{
+          state
+          | graph: Digraph.remove_vertices(state.graph, vertices),
+            modules: MapSet.delete(state.modules, module)
+        }
+      end,
       :infinity
     )
 
@@ -5450,7 +5574,8 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The graph without the vertices that have no edges, except those of the functions the given built
-  # modules define (see defined_functions/2).
+  # modules define (see defined_functions/2). It drops those of the runtime's entries too, which prune/2
+  # adds back.
   defp remove_stray_vertices(graph, built_modules, erlang_info_plt) do
     %{vertices: vertices, outgoing_edges: outgoing_edges, incoming_edges: incoming_edges} = graph
 
@@ -5732,8 +5857,10 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # Replaces the agent's graph with what the function makes of it, keeping the modules and the reach.
+  # It waits for the agent: tasks change the graph too, and the messages of different processes have
+  # no guaranteed order, so a read by another process could reach the agent before a cast.
   defp update_graph(pid, fun) do
-    Agent.cast(pid, fn state -> %{state | graph: fun.(state.graph)} end)
+    Agent.update(pid, fn state -> %{state | graph: fun.(state.graph)} end, :infinity)
   end
 
   # The edges from the given function to the waiting and copy functions (see build_waiting_graph/2). A
@@ -5775,7 +5902,7 @@ defmodule Hologram.Compiler.CallGraph do
   # and those rules open the chunks' own.
   defp walk_chunk_reach(
          %{graph: graph, modules: graph_modules, reach: kept_reach},
-         entries_by_type,
+         entries_by_key,
          client_protocols,
          module_info_plt,
          erlang_info_plt,
@@ -5787,7 +5914,7 @@ defmodule Hologram.Compiler.CallGraph do
       |> Enum.filter(&MapSet.member?(kept_reach.reached_vertices, &1))
 
     client_entries =
-      entries_by_type
+      entries_by_key
       |> Map.values()
       |> Enum.concat()
       |> Enum.concat(by_name_vertices)
@@ -5795,7 +5922,12 @@ defmodule Hologram.Compiler.CallGraph do
     # The walk finds server code of its own, in the components it reaches.
     entries = %{client: client_entries, server: []}
 
-    types = MapSet.new(@built_in_protocol_types ++ Map.keys(entries_by_type))
+    struct_types =
+      entries_by_key
+      |> Map.keys()
+      |> Enum.filter(&is_atom/1)
+
+    types = MapSet.new(@built_in_protocol_types ++ struct_types)
 
     reach =
       empty_reach()

@@ -956,6 +956,30 @@ defmodule Hologram.Compiler.CallGraphTest do
     })
   end
 
+  # reach_modules_with_exception/0 where the exception exports blame/2 too, and its exception/1 and
+  # blame/2 have the given callees.
+  defp reach_modules_with_callbacks(exception_callees, blame_callees) do
+    Map.put(
+      reach_modules_with_exception(),
+      ReachTest.Error,
+      {%{blame?: true, exception?: true, struct?: true},
+       [
+         {:__struct__, 0, []},
+         {:__struct__, 1, []},
+         {:blame, 2, blame_callees},
+         {:exception, 1, [{ReachTest.Error, :__struct__, 0} | exception_callees]},
+         {:message, 1, [{ReachTest.MessageHelper, :fun, 0}]}
+       ]}
+    )
+  end
+
+  # The entries of the types and of the exception callbacks, as the compile task merges them.
+  defp reach_chunk_entries(call_graph) do
+    [ReachTest.Proto]
+    |> list_chunk_entries(call_graph.module_info_plt)
+    |> Map.merge(list_chunk_callback_entries(call_graph.module_info_plt))
+  end
+
   # reach_modules/0 with the part of :io_lib's modules that leads to the pretty printer, and with the
   # page's template calling the given functions besides its own. The pretty printer itself calls the
   # other given functions.
@@ -1121,14 +1145,23 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert Digraph.edges(graph) == [{:vertex_1, :vertex_2}]
   end
 
-  test "add_edges/2", %{empty_call_graph: call_graph} do
-    edges = [{:a, :b}, {:c, :d}]
-    result = add_edges(call_graph, edges)
+  describe "add_edges/2" do
+    test "adds the edges", %{empty_call_graph: call_graph} do
+      edges = [{:a, :b}, {:c, :d}]
+      result = add_edges(call_graph, edges)
 
-    assert result == call_graph
+      assert result == call_graph
 
-    graph = get_graph(call_graph)
-    assert Digraph.sorted_edges(graph) == edges
+      graph = get_graph(call_graph)
+      assert Digraph.sorted_edges(graph) == edges
+    end
+
+    test "waits until the graph holds the edges", %{empty_call_graph: call_graph} do
+      edges = [{:a, :b}, {:c, :d}]
+      assert_waits_for_agent(call_graph, fn -> add_edges(call_graph, edges) end)
+
+      assert sorted_edges(call_graph) == edges
+    end
   end
 
   describe "add_chunk_reflection_mfas/6" do
@@ -1481,6 +1514,12 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   describe "add_non_discoverable_edges/1" do
+    test "adds the runtime's entry functions as vertices", %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      assert Enum.reject(list_runtime_entry_mfas(), &has_vertex?(call_graph, &1)) == []
+    end
+
     test "adds @erlang_mfa_edges to the call graph", %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)
 
@@ -2440,6 +2479,39 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result.client_protocols == MapSet.new([ReachTest.Proto])
     end
 
+    test "builds what only the callbacks of an exception no code names call" do
+      modules =
+        [{ReachTest.Late, :fun, 0}]
+        |> reach_modules_with_callbacks([{ReachTest.PortHelper, :fun, 0}])
+        |> Map.merge(%{
+          ReachTest.Late => {%{}, [{:fun, 0, []}]},
+          ReachTest.PortHelper => {%{}, [{:fun, 0, []}]}
+        })
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.Late in modules(call_graph)
+      refute ReachTest.PortHelper in modules(call_graph)
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      assert ReachTest.Late in result.built_modules
+      assert ReachTest.PortHelper in result.built_modules
+
+      assert result.entries_by_callback == %{
+               {:blame, ReachTest.Error} => [{ReachTest.Error, :blame, 2}],
+               {:exception, ReachTest.Error} => [{ReachTest.Error, :exception, 1}]
+             }
+
+      refute Enum.any?(result.reach.types, &is_tuple/1)
+    end
+
     test "returns the entry vertices of every struct type by type" do
       modules = reach_modules()
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
@@ -2544,6 +2616,15 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {:io_lib, :write1, 4} in from_vertices
       refute {:io_lib, :format, 2} in from_vertices
       assert {:io_lib, :do_format_prompt, 2} in from_vertices
+    end
+
+    test "adds no edge to io_lib from file:format_error/1, which is ported", %{
+      empty_call_graph: call_graph
+    } do
+      build_beam_module(call_graph, :file, CompiledErlang.info(:file, @erlang_js_dir), nil)
+
+      assert has_vertex?(call_graph, {:file, :consult, 1})
+      refute has_edge?(call_graph, {:file, :format_error, 1}, {:io_lib, :format, 2})
     end
 
     test "adds the edges of an Elixir module's functions to the option vertices", %{
@@ -2759,6 +2840,29 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert has_edge?(call_graph, Module45, {Module45, :__struct__, 0})
       assert has_edge?(call_graph, Module45, {Module45, :__struct__, 1})
+    end
+
+    test "waits until the graph holds an Elixir module", %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Module45, @erlang_js_dir)
+
+      assert_waits_for_agent(call_graph, fn ->
+        build_beam_module(call_graph, Module45, info, nil)
+      end)
+
+      assert Module45 in modules(call_graph)
+      assert has_vertex?(call_graph, {Module45, :my_fun_3, 0})
+      assert has_edge?(call_graph, Module45, {Module45, :__struct__, 0})
+      assert has_edge?(call_graph, {Module45, :my_fun_2, 1}, {Module46, :my_fun, 1})
+    end
+
+    test "waits until the graph holds an Erlang module", %{empty_call_graph: call_graph} do
+      info = erlang_info(%{{:run, 0} => [{:lists, :reverse, 1}]})
+
+      assert_waits_for_agent(call_graph, fn ->
+        build_beam_module(call_graph, :my_module, info, nil)
+      end)
+
+      assert has_edge?(call_graph, {:my_module, :run, 0}, {:lists, :reverse, 1})
     end
 
     test "adds no edge to the callback call vertex from a protocol's functions",
@@ -3242,6 +3346,34 @@ defmodule Hologram.Compiler.CallGraphTest do
                {ArgumentError, :exception, 1},
                {ArgumentError, :message, 1}
              ]
+    end
+
+    test "adds the edge of an exception's module vertex to its blame/2", %{
+      empty_call_graph: call_graph
+    } do
+      build_compiled_module(call_graph, ArithmeticError)
+
+      assert module_targets(call_graph, ArithmeticError) == [
+               {ArithmeticError, :__struct__, 0},
+               {ArithmeticError, :__struct__, 1},
+               {ArithmeticError, :blame, 2},
+               {ArithmeticError, :exception, 1},
+               {ArithmeticError, :message, 1}
+             ]
+    end
+
+    test "adds no edge to the blame/2 of the exceptions whose blame/2 the runtime leaves out", %{
+      empty_call_graph: call_graph,
+      module_info_plt: module_info_plt
+    } do
+      for module <- [KeyError, UndefinedFunctionError] do
+        assert %{exception?: true, blame?: true} = PLT.get!(module_info_plt, module)
+
+        build_compiled_module(call_graph, module)
+
+        assert has_edge?(call_graph, module, {module, :exception, 1})
+        refute has_edge?(call_graph, module, {module, :blame, 2})
+      end
     end
 
     test "adds the edges of a protocol's function to its implementations",
@@ -6104,6 +6236,51 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  describe "list_chunk_callback_entries/1" do
+    test "lists exception/1 and blame/2 of an exception that exports both", %{
+      module_info_plt: module_info_plt
+    } do
+      result = list_chunk_callback_entries(module_info_plt)
+
+      assert result[{:blame, KeyError}] == [{KeyError, :blame, 2}]
+      assert result[{:exception, KeyError}] == [{KeyError, :exception, 1}]
+    end
+
+    test "lists exception/1 alone for an exception with no blame/2", %{
+      module_info_plt: module_info_plt
+    } do
+      result = list_chunk_callback_entries(module_info_plt)
+
+      assert result[{:exception, RuntimeError}] == [{RuntimeError, :exception, 1}]
+      refute Map.has_key?(result, {:blame, RuntimeError})
+    end
+
+    test "leaves out the blame/2 of UndefinedFunctionError", %{module_info_plt: module_info_plt} do
+      assert PLT.get!(module_info_plt, UndefinedFunctionError).blame?
+
+      result = list_chunk_callback_entries(module_info_plt)
+
+      assert Map.has_key?(result, {:exception, UndefinedFunctionError})
+      refute Map.has_key?(result, {:blame, UndefinedFunctionError})
+    end
+
+    test "leaves out the exceptions of the Hex build tool" do
+      module_info_plt = PLT.start()
+
+      PLT.put(module_info_plt, Hex.NoSuchError, %{blame?: true, exception?: true, struct?: true})
+
+      assert list_chunk_callback_entries(module_info_plt) == %{}
+    end
+
+    test "leaves out a module that is no exception" do
+      module_info_plt = PLT.start()
+
+      PLT.put(module_info_plt, ReachTest.TypeA, %{blame?: true, exception?: false, struct?: true})
+
+      assert list_chunk_callback_entries(module_info_plt) == %{}
+    end
+  end
+
   describe "list_chunk_entries/2" do
     test "leaves out an implementation for a built-in type" do
       result = list_chunk_entries([Protocol1], module_info_plt_fixture())
@@ -6404,6 +6581,97 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert @pretty_print in result[ReachTest.TypeB]
 
       refute @pretty_print in list_mfas.([@pretty_print | @format_mfas])[ReachTest.TypeB]
+    end
+
+    test "lists what an exception's callbacks call under their own keys, without the type's MFAs",
+         %{
+           client_protocols: client_protocols
+         } do
+      call_graph =
+        [{ReachTest.MessageHelper, :fun, 0}, {ReachTest.ImplHelper, :fun, 0}]
+        |> reach_modules_with_callbacks([{ReachTest.Unreached, :fun, 0}])
+        |> reach_full()
+
+      result =
+        list_chunk_mfas_by_type(
+          call_graph,
+          reach_chunk_entries(call_graph),
+          client_protocols,
+          []
+        )
+
+      assert result[{:exception, ReachTest.Error}] == [
+               {ReachTest.Error, :exception, 1},
+               {ReachTest.ImplHelper, :fun, 0}
+             ]
+
+      assert result[{:blame, ReachTest.Error}] == [
+               {ReachTest.Error, :blame, 2},
+               {ReachTest.Unreached, :fun, 0}
+             ]
+    end
+
+    test "lists the same for the types with the exception callbacks given and without", %{
+      client_protocols: client_protocols
+    } do
+      call_graph =
+        [{ReachTest.ImplHelper, :fun, 0}]
+        |> reach_modules_with_callbacks([{ReachTest.Unreached, :fun, 0}])
+        |> reach_full()
+
+      entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
+
+      with_callbacks =
+        list_chunk_mfas_by_type(
+          call_graph,
+          reach_chunk_entries(call_graph),
+          client_protocols,
+          []
+        )
+
+      assert Map.filter(with_callbacks, fn {key, _mfas} -> is_atom(key) end) ==
+               list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+    end
+
+    test "leaves out an exception's callback whose every MFA the runtime holds", %{
+      client_protocols: client_protocols
+    } do
+      call_graph =
+        []
+        |> reach_modules_with_callbacks([])
+        |> reach_full()
+
+      result =
+        list_chunk_mfas_by_type(
+          call_graph,
+          reach_chunk_entries(call_graph),
+          client_protocols,
+          [{ReachTest.Error, :blame, 2}]
+        )
+
+      assert Map.has_key?(result, {:exception, ReachTest.Error})
+      refute Map.has_key?(result, {:blame, ReachTest.Error})
+    end
+
+    test "leaves out the MFAs the runtime holds from an exception's callback", %{
+      client_protocols: client_protocols
+    } do
+      call_graph =
+        [{ReachTest.ImplHelper, :fun, 0}]
+        |> reach_modules_with_callbacks([])
+        |> reach_full()
+
+      runtime_mfas = [{ReachTest.ImplHelper, :fun, 0}]
+
+      result =
+        list_chunk_mfas_by_type(
+          call_graph,
+          reach_chunk_entries(call_graph),
+          client_protocols,
+          runtime_mfas
+        )
+
+      assert result[{:exception, ReachTest.Error}] == [{ReachTest.Error, :exception, 1}]
     end
 
     test "includes what an exception type's message function calls", %{
@@ -6777,11 +7045,11 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> Map.merge(other_modules)
         |> reach_full(pausable_execution?)
 
-      {mfas_by_type, off_rules} =
+      {mfas_by_key, off_rules} =
         list_chunk_mfas_with_off_rules(
           call_graph,
           [ReachTest.Page],
-          list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt),
+          reach_chunk_entries(call_graph),
           MapSet.new([ReachTest.Proto]),
           runtime_mfas
         )
@@ -6793,7 +7061,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_page_mfas_with_analysis(ReachTest.Page)
 
       %{
-        chunk?: @pretty_print in mfas_by_type[ReachTest.TypeB],
+        chunk?: @pretty_print in mfas_by_key[ReachTest.TypeB],
         chunk_rules: Enum.to_list(off_rules.chunks),
         page?: @pretty_print in page_mfas,
         page_rules: Enum.to_list(off_rules.pages)
@@ -6828,6 +7096,21 @@ defmodule Hologram.Compiler.CallGraphTest do
       modules = %{
         ReachTest.Proto.TypeA => reach_impl(ReachTest.TypeA, [@format_by_name])
       }
+
+      assert list_with_off_rules([page: [@light_format], chunk: [@light_format]], [], modules) ==
+               %{
+                 chunk?: true,
+                 chunk_rules: [:pretty_print],
+                 page?: true,
+                 page_rules: [:pretty_print]
+               }
+    end
+
+    test "a call by name in an exception's callback turns the rule off for the pages and the chunks" do
+      modules =
+        [@format_by_name]
+        |> reach_modules_with_callbacks([])
+        |> Map.take([ReachTest.Error])
 
       assert list_with_off_rules([page: [@light_format], chunk: [@light_format]], [], modules) ==
                %{
@@ -8920,6 +9203,17 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {:lists, :reverse, 1} in result
     end
 
+    # A walk skips an entry the graph has no vertex for, and the client's hand-written code then calls
+    # a function the runtime doesn't have.
+    test "includes every entry except the manually ported Elixir functions", %{
+      bundle_runtime_mfas: result
+    } do
+      assert list_runtime_entry_mfas() -- result == [{IO, :warn, 1}, {Kernel, :inspect, 2}]
+
+      assert {IO, :warn, 1} in manually_ported_elixir_mfas()
+      assert {Kernel, :inspect, 2} in manually_ported_elixir_mfas()
+    end
+
     # A port or the interpreter raises these by name, so no edge reaches the error modules and the
     # app's own code may never name them.
     test "includes the message functions of the errors raised by name", %{
@@ -8930,6 +9224,18 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {Hologram.WriteBatchTooLargeError, :message, 1} in result
       assert {Hologram.MisuseError, :message, 1} in result
       assert {Hologram.WriteError, :message, 1} in result
+    end
+
+    # The runtime names other exceptions too, so a blame/2 that a later Elixir adds to one of them
+    # ships on every page unless it's left out like that of KeyError. The blame/2 of FunctionClauseError
+    # ships as a port, which isn't listed.
+    test "includes the blame/2 of ArithmeticError alone, next to the ported one of FunctionClauseError",
+         %{bundle_runtime_mfas: result} do
+      assert Enum.filter(result, &match?({_module, :blame, 2}, &1)) == [
+               {ArithmeticError, :blame, 2}
+             ]
+
+      assert {FunctionClauseError, :blame, 2} in manually_ported_elixir_mfas()
     end
 
     # Only an app that calls IO.inspect/3, sets a group leader, unregisters a name or prints through
@@ -9488,6 +9794,20 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert load(call_graph_2, dump_path) == :ok
       assert get_graph(call_graph_2) == get_graph(call_graph)
       assert modules(call_graph_2) == MapSet.new([Module9])
+    end
+
+    test "waits until the graph holds the state of the dump", %{
+      dump_path: dump_path,
+      empty_call_graph: call_graph
+    } do
+      call_graph
+      |> add_edge(:vertex_1, :vertex_2)
+      |> dump(dump_path)
+
+      call_graph_2 = start()
+
+      assert assert_waits_for_agent(call_graph_2, fn -> load(call_graph_2, dump_path) end) == :ok
+      assert edges(call_graph_2) == [{:vertex_1, :vertex_2}]
     end
 
     test "loads the entries of the Erlang info PLT with the graph", %{dump_path: dump_path} do
@@ -10755,6 +11075,24 @@ defmodule Hologram.Compiler.CallGraphTest do
                |> MapSet.difference(MapSet.new(dropped_modules))
     end
 
+    test "keeps the modules only the callbacks of an exception need" do
+      modules =
+        [{ReachTest.Late, :fun, 0}]
+        |> reach_modules_with_callbacks([{ReachTest.PortHelper, :fun, 0}])
+        |> Map.merge(%{
+          ReachTest.Late => {%{}, [{:fun, 0, []}]},
+          ReachTest.PortHelper => {%{}, [{:fun, 0, []}]}
+        })
+
+      call_graph = reach_full(modules)
+      dropped_modules = reach_prune(call_graph, modules)
+
+      refute ReachTest.Late in dropped_modules
+      refute ReachTest.PortHelper in dropped_modules
+      assert ReachTest.Late in modules(call_graph)
+      assert ReachTest.PortHelper in modules(call_graph)
+    end
+
     test "drops the modules only an edited function called, with their edges and infos" do
       old_modules =
         []
@@ -10846,6 +11184,22 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_vertex?(call_graph, ReachTest.Late)
       refute has_vertex?(call_graph, {ReachTest.Late, :gone, 0})
       assert has_vertex?(call_graph, {ReachTest.Late, :unused, 0})
+    end
+
+    test "keeps the vertex of a runtime entry without edges" do
+      modules = reach_modules()
+      call_graph = reach_full(modules)
+
+      entry = {:maps, :get, 2}
+      assert entry in list_runtime_entry_mfas()
+
+      add_vertex(call_graph, entry)
+      reach_prune(call_graph, modules)
+
+      edges = edges(call_graph)
+
+      refute Enum.any?(edges, fn {from, to} -> entry in [from, to] end)
+      assert has_vertex?(call_graph, entry)
     end
 
     test "changes nothing on a second run" do
@@ -12569,11 +12923,12 @@ defmodule Hologram.Compiler.CallGraphTest do
          %{ir_plt: ir_plt} do
       assert [fun_def] = find_fun_defs(ir_plt, Date, :new, 3)
 
-      # The call in the clause's body points into Elixir's own source, so its line
-      # depends on the Elixir version - neutralize it before the exact comparison.
+      # The clause and the call in its body point into Elixir's own source, so
+      # their lines depend on the Elixir version - neutralize them before the
+      # exact comparison.
       [call] = fun_def.clause.body.expressions
       body = %{fun_def.clause.body | expressions: [%{call | line: nil}]}
-      fun_def = %{fun_def | clause: %{fun_def.clause | body: body}}
+      fun_def = %{fun_def | clause: %{fun_def.clause | line: nil, body: body}}
 
       assert fun_def == %IR.FunctionDefinition{
                name: :new,
@@ -14381,6 +14736,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                      body: %IR.Block{
                        expressions: [%IR.AtomType{value: Protocol1.Integer}]
                      },
+                     line: 2,
                      blame: %{params: [":target"], guards: []}
                    }
                  }
@@ -14398,6 +14754,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: Integer}]
                  },
+                 line: 2,
                  blame: %{params: [":for"], guards: []}
                }
              }
@@ -14412,6 +14769,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: Protocol1}]
                  },
+                 line: 2,
                  blame: %{params: [":protocol"], guards: []}
                }
              }
@@ -14443,6 +14801,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: Protocol1}]
                  },
+                 line: 2,
                  blame: %{params: [":module"], guards: []}
                }
              }
@@ -14468,6 +14827,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                      }
                    ]
                  },
+                 line: 2,
                  blame: %{params: [":functions"], guards: []}
                }
              }
@@ -14482,6 +14842,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: true}]
                  },
+                 line: 2,
                  blame: %{params: [":consolidated?"], guards: []}
                }
              }
@@ -14508,6 +14869,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                      }
                    ]
                  },
+                 line: 2,
                  blame: %{params: [":impls"], guards: []}
                }
              }
@@ -14557,7 +14919,8 @@ defmodule Hologram.Compiler.CallGraphTest do
                        line: 2
                      }
                    ]
-                 }
+                 },
+                 line: 2
                }
              }
 
@@ -14579,7 +14942,8 @@ defmodule Hologram.Compiler.CallGraphTest do
                    expressions: [
                      %IR.AtomType{value: Protocol1.Integer}
                    ]
-                 }
+                 },
+                 line: 2
                }
              }
 
@@ -14592,7 +14956,8 @@ defmodule Hologram.Compiler.CallGraphTest do
                  guards: [],
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: nil}]
-                 }
+                 },
+                 line: 2
                }
              }
     end
@@ -14740,7 +15105,8 @@ defmodule Hologram.Compiler.CallGraphTest do
                        ]
                      }
                    ]
-                 }
+                 },
+                 line: 2
                }
              }
     end
@@ -14771,6 +15137,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                      %IR.AtomType{value: Module.safe_concat(Protocol1, Struct1)}
                    ]
                  },
+                 line: 2,
                  blame: %{params: [inspect(Struct1)], guards: []}
                }
              }
@@ -14785,6 +15152,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                  body: %IR.Block{
                    expressions: [%IR.AtomType{value: nil}]
                  },
+                 line: 2,
                  # Consolidation gives the catch-all param a context that Macro
                  # walking rejects, so its clause head can't be rendered.
                  blame: nil

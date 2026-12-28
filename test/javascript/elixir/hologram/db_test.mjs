@@ -15,6 +15,7 @@ import {
 
 import Batches from "../../../../assets/js/batches.mjs";
 import HologramBoxedError from "../../../../assets/js/errors/boxed_error.mjs";
+import Inspector from "../../../../assets/js/inspector.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Clock from "../../../../assets/js/clock.mjs";
@@ -23,7 +24,9 @@ import DataLayer from "../../../../assets/js/data_layer.mjs";
 import Deltas from "../../../../assets/js/deltas.mjs";
 import Elixir_Hologram_DB from "../../../../assets/js/elixir/hologram/db.mjs";
 import Elixir_Hologram_Entity from "../../../../assets/js/elixir/hologram/entity.mjs";
-import Elixir_Hologram_Query_Stage from "../../../../assets/js/elixir/hologram/query/stage.mjs";
+import Elixir_Hologram_Query_Stage, {
+  structFromTerm,
+} from "../../../../assets/js/elixir/hologram/query/stage.mjs";
 import {deriveGrantId} from "../../../../assets/js/elixir/hologram/auth.mjs";
 import LocalDatabase from "../../../../assets/js/local_database.mjs";
 import Model from "../../../../assets/js/model.mjs";
@@ -37,6 +40,7 @@ defineRuntimeGlobals();
 // Mirrors what test/elixir/hologram/db_test.exs asks of read/1 and read/2, against the client's
 // own database rather than Postgres. The refusals are the server's, word for word.
 describe("Elixir_Hologram_DB", () => {
+  let originalStructFromQueryTerm;
   let originalSync;
 
   const DOC = "MyApp.Doc";
@@ -120,6 +124,9 @@ describe("Elixir_Hologram_DB", () => {
   });
 
   beforeEach(() => {
+    originalStructFromQueryTerm = Inspector.structFromQueryTerm;
+    Inspector.structFromQueryTerm = structFromTerm;
+
     originalSync = globalThis.Hologram.sync;
 
     globalThis.Hologram.sync = {
@@ -291,6 +298,7 @@ describe("Elixir_Hologram_DB", () => {
   afterEach(() => {
     Batches.reset();
 
+    Inspector.structFromQueryTerm = originalStructFromQueryTerm;
     globalThis.Hologram.sync = originalSync;
   });
 
@@ -767,7 +775,7 @@ describe("Elixir_Hologram_DB", () => {
       assertBoxedError(
         () => create(term),
         "Hologram.MisuseError",
-        `create takes an entity struct, got: ${JSON.stringify(term)}`,
+        'create takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :"==", true}]}',
       );
     });
 
@@ -1680,7 +1688,7 @@ describe("Elixir_Hologram_DB", () => {
       assertBoxedError(
         () => update(term),
         "Hologram.MisuseError",
-        `update takes an entity struct, got: ${JSON.stringify(term)}`,
+        'update takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :"==", true}]}',
       );
     });
 
@@ -3437,7 +3445,7 @@ describe("Elixir_Hologram_DB", () => {
       assertBoxedError(
         () => deleteEntity(term),
         "Hologram.MisuseError",
-        `delete takes an entity struct, got: ${JSON.stringify(term)}`,
+        'delete takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :"==", true}]}',
       );
     });
 
@@ -4852,7 +4860,7 @@ describe("Elixir_Hologram_DB", () => {
       assertBoxedError(
         () => readById(term, Type.bitstring(ID_1)),
         "Hologram.MisuseError",
-        `${JSON.stringify(term)} is not an entity type module - a by-id read takes the entity type, a query term is read with read/1`,
+        '%Hologram.Query{entity: MyApp.Task, filter: [{:done, :"==", true}]} is not an entity type module - a by-id read takes the entity type, a query term is read with read/1',
       );
     });
 

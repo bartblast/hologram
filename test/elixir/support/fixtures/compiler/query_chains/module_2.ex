@@ -8,8 +8,10 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module2 do
   alias Hologram.Query.Stage
   alias Hologram.Test.Fixtures.Entity.Module15, as: Entity15
   alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
+  alias Hologram.Test.Fixtures.Policy.Module33, as: PolicyModule33
 
   prop :predicates, :list
+  prop :relationship, :atom
 
   derived :rows, [Entity2], fn -> filter(Entity2, nonexistent == true) end
 
@@ -114,6 +116,19 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module2 do
     case sort(Entity15, token) do
       query -> sort(query, label)
     end
+  end
+
+  derived :sorted_after_include, [PolicyModule33], fn relationship ->
+    PolicyModule33
+    |> include(^relationship)
+    |> sort(code)
+  end
+
+  derived :sorted_again_after_include, [PolicyModule33], fn relationship ->
+    PolicyModule33
+    |> sort(code)
+    |> include(^relationship)
+    |> sort(public)
   end
 
   @impl Component

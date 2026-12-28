@@ -5,10 +5,10 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
   # label, so that it jumps there instead of calling a BIF that would raise. Building the error a
   # guard drops costs far more than the check.
   #
-  # Every check mirrors the raise condition of the BIF's port in assets/js/erlang/erlang.mjs (or
-  # maps.mjs for map_get/2 and is_map_key/2), so a port that gains a raise path has to update its
-  # check here. FUNCTIONS in :ets._ms_compile/1 (ets.mjs) mirrors the predicates for match specs, so
-  # a port that stops raising on a type has to update both.
+  # Every check mirrors the raise condition of the BIF's port in assets/js/erlang/erlang.mjs, so
+  # a port that gains a raise path has to update its check here. FUNCTIONS in
+  # :ets._ms_compile/1 (ets.mjs) mirrors the predicates for match specs, so a port that stops raising
+  # on a type has to update both.
   #
   # A check is a predicate per argument and, for some BIFs, a relation over the arguments, which
   # comes last, since it reads terms the predicates have checked. A literal argument is checked at
@@ -176,7 +176,7 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
   defp relation_conjuncts(:element, [{:js, index}, {:js, tuple}], context),
     do: {:ok, ["#{index} >= 1 && #{index} <= Type.tupleSize(#{tuple})"], context}
 
-  # The map is a map here. The maps:get/2 port raises badkey exactly when Type.mapGet/2 gives
+  # The map is a map here. The map_get/2 port raises badkey exactly when Type.mapGet/2 gives
   # undefined, which is when Type.mapHas/2 is false.
   defp relation_conjuncts(:map_get, [{:literal, key}, {:literal, map}], context) do
     if Map.has_key?(map, key), do: {:ok, [], context}, else: :always_raises

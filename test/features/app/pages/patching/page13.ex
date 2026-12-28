@@ -76,6 +76,7 @@ defmodule HologramFeatureTests.Patching.Page13 do
   def action(:add_item, _params, component) do
     items = component.state.items
 
+    # credo:disable-for-next-line Credo.Check.Refactor.AppendSingleItem
     put_state(component, :items, items ++ ["item #{length(items) + 1}"])
   end
 

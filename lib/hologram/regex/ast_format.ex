@@ -8,6 +8,17 @@ defmodule Hologram.Regex.AstFormat do
   # WARNING: must write the same text as the client's RegexAstEncoder (regex_ast_encoder.mjs), byte
   # for byte.
 
+  # The version of the text, written into the client's form of an exported regex, so that a client
+  # with another version compiles the source instead of reading the text. Four printable digits.
+  #
+  # Raise it whenever text written before the change would be read wrong or not at all after it, or
+  # the other way round. A new node or enum value counts. A page without the regex compiler can't
+  # import a regex of another version, so whoever raises it decides again whether the engine should
+  # keep a reader for the old one.
+  #
+  # WARNING: must equal the client's RegexAstFormat.VERSION (regex_ast_format.mjs).
+  @version "0001"
+
   @quantifier_modes ["greedy", "lazy", "possessive"]
 
   @anchor_kinds [
@@ -77,6 +88,12 @@ defmodule Hologram.Regex.AstFormat do
     |> encode_node()
     |> IO.iodata_to_binary()
   end
+
+  @doc """
+  Returns the version of the text `encode/1` writes.
+  """
+  @spec version() :: String.t()
+  def version, do: @version
 
   # Encodes a + place: a literal as its one-code-point string, and a concatenation of only
   # literals, other than one of exactly one literal, as their string.

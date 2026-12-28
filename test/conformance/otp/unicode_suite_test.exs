@@ -3,14 +3,14 @@ defmodule Hologram.Conformance.OTP.UnicodeSuiteTest do
 
   test "unicode_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "unicode_SUITE"}, tmp_dir,
+      # error_info calls the functions of unicode by a module name known only at run time.
+      called: [:unicode],
       # ex_binaries_errors_utf32_big and ex_binaries_errors_utf32_little convert several binaries of
       # about 5 to 20 KB, each once for every character in it, which can take longer than the default
       # limit.
       case_timeout: 50_000,
       failing:
         [
-          {"asks for the functions the module exports with module_info/1, which the client doesn't have",
-           [:error_info]},
           {"waits for a message, which a case can't do until it runs in its own process (#2996)",
            [:roundtrips]}
         ] ++

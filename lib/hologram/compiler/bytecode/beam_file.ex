@@ -12,12 +12,14 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
             exports: nil,
             imports: [],
             functions: [],
-            records: []
+            records: [],
+            info: nil
 
   # md5 is the module's MD5 (see read/1), nil for a BeamFile built by hand. lambda_md5s holds the
   # new uniq of each lambda, by name and total arity, whose new uniq isn't that MD5: the ones of a
   # rewritten module that don't run the server's code (see
-  # Hologram.Compiler.CompiledErlang.beam_file/2).
+  # Hologram.Compiler.CompiledErlang.beam_file/2). info is what the module's module_info/0,1 answer
+  # from, nil for a BeamFile built by hand.
   @type t :: %BeamFile{
           module: module,
           md5: binary | nil,
@@ -26,7 +28,8 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
           exports: MapSet.t({atom, arity}),
           imports: [mfa],
           functions: [function_info],
-          records: [record_def]
+          records: [record_def],
+          info: info | nil
         }
 
   # A function in BEAM order: entry is the label calls jump to, fail the func_info label (the
@@ -39,6 +42,18 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
           fail: pos_integer,
           location: location | nil,
           body: [instruction]
+        }
+
+  # The attributes and compile info as the BEAM file has them, unlike the attributes field, which
+  # beam_disasm sorts. The functions come in BEAM order, and so do the exports and the NIFs, which
+  # are the ones the module declares in a -nifs list.
+  @type info :: %{
+          attributes: keyword,
+          compile: keyword,
+          exports: [{atom, arity}],
+          functions: [{atom, arity}],
+          md5: binary,
+          nifs: [{atom, arity}]
         }
 
   @type instruction :: atom | tuple
@@ -67,8 +82,8 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   @record_def_marker 5
 
   @doc """
-  Reads a module's BEAM binary: its name, MD5, attributes, exports, imports, functions and native
-  record definitions.
+  Reads a module's BEAM binary: its name, MD5, attributes, exports, imports, functions, native
+  record definitions and the info its `module_info/0,1` answer from.
 
   Atoms and literals come resolved inside the instructions. Every line instruction comes in
   OTP 29's form, `{:line, [{:location, file, line}]}` or `{:line, []}`, on every OTP version.
@@ -86,8 +101,20 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   def read(binary) do
     case :beam_disasm.file(binary) do
       {:beam_file, module, labeled_exports, attributes, compile_info, code} ->
-        {:ok, {^module, [{:imports, imports}, {~c"Line", line_chunk}, {~c"Recs", recs_chunk}]}} =
-          :beam_lib.chunks(binary, [:imports, ~c"Line", ~c"Recs"], [:allow_missing_chunks])
+        {:ok,
+         {^module,
+          [
+            {:imports, imports},
+            {~c"Attr", attr_chunk},
+            {~c"CInf", cinf_chunk},
+            {~c"Line", line_chunk},
+            {~c"Recs", recs_chunk}
+          ]}} =
+          :beam_lib.chunks(
+            binary,
+            [:imports, ~c"Attr", ~c"CInf", ~c"Line", ~c"Recs"],
+            [:allow_missing_chunks]
+          )
 
         {:ok, {^module, md5}} = :beam_lib.md5(binary)
 
@@ -101,14 +128,17 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
           |> Enum.map(&build_function(&1, line_table))
           |> drop_undeclared_nif_starts()
 
+        exports = MapSet.new(labeled_exports, fn {name, arity, _label} -> {name, arity} end)
+
         %BeamFile{
           module: module,
           md5: md5,
           attributes: attributes,
-          exports: MapSet.new(labeled_exports, fn {name, arity, _label} -> {name, arity} end),
+          exports: exports,
           imports: imports,
           functions: functions,
-          records: read_records(binary, module, recs_chunk)
+          records: read_records(binary, module, recs_chunk),
+          info: build_info(attr_chunk, cinf_chunk, exports, functions, md5)
         }
 
       {:error, source, reason} when source in [:beam_lib, :beam_disasm] ->
@@ -200,6 +230,24 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
       fail: fail,
       location: location,
       body: Enum.map(body, &normalize_line(&1, line_table))
+    }
+  end
+
+  defp build_info(attr_chunk, cinf_chunk, exports, functions, md5) do
+    names = Enum.map(functions, &{&1.name, &1.arity})
+
+    nifs =
+      for %{arity: arity, body: body, name: name} <- functions,
+          :nif_start in body,
+          do: {name, arity}
+
+    %{
+      attributes: decode_term_chunk(attr_chunk),
+      compile: decode_term_chunk(cinf_chunk),
+      exports: Enum.filter(names, &MapSet.member?(exports, &1)),
+      functions: names,
+      md5: md5,
+      nifs: nifs
     }
   end
 
@@ -371,6 +419,13 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
     {item, rest} = decode.(bin)
     decode_repeated(rest, count - 1, decode, [item | acc])
   end
+
+  # A stripped BEAM file has neither an Attr nor a CInf chunk, and a module loaded from it gives [].
+  defp decode_term_chunk(:missing_chunk), do: []
+
+  # The chunks come from the BEAM files the compiler reads, as trusted as the code in them.
+  # sobelow_skip ["Misc.BinToTerm"]
+  defp decode_term_chunk(chunk), do: :erlang.binary_to_term(chunk)
 
   # erlc puts nif_start at the start of each function that load_nif can replace: the ones in the
   # module's -nifs list or, in a module that calls load_nif without such a list, all of them,

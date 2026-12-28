@@ -36,12 +36,20 @@ defmodule Hologram.Regex.NeededCharacterTest do
       assert needed("a+[b]") == "b"
     end
 
-    test "finds nothing in a pattern without an unlimited repeat before the character" do
+    test "counts a limited repeat that can vary in length" do
+      assert needed("a?b") == "b"
+      assert needed("a??b") == "b"
+      assert needed("a{1,9}b") == "b"
+      assert needed("(a?){20}b") == "b"
+      assert needed("(\\w{1,9}){1,9}@") == "@"
+    end
+
+    test "finds nothing in a pattern without a repeat that can vary before the character" do
       assert needed("ab") == nil
       assert needed("ab+") == nil
       assert needed("(?:ab+)+") == nil
-      assert needed("a{1,9}b") == nil
-      assert needed("a?b") == nil
+      assert needed("a{9}b") == nil
+      assert needed("(?:a{2}){3}b") == nil
     end
 
     test "counts a repeat in a part that a match can go without" do

@@ -14,6 +14,7 @@ defmodule Hologram.Regex.Parser do
 
   alias Hologram.Regex.AutoPossessifier
   alias Hologram.Regex.CrlfStarts
+  alias Hologram.Regex.LaterCharacter
   alias Hologram.Regex.LookbehindCaptures
   alias Hologram.Regex.LookbehindLengths
   alias Hologram.Regex.MinimumLength
@@ -178,9 +179,10 @@ defmodule Hologram.Regex.Parser do
   Reads the `:unicode`, `:ucp`, `:never_utf`, `:extended`, `:no_auto_capture`, `:caseless`,
   `:no_start_optimize` and `{:newline, type}` options, in a pattern where PCRE2 can change a match by
   making a repeat possessive also `:dotall`, `:multiline` and `:ungreedy`, in a pattern with a
-  lookbehind also `:multiline` and `:ungreedy`, and when the newline can be CR LF, or in a Unicode
-  pattern with a `\\C`, also `:dotall`, `:dupnames`, `:multiline` and `:ungreedy`. Ignores the others.
-  Returns `:error` when the pattern uses a construct the parser doesn't handle.
+  lookbehind also `:multiline` and `:ungreedy`, in a pattern with a lookahead also `:anchored` and
+  `:multiline`, and when the newline can be CR LF, or in a Unicode pattern with a `\\C` or a UTF verb,
+  also `:dotall`, `:dupnames`, `:multiline` and `:ungreedy`. Ignores the others. Returns `:error` when
+  the pattern uses a construct the parser doesn't handle.
   """
   @spec parse(binary, list) :: {:ok, tuple} | :error
   def parse(source, opts) do
@@ -213,8 +215,10 @@ defmodule Hologram.Regex.Parser do
 
       measured_ast = put_minimum_length(crlf_ast, opts, torn_starts?, end_state)
 
+      # With a UTF verb a global run can step into a character also without \C. With the :unicode option
+      # too no step does that, and then the setting has no effect, but the client's parser can't tell.
       torn_ast =
-        if torn_starts?,
+        if torn_starts? or utf_verb?(start_option_names),
           do: TornStarts.put(measured_ast, opts, settings),
           else: measured_ast
 
@@ -229,7 +233,12 @@ defmodule Hologram.Regex.Parser do
           do: LookbehindCaptures.put(possessified_ast, opts),
           else: possessified_ast
 
-      {:ok, NeededCharacter.put(marked_ast, opts)}
+      final_ast =
+        marked_ast
+        |> NeededCharacter.put(opts)
+        |> LaterCharacter.put(opts, settings)
+
+      {:ok, final_ast}
     end
   catch
     :unsupported -> :error
@@ -257,13 +266,17 @@ defmodule Hologram.Regex.Parser do
 
   # A UTF start option switches byte input to UTF-8, unless the never_utf option forbids it.
   defp unicode_mode(start_option_names, opts) do
-    utf_option? = Enum.any?(start_option_names, &(&1 in ["UTF", "UTF8"]))
+    utf_verb? = utf_verb?(start_option_names)
 
     cond do
       :unicode in opts -> {:ok, true}
-      utf_option? and :never_utf in opts -> :error
-      true -> {:ok, utf_option?}
+      utf_verb? and :never_utf in opts -> :error
+      true -> {:ok, utf_verb?}
     end
+  end
+
+  defp utf_verb?(start_option_names) do
+    Enum.any?(start_option_names, &(&1 in ["UTF", "UTF8"]))
   end
 
   defp chars(source, true) do

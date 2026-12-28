@@ -117,15 +117,13 @@ const Erlang_Maps = {
   // End from_list/1
   // Deps: []
 
-  // The BEAM implements this function with the map_get BIF, so its errors
-  // report the :erlang.map_get/2 identity with erts error_info.
+  // The Erlang compiler turns direct calls of this function into
+  // :erlang.map_get/2, which names itself in its errors. Compiled code gets here
+  // only through a fun or a name known only at run time.
   // Start get/2
   "get/2": (key, map) => {
     if (!Type.isMap(map)) {
-      Interpreter.raiseBifError(["badmap", map], "erlang", "map_get", [
-        key,
-        map,
-      ]);
+      Interpreter.raiseBifError(["badmap", map], "maps", "get", [key, map]);
     }
 
     const value = Type.mapGet(map, key);
@@ -134,20 +132,16 @@ const Erlang_Maps = {
       return value;
     }
 
-    Interpreter.raiseBifError(["badkey", key], "erlang", "map_get", [key, map]);
+    Interpreter.raiseBifError(["badkey", key], "maps", "get", [key, map]);
   },
   // End get/2
   // Deps: []
 
-  // The BEAM implements this function with the is_map_key BIF, so its errors
-  // report the :erlang.is_map_key/2 identity with erts error_info.
+  // Direct calls are turned into :erlang.is_map_key/2, like those of get/2.
   // Start is_key/2
   "is_key/2": (key, map) => {
     if (!Type.isMap(map)) {
-      Interpreter.raiseBifError(["badmap", map], "erlang", "is_map_key", [
-        key,
-        map,
-      ]);
+      Interpreter.raiseBifError(["badmap", map], "maps", "is_key", [key, map]);
     }
 
     return Type.boolean(Type.mapHas(map, key));

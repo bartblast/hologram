@@ -82,6 +82,8 @@ def project do
 end
 ```
 
+`:hologram` must come after Mix's own compilers, because it builds from the modules they compile. Any other order fails the build.
+
 #### 4. Configure Router
 
 Add the Hologram router plug before your Phoenix router plug in your endpoint:
@@ -2896,7 +2898,7 @@ By default, commands are executed on the component that contains them. If the co
 
 The action a command puts with `put_action` runs on the page the command was sent from, never on another one. If the visitor navigates to another page before that action runs, it runs once Back or Forward restores its page. If the action has a delay, the delay starts when the reply arrives and keeps running while the visitor is away. When the page loads fresh instead, like through a link or after a login, the action doesn't run. See the Browser History section of the Navigation documentation for when Hologram restores a page.
 
-A full page load before the reply arrives, like a reload or a link to another site, loses the reply and its action.
+A full page load before the reply arrives, like a reload or a link to another site, loses the reply and its action. If the visitor then comes back to the page with Back or Forward, it loads fresh from the server, unless the browser itself kept the old page in memory and didn't drop the command's request. Safari, for example, drops it. This also applies to a command that puts no action, since the browser can't tell before the reply. The page loses its unsaved state then, like text typed into a form.
 
 Leaving the page doesn't stop the command on the server, so its database writes and broadcasts to other tabs still apply. Its session and cookie changes come to the browser with the reply, so a full page load before the reply arrives can lose them too.
 
@@ -2993,6 +2995,8 @@ Hologram restores a page only under the URL it was left at, query string include
 A restored page also runs the actions it was still waiting for when the visitor left, like one with a delay or one from a command's reply. It gets the results of actions that were awaiting a `Task` too. See the Actions and Commands documentation for the details.
 
 An action that awaits a `Task` can't finish after a full page load, like a reload or a visit to another site. If the visitor left a page during such an action and comes back to it after a full page load, the page loads fresh, unless the browser itself kept the old page in memory. A page with an action that awaits for as long as the page is open, like one that listens for messages in a loop, always loads fresh in that case.
+
+A command's reply can't reach its page after a full page load either. If a page was still waiting for a reply at that point, it loads fresh when the visitor comes back to it, unless the browser itself kept the old page in memory and didn't drop the command's request. This also applies to a command that puts no action, and the page loses its unsaved state.
 
 After a login or a logout, Back and forward don't restore a page left before it. The page renders the way a fresh visit would, so its middleware runs, and a page whose middleware requires a login redirects.
 
@@ -4829,6 +4833,8 @@ Hologram.Realtime.unsubscribe_all({:user, 7}, {:room, 42})
 
 These calls act on the instances that are connected right now.
 
+The user id has to have the type the user is logged in with, since `7` and `"7"` are two different users. An id that comes from a form field or a background job's arguments is often a string, so convert it first, for example with `String.to_integer/1`. A user id that isn't a UTF-8 string or an integer raises `Hologram.MisuseError`. With `nil`, the id of a visitor who isn't logged in, the call does nothing.
+
 A subscription made with `subscribe` while a tab is moving to another page carries over to that page, also when the move goes through a redirect. One that had already reached the tab when it started moving goes away with the page it was on, unless the next page declares it too.
 
 The `"page"` cid means whichever page the tab shows, so a subscription that carries over sends its broadcasts to the next page. Give every page that can be the next one an action for them.
@@ -6256,7 +6262,9 @@ Task |> filter(^available)
 
 #### Build-Time Checks
 
-A query written in browser code in one piece, starting from an entity type module and piped through its stages, is checked when the app builds. An unknown field, a value that doesn't fit its type or a path through a to-many relationship fails the build at the line it's on. Pinned values don't stop the check, since it only needs their place in the query, not their value.
+A query written in browser code in one piece, starting from an entity type module and piped through its stages, is checked when the app builds. An unknown field, a value that doesn't fit its type or a path through a to-many relationship fails the build at the line it's on. Pinned values don't stop the check, since it only needs their place in the query, not their value. A range with pinned ends, like `estimate in ^low..^high`, still fails the build on an attribute that isn't an integer. What an include pins is checked when the query runs, and the build checks the rest of the query.
+
+The build also checks a query that browser code reads from a module attribute, along with any stages called on it.
 
 Server code, and queries assembled from variables, helper functions or data, are checked when they run, and a mistake raises `Hologram.MisuseError`. A wrong form, like an atom where a field name goes, fails the build wherever the query is.
 
@@ -6273,7 +6281,7 @@ Task
 
 The index covers the sort only when the query limits its rows, like `take` does here. Queries share an index when one can serve them all.
 
-A query is found when it's written in one piece, as one call or one pipe, starting from an entity type module, an alias of one, `__MODULE__` or a module attribute holding one. A query only the browser reads counts too, since the server reads the same entities to send them. Indexes are built in the background after a deploy, so they never hold up a start, and an index no query needs any more is dropped.
+A query is found when it's written in one piece, as one call or one pipe, starting from an entity type module, an alias of one, `__MODULE__` or a module attribute holding one. It's also found when your code reads it from a module attribute, with or without more stages called on it. A query only the browser reads counts too, since the server reads the same entities to send them. Indexes are built in the background after a deploy, so they never hold up a start, and an index no query needs any more is dropped.
 
 A query assembled from variables and functions, or filtered by a pinned predicate list, isn't found yet, so it gets only the indexes its entity type needs anyway. Write the queries an app runs often in one piece.
 
@@ -10132,7 +10140,7 @@ To report a security vulnerability in Hologram, see the Reporting Vulnerabilitie
 
 The compiler builds one runtime bundle, which every page loads, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, another holds the regex compiler, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
 
-The compiler writes the bundles to Hologram's build dir, `_build/<env>/lib/hologram/priv/static`, so each build environment has its own. `Hologram.Router` serves them under `/hologram/`, and sends a gzip copy to browsers that accept one. A bundle's file name carries a hash of its content, so the browser downloads each bundle once and then uses its cached copy.
+The compiler writes the bundles to Hologram's build dir, `_build/<env>/lib/hologram/priv/static`, so each build environment has its own. `Hologram.Router` serves them under `/hologram/`, and sends a gzip copy to browsers that accept one. A bundle's file name carries a hash of its content, so the browser downloads each bundle once and then uses its cached copy. `mix clean` removes the bundles with the rest of Hologram's build, in every environment even when you pass `--only`, so Hologram's next compile is a full one. In `dev` and `test`, that's the next one with `HOLOGRAM_START=1` set, like when you run `mix holo`.
 
 #### The Data Model Bundle
 
@@ -10168,6 +10176,10 @@ Before the server sends a value to the browser, it checks which struct types the
 Where a struct comes from makes no difference. One read from the database or received from another process loads its chunks the same way as one built in `init/3`.
 
 A module atom counts too. When `init/3` puts `type: User` into the state, or a command sends it in an action's params, the browser loads `User`'s chunks, so `struct(type, name: "Ada")` in an action works. A module the client builds itself from a string, with `String.to_existing_atom/1` or `Module.concat/2`, loads nothing.
+
+An exception struct the server sent can be raised again with `raise error`, and `Exception.blame/3` runs its `blame/2`. To let client code build a new exception, send the module. When `init/3` puts `error_type: PaymentError` into the state, `raise error_type, code: 42` in an action works, because the browser loads the module's `exception/1` too. A struct alone doesn't bring `exception/1`, so `raise error.__struct__, code: 42` fails unless the server also sent the module or the page's client code names it.
+
+An exception that client code names brings its `exception/1` and `blame/2` with that code. `KeyError` is different, since its `blame/2` would make the runtime bundle larger for every page. `Exception.blame/3` adds the "did you mean" hint to a `KeyError` only after the server sent one to the browser. From then on, it does so on every page the user navigates to, until the next full page load. It never adds hints to an `UndefinedFunctionError`, whose `blame/2` can't run in the browser.
 
 A struct that client code builds never passes through the server. A page therefore preloads the chunks of the struct types its own client code names, in its template or in its actions. Every page also preloads the chunks of the few struct types the runtime bundle's own code builds, like `Range` and `MapSet`.
 
@@ -10230,7 +10242,7 @@ Calls in library code count too. `Ecto.Changeset.cast/4` calls `__changeset__/0`
 
 A page's own bundle also holds these functions for the schemas that its client code, `init/3` or commands name, when the page's client code, or the runtime every page loads, can make the call. So the call also works on such a schema when the client builds its module from a string, which loads no chunks. For the page's bundle, a call on a function's parameter counts only when some caller can pass that parameter something other than a module written in the code. A caller that holds the function's module in a variable, like `helper.build(schema)`, counts too. A caller that knows the function's name only at runtime, like `apply(helper, name, [schema])`, does not.
 
-A call in a struct type's protocol implementation counts when client code or the runtime calls the protocol. For example, a page can print a struct it gets, so a `schema.__changeset__()` in the struct's `String.Chars` implementation counts. A call in an exception's `message/1` counts when the client code of some page calls `Exception.message/1`, directly or through a function like `Exception.format_banner/3`. It does not count when pages only re-raise the exception, or when only a struct's protocol implementation calls `Exception.message/1`.
+A call in a struct type's protocol implementation counts when client code or the runtime calls the protocol. For example, a page can print a struct it gets, so a `schema.__changeset__()` in the struct's `String.Chars` implementation counts. A call in an exception's `message/1` counts when the client code of some page calls `Exception.message/1`, directly or through a function like `Exception.format_banner/3`. It does not count when pages only re-raise the exception, or when only a struct's protocol implementation calls `Exception.message/1`. A call in an exception's `exception/1` or `blame/2` counts when client code names the exception. It does not count when only the server names it, so if `raise error_type, schema: User` needs `schema.__schema__(:fields)` there, name the exception in client code too.
 
 For the schemas' chunks, this covers every struct type and exception that your app defines, the other apps of an umbrella included, whether or not any code names it. All the code that the implementation or `message/1` reaches counts, Ecto's included: if your exception's `message/1` calls `Ecto.Changeset.cast/4`, that counts as a call of `__changeset__/0`.
 
@@ -10247,7 +10259,29 @@ notify(%SomeLib.Error{schema: User})
 
 If nothing else ships the reflection function, a call in the struct's protocol implementation then raises an `UndefinedFunctionError` on the client. For an exception, `Exception.message/1` returns a fallback text that starts with "got UndefinedFunctionError" instead of the message. To fix it, name the type in the function that broadcasts, or call the reflection function on a module held in a variable somewhere in client code.
 
-A call through `apply/3` with a function name known only at runtime is not detected, as for any other function, so a reflection function reached only that way is not bundled and the call raises an `UndefinedFunctionError` on the client, whose message says why. Name the function in the call, or reference it anywhere in client-reachable code.
+A call through `apply/3` with a function name known only at runtime is not detected, as for any other function, so a reflection function reached only that way is not bundled and the call raises an `UndefinedFunctionError` on the client. If nothing rescues the error, the error report in the browser says why. A rescued error has only the server's message, which says that the function is undefined or private. Name the function in the call, or reference it anywhere in client-reachable code.
+
+##### Module Info
+
+`module_info/0` and `module_info/1` work in the browser when the call names the module. So does `__info__/1`, also with the keys that read the same data, `:attributes`, `:compile` and `:md5`:
+
+```elixir
+MyApp.Math.module_info(:exports)
+MyApp.Math.__info__(:attributes)
+```
+
+The browser gets a module's info only when client code asks for it. It then gets every item, not only the one the code reads, and anyone who can open your app can read them. They include the names of the module's private functions and the attributes that your app or a library registers with `persist: true`.
+
+The answers are the server's, with these differences:
+
+- `:compile` has only the compiler's `version`, so the source path and the compiler options stay on the server. In a release, the server gives `[]` for `:compile`, since `mix release` strips the modules by default. The browser still gives the version there
+- `:attributes` leaves out `:external_resource`, which holds paths, and Hologram's own attributes. It also leaves out an attribute that holds a pid, a port, a reference or an anonymous function
+- `:nifs` lists the functions in the module's `-nifs` attribute, and is empty for a module without one. The server lists the functions that the loaded C library defines
+- `:exports` can come in another order. The server's order isn't fixed either, so sort the list before you compare it
+
+A persisted attribute can hold a copy of an entity struct, of an entity attribute's options or of an access rule. Hologram hides the server-only values in it, and the values the rule compares with, as it does in the module's functions. It doesn't recognize a value on its own, like a server-only default copied out of its struct or options, so that one reaches the browser. The data model bundle still has the access rules, so don't write a secret into one.
+
+A call on a module the code does not name, like `mod.module_info(:exports)`, doesn't bring the info to the browser. It works only when other client code on the page calls the same function on that module by name, like `MyApp.Math.module_info(:exports)`. For `module_info/1`, a named `__info__/1` call with one of the three keys above counts too. Otherwise it raises an `UndefinedFunctionError`. If the browser has the module and nothing rescues the error, the error report in the browser says how to write the call. A rescued error has only the server's message, which says that the function is undefined or private.
 
 #### Dynamic Components
 
@@ -10343,7 +10377,7 @@ Under its message, `IO.warn` shows the location or stacktrace you give it, or wi
 
 Each line you finish with a newline shows up right away. An unfinished one, like the text of `IO.write("Loading")`, waits a moment for the rest, so several `IO.write` calls in a row can make up one line. Colors from `IO.ANSI` and `dbg` show as console styles in every browser.
 
-There's no input to read in the browser, so `IO.gets` and `IO.read` return `:eof`. `inspect`, `IO.inspect` and `dbg` take the same options there as on the server, except `syntax_colors`, `inspect_fun` and `safe`, which do nothing in the browser. Structs other than ranges print as plain maps.
+There's no input to read in the browser, so `IO.gets` and `IO.read` return `:eof`. `inspect`, `IO.inspect` and `dbg` take the same options there as on the server, except `syntax_colors`, `inspect_fun` and `safe`, which do nothing in the browser. Structs other than ranges and queries print as plain maps.
 
 ### Features
 

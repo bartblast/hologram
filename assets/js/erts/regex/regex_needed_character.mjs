@@ -8,8 +8,9 @@ import {ERTS} from "./regex_deps.mjs";
 // {codePoint, isCaseless}, or null when there is none, or when knowing it wouldn't
 // save work or could skip a match.
 //
-// Only a character after an unlimited repeat counts, since without one a search that
-// finds nothing ends soon anyway. A call counts as such a repeat.
+// Only a character after a repeat that can vary in length counts, like a+, a? or
+// a{1,9}, since without one a search that finds nothing usually ends soon anyway. A
+// call counts as such a repeat.
 function neededCharacter(ast, opts) {
   let hasRepeat = false;
   let isOff = opts.no_start_optimize === true;
@@ -83,7 +84,7 @@ function neededCharacter(ast, opts) {
 
       case "quantifier":
         visit(node.item, isCaseless, isRequired && node.min > 0);
-        hasRepeat ||= node.max === null;
+        hasRepeat ||= node.max !== node.min;
         break;
 
       // After \C a literal can match one byte of a character
@@ -115,7 +116,12 @@ function neededCharacter(ast, opts) {
 // Returns the given tree, with a start option in front that holds the last character
 // that every match has, when knowing it can save work. The engine then doesn't search
 // a text that has no such character, which for \w+@ would take time quadratic to the
-// text's length. It's PCRE2's required code unit, one of its start optimizations.
+// text's length.
+//
+// It's like PCRE2's required code unit, one of its start optimizations. But PCRE2 keeps
+// none for a caseless character above U+007F in UTF mode, or a caseless k or s in UTF
+// mode or with :ucp, so where the engine finds no match there, the server can give a
+// match limit error.
 //
 // It's worked out here so that the engine, which more pages download, only reads it.
 // The option's name tells whether the case variants count too. The engine adds them,

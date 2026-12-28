@@ -18,12 +18,18 @@ config :hologram_sync_benchmark, HologramSyncBenchmarkWeb.Endpoint,
   server: false,
   url: [host: "localhost"]
 
+# BENCH_PG_PORT points the benchmark at another Postgres server, for a run on one of its own, as the
+# lock case wants.
+postgres_port =
+  "BENCH_PG_PORT"
+  |> System.get_env("5432")
+  |> String.to_integer()
+
 # Named outright: the default name follows the env, and the server node runs as :test while the
 # driver runs as :dev. The pool keeps Hologram's default size, 10, as an app that doesn't set one.
-# BENCH_PG_PORT points it at a Postgres server of its own, which the backlog case needs.
 config :hologram, :database,
   database: "hologram_sync_benchmark",
-  port: String.to_integer(System.get_env("BENCH_PG_PORT", "5432"))
+  port: postgres_port
 
 config :logger, level: :warning
 

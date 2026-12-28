@@ -3,9 +3,9 @@ defmodule Hologram.Conformance.OTP.MapsSuiteTest do
 
   test "maps_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "maps_SUITE"}, tmp_dir,
+      # error_info calls the functions of maps by a module name known only at run time.
+      called: [:maps],
       failing: [
-        {"asks for the functions the module exports with module_info/1, which the client doesn't " <>
-           "have yet (#2973)", [:error_info]},
         {"wait for a message, which a case can't do until it runs in its own process (#2996)",
          [
            :t_from_keys_check_trapping,

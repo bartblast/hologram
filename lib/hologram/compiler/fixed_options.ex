@@ -183,6 +183,8 @@ defmodule Hologram.Compiler.FixedOptions do
 
   # Library functions whose calls by name, and the rules' modules they name, are no sign:
   #
+  #   * Ecto.Type.format/1 calls format/1 of the module of a parameterized type. The exception/1 of
+  #     Ecto.CastError calls it, so each app with Ecto has it in a chunk.
   #   * file:write/2 and file_io_server:put_chars/3 call the module of a #file_descriptor{} record,
   #     which is a module with file operations, like raw_file_io.
   #   * The other functions of file_io_server, the process of a file device, run the function an io
@@ -190,6 +192,7 @@ defmodule Hologram.Compiler.FixedOptions do
   #     checked for the format themselves, or from code that names io_lib in it, which is a sign of
   #     its own. The io_lib they name is only for io_lib:get_until/4, which isn't guarded.
   @safe_by_name_callers [
+    {Ecto.Type, :format, 1},
     {:file, :write, 2},
     {:file_io_server, :get_chars_apply, 7},
     {:file_io_server, :get_chars_empty, 6},

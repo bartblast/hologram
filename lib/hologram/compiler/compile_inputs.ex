@@ -6,12 +6,13 @@ defmodule Hologram.Compiler.CompileInputs do
   types named by an Elixir-compiled module whose JS is built from its BEAM file: their server-only
   attributes are part of that module's digest. The struct types such a module names are recorded next
   to its digest, so that the digest is worked out again without searching the module's debug info for
-  them. So are the MD5 and the stamp of its BEAM file, so that the file is read only when it may have
-  changed.
+  them. So are the MD5 of its BEAM file's content and the file's stamp, so that the file is read only
+  when it may have changed.
 
   For the modules: the Elixir compile manifest of every loaded application that has one, digested.
-  The Elixir compiler rewrites an application's manifest whenever it compiles a module of it and
-  leaves it alone otherwise. For the Erlang modules the call graph reaches, which no manifest
+  The Elixir compiler changes what an application's manifest holds whenever it compiles a module of
+  it. When it compiles none, it can still write the manifest again, which the digest allows for (see
+  `list_manifest_digests/1`). For the Erlang modules the call graph reaches, which no manifest
   tells about: the digest of each (see `Hologram.Compiler.CompiledErlang.digest/4`), as the compile
   built the graph from it. For the JavaScript a bundle inlines: every file and fingerprint pair
   the served bundles recorded for the files esbuild read (see `Hologram.Compiler.bundle/4`), so that
@@ -33,6 +34,9 @@ defmodule Hologram.Compiler.CompileInputs do
   # an upgrade of Hologram: a VM still running the old code can compile after the new code was built,
   # and then records the new manifest with entries of the old shape.
   @dump_version 4
+
+  # The version of the manifests Elixir 1.20 writes (see manifest_content/1).
+  @elixir_1_20_manifest_version 35
 
   @type t :: %{
           bundle_inputs: map,
@@ -81,13 +85,18 @@ defmodule Hologram.Compiler.CompileInputs do
   Digests the Elixir compile manifest of every loaded application that has one in the given build
   lib dir, in application name order. Content rather than mtime: the compile task touches the
   umbrella apps' manifests after every run (see `Mix.Tasks.Compile.Hologram`).
+
+  The digest is taken of the decoded manifest, because Elixir writes it in an order that depends on
+  when the VM created the atoms, so when it writes a manifest again, only the bytes can change. The
+  protocols and implementations that Elixir 1.20 lists at the end of a manifest don't count, they can
+  change when no module is compiled. A file that can't be decoded is digested by its bytes.
   """
   @spec list_manifest_digests(String.t()) :: [{atom, non_neg_integer}]
   def list_manifest_digests(build_lib_dir) do
     for app <- Enum.sort(Reflection.list_loaded_otp_apps()),
         path = Path.join([build_lib_dir, Atom.to_string(app), ".mix", "compile.elixir"]),
         {:ok, content} <- [File.read(path)] do
-      {app, :erlang.phash2(content)}
+      {app, digest_manifest(content)}
     end
   end
 
@@ -133,10 +142,32 @@ defmodule Hologram.Compiler.CompileInputs do
       )
   end
 
+  defp digest_manifest(binary) do
+    binary
+    |> SerializationUtils.deserialize(true)
+    |> manifest_content()
+    |> :erlang.phash2()
+  rescue
+    ArgumentError -> :erlang.phash2(binary)
+  end
+
   defp list_static_files(static_dir) do
     case File.ls(static_dir) do
       {:ok, file_names} -> Enum.sort(file_names)
       {:error, _reason} -> []
     end
   end
+
+  # What counts of a decoded manifest. The last field of an Elixir 1.20 one lists the protocols and
+  # implementations of the application and of the path deps compiled since its last manifest, so it
+  # changes on a run that compiles nothing. It's built from the module lists of the same manifests,
+  # which are digested (see protocols_and_impls_from_modules/2 and stale_local_deps/5 in
+  # Mix.Compilers.Elixir). A manifest of any other version counts whole, its last field can be another
+  # one.
+  defp manifest_content(manifest)
+       when tuple_size(manifest) == 11 and elem(manifest, 0) == @elixir_1_20_manifest_version do
+    Tuple.delete_at(manifest, 10)
+  end
+
+  defp manifest_content(manifest), do: manifest
 end

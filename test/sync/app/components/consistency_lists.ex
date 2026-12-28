@@ -11,6 +11,8 @@ defmodule HologramSyncTests.Components.ConsistencyLists do
   alias HologramSyncTests.Entities.Tag
   alias HologramSyncTests.Entities.User
 
+  prop :current_user, User, from_context: {Hologram, :user}
+
   # A list per entity type, each giving the build a query over it, which is what makes sync send
   # the type: the simulated clients read the sync stream rather than the rendered page, and hold
   # every type the test checks. A card's tags and a tag's cards are included, so their rows travel
@@ -36,12 +38,17 @@ defmodule HologramSyncTests.Components.ConsistencyLists do
 
   derived :users, [User], fn -> sort(User, name) end
 
+  # The check ships to the browser, so the build checks permissions there: sync sends role grants, and
+  # the server's verdicts beside the rows.
   def template do
     ~HOLO"""
     <p>
       {length(@boards)} boards, {length(@cards)} cards, {length(@notices)} notices,
       {length(@notice_blocks)} notice blocks, {length(@spaces)} spaces,
       {length(@space_members)} space members, {length(@tags)} tags, {length(@users)} users
+    </p>
+    <p>
+      {Enum.count(@boards, &can?(@current_user, :rename, &1))} boards the user may rename
     </p>
     """
   end
