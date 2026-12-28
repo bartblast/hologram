@@ -3971,10 +3971,6 @@ defmodule Mix.Tasks.Compile.Hologram do
 
         try do
           fun.()
-        catch
-          kind, reason ->
-            maybe_remove_file(lock_path)
-            :erlang.raise(kind, reason, __STACKTRACE__)
         after
           maybe_remove_file(lock_path)
         end
