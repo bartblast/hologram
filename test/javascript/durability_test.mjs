@@ -1064,13 +1064,13 @@ describe("Durability", () => {
       }
 
       assert.equal(Durability.mode, "memory");
-      assert.isTrue(Replica.awaitingMint);
+      assert.isTrue(Replica.awaitingOwn);
     });
 
     it("asks for no identity when the store opens", async () => {
       await Durability.open();
 
-      assert.isFalse(Replica.awaitingMint);
+      assert.isFalse(Replica.awaitingOwn);
     });
 
     // A bundle carrying another store layout, speaking another protocol or on another model, must
@@ -1381,7 +1381,7 @@ describe("Durability", () => {
       await Durability.open();
 
       assert.equal(Durability.mode, "memory");
-      assert.isTrue(Replica.awaitingMint);
+      assert.isTrue(Replica.awaitingOwn);
     });
 
     it("stays held after the time to wait for it has passed", async () => {
@@ -2509,7 +2509,7 @@ describe("Durability", () => {
       Durability.detach();
       await loading;
 
-      assert.isTrue(Replica.awaitingMint);
+      assert.isTrue(Replica.awaitingOwn);
     });
 
     it("asks for an identity when the store is taken for a new version while it is being read", async () => {
@@ -2524,7 +2524,7 @@ describe("Durability", () => {
       await loading;
 
       assert.equal(Durability.mode, "memory");
-      assert.isTrue(Replica.awaitingMint);
+      assert.isTrue(Replica.awaitingOwn);
     });
 
     it("asks for an identity when the store is taken for a new version after the read", async () => {
@@ -2540,7 +2540,7 @@ describe("Durability", () => {
       db.close();
 
       assert.equal(Durability.mode, "memory");
-      assert.isTrue(Replica.awaitingMint);
+      assert.isTrue(Replica.awaitingOwn);
     });
 
     it("asks for no identity when a write fails after a read that found one", async () => {
@@ -2554,7 +2554,7 @@ describe("Durability", () => {
       Durability.restore(true);
 
       assert.equal(Durability.mode, "memory");
-      assert.isFalse(Replica.awaitingMint);
+      assert.isFalse(Replica.awaitingOwn);
     });
 
     it("asks for an identity when a write fails after a read that found none", async () => {
@@ -2567,7 +2567,7 @@ describe("Durability", () => {
       Durability.restore(true);
 
       assert.equal(Durability.mode, "memory");
-      assert.isTrue(Replica.awaitingMint);
+      assert.isTrue(Replica.awaitingOwn);
     });
 
     it("asks for no identity when the store goes after the restore", async () => {
@@ -2577,7 +2577,7 @@ describe("Durability", () => {
 
       Durability.detach();
 
-      assert.isFalse(Replica.awaitingMint);
+      assert.isFalse(Replica.awaitingOwn);
     });
 
     it("asks the server for an identity when the store can't be read", async () => {
@@ -2590,7 +2590,7 @@ describe("Durability", () => {
       await Durability.load();
 
       assert.equal(Durability.mode, "memory");
-      assert.isTrue(Replica.awaitingMint);
+      assert.isTrue(Replica.awaitingOwn);
     });
 
     it("counts the stored batches", async () => {

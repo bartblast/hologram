@@ -229,7 +229,7 @@ describe("Sse", () => {
       sinon.stub(MountedPage, "module").returns(null);
 
       Replica.offer({id: "replica-page", token: "token-page"});
-      Replica.requestMint();
+      Replica.requestOwn();
       Replica.refuseMint();
 
       Sse.eventSource = mockEventSource;
@@ -505,7 +505,7 @@ describe("Sse", () => {
     it("asks for an identity while the tab is waiting for one", () => {
       setDataLayer();
       Replica.adopt({id: "replica-held", token: "token-held"});
-      Replica.requestMint();
+      Replica.requestOwn();
 
       const payload = Sse.buildHandshakePayload();
 
@@ -1856,22 +1856,58 @@ describe("Sse", () => {
       });
 
       it("is taken before the stream is greeted", async () => {
-        Replica.requestMint();
+        Replica.requestOwn();
         stubHandshakeResponse({replica: minted});
 
         await Sse.connect();
 
         assert.equal(greetedWith, "replica-minted");
-        assert.isFalse(Replica.awaitingMint);
+        assert.isFalse(Replica.awaitingOwn);
       });
 
       // A proxy can block the stream while writes still get through, so it can't wait for onopen.
       it("wakes the sender before the stream has opened", async () => {
-        Replica.requestMint();
+        Replica.requestOwn();
         stubHandshakeResponse({replica: minted});
 
         await Sse.connect();
 
+        sinon.assert.calledOnce(flush);
+      });
+
+      // Every handshake brings a pair minted for the session. The tab waits no longer by the time
+      // the answer to the pair it showed is read, so that one is passed over.
+      it("is the session's, taken before the stream is greeted, with one wake of the sender", async () => {
+        Replica.requestOwn();
+
+        stubHandshakeResponse({
+          replica: minted,
+          sessionReplica: {id: "replica-session", token: "token-session"},
+        });
+
+        await Sse.connect();
+
+        assert.equal(greetedWith, "replica-session");
+        assert.equal(Replica.id, "replica-session");
+        assert.isFalse(Replica.awaitingOwn);
+        sinon.assert.calledOnce(globalThis.EventSource);
+        sinon.assert.calledOnce(flush);
+      });
+
+      // The pair shown can be from a session that has ended.
+      it("is the session's when the server refuses the pair shown", async () => {
+        Replica.requestOwn();
+
+        stubHandshakeResponse({
+          replicaRefused: true,
+          sessionReplica: {id: "replica-session", token: "token-session"},
+        });
+
+        await Sse.connect();
+
+        assert.equal(greetedWith, "replica-session");
+        assert.isFalse(Replica.withoutIdentity());
+        sinon.assert.calledOnce(globalThis.EventSource);
         sinon.assert.calledOnce(flush);
       });
 
@@ -1885,7 +1921,7 @@ describe("Sse", () => {
       });
 
       it("is not taken by a connect the page has left", async () => {
-        Replica.requestMint();
+        Replica.requestOwn();
         stubHandshakeResponse({replica: minted});
 
         const connecting = Sse.connect();
@@ -1894,18 +1930,18 @@ describe("Sse", () => {
         await connecting;
 
         assert.equal(Replica.id, "replica-page");
-        assert.isTrue(Replica.awaitingMint);
+        assert.isTrue(Replica.awaitingOwn);
       });
 
       // The server won't mint for this tab's owner, and asking again would get the same answer.
       it("opens the stream and stops asking when the server refuses", async () => {
-        Replica.requestMint();
+        Replica.requestOwn();
         stubHandshakeResponse({replicaRefused: true});
 
         await Sse.connect();
 
         sinon.assert.calledOnce(globalThis.EventSource);
-        assert.isFalse(Replica.awaitingMint);
+        assert.isFalse(Replica.awaitingOwn);
         assert.isTrue(Replica.mintRefused);
         assert.equal(Replica.id, "replica-page");
         sinon.assert.notCalled(flush);
@@ -1918,14 +1954,14 @@ describe("Sse", () => {
         });
 
         Replica.adopt({id: "replica-stored", token: "token-stored"});
-        Replica.requestMint();
+        Replica.requestOwn();
         stubHandshakeResponse({replicaRefused: true});
 
         await Sse.connect();
 
         sinon.assert.notCalled(globalThis.EventSource);
         assert.equal(Replica.id, "replica-page");
-        assert.isTrue(Replica.awaitingMint);
+        assert.isTrue(Replica.awaitingOwn);
 
         stubHandshakeResponse({replica: minted});
 
@@ -1941,13 +1977,13 @@ describe("Sse", () => {
         });
 
         Replica.adopt({id: "replica-stored", token: "token-stored"});
-        Replica.requestMint();
+        Replica.requestOwn();
         stubHandshakeResponse({replicaRefused: true});
 
         await Promise.all([Sse.connect(), Sse.connect()]);
 
         assert.equal(Replica.id, "replica-page");
-        assert.isTrue(Replica.awaitingMint);
+        assert.isTrue(Replica.awaitingOwn);
         assert.isFalse(Replica.mintRefused);
 
         stubHandshakeResponse({replica: minted});
@@ -1964,7 +2000,7 @@ describe("Sse", () => {
         });
 
         Replica.adopt({id: "replica-stored", token: "token-stored"});
-        Replica.requestMint();
+        Replica.requestOwn();
         stubHandshakeResponse({replicaRefused: true});
 
         await Promise.all([Sse.connect(), Sse.connect()]);
@@ -1979,7 +2015,7 @@ describe("Sse", () => {
       });
 
       it("takes an identity a later handshake brings after a refusal", async () => {
-        Replica.requestMint();
+        Replica.requestOwn();
         stubHandshakeResponse({replicaRefused: true});
 
         await Sse.connect();
@@ -2006,13 +2042,13 @@ describe("Sse", () => {
           toFake: ["setTimeout", "clearTimeout"],
         });
 
-        Replica.requestMint();
+        Replica.requestOwn();
         stubHandshakeResponse();
 
         await Sse.connect();
 
         sinon.assert.notCalled(globalThis.EventSource);
-        assert.isTrue(Replica.awaitingMint);
+        assert.isTrue(Replica.awaitingOwn);
 
         stubHandshakeResponse({replica: minted});
 
@@ -2025,7 +2061,7 @@ describe("Sse", () => {
 
       // The server matches on these exact encoded values, so the client's spelling is pinned here.
       it("spells the request the way the server reads it", () => {
-        Replica.requestMint();
+        Replica.requestOwn();
 
         const serialized = Serializer.serialize(
           Sse.buildHandshakePayload(),
@@ -2048,7 +2084,7 @@ describe("Sse", () => {
         );
 
         SubscriptionReceiptRegistry.entries.set("key-a", receiptA);
-        Replica.requestMint();
+        Replica.requestOwn();
         stubHandshakeResponse({replica: minted});
 
         const connecting = Sse.connect();
@@ -2227,7 +2263,7 @@ describe("Sse", () => {
 
         it("still decides when the sender failed", async () => {
           flush.rejects(new Error("refused"));
-          Replica.requestMint();
+          Replica.requestOwn();
           stubHandshakeResponse({replica: minted});
 
           await Sse.connect();
@@ -2246,7 +2282,7 @@ describe("Sse", () => {
         );
 
         SubscriptionReceiptRegistry.entries.set("key-a", receiptA);
-        Replica.requestMint();
+        Replica.requestOwn();
         stubHandshakeResponse({replica: minted});
 
         const connecting = Sse.connect();
@@ -2265,7 +2301,7 @@ describe("Sse", () => {
           toFake: ["setTimeout", "clearTimeout"],
         });
 
-        Replica.requestMint();
+        Replica.requestOwn();
         stubHandshakeResponse({replica: minted});
 
         fetchStub.onFirstCall().callsFake(
@@ -2282,7 +2318,7 @@ describe("Sse", () => {
         timers.tick(Config.writeTimeoutMs);
         await connecting;
 
-        assert.isTrue(Replica.awaitingMint);
+        assert.isTrue(Replica.awaitingOwn);
 
         timers.tick(Sse.MAX_RECONNECT_DELAY * 2);
         await new Promise((resolve) => setImmediate(resolve));
@@ -2327,7 +2363,7 @@ describe("Sse", () => {
           toFake: ["setTimeout", "clearTimeout"],
         });
 
-        Replica.requestMint();
+        Replica.requestOwn();
         stubHandshakeResponse({replica: minted});
 
         await Sse.connect();
@@ -2345,7 +2381,7 @@ describe("Sse", () => {
           toFake: ["setTimeout", "clearTimeout"],
         });
 
-        Replica.requestMint();
+        Replica.requestOwn();
         Replica.refuseMint();
 
         fetchStub.returns(new Promise(() => {}));

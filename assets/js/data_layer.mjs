@@ -1132,10 +1132,11 @@ export default class DataLayer {
   //
   // The handshake also hands the tab a pair for the session as it stands, which the tab keeps as
   // the fresh one, so a refusal of the pair in use has a pair to switch to (see Batches.flush). A
-  // tab holding none takes it up when it sends for itself: one leading its group, which writes it
-  // down and hands it to the group, or one in no group. A tab following its group takes the group's
-  // pair, and a lead taken up while it settles reads the store's, which is why it's left alone then
-  // too: its next handshake comes once it has settled.
+  // tab that waits for a pair of its own takes it up instead (see Replica.requestOwn). So does a tab
+  // holding none, when it sends for itself: one leading its group, which writes it down and hands it
+  // to the group, or one in no group. A tab following its group takes the group's pair, and a lead
+  // taken up while it settles reads the store's, which is why it's left alone then too: its next
+  // handshake comes once it has settled.
   static takeHandshake({actorEntityId, actorKey, identityTag, replica}) {
     const named = identityTag !== null && identityTag !== undefined;
 
@@ -1180,9 +1181,9 @@ export default class DataLayer {
         !Tabs.takingLead &&
         Replica.owner === (LocalDatabase.actorKey ?? null);
 
-      // The server minted it for this tab alone, so a tab in no group counts its batches under it
-      // as under a pair it asked for (see Replica.requestMint).
-      if (Replica.id === null && Tabs.name === null) {
+      // The server minted it for this tab alone, so a tab that asked for one counts its batches
+      // under it (see Replica.requestOwn), and so does one in no group that holds none.
+      if (Replica.awaitingOwn || (Replica.id === null && Tabs.name === null)) {
         Replica.adoptOwn(Replica.fresh);
         $.#tookHandshakePair = true;
       } else if (Replica.id === null && leadsForItself) {
@@ -1558,7 +1559,7 @@ export default class DataLayer {
   }
 
   // The pair a stream handshake shows the server when this tab needs a new one, which it mints for
-  // the same owner (see Replica.requestMint). A tab that followed a change of user holds none to
+  // the same owner (see Replica.requestOwn). A tab that followed a change of user holds none to
   // show, and takes the handshake's pair for the session as it stands (see takeHandshake).
   static replicaToReplace() {
     return Replica.withoutIdentity() && Replica.id !== null
@@ -1806,9 +1807,9 @@ export default class DataLayer {
   }
 
   // Whether the next stream handshake should ask the server for an identity (see
-  // Replica.requestMint).
+  // Replica.requestOwn).
   static wantsReplica() {
-    return Replica.awaitingMint;
+    return Replica.awaitingOwn;
   }
 
   // The slot the last ready answer of the given derived field is kept under, for the component

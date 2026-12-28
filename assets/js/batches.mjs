@@ -605,7 +605,7 @@ export default class Batches {
           }
 
           if (!Replica.minted && !Replica.withoutIdentity()) {
-            Replica.requestMint();
+            Replica.requestOwn();
 
             if (Sse.isStarted) {
               Sse.reconnect();
@@ -636,7 +636,7 @@ export default class Batches {
           continue;
         }
 
-        // Nothing goes out until the pair this tab asked for arrives (see Replica.requestMint). The
+        // Nothing goes out until the pair this tab asked for arrives (see Replica.requestOwn). The
         // handshake that brings it wakes the sender again. One that refused it leaves the writes
         // here until a reload (see Replica.refuseMint).
         if (Replica.withoutIdentity()) {
@@ -712,7 +712,7 @@ export default class Batches {
         // The server has another batch recorded under this one's number, and none under its id, so
         // this one was never applied. That's about the pair, not the writes: two loads of one page
         // out of the browser's cache take up the same pair and each count from 1 (see
-        // Replica.requestMint).
+        // Replica.requestOwn).
         const isSeqTaken = Batches.refusalAtom(answer) === "seq_taken";
         const refusesPair = Batches.refusesPair(answer);
 
@@ -803,7 +803,7 @@ export default class Batches {
           }
 
           // No fresh pair to switch to: the sender of the old databases took it (see
-          // Replica.takeSpare), or the one in use was minted for this tab (see Replica.takeMinted).
+          // Replica.takeSpare), or the one in use was minted for this tab (see Replica.adoptOwn).
           // So the next handshake is asked for now, and the batch may switch to the pair it hands
           // once the retry set below is due. Once per backoff, as a switch is. Not while a handshake
           // is coming anyway, as before the first one answers: asking would abort it, and one slower

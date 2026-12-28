@@ -193,7 +193,7 @@ export default class Tabs {
       // A tab that followed to another user holds no pair (see DataLayer.followIdentity), so it
       // shows none, and its handshake's pair for the session as it stands is minted for it alone
       // (see DataLayer.takeHandshake).
-      Replica.requestMint();
+      Replica.requestOwn();
     }
 
     if ((followed || untaken) && Sse.isStarted) {

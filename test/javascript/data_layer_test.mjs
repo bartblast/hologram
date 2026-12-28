@@ -2,6 +2,7 @@
 
 // Imported by path and installed by hand (see durability_test.mjs).
 import fakeIndexedDB from "../../assets/node_modules/fake-indexeddb/build/esm/fakeIndexedDB.js";
+import FDBDatabase from "../../assets/node_modules/fake-indexeddb/build/esm/FDBDatabase.js";
 import FDBKeyRange from "../../assets/node_modules/fake-indexeddb/build/esm/FDBKeyRange.js";
 
 import {
@@ -47,6 +48,7 @@ import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 import Tabs from "../../assets/js/tabs.mjs";
 import Type from "../../assets/js/type.mjs";
+import Writes from "../../assets/js/writes.mjs";
 
 defineRuntimeGlobals();
 registerWebApis();
@@ -2538,7 +2540,7 @@ describe("DataLayer", () => {
     });
 
     it("is false for a tab the server refused an identity", () => {
-      Replica.requestMint();
+      Replica.requestOwn();
       Replica.refuseMint();
 
       try {
@@ -3913,14 +3915,14 @@ describe("DataLayer", () => {
       // Asked for, or refused, the previous user.
       it("forgets the pair this tab asked for", () => {
         Replica.adoptOwn({id: "replica-1", token: "token-1"});
-        Replica.requestMint();
+        Replica.requestOwn();
         Replica.refuseMint();
 
         followToSecondUser();
 
         assert.isFalse(Replica.minted);
         assert.isFalse(Replica.mintRefused);
-        assert.isFalse(Replica.awaitingMint);
+        assert.isFalse(Replica.awaitingOwn);
       });
 
       // The store or the new user's group hands it the new user's pair once the move settles.
@@ -3979,7 +3981,7 @@ describe("DataLayer", () => {
 
           assert.equal(LocalDatabase.actorKey, "u2");
           assert.deepStrictEqual(Replica.current(), pair);
-          assert.deepStrictEqual(Replica.fresh, pair);
+          assert.isNull(Replica.fresh);
           assert.isFalse(SyncStream.holdsWrites());
 
           clearHandshakeWake();
@@ -5233,6 +5235,25 @@ describe("DataLayer", () => {
         assert.isNull(Replica.fresh);
       });
 
+      it("leaves a tab waiting for its own pair to the next handshake", () => {
+        Replica.adopt({id: "replica-1", token: "token-1"});
+        Replica.requestOwn();
+
+        takeBehind();
+
+        assert.isTrue(Replica.awaitingOwn);
+        assert.equal(Replica.id, "replica-1");
+
+        const next = {id: "replica-3", token: "token-3"};
+
+        DataLayer.takeHandshake(
+          answer({identityTag: "2.tag-2", replica: next}),
+        );
+
+        assert.isFalse(Replica.awaitingOwn);
+        assert.deepStrictEqual(Replica.current(), next);
+      });
+
       it("lets writes go once a handshake catches up", () => {
         takeBehind();
 
@@ -5383,12 +5404,114 @@ describe("DataLayer", () => {
 
       // Minted for this tab alone, so its batches are numbered under it as under one it asked for.
       it("counts as the tab's own in a tab in no group that holds none", () => {
-        Replica.requestMint();
+        Replica.requestOwn();
 
         DataLayer.takeHandshake(answer());
 
         assert.isTrue(Replica.minted);
         assert.isFalse(Replica.withoutIdentity());
+      });
+
+      describe("in a tab waiting for a pair of its own", () => {
+        const page = {id: "replica-1", token: "token-1"};
+
+        beforeEach(() => {
+          sinon.stub(SyncStream, "scheduleRender");
+
+          Replica.offer(page);
+          Replica.requestOwn();
+        });
+
+        it("is put in use in place of the pair the tab holds", () => {
+          DataLayer.takeHandshake(answer());
+
+          assert.deepStrictEqual(Replica.current(), pair);
+          assert.isTrue(Replica.minted);
+          assert.isFalse(Replica.awaitingOwn);
+          assert.isNull(Replica.fresh);
+          sinon.assert.notCalled(persisting);
+          sinon.assert.notCalled(posting);
+        });
+
+        // The answer to the pair the handshake showed comes with it.
+        it("wakes the sender once, with another pair minted for the one shown", () => {
+          const flush = sinon.stub(Batches, "flush");
+
+          DataLayer.takeHandshake(answer());
+          DataLayer.takeReplica({id: "replica-3", token: "token-3"});
+
+          assert.deepStrictEqual(Replica.current(), pair);
+          sinon.assert.calledOnce(flush);
+
+          flush.restore();
+        });
+
+        it("is put in use when a visitor's session was replaced by another's", () => {
+          LocalDatabase.actorKey = null;
+          Replica.owner = null;
+
+          DataLayer.takeHandshake(
+            answer({
+              actorEntityId: null,
+              actorKey: null,
+              identityTag: "2.tag-2",
+            }),
+          );
+
+          assert.equal(SyncStream.followedTag, "2.tag-2");
+          assert.deepStrictEqual(Replica.current(), pair);
+          assert.isFalse(Replica.awaitingOwn);
+        });
+
+        it("is put in use when the user changed", () => {
+          DataLayer.takeHandshake(
+            answer({
+              actorEntityId: "entity-2",
+              actorKey: "u2",
+              identityTag: "2.tag-2",
+            }),
+          );
+
+          assert.equal(LocalDatabase.actorKey, "u2");
+          assert.deepStrictEqual(Replica.current(), pair);
+          assert.isTrue(Replica.minted);
+          assert.isFalse(Replica.awaitingOwn);
+          assert.isFalse(SyncStream.holdsWrites());
+        });
+
+        // The wait was the previous user's, and the store may hold the new user's pair.
+        it("is left alone when the user changed and the tab moves to a new group", () => {
+          const originalMode = Durability.mode;
+
+          Durability.mode = "indexeddb";
+          Tabs.name = "hologram.1.model.u1";
+
+          sinon.stub(Durability, "groupName").returns("hologram.1.model.u2");
+
+          sinon.stub(Tabs, "move").callsFake((name) => {
+            Tabs.name = name;
+            Tabs.takingLead = true;
+
+            return new Promise(() => {});
+          });
+
+          try {
+            DataLayer.takeHandshake(
+              answer({
+                actorEntityId: "entity-2",
+                actorKey: "u2",
+                identityTag: "2.tag-2",
+              }),
+            );
+
+            assert.isFalse(Replica.awaitingOwn);
+            assert.isNull(Replica.id);
+            assert.deepStrictEqual(Replica.fresh, pair);
+            sinon.assert.notCalled(persisting);
+          } finally {
+            Durability.mode = originalMode;
+          }
+        });
       });
 
       describe("in a group", () => {
@@ -5729,7 +5852,7 @@ describe("DataLayer", () => {
       });
 
       const refuse = () => {
-        Replica.requestMint();
+        Replica.requestOwn();
         Replica.refuseMint();
       };
 
@@ -7320,6 +7443,119 @@ describe("DataLayer", () => {
       }
     };
 
+    describe("a pair for the tab's writes", () => {
+      const page = {id: "replica-page", token: "token-page"};
+      const next = {id: "replica-next", token: "token-next"};
+
+      let sent;
+
+      const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+      const write = (id) => {
+        Batches.open("page");
+        Batches.current().append({
+          entity_id: id,
+          entity_type: TASK,
+          op: "delete",
+          stamp: 1,
+        });
+
+        return Batches.close();
+      };
+
+      const replaceSession = () =>
+        DataLayer.takeHandshake({
+          actorEntityId: null,
+          actorKey: null,
+          identityTag: "2.tag-2",
+          replica: next,
+        });
+
+      const bootVisitor = async () => {
+        LocalDatabase.actorKey = null;
+
+        await DataLayer.boot({readActorKey: () => null, replica: page});
+        DataLayer.restore();
+      };
+
+      beforeEach(() => {
+        sent = [];
+
+        Batches.flush.restore();
+
+        // The server refuses a pair bound to a session that is gone.
+        sinon.stub(Writes, "send").callsFake(async () => {
+          sent.push(Replica.id);
+
+          return Replica.id === next.id
+            ? {
+                overridden_values: {},
+                replacement_values: {},
+                status: "confirmed",
+              }
+            : {httpStatus: 403, status: "failed"};
+        });
+      });
+
+      // What the wait rests on: a pair taken by a tab still in its group would be written nowhere.
+      it("is waited for outside the group by a tab that led when its store failed", async () => {
+        await DataLayer.boot({readActorKey: () => "u1", replica: page});
+        DataLayer.restore();
+
+        const starting = sinon.spy(FDBDatabase.prototype, "transaction");
+
+        assert.isTrue(Tabs.leader);
+        assert.isNotNull(Tabs.name);
+
+        write("t1");
+        starting.lastCall.returnValue.abort();
+
+        await settled();
+
+        assert.isTrue(Replica.awaitingOwn);
+        assert.isNull(Tabs.name);
+        assert.equal(Batches.pending.length, 1);
+        assert.deepStrictEqual(sent, []);
+      });
+
+      it("is the new session's, written down, once a visitor's session was replaced", async () => {
+        await bootVisitor();
+
+        assert.isTrue(replaceSession());
+        assert.deepStrictEqual(Replica.current(), page);
+
+        write("t1");
+        await settled();
+
+        assert.deepStrictEqual(sent, [page.id, next.id]);
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.isTrue(Durability.holdsIdentity());
+      });
+
+      it("is the new session's once a visitor's session was replaced, with no store", async () => {
+        const indexedDB = globalThis.indexedDB;
+
+        globalThis.indexedDB = undefined;
+
+        try {
+          await bootVisitor();
+        } finally {
+          globalThis.indexedDB = indexedDB;
+        }
+
+        write("t1");
+        await settled();
+
+        assert.deepStrictEqual(sent, []);
+
+        assert.isTrue(replaceSession());
+        await DataLayer.takeReplica(null);
+
+        assert.deepStrictEqual(sent, [next.id]);
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+    });
+
     // The stored place isn't past the page's point, so a tab leading from it would keep the page's.
     it("takes the stored record over the page's older row in a tab handed the lead while starting", async () => {
       await writeStore((transaction) => {
@@ -7619,7 +7855,7 @@ describe("DataLayer", () => {
       const sending = Promise.resolve();
       const flush = sinon.stub(Batches, "flush").returns(sending);
 
-      Replica.requestMint();
+      Replica.requestOwn();
 
       assert.strictEqual(DataLayer.takeReplica(minted), sending);
       assert.equal(Replica.id, "replica-minted");
@@ -7631,10 +7867,10 @@ describe("DataLayer", () => {
     it("ends the asking when the server refused", () => {
       const flush = sinon.stub(Batches, "flush");
 
-      Replica.requestMint();
+      Replica.requestOwn();
 
       assert.isNull(DataLayer.takeReplica(undefined, true));
-      assert.isFalse(Replica.awaitingMint);
+      assert.isFalse(Replica.awaitingOwn);
       assert.isTrue(Replica.mintRefused);
       sinon.assert.notCalled(flush);
 
@@ -7659,7 +7895,7 @@ describe("DataLayer", () => {
 
     it("answers the pair in use while the tab is asking for a new one", () => {
       Replica.adopt({id: "replica-held", token: "token-held"});
-      Replica.requestMint();
+      Replica.requestOwn();
 
       assert.deepStrictEqual(DataLayer.replicaToReplace(), {
         id: "replica-held",
@@ -7670,7 +7906,7 @@ describe("DataLayer", () => {
     // So a refusal can end when its owner signs back in.
     it("answers the pair in use after a refusal", () => {
       Replica.adopt({id: "replica-held", token: "token-held"});
-      Replica.requestMint();
+      Replica.requestOwn();
       Replica.refuseMint();
 
       assert.equal(DataLayer.replicaToReplace().id, "replica-held");
@@ -7685,7 +7921,7 @@ describe("DataLayer", () => {
     // A tab that followed a change of user holds no pair. Shown as one, it would be refused for
     // good, and the tab would wait for its own pair forever.
     it("answers nothing while the tab asking holds no pair", () => {
-      Replica.requestMint();
+      Replica.requestOwn();
 
       assert.isNull(DataLayer.replicaToReplace());
     });
@@ -7699,7 +7935,7 @@ describe("DataLayer", () => {
     it("answers whether the tab is waiting for an identity", () => {
       assert.isFalse(DataLayer.wantsReplica());
 
-      Replica.requestMint();
+      Replica.requestOwn();
 
       assert.isTrue(DataLayer.wantsReplica());
     });

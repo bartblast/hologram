@@ -181,20 +181,20 @@ describe("Replica", () => {
     });
   });
 
-  describe("requestMint()", () => {
+  describe("requestOwn()", () => {
     it("marks the tab as waiting for a pair", () => {
-      Replica.requestMint();
+      Replica.requestOwn();
 
-      assert.isTrue(Replica.awaitingMint);
+      assert.isTrue(Replica.awaitingOwn);
     });
   });
 
   describe("refuseMint()", () => {
     it("ends the asking for good", () => {
-      Replica.requestMint();
+      Replica.requestOwn();
       Replica.refuseMint();
 
-      assert.isFalse(Replica.awaitingMint);
+      assert.isFalse(Replica.awaitingOwn);
       assert.isTrue(Replica.mintRefused);
     });
 
@@ -208,18 +208,18 @@ describe("Replica", () => {
     it("ignores a refusal of a pair the tab has moved on from", () => {
       Replica.offer({id: "r-page", token: "statement-page"});
       Replica.adopt({id: "r-stored", token: "statement-stored"});
-      Replica.requestMint();
+      Replica.requestOwn();
 
       Replica.refuseMint("r-stored");
       Replica.refuseMint("r-stored");
 
       assert.equal(Replica.id, "r-page");
-      assert.isTrue(Replica.awaitingMint);
+      assert.isTrue(Replica.awaitingOwn);
       assert.isFalse(Replica.mintRefused);
 
       Replica.refuseMint("r-page");
 
-      assert.isFalse(Replica.awaitingMint);
+      assert.isFalse(Replica.awaitingOwn);
       assert.isTrue(Replica.mintRefused);
     });
 
@@ -227,22 +227,22 @@ describe("Replica", () => {
     it("gives the page's own pair a turn first", () => {
       Replica.offer({id: "r-page", token: "statement-page"});
       Replica.adopt({id: "r-stored", token: "statement-stored"});
-      Replica.requestMint();
+      Replica.requestOwn();
 
       Replica.refuseMint();
 
       assert.equal(Replica.id, "r-page");
-      assert.isTrue(Replica.awaitingMint);
+      assert.isTrue(Replica.awaitingOwn);
       assert.isFalse(Replica.mintRefused);
 
       Replica.refuseMint();
 
-      assert.isFalse(Replica.awaitingMint);
+      assert.isFalse(Replica.awaitingOwn);
       assert.isTrue(Replica.mintRefused);
     });
 
     it("can still take a pair afterwards", () => {
-      Replica.requestMint();
+      Replica.requestOwn();
       Replica.refuseMint();
 
       assert.isTrue(Replica.takeMinted({id: "r-minted", token: "statement"}));
@@ -259,20 +259,20 @@ describe("Replica", () => {
     });
 
     it("is true while asking", () => {
-      Replica.requestMint();
+      Replica.requestOwn();
 
       assert.isTrue(Replica.withoutIdentity());
     });
 
     it("is true once refused", () => {
-      Replica.requestMint();
+      Replica.requestOwn();
       Replica.refuseMint();
 
       assert.isTrue(Replica.withoutIdentity());
     });
 
     it("is false once the pair has arrived", () => {
-      Replica.requestMint();
+      Replica.requestOwn();
       Replica.takeMinted({id: "r-minted", token: "statement"});
 
       assert.isFalse(Replica.withoutIdentity());
@@ -284,18 +284,18 @@ describe("Replica", () => {
 
     it("puts the pair in use and stops waiting", () => {
       Replica.offer(fresh);
-      Replica.requestMint();
+      Replica.requestOwn();
 
       assert.isTrue(Replica.takeMinted(minted));
       assert.deepStrictEqual(Replica.current(), minted);
-      assert.isFalse(Replica.awaitingMint);
+      assert.isFalse(Replica.awaitingOwn);
     });
 
     // A browser can hand the same cached page to another tab, so the page's pair is not safe to go
     // back to.
     it("leaves refresh() no way back to the page's pair", () => {
       Replica.offer(fresh);
-      Replica.requestMint();
+      Replica.requestOwn();
       Replica.takeMinted(minted);
 
       assert.isFalse(Replica.refresh());
@@ -312,10 +312,10 @@ describe("Replica", () => {
 
     it("keeps waiting when the handshake brought no pair", () => {
       Replica.offer(fresh);
-      Replica.requestMint();
+      Replica.requestOwn();
 
       assert.isFalse(Replica.takeMinted(undefined));
-      assert.isTrue(Replica.awaitingMint);
+      assert.isTrue(Replica.awaitingOwn);
       assert.deepStrictEqual(Replica.current(), fresh);
     });
   });
@@ -324,11 +324,11 @@ describe("Replica", () => {
     const own = {id: "replica-own", token: "token-own"};
 
     it("puts the pair in use and stops waiting", () => {
-      Replica.requestMint();
+      Replica.requestOwn();
       Replica.adoptOwn(own);
 
       assert.deepStrictEqual(Replica.current(), own);
-      assert.isFalse(Replica.awaitingMint);
+      assert.isFalse(Replica.awaitingOwn);
     });
 
     // Its batches are numbered under it as under one the tab asked for.
@@ -338,8 +338,29 @@ describe("Replica", () => {
       assert.isTrue(Replica.minted);
     });
 
+    // A browser can hand the same cached page to another tab, so the page's pair is not safe to go
+    // back to.
+    it("leaves refresh() no way back to the page's pair", () => {
+      Replica.offer(fresh);
+      Replica.requestOwn();
+      Replica.adoptOwn(own);
+
+      assert.isFalse(Replica.refresh());
+      assert.deepStrictEqual(Replica.current(), own);
+    });
+
+    it("leaves the pair a handshake minted no spare once it's in use", () => {
+      Replica.keepFresh(own);
+      Replica.adoptOwn(Replica.fresh);
+
+      assert.deepStrictEqual(Replica.current(), own);
+      assert.isNull(Replica.fresh);
+      assert.isFalse(Replica.freshIsSpare);
+      assert.isNull(Replica.takeSpare());
+    });
+
     it("ends a refusal", () => {
-      Replica.requestMint();
+      Replica.requestOwn();
       Replica.refuseMint();
       Replica.adoptOwn(own);
 
@@ -350,10 +371,10 @@ describe("Replica", () => {
   // Both were about the user the tab followed away from.
   describe("endMint()", () => {
     it("stops waiting for a pair", () => {
-      Replica.requestMint();
+      Replica.requestOwn();
       Replica.endMint();
 
-      assert.isFalse(Replica.awaitingMint);
+      assert.isFalse(Replica.awaitingOwn);
     });
 
     it("forgets a pair minted for the tab", () => {
@@ -364,7 +385,7 @@ describe("Replica", () => {
     });
 
     it("forgets a refusal", () => {
-      Replica.requestMint();
+      Replica.requestOwn();
       Replica.refuseMint();
       Replica.endMint();
 
@@ -374,10 +395,10 @@ describe("Replica", () => {
 
   it("reset() stops waiting for a pair", () => {
     Replica.requestFresh();
-    Replica.requestMint();
+    Replica.requestOwn();
     Replica.reset();
 
     assert.isFalse(Replica.awaitingFresh);
-    assert.isFalse(Replica.awaitingMint);
+    assert.isFalse(Replica.awaitingOwn);
   });
 });
