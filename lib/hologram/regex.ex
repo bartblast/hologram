@@ -4,17 +4,25 @@ defmodule Hologram.Regex do
   alias Hologram.Regex.AstFormat
   alias Hologram.Regex.Parser
 
+  # What the code of the client's form starts with: PCRE2's magic bytes and the version of the
+  # parsed regex after them.
+  #
+  # WARNING: must equal the client's RegexEngine.CLIENT_CODE_PREFIX.
+  @client_code_prefix "S2RP" <> AstFormat.version()
+
   @doc """
   Converts an exported regex, as `:re.compile/2` returns it with the `:export` option, to the
   form the client reads, where the code is the parsed regex instead of PCRE2's own.
 
   A server imports that form too, by compiling the source again. Returns the exported regex
   unchanged when its pattern uses a construct the parser doesn't handle, when it's in the client's
-  form already, or when the server wouldn't import it or its source and options don't compile.
+  form of the current version already, or when the server wouldn't import it or its source and
+  options don't compile.
 
   The parsed regex is made from the source, since only PCRE2 can read its own code. So a tuple in
-  Erlang's form whose source or options were changed by hand, and still compile, gives the regex
-  of the changed ones, like the client's `:re.import/1` does.
+  Erlang's form, or in the client's form of another version, whose source or options were changed
+  by hand, and still compile, gives the regex of the changed ones, like the client's
+  `:re.import/1` does.
 
   WARNING: must build the same tuple as the client's `RegexCompiler.exportedPatternTuple()`
   and `RegexEngine.clientHeader()`.
@@ -22,10 +30,11 @@ defmodule Hologram.Regex do
   @spec to_client_pattern(tuple) :: tuple
   def to_client_pattern(exported)
 
-  # The client's own form. Its code stays as it is, since that's what the client imports.
+  # The client's own form. Its code stays as it is, since that's what the client imports. One of
+  # another version is built again from its source, since the client can't read its code.
   def to_client_pattern(
-        {:re_exported_pattern, <<"re-PCRE2", _checksum::32, 0, 0>>, _source, _opts, _code} =
-          exported
+        {:re_exported_pattern, <<"re-PCRE2", _checksum::32, 0, 0>>, _source, _opts,
+         @client_code_prefix <> _parsed} = exported
       ) do
     exported
   end
@@ -33,7 +42,7 @@ defmodule Hologram.Regex do
   def to_client_pattern({:re_exported_pattern, _header, source, opts, _code} = exported) do
     with true <- importable?(exported),
          {:ok, parsed} <- to_parsed_json(source, opts) do
-      code = "S2RP" <> parsed
+      code = @client_code_prefix <> parsed
 
       # Laid out like Erlang's own header: the magic bytes, the checksum of the code and the
       # version. No Erlang uses version zero, so :re.import/1 compiles the source again

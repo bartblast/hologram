@@ -7334,7 +7334,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  %IR.StringType{value: "(a)b"},
                  _opts,
                  %IR.StringType{
-                   value: ~s'S2RP[0,[[25,"skipsStartInsideCrlf"],[26,1,null,"a"],"b"]]'
+                   value: ~s'S2RP0001[0,[[25,"skipsStartInsideCrlf"],[26,1,null,"a"],"b"]]'
                  }
                ]
              } = result = transform(Macro.escape(exported), %Context{})

@@ -112,6 +112,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert_ok_result(:re.compile([233, "é"], [:unicode]), 0, 1, 0)
     end
 
+    test "joins a character split between the binaries of a list pattern in unicode mode" do
+      result = :re.compile([<<195>>, <<169>>], [:unicode])
+
+      assert_ok_result(result, 0, 1, 0)
+
+      {:ok, compiled} = result
+      assert :re.run("é", compiled, []) == {:match, [{0, 2}]}
+    end
+
     test "sets the use_crlf flag with a crlf newline option" do
       assert_ok_result(:re.compile("ab", [{:newline, :crlf}]), 0, 0, 1)
     end
@@ -526,6 +535,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     {:re_exported_pattern, header, source, opts, code}
   end
 
+  # Changes the code and the source of a pattern this runtime exported, with the checksum that
+  # matches the changed code.
+  defp with_changed_code(exported, source, change_code) do
+    {:re_exported_pattern, <<"re-PCRE2", _checksum::32, version::binary>>, _source, opts, code} =
+      exported
+
+    changed_code = change_code.(code)
+    header = <<"re-PCRE2", :erlang.crc32(changed_code)::32, version::binary>>
+
+    {:re_exported_pattern, header, source, opts, changed_code}
+  end
+
+  # Byte 6 is part of the version of the code.
+  defp bump_version(<<start::binary-size(6), byte, rest::binary>>) do
+    <<start::binary, byte + 1, rest::binary>>
+  end
+
+  # The magic bytes of the other byte order.
+  defp swap_magic(<<"S2RP", rest::binary>>), do: "PR2S" <> rest
+
   describe "import/1" do
     test "imports an exported pattern" do
       {:ok, exported} = :re.compile("(a)b", [:export, :caseless])
@@ -599,6 +628,31 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("xab", re_pattern, []) == {:match, [{1, 2}, {1, 1}]}
     end
 
+    test "imports the source of an exported pattern when its code has another version" do
+      {:ok, exported} = :re.compile("exported", [:export])
+      changed = with_changed_code(exported, "fallback", &bump_version/1)
+      re_pattern = :re.import(changed)
+
+      assert :re.run("exported fallback", re_pattern, []) == {:match, [{9, 8}]}
+    end
+
+    test "imports the source of an exported pattern when its code has another byte order" do
+      {:ok, exported} = :re.compile("exported", [:export])
+      changed = with_changed_code(exported, "fallback", &swap_magic/1)
+      re_pattern = :re.import(changed)
+
+      assert :re.run("exported fallback", re_pattern, []) == {:match, [{9, 8}]}
+    end
+
+    test "raises ArgumentError on a code of another version with a source that doesn't compile" do
+      {:ok, exported} = :re.compile("exported", [:export])
+      tampered = with_changed_code(exported, "(", &bump_version/1)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an exported regular expression"),
+                   fn -> :re.import(tampered) end
+    end
+
     test "imports another node's pattern without the export option" do
       exported = build_exported("(a)b", [:caseless])
       re_pattern = :re.import(exported)
@@ -613,6 +667,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
       assert_re_pattern(re_pattern, 0, 0, 0)
       assert :re.run("é", re_pattern, []) == {:match, [{0, 2}]}
+    end
+
+    test "imports the source of a pattern with an unknown header version without checking its code" do
+      header = <<"re-PCRE2", 0::32, 2, 0>>
+      re_pattern = :re.import({:re_exported_pattern, header, "ab", [:export], :abc})
+
+      assert :re.run("xab", re_pattern, []) == {:match, [{1, 2}]}
     end
 
     test "raises ArgumentError on another node's pattern that doesn't compile" do
@@ -677,6 +738,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     test "raises ArgumentError on tampered code blob" do
       {:ok, exported} = :re.compile("ab", [:export])
       tampered = :erlang.setelement(5, exported, <<1, 2, 3>>)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an exported regular expression"),
+                   fn -> :re.import(tampered) end
+    end
+
+    test "raises ArgumentError on another node's pattern with a wrong checksum" do
+      {:ok, exported} = :re.compile("ab", [:export])
+      <<"re-PCRE2", checksum::32, version::binary>> = elem(exported, 1)
+      header = <<"re-PCRE2", Bitwise.bxor(checksum, 1)::32, version::binary>>
+      tampered = :erlang.setelement(2, exported, header)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an exported regular expression"),
+                   fn -> :re.import(tampered) end
+    end
+
+    test "raises ArgumentError on another node's pattern with a code that isn't a binary" do
+      {:ok, exported} = :re.compile("ab", [:export])
+      tampered = :erlang.setelement(5, exported, :abc)
 
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an exported regular expression"),
@@ -911,6 +992,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("abc", compiled, []) == :nomatch
     end
 
+    test "the anchored option at compile time finds a match that it misses at run time" do
+      pattern = "(?=a)(?:|b)A"
+
+      {:ok, anchored} = :re.compile(pattern, [:caseless, :anchored])
+      assert :re.run("ab", anchored) == {:match, [{0, 1}]}
+
+      assert :re.run("ab", pattern, [:caseless, :anchored]) == {:match, [{0, 1}]}
+
+      {:ok, not_anchored} = :re.compile(pattern, [:caseless])
+      assert :re.run("ab", not_anchored, [:anchored]) == :nomatch
+    end
+
     test "returns byte offsets with the unicode option" do
       assert :re.run("éb", "b", [:unicode]) == {:match, [{2, 1}]}
     end
@@ -933,6 +1026,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
     test "accepts unicode char data subject" do
       assert :re.run([233, ?b], "b", [:unicode]) == {:match, [{2, 1}]}
+    end
+
+    test "joins a character split between the binaries of a list" do
+      split = [<<195>>, <<169>>]
+      {:ok, compiled} = :re.compile("é", [:unicode])
+
+      calls = [
+        {split, "é", [:unicode]},
+        {split, compiled, []},
+        {split, "(*UTF)é", []},
+        {"é", split, [:unicode]},
+        {split, split, [:unicode]}
+      ]
+
+      for {subject, pattern, opts} <- calls do
+        assert :re.run(subject, pattern, opts) == {:match, [{0, 2}]}
+      end
     end
 
     test "caseless unicode matches a literal across a folding class" do
@@ -1132,6 +1242,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run(<<97, 233>>, <<233>>, [{:capture, :all, :list}]) == {:match, [[233]]}
     end
 
+    test "returns bytes with the list type when only a UTF verb turns unicode mode on" do
+      {:ok, compiled} = :re.compile("(*UTF)é")
+      capture = {:capture, :all, :list}
+
+      calls = [
+        {"aé😀", "(*UTF)é(.)", [], [[195, 169, 240, 159, 152, 128], [240, 159, 152, 128]]},
+        {"é", compiled, [], [[195, 169]]},
+        {["a", "é"], "(*UTF)é", [], [[195, 169]]},
+        {"éaé", "(*UTF)é", [:global], [[[195, 169]], [[195, 169]]]},
+        {"éaé", compiled, [:global], [[[195, 169]], [[195, 169]]]},
+        {"é", "(*UTF)\\C", [], [[195]]},
+        {"é", "(*UTF)\\C", [:global], [[[195]], [[169]]]},
+        {"aéb", "(*UTF)(a\\C)(\\Cb)", [], [[97, 195, 169, 98], [97, 195], [169, 98]]}
+      ]
+
+      for {subject, pattern, opts, expected} <- calls do
+        assert :re.run(subject, pattern, [capture | opts]) == {:match, expected}
+      end
+    end
+
+    test "returns code points with the list type when a UTF verb is given with the unicode option" do
+      {:ok, compiled} = :re.compile("(*UTF)é", [:unicode])
+      capture = {:capture, :all, :list}
+
+      assert :re.run("é", compiled, [capture]) == {:match, [[233]]}
+      assert :re.run("é", compiled, [:global, capture]) == {:match, [[[233]]]}
+      assert :re.run("é", "(*UTF)é", [:unicode, capture]) == {:match, [[233]]}
+    end
+
     test "captures only the full match with the first spec" do
       assert :re.run("abbc", "a(b+)", [{:capture, :first}]) == {:match, [{0, 3}]}
     end
@@ -1210,6 +1349,51 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:match, [{1, 2}]}
     end
 
+    test "reads a group name given as a list as bytes" do
+      calls = [
+        {[195, 169], "a"},
+        {[<<195>>, 169], "a"},
+        {[<<195>>, <<169>>], "a"},
+        {[195 | <<169>>], "a"},
+        {[<<195>>], ""},
+        {[233], ""},
+        {[[]], ""}
+      ]
+
+      for {name, expected} <- calls do
+        assert :re.run("a", "(?<é>a)", [:unicode, {:capture, [name], :binary}]) ==
+                 {:match, [expected]}
+      end
+    end
+
+    test "cuts a group name given as a binary or an atom at the first zero byte" do
+      calls = [
+        {<<195, 169, 0, 98>>, "a"},
+        {<<195, 169, 0, 255>>, "a"},
+        {<<0, 195, 169>>, ""},
+        {:"é\0b", "a"},
+        {:"\0é", ""}
+      ]
+
+      for {name, expected} <- calls do
+        assert :re.run("a", "(?<é>a)", [:unicode, {:capture, [name], :binary}]) ==
+                 {:match, [expected]}
+      end
+    end
+
+    test "cuts a group name given as a list at the first zero byte" do
+      calls = [
+        {[195, 169, 0, 98], "a"},
+        {[195, 169, 0, 255], "a"},
+        {[0, 195, 169], ""}
+      ]
+
+      for {name, expected} <- calls do
+        assert :re.run("a", "(?<é>a)", [:unicode, {:capture, [name], :binary}]) ==
+                 {:match, [expected]}
+      end
+    end
+
     test "treats an unknown group name as unset" do
       assert :re.run("abbc", "(?<foo>b+)", [{:capture, [:bar], :binary}]) == {:match, [""]}
     end
@@ -1237,6 +1421,55 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
     test "uses the last capture option" do
       assert :re.run("a", "a", [{:capture, :none}, {:capture, :first}]) == {:match, [{0, 1}]}
+    end
+
+    test "keeps the capture type of an earlier capture option in a global run" do
+      calls = [
+        {[{:capture, :all, :list}, {:capture, :all}], ~c"a"},
+        {[{:capture, :all, :binary}, {:capture, :first}, {:capture, :all}], "a"},
+        {[{:capture, :all, :binary}, {:capture, :all, :list}, {:capture, :first}], ~c"a"},
+        {[{:capture, :all, :binary}, {:capture, :first, :index}, {:capture, :all}], {0, 1}}
+      ]
+
+      for {capture_opts, expected} <- calls do
+        assert :re.run("ab", "a", [:global | capture_opts]) == {:match, [[expected]]}
+      end
+    end
+
+    test "keeps the capture type of an earlier capture option with char data in unicode mode" do
+      {:ok, compiled} = :re.compile("a", [:unicode])
+
+      calls = [
+        {~c"ab", "a", [:unicode, {:capture, :all, :binary}, {:capture, :all}]},
+        {"ab", ~c"a", [:unicode, {:capture, :all, :binary}, {:capture, :all}]},
+        {~c"ab", compiled, [{:capture, :all, :binary}, {:capture, :all}]},
+        {~c"ab", "a", [:unicode, {:capture, :bogus, :binary}, {:capture, :all}]}
+      ]
+
+      for {subject, pattern, opts} <- calls do
+        assert :re.run(subject, pattern, opts) == {:match, ["a"]}
+      end
+    end
+
+    test "ignores the capture type of an earlier capture option in other runs" do
+      {:ok, compiled} = :re.compile("a", [:unicode])
+
+      calls = [
+        {"ab", "a", [{:capture, :all, :list}, {:capture, :all}]},
+        {~c"ab", "a", [{:capture, :all, :list}, {:capture, :all}]},
+        {"ab", "a", [:unicode, {:capture, :all, :list}, {:capture, :all}]},
+        {"ab", compiled, [{:capture, :all, :list}, {:capture, :all}]}
+      ]
+
+      for {subject, pattern, opts} <- calls do
+        assert :re.run(subject, pattern, opts) == {:match, [{0, 1}]}
+      end
+    end
+
+    test "takes a bad capture type of an earlier capture option as index with char data in unicode mode" do
+      opts = [:unicode, {:capture, :all, :bogus}, {:capture, :all}]
+
+      assert :re.run(~c"ab", "a", opts) == {:match, [{0, 1}]}
     end
 
     test "applies the capture spec to a compiled pattern" do
@@ -1585,6 +1818,52 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("b😀", "(?<!b)", [:global, :unicode]) == {:match, [[{0, 0}], [{5, 0}]]}
     end
 
+    test "global advances over one byte after an empty match when only a UTF verb turns unicode mode on" do
+      {:ok, compiled} = :re.compile("(*UTF)x*")
+
+      for pattern <- ["(*UTF)x*", "(*UTF8)x*", compiled] do
+        assert :re.run("é", pattern, [:global]) == {:match, [[{0, 0}], [{1, 0}], [{2, 0}]]}
+      end
+
+      assert :re.run("😀", "(*UTF)x*", [:global]) ==
+               {:match, [[{0, 0}], [{1, 0}], [{2, 0}], [{3, 0}], [{4, 0}]]}
+
+      assert :re.run("éa", "(*UTF)a|", [:global]) ==
+               {:match, [[{0, 0}], [{1, 0}], [{2, 1}], [{3, 0}]]}
+    end
+
+    test "global advances over a whole character with a UTF verb and the unicode option" do
+      assert :re.run("é", "(*UTF)x*", [:global, :unicode]) == {:match, [[{0, 0}], [{2, 0}]]}
+    end
+
+    test "global advances over a CRLF pair as one newline with a UTF verb" do
+      assert :re.run("é\r\na", "(*UTF)(*CRLF)x*", [:global]) ==
+               {:match, [[{0, 0}], [{1, 0}], [{2, 0}], [{4, 0}], [{5, 0}]]}
+    end
+
+    test "global matches from inside a character with a UTF verb" do
+      assert :re.run("é", "(*UTF)x*|[\\x{80}-\\x{bf}]", [:global]) ==
+               {:match, [[{0, 0}], [{1, 0}], [{1, 1}], [{2, 0}]]}
+
+      assert :re.run("é", "(*UTF)\\Gx*", [:global]) ==
+               {:match, [[{0, 0}], [{1, 0}], [{2, 0}]]}
+
+      assert :re.run("aé", "(*UTF)(?<=(.))|x*", [:global]) ==
+               {:match, [[{0, 0}], [{1, 0}, {0, 1}], [{2, 0}, {1, 2}], [{3, 0}, {1, 2}]]}
+    end
+
+    test "global captures a part of a character with a UTF verb" do
+      assert :re.run("é", "(*UTF)(?=(.))|x*", [:global]) ==
+               {:match, [[{0, 0}, {0, 2}], [{1, 0}, {1, 1}], [{2, 0}]]}
+
+      assert :re.run("é", "(*UTF)(?=(.))|x*", [:global, {:capture, [1], :binary}]) ==
+               {:match, [["é"], [<<169>>], [""]]}
+    end
+
+    test "global skips the starts inside a character with a UTF verb when it's known what a match starts with" do
+      assert :re.run("é", "(*UTF)(?=\\W)", [:global]) == {:match, [[{0, 0}]]}
+    end
+
     test "global reports byte offsets of captures before the match start in unicode mode" do
       assert :re.run("aé😀b", "(?<=(é😀))b|é", [:global, :unicode]) ==
                {:match, [[{1, 2}], [{7, 1}, {1, 6}]]}
@@ -1625,6 +1904,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       end
     end
 
+    test "raises plain ArgumentError on a capture with a negative length with the list type when only a UTF verb turns unicode mode on" do
+      opts = [:global, :caseless, {:capture, [1], :list}]
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("éx", "(*UTF)^\\C(.*)\\1{0,3}éx", opts)
+      end
+    end
+
     test "global returns tuples for parts of characters with the list type in unicode mode" do
       assert :re.run("a😀b", "(\\C)(\\C)", [:global, :unicode, {:capture, :all, :list}]) ==
                {:match,
@@ -1659,6 +1946,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
     test "global returns nomatch on unicode offset beyond the subject" do
       assert :re.run("éb", "b", [:global, :unicode, {:offset, 9}]) == :nomatch
+    end
+
+    test "global returns nomatch on offset beyond the subject with an invalid capture list" do
+      for value_spec <- [[[]], [-1], [1 | 2]] do
+        assert :re.run("a", "a", [:global, {:offset, 5}, {:capture, value_spec}]) == :nomatch
+      end
     end
 
     test "global anchored continues while matches are adjacent" do
@@ -1816,12 +2109,102 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert run_with_limit.("aaaa", "\\w+@", [:no_start_optimize]) == {:error, :match_limit}
       assert run_with_limit.("aaaa", "(*NO_START_OPT)\\w+@", []) == {:error, :match_limit}
 
+      # A limited repeat counts too
+      letters = String.duplicate("a", 60)
+      opts = [:report_errors, {:match_limit, 1_000}]
+
+      assert :re.run(letters, "(\\w{1,9}){1,9}@", opts) == :nomatch
+
+      assert run_with_limit.("aaaa", "(a?){20}@", []) == :nomatch
+
       # An anchored run doesn't look for it in a long text
       text = String.duplicate("a", 4_999)
 
       assert run_with_limit.(text, "\\w+@", [:anchored]) == :nomatch
       assert run_with_limit.(text <> "a", "\\w+@", [:anchored]) == {:error, :match_limit}
       assert run_with_limit.(text <> "a", "\\w+@", []) == :nomatch
+    end
+
+    test "a start where no match can begin doesn't count towards a match limit" do
+      for {subject, pattern, opts} <- [
+            {"eb", "a", [{:match_limit, 0}]},
+            {"eb", "a", [{:match_limit, 1}]},
+            {"eb", "a", [{:match_limit, 2}]},
+            {"eb", "a", [{:match_limit_recursion, 0}]},
+            {"eb", "a", [:anchored, {:match_limit, 0}]},
+            {"eb", "a", [:global, {:match_limit, 0}]},
+            {"eb", "a", [:firstline, {:match_limit, 0}]},
+            {"eb", "ab", [{:match_limit, 0}]},
+            {"eb", "a|c", [{:match_limit, 0}]},
+            {"eb", "(a)", [{:match_limit, 0}]},
+            {"eb", "\\d", [{:match_limit, 0}]},
+            {"eb", "[xyz]", [{:match_limit, 0}]},
+            {"eb", "(?i)A", [{:match_limit, 0}]},
+            {"eb", "^a", [{:match_limit, 0}]},
+            {"eb", "^b", [{:match_limit, 0}]},
+            {"ab", "^c", [{:offset, 1}, {:match_limit, 0}]},
+            {"eb", "\\Ab", [{:match_limit, 0}]},
+            {"eb", "(?i)^a", [{:match_limit, 0}]},
+            {"eb", "\\Kx", [{:match_limit, 0}]},
+            {"eb", "(?:a|c)?d", [{:match_limit, 0}]},
+            {"eb", "(-?)\\d", [{:match_limit, 0}]},
+            {"eb", "(*LIMIT_MATCH=0)a", []},
+            {"e1", "^\\d+$", [{:match_limit, 0}]},
+            {"éb", "a", [:unicode, {:match_limit, 0}]},
+            {"e", "ab", [{:match_limit, 0}]}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:report_errors | opts])} ==
+                 {pattern, :nomatch}
+      end
+
+      {:ok, compiled} = :re.compile("a")
+
+      assert :re.run("eb", compiled, [:report_errors, {:match_limit, 0}]) == :nomatch
+    end
+
+    test "a start where a match may begin counts towards a match limit" do
+      for {subject, pattern, opts} <- [
+            {"eb", "[ab]", []},
+            {"eb", "a*", []},
+            {"eb", "a?b", []},
+            {"eb", "(*NO_START_OPT)a", []},
+            {"eb", "a", [:no_start_optimize]},
+            {"\n", ".", []},
+            {"a", "[^a]", []},
+            {"eb", "\\d", [:ucp]},
+            {"  ", "\\H", []},
+            {"éĨ", "è", [:unicode]},
+            {"xa", "^a|b", []},
+            {"ab", "^b", [{:offset, 1}]},
+            {"eb\na", "a", [:firstline]},
+            {"eb", "\\A\\d", []},
+            {"eb", "\\G[xyz]", []},
+            {"eb", "\\K\\d", []},
+            {"ae", "(?=a)\\d", []},
+            {"eb", "(?i)k?[xy]", [:unicode]},
+            {"", ".(*ACCEPT)", []},
+            {"", "\\C", [:unicode]}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:report_errors, {:match_limit, 0} | opts])} ==
+                 {pattern, {:error, :match_limit}}
+      end
+
+      opts = [:report_errors, {:match_limit, 0}, :ucp, :caseless]
+
+      # Letters with a case variant above U+00FF
+      for {byte, pattern} <- [
+            {0xFF, "K"},
+            {0xFF, "k"},
+            {0xFF, "S"},
+            {0xFF, "s"},
+            {0xFF, "\\xb5"},
+            {0xFF, "\\xc5"},
+            {0xFF, "\\xe5"},
+            {0x9E, "\\xdf"},
+            {0x78, "\\xff"}
+          ] do
+        assert {pattern, :re.run(<<byte>>, pattern, opts)} == {pattern, {:error, :match_limit}}
+      end
     end
 
     test "a needed character can be any case variant" do
@@ -2439,6 +2822,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       end
     end
 
+    test "raises plain ArgumentError on a character split between a binary and an integer with the unicode option" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run([<<195>>, 169], "a", [:unicode])
+      end
+    end
+
     test "raises plain ArgumentError on parse error with a charlist subject and the unicode option" do
       assert_error ArgumentError, "argument error", fn ->
         :re.run(~c"a", "(", [:unicode])
@@ -2612,6 +3001,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       end
     end
 
+    test "raises plain ArgumentError on a name list that isn't a list of bytes" do
+      names = [
+        [],
+        [256],
+        [-1],
+        [97, 0, 256],
+        [:a],
+        [<<1::1>>],
+        [97 | <<1::1>>]
+      ]
+
+      for name <- names do
+        assert_error ArgumentError, "argument error", fn ->
+          :re.run("a", "a", [{:capture, [name]}])
+        end
+      end
+    end
+
     test "raises plain ArgumentError on improper name charlist" do
       assert_error ArgumentError, "argument error", fn ->
         :re.run("a", "a", [{:capture, [[102 | 111]]}])
@@ -2621,6 +3028,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     test "raises plain ArgumentError on invalid capture spec without a match" do
       assert_error ArgumentError, "argument error", fn ->
         :re.run("z", "a", [{:capture, :bogus}])
+      end
+    end
+
+    test "raises plain ArgumentError on invalid capture spec atom in a global run with an offset beyond the subject" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("a", "a", [:global, {:offset, 5}, {:capture, :bogus}])
+      end
+    end
+
+    test "raises plain ArgumentError on invalid capture list element in a global run without a match" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("b", "a", [:global, {:capture, [[]]}])
       end
     end
 
@@ -2858,6 +3277,58 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert_error ArgumentError, "argument error", fn ->
         :re.run("abc", compiled, [:bsr_unicode, :caseless])
       end
+    end
+
+    test "raises plain ArgumentError on newline or bsr option beaten by a verb in a global run" do
+      {:ok, compiled} = :re.compile("(*CR)a")
+
+      calls = [
+        {"a\r\nb", "(*CR)a", [{:newline, :crlf}]},
+        {"ab", "(*BSR_UNICODE)a", [:bsr_anycrlf]},
+        {"b", "(*CR)a", [{:newline, :crlf}]},
+        {~c"ab", ~c"(*CR)a", [:unicode, {:newline, :crlf}]},
+        {"ab", "(*CR)a", [{:newline, :crlf}, {:offset, 2}]},
+        {"ab", "(*CR)a", [:report_errors, {:newline, :crlf}]},
+        {"ab", compiled, [{:newline, :crlf}]}
+      ]
+
+      for {subject, pattern, opts} <- calls do
+        assert_error ArgumentError, "argument error", fn ->
+          :re.run(subject, pattern, [:global | opts])
+        end
+      end
+    end
+
+    test "returns :nomatch on newline option beaten by a verb in a global run with offset past the subject" do
+      {:ok, compiled} = :re.compile("(*CR)a")
+
+      for pattern <- ["(*CR)a", compiled] do
+        assert :re.run("ab", pattern, [:global, {:newline, :crlf}, {:offset, 5}]) == :nomatch
+      end
+    end
+
+    test "raises plain ArgumentError on compile option with a compiled pattern in a global run with offset past the subject" do
+      {:ok, compiled} = :re.compile("a")
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("ab", compiled, [:global, :caseless, {:offset, 5}])
+      end
+    end
+
+    test "accepts newline or bsr option that agrees with the verb in a global run" do
+      calls = [
+        {"(*CRLF)a", [{:newline, :crlf}]},
+        {"(*BSR_ANYCRLF)a", [:bsr_anycrlf]},
+        {"(*CRLF)a", [{:newline, :cr}, {:newline, :crlf}]}
+      ]
+
+      for {pattern, opts} <- calls do
+        assert :re.run("ab", pattern, [:global | opts]) == {:match, [[{0, 1}]]}
+      end
+    end
+
+    test "accepts newline option beaten by a verb in a run that isn't global" do
+      assert :re.run("a\r\nb", "(*CR)a", [{:newline, :crlf}]) == {:match, [{0, 1}]}
     end
 
     test "raises ArgumentError on invalid newline type with a compiled pattern" do

@@ -3,6 +3,8 @@ defmodule Hologram.Conformance.OTP.ReSuiteTest do
 
   test "re_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "re_SUITE"}, tmp_dir,
+      # error_info calls the functions of re by a module name known only at run time.
+      called: [:re],
       failing: [
         {"reads files of the suite, which the client can't do yet (#1532)", [:old_pcre1, :pcre2]},
         {"runs the regexes of PCRE2's own tests, and the client gets some of them wrong: ones " <>
@@ -19,11 +21,7 @@ defmodule Hologram.Conformance.OTP.ReSuiteTest do
            "client keeps some", [:sub_binaries]},
         {"spawns a process, which the client can't do yet (#2304)", [:kill_yielding]},
         {"spawns a process, which the client can't do yet (#2304), and past that traces it, which " <>
-           "it can't do yet either (#2329)", [:yield_on_subject_validation]},
-        {"asks for the functions the module exports with module_info/1, which the client doesn't " <>
-           "have yet (#2973)", [:error_info]},
-        {"computes a checksum with :erlang.crc32/1, which the client doesn't have yet (#2986)",
-         [:import]}
+           "it can't do yet either (#2329)", [:yield_on_subject_validation]}
       ],
       not_run: [
         {"runs a regex that backtracks for longer than a case may run, since the client has no " <>

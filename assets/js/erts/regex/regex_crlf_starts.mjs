@@ -21,6 +21,49 @@ const OPTIONS_OF_LETTERS = {
   xx: ["x", "xx"],
 };
 
+// Returns a copy of the flags updated by an option setting, see startFlags().
+export function applyAllOptions(flags, node) {
+  return {
+    ...applyOptionSetting(flags, node),
+    letters: applyOptionLetters(flags.letters, node),
+  };
+}
+
+// Returns the item that PCRE2 compiles the given one to, where it matters for what a match
+// can start with, or null for a character repeated zero times, which it leaves out.
+//
+// PCRE2 also makes (?!) a (*FAIL), unless it's repeated.
+export function compiledItem(node, flags) {
+  if (node.type !== "quantifier") {
+    return isEmptyNegativeLookahead(node, flags)
+      ? {type: "verb", verb: "fail", name: null}
+      : node;
+  }
+
+  const {item, min} = node;
+
+  if (!isGroup(item)) {
+    if (node.max === 0) return null;
+
+    return isAtomicCharacterRepeat(node, flags)
+      ? atomicGreedyRepeat(node)
+      : node;
+  }
+
+  if (isNeverEntered(item)) return item;
+  if (node.max === 0) return node;
+
+  const max =
+    item.type === "lookaround" && node.max === null ? min + 1 : node.max;
+
+  const repeat = {...node, max};
+
+  // PCRE2 has opcodes of their own for *+ and ++
+  return node.mode === "possessive" && (max !== null || min > 1)
+    ? atomicGreedyRepeat(repeat)
+    : repeat;
+}
+
 // Returns the first byte that PCRE2 knows every match to start with, twice its value and one
 // more when its case doesn't matter. Returns null when PCRE2 knows of none, and undefined for
 // a node that leaves the first byte to what comes after it.
@@ -124,6 +167,41 @@ export function isGroup({content, type}) {
   );
 }
 
+// Returns true for a lookaround, also one repeated a fixed number of times, since each copy
+// is a lookaround.
+export function isLookaround({item, max, min, type}) {
+  return (
+    type === "lookaround" ||
+    (item?.type === "lookaround" && max === min && max > 0)
+  );
+}
+
+// Returns true for an item that PCRE2 compiles to nothing, or passes over when it
+// looks for the first item of a branch.
+export function isPassedOver(node) {
+  switch (node.type) {
+    case "conditional":
+      return isNeverEntered(node);
+
+    case "optionSetting":
+    case "startOption":
+      return true;
+
+    case "quantifier":
+      return (
+        isNeverEntered(node.item) ||
+        (node.max === 0 && listBranches(node.item).length === 1)
+      );
+
+    // One with a name starts with an item that holds the name, except for these
+    case "verb":
+      return node.name !== null && !["accept", "fail"].includes(node.verb);
+
+    default:
+      return false;
+  }
+}
+
 // Returns whether PCRE2 skips starts that can't match. The items are the pattern's.
 export function isStartOptimized(items, opts) {
   return (
@@ -132,6 +210,10 @@ export function isStartOptimized(items, opts) {
       ({name, type}) => type === "startOption" && name === "NO_START_OPT",
     )
   );
+}
+
+export function isWordBoundary({kind}) {
+  return kind === "wordBoundary" || kind === "nonWordBoundary";
 }
 
 // Returns whether a match can start with CR and with LF, or null when PCRE2 doesn't know what a
@@ -167,10 +249,7 @@ export function knownStarts(ast, startFlags) {
       // An option setting in a branch also applies to the branches after it
       for (const item of listItems(branch)) {
         if (item.type === "optionSetting") {
-          flags = {
-            ...applyOptionSetting(flags, item),
-            letters: applyOptionLetters(flags.letters, item),
-          };
+          flags = applyAllOptions(flags, item);
         } else if (item.type !== "startOption") {
           const node = compiledItem(item, flags);
           if (node !== null) steps.push({node, flags});
@@ -216,10 +295,7 @@ export function knownStarts(ast, startFlags) {
           : false;
 
       case "optionGroup":
-        return visit(node.content, {
-          ...applyOptionSetting(flags, node),
-          letters: applyOptionLetters(flags.letters, node),
-        });
+        return visit(node.content, applyAllOptions(flags, node));
 
       case "quantifier":
         if (node.max === 0) return false;
@@ -406,41 +482,6 @@ function atomicGreedyRepeat(node) {
   return {type: "atomicGroup", content: {...node, mode: "greedy"}};
 }
 
-// Returns the item that PCRE2 compiles the given one to, where it matters for what a match
-// can start with, or null for a character repeated zero times, which it leaves out.
-//
-// PCRE2 also makes (?!) a (*FAIL), unless it's repeated.
-function compiledItem(node, flags) {
-  if (node.type !== "quantifier") {
-    return isEmptyNegativeLookahead(node, flags)
-      ? {type: "verb", verb: "fail", name: null}
-      : node;
-  }
-
-  const {item, min} = node;
-
-  if (!isGroup(item)) {
-    if (node.max === 0) return null;
-
-    return isAtomicCharacterRepeat(node, flags)
-      ? atomicGreedyRepeat(node)
-      : node;
-  }
-
-  if (isNeverEntered(item)) return item;
-  if (node.max === 0) return node;
-
-  const max =
-    item.type === "lookaround" && node.max === null ? min + 1 : node.max;
-
-  const repeat = {...node, max};
-
-  // PCRE2 has opcodes of their own for *+ and ++
-  return node.mode === "possessive" && (max !== null || min > 1)
-    ? atomicGreedyRepeat(repeat)
-    : repeat;
-}
-
 // Drops the lookaheads before an item that PCRE2 knows takes a character. It doesn't look
 // into those, so (?=\s)a|[\t-\f]b can start with LF but not with CR. It doesn't know that
 // of a class or of a repeat like \s+, so (?=\s)[ab]|[\t-\f]b can start with CR too. Copied
@@ -539,15 +580,6 @@ function isEmptyNegativeLookahead(
   );
 }
 
-// Returns true for a lookaround, also one repeated a fixed number of times, since each copy
-// is a lookaround.
-function isLookaround({item, max, min, type}) {
-  return (
-    type === "lookaround" ||
-    (item?.type === "lookaround" && max === min && max > 0)
-  );
-}
-
 function isNewlineCodePoint(codePoint) {
   return codePoint === 0x0a || codePoint === 0x0d;
 }
@@ -560,36 +592,6 @@ function isOneCharacter(items) {
     items.length === 1 &&
     (type === "literal" || (type === "range" && from === to))
   );
-}
-
-// Returns true for an item that PCRE2 compiles to nothing, or passes over when it
-// looks for the first item of a branch.
-function isPassedOver(node) {
-  switch (node.type) {
-    case "conditional":
-      return isNeverEntered(node);
-
-    case "optionSetting":
-    case "startOption":
-      return true;
-
-    case "quantifier":
-      return (
-        isNeverEntered(node.item) ||
-        (node.max === 0 && listBranches(node.item).length === 1)
-      );
-
-    // One with a name starts with an item that holds the name, except for these
-    case "verb":
-      return node.name !== null && !["accept", "fail"].includes(node.verb);
-
-    default:
-      return false;
-  }
-}
-
-function isWordBoundary({kind}) {
-  return kind === "wordBoundary" || kind === "nonWordBoundary";
 }
 
 // Returns the branches of a group. Any other item counts as one branch, and so does

@@ -22,6 +22,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Compiler.LibraryIR
   alias Hologram.Compiler.Tracer
   alias Hologram.Compiler.UnicodeDifferences
+  alias Hologram.Component.Action
   alias Hologram.Entity
   alias Hologram.Entity.Derived.Validator, as: DerivedValidator
   alias Hologram.Entity.Metadata
@@ -755,14 +756,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert_data_layer_pages_match_cold(opts)
   end
 
-  # The bytecode of the implementation the given source defines, with debug info, which code compiled
+  # The bytecode of the module the given source defines, with debug info, which code compiled
   # inside the test run carries only when asked for. The compiler warns about the redefinition.
-  defp compile_impl(source) do
+  defp compile_module(source) do
     debug_info? = Code.get_compiler_option(:debug_info)
     Code.put_compiler_option(:debug_info, true)
 
     try do
-      {[{_impl, bytecode}], _diagnostics} =
+      {[{_module, bytecode}], _diagnostics} =
         Code.with_diagnostics(fn -> Code.compile_string(source) end)
 
       bytecode
@@ -929,6 +930,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
     pausable?
   end
 
+  # Puts a file into Hologram's build dir in each of the given dirs. Returns the files' paths.
+  defp write_build_files(root_path, dirs) do
+    for dir <- dirs do
+      file_path = Path.join([root_path, dir, "lib", "hologram", "priv", "dummy.txt"])
+      FileUtils.write_p!(file_path, "dummy")
+
+      file_path
+    end
+  end
+
   # Writes the BEAM file of the given module with the given definition of run/1.
   defp write_erlang_beam(module \\ @erlang_module, run_function) do
     binary =
@@ -965,6 +976,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
     :code.delete(@erlang_module)
 
     File.write!(erlang_beam_path(), binary)
+  end
+
+  # Writes the BEAM file of the given struct type with the given fields and nothing else, loads it and
+  # reports it as compiled. Its own BEAM file has to be removed with remove_beam/1 before, which puts
+  # it back after the test.
+  defp write_struct_beam(type, beam_path, fields) do
+    source = "defmodule #{inspect(type)} do defstruct #{inspect(fields)} end"
+    File.write!(beam_path, compile_module(source))
+    reload_beam(type)
+    report_compiled(type)
   end
 
   # Recompiles Module12 in memory with another default of its server-only token, with the BEAM files
@@ -1043,6 +1064,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       :erlang.trace_pattern(mfa, false, [:local, :call_count])
     end
   end
+
+  # Whether the signature is one of a chunk of exception callbacks. No signature mixes them with types.
+  defp callback_signature?(signature), do: Enum.all?(signature, &is_tuple/1)
 
   # Whether the bundle at the given path holds the implementation only the chunks reach.
   defp defines_chunk_only_impl?(bundle_path) do
@@ -1149,6 +1173,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Agent.update(tracker, fn state -> %{state | current: state.current - 1} end)
   end
 
+  # Calls the given function in a project whose build path is the given one.
+  defp in_app_with_build_path(build_path, fun) do
+    app_dir = Path.join(@fixtures_dir, "app_with_hologram_dep")
+    post_config = [build_path: build_path, lockfile: Path.join(app_dir, "mix.lock")]
+
+    Mix.ProjectStack.on_clean_slate(fn ->
+      Mix.Project.in_project(:app_with_hologram_dep_fixture, app_dir, post_config, fn _module ->
+        fun.()
+      end)
+    end)
+  end
+
   # Calls the given function in a project that depends on Hologram and has the given compilers, whose app
   # isn't on the code path.
   defp in_app_with_compilers(compilers, fun) do
@@ -1197,6 +1233,36 @@ defmodule Mix.Tasks.Compile.HologramTest do
     receive do
       {:ir_builds, modules} -> modules
     end
+  end
+
+  # The paths File.rm_rf!/1 is called with while the given function runs, in call order. The function
+  # runs in a task, since a process can't be its own tracer.
+  defp list_removed_paths(fun) do
+    task =
+      Task.async(fn ->
+        receive do
+          :traced -> fun.()
+        end
+      end)
+
+    :erlang.trace_pattern({File, :rm_rf!, 1}, true, [:global])
+
+    try do
+      :erlang.trace(task.pid, true, [:call])
+      send(task.pid, :traced)
+      Task.await(task, :infinity)
+    after
+      :erlang.trace_pattern({File, :rm_rf!, 1}, false, [:global])
+    end
+
+    # Every trace message is in this process's mailbox once this arrives.
+    ref = :erlang.trace_delivered(:all)
+
+    receive do
+      {:trace_delivered, :all, ^ref} -> :ok
+    end
+
+    receive_removed_paths([])
   end
 
   # The kept call graph with what the compile task puts into it for each compile.
@@ -1648,6 +1714,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   # Tells the process that says it's done whether a trace message came before that.
+  defp receive_removed_paths(paths) do
+    receive do
+      {:trace, _pid, :call, {File, :rm_rf!, [path]}} -> receive_removed_paths([path | paths])
+    after
+      0 -> Enum.reverse(paths)
+    end
+  end
+
   defp report_traced_call(traced_call? \\ false) do
     receive do
       {:trace_ts, _pid, :call, _mfa, _timestamp} -> report_traced_call(true)
@@ -1912,8 +1986,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     page_modules = for {{:page, page_module}, _digests} <- items, do: page_module
 
-    type_digests =
-      for {{:type, _type}, digests} <- items, digest <- digests, uniq: true, do: digest
+    chunk_digests =
+      for {{kind, _type}, digests} <- items,
+          kind in [:blame, :exception, :type],
+          digest <- digests,
+          uniq: true,
+          do: digest
 
     page_digests =
       for {{:page, _page_module}, digests} <- items, digest <- digests, uniq: true, do: digest
@@ -1926,7 +2004,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       |> Enum.map(&String.replace_prefix(&1, "chunk-", ""))
 
     assert Enum.sort(page_modules) == Enum.sort(list_test_pages())
-    assert Enum.sort(type_digests) == Enum.sort(served_digests)
+    assert Enum.sort(chunk_digests) == Enum.sort(served_digests)
     assert page_digests -- served_digests == []
   end
 
@@ -2129,27 +2207,51 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert num_runtime_source_maps == 1
   end
 
-  # Helper function to wait for lock file to appear with content and return the content. An empty one
-  # is in the middle of being acquired.
-  defp wait_for_lock_file(lock_path, timeout_ms, end_time \\ nil) do
+  # Waits until the given process sleeps, which the compiler does only between two tries to take one of
+  # its locks.
+  defp wait_for_lock_wait(pid, timeout_ms, end_time \\ nil) do
+    end_time = end_time || System.system_time(:millisecond) + timeout_ms
+
+    stacktrace =
+      case Process.info(pid, :current_stacktrace) do
+        {:current_stacktrace, stacktrace} -> stacktrace
+        nil -> flunk("Process exited without waiting for a lock")
+      end
+
+    cond do
+      Enum.any?(stacktrace, &match?({:timer, :sleep, _arity, _location}, &1)) ->
+        :ok
+
+      System.system_time(:millisecond) > end_time ->
+        flunk("Process did not wait for a lock within timeout")
+
+      true ->
+        Process.sleep(10)
+        wait_for_lock_wait(pid, timeout_ms, end_time)
+    end
+  end
+
+  # Helper function to wait for a file to appear with content and return the content. An empty one is
+  # in the middle of being written.
+  defp wait_for_file(path, timeout_ms, end_time \\ nil) do
     end_time = end_time || System.system_time(:millisecond) + timeout_ms
 
     if System.system_time(:millisecond) > end_time do
-      flunk("Lock file did not appear within timeout")
+      flunk("File did not appear within timeout")
     end
 
-    if File.exists?(lock_path) do
-      case File.read(lock_path) do
+    if File.exists?(path) do
+      case File.read(path) do
         {:ok, content} when content != "" ->
           content
 
         _empty_or_error ->
           Process.sleep(10)
-          wait_for_lock_file(lock_path, timeout_ms, end_time)
+          wait_for_file(path, timeout_ms, end_time)
       end
     else
       Process.sleep(10)
-      wait_for_lock_file(lock_path, timeout_ms, end_time)
+      wait_for_file(path, timeout_ms, end_time)
     end
   end
 
@@ -3075,6 +3177,204 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     assert lost_types == []
     assert length(types_with_chunk) > 500
+  end
+
+  describe "clean/0" do
+    setup do
+      build_path = Path.join(@test_dir, "clean_build")
+      clean_dir(build_path)
+
+      # Mix takes them over the project's build path, so the tests would clean the build they run from.
+      build_env_vars = ["MIX_BUILD_PATH", "MIX_BUILD_ROOT"]
+      original_env = Map.new(build_env_vars, &{&1, System.get_env(&1)})
+      on_exit(fn -> System.put_env(original_env) end)
+      Enum.each(build_env_vars, &System.delete_env/1)
+
+      [build_path: build_path]
+    end
+
+    test "removes the build dir's files and dirs in every env", %{build_path: build_path} do
+      build_dirs =
+        for env <- ["dev", "prod", "test"] do
+          build_dir = Path.join([build_path, env, "lib", "hologram", "priv"])
+
+          file_paths = [
+            Path.join(build_dir, Reflection.compile_inputs_dump_file_name()),
+            Path.join(build_dir, "dummy.txt"),
+            Path.join([build_dir, "static", "dummy.js"])
+          ]
+
+          Enum.each(file_paths, &FileUtils.write_p!(&1, "dummy"))
+
+          build_dir
+        end
+
+      in_app_with_build_path(build_path, &clean/0)
+
+      for build_dir <- build_dirs do
+        assert File.ls!(build_dir) == []
+      end
+    end
+
+    test "keeps what is beside the build dir and the builds of other apps", %{
+      build_path: build_path
+    } do
+      lib_dir = Path.join([build_path, "dev", "lib"])
+      build_file_path = Path.join([lib_dir, "hologram", "priv", "dummy.txt"])
+      FileUtils.write_p!(build_file_path, "dummy")
+
+      kept_paths = [
+        Path.join([lib_dir, "hologram", "ebin", "dummy.beam"]),
+        Path.join([lib_dir, "hologram", "esbuild", "dummy"]),
+        Path.join([lib_dir, "my_app", "priv", "dummy.txt"])
+      ]
+
+      Enum.each(kept_paths, &FileUtils.write_p!(&1, "dummy"))
+
+      in_app_with_build_path(build_path, &clean/0)
+
+      refute File.exists?(build_file_path)
+      assert Enum.filter(kept_paths, &File.exists?/1) == kept_paths
+    end
+
+    test "keeps the builds beside the path MIX_BUILD_PATH names", %{build_path: build_path} do
+      [build_file_path, other_build_file_path] = write_build_files(build_path, ["app_a", "app_b"])
+      System.put_env("MIX_BUILD_PATH", Path.join(build_path, "app_a"))
+
+      in_app_with_build_path(build_path, &clean/0)
+
+      refute File.exists?(build_file_path)
+      assert File.exists?(other_build_file_path)
+    end
+
+    # As a wildcard, app[1] matches app1.
+    test "takes the path MIX_BUILD_PATH names literally", %{build_path: build_path} do
+      [build_file_path, other_build_file_path] = write_build_files(build_path, ["app[1]", "app1"])
+      System.put_env("MIX_BUILD_PATH", Path.join(build_path, "app[1]"))
+
+      in_app_with_build_path(build_path, &clean/0)
+
+      refute File.exists?(build_file_path)
+      assert File.exists?(other_build_file_path)
+    end
+
+    test "takes the build root literally", %{build_path: build_path} do
+      [build_file_path, other_build_file_path] =
+        write_build_files(build_path, ["root[1]/dev", "root1/dev"])
+
+      build_path
+      |> Path.join("root[1]")
+      |> in_app_with_build_path(&clean/0)
+
+      refute File.exists?(build_file_path)
+      assert File.exists?(other_build_file_path)
+    end
+
+    test "does nothing when there's no build dir", %{build_path: build_path} do
+      in_app_with_build_path(build_path, &clean/0)
+
+      assert File.ls!(build_path) == []
+    end
+
+    # A clean that stops halfway must not leave the dumps a stopped compile wrote without its markers.
+    test "removes the markers of a stopped compile last", %{build_path: build_path} do
+      build_dir = Path.join([build_path, "dev", "lib", "hologram", "priv"])
+
+      marker_paths =
+        for file_name <- [
+              Reflection.before_picture_pending_file_name(),
+              Reflection.data_layer_pending_file_name()
+            ] do
+          Path.join(build_dir, file_name)
+        end
+
+      dump_paths =
+        for file_name <- [
+              Reflection.call_graph_dump_file_name(),
+              Reflection.index_needs_plt_dump_file_name(),
+              Reflection.module_info_plt_dump_file_name(),
+              Reflection.page_types_plt_dump_file_name(),
+              Reflection.queries_plt_dump_file_name()
+            ] do
+          Path.join(build_dir, file_name)
+        end
+
+      Enum.each(marker_paths ++ dump_paths, &FileUtils.write_p!(&1, "dummy"))
+
+      removed_paths =
+        in_app_with_build_path(build_path, fn ->
+          list_removed_paths(&clean/0)
+        end)
+
+      assert Enum.take(removed_paths, -2) == marker_paths
+      assert dump_paths -- removed_paths == []
+      assert File.ls!(build_dir) == []
+    end
+
+    test "waits for a compile that holds the lock, then leaves no lock file", %{
+      build_path: build_path
+    } do
+      build_dir = Path.join([build_path, "dev", "lib", "hologram", "priv"])
+      lock_path = Path.join(build_dir, @compiler_lock_file_name)
+
+      build_dir
+      |> Path.join("dummy.txt")
+      |> FileUtils.write_p!("dummy")
+
+      FileUtils.write_p!(lock_path, "#{start_os_process()}")
+
+      in_app_with_build_path(build_path, fn ->
+        task = Task.async(&clean/0)
+
+        wait_for_lock_wait(task.pid, 30_000)
+
+        assert build_dir
+               |> Path.join("dummy.txt")
+               |> File.exists?()
+
+        File.rm!(lock_path)
+        Task.await(task, :infinity)
+      end)
+
+      assert File.ls!(build_dir) == []
+    end
+
+    # With no build dir to clean, only the reset can wait for the lock.
+    test "waits for a compile in the same VM before it forgets what the last one kept", %{
+      build_path: build_path,
+      opts: opts
+    } do
+      run(opts)
+
+      vm_lock_id = {{Mix.Tasks.Compile.Hologram, :compiler}, self()}
+      assert :global.set_lock(vm_lock_id, [node()], 0)
+      on_exit(fn -> :global.del_lock(vm_lock_id, [node()]) end)
+
+      in_app_with_build_path(build_path, fn ->
+        task = Task.async(&clean/0)
+
+        wait_for_lock_wait(task.pid, 30_000)
+
+        assert %{module_infos: %{}} = cache_state()
+
+        :global.del_lock(vm_lock_id, [node()])
+        Task.await(task, :infinity)
+      end)
+
+      assert %{module_infos: nil} = cache_state()
+    end
+
+    test "forgets what the last compile kept, but not that this VM compiled", %{
+      build_path: build_path,
+      opts: opts
+    } do
+      run(opts)
+      assert %{compile_started?: true, module_infos: %{}} = cache_state()
+
+      in_app_with_build_path(build_path, &clean/0)
+
+      assert %{compile_started?: true, module_infos: nil} = cache_state()
+    end
   end
 
   describe "compilers order" do
@@ -4239,15 +4539,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert DateTime in cache_state().chunks.held_types
     end
 
-    test "puts each function in one chunk when the held types' chunks merge", %{opts: opts} do
+    test "puts each function in one chunk of its kind when the held types' chunks merge", %{
+      opts: opts
+    } do
       run(opts)
 
-      mfas =
-        cache_state().chunks.mfas_by_signature
-        |> Map.values()
-        |> Enum.concat()
+      # The chunks of the exception callbacks can hold a function a type's chunk holds.
+      {callback_chunks, type_chunks} =
+        Map.split_with(cache_state().chunks.mfas_by_signature, fn {signature, _mfas} ->
+          callback_signature?(signature)
+        end)
 
-      assert mfas == Enum.uniq(mfas)
+      for chunks <- [callback_chunks, type_chunks] do
+        mfas = Enum.flat_map(chunks, fn {_signature, chunk_mfas} -> chunk_mfas end)
+
+        assert mfas != []
+        assert mfas == Enum.uniq(mfas)
+      end
     end
 
     test "a synced type with no implementation of a client protocol isn't held", %{opts: opts} do
@@ -6882,7 +7190,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "dumps the compile state with the bundles it built", %{opts: opts} do
       run(opts)
 
-      {5, compile_state} = load_compile_state_dump(opts)
+      {6, compile_state} = load_compile_state_dump(opts)
       state = cache_state()
 
       assert compile_state.pages == PLT.get_all(state.pages_plt)
@@ -6905,7 +7213,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
 
-      {5, compile_state} = load_compile_state_dump(opts)
+      {6, compile_state} = load_compile_state_dump(opts)
       assert compile_state.pending_pages == pending_pages
     end
 
@@ -7124,7 +7432,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) ==
                @num_pages + 1 + num_chunk_bundles()
 
-      assert {5, _compile_state} = load_compile_state_dump(opts)
+      assert {6, _compile_state} = load_compile_state_dump(opts)
     end
 
     # Stands for a compile killed between the call graph dump and the module info dump: the graph
@@ -7232,7 +7540,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       %{js_input_paths: js_input_paths, pages_plt: pages_plt, runtime: runtime} = cache_state()
       {:ok, page_state} = PLT.get(pages_plt, Module3)
-      {5, compile_state} = load_compile_state_dump(opts)
+      {6, compile_state} = load_compile_state_dump(opts)
 
       fixture_paths =
         Enum.map(
@@ -7749,6 +8057,52 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_chunk_bundles(opts)
     end
 
+    test "rebundles the chunk of a struct type whose field order alone changed", %{opts: opts} do
+      type = @unnamed_struct_type
+      beam_path = :code.which(type)
+      remove_beam(type)
+
+      run_with_fields = fn fields ->
+        write_struct_beam(type, beam_path, fields)
+        run(opts)
+
+        assert [digest] = load_chunk_registry_items(opts)[{:type, type}]
+
+        opts[:static_dir]
+        |> Path.join("chunk-#{digest}.js")
+        |> File.read!()
+      end
+
+      registration = &~s/registerStructFields({"#{Reflection.module_name(type)}":#{&1}})/
+
+      assert run_with_fields.([:my_field, :a]) =~ registration.(~s/["my_field","a"]/)
+      assert run_with_fields.([:a, :my_field]) =~ registration.(~s/["a","my_field"]/)
+    end
+
+    test "rebundles the runtime when the field order alone of a struct type it defines changed",
+         %{opts: opts} do
+      run(opts)
+      assert {Action, :__struct__, 0} in cache_state().runtime.mfas
+
+      beam_path = :code.which(Action)
+      remove_beam(Action)
+
+      run_with_fields = fn fields ->
+        write_struct_beam(Action, beam_path, fields)
+        run(opts)
+
+        File.read!(cache_state().runtime.bundle_info.static_bundle_path)
+      end
+
+      registration = &~s/"Hologram.Component.Action":#{&1}/
+
+      assert run_with_fields.(target: nil, params: %{}, name: nil, delay: 0) =~
+               registration.(~s/["target","params","name","delay"]/)
+
+      assert run_with_fields.(name: nil, target: nil, delay: 0, params: %{}) =~
+               registration.(~s/["name","target","delay","params"]/)
+    end
+
     # A new VM has no compiled JS. Every chunk's size is kept, so the chunks are folded
     # again with none of them rendered, and a kept chunk is not rendered either.
     test "a page edit in a new VM renders no chunk", %{opts: opts} do
@@ -7859,6 +8213,88 @@ defmodule Mix.Tasks.Compile.HologramTest do
              |> defines_chunk_only_impl?()
 
       test_chunk_registry_plt(opts)
+    end
+
+    test "the chunk registry names the chunks of an exception's callbacks apart from its type's",
+         %{
+           opts: opts
+         } do
+      run(opts)
+
+      items = load_chunk_registry_items(opts)
+
+      for {callback, type, arity} <- [{:blame, KeyError, 2}, {:exception, URI.Error, 1}] do
+        assert Enum.any?(items[{callback, type}], fn digest ->
+                 opts[:static_dir]
+                 |> Path.join("chunk-#{digest}.js")
+                 |> File.read!()
+                 |> defined_in_minified?(
+                   "defineErlangFunction",
+                   type,
+                   Atom.to_string(callback),
+                   arity
+                 )
+               end)
+      end
+
+      test_chunk_registry_plt(opts)
+    end
+
+    test "the chunk registry names no chunk for an exception's callback the runtime holds", %{
+      opts: opts
+    } do
+      run(opts)
+
+      assert {KeyError, :exception, 1} in cache_state().runtime.mfas
+
+      items = load_chunk_registry_items(opts)
+      refute Map.has_key?(items, {:exception, KeyError})
+    end
+
+    test "no chunk mixes struct types with exception callbacks", %{opts: opts} do
+      run(opts)
+
+      signatures = Map.keys(cache_state().chunks.mfas_by_signature)
+
+      assert Enum.any?(signatures, &callback_signature?/1)
+
+      for signature <- signatures do
+        assert callback_signature?(signature) or Enum.all?(signature, &is_atom/1)
+      end
+    end
+
+    test "no page preloads a chunk of exception callbacks", %{opts: opts} do
+      run(opts)
+
+      callback_digests =
+        for {signature, bundle_info} <- cache_state().chunks.bundle_infos,
+            callback_signature?(signature),
+            do: bundle_info.digest
+
+      assert callback_digests != []
+
+      for {{:page, _page_module}, digests} <- load_chunk_registry_items(opts) do
+        assert digests -- callback_digests == digests
+      end
+    end
+
+    test "a second compile keeps the chunks of the exception callbacks", %{opts: opts} do
+      run(opts)
+
+      chunks = cache_state().chunks
+      items = load_chunk_registry_items(opts)
+
+      assert Enum.any?(chunks.bundle_infos, fn {signature, _bundle_info} ->
+               callback_signature?(signature)
+             end)
+
+      Cache.reset()
+      fake_recompile()
+
+      assert count_built_bundles(fn -> run(opts) end) == 0
+      assert cache_state().chunks == chunks
+      assert load_chunk_registry_items(opts) == items
+      test_chunk_bundles(opts)
     end
 
     # The page declares one ref, its layout another, and a component it renders a keyed one.
@@ -8848,15 +9284,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
       items = load_chunk_registry_items(opts)
       assert [digest] = items[{:type, :runtime_atoms}]
 
-      types_needing_it =
-        for {{:type, type}, digests} <- items,
+      keys_needing_it =
+        for {{kind, type} = key, digests} <- items,
+            kind != :page,
             type != :runtime_atoms,
             digest in digests,
-            do: type
+            do: if(kind == :type, do: type, else: key)
 
-      assert @chunk_only_type in types_needing_it
+      assert @chunk_only_type in keys_needing_it
 
-      assert Enum.sort(types_needing_it) ==
+      assert Enum.sort(keys_needing_it) ==
                Compiler.list_atom_lookup_types(cache_state().chunks.mfas_by_signature)
     end
 
@@ -9331,6 +9768,42 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert CallGraph.has_edge?(cache_state().call_graph, {Module1, :template, 0}, vertex)
     end
 
+    # Only a struct type named without the Elixir prefix has its __struct__/0 in a page's bundle. Any
+    # other one has it in a chunk or the runtime.
+    test "rebuilds a page when the field order alone of a struct type it defines changed", %{
+      opts: opts
+    } do
+      call_missing_erlang_module({Module1, :template, 0})
+
+      run_with_fields = fn fields ->
+        source = """
+        defmodule #{inspect(@erlang_module)} do
+          defstruct #{inspect(fields)}
+
+          def run(_arg), do: __struct__()
+        end
+        """
+
+        binary = compile_module(source)
+
+        # Compiling loads the module, which the compile finds by its BEAM file instead.
+        :code.purge(@erlang_module)
+        :code.delete(@erlang_module)
+
+        File.write!(erlang_beam_path(), binary)
+        run(opts)
+
+        assert {@erlang_module, :__struct__, 0} in PLT.get!(cache_state().page_mfas_plt, Module1)
+
+        page_bundle_js(Module1)
+      end
+
+      registration = &~s/registerStructFields({":#{@erlang_module}":#{&1}})/
+
+      assert run_with_fields.([:my_field, :a]) =~ registration.(~s/["my_field","a"]/)
+      assert run_with_fields.([:a, :my_field]) =~ registration.(~s/["a","my_field"]/)
+    end
+
     test "rebuilds the pages reaching a module when an entity type it names gets another default",
          %{opts: opts} do
       call_missing_erlang_module({Module1, :template, 0})
@@ -9676,7 +10149,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     for dump_file_name <- [
+          Reflection.chunk_registry_plt_dump_file_name(),
           Reflection.index_needs_plt_dump_file_name(),
+          Reflection.max_write_batch_size_file_name(),
+          Reflection.module_info_plt_dump_file_name(),
+          Reflection.page_digest_plt_dump_file_name(),
           Reflection.page_types_plt_dump_file_name(),
           Reflection.queries_plt_dump_file_name()
         ] do
@@ -9687,6 +10164,27 @@ defmodule Mix.Tasks.Compile.HologramTest do
         assert run(opts) == :ok
         assert File.exists?(dump_path)
       end
+    end
+
+    # The call graph dump alone is no before picture: nothing says which modules it's in line with.
+    test "a new VM whose module info dump is gone starts cold", %{opts: opts} do
+      list_bundle_names = fn ->
+        opts[:static_dir]
+        |> File.ls!()
+        |> Enum.sort()
+      end
+
+      bundle_names = list_bundle_names.()
+
+      opts[:build_dir]
+      |> Path.join(Reflection.module_info_plt_dump_file_name())
+      |> File.rm!()
+
+      assert count_calls({CallGraph, :load, 2}, fn ->
+               assert run(opts) == :ok
+             end) == 0
+
+      assert list_bundle_names.() == bundle_names
     end
 
     test "a new VM with no record compiles", %{opts: opts} do
@@ -10106,7 +10604,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       File.write!(
         beam_path,
-        compile_impl("""
+        compile_module("""
         defimpl String.Chars, for: #{inspect(type)} do
           def to_string(_wrapper), do: "edited"
         end
@@ -10333,6 +10831,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute File.exists?(@lock_path)
     end
 
+    test "records the build env again when a mix clean it waited for removed it", %{opts: opts} do
+      build_env_path = Path.join(opts[:build_dir], Reflection.build_env_file_name())
+      File.rm_rf!(build_env_path)
+      FileUtils.write_p!(@lock_path, "#{start_os_process()}")
+
+      task = Task.async(fn -> run(opts) end)
+
+      # The compile records it before it waits for the lock.
+      wait_for_file(build_env_path, 10_000)
+
+      File.rm!(build_env_path)
+      File.rm!(@lock_path)
+      Task.await(task, :infinity)
+
+      assert File.read!(build_env_path) == Atom.to_string(Mix.env())
+    end
+
     test "lock file with this VM's OS-level PID is removed", %{opts: opts} do
       # No process of this VM holds it: its holder was killed, or an earlier VM with the same OS-level
       # PID left it.
@@ -10347,7 +10862,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "lock file left by a compilation killed in this VM is removed", %{opts: opts} do
       # A kill skips the compilation's own removal of the lock file.
       {pid, ref} = spawn_monitor(fn -> run(opts) end)
-      wait_for_lock_file(@lock_path, 5_000)
+      wait_for_file(@lock_path, 5_000)
 
       # The processes the compilation is linked to exit along with it, and are waited for, so that
       # none is still running when the next compilation starts.
@@ -10438,7 +10953,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         end)
 
       # Wait for lock file to appear and read its content
-      lock_content = wait_for_lock_file(@lock_path, 5_000)
+      lock_content = wait_for_file(@lock_path, 5_000)
 
       # Verify the OS-level PID format
       assert is_binary(lock_content)
@@ -10570,7 +11085,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
                call_init_code_from_template: [{:page, IncrementalBuild.Page2}],
                add_struct_types: [
                  {:chunk, [IncrementalBuild.Plain]},
-                 {:chunk, [IncrementalBuild.QuotaError]}
+                 {:chunk, [IncrementalBuild.QuotaError]},
+                 {:chunk, [{:exception, IncrementalBuild.QuotaError}]}
                ],
                drop_init_code_from_template: [{:page, IncrementalBuild.Page2}]
              ]
@@ -11192,6 +11708,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
       edit_page.("OtherPage", "params.value")
       opts = put_incremental_pages(opts)
 
+      # Nothing names the exception, and only its exception/1 gets the given code.
+      edit_exception = fn message_code ->
+        edit_incremental_source(IncrementalBuild.QuotaError, """
+        defmodule Hologram.Test.IncrementalBuild.QuotaError do
+          defexception [:message]
+
+          def exception(_arg), do: %__MODULE__{message: #{message_code}}
+        end
+        """)
+      end
+
+      edit_exception.("nil")
       edit_struct_impl(write_term)
 
       initial_record = build_from_scratch(opts)
@@ -11202,6 +11730,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       steps = [
         {fn -> edit_struct_impl(call_by_name <> " <> " <> write_term) end,
          fn -> edit_struct_impl(write_term) end, %{chunk?: true, page?: true}},
+        {fn -> edit_exception.(call_by_name) end, fn -> edit_exception.("nil") end,
+         %{chunk?: true, page?: true}},
         {fn -> edit_page.("OtherPage", "{params.value, #{call_by_name}}") end,
          fn -> edit_page.("OtherPage", "params.value") end, %{chunk?: true, page?: false}}
       ]

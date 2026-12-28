@@ -3,6 +3,7 @@
 "use strict";
 
 import {caseVariants} from "./regex_case_folding.mjs";
+import {ERTS} from "./regex_deps.mjs";
 import {NEWLINE_VERBS} from "./regex_newlines.mjs";
 
 // Returns a copy of the flags updated by an option setting's letters.
@@ -29,6 +30,36 @@ export function applyOptionSetting(flags, node) {
   if (node.unset.includes("U")) next.ungreedy = false;
 
   return next;
+}
+
+// Returns whether the server finds a match that starts at the given position. It
+// misses one when the letter that putLaterCharacter() found doesn't come again
+// after the start. PCRE2 looks for it only when fewer than 5,000 bytes are left
+// in an anchored run, and 5,000,000 in any other.
+//
+// TODO: remove once an OTP release has the fix for
+// https://github.com/PCRE2Project/pcre2/issues/1216.
+export function isFoundByServer(
+  {laterCharacter},
+  subject,
+  start,
+  isAnchored,
+  isUnicode,
+) {
+  if (laterCharacter === undefined) return true;
+
+  const limit = isAnchored ? 5000 : 5000000;
+
+  // A character takes at least as many bytes as it has UTF-16 units
+  if (subject.length - start >= limit) return true;
+
+  laterCharacter.lastIndex = start + 1;
+  if (laterCharacter.test(subject)) return true;
+
+  // Without unicode each character of the subject is one byte
+  return (
+    isUnicode && ERTS.utf8Encoder.encode(subject.slice(start)).length >= limit
+  );
 }
 
 // Returns the first position at or after the given one with a character that every
@@ -60,7 +91,7 @@ export function neededCharacterPosition(
 // Returns a regexp that finds the character. For a caseless one it has the case
 // variants that the interpreter knows, and the i flag for the ones that the
 // browser knows, so that neither engine can match a character it doesn't find.
-function neededCharacterRegexp(codePoint, isCaseless) {
+function characterRegexp(codePoint, isCaseless) {
   const codePoints = [
     codePoint,
     ...(isCaseless ? caseVariants(codePoint) : []),
@@ -74,11 +105,14 @@ function neededCharacterRegexp(codePoint, isCaseless) {
 // field left out when no verb sets it: newline and bsr_anycrlf hold the last
 // verb's value and beat the matching compile option, unicode is true when a
 // UTF verb is present, ucp is true when a UCP verb is, skipsStartInsideCrlf is
-// true when the parser put it there (see putCrlfStarts()), skipsTornStart is
-// true when the parser found that PCRE2 skips the starts inside a character (see
-// putTornStarts()), minLength is the least number of characters that PCRE2 finds
-// a match to have (see putMinimumLength()), neededCharacter is a regexp for the character that the parser
-// found in every match (see putNeededCharacter()), and matchLimit and
+// true when the parser put it there (see putCrlfStarts()), laterCharacter is a
+// regexp for what has to come after the first character of a match (see
+// putLaterCharacter()), skipsTornStart is true when the parser found that PCRE2
+// skips the starts inside a character (see putTornStarts()), minLength is the
+// least number of characters that PCRE2 finds a match to have (see
+// putMinimumLength()), neededCharacter is a regexp for the character that the
+// parser found in every match (see putNeededCharacter()), noStartOptimize is true
+// when a NO_START_OPT verb is present, and matchLimit and
 // matchLimitRecursion hold the lowest value among their verbs. The limits matter
 // only to the interpreter, which takes the lower of a limit verb and the run
 // limit, and uses a limit verb in place of the default when no run limit is given.
@@ -92,6 +126,12 @@ export function startOptionSettings(ast) {
       settings.bsr_anycrlf = true;
     } else if (item.name === "BSR_UNICODE") {
       settings.bsr_anycrlf = false;
+    } else if (item.name === "laterAnyCharacter") {
+      settings.laterCharacter = /[^]/g;
+    } else if (item.name === "laterCaselessCharacter") {
+      settings.laterCharacter = characterRegexp(item.value, true);
+    } else if (item.name === "laterCharacter") {
+      settings.laterCharacter = characterRegexp(item.value, false);
     } else if (item.name === "LIMIT_DEPTH" || item.name === "LIMIT_RECURSION") {
       // LIMIT_RECURSION is the obsolete PCRE2 synonym of LIMIT_DEPTH
       settings.matchLimitRecursion = Math.min(
@@ -106,9 +146,11 @@ export function startOptionSettings(ast) {
     } else if (item.name === "minLength") {
       settings.minLength = item.value;
     } else if (item.name === "neededCaselessCharacter") {
-      settings.neededCharacter = neededCharacterRegexp(item.value, true);
+      settings.neededCharacter = characterRegexp(item.value, true);
     } else if (item.name === "neededCharacter") {
-      settings.neededCharacter = neededCharacterRegexp(item.value, false);
+      settings.neededCharacter = characterRegexp(item.value, false);
+    } else if (item.name === "NO_START_OPT") {
+      settings.noStartOptimize = true;
     } else if (item.name === "skipsStartInsideCrlf") {
       settings.skipsStartInsideCrlf = true;
     } else if (item.name === "skipsTornStart") {

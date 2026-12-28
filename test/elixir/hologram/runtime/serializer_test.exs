@@ -403,19 +403,19 @@ defmodule Hologram.Runtime.SerializerTest do
 
       refute Map.has_key?(serialized, "p")
       assert ["are_pattern", serialized_pattern] in entries
-      assert List.last(serialized_pattern["d"]) == ~s'sS2RP"ab"'
+      assert List.last(serialized_pattern["d"]) == ~s'sS2RP0001"ab"'
     end
 
     test "exported regex" do
       {:ok, exported} = :re.compile("ab", [:export])
 
       # CRC32 of the code, as :erlang.crc32/1 gives it, between the magic bytes and the version
-      header = <<"re-PCRE2", :erlang.crc32(~s'S2RP"ab"')::32, 0, 0>>
+      header = <<"re-PCRE2", :erlang.crc32(~s'S2RP0001"ab"')::32, 0, 0>>
 
       assert serialize!(exported) ==
                ~s'[4,{"t":"t","d":["are_exported_pattern",' <>
                  ~s'"b0#{Base.encode16(header, case: :lower)}","sab",' <>
-                 ~S'{"t":"l","d":["aexport"]},"sS2RP\"ab\""]}]'
+                 ~S'{"t":"l","d":["aexport"]},"sS2RP0001\"ab\""]}]'
     end
 
     test "string" do

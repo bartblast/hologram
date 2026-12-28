@@ -5,6 +5,7 @@ import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Deltas from "./deltas.mjs";
 import Durability from "./durability.mjs";
+import ERTS from "./erts.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import Inspector from "./inspector.mjs";
 import Interpreter from "./interpreter.mjs";
@@ -14,6 +15,7 @@ import ManuallyPortedElixirHologramAuth from "./elixir/hologram/auth.mjs";
 import ManuallyPortedElixirHologramDB from "./elixir/hologram/db.mjs";
 import ManuallyPortedElixirHologramEntity, {
   defineStructFunctions,
+  entityFieldNames,
 } from "./elixir/hologram/entity.mjs";
 import ManuallyPortedElixirHologramJob from "./elixir/hologram/job.mjs";
 import ManuallyPortedElixirHologramQueryStage, {
@@ -365,10 +367,12 @@ export default class DataLayer {
   // Hologram.Job and Hologram.Query.Stage functions as the functions of their modules. No bundle
   // carries their Elixir originals. With them, the struct functions of the model's entity types,
   // before any chunk's definitions run, so that a chunk's own functions replace them.
-  // It also gives the inspector what it needs to print the query terms the stages build.
+  // It also gives the inspector what it needs to print the query terms the stages build, and ERTS the
+  // field names of the entity types.
   static defineManuallyPortedFunctions() {
     defineStructFunctions();
 
+    ERTS.entityFieldNames = entityFieldNames;
     Inspector.structFromQueryTerm = structFromTerm;
 
     Interpreter.defineManuallyPortedFunction(

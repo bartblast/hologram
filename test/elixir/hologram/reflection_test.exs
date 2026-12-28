@@ -268,6 +268,7 @@ defmodule Hologram.ReflectionTest do
                protocol_implementation?: false,
                struct?: false,
                exception?: false,
+               blame?: false,
                ecto_schema?: false,
                js_imports?: false,
                broadcast_caller?: false,
@@ -569,8 +570,14 @@ defmodule Hologram.ReflectionTest do
     end
 
     test "exception module" do
-      assert %{exception?: true, struct?: true} = beam_info(:code.which(ArgumentError))
+      assert %{exception?: true, blame?: false, struct?: true} =
+               beam_info(:code.which(ArgumentError))
+
       assert exception?(ArgumentError)
+    end
+
+    test "exception module with blame/2" do
+      assert %{exception?: true, blame?: true} = beam_info(:code.which(ArithmeticError))
     end
 
     test "Ecto schema module" do
@@ -604,6 +611,37 @@ defmodule Hologram.ReflectionTest do
       code_2 = "defmodule Hologram.Test.Fixtures.Reflection.BeamInfoModule2 do def fun, do: 2 end"
 
       assert compile_to_digest(code_1) != compile_to_digest(code_2)
+    end
+
+    test "a protocol's debug info written in another way gives the same digest" do
+      {String.Chars, bytecode, _beam_path} = :code.get_object_code(String.Chars)
+      {:ok, _module, chunks} = :beam_lib.all_chunks(bytecode)
+      {~c"Dbgi", dbgi_chunk} = List.keyfind(chunks, ~c"Dbgi", 0)
+
+      # Elixir writes it compressed.
+      other_dbgi_chunk =
+        dbgi_chunk
+        |> :erlang.binary_to_term()
+        |> :erlang.term_to_binary()
+
+      assert other_dbgi_chunk != dbgi_chunk
+
+      {:ok, other_bytecode} =
+        chunks
+        |> List.keyreplace(~c"Dbgi", 0, {~c"Dbgi", other_dbgi_chunk})
+        |> :beam_lib.build_module()
+
+      assert beam_info(other_bytecode).digest == beam_info(bytecode).digest
+    end
+
+    test "a new implementation of a consolidated protocol changes the digest" do
+      [digest, other_digest] =
+        for impls <- [[Atom], [Atom, Integer]] do
+          {:ok, bytecode} = Protocol.consolidate(String.Chars, impls)
+          beam_info(bytecode).digest
+        end
+
+      assert other_digest != digest
     end
   end
 

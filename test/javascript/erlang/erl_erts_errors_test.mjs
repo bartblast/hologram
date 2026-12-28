@@ -496,6 +496,113 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("erlang adler32/1: not an iodata term", () => {
+      const stacktrace = erlangStacktrace(
+        "adler32",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
+      );
+    });
+
+    it("erlang adler32/2: sum not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "adler32",
+        Type.list([Type.atom("a"), Type.bitstring("data")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an integer")]]),
+      );
+    });
+
+    it("erlang adler32/2: sum out of range and data not iodata", () => {
+      const stacktrace = erlangStacktrace(
+        "adler32",
+        Type.list([Type.integer(4294967296), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("out of range")],
+          [Type.integer(2), Type.bitstring("not an iodata term")],
+        ]),
+      );
+    });
+
+    it("erlang adler32/2: valid args", () => {
+      const stacktrace = erlangStacktrace(
+        "adler32",
+        Type.list([Type.integer(4294967295), Type.bitstring("data")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang adler32_combine: args not integers", () => {
+      const stacktrace = erlangStacktrace(
+        "adler32_combine",
+        Type.list([Type.atom("a"), Type.atom("b"), Type.atom("c")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an integer")],
+          [Type.integer(2), Type.bitstring("not an integer")],
+          [Type.integer(3), Type.bitstring("not an integer")],
+        ]),
+      );
+    });
+
+    it("erlang adler32_combine: args out of range", () => {
+      const stacktrace = erlangStacktrace(
+        "adler32_combine",
+        Type.list([
+          Type.integer(-1),
+          Type.integer(4294967296),
+          Type.integer(-1),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("out of range")],
+          [Type.integer(2), Type.bitstring("out of range")],
+          [Type.integer(3), Type.bitstring("out of range")],
+        ]),
+      );
+    });
+
+    it("erlang adler32_combine: size over 32 bits", () => {
+      const stacktrace = erlangStacktrace(
+        "adler32_combine",
+        Type.list([Type.integer(1), Type.integer(1), Type.integer(4294967296)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang atom_to_binary/1: not an atom", () => {
       const stacktrace = erlangStacktrace(
         "atom_to_binary",
@@ -1161,6 +1268,110 @@ describe("Erlang_Erl_Erts_Errors", () => {
         result,
         Type.map([[Type.integer(1), Type.bitstring("not a number")]]),
       );
+    });
+
+    it("erlang crc32/1: not an iodata term", () => {
+      const stacktrace = erlangStacktrace("crc32", Type.list([Type.atom("a")]));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
+      );
+    });
+
+    it("erlang crc32/2: sum not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "crc32",
+        Type.list([Type.atom("a"), Type.bitstring("data")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an integer")]]),
+      );
+    });
+
+    it("erlang crc32/2: sum out of range and data not iodata", () => {
+      const stacktrace = erlangStacktrace(
+        "crc32",
+        Type.list([Type.integer(4294967296), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("out of range")],
+          [Type.integer(2), Type.bitstring("not an iodata term")],
+        ]),
+      );
+    });
+
+    it("erlang crc32/2: valid args", () => {
+      const stacktrace = erlangStacktrace(
+        "crc32",
+        Type.list([Type.integer(4294967295), Type.bitstring("data")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang crc32_combine: args not integers", () => {
+      const stacktrace = erlangStacktrace(
+        "crc32_combine",
+        Type.list([Type.atom("a"), Type.atom("b"), Type.atom("c")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an integer")],
+          [Type.integer(2), Type.bitstring("not an integer")],
+          [Type.integer(3), Type.bitstring("not an integer")],
+        ]),
+      );
+    });
+
+    it("erlang crc32_combine: args out of range", () => {
+      const stacktrace = erlangStacktrace(
+        "crc32_combine",
+        Type.list([
+          Type.integer(-1),
+          Type.integer(4294967296),
+          Type.integer(-1),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("out of range")],
+          [Type.integer(2), Type.bitstring("out of range")],
+          [Type.integer(3), Type.bitstring("out of range")],
+        ]),
+      );
+    });
+
+    it("erlang crc32_combine: size over 32 bits", () => {
+      const stacktrace = erlangStacktrace(
+        "crc32_combine",
+        Type.list([Type.integer(1), Type.integer(1), Type.integer(4294967296)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
     });
 
     it("erlang floor: not a number", () => {

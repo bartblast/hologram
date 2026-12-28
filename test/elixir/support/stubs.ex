@@ -456,9 +456,13 @@ defmodule Hologram.Test.Stubs do
 
     PLT.start()
     |> PLT.put(:chunks_digest, "fedcba9876543210fedcba9876543210")
+    |> PLT.put({:blame, KeyError}, ["DDDDDDDD", "EEEEEEEE"])
+    |> PLT.put({:exception, File.Error}, ["HHHHHHHH"])
+    |> PLT.put({:exception, KeyError}, ["EEEEEEEE", "FFFFFFFF"])
     |> PLT.put({:page, :module_a}, ["AAAAAAAA", "CCCCCCCC"])
     |> PLT.put({:page, :module_b}, [])
     |> PLT.put({:type, Date}, ["BBBBBBBB", "CCCCCCCC"])
+    |> PLT.put({:type, KeyError}, ["GGGGGGGG"])
     |> PLT.put({:type, Time}, ["AAAAAAAA", "CCCCCCCC"])
     |> PLT.dump(dump_path)
 
