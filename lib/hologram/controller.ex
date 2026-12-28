@@ -264,9 +264,17 @@ defmodule Hologram.Controller do
 
   A target no page owns - an external URL, or a path the framework itself serves - resolves to no
   module, leaving the client to hand it to the browser.
+
+  A relative target is resolved against the given path and query string, the way a browser resolves
+  a Location header against the address that answered with it, and the resolved one is returned. The
+  client can't do that itself, since the address it is at is the one of the page being left. Any
+  other target is returned as given.
   """
-  @spec resolve_redirect_target(String.t()) :: {:redirect, String.t(), module | nil, map | nil}
-  def resolve_redirect_target(to) do
+  @spec resolve_redirect_target(String.t(), String.t(), String.t()) ::
+          {:redirect, String.t(), module | nil, map | nil}
+  def resolve_redirect_target(target, base_path, base_query_string) do
+    to = resolve_relative_url(target, base_path, base_query_string)
+
     %URI{host: host, path: path, query: query, scheme: scheme} = URI.parse(to)
 
     # Only a target that names no host of its own can be one of this app's pages. The same path
@@ -2218,10 +2226,11 @@ defmodule Hologram.Controller do
     }
   end
 
-  # The redirect to the given target as the JSON value a command's reply carries.
+  # The redirect to the given target as the JSON value a command's reply carries. A relative target
+  # is resolved against the root, since the command's own address is internal.
   defp encode_redirect(to) do
     to
-    |> resolve_redirect_target()
+    |> resolve_redirect_target("/", "")
     |> build_page_data_payload()
     |> Jason.encode!()
     |> Jason.Fragment.new()
@@ -2836,6 +2845,8 @@ defmodule Hologram.Controller do
         put_response(conn, server)
 
       to ->
+        redirect = resolve_redirect_target(to, conn.request_path, conn.query_string)
+
         # The headers travel even though the redirect itself does not: they were applied with the
         # run's other decorations, and whatever sets one alongside a redirect means it for the
         # response. Location is left behind, since the payload carries the target and a
@@ -2845,7 +2856,7 @@ defmodule Hologram.Controller do
         conn
         |> Plug.Conn.delete_resp_header("location")
         |> Plug.Conn.delete_resp_header("content-type")
-        |> put_page_data(build_page_data_payload(resolve_redirect_target(to)))
+        |> put_page_data(build_page_data_payload(redirect))
     end
   end
 
@@ -2929,6 +2940,29 @@ defmodule Hologram.Controller do
     |> URI.decode_query()
     |> Map.merge(extract_params(path, page_module))
     |> Page.resolve_params(page_module)
+  end
+
+  # The given URL as given when it names a scheme, a host or a path from the root, which a browser
+  # takes a leading backslash for too. Any other URL is resolved against the given path and query
+  # string.
+  defp resolve_relative_url(url, base_path, base_query_string) do
+    uri = URI.parse(url)
+
+    if uri.scheme || uri.host || String.starts_with?(uri.path || "", ["/", "\\"]) do
+      url
+    else
+      base_query = if base_query_string != "", do: base_query_string
+
+      # The scheme and the host only make the base a URL that can be merged onto.
+      base_uri = %URI{scheme: "http", host: "localhost", path: base_path, query: base_query}
+
+      %URI{fragment: fragment, path: path, query: query} = URI.merge(base_uri, uri)
+
+      # What follows two slashes at the start, or a slash and a backslash, would read as a host.
+      rooted_path = if String.starts_with?(path, ["//", "/\\"]), do: "/." <> path, else: path
+
+      URI.to_string(%URI{fragment: fragment, path: rooted_path, query: query})
+    end
   end
 
   # Renders an error page in place of the response the requested page's run ended with, or of the one it

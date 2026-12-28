@@ -60,6 +60,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module115
   alias Hologram.Test.Fixtures.Controller.Module116
   alias Hologram.Test.Fixtures.Controller.Module117
+  alias Hologram.Test.Fixtures.Controller.Module118
   alias Hologram.Test.Fixtures.Controller.Module12
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
@@ -2019,7 +2020,7 @@ defmodule Hologram.ControllerTest do
     end
   end
 
-  describe "resolve_redirect_target/1" do
+  describe "resolve_redirect_target/3" do
     setup do
       stub_page_module_resolver([Module1, Module111, Module11, Module32, Module4])
     end
@@ -2027,20 +2028,24 @@ defmodule Hologram.ControllerTest do
     test "resolves a path to the page that owns it" do
       to = Module4.__route__()
 
-      assert resolve_redirect_target(to) == {:redirect, to, Module4, %{}}
+      assert resolve_redirect_target(to, "/", "") == {:redirect, to, Module4, %{}}
     end
 
     test "casts params carried by the path" do
       assert {:redirect, _to, Module1, %{aaa: 111, bbb: 222}} =
                resolve_redirect_target(
-                 "/hologram-test-fixtures-runtime-controller-module1/111/ccc/222"
+                 "/hologram-test-fixtures-runtime-controller-module1/111/ccc/222",
+                 "/",
+                 ""
                )
     end
 
     test "decodes params carried by the path" do
       assert {:redirect, _to, Module11, %{param_a: "hello world", param_b: "x"}} =
                resolve_redirect_target(
-                 "/hologram-test-fixtures-controller-module11/hello%20world/x"
+                 "/hologram-test-fixtures-controller-module11/hello%20world/x",
+                 "/",
+                 ""
                )
     end
 
@@ -2049,7 +2054,9 @@ defmodule Hologram.ControllerTest do
     test "casts params carried by the query string" do
       assert {:redirect, _to, Module32, %{param_a: "hello world", param_b: 42}} =
                resolve_redirect_target(
-                 "/hologram-test-fixtures-controller-module32?param_a=hello+world&param_b=42"
+                 "/hologram-test-fixtures-controller-module32?param_a=hello+world&param_b=42",
+                 "/",
+                 ""
                )
     end
 
@@ -2058,7 +2065,7 @@ defmodule Hologram.ControllerTest do
     test "leaves out a query param the page does not declare" do
       to = Module4.__route__() <> "?utm_source=x"
 
-      assert resolve_redirect_target(to) == {:redirect, to, Module4, %{}}
+      assert resolve_redirect_target(to, "/", "") == {:redirect, to, Module4, %{}}
     end
 
     test "keeps the params the page declares when undeclared ones travel with them" do
@@ -2066,25 +2073,29 @@ defmodule Hologram.ControllerTest do
         "/hologram-test-fixtures-controller-module11/hello%20world/x?utm_source=y"
 
       assert {:redirect, ^to, Module11, %{param_a: "hello world", param_b: "x"}} =
-               resolve_redirect_target(to)
+               resolve_redirect_target(to, "/", "")
     end
 
     test "gives a query param with an empty value its default" do
       assert {:redirect, _to, Module111, %{param_a: "x", category: nil, page: 1}} =
                resolve_redirect_target(
-                 "/hologram-test-fixtures-controller-module111/x?category=&page="
+                 "/hologram-test-fixtures-controller-module111/x?category=&page=",
+                 "/",
+                 ""
                )
     end
 
     test "keeps the path value of a route param the query string names too" do
       assert {:redirect, _to, Module11, %{param_a: "hello", param_b: "x"}} =
                resolve_redirect_target(
-                 "/hologram-test-fixtures-controller-module11/hello/x?param_a=other"
+                 "/hologram-test-fixtures-controller-module11/hello/x?param_a=other",
+                 "/",
+                 ""
                )
     end
 
     test "resolves a target no page owns to no module" do
-      assert resolve_redirect_target("https://example.com/x") ==
+      assert resolve_redirect_target("https://example.com/x", "/", "") ==
                {:redirect, "https://example.com/x", nil, nil}
     end
 
@@ -2093,31 +2104,106 @@ defmodule Hologram.ControllerTest do
     test "resolves a target on another origin to no module, path collision or not" do
       to = "https://example.com" <> Module4.__route__()
 
-      assert resolve_redirect_target(to) == {:redirect, to, nil, nil}
+      assert resolve_redirect_target(to, "/", "") == {:redirect, to, nil, nil}
     end
 
     test "resolves a protocol-relative target to no module" do
       to = "//example.com" <> Module4.__route__()
 
-      assert resolve_redirect_target(to) == {:redirect, to, nil, nil}
+      assert resolve_redirect_target(to, "/", "") == {:redirect, to, nil, nil}
     end
 
     # A scheme with no authority still names something other than a path within this app.
     test "resolves a target carrying a scheme to no module" do
       to = "https://" <> Module4.__route__()
 
-      assert resolve_redirect_target(to) == {:redirect, to, nil, nil}
+      assert resolve_redirect_target(to, "/", "") == {:redirect, to, nil, nil}
     end
 
     test "resolves a path with an empty segment to no module" do
       to = "/hologram-test-fixtures-runtime-controller-module1//111/ccc/222"
 
-      assert resolve_redirect_target(to) == {:redirect, to, nil, nil}
+      assert resolve_redirect_target(to, "/", "") == {:redirect, to, nil, nil}
     end
 
     test "resolves a path the framework itself serves to no module" do
-      assert resolve_redirect_target("/hologram/ping") ==
+      assert resolve_redirect_target("/hologram/ping", "/", "") ==
                {:redirect, "/hologram/ping", nil, nil}
+    end
+
+    test "resolves a relative target against a path one level deep" do
+      to = Module4.__route__()
+      "/" <> target = to
+
+      assert resolve_redirect_target(target, "/settings", "") == {:redirect, to, Module4, %{}}
+    end
+
+    test "resolves a relative target against a path two levels deep" do
+      assert {:redirect, "/hologram-test-fixtures-controller-module11/hello/y", Module11,
+              %{param_a: "hello", param_b: "y"}} =
+               resolve_redirect_target(
+                 "y",
+                 "/hologram-test-fixtures-controller-module11/hello/x",
+                 "a=1"
+               )
+    end
+
+    test "resolves a relative target with dot segments" do
+      to = Module4.__route__()
+
+      assert resolve_redirect_target("../.." <> to, "/a/b/c", "") ==
+               {:redirect, to, Module4, %{}}
+    end
+
+    test "resolves a target that is only a query string against the path, dropping its own query string" do
+      path = "/hologram-test-fixtures-controller-module32"
+      to = path <> "?param_a=x&param_b=42"
+
+      assert resolve_redirect_target("?param_a=x&param_b=42", path, "param_a=y&param_b=1") ==
+               {:redirect, to, Module32, %{param_a: "x", param_b: 42}}
+    end
+
+    test "keeps the fragment and the query string of a relative target" do
+      "/" <> target = Module4.__route__() <> "?a=1#my-fragment"
+
+      assert resolve_redirect_target(target, "/settings", "") ==
+               {:redirect, "/" <> target, Module4, %{}}
+    end
+
+    test "keeps the path and the query string when the target is only a fragment" do
+      path = Module4.__route__()
+
+      assert resolve_redirect_target("#my-fragment", path, "a=1") ==
+               {:redirect, path <> "?a=1#my-fragment", Module4, %{}}
+
+      assert resolve_redirect_target("#my-fragment", path, "") ==
+               {:redirect, path <> "#my-fragment", Module4, %{}}
+    end
+
+    test "resolves a relative target no page owns to no module" do
+      assert resolve_redirect_target("no-such-page", "/projects/5", "") ==
+               {:redirect, "/projects/no-such-page", nil, nil}
+    end
+
+    test "returns a target that isn't relative as given, whatever path it comes from" do
+      path = Module4.__route__() <> "?a=1#my-fragment"
+
+      assert resolve_redirect_target(path, "/projects/5", "b=2") ==
+               {:redirect, path, Module4, %{}}
+
+      for to <- ["https://example.com/x", "//example.com/x", "mailto:me@example.com", "\\\\login"] do
+        assert resolve_redirect_target(to, "/projects/5", "b=2") == {:redirect, to, nil, nil}
+      end
+    end
+
+    # Two slashes at the start would send the client to another site, and a browser reads a backslash
+    # as a slash.
+    test "keeps a relative target whose path resolves to one with two slashes at the start on this site" do
+      assert resolve_redirect_target(".//example.com/x", "/settings", "") ==
+               {:redirect, "/.//example.com/x", nil, nil}
+
+      assert resolve_redirect_target("./\\example.com/x", "/settings", "") ==
+               {:redirect, "/./\\example.com/x", nil, nil}
     end
   end
 
@@ -3451,6 +3537,18 @@ defmodule Hologram.ControllerTest do
                "subReceiptDrops" => serialized_term([]),
                "subReceiptDropsRefused" => false
              }
+    end
+
+    test "resolves the relative target of a command's redirect against the root" do
+      stub_page_module_resolver([Module4])
+
+      conn = execute_ended_command_request(:redirect_to_relative_path)
+
+      assert %{"pageModule" => page_module, "to" => to} =
+               Jason.decode!(conn.resp_body)["redirect"]
+
+      assert page_module == serialized_term(Module4)
+      assert to == Module4.__route__()
     end
 
     test "names no page for a command's redirect to a path no page owns" do
@@ -6813,6 +6911,20 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "location") == [Module4.__route__()]
     end
 
+    # The browser resolves it.
+    test "sends a redirect's relative target as given" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module118, :dummy_module_118_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module118/start")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module118)
+
+      assert conn.status == 302
+      assert Plug.Conn.get_resp_header(conn, "location") == ["done?from=start"]
+    end
+
     test "applies what an init/3 that set a status put on the server struct" do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module56, :dummy_module_56_digest)
 
@@ -9495,6 +9607,22 @@ defmodule Hologram.ControllerTest do
                4,
                "aElixir.Hologram.Test.Fixtures.Controller.Module4"
              ]
+    end
+
+    test "resolves a redirect's relative target against the path of the request" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module118, :dummy_module_118_digest)
+      stub_page_module_resolver([Module118])
+
+      conn =
+        "/hologram-test-fixtures-controller-module118/start"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module118)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["to"] == "/hologram-test-fixtures-controller-module118/done?from=start"
+      assert response["pageModule"] == serialized_term(Module118)
+      assert response["pageParams"] == serialized_term(%{step: "done"})
     end
 
     test "tells the browser to store nothing of a page described for a logged-in user" do
