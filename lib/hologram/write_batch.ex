@@ -73,6 +73,11 @@ defmodule Hologram.WriteBatch do
   # again in between.
   @max_translations 5
 
+  # How many times a write of an older build's batch, refused as the batch is applied, goes without more of what
+  # the oplog says, before the whole batch does (see `next_attempt/3`). Each time is a transaction rolled back,
+  # and one is enough for a single value that clashes.
+  @max_moves 5
+
   @type rejection ::
           :actor_not_found
           | :backfill_failed
@@ -340,9 +345,9 @@ defmodule Hologram.WriteBatch do
       {:error, :retranslate} ->
         :retranslate
 
-      {:error, {:rejected, _index, _reason}}
+      {:error, {:rejected, index, _reason}}
       when translation != nil and translation.fallback != nil ->
-        :translate_fallback
+        {:translate_fallback, position_key(translation.info.positions, index)}
 
       {:error, {:rejected, index, reason}} ->
         keep_refused(envelope, raw, record_actor_id, refusal(index, reason, translation))
@@ -372,11 +377,49 @@ defmodule Hologram.WriteBatch do
     translate_new(raw, server_struct, clock_allowance_ms, without_other_rows(attempt))
   end
 
+  # The writes refused so far can't go without what they were told to on their own.
+  defp apply_rewriting(
+         {:ok, _translated, %{ways: nil}},
+         raw,
+         server_struct,
+         clock_allowance_ms,
+         %{ways: ways} = attempt
+       )
+       when ways != %{} do
+    translate_new(raw, server_struct, clock_allowance_ms, as_whole(attempt))
+  end
+
+  defp apply_rewriting(
+         {:rejected, _position, _reason},
+         raw,
+         server_struct,
+         clock_allowance_ms,
+         %{ways: ways} = attempt
+       )
+       when ways != %{} do
+    translate_new(raw, server_struct, clock_allowance_ms, as_whole(attempt))
+  end
+
+  # A rewriting equal to one refused before would only be refused again, so it isn't applied, unless it's the
+  # last one, whose refusal is the answer. The move that led to it cost no transaction, so it isn't counted.
   defp apply_rewriting({:ok, translated, info}, raw, server_struct, clock_allowance_ms, attempt) do
-    raw
-    |> new_translation(put_settling(info, attempt.settles?), translated)
-    |> Map.put(:fallback, fallback(attempt, info))
-    |> apply_translated(server_struct, clock_allowance_ms, attempt)
+    translation =
+      raw
+      |> new_translation(put_settling(info, attempt.settles?), translated)
+      |> Map.put(:fallback, fallback(attempt, info))
+
+    case List.keyfind(attempt.refused, applied_parts(translation), 0) do
+      {_parts, blamed} when attempt.isolates? ->
+        attempt = move(%{attempt | moves_left: attempt.moves_left + 1}, info, blamed)
+
+        translate_new(raw, server_struct, clock_allowance_ms, attempt)
+
+      {_parts, _blamed} when translation.fallback != nil ->
+        translate_new(raw, server_struct, clock_allowance_ms, translation.fallback)
+
+      _not_refused_or_last ->
+        apply_translated(translation, server_struct, clock_allowance_ms, attempt)
+    end
   end
 
   defp apply_rewriting(
@@ -389,19 +432,24 @@ defmodule Hologram.WriteBatch do
     refuse_untranslated(raw, server_struct, rejection(position, reason))
   end
 
-  # A batch refused for what the rewriting gave it is rewritten the next way (see `fallback/2`), and the last
-  # refusal stands.
+  # A batch refused for what the rewriting gave it is rewritten the next way (see `next_attempt/3`), and the last
+  # refusal stands. One refused before its transaction is rewritten as a whole right away.
   defp apply_translated(translation, server_struct, clock_allowance_ms, attempt) do
     %{info: info, raw: raw, translated: translated} = translation
 
     case parse_and_apply(translated, server_struct, translation, clock_allowance_ms) do
       :retranslate ->
-        attempt = %{attempt | left: attempt.left - 1, unchanged: info.unchanged}
+        attempt = %{attempt | left: attempt.left - 1, refused: [], unchanged: info.unchanged}
 
         translate_new(raw, server_struct, clock_allowance_ms, attempt)
 
       :translate_fallback ->
         translate_new(raw, server_struct, clock_allowance_ms, translation.fallback)
+
+      {:translate_fallback, blamed} ->
+        attempt = next_attempt(attempt, translation, blamed)
+
+        translate_new(raw, server_struct, clock_allowance_ms, attempt)
 
       answer ->
         warn_untranslated_values(translation)
@@ -409,6 +457,11 @@ defmodule Hologram.WriteBatch do
         answer
     end
   end
+
+  # What can have a rewritten batch refused as it's applied. A settled value doesn't go through the merge, so the
+  # same writes can land otherwise with other fields settled.
+  defp applied_parts(%{info: info, translated: translated}),
+    do: {translated["writes"], info.settled, info.made_for}
 
   # The settled values won before the batch got here, so they don't go through the merge.
   defp apply_update(write, row, followers, index, batch) do
@@ -612,6 +665,10 @@ defmodule Hologram.WriteBatch do
     {answer, verdicts.dropped}
   end
 
+  # The attempt that rewrites the batch as a whole from the first way, after the given one that rewrote each of
+  # its writes by its own way.
+  defp as_whole(attempt), do: %{attempt | isolates?: false, ways: %{}}
+
   # Each call as its leading write, that write's position and the same_call writes after it. The
   # envelope admits a same_call write only after a write of its call, so there is always a call for
   # it to join.
@@ -789,14 +846,15 @@ defmodule Hologram.WriteBatch do
     ArgumentError -> nil
   end
 
-  # How a batch rewritten the given way is rewritten when it's refused as it's applied, nil when nothing the
-  # rewriting read from the oplog can be behind that. A settled value can be one no rule lets the sender set,
+  # How a batch rewritten the given way is rewritten as a whole when it's refused, nil when nothing the rewriting
+  # read from the oplog can be behind that. One rewritten write by write goes that way only when it's refused
+  # before its transaction (see `next_attempt/3`). A settled value can be one no rule lets the sender set,
   # or too long, and one of another row's deleted field can name a row gone for good, be taken in a unique
   # field or be one an access rule denies. A row it names that was deleted after the writer's copy comes back
   # instead (see `restore_targets/2`). The ways come in the order `Translation.translate/7` tries them in. A
   # batch some write of which was rewritten another way than the others starts over, rewritten as a whole.
   defp fallback(attempt, info) do
-    attempt = %{attempt | isolates?: false, unchanged: info.unchanged}
+    attempt = %{as_whole(attempt) | refused: [], unchanged: info.unchanged}
 
     cond do
       info.ways not in [nil, %{}] ->
@@ -1644,7 +1702,8 @@ defmodule Hologram.WriteBatch do
       "settled" => info.settled,
       "superseded" => info.superseded,
       "unchanged" => info.unchanged,
-      "unwritten" => info.unwritten
+      "unwritten" => info.unwritten,
+      "ways" => info.ways
     }
   end
 
@@ -1821,11 +1880,11 @@ defmodule Hologram.WriteBatch do
       unchanged: recorded["unchanged"],
       untranslated_values: %{},
       unwritten: recorded["unwritten"],
-      ways: nil
+      ways: recorded["ways"]
     }
 
     case recorded["data_model_digest"] == History.client_digest() &&
-           retranslate(recorded_as(raw, record), info, actor_id) do
+           retranslate(recorded_as(raw, record), info, ways_opts(recorded), actor_id) do
       {translated, writes} ->
         answer
         |> current_answer(writes, actor_id)
@@ -1861,6 +1920,20 @@ defmodule Hologram.WriteBatch do
       |> Map.new(fn {name, _type} -> {name, Map.get(made_for.sent, name, revision)} end)
     else
       _changed -> Connection.rollback(:retranslate)
+    end
+  end
+
+  # The attempt after a refusal of the given write, with that write alone going the next way and the others as
+  # they went, or with the batch rewritten as a whole when the write has no next way or too many moved already.
+  defp move(attempt, info, blamed) do
+    attempt = %{attempt | unchanged: info.unchanged}
+
+    case info.next_ways do
+      %{^blamed => way} when attempt.moves_left > 0 ->
+        %{attempt | moves_left: attempt.moves_left - 1, ways: Map.put(info.ways, blamed, way)}
+
+      _no_next_way ->
+        as_whole(attempt)
     end
   end
 
@@ -1930,22 +2003,40 @@ defmodule Hologram.WriteBatch do
     %{info: info, raw: raw, sent: sent, translated: translated}
   end
 
+  # The attempt after one refused as it was applied, for the write with the given place in the batch as sent. A
+  # value from the oplog can be behind that, and only the refused write goes without it while that helps, so the
+  # others keep theirs. A batch rewritten as a whole goes on as one.
+  defp next_attempt(_attempt, %{info: %{ways: nil}, fallback: fallback}, _blamed), do: fallback
+
+  defp next_attempt(attempt, %{info: info} = translation, blamed) do
+    move(
+      %{attempt | refused: [{applied_parts(translation), blamed} | attempt.refused]},
+      info,
+      blamed
+    )
+  end
+
   # What an acting user may read decides what a rewriting fills, so a resend can rewrite otherwise
   # once that changed. The recorded verdict stands all the same. What the resend leaves unchanged is
   # what the recorded rewriting found so, as the rows may have changed since. A record with nothing on what
   # was superseded is of a rewriting that didn't ask the oplog, so the resend doesn't either. What was as the
   # migration filled it was so before the batch landed, and can have been edited since. A record with nothing
   # on what was settled is of a rewriting that settled nothing for good. One that doesn't say whether the
-  # oplog was read for other rows' deleted fields is of a version that read them only to settle a field. Nor
-  # does a record say whether the batch was rewritten as a whole, so that's tried when its writes rewritten each
-  # by its own way come to others than the recorded ones.
-  defp retranslate(raw, %{positions: positions, unchanged: unchanged} = info, actor_id) do
+  # oplog was read for other rows' deleted fields is of a version that read them only to settle a field. The
+  # options say how the batch can have been rewritten (see `ways_opts/1`), and the first that comes to the
+  # recorded writes is taken.
+  defp retranslate(
+         raw,
+         %{positions: positions, unchanged: unchanged} = info,
+         tried_opts,
+         actor_id
+       ) do
     points = if info.superseded, do: points(raw), else: fn -> :unknown end
 
     opts = [as_filled: settled_fields(info), logs_elsewhere?: info.logs_elsewhere?]
 
-    Enum.find_value([true, false], fn isolates? ->
-      case retranslate_taking(raw, unchanged, actor_id, points, [{:isolates?, isolates?} | opts]) do
+    Enum.find_value(tried_opts, fn ways_opts ->
+      case retranslate_taking(raw, unchanged, actor_id, points, ways_opts ++ opts) do
         {translated, writes, ^positions} -> {translated, writes}
         _rewritten_otherwise -> nil
       end
@@ -2277,8 +2368,11 @@ defmodule Hologram.WriteBatch do
            isolates?: true,
            left: @max_translations,
            logs_elsewhere?: true,
+           moves_left: @max_moves,
+           refused: [],
            settles?: true,
-           unchanged: nil
+           unchanged: nil,
+           ways: %{}
          }
        )
 
@@ -2300,7 +2394,8 @@ defmodule Hologram.WriteBatch do
           points(raw),
           as_filled: if(attempt.settles?, do: %{}),
           isolates?: attempt.isolates?,
-          logs_elsewhere?: attempt.logs_elsewhere?
+          logs_elsewhere?: attempt.logs_elsewhere?,
+          ways: attempt.ways
         )
         |> apply_rewriting(raw, server_struct, clock_allowance_ms, attempt)
 
@@ -2383,6 +2478,17 @@ defmodule Hologram.WriteBatch do
     end
 
     :ok
+  end
+
+  # The options that rewrite a resend the way its batch was. A record of an older version doesn't say whether the
+  # batch was rewritten as a whole, so that's tried when its writes rewritten each by its own way come to others
+  # than the recorded ones.
+  defp ways_opts(recorded) do
+    case Map.fetch(recorded, "ways") do
+      {:ok, nil} -> [[isolates?: false]]
+      {:ok, ways} -> [[ways: ways]]
+      :error -> [[isolates?: true], [isolates?: false]]
+    end
   end
 
   # The revisions a delete of the row is weighed against.

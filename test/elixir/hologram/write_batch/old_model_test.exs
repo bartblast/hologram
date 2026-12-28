@@ -46,6 +46,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
   alias Hologram.Test.Fixtures.WriteBatch.Module11, as: Tour
   alias Hologram.Test.Fixtures.WriteBatch.Module12, as: Stop
   alias Hologram.Test.Fixtures.WriteBatch.Module13, as: Visit
+  alias Hologram.Test.Fixtures.WriteBatch.Module14, as: Project
   alias Hologram.Test.Fixtures.WriteBatch.Module15, as: Todo
   alias Hologram.Test.Fixtures.WriteBatch.Module16, as: Subtask
   alias Hologram.Test.Fixtures.WriteBatch.Module6, as: Ticket
@@ -8989,6 +8990,377 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert {^refusal, nil, _batch} = answer.(unknown)
     assert refusal == rejected(0, :backfill_failed)
     assert {{:ok, %{"status" => "confirmed"}}, %Module19{slug: "N2"}, _batch} = answer.(free)
+  end
+
+  # A visit's title and a row's code, which is unique, are made from the code of the stop each points at, a stop's
+  # city from its first and last name, and a project's code, unique too, from its nick.
+  defp stand_logged_clash(title_opts \\ [optional: true]) do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    optional = &visit_member(&1, &2, &3, optional: true)
+    code = {:backfill, %Value{term: {:name, [:spot, :code]}}}
+    full = %Value{term: {:concat, [name: [:first], value: " ", name: [:last]]}}
+    nick = %Value{term: {:name, [:nick]}}
+
+    stand_logged(
+      Enum.concat(base, [
+        optional.(Stop, :code, :string),
+        optional.(Stop, :first, :string),
+        optional.(Stop, :last, :string),
+        %{op: :create_entity_type, entity_type: Project},
+        optional.(Project, :nick, :string),
+        optional.(Visit, :spot, Stop),
+        %{op: :create_entity_type, entity_type: Module19},
+        visit_member(Module19, :slug, :string, []),
+        optional.(Module19, :spot, Stop)
+      ]),
+      [
+        visit_member(Stop, :city, :string, backfill: full, optional: true),
+        visit_member(Project, :code, :string, backfill: nick, optional: true),
+        visit_member(Module19, :code, :string, [code, {:optional, true}]),
+        visit_member(Visit, :title, :string, [code | title_opts]),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_attribute, entity_type: Stop, name: :first},
+        %{op: :delete_attribute, entity_type: Stop, name: :last},
+        %{op: :delete_attribute, entity_type: Project, name: :nick},
+        %{op: :delete_relationship, entity_type: Module19, name: :spot},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+  end
+
+  defp create_coded(code) do
+    %{code: code, slug: code}
+    |> Module19.new()
+    |> DB.create!()
+  end
+
+  # A stop with what the file removed of it.
+  defp create_removed_stop(old_data, values \\ %{}) do
+    stop = create_stop(values)
+    log_removal(Stop, stop.id, old_data)
+
+    stop
+  end
+
+  defp coded_create(id, stop) do
+    new_data = %{"slug" => id, "spot_id" => stop.id}
+
+    typed_write("create", Module19, id, new_data, stamp: stamp_ago(29))
+  end
+
+  defp stored_code(id), do: EntityOperations.get(Module19, id).code
+
+  # The batch the given writes landed in, answered the same when sent again.
+  defp land_twice(writes, server \\ server()) do
+    batch = envelope(writes)
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"}} = first = run(batch, server)
+      assert run(batch, server) == first
+    end)
+
+    batch
+  end
+
+  defp recorded_ways(batch) do
+    %{translation: translation} =
+      Record.find(batch["replica_id"], batch["seq"], batch["batch_id"])
+
+    translation["ways"]
+  end
+
+  test "keeps another row's deleted value in an old create beside one whose own is taken in a unique field" do
+    for title_opts <- [[], [optional: true]], place <- ["0", "1"] do
+      stand_logged_clash(title_opts)
+
+      code = Entity.generate_id()
+      create_coded(code)
+
+      stop = create_removed_stop(%{"code" => code})
+      [clashing, filled] = [Entity.generate_id(), Entity.generate_id()]
+      writes = [coded_create(clashing, stop), spot_create(filled, stop)]
+      batch = land_twice(if place == "0", do: writes, else: Enum.reverse(writes))
+
+      assert stored_code(clashing) == nil
+      assert EntityOperations.get(Visit, filled).title == code
+      assert recorded_ways(batch) == %{place => "log"}
+    end
+  end
+
+  test "keeps another row's deleted value in an old create beside one whose own an access rule denies" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    to_trip = &visit_member(&1, :trip, Trip, optional: true)
+
+    stand_logged(
+      Enum.concat(base, [
+        %{op: :create_entity_type, entity_type: Trip},
+        visit_member(Trip, :code, :string, optional: true),
+        visit_member(Trip, :host, Module14, optional: true),
+        %{op: :create_entity_type, entity_type: Place},
+        visit_member(Place, :street, :string, []),
+        to_trip.(Place),
+        to_trip.(Visit)
+      ]),
+      [
+        visit_member(Place, :author, Module14,
+          backfill: %Value{term: {:name, [:trip, :host]}},
+          optional: true
+        ),
+        visit_member(Visit, :title, :string,
+          backfill: %Value{term: {:name, [:trip, :code]}},
+          optional: true
+        ),
+        %{op: :delete_attribute, entity_type: Trip, name: :code},
+        %{op: :delete_relationship, entity_type: Trip, name: :host},
+        %{op: :delete_relationship, entity_type: Visit, name: :trip}
+      ]
+    )
+
+    [sender, other] =
+      for email <- ["sender@example.com", "other@example.com"], do: create_user(email)
+
+    trip =
+      %{title: "A"}
+      |> Trip.new()
+      |> DB.create!()
+
+    log_removal(Trip, trip.id, %{"code" => "N1", "host_id" => other.id})
+    [denied, filled] = [Entity.generate_id(), Entity.generate_id()]
+    new_data = %{"trip_id" => trip.id}
+
+    land_twice(
+      [
+        typed_write("create", Place, denied, Map.put(new_data, "street", "Main"),
+          stamp: stamp_ago(29)
+        ),
+        typed_write("create", Visit, filled, new_data, stamp: stamp_ago(29))
+      ],
+      server(sender.id)
+    )
+
+    assert %Place{author_id: nil, street: "Main"} = EntityOperations.get(Place, denied)
+    assert EntityOperations.get(Visit, filled).title == "N1"
+  end
+
+  test "lands the first of two old creates with the same deleted value in a unique field with it" do
+    stand_logged_clash()
+
+    ids = [Entity.generate_id(), Entity.generate_id()]
+    stops = for _id <- ids, do: create_removed_stop(%{"code" => "N2"})
+
+    ids
+    |> Enum.zip_with(stops, &coded_create/2)
+    |> land_twice()
+
+    assert Enum.map(ids, &stored_code/1) == ["N2", nil]
+  end
+
+  test "keeps other rows' deleted values in an old create beside two whose own are taken in a unique field" do
+    stand_logged_clash()
+
+    [one, two] =
+      for code <- ["N1", "N2"] do
+        create_coded(code)
+        create_removed_stop(%{"code" => code})
+      end
+
+    [first, second, filled] = for _place <- 1..3, do: Entity.generate_id()
+
+    batch =
+      land_twice([coded_create(first, one), spot_create(filled, one), coded_create(second, two)])
+
+    assert Enum.map([first, second], &stored_code/1) == [nil, nil]
+    assert EntityOperations.get(Visit, filled).title == "N1"
+    assert recorded_ways(batch) == %{"0" => "log", "2" => "log"}
+  end
+
+  # A stop whose city the file made from its names, newer than the updates below.
+  defp create_full_stop(values \\ %{}) do
+    stop = create_stop(Map.put(values, :city, "Ann Lee"))
+    set_revisions(Stop, stop.id, %{"city" => stamp_ago(10)})
+    log_removal(Stop, stop.id, %{"code" => "N1", "first" => "Ann", "last" => "Lee"})
+    log_fill(Stop, stop.id, %{"city" => "Ann Lee"})
+
+    stop
+  end
+
+  test "keeps what the oplog gives an old batch's writes beside one that settles a value too long" do
+    stand_logged_clash()
+
+    [long, short] = [create_full_stop(), create_full_stop()]
+    filled = Entity.generate_id()
+
+    batch =
+      land_twice([
+        stop_update(long, %{"first" => "Maximilian"}),
+        stop_update(short, %{"first" => "Bo"}),
+        spot_create(filled, short)
+      ])
+
+    assert stored_stop(long).city == "Ann Lee"
+    assert stored_stop(short).city == "Bo Lee"
+    assert EntityOperations.get(Visit, filled).title == "N1"
+    assert recorded_ways(batch) == %{"0" => "settling"}
+  end
+
+  # The code goes to the row settled or not. Settled it's taken, and otherwise it loses to the one the file made.
+  test "keeps what the oplog gives an old batch's writes beside one that settles a value taken in a unique field" do
+    stand_logged_clash()
+
+    [_taken, project] =
+      for code <- ["a", "b"] do
+        project =
+          %{code: code}
+          |> Project.new()
+          |> DB.create!()
+
+        set_revisions(Project, project.id, %{"code" => stamp_ago(10)})
+        log_removal(Project, project.id, %{"nick" => code})
+        log_fill(Project, project.id, %{"code" => code})
+
+        project
+      end
+
+    stop = create_full_stop()
+    filled = Entity.generate_id()
+
+    batch =
+      land_twice([
+        typed_write("update", Project, project.id, %{"nick" => "a"}, stamp: stamp_ago(30)),
+        stop_update(stop, %{"first" => "Bo"}),
+        spot_create(filled, stop)
+      ])
+
+    assert EntityOperations.get(Project, project.id).code == "b"
+    assert stored_stop(stop).city == "Bo Lee"
+    assert EntityOperations.get(Visit, filled).title == "N1"
+    assert recorded_ways(batch) == %{"0" => "settling"}
+  end
+
+  # A batch gets five moves, and each create here takes one. Settling nothing for it changes nothing, so that
+  # isn't counted.
+  test "keeps other rows' deleted values in an old batch with up to five values taken in a unique field" do
+    stand_logged_clash()
+    create_coded("N1")
+
+    for {count, title, ways} <- [{5, "N1", Map.new(1..5, &{"#{&1}", "log"})}, {6, nil, nil}] do
+      stop = create_removed_stop(%{"code" => "N1"})
+      filled = Entity.generate_id()
+      clashing = for _place <- 1..count, do: Entity.generate_id()
+
+      batch =
+        land_twice([spot_create(filled, stop) | Enum.map(clashing, &coded_create(&1, stop))])
+
+      assert Enum.map(clashing, &stored_code/1) == List.duplicate(nil, count)
+      assert EntityOperations.get(Visit, filled).title == title
+      assert recorded_ways(batch) == ways
+    end
+  end
+
+  # The trip is refused for its gate's city, which the write before has from the oplog, and nothing says so of
+  # that write.
+  test "lands an old batch refused for what a rule reads in another write without other rows' deleted values" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    optional = &visit_member(&1, &2, &3, optional: true)
+    code = %Value{term: {:name, [:spot, :code]}}
+
+    stand_logged(
+      Enum.concat(base, [
+        optional.(Stop, :code, :string),
+        optional.(Visit, :spot, Stop),
+        %{op: :create_entity_type, entity_type: Place},
+        visit_member(Place, :street, :string, []),
+        optional.(Place, :spot, Stop),
+        %{op: :create_entity_type, entity_type: Trip},
+        optional.(Trip, :gate, Place)
+      ]),
+      [
+        visit_member(Place, :city, :string, backfill: code, optional: true),
+        visit_member(Visit, :title, :string, backfill: code, optional: true),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Place, name: :spot},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+
+    stop = create_removed_stop(%{"code" => "shut"})
+
+    gate =
+      %{city: "open", street: "Oak"}
+      |> Place.new()
+      |> DB.create!()
+
+    set_revisions(Place, gate.id, %{"city" => stamp_ago(40)})
+    [trip, filled] = [Entity.generate_id(), Entity.generate_id()]
+
+    batch =
+      land_twice([
+        typed_write("update", Place, gate.id, %{"spot_id" => stop.id}, stamp: stamp_ago(30)),
+        typed_write("create", Trip, trip, %{"gate_id" => gate.id}, stamp: stamp_ago(29)),
+        spot_create(filled, stop)
+      ])
+
+    assert EntityOperations.get(Place, gate.id).city == "open"
+    assert EntityOperations.get(Trip, trip).gate_id == gate.id
+    assert EntityOperations.get(Visit, filled).title == nil
+    assert recorded_ways(batch) == nil
+  end
+
+  # With the oplog's keeper, who is gone, the first visit would have a stop made, a write more. The answer's row
+  # of the visit edited since goes with a resend only when it's rewritten to the same writes.
+  test "answers a resend of an old batch only one write of which went without another row's deleted value as first" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    optional = &visit_member(&1, &2, &3, optional: true)
+    made = %Value{term: {:create, [keeper: {:name, [:spot, :host]}]}}
+    code = %Value{term: {:name, [:spot, :code]}}
+
+    stand_logged(
+      Enum.concat(base, [
+        optional.(Stop, :code, :string),
+        optional.(Stop, :host, Module14),
+        optional.(Visit, :spot, Stop)
+      ]),
+      [
+        optional.(Stop, :keeper, Module14),
+        visit_member(Visit, :stop, Stop, backfill: made, optional: true),
+        visit_member(Visit, :title, :string, backfill: code, optional: true),
+        visit_delete(:delete_attribute, Stop, :code, [:label]),
+        visit_delete(:delete_relationship, Stop, :host, [:keeper]),
+        visit_delete(:delete_relationship, Visit, :spot, [:stop])
+      ]
+    )
+
+    gone = create_removed_stop(%{"code" => "N1", "host_id" => Entity.generate_id()})
+    hostless = create_removed_stop(%{"code" => "N2", "host_id" => nil})
+    edited = create_visit(%{open: true})
+    [refused, filled] = [Entity.generate_id(), Entity.generate_id()]
+
+    batch =
+      envelope([
+        spot_create(refused, gone),
+        spot_create(filled, hostless),
+        visit_update(edited, %{"open" => false}, stamp: stamp_ago(29))
+      ])
+
+    capture_log(fn ->
+      assert {:ok, %{"replacement_values" => %{"2" => %{"open" => true}}}} =
+               first = run(batch, server())
+
+      assert run(batch, server()) == first
+      assert recorded_ways(batch) == %{"0" => "log"}
+
+      # A record of an older version doesn't say how each write went.
+      statement =
+        ~s(UPDATE "hologram_system"."write_batch" SET "translation" = "translation" - $1)
+
+      assert {:ok, _result} = Connection.query(statement, ["ways"])
+
+      assert {:ok, %{"replacement_values" => %{}, "status" => "confirmed"}} =
+               run(batch, server())
+    end)
+
+    assert %Visit{stop_id: nil, title: nil} = EntityOperations.get(Visit, refused)
+    assert EntityOperations.get(Visit, filled).title == "N2"
   end
 
   test "refuses an old batch for its own value, with another row's deleted value or without" do
