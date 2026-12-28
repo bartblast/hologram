@@ -337,6 +337,31 @@ defmodule Hologram.CompilerTest do
     build_sync_constants(reach_by_page, module_info_plt, [])
   end
 
+  # The struct types the JavaScript sources build, as {file, type} with the type as the source spells
+  # it, a string literal or a variable: the first arg of the functions that build or raise a struct,
+  # and the type in a __struct__ pair written out. It doesn't see a call without a dot before the
+  # function's name, or a struct put together in another way.
+  defp list_built_struct_types do
+    call_regex =
+      ~r/\.#?(?:struct|errorStruct|exceptionStruct|raiseError|raiseFieldBearingError)\(\s*("[^"]*"(?=\s*[,)])|[^,)]+)/
+
+    pair_regex =
+      ~r/\[\s*Type\.atom\("__struct__"\),\s*(?:Type\.alias\(\s*([^)]+?)\s*\)|([^\]]+?)),?\s*\]/
+
+    @js_dir
+    |> Path.join("**/*.mjs")
+    |> Path.wildcard()
+    |> Enum.flat_map(fn path ->
+      source = File.read!(path)
+
+      for regex <- [call_regex, pair_regex],
+          [_match | captures] <- Regex.scan(regex, source) do
+        {Path.relative_to(path, @js_dir), List.last(captures)}
+      end
+    end)
+    |> Enum.sort()
+  end
+
   # Names the pages checking permissions as the compile task does, with the reach through protocol
   # implementations listed.
   defp list_checking_pages(page_modules, call_graph) do
@@ -358,6 +383,19 @@ defmodule Hologram.CompilerTest do
         reads_session_user?: reads_session_user?
       }
     }
+  end
+
+  # The field names of the struct types the given script registers, by type.
+  defp registered_struct_fields(js) do
+    [[_statement, entries]] = Regex.scan(~r/ERTS\.registerStructFields\((\{.*?\})\);/, js)
+
+    Jason.decode!(entries)
+  end
+
+  defp struct_fields(module) do
+    [_first | _rest] = field_infos = module.__info__(:struct)
+
+    Enum.map(field_infos, &Atom.to_string(&1.field))
   end
 
   # The names the given script registers as atoms.
@@ -2107,6 +2145,18 @@ defmodule Hologram.CompilerTest do
                  Hologram.Entity,
                  Hologram.Job,
                  Hologram.Query.Stage
+               ],
+               struct_modules: [
+                 Date,
+                 DateTime,
+                 Hologram.AccessDeniedError,
+                 Hologram.Entity.Metadata,
+                 Hologram.Entity.NotIncluded,
+                 Hologram.Entity.ServerOnly,
+                 Hologram.Query,
+                 Hologram.WriteBatchTooLargeError,
+                 Hologram.WriteError,
+                 Time
                ]
              },
              scheduler: %{
@@ -2114,7 +2164,8 @@ defmodule Hologram.CompilerTest do
                file: "erts/scheduler.mjs",
                handle: "scheduler",
                owner: "ERTS",
-               ported_modules: []
+               ported_modules: [],
+               struct_modules: []
              }
            ]
   end
@@ -8735,10 +8786,124 @@ defmodule Hologram.CompilerTest do
       opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir, subsystems: [:data_layer]]
       render = fn mfas -> build_runtime_js(mfas, ir_plt, @mfa_sets, [], opts) end
 
-      registration = ~s/ERTS.registerStructFields({"Range": ["first", "last", "step"]});/
+      fields_with_struct =
+        [{Date.Range, :__struct__, 0}]
+        |> render.()
+        |> registered_struct_fields()
 
-      assert render.([{Range, :__struct__, 0}]) =~ registration
-      refute render.([{Range, :__struct__, 1}]) =~ "registerStructFields"
+      fields_without_struct =
+        [{Date.Range, :__struct__, 1}]
+        |> render.()
+        |> registered_struct_fields()
+
+      assert fields_with_struct["Date.Range"] == struct_fields(Date.Range)
+      refute Map.has_key?(fields_without_struct, "Date.Range")
+    end
+
+    test "registers the field names of the struct types the runtime builds itself", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      render = fn subsystems ->
+        build_runtime_js([], ir_plt, @mfa_sets, [],
+          erlang_info_plt: erlang_info_plt,
+          js_dir: @js_dir,
+          subsystems: subsystems
+        )
+      end
+
+      without_data_layer = registered_struct_fields(render.([]))
+      with_data_layer = registered_struct_fields(render.([:data_layer]))
+
+      assert without_data_layer["Range"] == ["first", "last", "step"]
+      assert without_data_layer["ArgumentError"] == ["__exception__", "message"]
+      assert without_data_layer["Hologram.Component"] == struct_fields(Hologram.Component)
+
+      data_layer_types =
+        optional_runtime_subsystems()
+        |> get_in([:data_layer, :struct_modules])
+        |> Map.new(&{Reflection.module_name(&1), struct_fields(&1)})
+
+      assert with_data_layer == Map.merge(without_data_layer, data_layer_types)
+
+      assert without_data_layer
+             |> Map.take(Map.keys(data_layer_types))
+             |> Enum.empty?()
+    end
+
+    test "registers the field names of a struct type it defines and builds itself once", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      js =
+        build_runtime_js([{Range, :__struct__, 0}], ir_plt, @mfa_sets, [],
+          erlang_info_plt: erlang_info_plt,
+          js_dir: @js_dir,
+          subsystems: []
+        )
+
+      assert length(String.split(js, ~s/"Range": ["first", "last", "step"]/)) == 2
+    end
+
+    # Fails when the JavaScript sources build a struct type that is missing from
+    # @runtime_struct_modules or the subsystem's :struct_modules in Hologram.Compiler.
+    test "registers the field names of every struct type the JavaScript sources build", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      [always_registered, registered_with_data_layer] =
+        for subsystems <- [[], [:data_layer]] do
+          []
+          |> build_runtime_js(ir_plt, @mfa_sets, [],
+            erlang_info_plt: erlang_info_plt,
+            js_dir: @js_dir,
+            subsystems: subsystems
+          )
+          |> registered_struct_fields()
+        end
+
+      {literal, computed} =
+        Enum.split_with(list_built_struct_types(), fn {_file, type} ->
+          type =~ ~r/^"[^"]*"$/
+        end)
+
+      # So that a scan that finds nothing can't pass.
+      assert {"type.mjs", ~s/"Range"/} in literal
+      assert {"interpreter.mjs", ~s/"MatchError"/} in literal
+      assert {"errors/boxed_error.mjs", ~s/"BadMapError"/} in literal
+      assert {"model.mjs", ~s/"Date"/} in literal
+
+      missing =
+        Enum.reject(literal, fn {file, type} ->
+          registered =
+            if file in @data_layer_js_files,
+              do: registered_with_data_layer,
+              else: always_registered
+
+          Map.has_key?(registered, Jason.decode!(type))
+        end)
+
+      assert missing == []
+
+      # The places that take the type from a variable, which the scan can't check. Before adding one
+      # here, make sure that every type it can get is registered.
+      assert computed == [
+               # The entity type of a gate check, whose field names come from the model.
+               {"elixir/hologram/auth.mjs", "entityType"},
+               {"elixir/hologram/auth.mjs", "entityType"},
+               {"elixir/hologram/auth.mjs", "entityType"},
+               # buildStruct(), which builds entities.
+               {"elixir/hologram/entity.mjs", "entityType"},
+               # #exceptionStruct(), whose calls are scanned.
+               {"errors/boxed_error.mjs", "aliasStr"},
+               # raiseError() and #raiseFieldBearingError(), whose calls are scanned.
+               {"interpreter.mjs", "aliasStr"},
+               {"interpreter.mjs", "aliasStr"},
+               # Model.box(), which builds entities.
+               {"model.mjs", "type"},
+               # Type.errorStruct(), whose calls are scanned.
+               {"type.mjs", "aliasStr"}
+             ]
     end
 
     test "injects the versions of the applications the frames name", %{

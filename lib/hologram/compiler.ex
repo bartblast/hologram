@@ -124,12 +124,13 @@ defmodule Hologram.Compiler do
   @struct_key_ir %IR.AtomType{value: :__struct__}
 
   # The hand-written runtime modules a build ships only when it needs them, each with its file under
-  # the js dir, its class, the handle the runtime reads it through, the class that owns the handle
-  # and the Elixir modules whose manually ported functions it defines. The handle is a public static
-  # of its owner, null when the module is not shipped: the runtime calls the data layer's through
-  # `?.` and gets the scheduler's from Interpreter.scheduler(), which throws when it is null. The
-  # bundler only follows imports, so a module no other runtime module imports is left out of a
-  # bundle whose entry file does not import it either.
+  # the js dir, its class, the handle the runtime reads it through, the class that owns the handle,
+  # the Elixir modules whose manually ported functions it defines and the struct types it builds
+  # itself (see @runtime_struct_modules). The handle is a public static of its owner, null when the
+  # module is not shipped: the runtime calls the data layer's through `?.` and gets the scheduler's
+  # from Interpreter.scheduler(), which throws when it is null. The bundler only follows imports, so
+  # a module no other runtime module imports is left out of a bundle whose entry file does not import
+  # it either.
   @optional_runtime_subsystems [
     data_layer: %{
       class: "DataLayer",
@@ -142,6 +143,18 @@ defmodule Hologram.Compiler do
         Hologram.Entity,
         Hologram.Job,
         Hologram.Query.Stage
+      ],
+      struct_modules: [
+        Date,
+        DateTime,
+        Hologram.AccessDeniedError,
+        Hologram.Entity.Metadata,
+        Hologram.Entity.NotIncluded,
+        Hologram.Entity.ServerOnly,
+        Hologram.Query,
+        Hologram.WriteBatchTooLargeError,
+        Hologram.WriteError,
+        Time
       ]
     },
     scheduler: %{
@@ -149,8 +162,39 @@ defmodule Hologram.Compiler do
       file: "erts/scheduler.mjs",
       handle: "scheduler",
       owner: "ERTS",
-      ported_modules: []
+      ported_modules: [],
+      struct_modules: []
     }
+  ]
+
+  # The struct types the hand-written runtime modules build themselves whose field names every
+  # runtime script registers, since it can be that no script the page loads defines their
+  # __struct__/0. The types that only an optional subsystem builds are in its :struct_modules, except
+  # for Regex and KeyError, which are here.
+  @runtime_struct_modules [
+    ArgumentError,
+    BadArityError,
+    BadFunctionError,
+    BadMapError,
+    CaseClauseError,
+    FunctionClauseError,
+    Hologram.AssetNotFoundError,
+    Hologram.Component,
+    Hologram.Component.Action,
+    Hologram.Component.Command,
+    Hologram.Component.Metadata,
+    Hologram.Component.NotComputed,
+    Hologram.File,
+    Hologram.JS.NativeValue,
+    Hologram.MisuseError,
+    Hologram.PropError,
+    Hologram.StateError,
+    KeyError,
+    MatchError,
+    Range,
+    Regex,
+    Task,
+    UndefinedFunctionError
   ]
 
   @typedoc """
@@ -549,8 +593,8 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the optional runtime subsystems: the hand-written runtime modules a build ships only when
   it needs them, by key, each with its file under the js dir, its class, the name of the
-  static the runtime reads it through, the runtime class that owns the static and the Elixir
-  modules whose manually ported functions it defines.
+  static the runtime reads it through, the runtime class that owns the static, the Elixir modules
+  whose manually ported functions it defines and the struct types it builds itself.
   """
   @spec optional_runtime_subsystems() ::
           keyword(%{
@@ -558,7 +602,8 @@ defmodule Hologram.Compiler do
             file: String.t(),
             handle: String.t(),
             owner: String.t(),
-            ported_modules: [module]
+            ported_modules: [module],
+            struct_modules: [module]
           })
   def optional_runtime_subsystems, do: @optional_runtime_subsystems
 
@@ -1473,8 +1518,9 @@ defmodule Hologram.Compiler do
       it; the modules it does not hold are read from the loaded modules (default: none).
     * `:subsystems` - the keys of the optional runtime subsystems the build ships (see
       `optional_runtime_subsystems/0`), each rendered as an import, a handle the runtime reads it
-      through and the clause heads of the functions it ports (required). Raises `ArgumentError` for
-      a key that is not an optional runtime subsystem.
+      through, the clause heads of the functions it ports and the field names of the struct types it
+      builds itself (required). Raises `ArgumentError` for a key that is not an optional runtime
+      subsystem.
   """
   @spec build_runtime_js(
           list(mfa),
@@ -1532,9 +1578,12 @@ defmodule Hologram.Compiler do
       |> render_module_metadata_registration(ir_plt, opts[:module_metadata])
       |> render_block()
 
+    hand_built_struct_modules =
+      @runtime_struct_modules ++ Enum.flat_map(subsystems, & &1.struct_modules)
+
     struct_fields_registration =
       runtime_mfas
-      |> render_struct_fields_registration()
+      |> render_struct_fields_registration(hand_built_struct_modules)
       |> render_block()
 
     manually_ported_clause_heads =
@@ -8162,11 +8211,13 @@ defmodule Hologram.Compiler do
     }
   end
 
-  # Registers the types whose __struct__/0 is among the given MFAs.
-  defp render_struct_fields_registration(mfas) do
-    modules = for {module, :__struct__, 0} <- mfas, uniq: true, do: module
+  # Registers the types whose __struct__/0 is among the given MFAs, and the other given ones.
+  defp render_struct_fields_registration(mfas, other_struct_modules \\ []) do
+    defined_modules = for {module, :__struct__, 0} <- mfas, do: module
 
-    JsCode.encode_struct_fields_registration(modules)
+    (defined_modules ++ other_struct_modules)
+    |> Enum.uniq()
+    |> JsCode.encode_struct_fields_registration()
   end
 
   # Spelled as the model's keys are, the way a query term names its entity type.

@@ -241,8 +241,8 @@ defmodule Hologram.Compiler.JsCode do
   Generates the ERTS registration statement carrying the field names of the struct types the given
   modules define, in the order of their `defstruct`, `:__exception__` included.
 
-  Each bundle registers the types whose `__struct__/0` it defines, since a struct is a map, which
-  doesn't keep the order. Leaves out a module that defines no struct with `defstruct`, like one with
+  Each bundle registers the types whose `__struct__/0` it defines, and the runtime script also the
+  ones the hand-written runtime builds itself, since a struct is a map, which doesn't keep the order. Leaves out a module that defines no struct with `defstruct`, like one with
   a hand-written `__struct__/0`. Returns an empty string when no module is left.
 
   A type is keyed by its name without the `Elixir.` prefix, or with a leading colon when it has no

@@ -188,7 +188,8 @@ export default class ERTS {
 
   // The names of each struct type's fields in the order of its defstruct, which a struct's map doesn't
   // keep, keyed by Type.capturedModuleName(). Filled per bundle, by each one that defines the type's
-  // __struct__/0. Read through structFieldNames(), which knows the entity types too.
+  // __struct__/0, and by the runtime script for the types that the hand-written runtime builds. Read
+  // through structFieldNames(), which knows the entity types too.
   static structFields = {};
 
   // The class the compiled table lookups of :unicode_util call, see StringUnicode.
