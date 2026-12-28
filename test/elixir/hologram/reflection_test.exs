@@ -4,6 +4,7 @@ defmodule Hologram.ReflectionTest do
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler
+  alias Hologram.Test.EctoRepo
   alias Hologram.Test.Fixtures.Entity
   alias Hologram.Test.Fixtures.Job
   alias Hologram.Test.Fixtures.Policy
@@ -282,7 +283,9 @@ defmodule Hologram.ReflectionTest do
                implemented_protocol: nil,
                query_stages?: false,
                otp_callbacks: [],
-               child_spec?: false
+               child_spec?: false,
+               ecto_repo?: false,
+               server_only_functions: []
              } = beam_info(beam_path)
 
       assert is_integer(digest)
@@ -404,6 +407,22 @@ defmodule Hologram.ReflectionTest do
 
     test "module with child_spec/1 and no OTP behaviour" do
       assert %{otp_callbacks: [], child_spec?: true} = beam_info(:code.which(Task))
+    end
+
+    test "Ecto repo" do
+      assert %{ecto_repo?: true, server_only_functions: functions} =
+               beam_info(:code.which(EctoRepo))
+
+      assert {:all, 1} in functions
+      refute {:config, 0} in functions
+    end
+
+    test "module of a database client" do
+      assert %{ecto_repo?: false, server_only_functions: functions} =
+               beam_info(:code.which(Postgrex))
+
+      assert {:query, 3} in functions
+      refute {:__info__, 1} in functions
     end
 
     test "source path is the one the loaded module reports" do
