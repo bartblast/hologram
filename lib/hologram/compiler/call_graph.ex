@@ -103,6 +103,10 @@ defmodule Hologram.Compiler.CallGraph do
   # apart from the type, `exception/1` or `blame/2` (see list_chunk_callback_entries/1).
   @type chunk_key :: module | exception_callback
 
+  # What a chunk's code is shared by: struct types, or exception callbacks, never both (see
+  # Hologram.Compiler.group_mfas_by_signature/1).
+  @type chunk_signature :: MapSet.t(chunk_key)
+
   # What build_chunk_reach/4 returns: the modules it built, the client protocols, the chunks' entry
   # vertices by exception callback and by struct type, and what its last round reached.
   @type chunk_reach :: %{
