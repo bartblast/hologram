@@ -21,6 +21,7 @@ defmodule Hologram.Reflection do
     :protocol_implementation?,
     :struct?,
     :exception?,
+    :blame?,
     :ecto_schema?,
     :js_imports?,
     :broadcast_caller?,
@@ -130,6 +131,7 @@ defmodule Hologram.Reflection do
   `broadcast_mfas/0`), read from the BEAM's import table, which lists every remote function it calls.
   `operation_asker?` says the same of the functions that ask about an entity operation (see
   `operation_ask_mfas/0`).
+  `blame?` says whether the module exports `blame/2`, the optional callback of an exception.
   `query_stages?` says whether the module calls a query stage macro, in a function or in a module
   attribute, and has the code to read its queries from: the macros mark the module with a persisted
   attribute (see `query_stages_attribute/0`), and a module compiled without debug info has no code.
@@ -163,6 +165,7 @@ defmodule Hologram.Reflection do
         protocol_implementation?: false,
         struct?: false,
         exception?: false,
+        blame?: false,
         ecto_schema?: false,
         js_imports?: false,
         broadcast_caller?: false,
@@ -204,6 +207,7 @@ defmodule Hologram.Reflection do
             protocol_implementation?: boolean,
             struct?: boolean,
             exception?: boolean,
+            blame?: boolean,
             ecto_schema?: boolean,
             js_imports?: boolean,
             broadcast_caller?: boolean,
@@ -275,6 +279,7 @@ defmodule Hologram.Reflection do
         protocol_implementation?: protocol_implementation?,
         struct?: {:__struct__, 0} in exports and {:__struct__, 1} in exports,
         exception?: {:exception, 1} in exports and {:message, 1} in exports,
+        blame?: {:blame, 2} in exports,
         ecto_schema?: {:__schema__, 1} in exports and {:__changeset__, 0} in exports,
         js_imports?: {:__js_imports__, 0} in exports,
         broadcast_caller?: Enum.any?(@broadcast_mfas, &(&1 in imports)),

@@ -1844,7 +1844,28 @@ defmodule Hologram.CompilerTest do
   end
 
   test "build_bundle_pages_graph!/1", %{ir_plt: ir_plt} do
+    test_pid = self()
+
+    # A process can't be its own tracer.
+    tracer =
+      spawn_link(fn ->
+        receive do
+          {:trace, _pid, :call, {_module, _function, args}} -> send(test_pid, {:rules_args, args})
+        end
+      end)
+
+    traced_mfa = {CallGraph, :list_chunk_mfas_with_off_rules, 5}
+    :erlang.trace_pattern(traced_mfa, true, [:global])
+    :erlang.trace(self(), true, [:call, {:tracer, tracer}])
+
+    on_exit(fn -> :erlang.trace_pattern(traced_mfa, false, [:global]) end)
+
     {call_graph, gate} = build_bundle_pages_graph!(ir_plt)
+
+    # The rules are read from the code of the types and of the exception callbacks, as in the build.
+    assert_receive {:rules_args, [_call_graph, _pages, entries_by_key, _protocols, _runtime_mfas]}
+    assert Map.has_key?(entries_by_key, KeyError)
+    assert Map.has_key?(entries_by_key, {:exception, KeyError})
 
     page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
     assert CallGraph.has_vertex?(call_graph, {page, :template, 0})
@@ -6853,6 +6874,66 @@ defmodule Hologram.CompilerTest do
              }
     end
 
+    test "adds only the callbacks' own items for the chunks of exception callbacks",
+         %{
+           bundle_infos_by_signature: bundle_infos_by_signature,
+           opts: opts
+         } do
+      bundle_infos_with_callbacks =
+        Map.merge(bundle_infos_by_signature, %{
+          MapSet.new([{:blame, KeyError}]) => %{bundle_name: "chunk", digest: "DDDDDDDD"},
+          MapSet.new([{:blame, KeyError}, {:exception, KeyError}]) => %{
+            bundle_name: "chunk",
+            digest: "EEEEEEEE"
+          }
+        })
+
+      build_items = fn bundle_infos ->
+        {plt, _dump_path} =
+          build_chunk_registry_plt(bundle_infos, %{MyPage1 => [Date]}, [Time], opts)
+
+        plt
+        |> PLT.get_all()
+        |> Map.delete(:chunks_digest)
+      end
+
+      expected =
+        bundle_infos_by_signature
+        |> build_items.()
+        |> Map.merge(%{
+          {:blame, KeyError} => ["DDDDDDDD", "EEEEEEEE"],
+          {:exception, KeyError} => ["EEEEEEEE"]
+        })
+
+      assert build_items.(bundle_infos_with_callbacks) == expected
+    end
+
+    test "gives an exception callback the scripts its chunks need", %{
+      bundle_infos_with_regex: bundle_infos_with_regex,
+      bundle_infos_with_runtime_atoms: bundle_infos_with_runtime_atoms,
+      opts: opts
+    } do
+      bundle_infos =
+        bundle_infos_with_regex
+        |> Map.merge(bundle_infos_with_runtime_atoms)
+        |> Map.merge(%{
+          MapSet.new([KeyError]) => %{bundle_name: "chunk", digest: "IIIIIIII"},
+          MapSet.new([{:blame, KeyError}]) => %{bundle_name: "chunk", digest: "GGGGGGGG"},
+          MapSet.new([{:exception, KeyError}]) => %{bundle_name: "chunk", digest: "HHHHHHHH"}
+        })
+
+      script_opts = [
+        atom_lookup_types: [{:blame, KeyError}],
+        pattern_making_types: %{{:exception, KeyError} => [:regex_engine]}
+      ]
+
+      {plt, _dump_path} = build_chunk_registry_plt(bundle_infos, %{}, [], opts ++ script_opts)
+
+      assert PLT.get!(plt, {:blame, KeyError}) == ["FFFFFFFF", "GGGGGGGG"]
+      assert PLT.get!(plt, {:exception, KeyError}) == ["EEEEEEEE", "HHHHHHHH"]
+      assert PLT.get!(plt, {:type, KeyError}) == ["IIIIIIII"]
+    end
+
     test "gives a page the regex engine's chunk when its code makes a regex pattern", %{
       bundle_infos_with_regex: bundle_infos_with_regex,
       opts: opts
@@ -10348,6 +10429,14 @@ defmodule Hologram.CompilerTest do
       assert chunk_signature_digest(MapSet.new([Time, Date])) ==
                chunk_signature_digest(MapSet.new([Date, Time]))
     end
+
+    test "tells the callbacks of an exception from each other and from its type" do
+      digests =
+        for key <- [KeyError, {:blame, KeyError}, {:exception, KeyError}],
+            do: chunk_signature_digest(MapSet.new([key]))
+
+      assert digests == ["ff571cfc", "bd9e1f68", "a012a69c"]
+    end
   end
 
   describe "client_config/0" do
@@ -11956,6 +12045,21 @@ defmodule Hologram.CompilerTest do
              }
     end
 
+    test "groups the MFAs of exception callbacks" do
+      mfas_by_callback = %{
+        {:blame, KeyError} => [{KeyError, :blame, 2}, {Module18, :my_fun, 0}],
+        {:exception, KeyError} => [{KeyError, :exception, 1}, {Module18, :my_fun, 0}]
+      }
+
+      assert group_mfas_by_signature(mfas_by_callback) == %{
+               MapSet.new([{:blame, KeyError}]) => [{KeyError, :blame, 2}],
+               MapSet.new([{:blame, KeyError}, {:exception, KeyError}]) => [
+                 {Module18, :my_fun, 0}
+               ],
+               MapSet.new([{:exception, KeyError}]) => [{KeyError, :exception, 1}]
+             }
+    end
+
     test "returns an empty map for no types" do
       assert group_mfas_by_signature(%{}) == %{}
     end
@@ -13553,6 +13657,16 @@ defmodule Hologram.CompilerTest do
       assert list_atom_lookup_types(mfas_by_signature) == [Date, Time, Version]
     end
 
+    test "lists the exception callbacks whose chunk looks up atoms" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{Module18, :my_fun, 0}],
+        MapSet.new([{:blame, KeyError}]) => [{Module18, :my_fun, 0}],
+        MapSet.new([{:exception, KeyError}]) => [{:erlang, :_existing_atom, 1}]
+      }
+
+      assert list_atom_lookup_types(mfas_by_signature) == [{:exception, KeyError}]
+    end
+
     test "lists none when no chunk looks up atoms" do
       assert list_atom_lookup_types(%{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}) == []
     end
@@ -14353,6 +14467,19 @@ defmodule Hologram.CompilerTest do
                Date => [:regex_engine],
                Time => [:regex_compiler, :regex_engine],
                Version => [:regex_compiler, :regex_engine]
+             }
+    end
+
+    test "gives an exception callback the scripts its chunk needs", %{
+      pattern_makers: pattern_makers
+    } do
+      mfas_by_signature = %{
+        MapSet.new([{:blame, KeyError}]) => [{Module18, :my_fun, 0}],
+        MapSet.new([{:exception, KeyError}]) => [{Module1, :my_fun, 0}]
+      }
+
+      assert list_pattern_making_types(mfas_by_signature, pattern_makers) == %{
+               {:exception, KeyError} => [:regex_engine]
              }
     end
 
