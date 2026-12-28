@@ -10733,9 +10733,12 @@ defmodule Hologram.CompilerTest do
     } do
       page_modules = Reflection.list_pages()
 
+      # Without the ported MFAs too, like the graph a build lists its pages on. With them, a page
+      # reaches the code its ports stand for, thousands of functions no build renders.
       call_graph_without_runtime_mfas =
         call_graph
         |> CallGraph.clone()
+        |> CallGraph.remove_manually_ported_mfas()
         |> CallGraph.remove_runtime_mfas!(runtime_mfas)
 
       mfas_by_page = list_page_mfa_lists(page_modules, call_graph_without_runtime_mfas)
