@@ -148,9 +148,9 @@ defmodule Hologram.LiveReload do
 
     # The first batch of a pass is where the registries learn what the compile wrote: the pages and
     # routes of the module info dump, the static files, among them a new runtime bundle, a new data
-    # model bundle and new chunk bundles, the chunks each struct type needs and each page preloads,
-    # the page digests, the page types and the query cache. Later batches change the page digests
-    # and the chunks their pages preload only.
+    # model bundle and new chunk bundles, the chunks each struct type and each exception callback
+    # needs and each page preloads, the page digests, the page types and the query cache. Later
+    # batches change the page digests and the chunks their pages preload only.
     state =
       if state.pass.registries_reloaded? do
         ChunkRegistry.reload()

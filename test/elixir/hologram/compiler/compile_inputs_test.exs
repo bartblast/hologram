@@ -45,6 +45,15 @@ defmodule Hologram.Compiler.CompileInputsTest do
     [opts: opts]
   end
 
+  # A manifest of the given version, with the fields of an Elixir 1.20 one.
+  defp build_manifest(version) do
+    modules = %{Module1 => {:module, :protocol, 1}, Module2 => {:module, {:impl, Module1}, 1}}
+    sources = Map.new(1..50, &{"lib/module_#{&1}.ex", {:source, &1}})
+
+    {version, modules, sources, %{}, [], "cache_key", "/my_app", %{local: []}, 1, 2,
+     {%{Module1 => 1}, %{Module2 => Module1}}}
+  end
+
   # The BEAM of an Elixir module with an Erlang name that builds a struct of the given type, with debug
   # info, which code compiled inside the test run carries only when asked for.
   defp compile_struct_builder(module, type) do
@@ -78,6 +87,27 @@ defmodule Hologram.Compiler.CompileInputsTest do
       Code.with_diagnostics(fn -> Code.compile_string(source) end)
 
     on_exit(fn -> unload(type) end)
+  end
+
+  # The digest of the given manifest, a term or the bytes of its file, written to the dir over an earlier
+  # one.
+  defp digest_manifest(content, dir) when is_binary(content) do
+    path = Path.join([dir, "hologram", ".mix", "compile.elixir"])
+
+    path
+    |> Path.dirname()
+    |> File.mkdir_p!()
+
+    File.write!(path, content)
+    [{:hologram, digest}] = list_manifest_digests(dir)
+
+    digest
+  end
+
+  defp digest_manifest(manifest, dir) do
+    manifest
+    |> SerializationUtils.serialize()
+    |> digest_manifest(dir)
   end
 
   # What the record holds of the module.
@@ -188,6 +218,50 @@ defmodule Hologram.Compiler.CompileInputsTest do
 
     test "no manifest" do
       assert list_manifest_digests(Path.join(@test_dir, "missing")) == []
+    end
+
+    @tag :tmp_dir
+    test "the same digest for a manifest written in another way", %{tmp_dir: tmp_dir} do
+      manifest = build_manifest(35)
+      compressed = :erlang.term_to_binary(manifest, [:compressed])
+      uncompressed = :erlang.term_to_binary(manifest)
+      assert uncompressed != compressed
+
+      assert digest_manifest(uncompressed, tmp_dir) == digest_manifest(compressed, tmp_dir)
+    end
+
+    @tag :tmp_dir
+    test "the same digest for Elixir 1.20 manifests that differ only in the last field", %{
+      tmp_dir: tmp_dir
+    } do
+      manifest = build_manifest(35)
+      other_manifest = put_elem(manifest, 10, {%{}, %{}})
+
+      assert digest_manifest(other_manifest, tmp_dir) == digest_manifest(manifest, tmp_dir)
+    end
+
+    @tag :tmp_dir
+    test "another digest when another field of an Elixir 1.20 manifest differs", %{
+      tmp_dir: tmp_dir
+    } do
+      manifest = build_manifest(35)
+      digest = digest_manifest(manifest, tmp_dir)
+
+      for index <- 1..9 do
+        other_manifest = put_elem(manifest, index, :other)
+
+        assert digest_manifest(other_manifest, tmp_dir) != digest
+      end
+    end
+
+    @tag :tmp_dir
+    test "another digest when the last field of a manifest of another version differs", %{
+      tmp_dir: tmp_dir
+    } do
+      manifest = build_manifest(36)
+      other_manifest = put_elem(manifest, 10, {%{}, %{}})
+
+      assert digest_manifest(other_manifest, tmp_dir) != digest_manifest(manifest, tmp_dir)
     end
   end
 

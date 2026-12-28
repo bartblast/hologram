@@ -56,6 +56,20 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     on_exit(fn -> :code.del_path(path) end)
   end
 
+  # Gives the BEAM with the data of its chunk with the given id replaced by what the function makes of
+  # it.
+  defp replace_chunk(binary, id, fun) do
+    {:ok, _module, chunks} = :beam_lib.all_chunks(binary)
+    {^id, data} = List.keyfind(chunks, id, 0)
+
+    {:ok, new_binary} =
+      chunks
+      |> List.keyreplace(id, 0, {id, fun.(data)})
+      |> :beam_lib.build_module()
+
+    new_binary
+  end
+
   # The source of an Erlang module with a function that returns the given integer. The BEAM files of
   # two one-digit integers have the same size.
   defp run_source(module, result) do
@@ -1165,12 +1179,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
         |> Enum.sort()
 
       path = beam_path(module)
-
-      beam_digest =
-        path
-        |> File.read!()
-        |> :erlang.md5()
-
+      beam_digest = info(module, js_dir).beam_md5
       compiler_digests = Enum.map(compiler_modules(), & &1.module_info(:md5))
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
@@ -1187,12 +1196,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   describe "digest/4, Elixir modules" do
     test "covers the manually ported functions" do
       path = beam_path(String)
-
-      beam_digest =
-        path
-        |> File.read!()
-        |> :erlang.md5()
-
+      beam_digest = info(String, @erlang_js_dir).beam_md5
       ported = Enum.sort(manually_ported_string_functions())
       compiler_digests = Enum.map(compiler_modules(), & &1.module_info(:md5))
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
@@ -1233,6 +1237,24 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     test "falls back to the code path when the given consolidated BEAM file is gone" do
       assert digest(Protocol1, [], @erlang_js_dir, %{Protocol1 => ~c"/nonexistent/protocol.beam"}) ==
                digest(Protocol1, [], @erlang_js_dir)
+    end
+
+    @tag :tmp_dir
+    test "changes when a consolidated protocol gets a new implementation", %{tmp_dir: tmp_dir} do
+      take_consolidated_protocol_off_code_path(Protocol1)
+      path = Path.join(tmp_dir, "#{Protocol1}.beam")
+      consolidated_beams = %{Protocol1 => String.to_charlist(path)}
+
+      [digest, other_digest] =
+        for impls <- [[Any], [Any, Integer]] do
+          {:ok, binary} = Protocol.consolidate(Protocol1, impls)
+          File.write!(path, binary)
+
+          digest(Protocol1, [], @erlang_js_dir, consolidated_beams)
+        end
+
+      assert is_binary(digest)
+      assert other_digest != digest
     end
   end
 
@@ -1824,6 +1846,63 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       assert_raise Hologram.CompileError, ~r/has no debug info/, fn ->
         info(module, @erlang_js_dir)
+      end
+    end
+
+    @tag :tmp_dir
+    test "leaves out a module whose new BEAM file differs only in the type signatures", %{
+      module: module,
+      tmp_dir: tmp_dir
+    } do
+      binary = compile_source(module, "def run, do: 1")
+      other_binary = replace_chunk(binary, ~c"ExCk", &(&1 <> "other"))
+      assert other_binary != binary
+
+      write_binary(binary, module, tmp_dir)
+      entries = %{module => info(module, @erlang_js_dir)}
+      write_binary(other_binary, module, tmp_dir)
+
+      assert {[], _new_stamps} = list_changed(entries, @erlang_js_dir)
+    end
+
+    @tag :tmp_dir
+    test "leaves out a module whose new BEAM file has the same debug info written in another way",
+         %{module: module, tmp_dir: tmp_dir} do
+      binary = compile_source(module, "def run, do: 1")
+
+      # Elixir writes it compressed.
+      other_binary =
+        replace_chunk(binary, ~c"Dbgi", fn data ->
+          data
+          |> :erlang.binary_to_term()
+          |> :erlang.term_to_binary()
+        end)
+
+      assert other_binary != binary
+
+      write_binary(binary, module, tmp_dir)
+      entries = %{module => info(module, @erlang_js_dir)}
+      write_binary(other_binary, module, tmp_dir)
+
+      assert {[], _new_stamps} = list_changed(entries, @erlang_js_dir)
+    end
+
+    @tag :tmp_dir
+    test "lists a module whose new BEAM file is damaged", %{module: module, tmp_dir: tmp_dir} do
+      binary = compile_source(module, "def run, do: 1")
+      write_binary(binary, module, tmp_dir)
+      entries = %{module => info(module, @erlang_js_dir)}
+
+      cut_binary = binary_part(binary, 0, div(byte_size(binary), 2))
+
+      # Raises in :beam_lib, which returns an error for the cut one.
+      bad_atoms_binary =
+        replace_chunk(binary, ~c"AtU8", &:binary.copy(<<0xFF>>, byte_size(&1)))
+
+      for damaged_binary <- [cut_binary, bad_atoms_binary] do
+        write_binary(damaged_binary, module, tmp_dir)
+
+        assert {[^module], _new_stamps} = list_changed(entries, @erlang_js_dir)
       end
     end
 

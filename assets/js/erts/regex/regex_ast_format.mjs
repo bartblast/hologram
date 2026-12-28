@@ -215,6 +215,19 @@ export default class RegexAstFormat {
   static FIELD_KINDS = {BOOL, LIST, NODE, VALUE};
   static NODE_SPECS = NODE_SPECS;
 
+  // The version of the text, written into the client's form of an exported
+  // regex, so that a client with another version compiles the source instead
+  // of reading the text. Four printable digits.
+  //
+  // Raise it whenever text written before the change would be read wrong or
+  // not at all after it, or the other way round. A new node or enum value
+  // counts. A page without the regex compiler can't import a regex of another
+  // version, so whoever raises it decides again whether the engine should keep
+  // a reader for the old one.
+  //
+  // WARNING: must equal Hologram.Regex.AstFormat.version/0.
+  static VERSION = "0001";
+
   // Takes the value the JSON text parses to, since a regex can arrive as part
   // of a bigger JSON text. Throws when the value is not a parsed regex. Field
   // values written as is aren't checked.

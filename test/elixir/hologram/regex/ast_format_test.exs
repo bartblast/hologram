@@ -343,4 +343,9 @@ defmodule Hologram.Regex.AstFormatTest do
       assert encode({:verb, "mark", ~s(a"\t)}) == ~S([24,3,"a\"\t"])
     end
   end
+
+  # The same version as in test/javascript/erts/regex/regex_ast_format_test.mjs
+  test "version/0" do
+    assert version() == "0001"
+  end
 end
