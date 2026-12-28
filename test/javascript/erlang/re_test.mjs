@@ -263,6 +263,25 @@ describe("Erlang_Re", () => {
       assertOkResult(result, 0, 1, 0);
     });
 
+    it("joins a character split between the binaries of a list pattern in unicode mode", () => {
+      const pattern = Type.list([
+        Bitstring.fromBytes([195]),
+        Bitstring.fromBytes([169]),
+      ]);
+
+      const result = compileWithOpts(pattern, [Type.atom("unicode")]);
+
+      assertOkResult(result, 0, 1, 0);
+
+      const runResult = Erlang_Re["run/3"](
+        Type.bitstring("é"),
+        Type.tupleGet(result, 1),
+        Type.list(),
+      );
+
+      assertMatchResult(runResult, [[0, 2]]);
+    });
+
     it("sets the use_crlf flag with a crlf newline option", () => {
       const result = compileWithOpts(Type.bitstring("ab"), [
         Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
@@ -2228,6 +2247,27 @@ describe("Erlang_Re", () => {
       assertMatchResult(result, [[2, 1]]);
     });
 
+    it("joins a character split between the binaries of a list", () => {
+      const split = Type.list([
+        Bitstring.fromBytes([195]),
+        Bitstring.fromBytes([169]),
+      ]);
+
+      const unicode = Type.atom("unicode");
+
+      const calls = [
+        [split, Type.bitstring("é"), [unicode]],
+        [split, compilePattern("é", [unicode]), []],
+        [split, Type.bitstring("(*UTF)é"), []],
+        [Type.bitstring("é"), split, [unicode]],
+        [split, split, [unicode]],
+      ];
+
+      for (const [subject, pattern, opts] of calls) {
+        assertMatchResult(run(subject, pattern, opts), [[0, 2]]);
+      }
+    });
+
     it("caseless unicode matches a literal across a folding class", () => {
       // The subject is long s, which folds together with S and s
       const result = run(Type.bitstring("ſ"), Type.bitstring("s"), [
@@ -2888,6 +2928,48 @@ describe("Erlang_Re", () => {
       ]);
 
       assertMatchResult(result, [[1, 2]]);
+    });
+
+    it("reads a group name given as a list as bytes", () => {
+      const assertCaptured = (name, expected) => {
+        const result = run(Type.bitstring("a"), Type.bitstring("(?<é>a)"), [
+          Type.atom("unicode"),
+          captureOption(Type.list([name]), "binary"),
+        ]);
+
+        assert.deepEqual(result, matchTuple([Type.bitstring(expected)]));
+      };
+
+      const integers = (...values) =>
+        values.map((value) => Type.integer(value));
+
+      const first = Bitstring.fromBytes([195]);
+      const second = Bitstring.fromBytes([169]);
+
+      assertCaptured(Type.list(integers(195, 169)), "a");
+      assertCaptured(Type.list([first, Type.integer(169)]), "a");
+      assertCaptured(Type.list([first, second]), "a");
+      assertCaptured(Type.improperList([Type.integer(195), second]), "a");
+      assertCaptured(Type.list([first]), "");
+      assertCaptured(Type.list(integers(233)), "");
+      assertCaptured(Type.list([Type.list()]), "");
+    });
+
+    it("cuts a group name given as a list at the first zero byte", () => {
+      const assertCaptured = (bytes, expected) => {
+        const name = Type.list(bytes.map((byte) => Type.integer(byte)));
+
+        const result = run(Type.bitstring("a"), Type.bitstring("(?<é>a)"), [
+          Type.atom("unicode"),
+          captureOption(Type.list([name]), "binary"),
+        ]);
+
+        assert.deepEqual(result, matchTuple([Type.bitstring(expected)]));
+      };
+
+      assertCaptured([195, 169, 0, 98], "a");
+      assertCaptured([195, 169, 0, 255], "a");
+      assertCaptured([0, 195, 169], "");
     });
 
     it("treats an unknown group name as unset", () => {
@@ -5411,6 +5493,17 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("raises plain ArgumentError on a character split between a binary and an integer with the unicode option", () => {
+      const subject = Type.list([
+        Bitstring.fromBytes([195]),
+        Type.integer(169),
+      ]);
+
+      assertPlainRunError(() =>
+        run(subject, Type.bitstring("a"), [Type.atom("unicode")]),
+      );
+    });
+
     it("raises plain ArgumentError on parse error with a charlist subject and the unicode option", () => {
       assertPlainRunError(() =>
         run(Type.charlist("a"), Type.bitstring("("), [Type.atom("unicode")]),
@@ -5616,6 +5709,26 @@ describe("Erlang_Re", () => {
           captureOption(Type.list([Type.list([Type.integer(99_999_999)])])),
         ]),
       );
+    });
+
+    it("raises plain ArgumentError on a name list that isn't a list of bytes", () => {
+      const names = [
+        Type.list(),
+        Type.list([Type.integer(256)]),
+        Type.list([Type.integer(-1)]),
+        Type.list([Type.integer(97), Type.integer(0), Type.integer(256)]),
+        Type.list([Type.atom("a")]),
+        Type.list([Type.bitstring([1])]),
+        Type.improperList([Type.integer(97), Type.bitstring([1])]),
+      ];
+
+      for (const name of names) {
+        assertPlainRunError(() =>
+          run(Type.bitstring("a"), Type.bitstring("a"), [
+            captureOption(Type.list([name])),
+          ]),
+        );
+      }
     });
 
     it("raises plain ArgumentError on improper name charlist", () => {

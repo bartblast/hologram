@@ -336,6 +336,32 @@ const Erlang_Re = {
         ]),
       ]);
 
+    // The server reads a group name given as a list as bytes, not as char data,
+    // up to the first zero byte. Returns null when the bytes aren't valid UTF-8,
+    // which can't match any group name.
+    const groupNameFromList = (list) => {
+      if (Type.isEmptyList(list)) raiseArgumentError();
+
+      let binary;
+
+      try {
+        binary = Erlang["iolist_to_binary/1"](list);
+      } catch (error) {
+        if (HologramBoxedError.isError(error)) raiseArgumentError();
+
+        throw error;
+      }
+
+      const bytes = Bitstring.toBytes(binary);
+      const zeroIndex = bytes.indexOf(0);
+
+      return Bitstring.wellFormedText(
+        zeroIndex === -1
+          ? binary
+          : Bitstring.fromBytes(bytes.slice(0, zeroIndex)),
+      );
+    };
+
     // Validates the capture option and returns the capture kind, targets
     // and type.
     const parseCaptureSpec = () => {
@@ -401,11 +427,7 @@ const Erlang_Re = {
             }
 
             if (Type.isList(element)) {
-              const name = ERTS.regex.charDataToText(element);
-
-              if (name === null) raiseArgumentError();
-
-              return {name};
+              return {name: groupNameFromList(element)};
             }
 
             raiseArgumentError();

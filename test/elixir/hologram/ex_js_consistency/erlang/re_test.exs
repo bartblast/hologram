@@ -112,6 +112,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert_ok_result(:re.compile([233, "é"], [:unicode]), 0, 1, 0)
     end
 
+    test "joins a character split between the binaries of a list pattern in unicode mode" do
+      result = :re.compile([<<195>>, <<169>>], [:unicode])
+
+      assert_ok_result(result, 0, 1, 0)
+
+      {:ok, compiled} = result
+      assert :re.run("é", compiled, []) == {:match, [{0, 2}]}
+    end
+
     test "sets the use_crlf flag with a crlf newline option" do
       assert_ok_result(:re.compile("ab", [{:newline, :crlf}]), 0, 0, 1)
     end
@@ -935,6 +944,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run([233, ?b], "b", [:unicode]) == {:match, [{2, 1}]}
     end
 
+    test "joins a character split between the binaries of a list" do
+      split = [<<195>>, <<169>>]
+      {:ok, compiled} = :re.compile("é", [:unicode])
+
+      calls = [
+        {split, "é", [:unicode]},
+        {split, compiled, []},
+        {split, "(*UTF)é", []},
+        {"é", split, [:unicode]},
+        {split, split, [:unicode]}
+      ]
+
+      for {subject, pattern, opts} <- calls do
+        assert :re.run(subject, pattern, opts) == {:match, [{0, 2}]}
+      end
+    end
+
     test "caseless unicode matches a literal across a folding class" do
       # The subject is long s, which folds together with S and s
       assert :re.run("ſ", "s", [:caseless, :unicode]) == {:match, [{0, 2}]}
@@ -1208,6 +1234,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     test "resolves a nested chardata group name" do
       assert :re.run("abbc", "(?<foo>b+)", [{:capture, [["f", [111, "o"]]]}]) ==
                {:match, [{1, 2}]}
+    end
+
+    test "reads a group name given as a list as bytes" do
+      calls = [
+        {[195, 169], "a"},
+        {[<<195>>, 169], "a"},
+        {[<<195>>, <<169>>], "a"},
+        {[195 | <<169>>], "a"},
+        {[<<195>>], ""},
+        {[233], ""},
+        {[[]], ""}
+      ]
+
+      for {name, expected} <- calls do
+        assert :re.run("a", "(?<é>a)", [:unicode, {:capture, [name], :binary}]) ==
+                 {:match, [expected]}
+      end
+    end
+
+    test "cuts a group name given as a list at the first zero byte" do
+      calls = [
+        {[195, 169, 0, 98], "a"},
+        {[195, 169, 0, 255], "a"},
+        {[0, 195, 169], ""}
+      ]
+
+      for {name, expected} <- calls do
+        assert :re.run("a", "(?<é>a)", [:unicode, {:capture, [name], :binary}]) ==
+                 {:match, [expected]}
+      end
     end
 
     test "treats an unknown group name as unset" do
@@ -2488,6 +2544,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       end
     end
 
+    test "raises plain ArgumentError on a character split between a binary and an integer with the unicode option" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run([<<195>>, 169], "a", [:unicode])
+      end
+    end
+
     test "raises plain ArgumentError on parse error with a charlist subject and the unicode option" do
       assert_error ArgumentError, "argument error", fn ->
         :re.run(~c"a", "(", [:unicode])
@@ -2658,6 +2720,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     test "raises plain ArgumentError on invalid code point in a name" do
       assert_error ArgumentError, "argument error", fn ->
         :re.run("a", "a", [{:capture, [[99_999_999]]}])
+      end
+    end
+
+    test "raises plain ArgumentError on a name list that isn't a list of bytes" do
+      names = [
+        [],
+        [256],
+        [-1],
+        [97, 0, 256],
+        [:a],
+        [<<1::1>>],
+        [97 | <<1::1>>]
+      ]
+
+      for name <- names do
+        assert_error ArgumentError, "argument error", fn ->
+          :re.run("a", "a", [{:capture, [name]}])
+        end
       end
     end
 

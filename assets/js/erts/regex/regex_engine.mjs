@@ -98,7 +98,8 @@ export default class RegexEngine {
 
   // Converts char data (a binary or a possibly nested list of code points
   // and binaries, with an improper binary tail allowed) to a JS string,
-  // decoding binaries from UTF-8. Returns null on any failure, leaving the
+  // decoding binaries from UTF-8. A character can be split between binaries
+  // with no code point between them. Returns null on any failure, leaving the
   // raise (with the caller's own identity) to the caller.
   static charDataToText(charData) {
     if (Type.isBitstring(charData)) return Bitstring.wellFormedText(charData);
@@ -800,7 +801,44 @@ export default class RegexEngine {
     // doesn't recurse, as char data can nest deeper than the JS stack allows.
     const pending = [list];
 
+    // The binaries since the first one that isn't valid UTF-8 on its own, as a
+    // character can be split between binaries. They're joined only once, when an
+    // integer or the end of the data comes after them.
+    let splitBinaries = [];
+
     let text = "";
+
+    // Returns false when the bitstring isn't a binary.
+    const addBitstring = (bitstring) => {
+      if (!Type.isBinary(bitstring)) return false;
+
+      const bitstringText =
+        splitBinaries.length === 0 ? Bitstring.wellFormedText(bitstring) : null;
+
+      if (bitstringText === null) {
+        splitBinaries.push(bitstring);
+      } else {
+        text += bitstringText;
+      }
+
+      return true;
+    };
+
+    // Returns false when the joined binaries aren't valid UTF-8.
+    const joinSplitBinaries = () => {
+      if (splitBinaries.length === 0) return true;
+
+      const joinedText = Bitstring.wellFormedText(
+        Bitstring.concat(splitBinaries),
+      );
+
+      if (joinedText === null) return false;
+
+      splitBinaries = [];
+      text += joinedText;
+
+      return true;
+    };
 
     while (pending.length > 0) {
       let rest = pending.pop();
@@ -815,20 +853,15 @@ export default class RegexEngine {
           if (
             codePoint < 0 ||
             codePoint > 0x10ffff ||
-            (codePoint >= 0xd800 && codePoint <= 0xdfff)
+            (codePoint >= 0xd800 && codePoint <= 0xdfff) ||
+            !joinSplitBinaries()
           ) {
             return null;
           }
 
           text += String.fromCodePoint(codePoint);
         } else if (Type.isBitstring(item)) {
-          const itemText = Bitstring.wellFormedText(item);
-
-          if (itemText === null) {
-            return null;
-          }
-
-          text += itemText;
+          if (!addBitstring(item)) return null;
         } else if (Type.isList(item)) {
           pending.push(rest);
           rest = item;
@@ -838,20 +871,10 @@ export default class RegexEngine {
       }
 
       // An improper list's tail is never a list, so only a binary is allowed there.
-      if (!Type.isList(rest)) {
-        const tailText = Type.isBitstring(rest)
-          ? Bitstring.wellFormedText(rest)
-          : null;
-
-        if (tailText === null) {
-          return null;
-        }
-
-        text += tailText;
-      }
+      if (!Type.isList(rest) && !addBitstring(rest)) return null;
     }
 
-    return text;
+    return joinSplitBinaries() ? text : null;
   }
 
   // Decoded from UTF-8, or null when the binary isn't valid UTF-8.
