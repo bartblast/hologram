@@ -438,10 +438,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :matches, 3}, {:binary, :match, 3}},
     {{:binary, :part, 2}, {:erlang, :binary_part, 3}},
     {{:binary, :part, 3}, {:erlang, :binary_part, 3}},
-    {{:binary, :replace, 4}, {:binary, :compile_pattern, 1}},
-    {{:binary, :replace, 4}, {:binary, :match, 3}},
-    {{:binary, :replace, 4}, {:binary, :split, 3}},
-    {{:binary, :replace, 4}, {:erlang, :iolist_to_binary, 1}},
     {{:binary, :split, 2}, {:binary, :split, 3}},
     {{:binary, :split, 3}, {:binary, :_is_valid_pattern, 1}},
     {{:binary, :split, 3}, {:binary, :_parse_search_opts, 1}},
@@ -827,7 +823,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:logger, :log_allowed, 4}, {:erlang, :get, 1}},
     {{:logger, :log_allowed, 4}, {:logger, :_format_message, 2}},
     {{:maps, :_iterator_entries, 1}, {:erts_internal, :map_next, 3}},
-    {{:maps, :map, 2}, {:maps, :_iterator_entries, 1}},
     {{:maps, :take, 2}, {:maps, :remove, 2}},
     {{:maps, :update, 3}, {:maps, :is_key, 2}},
     {{:maps, :update, 3}, {:maps, :put, 3}},
@@ -846,7 +841,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:re, :import, 1}, {:erlang, :make_ref, 0}},
     {{:re, :run, 2}, {:re, :run, 3}},
     {{:re, :run, 3}, {:erlang, :iolist_to_binary, 1}},
-    {{:sets, :filter, 2}, {:erlang, :error, 1}},
     {{:unicode, :_normalize_to_binary, 3}, {:unicode, :_read_normalization_input, 1}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :_build_utf8, 2}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :_utf8_need, 1}},
@@ -878,20 +872,15 @@ defmodule Hologram.Compiler.CallGraph do
   # callbacks. Waiting code calls it, so a callback that awaits a task is waited for, and it's
   # rendered right after the port wherever the port is. An async version calls nothing but what the
   # port calls and the async versions of those, so it has no "Deps" comment of its own.
-  # TODO: in #2304, compile these functions instead of using their ports once pausable execution is
-  # on, since a callback a port calls can't wait. :erlang.apply/2 stays a port, since pausable code
-  # doesn't go through it. :elixir_erl_pass.no_parens_remote/2 stays one for the bundle size, so it
-  # needs another way to let the function it calls pause. :lists.foldr/3 has its own TODO below.
   @async_ported_erlang_mfas [
-    {:binary, :replace, 4},
+    # Stays a port for the bundle size.
     {:elixir_erl_pass, :no_parens_remote, 2},
+    # Stays a port because pausable code doesn't go through it.
     {:erlang, :apply, 2},
     # TODO: in #2996, compile foldr/3 instead of using this port, once waiting code doesn't run on
     # the JS stack. OTP's version recurses to the end of the list before it calls the fun, so its
     # waiting copy would overflow the stack on a long list.
-    {:lists, :foldr, 3},
-    {:maps, :map, 2},
-    {:sets, :filter, 2}
+    {:lists, :foldr, 3}
   ]
 
   # Manually ported Elixir functions (see @manually_ported_elixir_mfas) that call callbacks. Each has a

@@ -358,7 +358,7 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     put_state(component, :result, result)
   end
 
-  # The compiled binary:replace/3 passes the callback on to the hand-written replace/4.
+  # The compiled binary:replace/3 passes the callback on to replace/4, which calls it for each match.
   def action(:callback_compiled_binary_replace, _params, component) do
     result =
       :binary.replace("abc", "b", fn match -> <<await_sum(:binary.first(match), 1)>> end)

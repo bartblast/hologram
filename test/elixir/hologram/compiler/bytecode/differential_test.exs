@@ -68,54 +68,117 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   # As plain functions, all but sort/2 run out of the JS stack here, so only the pausable ones run.
   test ":lists functions that call callbacks, on 50,000 items", %{tmp_dir: tmp_dir} do
-    binary = BytecodeRunner.compile_erlang(lists_callbacks_source())
-    calls = long_lists_callbacks_calls()
-
-    js_results =
-      BytecodeRunner.run_js(binary, calls, tmp_dir,
-        other_modules: [object_code(:lists)],
-        pausable: :listed,
-        timeout: 60_000
-      )
-
-    assert js_results == BytecodeRunner.run_beam(binary, calls)
+    assert_pausable_code_runs_like_beam(
+      lists_callbacks_source(),
+      long_lists_callbacks_calls(),
+      [:lists],
+      tmp_dir
+    )
   end
 
-  # The callback of an action that waits, like one that calls a JS function with a promise. It has no
-  # counterpart on the BEAM, where the same calls get a fun that returns the same value at once.
   test ":lists functions that call callbacks that wait, on 50,000 items", %{tmp_dir: tmp_dir} do
-    binary = BytecodeRunner.compile_erlang(lists_callbacks_source())
-    lists_binary = object_code(:lists)
-    calls = long_lists_callbacks_calls()
+    assert_waiting_code_runs_like_beam(
+      lists_callbacks_source(),
+      long_lists_callbacks_calls(),
+      [:lists],
+      tmp_dir
+    )
+  end
 
-    copy_mfas =
-      for module_binary <- [binary, lists_binary],
-          beam_file = BeamFile.read(module_binary),
-          function <- beam_file.functions,
-          into: MapSet.new(),
-          do: {beam_file.module, function.name, function.arity}
+  test ":binary.replace/4, :maps.map/2 and :sets.filter/2", %{tmp_dir: tmp_dir} do
+    many = Enum.to_list(1..60)
 
-    # The first argument of each call is the fun that every callback of the module calls with its result.
-    # Its plain version raises, so a call that doesn't go through the waiting code fails.
-    waiting_fun = """
-    Type.compiledFunction(Type.atom("m"), "-f/0-fun-0-", 1, 0, 0, [],
-      () => { throw new Error("plain version called"); }, null, null,
-      async (result) => { await null; return result; })
-    """
+    collection_calls =
+      for(
+        list <- [[], [1], many],
+        version <- [1, 2],
+        do: {:filter, [version, list]}
+      ) ++
+        for(list <- [[], [1], many], do: {:map, [Map.new(list, &{&1, -&1})]}) ++
+        for(
+          function <- [:not_a_fun, :wrong_arity, :bad_result, :raises],
+          version <- [1, 2],
+          list <- [[], [1, 2]],
+          do: {:bad_filter, [function, version, list]}
+        ) ++
+        for(term <- [:abc, %{}, {}], do: {:filter_term, [term]}) ++
+        for(
+          function <- [:not_a_fun, :wrong_arity, :raises],
+          map <- [%{}, %{1 => 2}, :abc],
+          do: {:bad_map, [function, map]}
+        )
 
-    js_calls =
-      for {function, args} <- calls,
-          # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-          do: {:"#{function}_through@async", [{:js, waiting_fun} | args]}
+    replace_calls =
+      for(
+        subject <- ["", "b", "abc", String.duplicate("ab", 60)],
+        options <- [
+          [],
+          [:global],
+          [scope: {1, -1}],
+          [:global, scope: {0, 0}],
+          [:global, scope: {1, 1}],
+          [scope: {-1, 5}],
+          [:global, scope: {-1, 5}],
+          [scope: {4, 8}],
+          [:global, scope: {4, 8}],
+          [:global, insert_replaced: 1],
+          [:global, :bad]
+        ],
+        function <- [:replace, :replace_compiled],
+        do: {function, [subject, options]}
+      ) ++
+        for(
+          class <- [:error, :exit, :throw],
+          reason <- [:badopt, :badarg, :my_reason],
+          options <- [[], [:global]],
+          do: {:replace_raising, [class, reason, options]}
+        ) ++
+        for(result <- ["x", :abc, 5, <<5::3>>, ["x"]], do: {:replaced_matches, [result]})
 
-    js_results =
-      BytecodeRunner.run_js(binary, js_calls, tmp_dir,
-        copy_mfas: copy_mfas,
-        other_modules: [lists_binary],
-        timeout: 60_000
-      )
+    BytecodeRunner.assert_runs_like_beam(
+      callbacks_source(),
+      collection_calls ++ replace_calls,
+      tmp_dir,
+      other_modules: Enum.map(callbacks_modules(), &object_code/1)
+    )
+  end
 
-    assert js_results == BytecodeRunner.run_beam(binary, calls)
+  test ":binary.replace/4, :maps.map/2 and :sets.filter/2, on 50,000 items", %{tmp_dir: tmp_dir} do
+    assert_pausable_code_runs_like_beam(
+      callbacks_source(),
+      long_callbacks_calls(),
+      callbacks_modules(),
+      tmp_dir
+    )
+  end
+
+  test ":binary.replace/4, :maps.map/2 and :sets.filter/2 with callbacks that wait, on 50,000 items",
+       %{tmp_dir: tmp_dir} do
+    assert_waiting_code_runs_like_beam(
+      callbacks_source(),
+      long_callbacks_calls(),
+      callbacks_modules(),
+      tmp_dir
+    )
+  end
+
+  test ":binary.replace/4, :maps.map/2 and :sets.filter/2 with callbacks that fail after a wait",
+       %{tmp_dir: tmp_dir} do
+    calls =
+      [{:failing, [:map_broken_iterator, {:result, 1}]}] ++
+        for(
+          function <- [:filter, :map, :replace],
+          class <- [:error, :exit, :throw],
+          reason <- [:badopt, :my_reason],
+          do: {:failing, [function, {class, reason}]}
+        ) ++
+        for(
+          function <- [:filter, :replace],
+          result <- [:maybe_not, 5, ["x" | :y]],
+          do: {:failing, [function, {:result, result}]}
+        )
+
+    assert_waiting_code_runs_like_beam(callbacks_source(), calls, callbacks_modules(), tmp_dir)
   end
 
   test ":ordsets", %{tmp_dir: tmp_dir} do
@@ -139,13 +202,11 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
-  # The calls that reach the comprehension over a version 2 set in filter/2 or map/2 are skipped: it
-  # calls erts_internal:mc_iterator/1, which this test's runtime doesn't load and a real bundle
-  # compiles.
+  # The comprehension over a version 2 set in filter/2 and map/2 calls erts_internal:mc_iterator/1.
   test ":sets", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:sets, tmp_dir,
       args: sets_args(),
-      other_modules: [:lists, :maps, :proplists]
+      other_modules: [:erts_internal, :lists, :maps, :proplists]
     )
   end
 
@@ -613,7 +674,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":binary", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:binary, tmp_dir,
+    assert_runs_like_beam_in_both_modes(:binary, tmp_dir,
       args: binary_args(),
       other_modules: [:lists]
     )
@@ -2139,6 +2200,131 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           do: [fun, list1, list2, list3]
         )
     }
+  end
+
+  defp assert_pausable_code_runs_like_beam(source, calls, modules, tmp_dir) do
+    binary = BytecodeRunner.compile_erlang(source)
+
+    js_results =
+      BytecodeRunner.run_js(binary, calls, tmp_dir,
+        other_modules: Enum.map(modules, &object_code/1),
+        pausable: :listed,
+        timeout: 60_000
+      )
+
+    assert js_results == BytecodeRunner.run_beam(binary, calls)
+  end
+
+  # Runs the calls with the callback of an action that waits, like one that calls a JS function with
+  # a promise. It has no counterpart on the BEAM, where the same calls get a fun that returns the same
+  # value at once.
+  #
+  # Each called function has a version with the _through suffix, whose first argument is the fun that
+  # every callback of the source calls with its result.
+  defp assert_waiting_code_runs_like_beam(source, calls, modules, tmp_dir) do
+    binary = BytecodeRunner.compile_erlang(source)
+    other_binaries = Enum.map(modules, &object_code/1)
+
+    copy_mfas =
+      for module_binary <- [binary | other_binaries],
+          beam_file = BeamFile.read(module_binary),
+          function <- beam_file.functions,
+          into: MapSet.new(),
+          do: {beam_file.module, function.name, function.arity}
+
+    # Its plain version raises, so a call that doesn't go through the waiting code fails.
+    waiting_fun = """
+    Type.compiledFunction(Type.atom("m"), "-f/0-fun-0-", 1, 0, 0, [],
+      () => { throw new Error("plain version called"); }, null, null,
+      async (result) => { await null; return result; })
+    """
+
+    js_calls =
+      for {function, args} <- calls,
+          # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+          do: {:"#{function}_through@async", [{:js, waiting_fun} | args]}
+
+    js_results =
+      BytecodeRunner.run_js(binary, js_calls, tmp_dir,
+        copy_mfas: copy_mfas,
+        other_modules: other_binaries,
+        timeout: 60_000
+      )
+
+    assert js_results == BytecodeRunner.run_beam(binary, calls)
+  end
+
+  defp callbacks_modules, do: [:binary, :erts_internal, :lists, :maps, :proplists, :sets]
+
+  # replaced_matches/1: the matches the fun gets, also when its result isn't valid.
+  defp callbacks_source do
+    """
+    -module(callbacks).
+    -export([bad_filter/3, bad_map/2, failing/2, failing_through/3, filter/2, filter_term/1, filter_through/3, map/1, map_through/2,
+             replace/2, replace_compiled/2, replace_raising/3, replace_through/3, replaced_matches/1]).
+
+    filter(Version, List) -> filter_through(fun(X) -> X end, Version, List).
+    map(Map) -> map_through(fun(X) -> X end, Map).
+    replace(Subject, Options) -> replace_through(fun(X) -> X end, Subject, Options).
+
+    filter_through(F, Version, List) -> sets:filter(fun(X) -> F(X rem 2 =:= 1) end, set(Version, List)).
+    map_through(F, Map) -> maps:map(fun(Key, Value) -> F({Key, Value}) end, Map).
+    replace_through(F, Subject, Options) ->
+        binary:replace(Subject, <<"b">>, fun(Match) -> F(<<"[", Match/binary, "]">>) end, Options).
+
+    failing(Function, Outcome) -> failing_through(fun(X) -> X end, Function, Outcome).
+
+    failing_through(F, filter, Outcome) -> sets:filter(fun(X) -> outcome(F(X), Outcome) end, set(2, [1, 2]));
+    failing_through(F, map, Outcome) -> maps:map(fun(Key, _) -> outcome(F(Key), Outcome) end, \#{1 => 2});
+    failing_through(F, map_broken_iterator, Outcome) ->
+        maps:map(fun(Key, _) -> outcome(F(Key), Outcome) end, {1, a, {2, b, abc}});
+    failing_through(F, replace, Outcome) ->
+        binary:replace(<<"abcb">>, <<"b">>, fun(Match) -> outcome(F(Match), Outcome) end, [global]).
+
+    outcome(_, {result, Result}) -> Result;
+    outcome(_, {Class, Reason}) -> erlang:raise(Class, Reason, []).
+
+    filter_term(Term) -> sets:filter(fun(_) -> true end, Term).
+
+    bad_filter(not_a_fun, Version, List) -> sets:filter(not_a_fun, set(Version, List));
+    bad_filter(wrong_arity, Version, List) -> sets:filter(fun(X, _Y) -> X end, set(Version, List));
+    bad_filter(bad_result, Version, List) -> sets:filter(fun(_X) -> maybe_not end, set(Version, List));
+    bad_filter(raises, Version, List) -> sets:filter(fun(_X) -> error(my_reason) end, set(Version, List)).
+
+    bad_map(not_a_fun, Map) -> maps:map(not_a_fun, Map);
+    bad_map(wrong_arity, Map) -> maps:map(fun(X) -> X end, Map);
+    bad_map(raises, Map) -> maps:map(fun(_Key, _Value) -> error(my_reason) end, Map).
+
+    replace_compiled(Subject, Options) ->
+        Pattern = binary:compile_pattern([<<"b">>, <<"ca">>]),
+        binary:replace(Subject, Pattern, fun(Match) -> <<"[", Match/binary, "]">> end, Options).
+
+    replace_raising(Class, Reason, Options) ->
+        binary:replace(<<"abcb">>, <<"b">>, fun(_Match) -> erlang:raise(Class, Reason, []) end, Options).
+
+    replaced_matches(Result) ->
+        put(matches, []),
+        Fun = fun(Match) -> put(matches, [Match | get(matches)]), Result end,
+        Outcome = try binary:replace(<<"abcacb">>, [<<"b">>, <<"c">>], Fun, [global]) catch Class:Reason -> {Class, Reason} end,
+        {Outcome, get(matches)}.
+
+    set(Version, List) -> sets:from_list(List, [{version, Version}]).
+    """
+  end
+
+  defp long_callbacks_calls do
+    list = Enum.to_list(1..50_000)
+    subject = String.duplicate("ab", 50_000)
+
+    [
+      filter: [1, list],
+      filter: [2, list],
+      map: [Map.new(list, &{&1, -&1})],
+      replace: [subject, []],
+      replace: [subject, [:global]],
+      replace: [subject, [:global, insert_replaced: 1]],
+      replace: [subject, [:global, scope: {50_000, 50_000}]]
+    ]
   end
 
   defp lists_callbacks_source do

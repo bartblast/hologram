@@ -171,8 +171,8 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     put_state(component, :result, :compiled_fixture.run_timed(3, 4))
   end
 
-  # replace/3 is compiled from bytecode and calls the hand-written replace/4. The last subject
-  # has enough matches to overflow the JavaScript stack in a compiled replace/4.
+  # The last subject has enough matches to overflow the JavaScript stack in code that takes a stack
+  # frame per match.
   def binary_result do
     long_subject = :binary.copy("ab", 20_000)
     long_result = :binary.replace(long_subject, "b", "cd", [:global])

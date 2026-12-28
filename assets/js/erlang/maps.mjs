@@ -9,9 +9,8 @@ import Type from "../type.mjs";
 // If the given ported Erlang function calls other Erlang functions, then list such dependencies in the "Deps" comment (see :erlang./=/2 for an example).
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
-// OTP writes map/2 in Erlang, so it could be compiled from bytecode instead. Its port stays because the compiled version
-// overflows the JS stack on maps of a few thousand entries, until compiled code can pause (#2304). The other functions
-// ported here are C functions, all but the helper _iterator_entries/1.
+// The functions ported here are C functions, all but the helper _iterator_entries/1. The ones OTP writes in Erlang are
+// compiled from bytecode.
 
 const Erlang_Maps = {
   // Walks an iterator of any kind: the :none atom, a {key, value, iterator}
@@ -166,67 +165,6 @@ const Erlang_Maps = {
   },
   // End keys/1
   // Deps: []
-
-  // OTP walks the iterator as it goes, so the fun runs on the entries before a
-  // broken part, and only then the badmap error is raised.
-  // A key list that names a missing key is rejected whole, before the fun runs,
-  // where OTP rejects only the batch of about 100 keys that the key is in.
-  // Start map/2
-  "map/2": (fun, mapOrIterator) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 2) {
-      Interpreter.raiseBifError("badarg", "maps", "map", [fun, mapOrIterator]);
-    }
-
-    const {entries, isValid} = Type.isMap(mapOrIterator)
-      ? {entries: Type.mapEntries(mapOrIterator), isValid: true}
-      : Erlang_Maps["_iterator_entries/1"](mapOrIterator);
-
-    const mappedEntries = entries.map(([key, value]) => [
-      key,
-      Interpreter.callAnonymousFunctionSync(fun, [key, value]),
-    ]);
-
-    if (!isValid) {
-      Interpreter.raiseBifError(["badmap", mapOrIterator], "maps", "map", [
-        fun,
-        mapOrIterator,
-      ]);
-    }
-
-    return Type.map(mappedEntries);
-  },
-  // End map/2
-  // Deps: [:maps._iterator_entries/1]
-
-  // Start async map/2
-  "map@async/2": async (fun, mapOrIterator) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 2) {
-      Interpreter.raiseBifError("badarg", "maps", "map", [fun, mapOrIterator]);
-    }
-
-    const {entries, isValid} = Type.isMap(mapOrIterator)
-      ? {entries: Type.mapEntries(mapOrIterator), isValid: true}
-      : Erlang_Maps["_iterator_entries/1"](mapOrIterator);
-
-    const mappedEntries = [];
-
-    for (const [key, value] of entries) {
-      mappedEntries.push([
-        key,
-        await Interpreter.asyncCallAnonymousFunction(fun, [key, value]),
-      ]);
-    }
-
-    if (!isValid) {
-      Interpreter.raiseBifError(["badmap", mapOrIterator], "maps", "map", [
-        fun,
-        mapOrIterator,
-      ]);
-    }
-
-    return Type.map(mappedEntries);
-  },
-  // End async map/2
 
   // Start merge/2
   "merge/2": (map1, map2) => {

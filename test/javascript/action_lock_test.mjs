@@ -12,13 +12,9 @@ import {
 
 import ActionLock from "../../assets/js/action_lock.mjs";
 import Batches from "../../assets/js/batches.mjs";
-import Bitstring from "../../assets/js/bitstring.mjs";
 import Erlang from "../../assets/js/erlang/erlang.mjs";
-import Erlang_Binary from "../../assets/js/erlang/binary.mjs";
 import Erlang_Elixir_Erl_Pass from "../../assets/js/erlang/elixir_erl_pass.mjs";
 import Erlang_Lists from "../../assets/js/erlang/lists.mjs";
-import Erlang_Maps from "../../assets/js/erlang/maps.mjs";
-import Erlang_Sets from "../../assets/js/erlang/sets.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -397,16 +393,6 @@ describe("ActionLock", () => {
     const two = Type.integer(2);
     const list = Type.list([one, two]);
 
-    const map = Type.map([
-      [Type.atom("a"), one],
-      [Type.atom("b"), two],
-    ]);
-
-    const set = Type.map([
-      [one, Type.list()],
-      [two, Type.list()],
-    ]);
-
     // A callback whose body waits, as a closure in waiting code does, and answers at once.
     const callback = (paramNames, body) =>
       clauseFunFixture(
@@ -422,7 +408,6 @@ describe("ActionLock", () => {
         contextFixture(),
       );
 
-    const truthy = (names) => callback(names, () => Type.boolean(true));
     const first = (names) =>
       callback(names, (context) => context.vars[names[0]]);
     const last = (names) =>
@@ -431,14 +416,6 @@ describe("ActionLock", () => {
     const ports = {
       Erlang: {
         "apply@async/2": () => [first(["a"]), Type.list([one])],
-      },
-      Erlang_Binary: {
-        "replace@async/4": () => [
-          Bitstring.fromText("abc"),
-          Bitstring.fromText("b"),
-          first(["matched"]),
-          Type.list([Type.atom("global")]),
-        ],
       },
       Erlang_Elixir_Erl_Pass: {
         "no_parens_remote@async/2": () => [
@@ -449,21 +426,12 @@ describe("ActionLock", () => {
       Erlang_Lists: {
         "foldr@async/3": () => [last(["x", "acc"]), one, list],
       },
-      Erlang_Maps: {
-        "map@async/2": () => [last(["k", "v"]), map],
-      },
-      Erlang_Sets: {
-        "filter@async/2": () => [truthy(["x"]), set],
-      },
     };
 
     const portModules = {
       Erlang,
-      Erlang_Binary,
       Erlang_Elixir_Erl_Pass,
       Erlang_Lists,
-      Erlang_Maps,
-      Erlang_Sets,
     };
 
     const helpers = {
