@@ -59,6 +59,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module113
   alias Hologram.Test.Fixtures.Controller.Module115
   alias Hologram.Test.Fixtures.Controller.Module116
+  alias Hologram.Test.Fixtures.Controller.Module117
   alias Hologram.Test.Fixtures.Controller.Module12
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
@@ -516,6 +517,44 @@ defmodule Hologram.ControllerTest do
     format: {__MODULE__, :format_log},
     metadata: [:crash_reason]
   ]
+
+  # The route is an expression, so the compiler doesn't refuse the defaults of the params it names.
+  defmodule RouteParamDefaultsPage do
+    use Hologram.Page
+
+    route "/controller-test-route-param-defaults" <> "/:param_a/:param_b"
+
+    param :param_a, :string, default: "x"
+    param :param_b, :string, default: nil
+    param :param_c, :list, default: [1, 2]
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def init(_params, component, server) do
+      send(self(), {:init_run, server})
+      component
+    end
+
+    @impl Page
+    def template do
+      ~HOLO"RouteParamDefaultsPage"
+    end
+  end
+
+  # Its route is matched before the one of Module117 for the project id 7.
+  defmodule StaticRoutePage do
+    use Hologram.Page
+
+    route "/hologram-test-fixtures-controller-module117/7"
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def template do
+      ~HOLO"StaticRoutePage"
+    end
+  end
 
   # Public, since Logger calls it. Prints the crash reason, which Logger's own format leaves out.
   def format_log(level, message, _timestamp, metadata) do
@@ -10821,6 +10860,203 @@ defmodule Hologram.ControllerTest do
       assert log == ""
       refute_received {:error_page_7_middleware_run, _server}
       refute_received {:plug_conn, :sent}
+    end
+  end
+
+  describe "handle_subsequent_page_request/2 page URL" do
+    setup do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module117, :dummy_module_117_digest)
+
+      stub_page_module_resolver([Module4, Module117])
+    end
+
+    @module_117_path "/hologram-test-fixtures-controller-module117"
+
+    # The payload entry of the page path the client sends.
+    defp page_path_entry(page_path) do
+      {:page_path, "b0#{binary_to_hex(page_path)}"}
+    end
+
+    # Asks for Module117 as a navigation does, and returns the request fields and the URL its init/3 got.
+    defp request_module_117(query_string, extra_entries \\ []) do
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module117?#{query_string}"
+        |> subsequent_page_request_conn(%{}, extra_entries)
+        |> handle_subsequent_page_request(Module117)
+
+      assert conn.status == 200
+      assert_received {:init_run, server}
+
+      url_fields(server)
+    end
+
+    defp url_fields(server) do
+      server
+      |> Map.take([:method, :path, :query, :raw_query])
+      |> Map.put(:request_url, Server.request_url(server))
+    end
+
+    test "gives middleware and init/3 the page's URL, as a full page load does" do
+      request_page(Module117, "#{@module_117_path}/5?tab=files")
+
+      assert_received {:middleware_run, initial_middleware_server}
+      assert_received {:init_run, initial_init_server}
+
+      conn =
+        request_page_data(
+          Module117,
+          "/hologram/page/Hologram.Test.Fixtures.Controller.Module117?project_id=5&tab=files"
+        )
+
+      assert conn.status == 200
+
+      assert_received {:middleware_run, middleware_server}
+      assert_received {:init_run, init_server}
+
+      assert url_fields(init_server) == %{
+               method: :get,
+               path: "#{@module_117_path}/5",
+               query: %{"tab" => "files"},
+               raw_query: "tab=files",
+               request_url: "http://www.example.com#{@module_117_path}/5?tab=files"
+             }
+
+      assert url_fields(middleware_server) == url_fields(init_server)
+      assert url_fields(middleware_server) == url_fields(initial_middleware_server)
+      assert url_fields(init_server) == url_fields(initial_init_server)
+    end
+
+    test "gives an empty query for a page path without one" do
+      assert %{query: query, raw_query: ""} = request_module_117("project_id=5")
+      assert query == %{}
+    end
+
+    test "leaves a query param equal to its default out of the built URL" do
+      assert %{raw_query: ""} = request_module_117("project_id=5&filter=all&tab=overview")
+    end
+
+    # A JS client spells 1.0 as 1.
+    test "leaves out a default spelled another way" do
+      assert %{raw_query: ""} = request_module_117("project_id=5&ratio=1")
+    end
+
+    test "leaves an undeclared query param out of the built URL" do
+      assert %{raw_query: "tab=files"} =
+               request_module_117("project_id=5&tab=files&utm_source=x")
+    end
+
+    test "percent-encodes the values in the built URL" do
+      assert %{query: %{"tab" => "a b&c"}, raw_query: "tab=a%20b%26c"} =
+               request_module_117("project_id=5&tab=a+b%26c")
+    end
+
+    test "keeps the spelling of the values in the built URL" do
+      assert request_module_117("project_id=007&filter=nil").request_url ==
+               "http://www.example.com#{@module_117_path}/007?filter=nil"
+    end
+
+    test "uses the page path the client sends, with its undeclared query params" do
+      page_path = "#{@module_117_path}/5?utm_source=x&tab=files"
+
+      assert request_module_117("project_id=5&tab=files", [page_path_entry(page_path)]) == %{
+               method: :get,
+               path: "#{@module_117_path}/5",
+               query: %{"tab" => "files", "utm_source" => "x"},
+               raw_query: "utm_source=x&tab=files",
+               request_url: "http://www.example.com#{page_path}"
+             }
+    end
+
+    test "splits the page path the client sends on the first question mark" do
+      page_path = "#{@module_117_path}/5?next=/a?b"
+
+      assert %{query: %{"next" => "/a?b"}, raw_query: "next=/a?b"} =
+               request_module_117("project_id=5", [page_path_entry(page_path)])
+    end
+
+    for {description, page_path} <- [
+          {"of another page", "/hologram-test-fixtures-runtime-controller-module4"},
+          {"with another route param", "#{@module_117_path}/6?x=1"},
+          {"with another query param", "#{@module_117_path}/5?tab=files&x=1"},
+          {"no page owns", "/unknown?x=1"},
+          {"of another host", "//example.com#{@module_117_path}/5?x=1"},
+          {"without a leading slash", "hologram-test-fixtures-controller-module117/5?x=1"},
+          {"with a malformed percent-encoding", "#{@module_117_path}/%zz?x=1"},
+          {"with an invalid param value", "#{@module_117_path}/abc?x=1"},
+          {"with a space", "#{@module_117_path}/5?x=a b"},
+          {"with a line break", "#{@module_117_path}/5?x=1\n"},
+          {"with a fragment", "#{@module_117_path}/5?x=1#fragment"},
+          {"over the size limit", "#{@module_117_path}/5?x=" <> String.duplicate("a", 10_000)}
+        ] do
+      test "builds the URL when the client sends a page path #{description}" do
+        assert %{method: :get, path: @module_117_path <> "/5", raw_query: ""} =
+                 request_module_117("project_id=5", [page_path_entry(unquote(page_path))])
+      end
+    end
+
+    test "builds the URL when the client sends a page path that isn't a string" do
+      assert %{method: :get, path: @module_117_path <> "/5", raw_query: ""} =
+               request_module_117("project_id=5", page_path: "i123")
+    end
+
+    test "uses the default of a route param the request doesn't have" do
+      ETS.put(ChunkRegistryStub.ets_table_name(), {:page, RouteParamDefaultsPage}, [])
+      ETS.put(PageDigestRegistryStub.ets_table_name(), RouteParamDefaultsPage, :dummy_digest)
+
+      stub_page_module_resolver([RouteParamDefaultsPage])
+
+      conn = request_page_data(RouteParamDefaultsPage, "/hologram/page/MyPage?param_b=y")
+
+      assert conn.status == 200
+      assert_received {:init_run, server}
+
+      assert %{method: :get, path: "/controller-test-route-param-defaults/x/y", raw_query: ""} =
+               server
+    end
+
+    test "keeps the request's own fields when a route param has no value" do
+      ETS.put(ChunkRegistryStub.ets_table_name(), {:page, RouteParamDefaultsPage}, [])
+      ETS.put(PageDigestRegistryStub.ets_table_name(), RouteParamDefaultsPage, :dummy_digest)
+
+      stub_page_module_resolver([RouteParamDefaultsPage])
+
+      conn = request_page_data(RouteParamDefaultsPage, "/hologram/page/MyPage?param_a=y")
+
+      assert conn.status == 200
+      assert_received {:init_run, server}
+
+      assert %{method: :post, path: "/hologram/page/MyPage", raw_query: "param_a=y"} = server
+    end
+
+    test "keeps the request's own fields when the page's path is another page's" do
+      stub_page_module_resolver([Module117, StaticRoutePage])
+
+      page_path = "#{@module_117_path}/7"
+
+      for extra_entries <- [[], [page_path_entry(page_path)]] do
+        assert %{
+                 method: :post,
+                 path: "/hologram/page/Hologram.Test.Fixtures.Controller.Module117",
+                 raw_query: "project_id=7"
+               } = request_module_117("project_id=7", extra_entries)
+      end
+    end
+
+    test "gives an error page the URL of the requested page" do
+      ETS.put(ChunkRegistryStub.ets_table_name(), {:page, ErrorPage1}, [])
+      ETS.put(PageDigestRegistryStub.ets_table_name(), ErrorPage1, :dummy_error_page_1_digest)
+
+      stub_page_module_resolver([Module67], %{403 => ErrorPage1})
+
+      conn =
+        request_page_data(
+          Module67,
+          "/hologram/page/Hologram.Test.Fixtures.Controller.Module67?my_param=abc"
+        )
+
+      assert conn.status == 403
+
+      assert conn.resp_body =~ "path = /hologram-test-fixtures-controller-module67/abc"
     end
   end
 
