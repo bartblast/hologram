@@ -22,7 +22,9 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
         {:match, [[~c"a"]]},
         {:match, [{0, 2}]},
         "argument error",
-        :nomatch
+        :nomatch,
+        {:match, ["é"]},
+        {:match, ["é"]}
       ])
     )
   end

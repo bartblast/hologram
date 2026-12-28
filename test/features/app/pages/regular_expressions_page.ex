@@ -84,6 +84,8 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
     split_character_subject = wrap_term([<<195>>, <<169>>])
     newline_verb_pattern = wrap_term("(*CR)a")
     match_limit_subject = wrap_term("eb")
+    character_bytes_subject = wrap_term([0xC3, 0xA9])
+    {:ok, compiled_utf_verb_pattern} = :re.compile("(*UTF)^.$")
 
     changed_newline_result =
       try do
@@ -96,7 +98,9 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       :re.run(capture_type_subject, "a", [:global, {:capture, :all, :list}, {:capture, :all}]),
       :re.run(split_character_subject, "é", [:unicode]),
       changed_newline_result,
-      :re.run(match_limit_subject, "a", [:report_errors, {:match_limit, 0}])
+      :re.run(match_limit_subject, "a", [:report_errors, {:match_limit, 0}]),
+      :re.run(character_bytes_subject, "(*UTF)^.$", [{:capture, :all, :binary}]),
+      :re.run(character_bytes_subject, compiled_utf_verb_pattern, [{:capture, :all, :binary}])
     ]
 
     put_state(component, :result, result)
