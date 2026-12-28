@@ -595,6 +595,19 @@ describe("Elixir_ErlangError", () => {
           normalize(reason, frame(maps, get, improperArgs)),
           expected,
         );
+
+        // Joined with a dot, the names are the same as those of Map.update!/3.
+        assert.deepStrictEqual(
+          normalize(
+            reason,
+            frame(Type.atom("Elixir"), Type.atom("Map.update!"), [
+              Type.map(),
+              b,
+              myFun,
+            ]),
+          ),
+          expected,
+        );
       });
 
       it("{:badkey, key, map}", () => {

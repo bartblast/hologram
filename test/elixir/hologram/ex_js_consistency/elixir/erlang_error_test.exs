@@ -280,6 +280,10 @@ defmodule Hologram.ExJsConsistency.Elixir.ErlangErrorTest do
       assert normalize({:badkey, :b}, [{:maps, :get, 2, []}]) == expected
       assert normalize({:badkey, :b}, [{:maps, :get, [:b, %{}, 1], []}]) == expected
       assert normalize({:badkey, :b}, [{:maps, :get, [:b | %{}], []}]) == expected
+
+      # Joined with a dot, the names are the same as those of Map.update!/3.
+      frame = {:"Elixir", :"Map.update!", [%{}, :b, :my_fun], []}
+      assert normalize({:badkey, :b}, [frame]) == expected
     end
 
     test "{:badkey, key, map}" do

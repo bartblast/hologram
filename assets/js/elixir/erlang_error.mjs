@@ -8,11 +8,9 @@ import Type from "../type.mjs";
 // The functions whose failed call has the map a key is missing from among its args, with the
 // position of the map.
 const KEY_ERROR_MAP_INDEXES = {
-  "Elixir.Map.get_and_update!/3": 0,
-  "Elixir.Map.update!/3": 0,
-  "erlang.map_get/2": 1,
-  "maps.get/2": 1,
-  "maps.update/3": 2,
+  "Elixir.Map": {"get_and_update!/3": 0, "update!/3": 0},
+  erlang: {"map_get/2": 1},
+  maps: {"get/2": 1, "update/3": 2},
 };
 
 // The exceptions of the {tag, term} reasons whose only field is the term.
@@ -229,7 +227,7 @@ const keyErrorTerm = (frame) => {
   const module = Type.atomText(frame.module);
   const functionName = Type.atomText(frame.functionName);
   const index =
-    KEY_ERROR_MAP_INDEXES[`${module}.${functionName}/${args.length}`];
+    KEY_ERROR_MAP_INDEXES[module]?.[`${functionName}/${args.length}`];
 
   return index === undefined ? Type.nil() : args[index];
 };
