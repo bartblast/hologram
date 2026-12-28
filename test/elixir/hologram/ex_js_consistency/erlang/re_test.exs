@@ -1158,6 +1158,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run(<<97, 233>>, <<233>>, [{:capture, :all, :list}]) == {:match, [[233]]}
     end
 
+    test "returns bytes with the list type when only a UTF verb turns unicode mode on" do
+      {:ok, compiled} = :re.compile("(*UTF)é")
+      capture = {:capture, :all, :list}
+
+      calls = [
+        {"aé😀", "(*UTF)é(.)", [], [[195, 169, 240, 159, 152, 128], [240, 159, 152, 128]]},
+        {"é", compiled, [], [[195, 169]]},
+        {["a", "é"], "(*UTF)é", [], [[195, 169]]},
+        {"éaé", "(*UTF)é", [:global], [[[195, 169]], [[195, 169]]]},
+        {"éaé", compiled, [:global], [[[195, 169]], [[195, 169]]]},
+        {"é", "(*UTF)\\C", [], [[195]]},
+        {"é", "(*UTF)\\C", [:global], [[[195]], [[169]]]},
+        {"aéb", "(*UTF)(a\\C)(\\Cb)", [], [[97, 195, 169, 98], [97, 195], [169, 98]]}
+      ]
+
+      for {subject, pattern, opts, expected} <- calls do
+        assert :re.run(subject, pattern, [capture | opts]) == {:match, expected}
+      end
+    end
+
+    test "returns code points with the list type when a UTF verb is given with the unicode option" do
+      {:ok, compiled} = :re.compile("(*UTF)é", [:unicode])
+      capture = {:capture, :all, :list}
+
+      assert :re.run("é", compiled, [capture]) == {:match, [[233]]}
+      assert :re.run("é", compiled, [:global, capture]) == {:match, [[[233]]]}
+      assert :re.run("é", "(*UTF)é", [:unicode, capture]) == {:match, [[233]]}
+    end
+
     test "captures only the full match with the first spec" do
       assert :re.run("abbc", "a(b+)", [{:capture, :first}]) == {:match, [{0, 3}]}
     end
@@ -1742,6 +1771,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
         assert_error MatchError,
                      "no match of right hand side value:\n\n    \"éx\"\n",
                      fn -> :re.run("éx", "^\\C(.*)\\1{0,3}éx", opts) end
+      end
+    end
+
+    test "raises plain ArgumentError on a capture with a negative length with the list type when only a UTF verb turns unicode mode on" do
+      opts = [:global, :caseless, {:capture, [1], :list}]
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("éx", "(*UTF)^\\C(.*)\\1{0,3}éx", opts)
       end
     end
 

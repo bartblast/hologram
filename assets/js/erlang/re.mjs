@@ -787,6 +787,12 @@ const Erlang_Re = {
           capture !== null &&
           capture.end < capture.start
         ) {
+          // Without the unicode option the server reads a list capture with
+          // binary_to_list/3, which raises badarg
+          if (captureType === "list" && !entry.unicodeOption) {
+            raiseArgumentError();
+          }
+
           Interpreter.raiseMatchError(Type.bitstring(subjectText));
         }
 
@@ -839,6 +845,17 @@ const Erlang_Re = {
           case "list": {
             if (capture === null || capture.end === capture.start) {
               return Type.list();
+            }
+
+            // The server gives characters only with the unicode option, not
+            // when a UTF verb alone turns unicode mode on
+            if (entry.unicode && !entry.unicodeOption) {
+              const bytes = subjectUtf8Bytes().slice(
+                toByteOffset(capture.start),
+                toByteOffset(capture.end),
+              );
+
+              return Type.list(Array.from(bytes, (byte) => Type.integer(byte)));
             }
 
             // The server gives the list through

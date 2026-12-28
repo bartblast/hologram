@@ -2760,6 +2760,104 @@ describe("Erlang_Re", () => {
       assert.deepEqual(result, matchTuple([Type.list([Type.integer(233)])]));
     });
 
+    it("returns bytes with the list type when only a UTF verb turns unicode mode on", () => {
+      const compiled = compilePattern("(*UTF)é");
+      const global = Type.atom("global");
+
+      const byteList = (bytes) =>
+        Type.list(bytes.map((byte) => Type.integer(byte)));
+
+      const assertCaptured = (subject, pattern, opts, expected) => {
+        const result = run(subject, pattern, [
+          captureOption(Type.atom("all"), "list"),
+          ...opts,
+        ]);
+
+        assert.deepEqual(result, matchTuple(expected));
+      };
+
+      assertCaptured(
+        Type.bitstring("aé😀"),
+        Type.bitstring("(*UTF)é(.)"),
+        [],
+        [
+          byteList([195, 169, 240, 159, 152, 128]),
+          byteList([240, 159, 152, 128]),
+        ],
+      );
+
+      assertCaptured(Type.bitstring("é"), compiled, [], [byteList([195, 169])]);
+
+      assertCaptured(
+        Type.list([Type.bitstring("a"), Type.bitstring("é")]),
+        Type.bitstring("(*UTF)é"),
+        [],
+        [byteList([195, 169])],
+      );
+
+      for (const pattern of [Type.bitstring("(*UTF)é"), compiled]) {
+        assertCaptured(
+          Type.bitstring("éaé"),
+          pattern,
+          [global],
+          [
+            Type.list([byteList([195, 169])]),
+            Type.list([byteList([195, 169])]),
+          ],
+        );
+      }
+
+      assertCaptured(
+        Type.bitstring("é"),
+        Type.bitstring("(*UTF)\\C"),
+        [],
+        [byteList([195])],
+      );
+
+      assertCaptured(
+        Type.bitstring("é"),
+        Type.bitstring("(*UTF)\\C"),
+        [global],
+        [Type.list([byteList([195])]), Type.list([byteList([169])])],
+      );
+
+      assertCaptured(
+        Type.bitstring("aéb"),
+        Type.bitstring("(*UTF)(a\\C)(\\Cb)"),
+        [],
+        [
+          byteList([97, 195, 169, 98]),
+          byteList([97, 195]),
+          byteList([169, 98]),
+        ],
+      );
+    });
+
+    it("returns code points with the list type when a UTF verb is given with the unicode option", () => {
+      const capture = captureOption(Type.atom("all"), "list");
+      const compiled = compilePattern("(*UTF)é", [Type.atom("unicode")]);
+      const expected = Type.list([Type.integer(233)]);
+      const subject = Type.bitstring("é");
+
+      assert.deepEqual(
+        run(subject, compiled, [capture]),
+        matchTuple([expected]),
+      );
+
+      assert.deepEqual(
+        run(subject, compiled, [Type.atom("global"), capture]),
+        matchTuple([Type.list([expected])]),
+      );
+
+      assert.deepEqual(
+        run(subject, Type.bitstring("(*UTF)é"), [
+          Type.atom("unicode"),
+          capture,
+        ]),
+        matchTuple([expected]),
+      );
+    });
+
     it("captures only the full match with the first spec", () => {
       const result = run(Type.bitstring("abbc"), Type.bitstring("a(b+)"), [
         captureOption(Type.atom("first")),
@@ -3988,6 +4086,23 @@ describe("Erlang_Re", () => {
           'no match of right hand side value:\n\n    "éx"\n',
         );
       }
+    });
+
+    it("raises plain ArgumentError on a capture with a negative length with the list type when only a UTF verb turns unicode mode on", () => {
+      assertBoxedError(
+        () =>
+          run(
+            Type.bitstring("éx"),
+            Type.bitstring("(*UTF)^\\C(.*)\\1{0,3}éx"),
+            [
+              Type.atom("global"),
+              Type.atom("caseless"),
+              captureOption(Type.list([Type.integer(1)]), "list"),
+            ],
+          ),
+        "ArgumentError",
+        "argument error",
+      );
     });
 
     it("global returns tuples for parts of characters with the list type in unicode mode", () => {
