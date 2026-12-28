@@ -2231,7 +2231,7 @@ defmodule Hologram.Realtime.SSETest do
       conn: conn,
       instance_id: instance_id
     } do
-      %{{^channel, "chat"} => {"bob", made_at}} =
+      %{{^channel, "chat"} => {"bob", made_at, made_at}} =
         SubscriptionRegistry.unwatched_bindings_of(instance_id)
 
       revoke("bob", channel, made_at - 1)
@@ -4104,8 +4104,10 @@ defmodule Hologram.Realtime.SSETest do
         bindings: %{{:room_a, "page"} => nil, {:room_b, "page"} => "old-user"},
         replaced_at: 1_234,
         session_id: "my-session",
+        since: %{{:room_a, "page"} => 1_000, {:room_b, "page"} => 1_000},
         switch_number: 10,
-        user_id: "new-user"
+        user_id: "new-user",
+        user_since: 1_000
       }
 
       stream_on_other_node_stub(instance_id, handed_over)
@@ -4144,9 +4146,14 @@ defmodule Hologram.Realtime.SSETest do
           },
           replaced_at: 1_234,
           session_id: other_session_id,
+          since: %{
+            {:room_a, "page"} => 1_000,
+            {:room_b, "page"} => 1_000,
+            {:room_d, "page"} => 1_000
+          },
           switch_number: 10,
-          unheard: %{},
           user_id: "new-user",
+          user_since: 1_000,
           withheld: %{{:room_d, "page"} => System.system_time(:millisecond)}
         })
 
@@ -4203,15 +4210,21 @@ defmodule Hologram.Realtime.SSETest do
         },
         replaced_at: nil,
         session_id: "my-session",
+        since: %{
+          {:room_a, "page"} => withheld_at - 1_000,
+          {:room_b, "page"} => withheld_at - 1_000,
+          {:room_c, "page"} => withheld_at + 1
+        },
         switch_number: nil,
         user_id: nil,
+        user_since: 1_000,
         withheld: %{{:room_a, "page"} => withheld_at, {:room_b, "page"} => withheld_at}
       })
 
       revoke("new-user", :room_a, withheld_at)
       revoke("new-user", :room_b, withheld_at - 1)
 
-      # Never withheld, so its kick is an old one.
+      # Never withheld, and made after its kick.
       revoke("new-user", :room_c, withheld_at)
 
       attach_validated_subscriptions(conn, [], hand_over_wait_ms: 5_000)
@@ -4260,9 +4273,10 @@ defmodule Hologram.Realtime.SSETest do
         bindings: %{{:room_a, "page"} => "new-user", {:room_b, "page"} => "new-user"},
         replaced_at: nil,
         session_id: "my-session",
+        since: %{{:room_a, "page"} => made_at, {:room_b, "page"} => made_at},
         switch_number: nil,
         user_id: nil,
-        unheard: %{{:room_a, "page"} => made_at, {:room_b, "page"} => made_at},
+        user_since: 1_000,
         withheld: %{}
       })
 
@@ -4306,8 +4320,10 @@ defmodule Hologram.Realtime.SSETest do
         bindings: %{{:room_a, "page"} => "new-user", {:room_b, "page"} => "new-user"},
         replaced_at: nil,
         session_id: "my-session",
+        since: %{{:room_a, "page"} => 1_000, {:room_b, "page"} => 1_000},
         switch_number: nil,
         user_id: nil,
+        user_since: 1_000,
         withheld: %{
           {:room_a, "page"} => oldest_kick_at - 1,
           {:room_b, "page"} => oldest_kick_at + 60_000
@@ -4328,8 +4344,10 @@ defmodule Hologram.Realtime.SSETest do
         bindings: %{{:room_a, "page"} => "old-user"},
         replaced_at: nil,
         session_id: "my-session",
+        since: %{{:room_a, "page"} => 1_000},
         switch_number: nil,
-        user_id: nil,
+        user_id: "old-user",
+        user_since: 1_000,
         withheld: %{}
       })
 
@@ -4337,7 +4355,7 @@ defmodule Hologram.Realtime.SSETest do
 
       assert_received {:asked_by, asked_by}
 
-      assert %{{:room_a, "page"} => {"old-user", withheld_at}} =
+      assert %{{:room_a, "page"} => {"old-user", 1_000, withheld_at}} =
                SubscriptionRegistry.withheld_bindings_of(instance_id)
 
       assert withheld_at <= asked_by
@@ -5163,8 +5181,10 @@ defmodule Hologram.Realtime.SSETest do
         bindings: %{{:room_a, "page"} => nil},
         replaced_at: nil,
         session_id: "my-session",
+        since: %{{:room_a, "page"} => 1_000},
         switch_number: nil,
-        user_id: nil
+        user_id: nil,
+        user_since: 1_000
       }
 
       stream_on_other_node_stub(instance_id, handed_over)

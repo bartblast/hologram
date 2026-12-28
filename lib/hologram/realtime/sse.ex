@@ -1726,7 +1726,7 @@ defmodule Hologram.Realtime.SSE do
       kicked =
         instance_id
         |> SubscriptionRegistry.withheld_bindings_of()
-        |> Map.filter(fn {key, _owner_and_time} -> matches?.(key) end)
+        |> Map.filter(fn {key, _owner_and_times} -> matches?.(key) end)
 
       emit_sub_receipt_drops(conn, drop_revoked(instance_id, kicked))
     end
@@ -1815,17 +1815,18 @@ defmodule Hologram.Realtime.SSE do
     SubscriptionRegistry.of_another_session?(conn.query_params["instance_id"], self(), session_id)
   end
 
-  # Those of the given user that were revoked since their times. One older than a tombstone lives
-  # counts as revoked too: nobody can tell any more, and a receipt that old is refused as well.
+  # Those of the given user that were revoked since they went silent. One silent for longer than a
+  # tombstone lives counts as revoked too: nobody can tell any more, and a receipt that old is refused
+  # as well.
   defp filter_revoked(unwatched_bindings, instance_id, session_id, user_id) do
     identities = own_identities(instance_id, session_id, user_id)
     oldest_tombstone_at = System.system_time(:millisecond) - Tombstone.tombstone_ttl_ms()
 
-    Map.filter(unwatched_bindings, fn {key, {owner_id, since}} ->
+    Map.filter(unwatched_bindings, fn {key, {owner_id, _made_at, silent_from}} ->
       removed_at = Tombstone.newest(key, identities)
 
       owner_id == user_id and
-        (since < oldest_tombstone_at or (removed_at != nil and removed_at >= since))
+        (silent_from < oldest_tombstone_at or (removed_at != nil and removed_at >= silent_from))
     end)
   end
 
