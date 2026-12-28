@@ -560,18 +560,31 @@ defmodule Hologram.Template.DOM do
     )
   end
 
-  # The whitespace at the end stays: the newline there may be what ends a comment, and without it the
-  # code that follows the content would be part of the comment.
+  # The content goes between a block's keyword and its do. Comments at the start are removed, because
+  # the keyword can't be followed by a newline. The newlines at the end stay, because one of them may
+  # end a comment, which would take in the do otherwise. The space before them keeps "? " the space
+  # character, which would be the newline character otherwise.
   defp extract_block_expression_content(expr_str) do
-    expr_str
-    |> String.slice(1, String.length(expr_str) - 2)
-    |> String.trim_leading()
+    # No + on the \s: nested repeats backtrack exponentially.
+    content =
+      expr_str
+      |> strip_expression_braces()
+      |> String.replace(~r/\A(?:\s|#[^\n]*\n)+/u, "")
+
+    trimmed_content = String.trim_trailing(content)
+
+    newlines =
+      content
+      |> String.replace_prefix(trimmed_content, "")
+      |> String.replace(~r/[^\n]/u, "")
+
+    if newlines == "", do: trimmed_content, else: "#{trimmed_content} #{newlines}"
   end
 
   defp extract_expression_content(expr_str) do
     expr_str
-    |> extract_block_expression_content()
-    |> String.trim_trailing()
+    |> strip_expression_braces()
+    |> String.trim()
   end
 
   # The generator's pattern is matched against the item as before, and the item is bound whole
@@ -952,12 +965,14 @@ defmodule Hologram.Template.DOM do
 
   # Wraps implicit keyword list.
   # {a: 1, b: 2} is not valid Elixir code, although {123, a: 1, b: 2} is allowed.
+  # The whitespace and the comments before the list stay in front of it.
   defp normalize_implicit_keyword_list(templ_expr) do
-    regex = ~r/^\{\s*(([a-zA-Z_][a-zA-Z0-9_]*[?!]?|"[^"]+"):\s.+)\}$/s
+    # No + on the first \s: nested repeats backtrack exponentially.
+    regex = ~r/^\{((?:\s|#[^\n]*\n)*)(([a-zA-Z_][a-zA-Z0-9_]*[?!]?|"[^"]+"):\s.+)\}$/s
 
     case Regex.run(regex, templ_expr) do
-      [_full, content, _beginning] ->
-        "{[#{content}]}"
+      [_full, leading, content, _beginning] ->
+        "{#{leading}[#{content}]}"
 
       nil ->
         templ_expr
@@ -1413,6 +1428,10 @@ defmodule Hologram.Template.DOM do
       |> Enum.map(&HTMLNormalizer.element_namespace(tag_name, &1))
       |> Enum.uniq()
     end
+  end
+
+  defp strip_expression_braces(expr_str) do
+    String.slice(expr_str, 1, String.length(expr_str) - 2)
   end
 
   defp substitute_module_attributes({:@, meta_1, [{name, _meta_2, _args}]}) do

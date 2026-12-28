@@ -1,5 +1,6 @@
 defmodule Hologram.Template.DOMTest do
   use Hologram.Test.BasicCase, async: true
+  import ExUnit.CaptureIO
   import Hologram.Template.DOM
 
   alias Hologram.Compiler.AST
@@ -25,6 +26,13 @@ defmodule Hologram.Template.DOMTest do
   defp key_offset(:element), do: 1
 
   defp key_offset(_tag_type), do: 0
+
+  # Drops the line metadata, which differs when the compared templates have different line breaks.
+  defp without_lines(ast) do
+    Macro.prewalk(ast, fn node ->
+      Macro.update_meta(node, &Keyword.delete(&1, :line))
+    end)
+  end
 
   describe "build_ast/1, text node" do
     test "without double quotes" do
@@ -4037,6 +4045,24 @@ defmodule Hologram.Template.DOMTest do
 
       assert build_ast(tags) == [expression: {:{}, [line: 1], [[my_key: 1]]}]
     end
+
+    test "with implicit keyword list, having comments before it" do
+      for list <- ["a: 1, b: 2", ~s'"aaa bbb": 1, c: 2'],
+          comments <- ["# it's\n", " # it's\n  # b: 3\n ", "\n# it's\r\n"] do
+        tags = Parser.parse_markup("{#{comments}#{list}}")
+        expected_tags = Parser.parse_markup("{#{list}}")
+
+        assert without_lines(build_ast(tags)) == without_lines(build_ast(expected_tags)),
+               inspect({list, comments})
+      end
+    end
+
+    test "with a comment that looks like an implicit keyword list" do
+      tags = Parser.parse_markup("{# a: 1\n @b}")
+      expected_tags = Parser.parse_markup("{@b}")
+
+      assert without_lines(build_ast(tags)) == without_lines(build_ast(expected_tags))
+    end
   end
 
   describe "build_ast/1, for block" do
@@ -4308,6 +4334,36 @@ defmodule Hologram.Template.DOMTest do
       expected_tags = Parser.parse_markup("{%for x <- @xs, y <- @ys\n}abc{/for}")
 
       assert build_ast(tags) == build_ast(expected_tags)
+    end
+
+    test "with comments at the start" do
+      expected_ast = build_ast(Parser.parse_markup("{%for item <- @items}abc{/for}"))
+
+      assert [{:for, _meta, [_generator, [do: {:__block__, [], [loop_item]}]]}] = expected_ast
+      assert loop_item == loop_item(text: "abc")
+
+      for comments <- [" # it's\n", "\n  # it's\n  # note\n  ", " # it's\r\n"] do
+        tags = Parser.parse_markup("{%for#{comments}item <- @items}abc{/for}")
+
+        assert build_ast(tags) == expected_ast, inspect(comments)
+      end
+    end
+
+    test "with comments at the start and at the end" do
+      tags = Parser.parse_markup("{%for # it's\nitem <- @items # it's\n}abc{/for}")
+      expected_tags = Parser.parse_markup("{%for item <- @items}abc{/for}")
+
+      assert without_lines(build_ast(tags)) == without_lines(build_ast(expected_tags))
+    end
+
+    test "with whitespace other than a space or a newline at the end" do
+      expected_ast = build_ast(Parser.parse_markup("{%for item <- @items}abc{/for}"))
+
+      for whitespace <- ["\u00A0", "\r"] do
+        tags = Parser.parse_markup("{%for item <- @items#{whitespace}}abc{/for}")
+
+        assert build_ast(tags) == expected_ast, inspect(whitespace)
+      end
     end
 
     test "with a hash in a string at the end" do
@@ -4919,6 +4975,46 @@ defmodule Hologram.Template.DOMTest do
       tags = Parser.parse_markup("{%if @a # note\n}abc{/if}")
 
       assert build_ast(tags) == build_ast(Parser.parse_markup("{%if @a}abc{/if}"))
+    end
+
+    test "with comments at the start" do
+      expected_ast = build_ast(Parser.parse_markup("{%if @a}abc{/if}"))
+
+      for comments <- [" # it's\n", "\n  # it's\n  # note\n  ", " # it's\r\n"] do
+        tags = Parser.parse_markup("{%if#{comments}@a}abc{/if}")
+
+        assert build_ast(tags) == expected_ast, inspect(comments)
+      end
+    end
+
+    test "with comments at the start and at the end" do
+      tags = Parser.parse_markup("{%if # it's\n@a # it's\n}abc{/if}")
+      expected_tags = Parser.parse_markup("{%if @a}abc{/if}")
+
+      assert without_lines(build_ast(tags)) == without_lines(build_ast(expected_tags))
+    end
+
+    test "with whitespace other than a space or a newline at the end" do
+      expected_ast = build_ast(Parser.parse_markup("{%if @a}abc{/if}"))
+
+      for whitespace <- ["\u00A0", "\r"] do
+        tags = Parser.parse_markup("{%if @a#{whitespace}}abc{/if}")
+
+        assert build_ast(tags) == expected_ast, inspect(whitespace)
+      end
+    end
+
+    test "with a space character literal at the end" do
+      for closing <- ["}", "\n}"] do
+        tags = Parser.parse_markup("{%if @c == ? #{closing}abc{/if}")
+
+        # Elixir warns that the character should be written as ?\s.
+        {ast, _warnings} = with_io(:stderr, fn -> build_ast(tags) end)
+
+        assert without_lines(ast) ==
+                 without_lines(AST.for_code(~s'[(if vars.c == 32 do [{:text, "abc"}] end)]')),
+               inspect(closing)
+      end
     end
 
     test "with a hash in a string at the end" do
