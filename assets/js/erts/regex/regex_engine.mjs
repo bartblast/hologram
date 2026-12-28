@@ -255,9 +255,10 @@ export default class RegexEngine {
   // matches (everywhere or at the start position only). matchLimit and
   // matchLimitRecursion bound the matching work - a limit verb in the
   // pattern wins when lower. An exceeded limit returns null, or {limitError}
-  // with the limit's name when reportErrors is true. The native route has no
-  // limits to exceed. A match that PCRE2 fails on returns {internalError: true},
-  // see RegexInterpreter.match().
+  // with the limit's name when reportErrors is true. The native route doesn't
+  // count towards the limits, but a match that JS engines give up on goes on to
+  // the interpreter, which can exceed them. A match that PCRE2 fails on returns
+  // {internalError: true}, see RegexInterpreter.match().
   //
   // runOpts.firstNewlinePosition, when given with firstline, is the first
   // newline position at or after the start position (Infinity when there is
@@ -299,7 +300,7 @@ export default class RegexEngine {
 
       regexp.lastIndex = startPosition;
 
-      let jsMatch = regexp.exec(subject);
+      let jsMatch = $.#execNative(regexp, subject);
 
       // Without \K on the native route the reported match start is also the
       // attempt start. A match found at a start that PCRE2 skips doesn't count,
@@ -309,34 +310,36 @@ export default class RegexEngine {
       // match can be empty there: /(?<!b)/gu on "b😀" also matches at 2, between
       // the two halves of the emoji.
       while (
-        jsMatch !== null &&
+        jsMatch &&
         jsMatch.index > startPosition &&
         (subject.codePointAt(jsMatch.index - 1) > 0xffff ||
           (settings.skipsStartInsideCrlf &&
             isInsideCrlf(subject, jsMatch.index)))
       ) {
         regexp.lastIndex = jsMatch.index + 1;
-        jsMatch = regexp.exec(subject);
+        jsMatch = $.#execNative(regexp, subject);
       }
 
-      if (jsMatch === null || jsMatch.index > maxStartPosition) return null;
+      if (jsMatch !== undefined) {
+        if (jsMatch === null || jsMatch.index > maxStartPosition) return null;
 
-      const captures = [null];
+        const captures = [null];
 
-      for (let number = 1; number <= compiled.groupMap.count; number++) {
-        const jsNumber = compiled.groupMapping.get(number);
-        const indices = jsMatch.indices[jsNumber];
+        for (let number = 1; number <= compiled.groupMap.count; number++) {
+          const jsNumber = compiled.groupMapping.get(number);
+          const indices = jsMatch.indices[jsNumber];
 
-        captures.push(
-          indices === undefined ? null : {start: indices[0], end: indices[1]},
-        );
+          captures.push(
+            indices === undefined ? null : {start: indices[0], end: indices[1]},
+          );
+        }
+
+        return {
+          start: jsMatch.indices[0][0],
+          end: jsMatch.indices[0][1],
+          captures: captures,
+        };
       }
-
-      return {
-        start: jsMatch.indices[0][0],
-        end: jsMatch.indices[0][1],
-        captures: captures,
-      };
     }
 
     return RegexInterpreter.match(compiled.ast, subject, {
@@ -667,6 +670,17 @@ export default class RegexEngine {
     }
 
     return ~crc;
+  }
+
+  // Runs a JS regexp, returning undefined when the engine throws. V8 runs out of
+  // stack on a repeated group in a text of millions of characters. The error is
+  // not checked, since engines may name it differently.
+  static #execNative(regexp, subject) {
+    try {
+      return regexp.exec(subject);
+    } catch {
+      return undefined;
+    }
   }
 
   // Returns the position where the first newline sequence at or after the
