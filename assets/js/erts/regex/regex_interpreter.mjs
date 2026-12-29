@@ -1374,19 +1374,23 @@ export default class RegexInterpreter {
       return matchBranch($.#conditionHolds(condition, state));
     }
 
+    // PCRE2 runs a negated assertion like a positive one here, so a match keeps its
+    // captures, and only the branches swap
+    const {negated} = condition.assertion;
+    const assertion = {...condition.assertion, negated: false};
     const {depth, reportedStart} = shared;
     const entry = $.#markEntry(state);
 
-    $.#pushChoice(state, position, () => matchBranch(false));
+    $.#pushChoice(state, position, () => matchBranch(negated));
 
-    return $.#matchNode(condition.assertion, state, position, () => {
+    return $.#matchNode(assertion, state, position, () => {
       $.#leave(state, entry);
 
       // An assertion condition retains its captures, but no \K start
       shared.depth = depth;
       shared.reportedStart = reportedStart;
 
-      return matchBranch(true);
+      return matchBranch(!negated);
     });
   }
 

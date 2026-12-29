@@ -6,7 +6,8 @@ defmodule Hologram.Regex.LookbehindCaptures do
   Both take the top-level branches in order. PCRE2 then matches a branch forward, from the farthest
   start its length allows to the nearest, so it picks the longest match. RegExp matches it backward
   and picks the first match it finds. For example, `(?<=(a|ba))c` on "bac" captures "ba" in PCRE2
-  and "a" in RegExp. The captures of a negated lookbehind can't be seen.
+  and "a" in RegExp. The captures of a negated lookbehind can be seen only when it's the
+  condition of a conditional group, which always runs on the interpreter.
 
   WARNING: must give the same tree as the client's `putLookbehindCaptures()` in
   `regex_lookbehind_captures.mjs`. Functions are named after its functions so the two read side by

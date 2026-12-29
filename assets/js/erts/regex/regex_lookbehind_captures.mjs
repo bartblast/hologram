@@ -9,8 +9,9 @@
 // Both take the top-level branches in order. PCRE2 then matches a branch forward, from
 // the farthest start its length allows to the nearest, so it picks the longest match. JS
 // matches it backward and picks the first match it finds. For example, (?<=(a|ba))c on
-// "bac" captures "ba" in PCRE2 and "a" in JS. The captures of a negated lookbehind can't
-// be seen.
+// "bac" captures "ba" in PCRE2 and "a" in JS. The captures of a negated lookbehind can
+// be seen only when it's the condition of a conditional group, which always runs on the
+// interpreter.
 //
 // It's worked out here so that the engine, which more pages download, only reads it. No
 // verb has the option's name.

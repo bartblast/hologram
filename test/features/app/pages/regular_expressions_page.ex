@@ -26,6 +26,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="character classes" $click="character classes"> character classes </button>
       <button id="client run options" $click="client run options"> client run options </button>
       <button id="client-sent regex" $click="client-sent regex"> client-sent regex </button>
+      <button id="conditions and group names" $click="conditions and group names"> conditions and group names </button>
       <button id="dynamic compilation" $click="dynamic compilation"> dynamic compilation </button>
       <button id="empty matches inside a character" $click="empty matches inside a character"> empty matches inside a character </button>
       <button id="escapes and group references" $click="escapes and group references"> escapes and group references </button>
@@ -119,6 +120,18 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
 
   def action(:"client-sent regex result", params, component) do
     put_state(component, :result, params.result)
+  end
+
+  # The page's compiler parses the literal, the client parses the pattern made at runtime.
+  def action(:"conditions and group names", _params, component) do
+    runtime_group_condition = wrap_term("(?<R>a)(?(R)x|y)")
+
+    result = [
+      :re.run("ax", runtime_group_condition),
+      Regex.run(~r/(?(?!(a))b|a)/, "ab", return: :index)
+    ]
+
+    put_state(component, :result, result)
   end
 
   def action(:"dynamic compilation", _params, component) do

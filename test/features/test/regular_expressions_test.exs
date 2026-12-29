@@ -36,6 +36,16 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> assert_text(css("#result"), inspect(["gggh"]))
   end
 
+  feature "conditions and group names", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='conditions and group names']"))
+    |> assert_text(
+      css("#result"),
+      inspect([{:match, [{0, 2}, {0, 1}]}, [{0, 1}, {0, 1}]])
+    )
+  end
+
   feature "dynamic compilation", %{session: session} do
     session
     |> visit(RegularExpressionsPage)
