@@ -168,6 +168,18 @@ defmodule Hologram.Regex.RiskyLengthTest do
       assert risky_length("(?:(?:a|)b)*x") == nil
     end
 
+    test "takes the branches for ones that start alike when there are too many to compare" do
+      branches = fn count ->
+        Enum.map_join(0x4000..(0x4000 + count - 1), "|", &<<&1::utf8>>)
+      end
+
+      assert risky_length("(?:#{branches.(2_000)})*x", [:unicode]) == nil
+      assert risky_length("(?:#{branches.(2_001)})*x", [:unicode]) == 2
+
+      # The branches of a group count too
+      assert risky_length("(?:(?:#{branches.(2_000)})|x)*y", [:unicode]) == 20
+    end
+
     test "finds the characters that newlines and spaces share with other items" do
       for opts <- [[], [:unicode]],
           {item_1, item_2, length} <- [

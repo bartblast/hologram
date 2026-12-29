@@ -180,6 +180,21 @@ describe("RegexRiskyLength", () => {
       assert.isNull(riskyLength("(?:(?:a|)b)*x"));
     });
 
+    it("takes the branches for ones that start alike when there are too many to compare", () => {
+      const opts = {unicode: true};
+
+      const branches = (count) =>
+        Array.from({length: count}, (_item, index) =>
+          String.fromCodePoint(0x4000 + index),
+        ).join("|");
+
+      assert.isNull(riskyLength(`(?:${branches(2_000)})*x`, opts));
+      assert.equal(riskyLength(`(?:${branches(2_001)})*x`, opts), 2);
+
+      // The branches of a group count too
+      assert.equal(riskyLength(`(?:(?:${branches(2_000)})|x)*y`, opts), 20);
+    });
+
     it("finds the characters that newlines and spaces share with other items", () => {
       const cases = [
         [".", "\\R", 11],

@@ -39,6 +39,11 @@ defmodule Hologram.Regex.RiskyLength do
 
   @low_code_points Enum.to_list(0..0xFF)
 
+  # When the branches of an alternation can start with more items than this in all, each branch counts as
+  # one that can start like an earlier one, since comparing them would take too long. A length that comes
+  # out too short because of it only makes a match slower.
+  @max_branch_starts 2_000
+
   # A length above this one is left out. A single unlimited repeat has about as many ways as the text
   # has characters, so it would count as risky from about twice this length, far below the match limit.
   @max_length 500_000
@@ -481,8 +486,7 @@ defmodule Hologram.Regex.RiskyLength do
     %{@no_cost | choices: option_count - 1, peak_ways: ways, ways: ways}
   end
 
-  # Returns the number of branches that can start like an earlier one.
-  defp count_clashing_branches(branches, next) do
+  defp count_clashes(branches, next) do
     {count, _earlier} =
       Enum.reduce(branches, {0, []}, fn branch, {count, earlier} ->
         starts = starts_before(branch, next)
@@ -498,6 +502,15 @@ defmodule Hologram.Regex.RiskyLength do
       end)
 
     count
+  end
+
+  # Returns the number of branches that can start like an earlier one.
+  defp count_clashing_branches(branches, next) do
+    start_count = Enum.sum_by(branches, &length(&1.starts))
+
+    if start_count > @max_branch_starts,
+      do: length(branches) - 1,
+      else: count_clashes(branches, next)
   end
 
   # Nobody comes back to the choices of an atomic part once it's matched.

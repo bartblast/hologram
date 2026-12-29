@@ -45,6 +45,11 @@ const MAX_LENGTH = 500_000;
 // Each product stops here, so this value also stands for an unlimited number.
 const MAX_WAYS = 1_000_000;
 
+// When the branches of an alternation can start with more items than this in all, each branch
+// counts as one that can start like an earlier one, since comparing them would take too long. A
+// length that comes out too short because of it only makes a match slower.
+const MAX_BRANCH_STARTS = 2_000;
+
 // The types of items that match no characters past the samples, or only a few.
 const NARROW_TYPES = ["R", "d", "h", "s", "v", "w"];
 
@@ -415,6 +420,13 @@ function costInRow(cost1, cost2) {
 
 // Returns the number of branches that can start like an earlier one.
 function countClashingBranches(branches, next) {
+  const startCount = branches.reduce(
+    (sum, {starts}) => sum + countItems(starts),
+    0,
+  );
+
+  if (startCount > MAX_BRANCH_STARTS) return branches.length - 1;
+
   const earlier = [];
   let count = 0;
 
@@ -432,6 +444,13 @@ function countClashingBranches(branches, next) {
 
     earlier.push({characters, starts});
   }
+
+  return count;
+}
+
+function countItems(items) {
+  let count = 0;
+  for (let cell = items; cell !== null; cell = cell.rest) count++;
 
   return count;
 }
