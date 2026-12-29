@@ -1032,7 +1032,7 @@ describe("Navigation", () => {
         it("loads the last path asked for in the entry when the hop limit is reached", async () => {
           let hopCount = 0;
 
-          fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
+          fetchPageStub.callsFake((onSuccess, _onNotPage) => {
             hopCount += 1;
 
             return onSuccess(redirectTo(`/hop-${hopCount + 1}`));
@@ -1491,7 +1491,6 @@ describe("Navigation", () => {
             {
               ...payloadFor("stale-12"),
               identityPeriod: IdentityTracker.period,
-              fetchedPage: fetchedPage,
             },
             0,
             "history-entry-stale",

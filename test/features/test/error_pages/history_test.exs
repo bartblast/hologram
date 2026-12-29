@@ -27,12 +27,12 @@ defmodule HologramFeatureTests.ErrorPages.HistoryTest do
     execute_script(session, """
     const send = window.fetch;
 
-    window.fetch = (resource, ...rest) => {
-      if (String(resource).startsWith("/hologram/page/")) {
+    window.fetch = (resource, options) => {
+      if (new Headers(options?.headers).has("hologram-page-request")) {
         return Promise.reject(new TypeError("Failed to fetch"));
       }
 
-      return send(resource, ...rest);
+      return send(resource, options);
     };
     """)
   end
