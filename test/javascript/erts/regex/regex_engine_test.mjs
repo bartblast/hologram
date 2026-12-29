@@ -1711,6 +1711,40 @@ describe("RegexEngine", () => {
         assert.isNull(match("^(?:é|é)+b", "é".repeat(2_500)));
       });
 
+      it("looks only for the last byte of a needed character", () => {
+        const match = (pattern, subject, runOpts = {}) =>
+          RegexEngine.match(
+            RegexCompiler.compile(pattern, {unicode: true}),
+            subject,
+            {matchLimit: 1_000, reportErrors: true, ...runOpts},
+          );
+
+        const limitError = {limitError: "match_limit"};
+        const start = "a".repeat(30);
+
+        // "é" is C3 A9
+        for (const character of ["©", "\u1a40", "\u{1f929}", "\u{29000}"]) {
+          assert.deepEqual(
+            match("(?:a|a){30}é", start + character),
+            limitError,
+          );
+        }
+
+        for (const character of ["x", "è", "\u1a00", "\u{1f600}"]) {
+          assert.isNull(match("(?:a|a){30}é", start + character));
+        }
+
+        assert.isNull(match("(?:a|a){30}é", "©" + start));
+
+        // With a limit given it's the same for a pattern without a risky length
+        assert.deepEqual(match("a+a+é", "a".repeat(1_500) + "©"), limitError);
+        assert.isNull(match("a+a+é", "a".repeat(1_500) + "x"));
+
+        // The first byte of the match is passed over
+        assert.deepEqual(match("a(?:a|a){29}é", start + "©"), limitError);
+        assert.isNull(match("a(?:a|a){29}é", "©" + start));
+      });
+
       it("doesn't look for the needed character in 5,000,000 bytes when a match limit counts", () => {
         const match = (pattern, subject, opts = {}, runOpts = {}) =>
           RegexEngine.match(RegexCompiler.compile(pattern, opts), subject, {

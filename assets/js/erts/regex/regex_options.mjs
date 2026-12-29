@@ -73,6 +73,10 @@ export function isFoundByServer(
 // other. The second limit counts only when the match limit can end the run. Without that
 // a pattern like \w+@ could take hours.
 //
+// Of a longer character PCRE2 looks only for the last UTF-8 byte, which other characters can
+// have too. So when the match limit can end the run, where the server can then give a limit
+// error, a character with that byte is enough.
+//
 // hasLimit tells whether a match limit is given. The short needed character, which PCRE2
 // doesn't look for, counts only without one and in a text too short to reach the default
 // limit, since otherwise the server can give a limit error.
@@ -82,13 +86,19 @@ export function neededCharacterPosition(
   position,
   {hasLimit, isAnchored, isUnicode},
 ) {
-  const {neededAfterStart, neededCharacter, riskyLength, shortNeededCharacter} =
-    settings;
+  const {
+    neededAfterStart,
+    neededByte,
+    neededCharacter,
+    riskyLength,
+    shortNeededCharacter,
+  } = settings;
 
+  const canReachLimit = hasLimit || riskyLength !== undefined;
   let byteLimit = Infinity;
 
   if (isAnchored) byteLimit = 5000;
-  else if (hasLimit || riskyLength !== undefined) byteLimit = 5000000;
+  else if (canReachLimit) byteLimit = 5000000;
 
   if (subject.length - position >= byteLimit) return Infinity;
 
@@ -108,8 +118,11 @@ export function neededCharacterPosition(
 
     // The bytes are counted only here, since that takes longer than the search
     if (match === null) {
-      return hasBytes(subject, position, byteLimit, isUnicode)
-        ? Infinity
+      if (hasBytes(subject, position, byteLimit, isUnicode)) return Infinity;
+
+      // The short needed character isn't used here, so this is the only one
+      return isUnicode && !isShort && canReachLimit && neededByte !== undefined
+        ? lastStartBeforeByte(subject, position, neededByte, neededAfterStart)
         : null;
     }
 
@@ -150,6 +163,38 @@ function hasBytes(subject, position, count, isUnicode) {
   );
 }
 
+// Returns the last start that has the given UTF-8 continuation byte after it, or null when the
+// byte isn't there at or after the given position. When isAfterStart is true, the byte that a
+// match starts with doesn't count. It searches from the end, so that a run needs it at most twice.
+// Positions inside a character are described in regex_torn_positions.mjs.
+function lastStartBeforeByte(subject, position, byte, isAfterStart) {
+  const skippedLength = isAfterStart ? 0.25 : 0;
+
+  for (let index = subject.length - 1; index >= Math.floor(position); index--) {
+    let codePoint = subject.charCodeAt(index);
+
+    if (codePoint < 0x80) continue;
+
+    // The low half of a surrogate pair
+    if (codePoint >= 0xdc00 && codePoint <= 0xdfff && index > 0) {
+      index--;
+      codePoint = subject.codePointAt(index);
+    }
+
+    let byteIndex = 1;
+    if (codePoint >= 0x800) byteIndex = 2;
+    if (codePoint >= 0x10000) byteIndex = 3;
+
+    for (let rest = codePoint; byteIndex > 0; byteIndex--, rest >>= 6) {
+      const start = index + byteIndex * 0.25 - skippedLength;
+
+      if ((0x80 | (rest & 0x3f)) === byte && start >= position) return start;
+    }
+  }
+
+  return null;
+}
+
 // Returns what a parsed pattern's start-of-pattern option verbs set, each
 // field left out when no verb sets it: anchored is true when a pattern can match only at
 // the start of the text (see putNeededCharacter()), newline and bsr_anycrlf hold the last
@@ -161,8 +206,10 @@ function hasBytes(subject, position, count, isUnicode) {
 // skips the starts inside a character (see putTornStarts()), minLength is the
 // least number of characters that PCRE2 finds a match to have (see
 // putMinimumLength()), neededAfterStart is true when PCRE2 looks for the needed character
-// only after the first one of a match, neededCharacter is a regexp for the character that the
-// parser found in every match (see putNeededCharacter()), noStartOptimize is true
+// only after the first one of a match, neededByte is the last UTF-8 byte of the needed
+// character when that takes more than one and its case matters, neededCharacter is a regexp
+// for the character that the parser found in every match (see putNeededCharacter()),
+// noStartOptimize is true
 // when a NO_START_OPT verb is present, riskyLength is the length of the shortest
 // text on which a match could exceed the default match limit (see putRiskyLength()),
 // shortNeededCharacter is like neededCharacter, but only for texts below that length,
@@ -207,6 +254,8 @@ export function startOptionSettings(ast) {
       settings.neededCharacter = characterRegexp(item.value, true);
     } else if (item.name === "neededCharacter") {
       settings.neededCharacter = characterRegexp(item.value, false);
+
+      if (item.value >= 0x80) settings.neededByte = 0x80 | (item.value & 0x3f);
     } else if (item.name === "NO_START_OPT") {
       settings.noStartOptimize = true;
     } else if (item.name === "riskyLength") {
