@@ -8,6 +8,37 @@ defmodule Hologram.Compiler.RegexUnicode do
 
   alias Hologram.Commons.TaskUtils
 
+  defmodule Names do
+    @moduledoc false
+
+    # The functions the lists of names are read with. They have their own module, because a module
+    # can't call its own functions while it compiles.
+
+    @doc """
+    Returns the name each spelling of the given properties stands for, their first one with the given
+    prefix, by the spelling's key with that prefix.
+    """
+    @spec by_key([String.t()], String.t(), String.t()) :: %{String.t() => String.t()}
+    def by_key(properties, name_prefix \\ "", key_prefix \\ "") do
+      for property <- properties,
+          spellings = String.split(property, "/"),
+          spelling <- spellings,
+          into: %{},
+          do: {key_prefix <> key(spelling), name_prefix <> hd(spellings)}
+    end
+
+    @doc """
+    Returns the given name the way PCRE2 compares names: it ignores the case of ASCII letters,
+    whitespace, "-" and "_".
+    """
+    @spec key(String.t()) :: String.t()
+    def key(name) do
+      name
+      |> String.replace([" ", "\t", "\n", "\v", "\f", "\r", "-", "_"], "")
+      |> String.downcase(:ascii)
+    end
+  end
+
   # The names \p{...} takes, as PCRE2 10.48 (Unicode 17) has them. Refresh the lists when PCRE2
   # moves to a new Unicode version. A name the running PCRE2 doesn't know is left out of the data.
   #
@@ -16,7 +47,7 @@ defmodule Hologram.Compiler.RegexUnicode do
   # - PCRE2 takes only the short names of the general categories and the bidi classes, the latter
   #   with "bidi" before them.
   # - The spellings of one property are joined with "/", first the one that stands for the property
-  #   in property_names/0, which JS regexes take too when they have the property.
+  #   in parsed regexes and property_names/0, which JS regexes take too when they have the property.
   # - ASCII is PCRE2's own. InCB is an enumerated property in Unicode, but PCRE2 takes it as a
   #   binary one, by its short name only.
 
@@ -94,6 +125,21 @@ defmodule Hologram.Compiler.RegexUnicode do
     {"bidic", "bidi", "L"}
   ]
 
+  # The name each spelling stands for, by the spelling's key. A bare script name stands for the script
+  # extensions.
+  @canonical_names Enum.reduce(
+                     [
+                       Names.by_key(@general_categories),
+                       Names.by_key(@special_properties),
+                       Names.by_key(@bidi_classes),
+                       Names.by_key(@binary_properties),
+                       Names.by_key(@scripts, "scx="),
+                       Names.by_key(@scripts, "sc=", "sc="),
+                       Names.by_key(@scripts, "scx=", "scx=")
+                     ],
+                     &Map.merge/2
+                   )
+
   # Every code point with a caseless partner has one of these properties.
   @cased_properties ["Cased", "Changes_When_Casemapped", "LC"]
 
@@ -120,8 +166,8 @@ defmodule Hologram.Compiler.RegexUnicode do
 
   @typedoc """
   The different sets of a group, and the index of each property's set by the property's key: its
-  name the way PCRE2 compares names (see `key/1`), with `sc=` or `scx=` before it for a script that
-  is looked up by that prefix.
+  name the way PCRE2 compares names (see `Names.key/1`), with `sc=` or `scx=` before it for a script
+  that is looked up by that prefix.
   """
   @type group :: %{sets: [set], names: %{String.t() => non_neg_integer}}
 
@@ -174,6 +220,60 @@ defmodule Hologram.Compiler.RegexUnicode do
       },
       groups: build_groups(subject)
     }
+  end
+
+  @doc """
+  Returns the name that stands for the property with the given spelling, the text between the braces
+  of `\\p{...}` without a leading `^`, or `:error` when PCRE2 has no such property. A script comes
+  with `sc=` or `scx=` before it, and a bare script name stands for its extensions.
+
+  Meant for the spellings in patterns that compile: a name the running PCRE2 doesn't know yet has
+  a result too.
+
+  WARNING: must give the same names as the client's `canonicalPropertyName()` in
+  `regex_property_names.mjs`.
+  """
+  @spec canonical_name(String.t()) :: {:ok, String.t()} | :error
+  def canonical_name(spelling) do
+    case String.split(spelling, [":", "="], parts: 2) do
+      [name] ->
+        Map.fetch(@canonical_names, Names.key(name))
+
+      [prefix, value] ->
+        with {:ok, key_start} <- fetch_key_start(Names.key(prefix)) do
+          Map.fetch(@canonical_names, key_start <> Names.key(value))
+        end
+    end
+  end
+
+  @doc """
+  Builds the JS literal with the names the running PCRE2 takes, which the client resolves the
+  spellings in patterns with:
+
+    * `names` - the properties but the scripts, separated by spaces, each with its spellings
+      separated by `/`, first the one that stands for the property
+    * `prefixes` - the key of each prefix a name can have, with what the key of the value after it is
+      appended to
+    * `scripts` - the scripts, like `names`
+  """
+  @spec names_literal() :: String.t()
+  def names_literal do
+    names =
+      known_spellings(
+        Enum.concat([
+          @general_categories,
+          @special_properties,
+          @bidi_classes,
+          @binary_properties
+        ])
+      )
+
+    prefixes =
+      Enum.map_join(build_prefixes(), ",", fn {prefix, key_start} ->
+        ~s'#{prefix}:"#{key_start}"'
+      end)
+
+    ~s'{names:"#{names}",prefixes:{#{prefixes}},scripts:"#{known_spellings(@scripts)}"}'
   end
 
   @doc """
@@ -273,8 +373,8 @@ defmodule Hologram.Compiler.RegexUnicode do
   end
 
   defp build_prefixes do
-    for {prefix, key_start, value} <- @prefix_candidates,
-        match?({:ok, _regex}, compile_property("#{prefix}=#{value}")),
+    for {prefix, _key_start, _value} <- @prefix_candidates,
+        {:ok, key_start} <- [fetch_key_start(prefix)],
         into: %{},
         do: {prefix, key_start}
   end
@@ -314,6 +414,16 @@ defmodule Hologram.Compiler.RegexUnicode do
     :re.compile("\\p{#{form}}#{quantifier}", [:unicode])
   end
 
+  # Gives :error for a prefix that this PCRE2 doesn't know.
+  defp fetch_key_start(prefix) do
+    with {_prefix, key_start, value} <- List.keyfind(@prefix_candidates, prefix, 0, :error),
+         true <- known?("#{prefix}=#{value}") do
+      {:ok, key_start}
+    else
+      _unknown -> :error
+    end
+  end
+
   defp first_spellings(properties) do
     Enum.map(properties, fn property ->
       property
@@ -326,17 +436,25 @@ defmodule Hologram.Compiler.RegexUnicode do
   defp forms(names, prefix \\ "") do
     names
     |> Enum.flat_map(&String.split(&1, "/"))
-    |> Enum.map(fn name -> {prefix <> key(name), prefix <> name} end)
+    |> Enum.map(fn name -> {prefix <> Names.key(name), prefix <> name} end)
     |> Enum.uniq_by(fn {key, _form} -> key end)
   end
 
   defp hex(code_point), do: Integer.to_string(code_point, 16)
 
-  # PCRE2 ignores the case of ASCII letters, whitespace, "-" and "_" in names.
-  defp key(name) do
-    name
-    |> String.replace([" ", "\t", "\n", "\v", "\f", "\r", "-", "_"], "")
-    |> String.downcase(:ascii)
+  defp known?(form), do: match?({:ok, _regex}, compile_property(form))
+
+  # The properties without the spellings the running PCRE2 refuses, separated by spaces. The first
+  # spelling names the property, so a property is left out when that one is refused.
+  defp known_spellings(properties) do
+    properties
+    |> Enum.map(&String.split(&1, "/"))
+    |> Enum.filter(fn [name | _aliases] -> known?(name) end)
+    |> Enum.map_join(" ", fn spellings ->
+      spellings
+      |> Enum.filter(&known?/1)
+      |> Enum.join("/")
+    end)
   end
 
   # The ranges of code points that the matches cover. A match goes over the end of a segment when the

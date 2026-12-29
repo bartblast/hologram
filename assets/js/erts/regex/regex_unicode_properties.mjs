@@ -8,27 +8,17 @@ const CASED_LETTER_CATEGORIES = new Set(["Ll", "Lt", "Lu"]);
 // so a negated one can't be written as a single \P escape.
 const COMPOUND_PROPERTY_NAMES = new Set(["Xan", "Xps", "Xsp", "Xuc", "Xwd"]);
 
-const SCRIPT_KEYS = new Set(["Script", "Script_Extensions", "sc", "scx"]);
-
-// Scripts PCRE2 matches by Script even when written as a script extension,
-// where JS Script_Extensions gives a smaller set.
-const SCRIPT_ONLY_NAMES = new Set([
-  "Common",
-  "Inherited",
-  "Qaai",
-  "Zinh",
-  "Zyyy",
-]);
+// Scripts that PCRE2 matches by Script also as script extensions, where JS
+// Script_Extensions gives a smaller set.
+const SCRIPT_ONLY_NAMES = new Set(["Zinh", "Zyyy"]);
 
 export function isCompoundUnicodeProperty(name) {
   return COMPOUND_PROPERTY_NAMES.has(name);
 }
 
-// Returns the JS u-mode class atoms for a PCRE2 Unicode property name, as
-// strings that join into class content with the same set. A bare name that
-// JS doesn't know as a property of its own, like a category or a binary
-// property, is matched as a script extension, following PCRE2, except the
-// Common and Inherited scripts, which PCRE2 always matches by script.
+// Returns the JS u-mode class atoms for a Unicode property, as strings that join into
+// class content with the same set. Takes the name that stands for the property, as
+// the parser gives it, which JS has too when it knows the property.
 export function unicodePropertyAtoms(name, caseless) {
   switch (name) {
     case "Any":
@@ -56,37 +46,21 @@ export function unicodePropertyAtoms(name, caseless) {
     default:
       if (caseless && CASED_LETTER_CATEGORIES.has(name)) return ["\\p{LC}"];
 
-      return [`\\p{${resolveJsPropertyName(name)}}`];
+      return [`\\p{${toJsPropertyName(name)}}`];
   }
 }
 
-function resolveJsPropertyName(name) {
-  // PCRE2 takes a colon as well as an equals sign between key and value
-  const separatorIndex = name.search(/[:=]/);
+function toJsPropertyName(name) {
+  const [key, value] = name.split("=");
 
-  const [key, value] =
-    separatorIndex === -1
-      ? [null, name]
-      : [name.slice(0, separatorIndex), name.slice(separatorIndex + 1)];
+  const jsName =
+    key === "scx" && SCRIPT_ONLY_NAMES.has(value) ? `Script=${value}` : name;
 
-  if ((key === null || SCRIPT_KEYS.has(key)) && SCRIPT_ONLY_NAMES.has(value)) {
-    return `Script=${value}`;
+  try {
+    new RegExp(`\\p{${jsName}}`, "u");
+  } catch {
+    throw new Error(`unsupported Unicode property: ${name}`);
   }
 
-  // TODO: resolve names with PCRE2 rules instead of JS ones (loose matching,
-  // L&, Bidi_Class, rejecting JS-only names like Letter or gc=Lu)
-  const candidates =
-    key !== null ? [`${key}=${value}`] : [name, `Script_Extensions=${name}`];
-
-  for (const candidate of candidates) {
-    try {
-      new RegExp(`\\p{${candidate}}`, "u");
-
-      return candidate;
-    } catch {
-      // Try the next property name form
-    }
-  }
-
-  throw new Error(`unsupported Unicode property: ${name}`);
+  return jsName;
 }

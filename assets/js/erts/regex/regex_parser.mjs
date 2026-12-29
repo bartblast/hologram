@@ -10,6 +10,7 @@ import {putLookbehindCaptures} from "./regex_lookbehind_captures.mjs";
 import {putMinimumLength} from "./regex_minimum_length.mjs";
 import {putNeededCharacter} from "./regex_needed_character.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
+import {canonicalPropertyName} from "./regex_property_names.mjs";
 import {putTornStarts} from "./regex_torn_starts.mjs";
 
 // Alpha assertion names accepted in the (*name:...) form, each mapped to
@@ -106,54 +107,6 @@ const EXTENDED_WHITESPACE = new Set([
   "\u2029",
 ]);
 
-// Unicode general category names and PCRE2 special property names,
-// used to validate one- and two-letter property names.
-const GENERAL_CATEGORIES = new Set([
-  "Any",
-  "C",
-  "Cc",
-  "Cf",
-  "Cn",
-  "Co",
-  "Cs",
-  "L",
-  "LC",
-  "Ll",
-  "Lm",
-  "Lo",
-  "Lt",
-  "Lu",
-  "M",
-  "Mc",
-  "Me",
-  "Mn",
-  "N",
-  "Nd",
-  "Nl",
-  "No",
-  "P",
-  "Pc",
-  "Pd",
-  "Pe",
-  "Pf",
-  "Pi",
-  "Po",
-  "S",
-  "Sc",
-  "Sk",
-  "Sm",
-  "So",
-  "Xan",
-  "Xps",
-  "Xsp",
-  "Xuc",
-  "Xwd",
-  "Z",
-  "Zl",
-  "Zp",
-  "Zs",
-]);
-
 // Escape letters valid only outside character classes that PCRE2 rejects in
 // a class with a shared message. \N has its own one.
 const INVALID_CLASS_ESCAPES = new Set([..."ABCGKRXZz"]);
@@ -167,6 +120,10 @@ const MAX_LOOKBEHIND_BRANCHES = 2001;
 
 // Max length of a lookbehind branch, matching PCRE2 behavior.
 const MAX_LOOKBEHIND_LENGTH = 65535;
+
+// Max number of characters in a braced property name, without the skipped ones and
+// a leading ^, matching PCRE2 behavior.
+const MAX_PROPERTY_NAME_LENGTH = 48;
 
 // The maximum repetition count allowed in a {} quantifier by PCRE2.
 const MAX_QUANTIFIER_BOUND = 65535;
@@ -2295,66 +2252,25 @@ export default class RegexParser {
   #parseUnicodeProperty(letter) {
     this.#position++;
 
-    let negated = letter === "P";
+    const {isCaretNegated, spelling} =
+      this.#peek() === "{"
+        ? this.#scanBracedPropertyName()
+        : {isCaretNegated: false, spelling: this.#scanPropertyLetter()};
 
-    if (this.#peek() !== "{") {
-      if (this.#atEnd()) {
-        throw new RegexParseError(
-          "malformed \\P or \\p sequence",
-          this.#position,
-        );
-      }
+    const name = canonicalPropertyName(spelling);
 
-      const name = String.fromCodePoint(this.#takeCodePoint());
-
-      if (!/^[A-Za-z]$/.test(name)) {
-        throw new RegexParseError(
-          "malformed \\P or \\p sequence",
-          this.#position,
-        );
-      }
-
-      if (!GENERAL_CATEGORIES.has(name)) {
-        throw new RegexParseError(
-          "unknown property after \\P or \\p",
-          this.#position,
-        );
-      }
-
-      return {type: "unicodeProperty", name: name, negated: negated};
-    }
-
-    this.#position++;
-
-    if (this.#peek() === "^") {
-      negated = !negated;
-      this.#position++;
-    }
-
-    const nameStart = this.#position;
-
-    while (!this.#atEnd() && this.#peek() !== "}") this.#position++;
-
-    if (this.#atEnd()) {
-      throw new RegexParseError(
-        "malformed \\P or \\p sequence",
-        this.#position,
-      );
-    }
-
-    const name = this.#source.slice(nameStart, this.#position);
-    this.#position++;
-
-    // TODO: validate longer property names (scripts, name=value pairs)
-    // against Unicode tables
-    if (name === "" || (name.length <= 2 && !GENERAL_CATEGORIES.has(name))) {
+    if (name === null) {
       throw new RegexParseError(
         "unknown property after \\P or \\p",
         this.#position,
       );
     }
 
-    return {type: "unicodeProperty", name: name, negated: negated};
+    return {
+      type: "unicodeProperty",
+      name: name,
+      negated: (letter === "P") !== isCaretNegated,
+    };
   }
 
   // Parses a (*VERB) or (*VERB:name) backtracking control verb,
@@ -2691,6 +2607,40 @@ export default class RegexParser {
     }
   }
 
+  // Scans the {name} or {^name} of a Unicode property escape, with the position at
+  // the {. The spelling comes without the characters that PCRE2 skips, also before
+  // the ^.
+  #scanBracedPropertyName() {
+    this.#position++;
+
+    let isCaretNegated = false;
+    let spelling = "";
+
+    while (!this.#atEnd()) {
+      const codePoint = this.#takeCodePoint();
+      const char = String.fromCodePoint(codePoint);
+
+      if (/[ \t\n\v\f\r_-]/.test(char)) continue;
+
+      if (char === "}") return {isCaretNegated, spelling};
+
+      // PCRE2 takes only the ASCII characters from & to z in a name, and finds out
+      // later that the ones that aren't letters or digits are in no name
+      if (codePoint < 0x26 || codePoint > 0x7a) break;
+
+      if (char === "^" && spelling === "" && !isCaretNegated) {
+        isCaretNegated = true;
+        continue;
+      }
+
+      if (spelling.length === MAX_PROPERTY_NAME_LENGTH) break;
+
+      spelling += char;
+    }
+
+    throw new RegexParseError("malformed \\P or \\p sequence", this.#position);
+  }
+
   #scanOptionLetters() {
     const start = this.#position;
 
@@ -2713,6 +2663,17 @@ export default class RegexParser {
     }
 
     return this.#source.slice(start, this.#position);
+  }
+
+  // Scans the single letter of a \pX Unicode property escape.
+  #scanPropertyLetter() {
+    if (!this.#atEnd()) {
+      const char = String.fromCodePoint(this.#takeCodePoint());
+
+      if (/^[A-Za-z]$/.test(char)) return char;
+    }
+
+    throw new RegexParseError("malformed \\P or \\p sequence", this.#position);
   }
 
   // Skips a (?#...) comment, with the position at the (.

@@ -36,85 +36,37 @@ describe("unicodePropertyAtoms()", () => {
   });
 
   it("returns a binary property escape", () => {
-    assert.deepEqual(unicodePropertyAtoms("Alphabetic", false), [
-      "\\p{Alphabetic}",
-    ]);
+    assert.deepEqual(unicodePropertyAtoms("Alpha", false), ["\\p{Alpha}"]);
   });
 
   it("returns the Any escape", () => {
     assert.deepEqual(unicodePropertyAtoms("Any", false), ["\\p{Any}"]);
   });
 
-  it("matches a bare script name as a script extension", () => {
-    assert.deepEqual(unicodePropertyAtoms("Greek", false), [
-      "\\p{Script_Extensions=Greek}",
+  it("returns a script escape", () => {
+    assert.deepEqual(unicodePropertyAtoms("sc=Grek", false), ["\\p{sc=Grek}"]);
+  });
+
+  it("returns a script extensions escape", () => {
+    assert.deepEqual(unicodePropertyAtoms("scx=Grek", false), [
+      "\\p{scx=Grek}",
     ]);
   });
 
-  it("keeps a name=value property", () => {
-    assert.deepEqual(unicodePropertyAtoms("sc=Greek", false), [
-      "\\p{sc=Greek}",
+  it("matches the extensions of the Common script by script", () => {
+    assert.deepEqual(unicodePropertyAtoms("scx=Zyyy", false), [
+      "\\p{Script=Zyyy}",
     ]);
   });
 
-  it("keeps a name:value property in the name=value form", () => {
-    assert.deepEqual(unicodePropertyAtoms("sc:Greek", false), [
-      "\\p{sc=Greek}",
+  it("matches the extensions of the Inherited script by script", () => {
+    assert.deepEqual(unicodePropertyAtoms("scx=Zinh", false), [
+      "\\p{Script=Zinh}",
     ]);
   });
 
-  it("matches a bare Inherited name by script", () => {
-    assert.deepEqual(unicodePropertyAtoms("Inherited", false), [
-      "\\p{Script=Inherited}",
-    ]);
-  });
-
-  it("matches a Common script alias by script", () => {
-    assert.deepEqual(unicodePropertyAtoms("Zyyy", false), ["\\p{Script=Zyyy}"]);
-  });
-
-  it("matches an Inherited script alias by script", () => {
-    assert.deepEqual(unicodePropertyAtoms("Zinh", false), ["\\p{Script=Zinh}"]);
-  });
-
-  it("matches the Qaai Inherited script alias by script", () => {
-    assert.deepEqual(unicodePropertyAtoms("Qaai", false), ["\\p{Script=Qaai}"]);
-  });
-
-  it("matches a Common script by script under the sc key", () => {
-    assert.deepEqual(unicodePropertyAtoms("sc=Common", false), [
-      "\\p{Script=Common}",
-    ]);
-  });
-
-  it("matches a Common script by script under the Script key", () => {
-    assert.deepEqual(unicodePropertyAtoms("Script=Common", false), [
-      "\\p{Script=Common}",
-    ]);
-  });
-
-  it("matches a Common script by script under the Script_Extensions key", () => {
-    assert.deepEqual(unicodePropertyAtoms("Script_Extensions=Common", false), [
-      "\\p{Script=Common}",
-    ]);
-  });
-
-  it("matches a bare Common name by script", () => {
-    assert.deepEqual(unicodePropertyAtoms("Common", false), [
-      "\\p{Script=Common}",
-    ]);
-  });
-
-  it("matches a Common script extension by script", () => {
-    assert.deepEqual(unicodePropertyAtoms("scx=Common", false), [
-      "\\p{Script=Common}",
-    ]);
-  });
-
-  it("matches a Common script by script under a colon separator", () => {
-    assert.deepEqual(unicodePropertyAtoms("scx:Common", false), [
-      "\\p{Script=Common}",
-    ]);
+  it("returns the escape of the Common script", () => {
+    assert.deepEqual(unicodePropertyAtoms("sc=Zyyy", false), ["\\p{sc=Zyyy}"]);
   });
 
   it("returns the Lu escape without caseless", () => {
@@ -174,19 +126,11 @@ describe("unicodePropertyAtoms()", () => {
     ]);
   });
 
-  it("raises on a script-only name followed by another value", () => {
+  it("raises on a name JS doesn't have", () => {
     assert.throws(
-      () => unicodePropertyAtoms("sc=Common=x", false),
+      () => unicodePropertyAtoms("bidiAL", false),
       Error,
-      "unsupported Unicode property: sc=Common=x",
-    );
-  });
-
-  it("raises on an unknown name", () => {
-    assert.throws(
-      () => unicodePropertyAtoms("Foo", false),
-      Error,
-      "unsupported Unicode property: Foo",
+      "unsupported Unicode property: bidiAL",
     );
   });
 });

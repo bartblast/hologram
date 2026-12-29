@@ -28,6 +28,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Compiler.Normalizer
   alias Hologram.Compiler.QueryChains
   alias Hologram.Compiler.QueryExtractor
+  alias Hologram.Compiler.RegexUnicode
   alias Hologram.Compiler.Transformer
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.DB.Codec
@@ -1444,13 +1445,14 @@ defmodule Hologram.Compiler do
   Builds the JavaScript source of the regex compiler's script, which compiles patterns given as
   strings. It's a chunk of its own, built like the regex engine's (see `build_regex_engine_js/1`).
   The compiler reaches the engine through the runtime when it compiles, so the two scripts can be
-  defined in any order.
+  defined in any order. It gets the names \\p{...} takes from the running PCRE2.
   """
   @spec build_regex_compiler_js(T.file_path()) :: String.t()
   def build_regex_compiler_js(js_dir) do
     defs =
       render_block("""
       RegexCompiler.provideDeps({Bitstring, ERTS, Type});
+      RegexCompiler.providePropertyNames(#{RegexUnicode.names_literal()});
       ERTS.regexCompiler = RegexCompiler;
       """)
 

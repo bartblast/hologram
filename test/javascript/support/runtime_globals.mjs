@@ -52,6 +52,8 @@ import ScriptEvaluator from "../../../assets/js/script_evaluator.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
 
+import {PROPERTY_NAMES} from "./regex_property_names.mjs";
+
 const DEFAULT_ERROR_INFO_REASON = "errors were found at the given arguments";
 
 // Keep this message in sync with build_bad_arity_error_msg in Hologram.Commons.TestUtils.
@@ -728,6 +730,7 @@ export function defineRuntimeGlobals() {
   RegexEngine.provideDeps({Bitstring, ERTS, Type});
   ERTS.regex = RegexEngine;
   RegexCompiler.provideDeps({Bitstring, ERTS, Type});
+  RegexCompiler.providePropertyNames(PROPERTY_NAMES);
   ERTS.regexCompiler = RegexCompiler;
 
   defineGlobalModule("Erlang", Erlang);

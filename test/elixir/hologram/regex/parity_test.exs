@@ -1,6 +1,9 @@
 defmodule Hologram.Regex.ParityTest do
   use Hologram.Test.BasicCase, async: true
 
+  alias Hologram.Commons.FileUtils
+  alias Hologram.Compiler.RegexUnicode
+  alias Hologram.Reflection
   alias Hologram.Regex.AstFormat
   alias Hologram.Regex.Parser
   alias Hologram.Test.NodeRunner
@@ -23,9 +26,15 @@ defmodule Hologram.Regex.ParityTest do
   ]
 
   setup_all do
+    tmp_dir = Path.join([Reflection.tmp_dir(), "tests", "regex", "parity"])
+    FileUtils.recreate_dir(tmp_dir)
+
+    names_path = Path.join(tmp_dir, "property_names.mjs")
+    File.write!(names_path, "export default #{RegexUnicode.names_literal()};\n")
+
     {output, status} =
       NodeRunner.run(
-        [@script_path, @patterns_path],
+        [@script_path, @patterns_path, names_path],
         Path.dirname(@script_path),
         "parsing the patterns",
         60_000

@@ -12,6 +12,7 @@ defmodule Hologram.Regex.Parser do
   methods so the two read side by side.
   """
 
+  alias Hologram.Compiler.RegexUnicode
   alias Hologram.Regex.AutoPossessifier
   alias Hologram.Regex.CrlfStarts
   alias Hologram.Regex.LaterCharacter
@@ -135,6 +136,9 @@ defmodule Hologram.Regex.Parser do
     "LF" => :lf,
     "NUL" => :nul
   }
+
+  # Chars PCRE2 skips in a braced property name, also before its ^.
+  @skipped_property_name_chars [?\s, ?\t, ?\n, ?\v, ?\f, ?\r, ?-, ?_]
 
   # Option verbs recognized at the start of a pattern. The LIMIT_ verbs take an =number value.
   @start_option_verbs [
@@ -394,9 +398,17 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp parse_braced_property_name(chars, state, negated?) do
-    case Enum.split_while(chars, &(&1 != ?})) do
-      {name, [?} | rest]} -> {{:unicode_property, List.to_string(name), negated?}, rest, state}
-      {_name, []} -> unsupported()
+    kept_chars = Enum.drop_while(chars, &(&1 in @skipped_property_name_chars))
+
+    case Enum.split_while(kept_chars, &(&1 != ?})) do
+      {[?^ | name], [?} | rest]} ->
+        {build_unicode_property(name, not negated?), rest, state}
+
+      {name, [?} | rest]} ->
+        {build_unicode_property(name, negated?), rest, state}
+
+      {_name, []} ->
+        unsupported()
     end
   end
 
@@ -1013,16 +1025,12 @@ defmodule Hologram.Regex.Parser do
 
   # Parses a \p or \P property with the chars past the letter: a one-letter name or a braced
   # name, where a leading ^ flips the negation.
-  defp parse_unicode_property([?{, ?^ | rest], state, negated?) do
-    parse_braced_property_name(rest, state, not negated?)
-  end
-
   defp parse_unicode_property([?{ | rest], state, negated?) do
     parse_braced_property_name(rest, state, negated?)
   end
 
   defp parse_unicode_property([char | rest], state, negated?) do
-    {{:unicode_property, List.to_string([char]), negated?}, rest, state}
+    {build_unicode_property([char], negated?), rest, state}
   end
 
   defp parse_unicode_property([], _state, _negated?), do: unsupported()
@@ -1451,6 +1459,15 @@ defmodule Hologram.Regex.Parser do
 
   defp build_shorthand(letter) do
     {:shorthand, String.downcase(<<letter>>), letter in ?A..?Z}
+  end
+
+  defp build_unicode_property(name, negated?) do
+    spelling = List.to_string(name)
+
+    case RegexUnicode.canonical_name(spelling) do
+      {:ok, canonical_name} -> {:unicode_property, canonical_name, negated?}
+      :error -> unsupported()
+    end
   end
 
   # Builds a concatenation from items in reverse order, or the item itself when there's one.

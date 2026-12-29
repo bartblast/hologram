@@ -107,10 +107,6 @@ const MISJUDGED_TYPES = {".": "R", R: ".s", S: "Rhv", h: "S", v: "S"};
 // shorthands with D, S and W, the POSIX classes with P and the digit ones with T.
 const ASCII_OPTION_KINDS = {a: "DPSTW", aP: "PT"};
 
-// The first character of each script looked up so far, by name, since finding a high
-// one takes milliseconds.
-const firstsOfScripts = new Map();
-
 // Makes repeats possessive that PCRE2 makes possessive on its own, because it finds
 // that what follows can't match what they repeat, or nothing follows. Changes the
 // given tree. A port of pcre2_auto_possess.c.
@@ -891,46 +887,30 @@ function describeProperty(name, negated, caseless) {
       : {type: "a"};
   }
 
-  const atoms = propertyAtoms(name, caseless);
-  if (atoms === null) return null;
-
-  const script = /^\\p{(?:sc|Script).*=(.*)}/.exec(atoms[0])?.[1];
-
-  const property =
-    (atoms[0] === "\\p{LC}" ? "cased" : SPECIAL_PROPERTIES[name]) ??
-    (script !== undefined
-      ? "script"
-      : /^[CLMNPSZ][a-z]?$/.test(name)
-        ? "category"
-        : "other");
+  const property = propertyKind(name, caseless);
+  let matches;
 
   // PCRE2's check has no rules for the characters of other properties, and only
   // knows the underscore among the word characters that aren't alphanumeric
-  const matches = ["other", "universal"].includes(property)
-    ? () => !negated
-    : contentMatcher(property === "word" ? "\\p{L}\\p{N}_" : atoms.join(""));
+  if (property === "other" || property === "universal") {
+    matches = () => !negated;
+  } else if (property === "word") {
+    matches = contentMatcher("\\p{L}\\p{N}_");
+  } else {
+    const atoms = propertyAtoms(name, caseless);
+    if (atoms === null) return null;
+
+    matches = contentMatcher(atoms.join(""));
+  }
 
   return {
     matches: (codePoint) => matches(codePoint) !== negated,
     negated,
     property,
-    value: script === undefined ? name : firstOfScript(script),
+    // PCRE2 compares scripts by their value only, so it takes sc=Grek and scx=Grek
+    // for one property, though the second one has more characters
+    value: name.replace(/^scx?=/, ""),
   };
-}
-
-// A script has two names in PCRE2 and JS alike, like Greek and Grek. No character
-// is of two scripts, so the first one of a script tells it from the others.
-function firstOfScript(name) {
-  if (!firstsOfScripts.has(name)) {
-    const matches = contentMatcher(`\\p{Script=${name}}`);
-
-    let codePoint = 0;
-    while (codePoint < MAX_CODE_POINT && !matches(codePoint)) codePoint++;
-
-    firstsOfScripts.set(name, codePoint);
-  }
-
-  return firstsOfScripts.get(name);
 }
 
 function isInRanges(ranges, codePoint) {
@@ -1056,4 +1036,13 @@ function propertyAtoms(name, caseless) {
   } catch {
     return null;
   }
+}
+
+// Reads the kind from the name that stands for the property, as the parser gives it
+function propertyKind(name, caseless) {
+  if (Object.hasOwn(SPECIAL_PROPERTIES, name)) return SPECIAL_PROPERTIES[name];
+  if (caseless && /^L[ltu]$/.test(name)) return "cased";
+  if (/^scx?=/.test(name)) return "script";
+
+  return /^[CLMNPSZ][a-z]?$/.test(name) ? "category" : "other";
 }

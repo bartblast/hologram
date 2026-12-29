@@ -4865,7 +4865,7 @@ describe("RegexParser", () => {
       it("parses script property", () => {
         assert.deepEqual(RegexParser.parse("\\p{Greek}"), {
           type: "unicodeProperty",
-          name: "Greek",
+          name: "scx=Grek",
           negated: false,
         });
       });
@@ -4873,8 +4873,47 @@ describe("RegexParser", () => {
       it("parses name=value property", () => {
         assert.deepEqual(RegexParser.parse("\\p{sc=Greek}"), {
           type: "unicodeProperty",
-          name: "sc=Greek",
+          name: "sc=Grek",
           negated: false,
+        });
+      });
+
+      it("gives each spelling of a property the same name", () => {
+        const cases = [
+          ["\\p{greek}", "scx=Grek"],
+          ["\\p{Script=Grek}", "sc=Grek"],
+          ["\\p{L&}", "LC"],
+          ["\\p{bc=AL}", "bidiAL"],
+          ["\\p{White_Space}", "space"],
+          ["\\pl", "L"],
+        ];
+
+        for (const [source, name] of cases) {
+          assert.deepEqual(RegexParser.parse(source), {
+            type: "unicodeProperty",
+            name: name,
+            negated: false,
+          });
+        }
+      });
+
+      it("skips whitespace, hyphens and underscores before the caret", () => {
+        for (const source of ["\\p{ ^Lu}", "\\p{_^-Lu}", "\\p{\t^ Lu}"]) {
+          assert.deepEqual(RegexParser.parse(source), {
+            type: "unicodeProperty",
+            name: "Lu",
+            negated: true,
+          });
+        }
+      });
+
+      it("doesn't count the skipped characters in the length of a name", () => {
+        const source = "\\p{^" + "-".repeat(60) + "Lu" + " ".repeat(60) + "}";
+
+        assert.deepEqual(RegexParser.parse(source), {
+          type: "unicodeProperty",
+          name: "Lu",
+          negated: true,
         });
       });
 
@@ -4933,6 +4972,53 @@ describe("RegexParser", () => {
           "\\p{Zz}",
           "unknown property after \\P or \\p",
           6,
+        );
+      });
+
+      it("raises on unknown property with a longer name", () => {
+        const cases = [
+          ["\\p{Letter}", 10],
+          ["\\p{gc=Lu}", 9],
+          ["\\p{sc=}", 7],
+          ["\\p{^}", 5],
+          ["\\p{^^Lu}", 8],
+          ["\\p{sc=^Grek}", 12],
+          ["\\p{L.u}", 7],
+          ["\\p{" + "a".repeat(48) + "}", 52],
+        ];
+
+        for (const [source, position] of cases) {
+          assertRegexParseError(
+            source,
+            "unknown property after \\P or \\p",
+            position,
+          );
+        }
+      });
+
+      it("raises on a character that no property name can have", () => {
+        const cases = [
+          ["\\p{L{}", 5],
+          ["\\p{L%u}", 5],
+          ["\\p{Lé}", 5],
+          ["\\p{L\u00a0}", 5],
+          ["\\p{😀}", 5],
+        ];
+
+        for (const [source, position] of cases) {
+          assertRegexParseError(
+            source,
+            "malformed \\P or \\p sequence",
+            position,
+          );
+        }
+      });
+
+      it("raises on a property name that is too long", () => {
+        assertRegexParseError(
+          "\\p{^ " + "a".repeat(49) + "}",
+          "malformed \\P or \\p sequence",
+          54,
         );
       });
 

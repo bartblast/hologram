@@ -12,7 +12,7 @@
 //
 // Usage:
 //
-//   node scripts/regex_parity/parse.mjs <pattern file>
+//   node scripts/regex_parity/parse.mjs <pattern file> <property names file>
 //
 // The pattern file is a JSON array of [source, options] or [source, options, subjects] entries.
 // Options are :re atom names, like ["unicode","extended"], and "newline:cr" and the like stand for
@@ -20,10 +20,14 @@
 // and its subjects are UTF-8, otherwise each of their code points is one byte. A pattern that turns
 // UTF on with a start option, without "unicode", takes ASCII subjects only.
 //
+// The property names file is a JS module with the names \p{...} takes on the server as its default
+// export, the literal from Hologram.Compiler.RegexUnicode.names_literal/0.
+//
 // The parity test in test/elixir/hologram/regex/parity_test.exs compares the lines with the
 // server's :re.compile/2 and :re.run/2 and the Elixir regex parser.
 
 import {readFileSync} from "node:fs";
+import {pathToFileURL} from "node:url";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
 import ERTS from "../../assets/js/erts.mjs";
@@ -36,6 +40,9 @@ import Type from "../../assets/js/type.mjs";
 RegexEngine.provideDeps({Bitstring, ERTS, Type});
 ERTS.regex = RegexEngine;
 RegexCompiler.provideDeps({Bitstring, ERTS, Type});
+
+const {default: propertyNames} = await import(pathToFileURL(process.argv[3]));
+RegexCompiler.providePropertyNames(propertyNames);
 
 // The server sends its version to a browser. The parity test only compares matches on this one.
 ERTS.pcre2Version = "10.48 2026-08-31";

@@ -641,7 +641,7 @@ describe("RegexTranslator", () => {
 
       it("translates script property as a script extension", () => {
         assert.deepEqual(translate("\\p{Greek}", {unicode: true}), {
-          source: "[\\p{Script_Extensions=Greek}]",
+          source: "[\\p{scx=Grek}]",
           flags: "u",
         });
       });

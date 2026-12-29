@@ -23,6 +23,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.JsCode
   alias Hologram.Compiler.PausableFunctions
+  alias Hologram.Compiler.RegexUnicode
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Derived
@@ -8443,7 +8444,11 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                result,
-               "RegexCompiler.provideDeps({Bitstring, ERTS, Type});\nERTS.regexCompiler = RegexCompiler;"
+               """
+               RegexCompiler.provideDeps({Bitstring, ERTS, Type});
+               RegexCompiler.providePropertyNames(#{RegexUnicode.names_literal()});
+               ERTS.regexCompiler = RegexCompiler;
+               """
              )
 
       refute String.contains?(result, "RegexEngine")
@@ -8486,6 +8491,7 @@ defmodule Hologram.CompilerTest do
                "regex_needed_character.mjs",
                "regex_parse_error.mjs",
                "regex_parser.mjs",
+               "regex_property_names.mjs",
                "regex_torn_starts.mjs"
              ]
 
