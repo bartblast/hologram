@@ -13612,6 +13612,106 @@ defmodule Hologram.CompilerTest do
       end
     end
 
+    test "raises error if any of the pages has a route with a single dot segment", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [Module11], [
+          {Module9,
+           %{
+             route: "/admin/./users",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      expected_msg =
+        ~s{page 'Hologram.Test.Fixtures.Compiler.Module9' has a route with a dot segment: "/admin/./users" (browsers remove . and .. segments from the path, percent-encoded or not, so the page could never be opened - remove or rename the segment to fix it)}
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([Module11, Module9], plt)
+      end
+    end
+
+    test "raises error if any of the pages has a route with a double dot segment", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [Module11], [
+          {Module9,
+           %{
+             route: "/admin/../users",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      expected_msg =
+        ~s{page 'Hologram.Test.Fixtures.Compiler.Module9' has a route with a dot segment: "/admin/../users" (browsers remove . and .. segments from the path, percent-encoded or not, so the page could never be opened - remove or rename the segment to fix it)}
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([Module11, Module9], plt)
+      end
+    end
+
+    test "raises error if any of the pages has a route with a percent-encoded dot segment", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [Module11], [
+          {Module9,
+           %{
+             route: "/admin/.%2e/users",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      expected_msg =
+        ~s{page 'Hologram.Test.Fixtures.Compiler.Module9' has a route with a dot segment: "/admin/.%2e/users" (browsers remove . and .. segments from the path, percent-encoded or not, so the page could never be opened - remove or rename the segment to fix it)}
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([Module11, Module9], plt)
+      end
+    end
+
+    test "raises error if any of the pages has a route ending with a dot segment", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [Module11], [
+          {Module9,
+           %{
+             route: "/admin/%2E",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      expected_msg =
+        ~s{page 'Hologram.Test.Fixtures.Compiler.Module9' has a route with a dot segment: "/admin/%2E" (browsers remove . and .. segments from the path, percent-encoded or not, so the page could never be opened - remove or rename the segment to fix it)}
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([Module11, Module9], plt)
+      end
+    end
+
+    test "accepts a route with segments that only resemble dot segments", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [], [
+          {Module9,
+           %{
+             route: "/.well-known/..a/.../a%2E",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      assert validate_page_modules([Module9], plt) == :ok
+    end
+
     test "accepts a route with a trailing slash", %{module_info_plt: module_info_plt} do
       plt =
         page_module_info_plt(module_info_plt, [], [

@@ -1371,6 +1371,12 @@ defmodule Hologram.ControllerTest do
       assert extract_params(url_path, Module1) == %{"aaa" => "hello world", "bbb" => "foo/bar"}
     end
 
+    test "decodes escaped dot segments" do
+      url_path = "/hologram-test-fixtures-runtime-controller-module1/~../ccc/~."
+
+      assert extract_params(url_path, Module1) == %{"aaa" => "..", "bbb" => "."}
+    end
+
     test "ignores a trailing slash" do
       url_path = "/hologram-test-fixtures-runtime-controller-module1/111/ccc/222/"
 

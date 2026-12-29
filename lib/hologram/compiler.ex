@@ -3363,10 +3363,10 @@ defmodule Hologram.Compiler do
 
   @doc """
   Raises a compilation error if any page module lacks a specified route or layout, has a route that is
-  not a string or has an empty segment (a leading slash and one trailing slash are fine), or names a
-  status another error page names. An error page has no route to check. The
-  route, the layout and the statuses come from the pages' entries in the given module info PLT. A page
-  is asked only for what its entry does not hold (a route built at runtime, say).
+  not a string, has an empty segment (a leading slash and one trailing slash are fine) or has a "." or
+  ".." segment, percent-encoded or not, or names a status another error page names. An error page has no
+  route to check. The route, the layout and the statuses come from the pages' entries in the given
+  module info PLT. A page is asked only for what its entry does not hold (a route built at runtime, say).
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/validate_page_modules_2/README.md
   """
@@ -7852,6 +7852,14 @@ defmodule Hologram.Compiler do
           "page '#{module_name}' has a route with an empty segment: #{inspect(route)} (remove the extra slash to fix it)"
     end
 
+    if route_has_dot_segment?(route) do
+      module_name = Reflection.module_name(page_module)
+
+      raise Hologram.CompileError,
+        message:
+          "page '#{module_name}' has a route with a dot segment: #{inspect(route)} (browsers remove . and .. segments from the path, percent-encoded or not, so the page could never be opened - remove or rename the segment to fix it)"
+    end
+
     :ok
   end
 
@@ -7861,6 +7869,13 @@ defmodule Hologram.Compiler do
     raise Hologram.CompileError,
       message:
         "page '#{module_name}' has a route that is not a string: #{inspect(route)} (pass a string to the route/1 macro to fix it)"
+  end
+
+  # Browsers read "%2e" as a dot here, in either case, so ".%2E" is a ".." segment too.
+  defp route_has_dot_segment?(route) do
+    route
+    |> String.split("/")
+    |> Enum.any?(&(String.replace(&1, ~r/%2e/i, ".") in [".", ".."]))
   end
 
   # The leading slash and one trailing slash are allowed, the same way the router matches request

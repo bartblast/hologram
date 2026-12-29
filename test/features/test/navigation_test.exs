@@ -65,6 +65,27 @@ defmodule HologramFeatureTests.NavigationTest do
 
     # assert_page/3 builds the path it expects with page_path/2 itself, so the path is also checked
     # as written out. The reload has the server read the URL the client wrote.
+    feature "with params that browsers would drop from the path", %{session: session} do
+      pathname_script = "return window.location.pathname;"
+      expected_pathname = "/routing/route-with-percent-encoded-params/~../~."
+
+      session
+      |> visit(Page5)
+      |> click(link("Link with dot params"))
+      |> assert_page(RouteWithPercentEncodedParamsPage, a: "..", b: ".")
+      |> assert_script_result(pathname_script, expected_pathname)
+      |> assert_text(css("#param_a"), ~s'".."')
+      |> assert_text(css("#param_b"), ~s'"."')
+      |> mark_document()
+      |> reload()
+      |> wait_for_unmarked_document()
+      |> assert_page(RouteWithPercentEncodedParamsPage, a: "..", b: ".")
+      |> assert_script_result(pathname_script, expected_pathname)
+      |> assert_text(css("#param_a"), ~s'".."')
+      |> assert_text(css("#param_b"), ~s'"."')
+    end
+
+    # The path is checked as written out, and after a reload, for the same reasons as above.
     feature "with a param name that starts with another param's name", %{session: session} do
       session
       |> visit(Page9)
