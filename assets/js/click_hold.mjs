@@ -2,17 +2,20 @@
 
 import Debouncer from "./debouncer.mjs";
 
-// Holds what a click that ran a $click_outside binding dispatches, until the click is over.
+// Holds what a click that ran a $click_outside binding dispatches, until the click is over. A submit
+// event that flushes a debounced $click_outside binding starts the same hold (see
+// dispatchPastSubmit).
 export default class ClickHold {
   // Made public to make tests easier
-  // The hold on the dispatches of a click that ran a $click_outside binding, or null while there is
-  // none (see hold): the dispatches that wait, in order, each a function that runs it, the
-  // $click_outside bindings that ran, as the sets of their slots by element, and what ends the hold,
-  // the window's click listener and the timer.
+  // The hold on the dispatches of a click that ran a $click_outside binding, or of a submit event
+  // that flushed one, or null while there is none (see hold and dispatchPastSubmit): the dispatches
+  // that wait, in order, each a function that runs it, the $click_outside bindings that ran, as the
+  // sets of their slots by element, and what ends the hold, the window's click listener and the
+  // timer.
   static current = null;
 
-  // Whether a submit event is running the debounced dispatches of its form, which a click's hold
-  // doesn't apply to (see flushForm).
+  // Whether a submit event is running the debounced dispatches of its form, which a hold doesn't
+  // apply to (see flushForm).
   static #isFlushingForm = false;
 
   // Puts a dispatch, a function that runs it, behind the ones that already wait for the release.
@@ -21,12 +24,35 @@ export default class ClickHold {
     $.current.dispatches.push(dispatch);
   }
 
+  // Dispatches the debounced $click_outside binding that a submit event is flushing (see
+  // flushForm), with a hold on the dispatches that come after it, so the $submit action waits
+  // behind it. The event is the click that armed the debounce, which can be the one that submits
+  // the form or one from before it. The binding isn't recorded as one that ran in the hold: a later
+  // click in the hold arms its debounce again.
+  static dispatchPastSubmit(event, dispatch) {
+    $.current ??= $.#start(event);
+
+    const wasFlushingForm = $.#isFlushingForm;
+    $.#isFlushingForm = false;
+
+    try {
+      dispatch();
+    } finally {
+      $.#isFlushingForm = wasFlushingForm;
+    }
+  }
+
   // Submit is a commit point: everything entered into the form is logically before it, so the
   // form's pending debounced dispatches run first. They run at once even when a click holds its
   // dispatches (see hold): pressing Enter in a field clicks the form's submit button, and what was
-  // typed before that click is no part of it. Held, they would render only after the submit event's
-  // params are read from the form. One of them can submit another form, whose flush ends inside this
-  // one.
+  // typed before that click has to render before the submit event's params are read from the form.
+  //
+  // The dispatch of a $click_outside binding is the exception. Its action can remove fields from the
+  // form, so it waits until the params are read, as it does with no debounce (see
+  // dispatchPastSubmit).
+  //
+  // A flushed dispatch can submit another form, whose flush ends inside this one. The $submit action
+  // of that form isn't held, since this form's flush is still running.
   static flushForm(event) {
     const wasFlushingForm = $.#isFlushingForm;
     $.#isFlushingForm = true;
@@ -46,14 +72,15 @@ export default class ClickHold {
     return $.current?.slotsByElement.get(element)?.has(slotKey) ?? false;
   }
 
-  // Holds the dispatches of a click until the click is over. Called when the click runs a
-  // $click_outside binding, whose listener comes first, in the document's capture phase: were its
-  // action to render there, an element the render removes would lose its listeners and its
-  // connection to the document before the click reached it. So would a form or an input, whose
-  // submit or change event the browser fires only after the click, and a button whose popover or
-  // dialog the browser opens only then. What the click and that event dispatch, actions, commands
-  // and links alike, waits behind the $click_outside action and runs in the order it was
-  // dispatched, with the values of the markup that was clicked.
+  // Holds the dispatches of a click until the click is over. Called when a $click_outside binding
+  // dispatches during the click, not later from a debounce or throttle timer or from a flush. Its
+  // listener comes first, in the document's capture phase: were its action to render there, an
+  // element the render removes would lose its listeners and its connection to the document before
+  // the click reached it. So would a form or an input, whose submit or change event the browser
+  // fires only after the click, and a button whose popover or dialog the browser opens only then.
+  // What the click and that event dispatch, actions, commands and links alike, waits behind the
+  // $click_outside action and runs in the order it was dispatched, with the values of the markup
+  // that was clicked.
   //
   // The hold ends with the click, on the window, when nothing can follow the click: an action run
   // inside the click can still do what browsers allow only there, like opening the keyboard for a
@@ -74,13 +101,18 @@ export default class ClickHold {
     slotsByElement.set(element, slots.add(slotKey));
   }
 
+  // Whether a submit event is running the debounced dispatches of its form.
+  static isFlushingForm() {
+    return $.#isFlushingForm;
+  }
+
   // Whether what is dispatched now has to wait for the release.
   static isHolding() {
     return $.current !== null && !$.#isFlushingForm;
   }
 
-  // Ends the hold on the dispatches of a click and runs the ones that waited, in order. Every one
-  // runs when one raises, and the first error is raised at the end.
+  // Ends the hold on the dispatches of a click or a submit event and runs the ones that waited, in
+  // order. Every one runs when one raises, and the first error is raised at the end.
   static release() {
     if ($.current === null) {
       return;

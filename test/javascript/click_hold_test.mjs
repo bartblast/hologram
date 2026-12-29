@@ -14,7 +14,7 @@ defineRuntimeGlobals();
 const cid1 = Type.bitstring("my_component_1");
 
 describe("ClickHold", () => {
-  describe("flushForm()", () => {
+  describe("dispatchPastSubmit() and flushForm()", () => {
     let clock, executeActionStub, form;
 
     const dispatch = (name) =>
@@ -80,6 +80,87 @@ describe("ClickHold", () => {
 
       dispatch("submit")();
       assert.deepStrictEqual(executedNames(), ["typed"]);
+    });
+
+    it("runs a debounced dispatch before the form's fields are read when another one submits another form and then moves focus off its field", () => {
+      const container = document.createElement("div");
+      container.innerHTML =
+        '<form id="outer"><input name="a"><input name="b"></form><form id="other"></form>';
+
+      const [outerForm, otherForm] = container.children;
+      const [inputA, inputB] = outerForm.children;
+      const flushFocus = (event) => Debouncer.flush(event.target);
+      let fields;
+
+      executeActionStub.callsFake(() => (inputB.value = "typed"));
+      otherForm.addEventListener("submit", (event) => event.preventDefault());
+
+      outerForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        fields = Object.fromEntries(new FormData(outerForm));
+      });
+
+      document.body.appendChild(container);
+      document.addEventListener("submit", ClickHold.flushForm, true);
+      document.addEventListener("focusout", flushFocus);
+
+      try {
+        inputB.focus();
+
+        Debouncer.run(inputA, 0, 1000, () => {
+          otherForm.requestSubmit();
+          inputB.blur();
+        });
+
+        Debouncer.run(inputB, 0, 1000, dispatch("typed"));
+
+        ClickHold.hold(new window.MouseEvent("click"), {}, 0);
+        outerForm.requestSubmit();
+      } finally {
+        document.removeEventListener("submit", ClickHold.flushForm, true);
+        document.removeEventListener("focusout", flushFocus);
+        container.remove();
+      }
+
+      assert.deepStrictEqual(executedNames(), ["typed"]);
+      assert.deepStrictEqual(fields, {a: "", b: "typed"});
+    });
+
+    it("runs a dispatch past the submit event, before the ones that come after the flush", () => {
+      const click = new window.MouseEvent("click");
+
+      Debouncer.run(form.firstChild, 0, 1000, () =>
+        ClickHold.dispatchPastSubmit(click, dispatch("close")),
+      );
+
+      Debouncer.run(form.firstChild, 1, 1000, dispatch("typed"));
+
+      ClickHold.flushForm({target: form});
+      dispatch("submit")();
+      assert.deepStrictEqual(executedNames(), ["typed"]);
+
+      clock.tick(0);
+      assert.isNull(ClickHold.current);
+      assert.deepStrictEqual(executedNames(), ["typed", "close", "submit"]);
+    });
+
+    it("puts a dispatch past the submit event behind what a click already holds", () => {
+      const click = new window.MouseEvent("click");
+      const menu = {};
+
+      ClickHold.hold(click, menu, 0);
+      dispatch("other_close")();
+
+      Debouncer.run(form.firstChild, 0, 1000, () =>
+        ClickHold.dispatchPastSubmit(click, dispatch("close")),
+      );
+
+      ClickHold.flushForm({target: form});
+      assert.isFalse(ClickHold.hasDispatched(form.firstChild, 0));
+      assert.deepStrictEqual(executedNames(), []);
+
+      clock.tick(0);
+      assert.deepStrictEqual(executedNames(), ["other_close", "close"]);
     });
 
     it("keeps the hold when a debounced dispatch raises", () => {
@@ -378,6 +459,24 @@ describe("ClickHold", () => {
       ClickHold.release();
 
       sinon.assert.notCalled(removeEventListenerSpy);
+    });
+  });
+
+  describe("isFlushingForm()", () => {
+    it("is true only while a debounced dispatch of a submitted form runs", () => {
+      const form = document.createElement("form");
+      let isFlushingInDispatch;
+
+      Debouncer.run(form, 0, 1000, () => {
+        isFlushingInDispatch = ClickHold.isFlushingForm();
+      });
+
+      assert.isFalse(ClickHold.isFlushingForm());
+
+      ClickHold.flushForm({target: form});
+
+      assert.isTrue(isFlushingInDispatch);
+      assert.isFalse(ClickHold.isFlushingForm());
     });
   });
 
