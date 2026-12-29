@@ -125,10 +125,11 @@ defmodule HologramFeatureTests.InspectTest do
   end
 
   feature "a struct whose implementation raises", %{session: session} do
-    # The stack frames of the browser and the server differ, so both texts are cut before them.
+    # The order of a map's atom keys on the server depends on the VM. The stack frames of the browser
+    # and the server differ, so both texts are cut before them.
     [expected_text, _stacktrace] =
       %RaisingStruct{value: 1}
-      |> inspect()
+      |> inspect(custom_options: [sort_maps: true])
       |> String.split("\n\n  Stacktrace:")
 
     assert expected_text =~ "#Inspect.Error<"

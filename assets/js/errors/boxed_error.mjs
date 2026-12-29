@@ -337,8 +337,23 @@ export default class HologramBoxedError extends Error {
             ? ""
             : ` (message derivation failed: ${this.#fault.message})`;
 
-        return `${Interpreter.inspect(this.value)}${fault}`;
+        return `${this.#rawValueText()}${fault}`;
       }
+    }
+  }
+
+  // The text of what was raised, for the raw form. An Inspect implementation that throws a JS error
+  // would replace this error with its own, so the structs are printed as maps then.
+  #rawValueText() {
+    try {
+      return Interpreter.inspect(this.value);
+    } catch (error) {
+      if (HologramBoxedError.is(error) || ProcessExit.is(error)) throw error;
+
+      return Interpreter.inspect(
+        this.value,
+        Type.keywordList([[Type.atom("structs"), Type.boolean(false)]]),
+      );
     }
   }
 

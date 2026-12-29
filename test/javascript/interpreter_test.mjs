@@ -38,6 +38,7 @@ import {UNICODE_LITERALS} from "./support/unicode_runs.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../assets/js/erts.mjs";
+import Elixir_Exception from "../../assets/js/elixir/exception.mjs";
 import Elixir_Inspect_Hologram_Query from "../../assets/js/elixir/inspect/hologram/query.mjs";
 import Elixir_IO from "../../assets/js/elixir/io.mjs";
 import Erlang from "../../assets/js/erlang/erlang.mjs";
@@ -10212,6 +10213,181 @@ describe("Interpreter", () => {
           Type.listToArray(Interpreter.boxStacktrace(error)),
           stacktrace,
         );
+      });
+    });
+
+    // On the client only: the server has every function
+    describe("function the client doesn't have", () => {
+      const struct4 = module4Fixture(Type.integer(1));
+      const unportedMessage = "Function :my_module.my_fun/1 is not yet ported";
+
+      const throwUnported = () =>
+        Interpreter.raiseNotYetPortedError("my_module", "my_fun", 1);
+
+      let implementation, stub;
+
+      const catchThrown = (fun) => {
+        try {
+          fun();
+        } catch (error) {
+          return error;
+        }
+
+        return assert.fail("nothing was thrown");
+      };
+
+      const inspectWith = (term, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries({width: Type.integer(200), ...opts}).map(
+              ([name, value]) => [Type.atom(name), value],
+            ),
+          ),
+        );
+
+      // An inspect_fun that calls the implementation of each struct.
+      const customFun = Type.compiledFunction(
+        Type.atom("my_module"),
+        "-my_fun/0-fun-0-",
+        2,
+        0,
+        12345,
+        [],
+        (term, opts) => globalThis.Elixir_Inspect["inspect/2"](term, opts),
+      );
+
+      const assertErrorText = (text, before = "", after = "") => {
+        assert.isTrue(
+          text.startsWith(
+            `${before}#Inspect.Error<\n    got RuntimeError with message:\n\n      """\n      ${unportedMessage}.\n`,
+          ),
+          text,
+        );
+
+        assert.isTrue(
+          text.endsWith(
+            `  while inspecting:\n\n      %{__struct__: ${MODULE_4}, value: 1}\n>${after}`,
+          ),
+          text,
+        );
+      };
+
+      beforeEach(() => {
+        implementation = throwUnported;
+
+        stub = sinon
+          .stub(
+            globalThis[Interpreter.moduleJsName(`Elixir.Inspect.${MODULE_4}`)],
+            "inspect/2",
+          )
+          .callsFake(() => implementation());
+      });
+
+      afterEach(() => stub.restore());
+
+      it("prints an error with the JS error's message", () => {
+        assertErrorText(inspectWith(struct4));
+      });
+
+      it("prints the error inside a list", () => {
+        const term = Type.list([Type.integer(1), struct4, Type.integer(2)]);
+
+        assertErrorText(inspectWith(term), "[1, ", ", 2]");
+      });
+
+      it("prints the error with a custom inspect_fun", () => {
+        assertErrorText(inspectWith(struct4, {inspect_fun: customFun}));
+      });
+
+      it("prints the struct as a map inside the text of another error", () => {
+        const text = inspectWith(
+          module6Fixture("error", Type.atom("badarith"), struct4),
+        );
+
+        assert.include(text, "got ArithmeticError with message:");
+        assert.include(text, `nested: %{__struct__: ${MODULE_4}, value: 1}`);
+        assert.notInclude(text, unportedMessage);
+      });
+
+      it("passes through with safe: false", () => {
+        const error = new HologramInterpreterError("my message", {
+          isUnported: true,
+        });
+
+        implementation = () => {
+          throw error;
+        };
+
+        for (const opts of [{}, {inspect_fun: customFun}]) {
+          const thrown = catchThrown(() =>
+            inspectWith(Type.list([struct4]), {
+              safe: Type.boolean(false),
+              ...opts,
+            }),
+          );
+
+          assert.strictEqual(thrown, error);
+        }
+
+        assert.isUndefined(
+          ERTS.processDictionary.get(Type.atom("inspect_trap")),
+        );
+      });
+
+      it("passes through with safe: false when a nested struct throws another JS error", () => {
+        const errors = [
+          new HologramInterpreterError("my message", {isUnported: true}),
+          new TypeError("my fault"),
+        ];
+
+        const [error] = errors;
+
+        implementation = () => {
+          throw errors.shift();
+        };
+
+        const thrown = catchThrown(() =>
+          inspectWith(module4Fixture(struct4), {safe: Type.boolean(false)}),
+        );
+
+        assert.strictEqual(thrown, error);
+      });
+
+      it("another HologramInterpreterError passes through", () => {
+        const error = new HologramInterpreterError(
+          "my_fun/1 is not yet implemented in Hologram",
+        );
+
+        implementation = () => {
+          throw error;
+        };
+
+        assert.strictEqual(
+          catchThrown(() => inspectWith(struct4)),
+          error,
+        );
+      });
+
+      it("the errors of the ported functions that lack a case count", () => {
+        for (const fun of [
+          () =>
+            Erlang["match_spec_test/3"](
+              Type.list(),
+              Type.list(),
+              Type.atom("trace"),
+            ),
+          () => Erlang["system_info/1"](Type.atom("my_item")),
+          () => Erlang["term_to_binary/1"]({entity: "MyEntity"}),
+          () => Elixir_Exception["format_stacktrace/1"](Type.nil()),
+          () =>
+            Bitstring.decodeSegmentChunk(
+              Type.bitstringSegment(Type.variablePattern("a"), {type: "utf16"}),
+              Bitstring.fromBytes([0, 97]),
+            ),
+        ]) {
+          assert.isTrue(HologramInterpreterError.isUnported(catchThrown(fun)));
+        }
       });
     });
 

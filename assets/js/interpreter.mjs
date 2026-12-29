@@ -1935,7 +1935,7 @@ export default class Interpreter {
       `  * Check implementation status: https://hologram.page/reference/client-runtime\n` +
       `  * If the function is not marked 'in progress' and is critical for your project, you may request it here: https://github.com/bartblast/hologram/issues`;
 
-    throw new HologramInterpreterError(message);
+    throw new HologramInterpreterError(message, {isUnported: true});
   }
 
   // For compiled receive: called when no message matches and the process would have to wait for one

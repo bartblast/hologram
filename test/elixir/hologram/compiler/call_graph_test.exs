@@ -9321,7 +9321,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert ported_mfas -- manually_ported_elixir_mfas() == []
     end
 
-    # A port or the interpreter raises these by name, so no edge reaches the error modules and the
+    # Hand-written client code builds these by name, so no edge reaches the error modules and the
     # app's own code may never name them.
     test "includes the message functions of the errors raised by name", %{
       runtime_mfas: result
@@ -9331,6 +9331,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {Hologram.WriteBatchTooLargeError, :message, 1} in result
       assert {Hologram.MisuseError, :message, 1} in result
       assert {Hologram.WriteError, :message, 1} in result
+      assert {RuntimeError, :message, 1} in result
     end
 
     # The port of ErlangError.normalize/2 builds the exceptions by name and reads the formatters from

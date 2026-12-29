@@ -4,6 +4,7 @@ import {
   assert,
   boxedErrorMessage,
   clauseFunFixture,
+  defineInspectFixture,
   defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
@@ -543,6 +544,35 @@ describe("HologramBoxedError", () => {
         '%{__struct__: MyType, __exception__: true, message: "my message"} ' +
           "(message derivation failed: my fault)",
       );
+    });
+
+    it("prints structs as maps when an Inspect implementation faults", () => {
+      const undefineInspectFixture = defineInspectFixture({
+        implementations: {
+          "MyApp.Faulty": () => {
+            throw new TypeError("my fault");
+          },
+        },
+        structFields: {"MyApp.Faulty": ["a"]},
+      });
+
+      try {
+        const struct = Type.struct("MyApp.Faulty", [
+          [Type.atom("a"), Type.integer(1)],
+        ]);
+
+        // Normalized to a KeyError with the struct as its term.
+        const error = new HologramBoxedError(
+          Type.tuple([Type.atom("badkey"), Type.atom("b"), struct]),
+        );
+
+        assert.equal(
+          boxedErrorMessage(error),
+          "(error) {:badkey, :b, %{__struct__: MyApp.Faulty, a: 1}} (message derivation failed: my fault)",
+        );
+      } finally {
+        undefineInspectFixture();
+      }
     });
 
     it("derives the next error normally", () => {

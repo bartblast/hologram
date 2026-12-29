@@ -1205,6 +1205,9 @@ defmodule Hologram.Compiler.CallGraph do
       {MapSet, :__struct__, 0},
       {Range, :__struct__, 0},
       {Regex, :__struct__, 0},
+      # The inspector builds this by name for a JS error of an Inspect implementation, so no
+      # client-reachable code has to name it.
+      {RuntimeError, :message, 1},
       {:erlang, :error, 1},
       {:erlang, :float_to_binary, 2},
       {:lists, :keyfind, 3},

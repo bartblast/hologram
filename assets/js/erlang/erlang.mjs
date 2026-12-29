@@ -737,6 +737,7 @@ const Erlang = {
         default:
           throw new HologramInterpreterError(
             `encoding ${Interpreter.inspect(term)} in the external term format is not yet implemented in Hologram`,
+            {isUnported: true},
           );
       }
     };
@@ -8134,6 +8135,7 @@ const Erlang = {
 
       throw new HologramInterpreterError(
         "erlang:match_spec_test/3 with the trace dialect is not yet implemented in Hologram",
+        {isUnported: true},
       );
     }
 
@@ -9811,6 +9813,7 @@ const Erlang = {
 
       throw new HologramInterpreterError(
         `the ${Interpreter.inspect(item)} system info item is not yet implemented in Hologram`,
+        {isUnported: true},
       );
     }
 

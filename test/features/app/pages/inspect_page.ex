@@ -148,7 +148,9 @@ defmodule HologramFeatureTests.InspectPage do
   end
 
   def action(:raising_struct, _params, component) do
-    put_state(component, :result, inspect(%RaisingStruct{value: 1}))
+    opts = [custom_options: [sort_maps: true]]
+
+    put_state(component, :result, inspect(%RaisingStruct{value: 1}, opts))
   end
 
   def action(:server_query, _params, component) do

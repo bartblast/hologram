@@ -5,6 +5,7 @@ import Config from "./config.mjs";
 import ErlangTermPrinter from "./erlang_term_printer.mjs";
 import ERTS from "./erts.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
+import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import InspectAlgebra from "./inspect_algebra.mjs";
 import Interpreter from "./interpreter.mjs";
 import NodeTable from "./erts/node_table.mjs";
@@ -655,16 +656,23 @@ export default class Inspector {
 
   // Returns the document of an Inspect.Error for the error raised while the struct was printed, or
   // raises it when the safe option is off. While its text is built, the trap makes the structs in the
-  // struct that can't be printed either print as maps.
+  // struct that can't be printed either print as maps. A JS error that the boxed one stands for is
+  // thrown itself when the option is off, before the text is built, as building it can throw another.
   // Based on Inspect.Algebra.to_doc_with_opts/2
   // Deps: [Inspect.Error.exception/1]
-  static #errorDoc(error, struct, limit, options) {
+  static #errorDoc(error, jsError, struct, limit, options) {
     const trapKey = Type.atom(INSPECT_TRAP);
+    const opts = Inspector.#putLimit(limit, options);
+
+    const isSafe = Type.isTruthy(
+      Interpreter.dotOperator(opts, Type.atom("safe")),
+    );
+
+    if (!isSafe && jsError !== null) throw jsError;
 
     try {
       ERTS.processDictionary.put(trapKey, Type.boolean(true));
 
-      const opts = Inspector.#putLimit(limit, options);
       const stacktrace = Interpreter.boxStacktrace(error);
 
       const inspectError = Interpreter.applySync(
@@ -688,7 +696,7 @@ export default class Inspector {
         ]),
       );
 
-      if (Type.isFalsy(Interpreter.dotOperator(opts, Type.atom("safe")))) {
+      if (!isSafe) {
         Interpreter.rawRaise(Type.atom("error"), inspectError, error);
       }
 
@@ -736,6 +744,9 @@ export default class Inspector {
   // Whether the client has the Inspect implementation of the struct. It doesn't when only the
   // hand-written runtime built the struct, like an exception, and no script the page loaded names its
   // type. A page that calls only another function of the implementation has the module without inspect/2.
+  // Without protocol consolidation, impl_for/1 gives Inspect.Any for a type whose implementation isn't
+  // there, which can't be told from a type that has none. Such a struct prints as %Date{...}, with the
+  // same fields as the map of a consolidated build.
   // Deps: [Inspect.impl_for/1]
   static #isImplLoaded(struct) {
     const impl = Elixir_Inspect["impl_for/1"](struct);
@@ -745,7 +756,9 @@ export default class Inspector {
   }
 
   // Whether the error is the one of calling inspect/2 of the struct's Inspect implementation when the
-  // client doesn't have it.
+  // client doesn't have it. Without protocol consolidation there's no such error when the whole
+  // module is missing, as Inspect.inspect/2 calls Inspect.Any for the struct then (see
+  // #isImplLoaded()).
   // Deps: [Inspect.impl_for/1]
   static #isImplMissing(error, struct) {
     const {struct: exception} = error;
@@ -1485,25 +1498,35 @@ export default class Inspector {
 
   // Returns the generator that gives what printStruct returns for a struct, or, when that raises, the
   // document of an Inspect.Error, or of the struct as a map when that happens inside the text of
-  // another Inspect.Error. A throw, an exit and a JS error pass through. With a custom inspect_fun, which
-  // can call an implementation the client doesn't have, such a struct is printed as a map too. But when
-  // the fun gives Inspect.inspect/2 another struct than the one it got, the Inspect.Error can name the
-  // implementation of that struct.
+  // another Inspect.Error. The JS error of a function the client doesn't have counts as a RuntimeError
+  // with its message. A throw, an exit and any other JS error pass through. With a custom
+  // inspect_fun, which can call an implementation the client doesn't have, such a struct is printed as
+  // a map too. But when the fun gives Inspect.inspect/2 another struct than the one it got, the
+  // Inspect.Error can name the implementation of that struct.
   // Based on Inspect.Algebra.to_doc_with_opts/2
   static *#rescuedDoc(struct, limit, options, printStruct) {
     const previous = HologramBoxedError.deferring;
     let error;
+    let jsError = null;
 
     HologramBoxedError.deferring = true;
 
     try {
       return printStruct();
     } catch (thrown) {
-      if (!HologramBoxedError.isError(thrown)) {
+      if (HologramInterpreterError.isUnported(thrown)) {
+        jsError = thrown;
+
+        error = HologramBoxedError.underived(
+          Type.errorStruct("RuntimeError", thrown.message),
+        );
+      } else if (HologramBoxedError.isError(thrown)) {
+        error = thrown;
+      } else {
         throw HologramBoxedError.settle(thrown, previous);
       }
 
-      error = Interpreter.catchError(thrown);
+      Interpreter.catchError(error);
     } finally {
       HologramBoxedError.deferring = previous;
     }
@@ -1513,7 +1536,7 @@ export default class Inspector {
     return (trap !== undefined && Type.isTruthy(trap)) ||
       (options.customFun !== null && Inspector.#isImplMissing(error, struct))
       ? yield* Inspector.#plainMapDoc(struct, limit, options)
-      : Inspector.#errorDoc(error, struct, limit, options);
+      : Inspector.#errorDoc(error, jsError, struct, limit, options);
   }
 
   // Puts back the value the trap had before the current process went on to print a term.
