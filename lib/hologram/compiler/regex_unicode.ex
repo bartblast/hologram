@@ -203,6 +203,12 @@ defmodule Hologram.Compiler.RegexUnicode do
         }
 
   @doc """
+  Returns the name of each bidi class, like `bidiAL`. The running PCRE2 may not know some of them.
+  """
+  @spec bidi_class_names() :: [String.t()]
+  def bidi_class_names, do: @bidi_classes
+
+  @doc """
   Builds the Unicode data of the PCRE2 the running `:re` uses. It runs over a thousand scans of
   every code point, which takes several seconds, and longer on a machine with few cores.
   """

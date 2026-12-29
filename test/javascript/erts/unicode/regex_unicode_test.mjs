@@ -1,9 +1,17 @@
 "use strict";
 
 import {assert} from "../../support/helpers.mjs";
-import {runsLiteral} from "../../support/unicode_runs.mjs";
+
+import {
+  coveringRunsLiteral,
+  numbersText,
+  runsLiteral,
+} from "../../support/unicode_runs.mjs";
 
 import RegexUnicode from "../../../../assets/js/erts/unicode/regex_unicode.mjs";
+
+const PROPERTIES = ["Lu", "Ll", "Cn", "Nope"];
+const SCRIPTS = ["Latn", "Nope"];
 
 const nothing = runsLiteral([]);
 
@@ -11,8 +19,8 @@ function build(regex, unassigned = nothing) {
   return new RegexUnicode({
     unassigned,
     regex: {
-      names: "Lu Ll Cn sc=Nope",
-      runs: nothing,
+      ...listed([]),
+      bidi: coveringRunsLiteral([[0x110000, "L"]]),
       unassignedProperties: "Cn",
       whole: {},
       ...regex,
@@ -20,174 +28,310 @@ function build(regex, unassigned = nothing) {
   });
 }
 
-// A and B are Lu, C has no property, and D is Ll and Nope.
-const runs = runsLiteral([
-  [0x41, 0x42, "0"],
-  [0x43, 0x43, ""],
-  [0x44, 0x44, "1,3"],
-]);
+// Returns the listed and groups fields for the given sorted runs, each as its first code point, its
+// last one and the names of its properties.
+function listed(runs) {
+  const names = [
+    PROPERTIES,
+    ["sc", "scx"].flatMap((prefix) =>
+      SCRIPTS.map((script) => `${prefix}=${script}`),
+    ),
+  ];
+
+  const [properties, scripts] = names.map((groupNames) =>
+    coveringRunsLiteral(
+      runs.map(([first, last, runNames]) => [
+        last - first + 1,
+        gapsText(groupNames, runNames),
+      ]),
+    ),
+  );
+
+  return {
+    groups: [
+      {names: PROPERTIES.join(" "), runs: properties},
+      {names: SCRIPTS.join(" "), runs: scripts},
+    ],
+    listed: runsLiteral(runs.map(([first, last]) => [first, last, ""])),
+  };
+}
+
+function gapsText(groupNames, runNames) {
+  const indexes = groupNames.flatMap((name, index) =>
+    runNames.includes(name) ? [index] : [],
+  );
+
+  return numbersText(
+    indexes.map((index, i) => (i === 0 ? index : index - indexes[i - 1] - 1)),
+  );
+}
 
 describe("RegexUnicode", () => {
-  describe("differences()", () => {
-    it("has the listed characters with the property in added and the others in removed", () => {
-      const unicode = build({runs});
-
-      assert.deepStrictEqual(unicode.differences("Lu"), {
-        isInBrowser: true,
-        added: [[0x41, 0x42]],
-        removed: [[0x43, 0x44]],
-        unassigned: false,
-      });
-
-      assert.deepStrictEqual(unicode.differences("Ll"), {
-        isInBrowser: true,
-        added: [[0x44, 0x44]],
-        removed: [[0x41, 0x43]],
-        unassigned: false,
-      });
-    });
-
-    it("doesn't join ranges with other characters between them", () => {
-      const unicode = build({
-        runs: runsLiteral([
-          [0x41, 0x42, "0"],
-          [0x44, 0x45, "0,1"],
-          [0x46, 0x46, "0"],
+  describe("charSet()", () => {
+    it("has only the browser's property without anything different", () => {
+      const unicode = build(
+        listed([
+          [0x41, 0x42, ["Lu", "sc=Latn", "scx=Latn"]],
+          [0x61, 0x61, ["Ll", "sc=Latn", "scx=Latn"]],
         ]),
-      });
+      );
 
-      assert.deepStrictEqual(unicode.differences("Lu").added, [
-        [0x41, 0x42],
-        [0x44, 0x46],
+      for (const property of ["Lu", "Ll", "sc=Latn", "scx=Latn"]) {
+        assert.deepStrictEqual(unicode.charSet([property]), {
+          content: `\\p{${property}}`,
+          removed: "",
+        });
+      }
+    });
+
+    it("adds the listed characters that only the server gives the property", () => {
+      const unicode = build(
+        listed([
+          [0x30, 0x32, ["Lu"]],
+          [0x33, 0x33, ["Ll", "Lu"]],
+          [0x35, 0x35, ["Lu"]],
+          [0x36, 0x36, []],
+          [0x1f600, 0x1f600, ["Lu"]],
+        ]),
+      );
+
+      assert.deepStrictEqual(unicode.charSet(["Lu"]), {
+        content: "\\p{Lu}\\u{30}-\\u{33}\\u{35}\\u{1f600}",
+        removed: "",
+      });
+    });
+
+    it("removes the listed characters that only the browser gives the property", () => {
+      const unicode = build(
+        listed([
+          [0x41, 0x42, ["Lu"]],
+          [0x43, 0x44, []],
+          [0x46, 0x46, ["Ll"]],
+        ]),
+      );
+
+      assert.deepStrictEqual(unicode.charSet(["Lu"]), {
+        content: "\\p{Lu}",
+        removed: "\\u{43}-\\u{44}\\u{46}",
+      });
+    });
+
+    it("tells the scripts of a character from its script extensions", () => {
+      const unicode = build(
+        listed([
+          [0x30, 0x30, ["sc=Latn"]],
+          [0x31, 0x31, ["scx=Latn"]],
+        ]),
+      );
+
+      assert.equal(unicode.charSet(["sc=Latn"]).content, "\\p{sc=Latn}\\u{30}");
+
+      assert.equal(
+        unicode.charSet(["scx=Latn"]).content,
+        "\\p{scx=Latn}\\u{31}",
+      );
+    });
+
+    it("removes the characters only the browser has assigned", () => {
+      // E, F and G are assigned in the browser, U+0378 isn't.
+      const unassigned = runsLiteral([
+        [0x45, 0x47, ""],
+        [0x378, 0x378, ""],
       ]);
-    });
 
-    it("has nothing to add or remove without listed characters", () => {
-      assert.deepStrictEqual(build({}).differences("Lu"), {
-        isInBrowser: true,
-        added: [],
-        removed: [],
-        unassigned: false,
+      const unicode = build({}, unassigned);
+
+      assert.deepStrictEqual(unicode.charSet(["Lu"]), {
+        content: "\\p{Lu}",
+        removed: "\\u{45}-\\u{47}",
+      });
+
+      assert.deepStrictEqual(unicode.charSet(["Ll"]), {
+        content: "\\p{Ll}",
+        removed: "",
       });
     });
 
-    it("tells that the unassigned characters have the property", () => {
-      assert.isTrue(build({}).differences("Cn").unassigned);
-    });
+    it("adds the characters only the browser has assigned to a property of unassigned ones", () => {
+      const unassigned = runsLiteral([
+        [0x45, 0x47, ""],
+        [0x378, 0x378, ""],
+      ]);
 
-    it("tells that the browser doesn't know the property", () => {
-      assert.deepStrictEqual(build({runs}).differences("sc=Nope"), {
-        isInBrowser: false,
-        added: [[0x44, 0x44]],
-        removed: [[0x41, 0x43]],
-        unassigned: false,
+      assert.deepStrictEqual(build({}, unassigned).charSet(["Cn"]), {
+        content: "\\p{Cn}\\u{45}-\\u{47}",
+        removed: "",
       });
     });
 
-    it("has all the characters of a whole property in added", () => {
+    it("counts in the unassigned characters only the regex literal has", () => {
+      const unicode = build(
+        {unassigned: runsLiteral([[0x41, 0x41, ""]])},
+        runsLiteral([[0x43, 0x43, ""]]),
+      );
+
+      assert.equal(unicode.charSet(["Lu"]).removed, "\\u{41}\\u{43}");
+    });
+
+    it("answers from the list for a listed character that's unassigned", () => {
+      const unicode = build(
+        listed([[0x45, 0x45, ["Lu"]]]),
+        runsLiteral([[0x45, 0x46, ""]]),
+      );
+
+      assert.equal(unicode.charSet(["Lu"]).removed, "\\u{46}");
+    });
+
+    it("has only the listed characters for a property the browser doesn't know", () => {
+      const unicode = build(
+        listed([
+          [0x41, 0x42, ["Nope", "sc=Nope"]],
+          [0x43, 0x43, []],
+          [0x44, 0x44, ["Nope"]],
+        ]),
+        runsLiteral([[0x46, 0x46, ""]]),
+      );
+
+      assert.deepStrictEqual(unicode.charSet(["Nope"]), {
+        content: "\\u{41}-\\u{42}\\u{44}",
+        removed: "",
+      });
+
+      assert.deepStrictEqual(unicode.charSet(["sc=Nope"]), {
+        content: "\\u{41}-\\u{42}",
+        removed: "",
+      });
+    });
+
+    it("is empty for a property the browser doesn't know without characters", () => {
+      assert.deepStrictEqual(build({}).charSet(["Nope"]), {
+        content: "",
+        removed: "",
+      });
+    });
+
+    it("has all unassigned characters when the browser doesn't know their property", () => {
+      const unicode = build(
+        {
+          ...listed([[0x46, 0x46, []]]),
+          unassignedProperties: "Cn Nope",
+        },
+        runsLiteral([
+          [0x45, 0x47, ""],
+          [0x50000, 0x5ffff, ""],
+        ]),
+      );
+
+      assert.deepStrictEqual(unicode.charSet(["Nope"]), {
+        content: "\\u{45}\\u{47}\\u{50000}-\\u{5ffff}",
+        removed: "",
+      });
+    });
+
+    it("has all the characters of a whole property, without asking the browser", () => {
       const unicode = build({
-        runs,
         whole: {
-          InCB: runsLiteral([
+          Lt: runsLiteral([
             [0x42, 0x43, ""],
             [0x60, 0x60, ""],
           ]),
         },
       });
 
-      assert.deepStrictEqual(unicode.differences("InCB"), {
-        isInBrowser: false,
-        added: [
-          [0x42, 0x43],
-          [0x60, 0x60],
-        ],
-        removed: [],
-        unassigned: false,
+      assert.deepStrictEqual(unicode.charSet(["Lt"]), {
+        content: "\\u{42}-\\u{43}\\u{60}",
+        removed: "",
       });
     });
 
-    it("doesn't count on the browser for a whole property it knows", () => {
+    it("has all the characters of a bidi class", () => {
       const unicode = build({
-        names: "Ll Cn",
-        whole: {Lu: runsLiteral([[0x41, 0x41, ""]])},
+        bidi: coveringRunsLiteral([
+          [0x30, "L"],
+          [0x0a, "EN"],
+          [0x01, "L"],
+          [0x10ffc5, "ON"],
+        ]),
       });
 
-      assert.deepStrictEqual(unicode.differences("Lu"), {
-        isInBrowser: false,
-        added: [[0x41, 0x41]],
-        removed: [],
-        unassigned: false,
+      assert.deepStrictEqual(unicode.charSet(["bidiL"]), {
+        content: "\\u{0}-\\u{2f}\\u{3a}",
+        removed: "",
       });
 
-      assert.isFalse(unicode.matches("Lu", 0x42));
+      assert.deepStrictEqual(unicode.charSet(["bidiEN"]), {
+        content: "\\u{30}-\\u{39}",
+        removed: "",
+      });
+
+      assert.deepStrictEqual(unicode.charSet(["bidiON"]), {
+        content: "\\u{3b}-\\u{10ffff}",
+        removed: "",
+      });
+    });
+
+    it("has the characters with any of many properties", () => {
+      const unicode = build(
+        listed([
+          // The browser has a for Ll, and the server for Lu.
+          [0x30, 0x30, ["Ll"]],
+          [0x41, 0x41, []],
+          [0x61, 0x61, ["Lu"]],
+          [0x62, 0x62, []],
+        ]),
+        runsLiteral([[0x45, 0x45, ""]]),
+      );
+
+      assert.deepStrictEqual(unicode.charSet(["Lu", "Ll"]), {
+        content: "\\p{Lu}\\p{Ll}\\u{30}",
+        removed: "\\u{41}\\u{62}\\u{45}",
+      });
+    });
+
+    it("keeps the unassigned characters when one of many properties has them", () => {
+      const unicode = build({}, runsLiteral([[0x45, 0x46, ""]]));
+
+      assert.deepStrictEqual(unicode.charSet(["Lu", "Cn"]), {
+        content: "\\p{Lu}\\p{Cn}",
+        removed: "",
+      });
+    });
+
+    it("doesn't remove the characters of a whole property among many", () => {
+      const unicode = build({
+        ...listed([[0x41, 0x43, []]]),
+        whole: {InCB: runsLiteral([[0x42, 0x42, ""]])},
+      });
+
+      assert.deepStrictEqual(unicode.charSet(["Lu", "InCB"]), {
+        content: "\\p{Lu}\\u{42}",
+        removed: "\\u{41}\\u{43}",
+      });
+    });
+
+    it("compares with the browser once for each list of properties", () => {
+      const unicode = build({});
+
+      assert.strictEqual(
+        unicode.charSet(["Lu", "Ll"]),
+        unicode.charSet(["Lu", "Ll"]),
+      );
+
+      assert.notStrictEqual(
+        unicode.charSet(["Lu", "Ll"]),
+        unicode.charSet(["Lu"]),
+      );
     });
 
     it("raises an error for an unknown property", () => {
-      assert.throws(
-        () => build({}).differences("Nd"),
-        "unknown regex property: Nd",
-      );
-    });
-  });
+      const unicode = build({});
 
-  describe("matches()", () => {
-    it("gives the browser's answer for a character that isn't listed", () => {
-      const unicode = build({runs}, runsLiteral([[0x46, 0x46, ""]]));
-
-      assert.isTrue(unicode.matches("Lu", 0x45));
-      assert.isFalse(unicode.matches("Ll", 0x45));
-      assert.isTrue(unicode.matches("Lu", 0x10400));
-      assert.isFalse(unicode.matches("Lu", 0x10428));
-    });
-
-    it("gives the answer of unassigned characters before the browser's", () => {
-      const unicode = build({}, runsLiteral([[0x46, 0x46, ""]]));
-
-      assert.isFalse(unicode.matches("Lu", 0x46));
-      assert.isTrue(unicode.matches("Cn", 0x46));
-    });
-
-    it("gives the answer of unassigned characters for the ones only the regex literal has", () => {
-      const unicode = build({unassigned: runsLiteral([[0x46, 0x46, ""]])});
-
-      assert.isFalse(unicode.matches("Lu", 0x46));
-      assert.isTrue(unicode.matches("Cn", 0x46));
-    });
-
-    it("gives the listed character's answer first", () => {
-      const unicode = build({runs}, runsLiteral([[0x41, 0x44, ""]]));
-
-      assert.isTrue(unicode.matches("Lu", 0x42));
-      assert.isFalse(unicode.matches("Lu", 0x43));
-      assert.isFalse(unicode.matches("Cn", 0x43));
-      assert.isFalse(unicode.matches("Lu", 0x44));
-      assert.isTrue(unicode.matches("Ll", 0x44));
-    });
-
-    it("has only the listed characters for a property the browser doesn't know", () => {
-      const unicode = build({runs});
-
-      assert.isTrue(unicode.matches("sc=Nope", 0x44));
-      assert.isFalse(unicode.matches("sc=Nope", 0x43));
-      assert.isFalse(unicode.matches("sc=Nope", 0x45));
-    });
-
-    it("gives the answer of a whole property before the listed character's", () => {
-      const unicode = build({
-        runs,
-        whole: {InCB: runsLiteral([[0x42, 0x43, ""]])},
-      });
-
-      assert.isFalse(unicode.matches("InCB", 0x41));
-      assert.isTrue(unicode.matches("InCB", 0x42));
-      assert.isFalse(unicode.matches("InCB", 0x44));
-    });
-
-    it("raises an error for an unknown property", () => {
-      assert.throws(
-        () => build({}).matches("Nd", 0x30),
-        "unknown regex property: Nd",
-      );
+      for (const property of ["Nd", "sc=Grek", "Latn", "bidiAL", "toString"]) {
+        assert.throws(
+          () => unicode.charSet([property]),
+          `unknown regex property: ${property}`,
+        );
+      }
     });
   });
 
@@ -214,27 +358,23 @@ describe("RegexUnicode", () => {
     });
 
     it("leaves out the listed characters", () => {
-      const listed = [
-        [0x05, 0x10, ""],
-        [0x13, 0x14, ""],
-        [0x16, 0x16, ""],
-        [0x1f, 0x31, ""],
-        [0x40, 0x41, ""],
-        [0x50, 0x50, ""],
-      ];
-
-      const unassigned = [
-        [0x10, 0x18, ""],
-        [0x20, 0x20, ""],
-        [0x30, 0x38, ""],
-        [0x40, 0x41, ""],
-        [0x48, 0x49, ""],
-        [0x4f, 0x50, ""],
-      ];
-
       const unicode = build(
-        {runs: runsLiteral(listed)},
-        runsLiteral(unassigned),
+        listed([
+          [0x05, 0x10, []],
+          [0x13, 0x14, []],
+          [0x16, 0x16, []],
+          [0x1f, 0x31, []],
+          [0x40, 0x41, []],
+          [0x50, 0x50, []],
+        ]),
+        runsLiteral([
+          [0x10, 0x18, ""],
+          [0x20, 0x20, ""],
+          [0x30, 0x38, ""],
+          [0x40, 0x41, ""],
+          [0x48, 0x49, ""],
+          [0x4f, 0x50, ""],
+        ]),
       );
 
       assert.deepStrictEqual(unicode.unassignedRanges(), [
@@ -248,7 +388,9 @@ describe("RegexUnicode", () => {
     });
 
     it("is empty without unassigned characters", () => {
-      assert.deepStrictEqual(build({runs}).unassignedRanges(), []);
+      const unicode = build(listed([[0x41, 0x41, ["Lu"]]]));
+
+      assert.deepStrictEqual(unicode.unassignedRanges(), []);
     });
   });
 });

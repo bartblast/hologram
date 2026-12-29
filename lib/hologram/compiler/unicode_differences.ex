@@ -250,20 +250,21 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   """
   @spec regex_literal(ranges, ranges) :: String.t()
   def regex_literal(unassigned, listed) do
-    listed_sets =
-      RegexUnicode.property_sets(listed, RegexUnicode.property_names() -- @whole_properties)
+    {listed_script_sets, listed_property_sets} =
+      listed
+      |> RegexUnicode.property_sets(RegexUnicode.property_names() -- @whole_properties)
+      |> Enum.split_with(fn {name, _set} -> String.contains?(name, "=") end)
 
-    names = Enum.map_join(listed_sets, " ", fn {name, _set} -> name end)
+    # The names have all the sc= ones first and then the scx= ones, in the same order.
+    scripts = for {"sc=" <> script, _set} <- listed_script_sets, do: script
 
-    runs =
-      listed_sets
-      |> property_runs(listed)
-      |> UnicodeRuns.literal()
+    {bidi_sets, whole_sets} =
+      [{0, @max_code_point}]
+      |> RegexUnicode.property_sets(RegexUnicode.bidi_class_names() ++ @whole_properties)
+      |> Enum.split_with(fn {name, _set} -> String.starts_with?(name, "bidi") end)
 
     whole_fields =
-      [{0, @max_code_point}]
-      |> RegexUnicode.property_sets(@whole_properties)
-      |> Enum.map_join(",", fn {name, set} -> "#{name}:#{unassigned_literal(set)}" end)
+      Enum.map_join(whole_sets, ",", fn {name, set} -> "#{name}:#{unassigned_literal(set)}" end)
 
     regex_unassigned = RegexUnicode.unassigned()
 
@@ -272,10 +273,20 @@ defmodule Hologram.Compiler.UnicodeDifferences do
       |> unassigned_properties(listed)
       |> Enum.join(" ")
 
+    groups = [
+      group_literal(
+        Enum.map(listed_property_sets, fn {name, _set} -> name end),
+        listed_property_sets,
+        listed
+      ),
+      group_literal(scripts, listed_script_sets, listed)
+    ]
+
     fields =
       [
-        ~s'names:"#{names}"',
-        "runs:#{runs}",
+        "bidi:#{bidi_literal(bidi_sets)}",
+        "groups:[#{Enum.join(groups, ",")}]",
+        "listed:#{unassigned_literal(listed)}",
         ~s'unassignedProperties:"#{unassigned_properties}"',
         "whole:{#{whole_fields}}"
       ] ++ own_unassigned_fields(regex_unassigned, unassigned)
@@ -405,6 +416,18 @@ defmodule Hologram.Compiler.UnicodeDifferences do
 
   defp answer_text(word, _code_point), do: word
 
+  # Every character has exactly one bidi class.
+  defp bidi_literal(sets) do
+    runs =
+      for {"bidi" <> class, set} <- sets,
+          {first, last} <- set,
+          do: {first, last, class}
+
+    runs
+    |> Enum.sort()
+    |> UnicodeRuns.covering_literal()
+  end
+
   defp categories_literal(categories) do
     items =
       categories
@@ -473,6 +496,23 @@ defmodule Hologram.Compiler.UnicodeDifferences do
     "#{major}.#{minor}"
   end
 
+  defp group_literal(names, sets, listed) do
+    runs =
+      sets
+      |> property_runs(listed)
+      |> UnicodeRuns.covering_literal()
+
+    ~s'{names:"#{Enum.join(names, " ")}",runs:#{runs}}'
+  end
+
+  # The number text of the gaps between the given sorted indexes.
+  defp index_gaps(indexes) do
+    {gaps, _next_index} =
+      Enum.map_reduce(indexes, 0, fn index, next_index -> {index - next_index, index + 1} end)
+
+    UnicodeRuns.numbers(gaps)
+  end
+
   defp major_minor(version), do: {elem(version, 0), elem(version, 1)}
 
   # The characters unassigned in one source only, whose unassigned characters are given first.
@@ -517,7 +557,8 @@ defmodule Hologram.Compiler.UnicodeDifferences do
     {String.to_integer(major), String.to_integer(minor)}
   end
 
-  # A run for each listed character, with the indexes of its properties. The literal merges them.
+  # A run for each listed character, at its position among them, with the indexes of the sets it's
+  # in. The literal merges them.
   defp property_runs(sets, listed) do
     indexes_by_code_point =
       for {{_name, set}, index} <- Enum.with_index(sets),
@@ -527,14 +568,16 @@ defmodule Hologram.Compiler.UnicodeDifferences do
         indexes -> Map.update(indexes, code_point, [index], &[index | &1])
       end
 
-    for {first, last} <- listed, code_point <- first..last do
+    code_points = for {first, last} <- listed, code_point <- first..last, do: code_point
+
+    for {code_point, position} <- Enum.with_index(code_points) do
       text =
         indexes_by_code_point
         |> Map.get(code_point, [])
         |> Enum.reverse()
-        |> Enum.join(",")
+        |> index_gaps()
 
-      {code_point, code_point, text}
+      {position, position, text}
     end
   end
 

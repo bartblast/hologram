@@ -55,6 +55,13 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     end
   end
 
+  # The names and the runs of each group of a regex literal.
+  defp regex_groups(literal) do
+    for [_match, names, runs] <- Regex.scan(~r/\{names:"([^"]*)",runs:("[^"]*")\}/, literal) do
+      {String.split(names, " "), runs}
+    end
+  end
+
   # The functions below make the texts tokenize.mjs describes.
 
   defp code_points_text(input, input, _code_point), do: ""
@@ -380,9 +387,11 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     test "give the server's answer about every regex property for every character", %{
       tmp_dir: tmp_dir
     } do
+      names = RegexUnicode.property_names() ++ RegexUnicode.bidi_class_names()
+
       regex_json =
         [{0, @max_code_point}]
-        |> RegexUnicode.property_sets()
+        |> RegexUnicode.property_sets(names)
         |> Map.new(fn {name, set} -> {name, Enum.map(set, &Tuple.to_list/1)} end)
         |> Jason.encode!()
 
@@ -547,13 +556,17 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
   end
 
   describe "regex_literal/2" do
-    test "has every property a supported browser has in names, and the others whole" do
+    test "has every property a supported browser has in groups, and the others whole" do
       literal = regex_literal(RegexUnicode.unassigned(), [])
+      [{property_names, _property_runs}, {script_names, _script_runs}] = regex_groups(literal)
 
-      [_match, names_text] = Regex.run(~r/^\{names:"([^"]*)",/, literal)
-      names = String.split(names_text, " ")
+      names =
+        property_names ++
+          Enum.map(script_names, &"sc=#{&1}") ++ Enum.map(script_names, &"scx=#{&1}")
 
       known_names = for {name, _set} <- RegexUnicode.property_sets([]), do: name
+
+      assert names -- known_names == []
 
       assert known_names -- names ==
                ~w(Gr_Link ID_Compat_Math_Continue ID_Compat_Math_Start IDSU InCB MCM PCM)
@@ -564,27 +577,54 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       assert literal =~ ",IDSU:#{runs},"
     end
 
-    test "has the indexes of the properties of each listed character" do
+    test "has the listed characters and the indexes of the properties of each" do
       listed = [{?A, ?C}, {?a, ?a}]
       literal = regex_literal(RegexUnicode.unassigned(), listed)
 
-      [_match, names_text] = Regex.run(~r/^\{names:"([^"]*)",/, literal)
-      names = String.split(names_text, " ")
+      assert literal =~ ",listed:#{UnicodeRuns.literal([{?A, ?C, ""}, {?a, ?a, ""}])},"
 
-      indexes = fn code_point ->
-        names
-        |> Enum.with_index()
-        |> Enum.filter(fn {name, _index} ->
-          "\\p{#{name}}"
-          |> Regex.compile!("u")
-          |> Regex.match?(<<code_point>>)
-        end)
-        |> Enum.map_join(",", fn {_name, index} -> index end)
+      [{property_names, property_runs}, {script_names, script_runs}] = regex_groups(literal)
+
+      gaps = fn code_point ->
+        {gaps, _next_index} =
+          property_names
+          |> Enum.with_index()
+          |> Enum.filter(fn {name, _index} ->
+            "\\p{#{name}}"
+            |> Regex.compile!("u")
+            |> Regex.match?(<<code_point>>)
+          end)
+          |> Enum.map_reduce(0, fn {_name, index}, next_index ->
+            {index - next_index, index + 1}
+          end)
+
+        UnicodeRuns.numbers(gaps)
       end
 
-      runs = UnicodeRuns.literal([{?A, ?C, indexes.(?A)}, {?a, ?a, indexes.(?a)}])
+      # The runs are over the positions of the listed characters.
+      assert property_runs == UnicodeRuns.covering_literal([{0, 2, gaps.(?A)}, {3, 3, gaps.(?a)}])
 
-      assert literal =~ ",runs:#{runs},"
+      latin = Enum.find_index(script_names, &(&1 == "Latn"))
+      script_gaps = UnicodeRuns.numbers([latin, length(script_names) - 1])
+
+      assert script_runs == UnicodeRuns.covering_literal([{0, 3, script_gaps}])
+    end
+
+    test "has the bidi class of every character" do
+      [_match, bidi] =
+        Regex.run(~r/^\{bidi:("[^"]*"),/, regex_literal(RegexUnicode.unassigned(), []))
+
+      sets =
+        RegexUnicode.property_sets([{0, @max_code_point}], RegexUnicode.bidi_class_names())
+
+      assert length(sets) == 23
+
+      runs = for {"bidi" <> class, set} <- sets, {first, last} <- set, do: {first, last, class}
+
+      assert bidi ==
+               runs
+               |> Enum.sort()
+               |> UnicodeRuns.covering_literal()
     end
 
     test "has the properties of an unassigned character that isn't listed" do

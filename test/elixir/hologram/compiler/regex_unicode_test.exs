@@ -372,6 +372,12 @@ defmodule Hologram.Compiler.RegexUnicodeTest do
     end
   end
 
+  test "bidi_class_names/0", %{data: data} do
+    keys = MapSet.new(bidi_class_names(), &String.downcase/1)
+
+    assert keys == MapSet.new(data.groups.bidi_classes.names, fn {key, _index} -> key end)
+  end
+
   describe "names_literal/0" do
     test "has the names by their first spellings and the prefixes" do
       literal = names_literal()
