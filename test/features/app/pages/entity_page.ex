@@ -33,6 +33,7 @@ defmodule HologramFeatureTests.EntityPage do
       <button $click={action: :refuse_relationship_assignment}> Assign a relationship </button>
       <button $click={action: :validate_changes}> Check a range </button>
       <button $click={action: :validate_format}> Check a pattern </button>
+      <button $click={action: :validate_format_property}> Check a property </button>
       <button $click={action: :validate_struct}> Check a whole struct </button>
       <button $click={action: :validate_valid}> Accept good changes </button>
     </p>
@@ -78,6 +79,15 @@ defmodule HologramFeatureTests.EntityPage do
       Entity.validate(Review, %{author_email: "nope"})
 
     put_state(component, :result, "format_#{regex.source}")
+  end
+
+  def action(:validate_format_property, _params, component) do
+    valid_result = Entity.validate(Review, author_name: "Zoë", rating: 3)
+
+    {:error, %{author_name: [{:format, _regex}]}} =
+      Entity.validate(Review, %{author_name: "Zoë1"})
+
+    put_state(component, :result, "property_#{inspect(valid_result)}")
   end
 
   def action(:validate_struct, _params, component) do

@@ -24,6 +24,8 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Compiler.JsCode
   alias Hologram.Compiler.LibraryIR
   alias Hologram.Compiler.PausableFunctions
+  alias Hologram.Compiler.RegexUnicode
+  alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Derived
@@ -6937,11 +6939,24 @@ defmodule Hologram.CompilerTest do
 
       compiler_bundle_info = %{bundle_name: "chunk", digest: "DDDDDDDD", entry_name: "d0d0d0d0"}
       engine_bundle_info = %{bundle_name: "chunk", digest: "EEEEEEEE", entry_name: "e0e0e0e0"}
+      unicode_bundle_info = %{bundle_name: "chunk", digest: "UUUUUUUU", entry_name: "a0a0a0a0"}
+
+      used_unicode_bundle_info = %{
+        bundle_name: "chunk",
+        digest: "VVVVVVVV",
+        entry_name: "b0b0b0b0"
+      }
 
       bundle_infos_with_regex =
         Map.merge(bundle_infos_by_signature, %{
           MapSet.new([:regex_compiler]) => compiler_bundle_info,
           MapSet.new([:regex_engine]) => engine_bundle_info
+        })
+
+      bundle_infos_with_unicode =
+        Map.merge(bundle_infos_with_regex, %{
+          MapSet.new([:regex_unicode]) => unicode_bundle_info,
+          MapSet.new([:regex_used_unicode]) => used_unicode_bundle_info
         })
 
       bundle_infos_with_runtime_atoms =
@@ -6958,6 +6973,7 @@ defmodule Hologram.CompilerTest do
         bundle_infos_by_signature: bundle_infos_by_signature,
         bundle_infos_with_regex: bundle_infos_with_regex,
         bundle_infos_with_runtime_atoms: bundle_infos_with_runtime_atoms,
+        bundle_infos_with_unicode: bundle_infos_with_unicode,
         opts: [build_dir: build_dir]
       ]
     end
@@ -7180,6 +7196,113 @@ defmodule Hologram.CompilerTest do
       assert PLT.get(plt, {:type, DateTime}) == {:ok, ["BBBBBBBB", "EEEEEEEE"]}
       assert PLT.get(plt, {:type, Time}) == {:ok, ["CCCCCCCC", "DDDDDDDD", "EEEEEEEE"]}
       assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC", "DDDDDDDD", "EEEEEEEE"]}
+    end
+
+    test "gives a page all the regex Unicode data with the compiler, and the used one with only the engine",
+         %{
+           bundle_infos_with_unicode: bundle_infos_with_unicode,
+           opts: opts
+         } do
+      chunk_types_by_page = %{
+        MyPage1 => [:regex_compiler, :regex_engine],
+        MyPage2 => [:regex_engine],
+        MyPage3 => [Time]
+      }
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos_with_unicode, chunk_types_by_page, [], opts)
+
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["DDDDDDDD", "EEEEEEEE", "UUUUUUUU"]}
+      assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["EEEEEEEE", "VVVVVVVV"]}
+      assert PLT.get(plt, {:page, MyPage3}) == {:ok, ["CCCCCCCC"]}
+    end
+
+    # As when only a format: needs the engine.
+    test "gives every page the used regex Unicode data when the engine is a shared type", %{
+      bundle_infos_with_unicode: bundle_infos_with_unicode,
+      opts: opts
+    } do
+      {plt, _dump_path} =
+        build_chunk_registry_plt(
+          bundle_infos_with_unicode,
+          %{MyPage1 => []},
+          [:regex_engine],
+          opts
+        )
+
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["EEEEEEEE", "VVVVVVVV"]}
+    end
+
+    test "gives a page with only the engine all the regex Unicode data when a shared type has the compiler",
+         %{
+           bundle_infos_with_unicode: bundle_infos_with_unicode,
+           opts: opts
+         } do
+      opts =
+        Keyword.put(opts, :pattern_making_types, %{Time => [:regex_compiler, :regex_engine]})
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(
+          bundle_infos_with_unicode,
+          %{MyPage1 => [:regex_engine]},
+          [Time],
+          opts
+        )
+
+      assert PLT.get(plt, {:page, MyPage1}) ==
+               {:ok, ["CCCCCCCC", "DDDDDDDD", "EEEEEEEE", "UUUUUUUU"]}
+    end
+
+    test "gives a type and an exception callback the regex Unicode data their scripts need", %{
+      bundle_infos_with_unicode: bundle_infos_with_unicode,
+      opts: opts
+    } do
+      bundle_infos =
+        Map.merge(bundle_infos_with_unicode, %{
+          MapSet.new([{:blame, KeyError}]) => %{bundle_name: "chunk", digest: "GGGGGGGG"},
+          MapSet.new([{:exception, KeyError}]) => %{bundle_name: "chunk", digest: "HHHHHHHH"}
+        })
+
+      opts =
+        Keyword.put(opts, :pattern_making_types, %{
+          DateTime => [:regex_engine],
+          Time => [:regex_compiler, :regex_engine],
+          {:blame, KeyError} => [:regex_compiler, :regex_engine],
+          {:exception, KeyError} => [:regex_engine]
+        })
+
+      {plt, _dump_path} = build_chunk_registry_plt(bundle_infos, %{}, [], opts)
+
+      assert PLT.get!(plt, {:type, DateTime}) == ["BBBBBBBB", "EEEEEEEE", "VVVVVVVV"]
+      assert PLT.get!(plt, {:type, Time}) == ["CCCCCCCC", "DDDDDDDD", "EEEEEEEE", "UUUUUUUU"]
+      assert PLT.get!(plt, {:blame, KeyError}) == ["DDDDDDDD", "EEEEEEEE", "GGGGGGGG", "UUUUUUUU"]
+      assert PLT.get!(plt, {:exception, KeyError}) == ["EEEEEEEE", "HHHHHHHH", "VVVVVVVV"]
+    end
+
+    test "gives Regex all the regex Unicode data, and each regex script its own chunk only", %{
+      bundle_infos_with_unicode: bundle_infos_with_unicode,
+      opts: opts
+    } do
+      {plt, _dump_path} = build_chunk_registry_plt(bundle_infos_with_unicode, %{}, [], opts)
+
+      assert PLT.get!(plt, {:type, Regex}) == ["EEEEEEEE", "UUUUUUUU"]
+      assert PLT.get!(plt, {:type, :regex_compiler}) == ["DDDDDDDD"]
+      assert PLT.get!(plt, {:type, :regex_engine}) == ["EEEEEEEE"]
+      assert PLT.get!(plt, {:type, :regex_unicode}) == ["UUUUUUUU"]
+      assert PLT.get!(plt, {:type, :regex_used_unicode}) == ["VVVVVVVV"]
+    end
+
+    test "gives a page with only the engine no regex Unicode data when no fixed regex uses a property",
+         %{
+           bundle_infos_with_unicode: bundle_infos_with_unicode,
+           opts: opts
+         } do
+      bundle_infos = Map.delete(bundle_infos_with_unicode, MapSet.new([:regex_used_unicode]))
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos, %{MyPage1 => [:regex_engine]}, [], opts)
+
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["EEEEEEEE"]}
     end
 
     test "adds no item while the regex chunks are not built", %{
@@ -8750,10 +8873,14 @@ defmodule Hologram.CompilerTest do
                ~s'import RegexCompiler from "#{@js_dir}/erts/regex/regex_compiler.mjs";'
              )
 
-      assert String.contains?(
-               result,
-               "RegexCompiler.provideDeps({Bitstring, ERTS, Type});\nERTS.regexCompiler = RegexCompiler;"
-             )
+      expected_defs =
+        normalize_newlines("""
+        RegexCompiler.provideDeps({Bitstring, ERTS, Type});
+        RegexCompiler.providePropertyNames(#{RegexUnicode.names_literal()});
+        ERTS.regexCompiler = RegexCompiler;
+        """)
+
+      assert String.contains?(result, expected_defs)
 
       refute String.contains?(result, "RegexEngine")
     end
@@ -8795,6 +8922,7 @@ defmodule Hologram.CompilerTest do
                "regex_needed_character.mjs",
                "regex_parse_error.mjs",
                "regex_parser.mjs",
+               "regex_property_names.mjs",
                "regex_torn_starts.mjs"
              ]
 
@@ -8844,6 +8972,56 @@ defmodule Hologram.CompilerTest do
 
       assert "regex_engine.mjs" in sources
       refute "regex_parser.mjs" in sources
+    end
+  end
+
+  describe "build_regex_unicode_js/1" do
+    test "gives the runtime the data of every property" do
+      result =
+        @js_dir
+        |> build_regex_unicode_js()
+        |> normalize_newlines()
+
+      assert String.contains?(
+               result,
+               ~s'import RegexUnicode from "#{@js_dir}/erts/unicode/regex_unicode.mjs";'
+             )
+
+      assert String.contains?(
+               result,
+               "ERTS.regexUnicode = new RegexUnicode({unassigned:#{UnicodeLiterals.unassigned()},regex:#{UnicodeLiterals.regex()}});"
+             )
+    end
+
+    test "leaves its code for the runtime to define, under its own digest" do
+      result = build_regex_unicode_js(@js_dir)
+
+      assert String.contains?(result, "globalThis.Hologram.pendingScripts.push({")
+      assert String.contains?(result, "define: ((deps) => {")
+
+      assert String.ends_with?(
+               result,
+               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+             )
+    end
+  end
+
+  describe "build_regex_used_unicode_js/2" do
+    test "gives the runtime the data of the given properties" do
+      properties = ["LC", "Lu"]
+      {unassigned, regex} = UnicodeDifferences.used_regex_literals(properties)
+
+      result =
+        properties
+        |> build_regex_used_unicode_js(@js_dir)
+        |> normalize_newlines()
+
+      assert String.contains?(
+               result,
+               "ERTS.usedRegexUnicode = new RegexUnicode({unassigned:#{unassigned},regex:#{regex}});"
+             )
+
+      assert byte_size(result) < byte_size(build_regex_unicode_js(@js_dir))
     end
   end
 
@@ -11267,10 +11445,18 @@ defmodule Hologram.CompilerTest do
 
       compiler_signature = MapSet.new([:regex_compiler])
       engine_signature = MapSet.new([:regex_engine])
-      chunk_opts = Keyword.put(opts, :tmp_dir, tmp_dir)
+      unicode_signature = MapSet.new([:regex_unicode])
+      used_unicode_signature = MapSet.new([:regex_used_unicode])
+
+      chunk_opts = Keyword.merge(opts, tmp_dir: tmp_dir, used_regex_properties: ["Lu"])
 
       js_by_signature =
-        %{compiler_signature => [], engine_signature => []}
+        %{
+          compiler_signature => [],
+          engine_signature => [],
+          unicode_signature => [],
+          used_unicode_signature => []
+        }
         |> create_chunk_entry_files(ir_plt, @mfa_sets, chunk_opts)
         |> Map.new(fn {signature, _signature_digest, entry_file_path} ->
           {signature, File.read!(entry_file_path)}
@@ -11278,7 +11464,9 @@ defmodule Hologram.CompilerTest do
 
       assert js_by_signature == %{
                compiler_signature => build_regex_compiler_js(@js_dir),
-               engine_signature => build_regex_engine_js(@js_dir)
+               engine_signature => build_regex_engine_js(@js_dir),
+               unicode_signature => build_regex_unicode_js(@js_dir),
+               used_unicode_signature => build_regex_used_unicode_js(["Lu"], @js_dir)
              }
     end
 
@@ -15502,6 +15690,200 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "list_used_regex_properties/2" do
+    @describetag :tmp_dir
+
+    defmodule PropertyFormatEntity do
+      use Hologram.Entity
+
+      attribute :name, :string, format: ~r/^\p{Nd}+$/u
+      attribute :token, :string, format: ~r/^\p{Zs}+$/u, server_only: true
+
+      allow :read
+    end
+
+    # Compiles the given Elixir code, or the given Erlang forms, and loads the modules from BEAM files,
+    # since the literals are read from those. Returns the pattern makers with the given functions.
+    defp load_makers(code, makers, tmp_dir) do
+      for {module, beam} <- compile_makers(code) do
+        path = Path.join(tmp_dir, Atom.to_string(module))
+        File.write!(path <> ".beam", beam)
+
+        :code.purge(module)
+        :code.delete(module)
+
+        {:module, ^module} =
+          path
+          |> String.to_charlist()
+          |> :code.load_abs()
+
+        on_exit(fn ->
+          :code.purge(module)
+          :code.delete(module)
+        end)
+      end
+
+      %{regex_compiler: MapSet.new(), regex_engine: MapSet.new(makers)}
+    end
+
+    defp compile_makers(code) when is_binary(code) do
+      {beams, _diagnostics} = Code.with_diagnostics(fn -> Code.compile_string(code) end)
+      beams
+    end
+
+    defp compile_makers(forms) do
+      {:ok, module, beam} = :compile.forms(forms, [:binary])
+      [{module, beam}]
+    end
+
+    test "reads the regexes of every function of an Elixir module, each property once", %{
+      tmp_dir: tmp_dir
+    } do
+      code = ~S"""
+      defmodule Hologram.CompilerTest.PropertyLiterals do
+        def made, do: ~r/\p{Nd}[^\p{Greek}]/u
+        def not_made, do: [~r/a|(\P{Nd}\p{Pc})+/u, ~r/abc/]
+      end
+      """
+
+      makers = [{Hologram.CompilerTest.PropertyLiterals, :made, 0}]
+
+      assert code
+             |> load_makers(makers, tmp_dir)
+             |> list_used_regex_properties([]) == ["Nd", "Pc", "scx=Grek"]
+    end
+
+    test "reads a regex with the E modifier", %{tmp_dir: tmp_dir} do
+      code = ~S"""
+      defmodule Hologram.CompilerTest.PropertyExported do
+        def made, do: ~r/\p{Nd}/uE
+      end
+      """
+
+      makers = [{Hologram.CompilerTest.PropertyExported, :made, 0}]
+
+      assert code
+             |> load_makers(makers, tmp_dir)
+             |> list_used_regex_properties([]) == ["Nd"]
+    end
+
+    test "reads the persisted attributes only when module_info/0 or module_info/1 makes patterns",
+         %{tmp_dir: tmp_dir} do
+      code = ~S"""
+      defmodule Hologram.CompilerTest.PropertyAttribute do
+        Module.register_attribute(__MODULE__, :my_regex, persist: true)
+        @my_regex ~r/\p{Nd}/uE
+
+        def made, do: :ok
+      end
+      """
+
+      module = Hologram.CompilerTest.PropertyAttribute
+
+      list_properties = fn function, arity ->
+        code
+        |> load_makers([{module, function, arity}], tmp_dir)
+        |> list_used_regex_properties([])
+      end
+
+      assert list_properties.(:module_info, 0) == ["Nd"]
+      assert list_properties.(:module_info, 1) == ["Nd"]
+      assert list_properties.(:made, 0) == []
+    end
+
+    test "reads the regexes of an Erlang module", %{tmp_dir: tmp_dir} do
+      {:ok, exported} = :re.compile("\\p{Nd}", [:export, :unicode])
+
+      forms = [
+        {:attribute, 1, :module, :hologram_compiler_test_property_literals},
+        {:attribute, 1, :export, [made: 0]},
+        {:function, 1, :made, 0, [{:clause, 1, [], [], [:erl_parse.abstract({:ok, exported})]}]}
+      ]
+
+      makers = [{:hologram_compiler_test_property_literals, :made, 0}]
+
+      assert forms
+             |> load_makers(makers, tmp_dir)
+             |> list_used_regex_properties([]) == ["Nd"]
+    end
+
+    test "reads the regexes in an improper list and in a map", %{tmp_dir: tmp_dir} do
+      code = ~S"""
+      defmodule Hologram.CompilerTest.PropertyNested do
+        def improper, do: [~r/\p{Nd}/uE | ~r/\p{Pc}/uE]
+        def map, do: %{a: ~r/\p{Zs}/uE}
+      end
+      """
+
+      makers = [{Hologram.CompilerTest.PropertyNested, :improper, 0}]
+
+      assert code
+             |> load_makers(makers, tmp_dir)
+             |> list_used_regex_properties([]) == ["Nd", "Pc", "Zs"]
+    end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "reads the regexes in a native record", %{tmp_dir: tmp_dir} do
+        {:ok, exported} = :re.compile("\\p{Nd}", [:export, :unicode])
+        module = :hologram_compiler_test_property_record
+        record = :records.create(module, :info, [regex: exported], %{is_exported: true})
+
+        forms = [{:attribute, 1, :module, module}, {:attribute, 1, :my_regex, [record]}]
+
+        assert forms
+               |> load_makers([{module, :module_info, 0}], tmp_dir)
+               |> list_used_regex_properties([]) == ["Nd"]
+      end
+    end
+
+    test "gives what a word boundary class needs, and nothing for a regex the parser doesn't handle",
+         %{tmp_dir: tmp_dir} do
+      code = ~S"""
+      defmodule Hologram.CompilerTest.PropertyParsed do
+        def word_start, do: ~r/[[:<:]]a/u
+        def unparsable, do: ~r/\p{Zs}(?C1)/u
+      end
+      """
+
+      makers = [{Hologram.CompilerTest.PropertyParsed, :word_start, 0}]
+
+      assert code
+             |> load_makers(makers, tmp_dir)
+             |> list_used_regex_properties([]) == RegexUnicode.data_names("Xwd")
+    end
+
+    test "gives what a caseless property and a PCRE2 one need", %{tmp_dir: tmp_dir} do
+      code = ~S"""
+      defmodule Hologram.CompilerTest.PropertyNeeds do
+        def caseless, do: ~r/(?i)\p{Lu}/u
+        def xan, do: ~r/\p{Xan}/u
+        def any, do: ~r/\p{Any}/u
+      end
+      """
+
+      makers = [{Hologram.CompilerTest.PropertyNeeds, :caseless, 0}]
+
+      assert code
+             |> load_makers(makers, tmp_dir)
+             |> list_used_regex_properties([]) == ["L", "LC", "Lu", "N"]
+    end
+
+    test "reads the format: regexes of the attributes the client's data model holds" do
+      pattern_makers = %{regex_compiler: MapSet.new(), regex_engine: MapSet.new()}
+
+      assert list_used_regex_properties(pattern_makers, [Entity1, Entity47, PropertyFormatEntity]) ==
+               ["Nd"]
+    end
+
+    test "gives none for a module without a BEAM file, and for no makers" do
+      makers = MapSet.new([{Hologram.CompilerTest.NoSuchModule, :made, 0}])
+
+      assert list_used_regex_properties(%{regex_engine: makers}, []) == []
+      assert list_used_regex_properties(%{regex_engine: MapSet.new()}, []) == []
+    end
+  end
+
   test "looks_up_atoms?/1" do
     assert looks_up_atoms?([{Module22, :my_fun, 0}, {:erlang, :_existing_atom, 1}])
     refute looks_up_atoms?([{Module22, :my_fun, 0}, {:erlang, :binary_to_atom, 1}])
@@ -16904,21 +17286,31 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "put_regex_chunks/1" do
+  describe "put_regex_chunks/2" do
     test "puts the chunks with no MFAs among the others" do
       mfas_by_signature = %{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}
 
-      assert put_regex_chunks(mfas_by_signature) == %{
+      assert put_regex_chunks(mfas_by_signature, ["Lu"]) == %{
                MapSet.new([Date]) => [{Module18, :my_fun, 0}],
                MapSet.new([:regex_compiler]) => [],
-               MapSet.new([:regex_engine]) => []
+               MapSet.new([:regex_engine]) => [],
+               MapSet.new([:regex_unicode]) => [],
+               MapSet.new([:regex_used_unicode]) => []
+             }
+    end
+
+    test "puts no chunk for the used properties when there are none" do
+      assert put_regex_chunks(%{}, []) == %{
+               MapSet.new([:regex_compiler]) => [],
+               MapSet.new([:regex_engine]) => [],
+               MapSet.new([:regex_unicode]) => []
              }
     end
 
     test "leaves chunks that hold them already as they are" do
-      mfas_by_signature = put_regex_chunks(%{MapSet.new([Date]) => []})
+      mfas_by_signature = put_regex_chunks(%{MapSet.new([Date]) => []}, ["Lu"])
 
-      assert put_regex_chunks(mfas_by_signature) == mfas_by_signature
+      assert put_regex_chunks(mfas_by_signature, ["Lu"]) == mfas_by_signature
     end
   end
 

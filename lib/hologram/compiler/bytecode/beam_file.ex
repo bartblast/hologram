@@ -82,6 +82,21 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   @record_def_marker 5
 
   @doc """
+  Returns the literals whose external term format holds the given bytes, like the name of an atom,
+  from the BEAM code given as `:beam_lib` takes it: a file path or the binary. The other literals
+  aren't decoded.
+  """
+  @spec literals_with(charlist | binary, binary) :: [term]
+  def literals_with(beam_source, bytes) do
+    {:ok, {_module, [{~c"LitT", lit_chunk}]}} =
+      :beam_lib.chunks(beam_source, [~c"LitT"], [:allow_missing_chunks])
+
+    for encoded_literal <- encoded_literals(lit_chunk),
+        :binary.match(encoded_literal, bytes) != :nomatch,
+        do: decode_literal(encoded_literal)
+  end
+
+  @doc """
   Reads a module's BEAM binary: its name, MD5, attributes, exports, imports, functions, native
   record definitions and the info its `module_info/0,1` answer from.
 
@@ -311,32 +326,15 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
     end
   end
 
-  defp decode_literal_list(<<>>, acc), do: Enum.reverse(acc)
-
   # The literals come from the BEAM files the compiler reads, as trusted as the code in them.
   # sobelow_skip ["Misc.BinToTerm"]
-  defp decode_literal_list(<<len::32, ext::binary-size(len), rest::binary>>, acc) do
-    decode_literal_list(rest, [:erlang.binary_to_term(ext) | acc])
-  end
+  defp decode_literal(encoded_literal), do: :erlang.binary_to_term(encoded_literal)
 
-  defp decode_literal_table(<<_count::32, literals::binary>>) do
-    literals
-    |> decode_literal_list([])
+  defp decode_literals(lit_chunk) do
+    lit_chunk
+    |> encoded_literals()
+    |> Enum.map(&decode_literal/1)
     |> List.to_tuple()
-  end
-
-  # LitT: the uncompressed size (0 when stored uncompressed), then the literal count and each
-  # literal in the external term format.
-  defp decode_literals(:missing_chunk), do: {}
-
-  defp decode_literals(<<0::32, table::binary>>), do: decode_literal_table(table)
-
-  # Compressed literals come from the BEAM files the compiler reads, never from a request.
-  # sobelow_skip ["DOS.Decompression"]
-  defp decode_literals(<<_size::32, compressed::binary>>) do
-    compressed
-    |> :zlib.uncompress()
-    |> decode_literal_table()
   end
 
   defp decode_record_atom(bin, atom_table) do
@@ -442,6 +440,20 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
     else
       functions
     end
+  end
+
+  # LitT: the uncompressed size (0 when stored uncompressed), then the literal count and each
+  # literal in the external term format.
+  defp encoded_literals(:missing_chunk), do: []
+
+  defp encoded_literals(<<0::32, _count::32, literals::binary>>) do
+    for <<len::32, encoded_literal::binary-size(len) <- literals>>, do: encoded_literal
+  end
+
+  # Compressed literals come from the BEAM files the compiler reads, never from a request.
+  # sobelow_skip ["DOS.Decompression"]
+  defp encoded_literals(<<_size::32, compressed::binary>>) do
+    encoded_literals(<<0::32, :zlib.uncompress(compressed)::binary>>)
   end
 
   defp fetch_record_atom(atom_table, index) do

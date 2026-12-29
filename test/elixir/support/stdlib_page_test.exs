@@ -93,6 +93,7 @@ defmodule Hologram.Test.StdlibPageTest do
                "functions",
                "regex_compiler",
                "regex_engine",
+               "regex_unicode",
                "runner"
              ]
     end

@@ -4,6 +4,40 @@ defmodule Hologram.Compiler.UnicodeRunsTest do
 
   # test/javascript/erts/unicode/runs_test.mjs reads most of these literals. When one changes, change
   # it there too.
+  describe "covering_literal/1" do
+    test "no runs" do
+      assert covering_literal([]) == ~s'" "'
+    end
+
+    test "has no gaps" do
+      runs = [{0, 9, "a"}, {10, 10, "b"}, {11, 110, "a"}]
+
+      assert covering_literal(runs) == ~s'"a;b jae7aba"'
+    end
+
+    test "merges runs next to each other with equal texts" do
+      assert covering_literal([{0, 0, ""}, {1, 1, ""}, {2, 2, "a"}]) == ~s'";a baab"'
+    end
+
+    test "raises when the first run doesn't start at 0" do
+      assert_error ArgumentError, "expected a run that starts at 0, got one at 1", fn ->
+        covering_literal([{1, 2, "a"}])
+      end
+    end
+
+    test "raises when there's a gap between runs" do
+      assert_error ArgumentError, "expected a run that starts at 3, got one at 4", fn ->
+        covering_literal([{0, 2, "a"}, {4, 5, "a"}])
+      end
+    end
+
+    test "raises when a text has a semicolon" do
+      assert_error ArgumentError, ~s(a run's text can't have a semicolon or a space: "a;b"), fn ->
+        covering_literal([{0, 2, "a;b"}])
+      end
+    end
+  end
+
   describe "literal/1" do
     test "no runs" do
       assert literal([]) == ~s'" "'
