@@ -8,7 +8,6 @@ import {caseVariants} from "./regex_case_folding.mjs";
 
 import {
   codePointInRanges,
-  isWordCodePoint,
   posixSet,
   SHORTHAND_SETS,
 } from "./regex_char_sets.mjs";
@@ -83,6 +82,9 @@ const unicodeMatchers = {
 
 // The Unicode data the cached regexes were built from.
 let unicodeMatchersData = null;
+
+// The item whose characters are the word characters of \b and \B.
+const WORD_SHORTHAND = {letter: "w", negated: false, type: "shorthand"};
 
 // The signals of the backtracking control verbs that make a match fail. The call and the
 // assertion are the innermost ones open at the verb, or null.
@@ -1144,10 +1146,17 @@ export default class RegexInterpreter {
       case "wordBoundary": {
         const beforeIsWord =
           position > state.checkStart &&
-          isWordCodePoint(state.subject.charCodeAt(Math.ceil(position) - 1));
+          $.#shorthandHas(
+            WORD_SHORTHAND,
+            $.#subjectCodePointAt(state, $.#previousStart(state, position)),
+            state,
+          );
 
         const atCodePoint = $.#subjectCodePointAt(state, position);
-        const atIsWord = atCodePoint !== null && isWordCodePoint(atCodePoint);
+
+        const atIsWord =
+          atCodePoint !== null &&
+          $.#shorthandHas(WORD_SHORTHAND, atCodePoint, state);
 
         // PCRE2 looks at the character after the position, if there is one
         if (atCodePoint !== null) {
@@ -2258,11 +2267,7 @@ export default class RegexInterpreter {
   // given one: the start of the character, cluster or CRLF pair before it.
   static #previousPosition(item, state, position, start) {
     const {subject} = state;
-
-    const previous = (from) =>
-      state.unicode ? previousCharacterStart(subject, from) : from - 1;
-
-    let index = previous(position);
+    let index = $.#previousStart(state, position);
 
     if (
       item.type === "newlineSequence" &&
@@ -2278,7 +2283,7 @@ export default class RegexInterpreter {
       // \X*\X on two flags matches only the first one, as all four characters of
       // the flags join.
       while (index > start) {
-        const before = previous(index);
+        const before = $.#previousStart(state, index);
 
         if (!$.#areJoined(subject, before, index)) break;
 
@@ -2287,6 +2292,12 @@ export default class RegexInterpreter {
     }
 
     return index;
+  }
+
+  // Returns the start of the character before the position, or of the one that the
+  // position is inside of.
+  static #previousStart({subject, unicode}, position) {
+    return unicode ? previousCharacterStart(subject, position) : position - 1;
   }
 
   // Keeps a choice to go back to when what's tried first fails: the function to run

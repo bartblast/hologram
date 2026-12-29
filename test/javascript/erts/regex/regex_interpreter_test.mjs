@@ -761,8 +761,30 @@ describe("RegexInterpreter", () => {
         ]);
       });
 
+      it("reads the characters around \\b and \\B by Unicode", () => {
+        assertMatches([
+          ["\\bé", "aé é", {start: 3, end: 4}],
+          ["a\\B", "a—aé", {start: 2, end: 3}],
+          ["[[:<:]]é", "aé é", {start: 3, end: 4}],
+          ["\\Ba", "a𝒜a", {start: 3, end: 4}],
+          ["a\\B𝒜", "a𝒜", {start: 0, end: 3}],
+          ["𝒜\\b", "𝒜a𝒜😀", {start: 3, end: 5}],
+        ]);
+      });
+
+      it("takes the whole character before \\b and the byte after it inside a character", () => {
+        assertMatches([
+          // The bytes of é are 0xC3 and 0xA9, and U+00A9 is no letter
+          ["\\C\\b", "é", {start: 0, end: 0.25}],
+          // The bytes of ê are 0xC3 and 0xAA, and U+00AA is a letter
+          ["\\C\\B", "ê", {start: 0, end: 0.25}],
+          ["\\C\\b", "😀", null],
+        ]);
+      });
+
       it("reads bytes as Latin-1 characters without unicode", () => {
         assert.deepEqual(match("\\w", "×é", {ucp: true}), {start: 1, end: 2});
+        assert.isNull(match("\\bé", "aé", {ucp: true}));
       });
 
       it("reads them by Unicode with the UCP start verb", () => {
@@ -776,6 +798,7 @@ describe("RegexInterpreter", () => {
         const cases = (expected) => [
           ["\\w", "\u088f", expected],
           ["[[:alpha:]]", "\u088f", expected],
+          ["\\b\u088f", "\u088f", expected],
         ];
 
         const isLetter = {start: 0, end: 1};
@@ -794,10 +817,15 @@ describe("RegexInterpreter", () => {
         // The parser needs the data too, so it runs before the data is gone
         const wordAst = RegexParser.parse("\\w", opts);
         const classAst = RegexParser.parse("[\\s[:punct:]]", opts);
+        const boundaryAst = RegexParser.parse("\\ba", opts);
 
         withData(null, () => {
           assert.equal(RegexInterpreter.match(wordAst, "-a", opts).start, 1);
           assert.equal(RegexInterpreter.match(classAst, "a!", opts).start, 1);
+          assert.equal(
+            RegexInterpreter.match(boundaryAst, "-a", opts).start,
+            1,
+          );
 
           assert.throws(
             () => RegexInterpreter.match(wordAst, "é", opts),
@@ -813,6 +841,10 @@ describe("RegexInterpreter", () => {
           ["(?aD)\\w", "٣", {start: 0, end: 1}],
           ["(?aP)[[:alpha:]\\d]", "é٣", {start: 1, end: 2}],
           ["(?a)(?-aW)\\w", "é", {start: 0, end: 1}],
+          ["(?aW)a\\b", "aé", {start: 0, end: 1}],
+          ["(?aD)a\\b", "aé", null],
+          // Only the \\b of [[:<:]] stays ASCII, not its lookaround
+          ["(?aW)a[[:<:]]é", "aé", {start: 0, end: 2}],
         ]);
 
         // As without ucp, a caseless upper class is alpha then
@@ -825,6 +857,7 @@ describe("RegexInterpreter", () => {
       it("scopes the ASCII option letters like the other options", () => {
         assertMatches([
           ["(?a:\\w)\\w", "aé", {start: 0, end: 2}],
+          ["(?a:a\\b)é\\b", "aéé", null],
           ["(?:(?a)x|\\w)", "é", null],
           ["(?:(?a)x)?\\w", "é", {start: 0, end: 1}],
         ]);
@@ -835,6 +868,7 @@ describe("RegexInterpreter", () => {
           ["(?1)(?a)|(\\w)", "é", null],
           ["(?a)(\\w)(?-a)(?1)", "aé", null],
           ["(\\w)(?a)(?1)", "aé", {start: 0, end: 2}],
+          ["(?a)(a\\b)(?-a)é(?1)", "aéaé", {start: 0, end: 3}],
         ]);
       });
     });
