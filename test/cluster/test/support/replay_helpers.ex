@@ -11,6 +11,7 @@ defmodule HologramClusterTests.ReplayHelpers do
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.ModelHistory
+  alias HologramClusterTests.HTTPClient
   alias Wallaby.Browser
 
   # The stores get the key paths they were recorded with, whatever this build's own look like.
@@ -49,6 +50,14 @@ defmodule HologramClusterTests.ReplayHelpers do
     db.close();
   }
   """
+
+  @doc """
+  Returns the recorded cookies as the value of a request's cookie header.
+  """
+  @spec cookie_header(%{String.t() => any}) :: String.t()
+  def cookie_header(recording) do
+    Enum.map_join(recording["cookies"], "; ", &"#{&1["name"]}=#{&1["value"]}")
+  end
 
   @doc """
   Returns the names of the IndexedDB databases of the page's origin.
@@ -102,6 +111,21 @@ defmodule HologramClusterTests.ReplayHelpers do
     plant_applied_prefix!(count)
 
     with_migrations_db(fn -> Enum.each(history, &put_recorded_facts!/1) end)
+  end
+
+  @doc """
+  Sends the recorded POST request to the given base URL, byte for byte, with the recorded headers and
+  cookies, and returns the response.
+  """
+  @spec post_recorded(String.t(), %{String.t() => any}, %{String.t() => any}) :: %{
+          body: String.t(),
+          headers: [{String.t(), String.t()}],
+          status: pos_integer
+        }
+  def post_recorded(base_url, recording, request) do
+    headers = [{"cookie", cookie_header(recording)} | Map.to_list(request["headers"])]
+
+    HTTPClient.post(base_url <> request["url"], request["body"], headers)
   end
 
   @doc """

@@ -51,6 +51,22 @@ defmodule HologramClusterTests.HTTPClient do
   end
 
   @doc """
+  Sends a POST with the given body, as it is, and returns the response, as `get/2` does.
+
+  No headers are sent beside the given ones and those HTTP itself needs.
+  """
+  @spec post(String.t(), String.t(), [{String.t(), String.t()}]) :: %{
+          body: String.t(),
+          headers: [{String.t(), String.t()}],
+          status: pos_integer
+        }
+  def post(url, body, request_headers \\ []) do
+    {conn, request_ref} = send_request("POST", url, request_headers, body)
+
+    recv_response(conn, request_ref, %{body: [], headers: [], status: nil}, @recv_timeout_ms)
+  end
+
+  @doc """
   Sends a POST with the given value encoded as a JSON body and returns the response, as `get/2`
   does.
 
@@ -63,9 +79,7 @@ defmodule HologramClusterTests.HTTPClient do
           status: pos_integer
         }
   def post_json(url, value, request_headers \\ []) do
-    {conn, request_ref} = send_request("POST", url, request_headers, Jason.encode!(value))
-
-    recv_response(conn, request_ref, %{body: [], headers: [], status: nil}, @recv_timeout_ms)
+    post(url, Jason.encode!(value), request_headers)
   end
 
   defp recv_chunk_times(conn, request_ref, chunk_times) do
