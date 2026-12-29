@@ -431,6 +431,11 @@ defmodule Hologram.Compiler.CallGraph do
 
   # TODO: Determine automatically based on deps annotations next to function implementations
   @erlang_mfa_edges [
+    {{:application_controller, :call, 1}, {:application_controller, :_call, 2}},
+    {{:application_controller, :call, 2}, {:application_controller, :_call, 2}},
+    {{:application_controller, :check_conf_data, 1}, {:io_lib, :write, 2}},
+    {{:application_controller, :check_conf_data, 1}, {:lists, :flatten, 1}},
+    {{:application_controller, :check_conf_data, 1}, {:lists, :keymember, 3}},
     {{:atomics, :_get_atomic, 3}, {:atomics, :_get_array, 2}},
     {{:atomics, :add, 3}, {:atomics, :_get_atomic, 3}},
     {{:atomics, :add, 3}, {:atomics, :_get_increment, 1}},
@@ -1489,9 +1494,10 @@ defmodule Hologram.Compiler.CallGraph do
 
   An edge to a function `Hologram.Compiler.FixedOptions` guards gives its caller no
   edge to an option vertex. The only such edges are those from the functions of :io
-  that take a format, whose own callers are checked for it, and the one from the
-  logger's formatting, which has an edge to the option vertex of its own, since the
-  format it gets is only known at runtime.
+  that take a format, whose own callers are checked for it, the one from the
+  config check of the application controller, which calls :io_lib.write/2 with no
+  chars_limit, and the one from the logger's formatting, which has an edge to the
+  option vertex of its own, since the format it gets is only known at runtime.
 
   Also adds the runtime's entry functions (see `list_runtime_entry_mfas/0`) as vertices. The client's
   hand-written code calls them, which no edge shows, and a walk skips an entry the graph has no vertex
