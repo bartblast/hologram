@@ -564,6 +564,31 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       assert File.read!(script_path) == script
     end
 
+    test "aren't compiled again", %{tmp_dir: tmp_dir} do
+      # The MD5 is a new one each time, so nothing is kept for the module before the first run.
+      other_beam_file = %{ending_beam_file(:clause_fail) | md5: :crypto.strong_rand_bytes(16)}
+
+      binary =
+        compile_erlang("""
+        -module(bytecode_runner_test_calls_ending).
+        -export([f/0]).
+        f() -> {bytecode_runner_test_ending:f(7)}.
+        """)
+
+      opts = [families: [Ending | families()], other_modules: [other_beam_file]]
+
+      # Only the other module has an instruction of this family, and no test running at the same time
+      # uses the family.
+      count_compiles = fn ->
+        count_calls({Ending, :encode, 2}, fn ->
+          assert run_js(binary, [f: []], tmp_dir, opts) == [{:error, :error, :function_clause}]
+        end)
+      end
+
+      assert count_compiles.() == 1
+      assert count_compiles.() == 0
+    end
+
     test "have the same key when the pausable sets differ only in functions the module doesn't name",
          %{
            binary: binary,

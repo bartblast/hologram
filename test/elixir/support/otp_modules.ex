@@ -169,9 +169,11 @@ defmodule Hologram.Test.OtpModules do
         read_info(module)
 
       beam_path ->
-        cached({:info, module, Hologram.pausable_execution?()}, beam_path, fn ->
-          read_info(module)
-        end)
+        # The info's digest depends on both settings.
+        name =
+          {:info, module, Hologram.pausable_execution?(), Hologram.client_stacktraces?()}
+
+        cached(name, beam_path, fn -> read_info(module) end)
     end
   end
 

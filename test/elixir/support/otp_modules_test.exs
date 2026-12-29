@@ -8,6 +8,34 @@ defmodule Hologram.Test.OtpModulesTest do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
 
+  defp add_code_path(dir) do
+    path = String.to_charlist(dir)
+    true = :code.add_patha(path)
+    on_exit(fn -> :code.del_path(path) end)
+  end
+
+  # The names of the functions kept of the module that write_changed_beam/2 writes.
+  defp changed_functions do
+    [beam_file] = reached_modules([{:otp_modules_test_changed, :f, 0}])
+    Enum.map(beam_file.functions, & &1.name)
+  end
+
+  defp write_changed_beam(dir, body) do
+    binary =
+      compile_erlang("""
+      -module(otp_modules_test_changed).
+      -export([f/0]).
+      f() -> #{body}.
+      g() -> ok.
+      h() -> ok.
+      """)
+
+    path = Path.join(dir, "otp_modules_test_changed.beam")
+    File.write!(path, binary)
+
+    path
+  end
+
   describe "reached_mfas/2" do
     test "gives the functions of Erlang modules, hand-ported ones included" do
       mfas = reached_mfas([{:queue, :peek, 1}])
@@ -121,30 +149,47 @@ defmodule Hologram.Test.OtpModulesTest do
 
     @tag :tmp_dir
     test "reads a module again when its BEAM file changes", %{tmp_dir: tmp_dir} do
-      path = String.to_charlist(tmp_dir)
-      true = :code.add_patha(path)
-      on_exit(fn -> :code.del_path(path) end)
+      add_code_path(tmp_dir)
 
-      kept_functions = fn body ->
-        binary =
-          compile_erlang("""
-          -module(otp_modules_test_changed).
-          -export([f/0]).
-          f() -> #{body}.
-          g() -> ok.
-          h() -> ok.
-          """)
+      write_changed_beam(tmp_dir, "g()")
+      assert changed_functions() == [:f, :g]
 
-        tmp_dir
-        |> Path.join("otp_modules_test_changed.beam")
-        |> File.write!(binary)
+      write_changed_beam(tmp_dir, "h()")
+      assert changed_functions() == [:f, :h]
+    end
 
-        [beam_file] = reached_modules([{:otp_modules_test_changed, :f, 0}])
-        Enum.map(beam_file.functions, & &1.name)
-      end
+    @tag :tmp_dir
+    test "reads a module again when its BEAM file changes after it was kept", %{tmp_dir: tmp_dir} do
+      dir = Path.join(tmp_dir, "current")
+      next_dir = Path.join(tmp_dir, "next")
 
-      assert kept_functions.("g()") == [:f, :g]
-      assert kept_functions.("h()") == [:f, :h]
+      File.mkdir!(dir)
+      File.mkdir!(next_dir)
+      add_code_path(dir)
+
+      write_changed_beam(dir, "g()")
+      next_path = write_changed_beam(next_dir, "h()")
+
+      # On Windows the inode is always 0, so only the times tell the two files apart.
+      File.touch!(next_path, System.os_time(:second) - 60)
+
+      # Nothing is kept for a file changed less than 2 s ago. One wait is enough for both files, since
+      # renaming their folders doesn't change their times.
+      Process.sleep(2_100)
+
+      assert changed_functions() == [:f, :g]
+
+      read_count =
+        count_calls({CompiledErlang, :beam_file, 1}, fn ->
+          assert changed_functions() == [:f, :g]
+        end)
+
+      assert read_count == 0
+
+      File.rename!(dir, Path.join(tmp_dir, "previous"))
+      File.rename!(next_dir, dir)
+
+      assert changed_functions() == [:f, :h]
     end
 
     test "raises when pausable execution is off" do
