@@ -1711,6 +1711,25 @@ describe("RegexEngine", () => {
         assert.isNull(match("^(?:é|é)+b", "é".repeat(2_500)));
       });
 
+      it("leaves out the bytes before a start inside a character when it counts the ones left", () => {
+        const compiled = RegexCompiler.compile("\\C(?:a+)+b\\C", {
+          unicode: true,
+        });
+
+        // The first match ends after the first byte of the é
+        const match = (count) =>
+          RegexEngine.matchGlobal(compiled, "xabé" + "a".repeat(count), {
+            anchored: true,
+            matchLimit: 1_000,
+            reportErrors: true,
+          });
+
+        assert.deepEqual(match(4_998), [
+          {start: 0, end: 3.25, captures: [null]},
+        ]);
+        assert.deepEqual(match(4_999), {limitError: "match_limit"});
+      });
+
       it("takes the native engine at any length without a risky length", () => {
         const compiled = compileNative("(a|b)*c");
         assert.isUndefined(compiled.startOptionSettings.riskyLength);

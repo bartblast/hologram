@@ -126,15 +126,20 @@ function characterRegexp(codePoint, isCaseless) {
 }
 
 // Returns true when the text has at least the given number of bytes from the position on.
-// A UTF-16 unit takes 1 to 3 bytes. Without unicode each character is one byte.
+// A UTF-16 unit takes 1 to 3 bytes. Without unicode each character is one byte. The position
+// can be inside a character, see regex_torn_positions.mjs.
 function hasBytes(subject, position, count, isUnicode) {
-  const length = subject.length - position;
+  const characterStart = Math.floor(position);
+  const takenByteCount = (position - characterStart) * 4;
+  const wholeCount = count + takenByteCount;
+  const length = subject.length - characterStart;
 
   return (
-    length >= count ||
+    length >= wholeCount ||
     (isUnicode &&
-      length * 3 >= count &&
-      ERTS.utf8Encoder.encode(subject.slice(position)).length >= count)
+      length * 3 >= wholeCount &&
+      ERTS.utf8Encoder.encode(subject.slice(characterStart)).length >=
+        wholeCount)
   );
 }
 
