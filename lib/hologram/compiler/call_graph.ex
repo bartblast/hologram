@@ -213,9 +213,11 @@ defmodule Hologram.Compiler.CallGraph do
   # (e.g. the exception module elixir_errors:raise/3 is given, or the time zone
   # database), so static IR analysis can't see the target. Each edge points at
   # the known implementation. For the time zone database that is the default
-  # one, the only one the client's application env holds. The printing
-  # functions of :io name the function that builds the text only as data in the
-  # request they send, and the device calls it.
+  # one, which the client's application env starts with. A database the app
+  # sets or passes in itself brings its own functions, through its module vertex
+  # (see list_time_zone_database_edges/3). The printing functions of :io name
+  # the function that builds the text only as data in the request they send, and
+  # the device calls it.
   # :io.request/1,2 and :io.requests/1,2 have no edges, since the app gives the
   # whole request, and edges would put :io_lib in the bundles of all their
   # callers.
@@ -1320,7 +1322,14 @@ defmodule Hologram.Compiler.CallGraph do
   # from its vertex. A module named only as a value, whose vertex the walk of build_reach/2 reaches,
   # is built when it has one of them, or OTP callbacks (see otp_vertex/1): otherwise building it
   # would add no edge to that vertex.
-  @module_vertex_edge_flags [:component?, :ecto_schema?, :exception?, :page?, :struct?]
+  @module_vertex_edge_flags [
+    :component?,
+    :ecto_schema?,
+    :exception?,
+    :page?,
+    :struct?,
+    :time_zone_database?
+  ]
 
   # The functions of :re that compile a pattern given as a string. :re.import/1 makes a pattern too,
   # but from one that is parsed already.
@@ -3745,7 +3754,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     built? = info.digest != :missing
 
-    kind_edges = if built?, do: list_module_kind_edges(call_graph, module), else: []
+    kind_edges = if built?, do: list_module_kind_edges(call_graph, module, info), else: []
 
     function_vertices =
       for {function, arity} <- Map.keys(info.compiled), do: {module, function, arity}
@@ -5040,7 +5049,7 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The edges a module gets for what it is, like a page or a struct, whatever its functions call.
-  defp list_module_kind_edges(call_graph, module) do
+  defp list_module_kind_edges(call_graph, module, info) do
     protocol_edges =
       if module_flag?(call_graph, module, :protocol?),
         do: list_protocol_edges(call_graph, module),
@@ -5053,6 +5062,7 @@ defmodule Hologram.Compiler.CallGraph do
       list_struct_edges(call_graph, module),
       list_ecto_schema_edges(call_graph, module),
       list_exception_edges(call_graph, module),
+      list_time_zone_database_edges(call_graph, module, info),
       list_otp_edges(call_graph, module)
     ])
   end
@@ -5228,6 +5238,23 @@ defmodule Hologram.Compiler.CallGraph do
         {module, {module, :__struct__, 0}},
         {module, {module, :__struct__, 1}}
       ]
+    else
+      []
+    end
+  end
+
+  # DateTime reads the time zone database from its argument or the application env, so no call site names
+  # the functions it calls on it - a reached database brings its own. A module can export only one of
+  # them, so an edge is added only to a function the module has.
+  defp list_time_zone_database_edges(call_graph, module, info) do
+    if module_flag?(call_graph, module, :time_zone_database?) do
+      for {function, arity} <- [
+            time_zone_period_from_utc_iso_days: 2,
+            time_zone_periods_from_wall_datetime: 2
+          ],
+          beam_function?(info, {function, arity}) do
+        {module, {module, function, arity}}
+      end
     else
       []
     end
