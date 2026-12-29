@@ -4466,7 +4466,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(opts)
       fake_edit(Module1)
 
-      assert count_calls({CallGraph, :list_page_impl_mfas, 5}, fn -> run(opts) end) == 0
+      assert count_calls({CallGraph, :list_page_impl_mfas, 6}, fn -> run(opts) end) == 0
     end
 
     test "an edit of a component lists the reach of the pages holding it", %{opts: opts} do
@@ -4559,7 +4559,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "walks no page again when nothing changed", %{opts: opts} do
       run(opts)
 
-      assert count_calls({CallGraph, :list_page_impl_mfas, 5}, fn -> run(opts) end) == 0
+      assert count_calls({CallGraph, :list_page_impl_mfas, 6}, fn -> run(opts) end) == 0
     end
 
     test "every page preloads the one chunk of the held types", %{opts: opts} do
@@ -4765,7 +4765,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       Cache.reset()
       fake_recompile()
 
-      assert count_calls({CallGraph, :list_page_impl_mfas, 5}, fn -> run(opts) end) == 0
+      assert count_calls({CallGraph, :list_page_impl_mfas, 6}, fn -> run(opts) end) == 0
     end
 
     test "an edit of a held type's implementation no page's own reach names derives again", %{
