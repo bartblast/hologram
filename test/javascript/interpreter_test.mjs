@@ -11051,6 +11051,34 @@ describe("Interpreter", () => {
       });
 
       // On the client only
+      it("names the missing function or case that a default function calls", () => {
+        const calls = [
+          [
+            () => Interpreter.raiseNotYetPortedError("aaa_bbb", "my_fun", 2),
+            "Function :aaa_bbb.my_fun/2 is not yet ported.",
+          ],
+          [
+            () => Erlang["process_info/2"](ERTS.INIT_PID, Type.atom("memory")),
+            "Function :erlang.process_info/2 is not yet ported for the :memory item.",
+          ],
+          [
+            () => Erlang["system_info/1"](Type.atom("my_item")),
+            "the :my_item system info item is not yet implemented in Hologram",
+          ],
+        ];
+
+        for (const [call, message] of calls) {
+          withDefaultFun(buildFun(call), () =>
+            assert.throw(
+              () => Interpreter.inspect(Type.integer(1)),
+              HologramInterpreterError,
+              message,
+            ),
+          );
+        }
+      });
+
+      // On the client only
       it("doesn't get a value that isn't a term", () => {
         const callback = sinon.fake.returns(null);
 

@@ -1927,7 +1927,9 @@ export default class Interpreter {
     arity,
     unportedCase = null,
   ) {
-    const module = Interpreter.inspect(Type.atom(moduleExName));
+    // Without the default inspect_fun, which may be what called the function: it would be called again
+    // for the name, without an end.
+    const module = Inspector.inspectAtom(Type.atom(moduleExName));
     const forCase = unportedCase === null ? "" : ` for ${unportedCase}`;
 
     const message =
