@@ -3078,11 +3078,15 @@ defmodule Hologram.WriteBatch.Translation do
   defp put_result({_entry, index} = write, walked, {fill, new_data, result}, context) do
     case result do
       {:ok, value, read, hidden?, logged?} ->
+        # A later step can fill a nil not marked as from the oplog, and `judge_nils/1` judges one that stays.
+        judged_later? = walked.placed != nil and is_integer(index)
+        nil_unsure? = value == nil and Fill.required?(fill, context)
+
         walked =
           walked
           |> put_hidden(index, fill.field, hidden?)
           |> put_logged(index, fill.field, logged?)
-          |> put_unsure(index, value == nil and Fill.required?(fill, context))
+          |> put_unsure(index, nil_unsure? and (logged? or not judged_later?))
 
         put_fill(write, walked, {fill, new_data, value, read}, context)
 

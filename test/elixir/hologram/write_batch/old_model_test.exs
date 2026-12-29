@@ -12528,6 +12528,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
   end
 
   # The visit's `open` is made nil at first, and the op that makes it required fills it.
+  # The oplog is behind the nil, which the visit copies from its stop, so the visit goes down the ways for it.
   test "keeps a copied value in a write of an old batch whose nil a later step fills" do
     base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :open, :title]))
     optional = &visit_member(&1, &2, &3, optional: true)
@@ -12542,8 +12543,9 @@ defmodule Hologram.WriteBatch.OldModelTest do
       ]),
       [
         filled.(Stop, :city, :string, {:name, [:area, :code]}),
+        filled.(Stop, :shut, :boolean, {:name, [:area, :was_open]}),
         filled.(Visit, :title, :string, {:name, [:stop, :city]}),
-        filled.(Visit, :open, :boolean, {:name, [:stop, :was_open]}),
+        filled.(Visit, :open, :boolean, {:name, [:stop, :shut]}),
         %{
           op: :update_attribute,
           entity_type: Visit,
@@ -12552,11 +12554,12 @@ defmodule Hologram.WriteBatch.OldModelTest do
           changes: [optional: false, backfill: true]
         },
         %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_attribute, entity_type: Stop, name: :shut},
         %{op: :delete_attribute, entity_type: Stop, name: :was_open}
       ]
     )
 
-    area = create_removed_stop(%{"code" => "N1"})
+    area = create_removed_stop(%{"code" => "N1", "was_open" => nil})
     stop = Entity.generate_id()
     writes = [area_create(stop, area), visit_create(Entity.generate_id(), %{id: stop})]
 
@@ -12565,6 +12568,80 @@ defmodule Hologram.WriteBatch.OldModelTest do
       assert {[nil, "N1"], %{"1" => "log"}, _next_ways} = translate_by_ways(writes, [], "title")
     end)
   end
+
+  # The slug is made nil at first, from the label its stop doesn't have, and the op that makes it required fills it.
+  test "keeps a deleted value of another row in an old create whose nil a later step fills" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    optional = &visit_member(&1, &2, &3, optional: true)
+    filled = &visit_member(Module19, &1, :string, backfill: %Value{term: &2}, optional: true)
+
+    stand_logged(
+      Enum.concat(base, [
+        optional.(Stop, :code, :string),
+        %{op: :create_entity_type, entity_type: Module19},
+        optional.(Module19, :spot, Stop)
+      ]),
+      [
+        filled.(:code, {:name, [:spot, :code]}),
+        filled.(:slug, {:name, [:spot, :label]}),
+        %{
+          op: :update_attribute,
+          entity_type: Module19,
+          line: 1,
+          name: :slug,
+          changes: [optional: false, backfill: "none"]
+        },
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Module19, name: :spot}
+      ]
+    )
+
+    stop = create_removed_stop(%{"code" => "N1"})
+    id = Entity.generate_id()
+
+    batch =
+      land_twice([
+        typed_write("create", Module19, id, %{"spot_id" => stop.id}, stamp: stamp_ago(29))
+      ])
+
+    assert %{code: "N1", slug: "none"} = EntityOperations.get(Module19, id)
+    assert recorded_ways(batch) == %{}
+  end
+
+  # The visit's `open` is made nil at first, and the op that makes it required fills it.
+  test "leaves out an old update's value a newer edit had replaced beside a nil a later step fills" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:keeper, :title] or &1 == visit_open()))
+    filled = &visit_member(Visit, &1, &2, backfill: %Value{term: &3}, optional: true)
+
+    stand_logged(
+      Enum.concat(base, [visit_member(Visit, :was_open, :boolean, optional: true)]),
+      [
+        filled.(:title, :string, {:name, [:city]}),
+        filled.(:open, :boolean, {:name, [:was_open]}),
+        %{
+          op: :update_attribute,
+          entity_type: Visit,
+          line: 1,
+          name: :open,
+          changes: [optional: false, backfill: true]
+        },
+        %{op: :delete_attribute, entity_type: Visit, name: :city},
+        %{op: :delete_attribute, entity_type: Visit, name: :was_open}
+      ]
+    )
+
+    visit = create_visit(%{title: "Newer"})
+    set_revisions(Visit, visit.id, Map.new(["open", "title"], &{&1, stamp_ago(60)}))
+    log_old_edit(Visit, visit.id, 20, %{"city" => "Newer"})
+    new_data = %{"city" => "Older", "was_open" => nil}
+
+    batch = land_twice([typed_write("update", Visit, visit.id, new_data, stamp: stamp_ago(30))])
+
+    assert %{open: true, title: "Newer"} = stored_visit(visit)
+    assert recorded_ways(batch) == %{}
+  end
+
+  defp visit_open, do: visit_member(Visit, :open, :boolean, default: true)
 
   # The stop made for the visit gets a nil `open`, which it needs, so it isn't made, and the visit can do without it.
   test "keeps a copied value in a write of an old batch whose made row is dropped for a nil" do
