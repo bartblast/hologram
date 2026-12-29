@@ -6,6 +6,19 @@ defmodule Hologram.Regex.CrlfStartsTest do
 
   @multiline [:multiline, newline: :crlf]
 
+  # The trees are built by hand from the ones of the classes in them
+  defp operation(operator, operands) do
+    {:class_operation, operator,
+     Enum.map(operands, fn
+       source when is_binary(source) ->
+         {:ok, ast} = Parser.parse(source, [:unicode])
+         ast
+
+       node ->
+         node
+     end)}
+  end
+
   # The parser calls put/3, which puts the start option in front, but the needed character can come
   # before it.
   defp skips?(source, opts \\ [newline: :crlf]) do
@@ -58,6 +71,47 @@ defmodule Hologram.Regex.CrlfStartsTest do
         operation = {:class_operation, "or", [{:class_operation, "not", [class]}]}
 
         assert elem(CrlfStarts.put(operation, [], settings), 0) == type
+      end
+    end
+
+    test "doesn't know the first character of an extended class with only a newline" do
+      {:ok, line_start} = Parser.parse("(?=^)", [:multiline])
+      settings = %{newline: :crlf, ucp: false, unicode: false}
+
+      for {item, name} <- [
+            {{:literal, ?\n}, nil},
+            {operation("or", ["[\\n]"]), "skipsStartInsideCrlf"}
+          ] do
+        ast = {:concatenation, [line_start, item]}
+        {:concatenation, [first | _rest]} = CrlfStarts.put(ast, [:multiline], settings)
+
+        assert first == if(name, do: {:start_option, name, nil}, else: line_start)
+      end
+    end
+
+    test "knows the characters of a folded extended class" do
+      all = "[\\x{0}-\\x{10ffff}]"
+      lf = "[\\t-\\f]"
+
+      for {operation, expected} <- [
+            {operation("or", [lf]), false},
+            {operation("not", [operation("not", [lf])]), false},
+            {operation("or", [lf, "[\\x{100}]"]), false},
+            {operation("xor", ["[^\\t-\\f]", all]), false},
+            {operation("subtract", ["[\\s]", "[\\x{d}]"]), false},
+            {operation("or", [lf, "[\\x{b}-\\x{e}]"]), true},
+            {operation("subtract", [lf, "[\\t-\\x{b}]"]), true},
+            # PCRE2 gives up at these
+            {operation("or", [lf, "[\\p{L}]"]), true},
+            {operation("or", ["[\\t-\\f\\x{100}]", "[\\x{200}]"]), true},
+            {operation("or", ["[^a]", "[a]"]), true}
+          ] do
+        ast = {:concatenation, [operation, {:literal, ?b}]}
+        settings = %{newline: :crlf, ucp: false, unicode: true}
+        {:concatenation, [first | _rest]} = CrlfStarts.put(ast, [], settings)
+
+        assert {operation, first == {:start_option, "skipsStartInsideCrlf", nil}} ==
+                 {operation, expected}
       end
     end
 

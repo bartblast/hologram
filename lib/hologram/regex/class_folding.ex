@@ -24,9 +24,9 @@ defmodule Hologram.Regex.ClassFolding do
   end
 
   defp everything?(node, options) do
-    {kind, matches} = AutoPossessifier.fold_class_operand(node, options)
+    %{kind: kind, low: low} = AutoPossessifier.fold_class_operand(node, options)
 
-    kind == :any and Enum.all?(0..0xFF, matches)
+    kind == :any and MapSet.size(low) == 256
   end
 
   # Returns the options in effect after the node too, since an option setting changes them up to the end

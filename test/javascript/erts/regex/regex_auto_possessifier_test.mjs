@@ -46,6 +46,50 @@ const assertModes = (cases) => {
   }
 };
 
+const parse = (operand) =>
+  typeof operand === "string"
+    ? RegexParser.parse(operand, {unicode: true})
+    : structuredClone(operand);
+
+// The trees of extended classes are built by hand from the ones of the classes in them
+const operation = (operator, ...operands) => ({
+  type: "classOperation",
+  operator,
+  operands: operands.map(parse),
+});
+
+const quantifier = (min, max, item) => ({
+  type: "quantifier",
+  min,
+  max,
+  mode: "greedy",
+  item,
+});
+
+// Returns the mode of the first item, repeated unless it's a repeat already, in front of
+// the next one. The call makes the check mark each repeat that PCRE2 makes possessive.
+const repeatMode = (base, next, opts = {}) => {
+  const node = parse(base);
+
+  const repeat =
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    node.type === "quantifier" ? node : quantifier(0, null, node);
+
+  autoPossessify(
+    {type: "concatenation", items: [parse("(?R)"), repeat, parse(next)]},
+    {newlineType: "lf", ucp: false, unicode: true, ...opts},
+  );
+
+  return repeat.mode;
+};
+
+const assertRepeatModes = (cases) => {
+  for (const [base, next, mode, opts] of cases) {
+    const message = JSON.stringify([base, next, opts]);
+    assert.equal(repeatMode(base, next, opts), mode, message);
+  }
+};
+
 describe("RegexAutoPossessifier", () => {
   describe("autoPossessify()", () => {
     describe("Unicode data", () => {
@@ -469,32 +513,143 @@ describe("RegexAutoPossessifier", () => {
     });
 
     it("checks a repeated extended class against a character", () => {
-      const cls = (source) => RegexParser.parse(source, {unicode: true});
+      const either = operation("or", "[a]", "[b]");
 
-      const modeBefore = (next) => {
-        const item = {
-          type: "classOperation",
-          operator: "or",
-          operands: [cls("[a]"), cls("[b]")],
-        };
+      assert.equal(repeatMode(either, "c"), "possessive");
+      assert.equal(repeatMode(either, "b"), "greedy");
+    });
 
-        const repeat = {
-          type: "quantifier",
-          min: 0,
-          max: 5,
-          mode: "greedy",
-          item,
-        };
-        const items = [cls("\\C"), repeat, cls(next)];
-        const ast = {type: "concatenation", items};
+    it("describes a folded extended class by the characters past the low ones", () => {
+      const none = operation("or", "[ab]", "[kl]");
+      const any = operation("not", "[ab]");
+      const listed = operation("or", "[\\x{100}\\x{200}]", "[k]");
+      const compound = operation("or", "[\\p{L}]", "[\\p{N}]");
 
-        autoPossessify(ast, {newlineType: "lf", unicode: true});
+      assertRepeatModes([
+        [none, "[0-9]", "possessive"],
+        [none, "[k0-9]", "greedy"],
+        ["[0-9]", none, "possessive"],
+        ["[k0-9]", none, "greedy"],
+        [any, "[ab]", "possessive"],
+        [any, "[bc]", "greedy"],
+        [operation("or", "[^a]", "[a]"), "\\z", "possessive"],
+        [operation("or", "[^a]", "[b]"), "\\z", "greedy"],
+        [listed, "[ab]", "possessive"],
+        [listed, "[kl]", "greedy"],
+        [compound, "-", "possessive"],
+        [compound, "[-+]", "greedy"],
+      ]);
+    });
 
-        return repeat.mode;
-      };
+    it("combines the low characters of an operand that PCRE2 drops", () => {
+      const all = "[\\x{0}-\\x{10ffff}]";
+      const xor = operation("xor", "[^\\x{100}\\x{200}ab]", all);
+      const negatedXor = operation("not", operation("xor", "[ab]", "[^bc]"));
 
-      assert.equal(modeBefore("c"), "possessive");
-      assert.equal(modeBefore("b"), "greedy");
+      assertRepeatModes([
+        [
+          operation("and", "[\\x{100}\\x{200}kb]", "[^b]"),
+          "[ab]",
+          "possessive",
+        ],
+        [
+          operation("subtract", "[\\x{100}\\x{200}kb]", "[b]"),
+          "[ab]",
+          "possessive",
+        ],
+        [xor, "[kl]", "possessive"],
+        [xor, "[ac]", "greedy"],
+        [negatedXor, "[bd]", "possessive"],
+        [negatedXor, "[ad]", "greedy"],
+      ]);
+    });
+
+    it("has no rule for a single character in an extended class", () => {
+      assertRepeatModes([
+        ["k", "\\p{N}", "possessive"],
+        [operation("or", "[k]"), "\\p{N}", "greedy"],
+        ["[bB]", "\\p{N}", "possessive"],
+        [operation("or", "[bB]"), "\\p{N}", "greedy"],
+      ]);
+    });
+
+    it("checks an extended class with a property only against a character", () => {
+      const property = operation("or", "[\\p{L}]");
+
+      assert.equal(repeatMode(property, "5"), "possessive");
+      assert.equal(repeatMode(property, "[0-9]"), "greedy");
+    });
+
+    // PCRE2 keeps no low characters when none of the operands need them
+    it("takes an extended class that lists only high characters for one without low ones", () => {
+      const all = "[\\x{0}-\\x{10ffff}]";
+      const none = "[^\\x{0}-\\x{10ffff}]";
+      const high = "[^\\x{100}\\x{200}]";
+
+      const cases = [
+        [operation("or", high), "possessive"],
+        [operation("xor", "[\\x{100}\\x{200}]", all), "possessive"],
+        [
+          operation("or", high, operation("and", "[\\p{L}]", none)),
+          "possessive",
+        ],
+        [operation("or", high, operation("and", "[\\p{L}k]", none)), "greedy"],
+        [operation("or", high, "[k]"), "greedy"],
+        [operation("and", high, "[^k]"), "greedy"],
+      ];
+
+      for (const [item, mode] of cases) {
+        assertRepeatModes([
+          ["[ab]", quantifier(0, 1, item), mode],
+          ["[ab]", item, "greedy"],
+        ]);
+      }
+    });
+
+    it("changes a repeat next to an extended class that lists only high characters without a call", () => {
+      const high = operation("or", "[^\\x{100}\\x{200}]");
+      const withLow = operation("and", "[^\\x{100}\\x{200}]", "[^k]");
+
+      for (const [base, next, last, mode] of [
+        ["[ab]", high, "c", "possessive"],
+        [high, "[ab]", "\\x{100}", "possessive"],
+        ["[ab]", withLow, "c", "greedy"],
+      ]) {
+        const repeat = quantifier(0, null, parse(base));
+        const optional = {...quantifier(0, 1, parse(next)), mode: "possessive"};
+
+        autoPossessify(
+          {type: "concatenation", items: [repeat, optional, parse(last)]},
+          {newlineType: "lf", ucp: false, unicode: true},
+        );
+
+        assert.equal(repeat.mode, mode);
+      }
+    });
+
+    it("describes an extended class outside Unicode mode", () => {
+      const notDigits = operation("not", "[\\d]");
+      const either = operation("or", "[\\xe9]", "[\\xeb]");
+      const word = operation("or", "[\\w]");
+
+      assertRepeatModes([
+        [notDigits, "\\d", "greedy"],
+        [notDigits, "\\d", "possessive", {unicode: false}],
+        [word, "[-+]", "possessive", {unicode: false}],
+        [word, "[-+]", "greedy", {ucp: true, unicode: false}],
+        // One byte per character
+        [either, "[\\xe8\\xea]", "possessive", {unicode: false}],
+        [either, "[\\xe9\\xea]", "greedy", {unicode: false}],
+      ]);
+    });
+
+    it("checks an extended class with a fixed count too", () => {
+      const either = operation("or", "[ab]", "[kl]");
+
+      assertRepeatModes([
+        [quantifier(2, 2, either), "[0-9]", "possessive"],
+        [quantifier(2, 2, either), "[k0-9]", "greedy"],
+      ]);
     });
 
     it("gives up on nested repeats that grow without end", () => {

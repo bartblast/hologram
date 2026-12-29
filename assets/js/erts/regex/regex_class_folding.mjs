@@ -5,7 +5,6 @@
 import {
   applyOptionSetting,
   foldClassOperand,
-  lowCodePoints,
 } from "./regex_auto_possessifier.mjs";
 import {startFlags} from "./regex_crlf_starts.mjs";
 
@@ -69,7 +68,7 @@ function allCharactersClass(unicode) {
 }
 
 function matchesEverything(node, flags) {
-  const {kind, matches} = foldClassOperand(node, flags);
+  const {kind, low} = foldClassOperand(node, flags);
 
-  return kind === "any" && lowCodePoints().every(matches);
+  return kind === "any" && low.every(Boolean);
 }

@@ -14,6 +14,17 @@ const skips = (source, opts = {}) => {
   return items.some(({name}) => name === "skipsStartInsideCrlf");
 };
 
+// The trees are built by hand from the ones of the classes in them
+const operation = (operator, ...operands) => ({
+  type: "classOperation",
+  operator,
+  operands: operands.map((operand) =>
+    typeof operand === "string"
+      ? RegexParser.parse(operand, {unicode: true})
+      : operand,
+  ),
+});
+
 describe("RegexCrlfStarts", () => {
   describe("putCrlfStarts()", () => {
     it("is true for a pattern without an explicit newline when the newline can be CR LF", () => {
@@ -62,6 +73,56 @@ describe("RegexCrlfStarts", () => {
 
       assert.equal(typeWith("[^\\n]"), "classOperation");
       assert.equal(typeWith("[^a]"), "concatenation");
+    });
+
+    it("doesn't know the first character of an extended class with only a newline", () => {
+      const nameWith = (item) => {
+        const lineStart = RegexParser.parse("(?=^)", {multiline: true});
+
+        return putCrlfStarts(
+          {type: "concatenation", items: [lineStart, item]},
+          {multiline: true},
+          {newlineType: "crlf"},
+        ).items[0].name;
+      };
+
+      assert.isUndefined(nameWith({type: "literal", codePoint: 0x0a}));
+      assert.equal(nameWith(operation("or", "[\\n]")), "skipsStartInsideCrlf");
+    });
+
+    it("knows the characters of a folded extended class", () => {
+      const all = "[\\x{0}-\\x{10ffff}]";
+      const lf = "[\\t-\\f]";
+
+      const cases = [
+        [operation("or", lf), false],
+        [operation("not", operation("not", lf)), false],
+        [operation("or", lf, "[\\x{100}]"), false],
+        [operation("xor", "[^\\t-\\f]", all), false],
+        [operation("subtract", "[\\s]", "[\\x{d}]"), false],
+        [operation("or", lf, "[\\x{b}-\\x{e}]"), true],
+        [operation("subtract", lf, "[\\t-\\x{b}]"), true],
+        // PCRE2 gives up at these
+        [operation("or", lf, "[\\p{L}]"), true],
+        [operation("or", "[\\t-\\f\\x{100}]", "[\\x{200}]"), true],
+        [operation("or", "[^a]", "[a]"), true],
+      ];
+
+      for (const [item, expected] of cases) {
+        const items = [item, {type: "literal", codePoint: 0x62}];
+
+        const {items: newItems} = putCrlfStarts(
+          {type: "concatenation", items},
+          {},
+          {newlineType: "crlf", ucp: false, unicode: true},
+        );
+
+        assert.equal(
+          newItems[0].name === "skipsStartInsideCrlf",
+          expected,
+          JSON.stringify(item),
+        );
+      }
     });
 
     it("doesn't take an escape or a range over a newline for an explicit one", () => {
