@@ -908,7 +908,8 @@ defmodule Hologram.WriteBatch do
   end
 
   # The index of the nearest write before the one with the given index that is of another row of its type and has the
-  # same values in one of the keys the given function gives for it. A row can't clash with itself.
+  # same values in one of the keys the given function gives for it. A row can't clash with itself, nor by a value a
+  # newer edit keeps out of it.
   defp earlier_clashing(rewritten, index, keys_of) do
     refused = elem(rewritten, index)
 
@@ -916,7 +917,10 @@ defmodule Hologram.WriteBatch do
       earlier = elem(rewritten, earlier_index)
 
       earlier.entity_type == refused.entity_type and earlier.entity_id != refused.entity_id and
-        Enum.any?(keys_of.(earlier_index), &same_values?(earlier, refused, &1))
+        Enum.any?(
+          keys_of.(earlier_index),
+          &(same_values?(earlier, refused, &1) and wins_merge?(earlier, &1))
+        )
     end)
   end
 
@@ -2675,6 +2679,25 @@ defmodule Hologram.WriteBatch do
         end
     end)
   end
+
+  # Whether the given write's values of the given fields win over what its row holds. It's asked after the batch was
+  # rolled back, so an edit saved since can only make another row the one to go without.
+  defp wins_merge?(%Write{op: :update} = write, fields) do
+    case EntityOperations.get(write.entity_type, write.entity_id) do
+      nil ->
+        true
+
+      row ->
+        {_winners, lost} =
+          write.new_data
+          |> Map.take(fields -- Map.keys(write.settled))
+          |> Merge.resolve(write.base_revisions, write.stamp, row.__meta__.revisions)
+
+        lost == []
+    end
+  end
+
+  defp wins_merge?(_write, _fields), do: true
 
   # Three things a browser can't know before it sends, answered as refusals of the write because
   # raising would have it retry them forever. An edge's target may be gone: deleted while the device
