@@ -688,6 +688,42 @@ describe("RegexEngine", () => {
     );
   });
 
+  describe("hasStandIn()", () => {
+    // Stand-ins at 1 and 3
+    const text = "a\udcffb\udc80c";
+
+    it("finds a stand-in at the position", () => {
+      assert.isTrue(RegexEngine.hasStandIn(text, 3));
+    });
+
+    it("finds a stand-in after the position", () => {
+      assert.isTrue(RegexEngine.hasStandIn(text, 2));
+    });
+
+    it("ignores a stand-in before the position", () => {
+      assert.isFalse(RegexEngine.hasStandIn(text, 4));
+    });
+
+    it("returns false at the end of the text", () => {
+      assert.isFalse(RegexEngine.hasStandIn("a\udcff", 2));
+    });
+
+    it("finds the first and the last stand-in", () => {
+      assert.isTrue(RegexEngine.hasStandIn("a\udc80", 0));
+      assert.isTrue(RegexEngine.hasStandIn("a\udcff", 0));
+    });
+
+    it("doesn't take the low half of a surrogate pair for one", () => {
+      // D83D DC80
+      const skull = "\u{1F480}";
+
+      assert.isFalse(RegexEngine.hasStandIn(`a${skull}b`, 0));
+      assert.isFalse(RegexEngine.hasStandIn(`a${skull}b`, 1));
+      assert.isTrue(RegexEngine.hasStandIn(`${skull}\udc80`, 0));
+      assert.isTrue(RegexEngine.hasStandIn(`${skull}\udc80`, 2));
+    });
+  });
+
   describe("match()", () => {
     it("matches on the native engine", () => {
       assert.deepEqual(match("b+c", "abbc"), {
@@ -2948,6 +2984,60 @@ describe("RegexEngine", () => {
 
       assert.equal(offsetMap.toByteOffset(2), 3);
       assert.equal(offsetMap.byteLength(), 4);
+    });
+  });
+
+  describe("textWithStandIns()", () => {
+    const decode = (bytes) =>
+      RegexEngine.textWithStandIns(Bitstring.fromBytes(bytes));
+
+    it("keeps ASCII around a bad byte", () => {
+      assert.equal(decode([0x61, 0xff, 0x62]), "a\udcffb");
+    });
+
+    it("keeps valid characters of 2 to 4 bytes around bad bytes", () => {
+      const bytes = [
+        0xff, 0xc3, 0xa9, 0xfe, 0xe2, 0x82, 0xac, 0xff, 0xf0, 0x9f, 0x98, 0x80,
+        0xfe,
+      ];
+
+      assert.equal(decode(bytes), "\udcffé\udcfe€\udcff😀\udcfe");
+    });
+
+    it("gives each byte of a cut-off sequence a stand-in", () => {
+      assert.equal(decode([0xe2, 0x82, 0x61]), "\udce2\udc82a");
+      assert.equal(decode([0x61, 0xf0, 0x9f, 0x98]), "a\udcf0\udc9f\udc98");
+    });
+
+    it("gives a stray continuation byte a stand-in", () => {
+      assert.equal(decode([0x80, 0xc3, 0xa9, 0xbf]), "\udc80é\udcbf");
+    });
+
+    it("gives each byte of an overlong encoding a stand-in", () => {
+      assert.equal(decode([0xc0, 0x80]), "\udcc0\udc80");
+      assert.equal(decode([0xe0, 0x80, 0x80]), "\udce0\udc80\udc80");
+    });
+
+    it("gives each byte of an encoded surrogate a stand-in", () => {
+      assert.equal(decode([0xed, 0xa0, 0x80]), "\udced\udca0\udc80");
+    });
+
+    it("gives each byte of a code point above U+10FFFF a stand-in", () => {
+      assert.equal(
+        decode([0xf4, 0x90, 0x80, 0x80]),
+        "\udcf4\udc90\udc80\udc80",
+      );
+    });
+
+    it("keeps a byte order mark", () => {
+      assert.equal(decode([0xef, 0xbb, 0xbf, 0xff]), "\ufeff\udcff");
+    });
+
+    it("leaves textFromBinary() returning null for the binary", () => {
+      const binary = Bitstring.fromBytes(new Array(64).fill(0xff));
+
+      assert.equal(RegexEngine.textWithStandIns(binary), "\udcff".repeat(64));
+      assert.isNull(RegexEngine.textFromBinary(binary, true));
     });
   });
 });

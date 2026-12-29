@@ -302,6 +302,13 @@ export default class RegexEngine {
     return Type.tuple([Type.charlist(message), Type.integer(position)]);
   }
 
+  // Returns whether a text from textWithStandIns() has a stand-in at or after the start of
+  // a character. Goes by code point, since the low half of a surrogate pair can have the
+  // same value: U+1F480 is D83D DC80.
+  static hasStandIn(text, position) {
+    return /[\u{DC80}-\u{DCFF}]/u.test(text.slice(position));
+  }
+
   // Matches a compiled entry against a subject string, scanning forward from
   // the start position, or only at the start position when anchored.
   // Returns {start, end, captures} with PCRE2 group numbering, or null.
@@ -755,6 +762,23 @@ export default class RegexEngine {
   // Returns the offset map of a text that isn't kept anywhere.
   static textOffsetMap(text) {
     return new RegexOffsetMap(text, null);
+  }
+
+  // Returns the text of a binary that isn't valid UTF-8, for a unicode mode run in
+  // which the server doesn't check the whole subject, see checkStart(). Each valid
+  // sequence is its character, and each other byte a stand-in: a lone low surrogate,
+  // U+DC00 plus the byte, which no valid UTF-8 decodes to. A stand-in is a character of
+  // its own that ., [^x] and \W match and no literal equals.
+  //
+  // Some results stay different from the server's, in the later attempts of a global run
+  // that look back at the bad bytes. The server decodes those without a check: it steps
+  // back over stray continuation bytes as a part of the character before them, and trusts
+  // the length that a lead byte gives, sometimes past the subject's end. So in a global
+  // run of (?<=(?<=(.))a)b| on <<?x, 0x80, "ab">> from 3, group 1 is {0, 2} on the server
+  // and {1, 1} here. A capture past the subject's end can't be copied, and the rest
+  // depends on what the group matches: with (\w) it's {0, 1} there.
+  static textWithStandIns(binary) {
+    return Bitstring.toJoinableText(binary);
   }
 
   // Returns true when the newline convention treats CR LF as one newline.
