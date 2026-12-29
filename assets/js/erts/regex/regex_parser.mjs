@@ -331,6 +331,9 @@ export default class RegexParser {
   #activeGroups = new Set();
   // The first error for a conditional group with too many branches
   #branchCountError = null;
+  // Where PCRE2 reports a conditional group with too many branches: the position of the
+  // last item with one in the branch that's being parsed, or 0 without any
+  #branchOffset = 0;
   #dupnames;
   #extended;
   #extendedMore = false;
@@ -1540,7 +1543,10 @@ export default class RegexParser {
   }
 
   *#parseConcatenation() {
+    const outerBranchOffset = this.#branchOffset;
     const items = [];
+
+    this.#branchOffset = 0;
 
     while (true) {
       // A quantifier after ignored chars applies to the item before them,
@@ -1614,6 +1620,8 @@ export default class RegexParser {
             : lastItem,
       };
     }
+
+    this.#branchOffset = outerBranchOffset;
 
     return items.length === 1
       ? items[0]
@@ -1704,12 +1712,19 @@ export default class RegexParser {
   // Parses a conditional group (?(condition)yes|no), with the position
   // at the condition's opening parenthesis.
   *#parseConditional() {
-    const conditionalStart = this.#position - 2;
     const conditionOpenPosition = this.#position;
 
     this.#position++;
 
     const condition = yield this.#parseCondition(conditionOpenPosition);
+
+    // Like in PCRE2, the other conditions leave the offset as it is
+    if (condition.kind === "define") {
+      this.#branchOffset = conditionOpenPosition + 1;
+    } else if (condition.kind === "group" && condition.number !== null) {
+      this.#branchOffset = this.#references.get(condition).errorPosition - 2;
+    }
+
     const content = yield this.#parseDelimitedContent();
 
     const [yes, ...noBranches] = this.#listBranches(content);
@@ -1719,13 +1734,13 @@ export default class RegexParser {
       if (noBranches.length > 0) {
         this.#branchCountError ??= new RegexParseError(
           "DEFINE subpattern contains more than one branch",
-          conditionOpenPosition + 1,
+          this.#branchOffset,
         );
       }
     } else if (noBranches.length > 1) {
       this.#branchCountError ??= new RegexParseError(
         "conditional subpattern contains more than two branches",
-        conditionalStart,
+        this.#branchOffset,
       );
     }
 
@@ -2071,9 +2086,10 @@ export default class RegexParser {
 
       this.#position++;
 
+      // PCRE2 keeps the position of the closing parenthesis
       return this.#recordReference(
         {type: "subroutine", number: 0, name: null},
-        this.#position,
+        this.#position - 1,
       );
     }
 
@@ -2911,6 +2927,9 @@ export default class RegexParser {
     }
 
     this.#references.set(node, {errorPosition: position, end: this.#position});
+
+    // Conditions have a kind, not a type, and #parseConditional() handles them
+    if (node.type !== undefined) this.#branchOffset = position;
 
     return node;
   }

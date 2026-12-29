@@ -2351,6 +2351,33 @@ describe("RegexParser", () => {
         );
       });
 
+      it("raises on more than two branches at the last position PCRE2 kept in the branch", () => {
+        for (const [source, position] of [
+          ["x(?(?=)a|b|c)", 0],
+          ["(x)\\1(?(?=a)a|b|c)", 5],
+          ["(x)\\1\\1(?(?=a)a|b|c)", 5],
+          ["(x)(?1)(?(?=a)a|b|c)", 6],
+          ["(x)(?R)(?(?=a)a|b|c)", 6],
+          ["(?<n>x)\\k<n>(?(?=a)a|b|c)", 10],
+          ["(x)(?(1)y)(?(?=a)a|b|c)", 3],
+          ["(x)(?(DEFINE)y)(?(?=a)a|b|c)", 6],
+          ["(x)(?(+1)a|b|c)(y)", 4],
+          ["(x)(?(01)a|b|c)", 4],
+          // The offset starts at 0 in each branch, and an inner one doesn't change it
+          ["(x)(?:\\1)(?(?=a)a|b|c)", 0],
+          ["(x)\\1|(?(R)a|b|c)", 0],
+          ["(x)\\1(?=(?(R)a|b|c))", 0],
+          ["(x)(?(?=\\1)a|b|c)", 0],
+          ["(x)(?(1)a\\1|b|c)", 3],
+        ]) {
+          assertRegexParseError(
+            source,
+            "conditional subpattern contains more than two branches",
+            position,
+          );
+        }
+      });
+
       it("raises on more than two branches after the errors that come later", () => {
         assertRegexParseError(
           "()(?(1)a|b|c)(",
