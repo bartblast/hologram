@@ -152,7 +152,15 @@ defmodule Hologram.Compiler.ServerOnlyFunctionsTest do
              ]
     end
 
-    test "exempt helpers of an Elixir module" do
+    test "exempt helpers of DBConnection" do
+      functions = list_module_functions(DBConnection, exports(DBConnection), [])
+
+      assert {:start_link, 2} in functions
+      refute {:available_connection_options, 0} in functions
+      refute {:available_start_options, 0} in functions
+    end
+
+    test "exempt helpers of Postgrex.ReplicationConnection" do
       functions =
         list_module_functions(
           Postgrex.ReplicationConnection,
@@ -170,6 +178,9 @@ defmodule Hologram.Compiler.ServerOnlyFunctionsTest do
 
       ssl_helpers = [format_error: 1, str_to_suite: 1, suite_to_openssl_str: 1, suite_to_str: 1]
       assert ssl_helpers -- exports(:ssl) == []
+
+      db_connection_helpers = [available_connection_options: 0, available_start_options: 0]
+      assert db_connection_helpers -- exports(DBConnection) == []
 
       assert [decode_lsn: 1, encode_lsn: 1] -- exports(Postgrex.ReplicationConnection) == []
     end

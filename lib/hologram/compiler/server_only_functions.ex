@@ -67,10 +67,13 @@ defmodule Hologram.Compiler.ServerOnlyFunctions do
 
   @erlang_modules [:cowboy, :gen_sctp, :gen_tcp, :gen_udp, :ranch, :socket, :ssl]
 
-  # The functions that only turn a value into another one, so they work on the client.
+  # The functions that only return a fixed value or turn a value into another one, so they work on the
+  # client. :ssl.append_cipher_suites/2 and :ssl.prepend_cipher_suites/2 aren't among them, since with
+  # filters they ask the crypto library what it supports.
   @exempt_helpers %{
     :gen_sctp => [error_string: 1],
     :ssl => [format_error: 1, str_to_suite: 1, suite_to_openssl_str: 1, suite_to_str: 1],
+    DBConnection => [available_connection_options: 0, available_start_options: 0],
     Postgrex.ReplicationConnection => [decode_lsn: 1, encode_lsn: 1]
   }
 
