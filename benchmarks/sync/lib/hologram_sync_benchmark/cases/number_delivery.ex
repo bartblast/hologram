@@ -677,16 +677,22 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
     {started_at, first_sample} = hd(load.samples)
     {_read_at, last_sample} = List.last(load.samples)
 
-    last_commit_at = last_commit_at(load)
     records = take_records(context.clients, bytes_before)
     deliveries = Enum.flat_map(records, &deliveries(&1, load.commits, seqs))
+
+    last_final_at =
+      deliveries
+      |> Enum.map(& &1.final_at)
+      |> Enum.max()
+
     waited = if outside_ended_at, do: held_back(deliveries, outside_ended_at), else: 0
 
-    # The dispatcher's polls between the phases aren't part of the load.
+    # The dispatcher's polls between the phases aren't part of the load. The rounds for the last
+    # writes are, and they can start after the last commit.
     rounds =
       context.peer
       |> Peer.rpc(__MODULE__, :take_rounds!, [context.tracer])
-      |> Enum.filter(&(&1.started_at >= started_at and &1.started_at <= last_commit_at))
+      |> Enum.filter(&(&1.started_at >= started_at and &1.started_at <= last_final_at))
 
     if rounds == [], do: raise("no round of the final limit was traced")
 
