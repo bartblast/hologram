@@ -12,6 +12,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module57
   alias Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageExFunSizes.Module1
   alias Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageExFunSizes.Module3
+  alias Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageExFunSizes.Module4
   alias Mix.Tasks.Holo.Compiler.PageExFunSizes, as: Task
 
   setup_all do
@@ -103,6 +104,26 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
 
       # Ported by hand.
       refute output =~ "ensure_compiled"
+    end
+
+    # The error call holds the name of the calling function, so it makes a longer function than a plain
+    # call does.
+    test "counts the error call in place of a call to a function only the server can run", %{
+      call_graph: call_graph,
+      gate: gate
+    } do
+      output =
+        capture_io(fn ->
+          assert Task.print_sizes(Module4, call_graph, gate) == :ok
+        end)
+
+      [_match_1, fun_1_size] =
+        Regex.run(~r/PageExFunSizes\.Module4,\s+:fun_1, 1\}, (\d+)\}/, output)
+
+      [_match_2, fun_2_size] =
+        Regex.run(~r/PageExFunSizes\.Module4,\s+:fun_2, 1\}, (\d+)\}/, output)
+
+      assert String.to_integer(fun_1_size) > String.to_integer(fun_2_size)
     end
   end
 

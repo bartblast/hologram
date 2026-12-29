@@ -4,6 +4,10 @@ defmodule HologramFeatureTests.CallGraph.DynamicDispatchPage do
   import Hologram.Commons.KernelUtils, only: [inspect: 1]
   import Kernel, except: [inspect: 1]
 
+  alias Hologram.UI.Link
+  alias HologramFeatureTests.CallGraph.DynamicDispatchTargetPage
+  alias HologramFeatureTests.TimeZoneDatabaseFixture
+
   route "/call-graph/dynamic-dispatch"
 
   layout HologramFeatureTests.Components.DefaultLayout
@@ -41,6 +45,11 @@ defmodule HologramFeatureTests.CallGraph.DynamicDispatchPage do
     <p>
       <button $click="datetime_add_explicit_database"> DateTime.add/4 (explicit database) </button>
       <button $click="datetime_shift_zone_explicit_database"> DateTime.shift_zone/3 (explicit database) </button>
+    </p>
+    <p>
+      <button $click="put_time_zone_database"> Calendar.put_time_zone_database/1 </button>
+      <button $click="datetime_shift_zone_explicit_custom_database"> DateTime.shift_zone/3 (explicit custom database) </button>
+      <Link to={DynamicDispatchTargetPage}>Target page</Link>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -155,6 +164,13 @@ defmodule HologramFeatureTests.CallGraph.DynamicDispatchPage do
     put_state(component, :result, result)
   end
 
+  def action(:datetime_shift_zone_explicit_custom_database, _params, component) do
+    result =
+      DateTime.shift_zone(~U[2024-06-15 12:00:00Z], "Europe/Warsaw", TimeZoneDatabaseFixture)
+
+    put_state(component, :result, result)
+  end
+
   def action(:datetime_shift_zone_explicit_database, _params, component) do
     result =
       DateTime.shift_zone(
@@ -176,6 +192,12 @@ defmodule HologramFeatureTests.CallGraph.DynamicDispatchPage do
     result = DateTime.shift_zone(~U[2024-06-15 12:00:00Z], "Europe/Warsaw")
 
     put_state(component, :result, result)
+  end
+
+  def action(:put_time_zone_database, _params, component) do
+    :ok = Calendar.put_time_zone_database(TimeZoneDatabaseFixture)
+
+    put_state(component, :result, :time_zone_database_put)
   end
 
   defp error_info(fun) do

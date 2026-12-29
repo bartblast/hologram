@@ -192,7 +192,7 @@ export default class InitialScripts {
   }
 
   // The document's own page bundle runs whether or not its first mount does, so a live reload must
-  // know of it before then (see LiveReload.handleReload()).
+  // know of it before then (see DevTools.handleReload()).
   static #recordPageBundle() {
     const pageDigest = globalThis.Hologram.initialPageDigest;
 

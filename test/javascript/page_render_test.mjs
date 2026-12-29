@@ -5,6 +5,7 @@ import {
   defineRuntimeGlobals,
   registerWebApis,
   setDataLayer,
+  setDevTools,
   sinon,
 } from "./support/helpers.mjs";
 
@@ -15,11 +16,11 @@ import App from "../../assets/js/app.mjs";
 import BootData from "../../assets/js/boot_data.mjs";
 import BootState from "../../assets/js/boot_state.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
+import DevTools from "../../assets/js/dev_tools.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
-import LiveReload from "../../assets/js/live_reload.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
@@ -109,6 +110,7 @@ describe("PageRender", () => {
       Renderer.listenerBindings = [];
       Renderer.resetFocusCandidates();
       Hologram.dataLayer = null;
+      Hologram.devTools = null;
       SyncStream.rowsChangedSinceRender = false;
       sinon.restore();
     });
@@ -225,7 +227,6 @@ describe("PageRender", () => {
 
         sinon.stub(EventListenerRegistry, "reconcile");
         sinon.stub(EventListeners, "recheckScrollEdges");
-        sinon.stub(LiveReload, "removePhoenixReloader");
         sinon
           .stub(Vdom, "mirror")
           .returns({sel: "html", data: {}, children: []});
@@ -301,11 +302,12 @@ describe("PageRender", () => {
           mirrorStub: sinon
             .stub(Vdom, "mirror")
             .returns({sel: "html", data: {}, children: []}),
-          removeStub: sinon.stub(LiveReload, "removePhoenixReloader"),
+          removeStub: sinon.stub(DevTools, "removePhoenixReloader"),
         };
       };
 
       it("is removed before the first render mirrors the page", () => {
+        setDevTools();
         const {mirrorStub, removeStub} = stubFirstRender();
 
         PageRender.render();
@@ -314,7 +316,17 @@ describe("PageRender", () => {
         sinon.assert.callOrder(removeStub, mirrorStub);
       });
 
+      it("is not looked for in a build without the dev tools", () => {
+        const {mirrorStub, removeStub} = stubFirstRender();
+
+        PageRender.render();
+
+        sinon.assert.notCalled(removeStub);
+        sinon.assert.calledOnce(mirrorStub);
+      });
+
       it("is not looked for again by a later render", () => {
+        setDevTools();
         const {removeStub} = stubFirstRender();
         PageRender.virtualDocument = {sel: "html", data: {}, children: []};
 

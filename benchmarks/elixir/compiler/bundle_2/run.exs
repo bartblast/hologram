@@ -38,7 +38,7 @@ Benchee.run(
         erlang_info_plt: call_graph.erlang_info_plt,
         module_info_plt: module_info_plt,
         module_metadata: Compiler.build_module_metadata(module_info_plt),
-        subsystems: [:data_layer]
+        subsystems: [:data_layer, :dev_tools]
       )
 
     # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
@@ -47,7 +47,8 @@ Benchee.run(
     mfa_sets = %{
       async_mfas: async_mfas,
       copy_mfas: CallGraph.list_async_copy_mfas(call_graph, async_mfas),
-      pausable_mfas: MapSet.new()
+      pausable_mfas: MapSet.new(),
+      server_only_mfas: CallGraph.server_only_mfas(call_graph)
     }
 
     CallGraph.remove_manually_ported_mfas(call_graph)

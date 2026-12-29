@@ -840,6 +840,62 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       assert File.read!(script_path) == expected_script
     end
 
+    test "gives the results and the script of :other_modules with :ported", %{
+      other_binary: other_binary,
+      tmp_dir: tmp_dir
+    } do
+      binary =
+        compile_erlang("""
+        -module(bytecode_runner_test_ported_prepared).
+        -export([f/1, g/1]).
+        f(X) -> {compiled_f, X}.
+        g(X) -> {f(X), bytecode_runner_test_prepared:f(X)}.
+        """)
+
+      ported = [
+        {:bytecode_runner_test_ported_prepared, :f, 1},
+        {:bytecode_runner_test_prepared, :f, 1}
+      ]
+
+      setup_js = """
+      const modules = {
+        main: ["bytecode_runner_test_ported_prepared", Erlang_Bytecode_Runner_Test_Ported_Prepared],
+        other: ["bytecode_runner_test_prepared", Erlang_Bytecode_Runner_Test_Prepared],
+      };
+
+      for (const [tag, [name, proxy]] of Object.entries(modules)) {
+        if (!("f/1" in proxy)) {
+          Interpreter.defineErlangFunction(name, "f", 1, (x) =>
+            Type.tuple([Type.atom(tag), x]),
+          );
+        }
+      }
+      """
+
+      calls = [{:f, [1]}, {:g, [1]}]
+      script_path = Path.join(tmp_dir, "run.mjs")
+
+      expected = [{:ok, {:main, 1}}, {:ok, {{:main, 1}, {:other, 1}}}]
+
+      assert run_js(binary, calls, tmp_dir,
+               other_modules: [other_binary],
+               ported: ported,
+               setup_js: setup_js
+             ) == expected
+
+      expected_script = File.read!(script_path)
+      File.rm!(script_path)
+
+      prepared = prepare_other_modules([BeamFile.read(other_binary)], families(), ported)
+
+      assert run_js(binary, calls, tmp_dir,
+               prepared_other_modules: prepared,
+               setup_js: setup_js
+             ) == expected
+
+      assert File.read!(script_path) == expected_script
+    end
+
     test "registers the field names of the struct types", %{tmp_dir: tmp_dir} do
       {Range, range_binary, _file} = :code.get_object_code(Range)
       prepared = prepare_other_modules([BeamFile.read(range_binary)], families())

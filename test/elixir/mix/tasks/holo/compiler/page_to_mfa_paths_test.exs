@@ -11,6 +11,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageToMfaPathsTest do
   alias Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module4
   alias Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module5
   alias Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module6
+  alias Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module7
   alias Mix.Tasks.Holo.Compiler.PageToMfaPaths, as: Task
 
   setup_all do
@@ -59,6 +60,18 @@ defmodule Mix.Tasks.Holo.Compiler.PageToMfaPathsTest do
                "{Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module6, :template, 0} -> {:io_lib_pretty, :print, 2}"
 
       assert output =~ "{:gated_call, "
+    end
+
+    test "prints no path through a function that only the server can run", %{
+      call_graph: call_graph
+    } do
+      output =
+        capture_io(fn ->
+          assert Task.print_paths(Module7, {:inet, :tcp_close, 1}, call_graph) == :ok
+        end)
+
+      assert output =~ ":fun_7c, 1}, {:inet, :tcp_close, 1}]"
+      refute output =~ ":gen_tcp"
     end
   end
 

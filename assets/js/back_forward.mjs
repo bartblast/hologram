@@ -466,7 +466,7 @@ export default class BackForward {
     };
 
     // Whether or not the tab holds the page's code, a live reload of it before the mount reloads
-    // the tab (see LiveReload.handleReload()).
+    // the tab (see DevTools.handleReload()).
     PageTransition.beginLoading(pageModule);
 
     if (PageCode.isPageModuleRegistered(pageModule)) {

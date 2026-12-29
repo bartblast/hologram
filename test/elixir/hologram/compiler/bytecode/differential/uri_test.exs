@@ -4,7 +4,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.URITest do
 
   @moduletag :tmp_dir
 
-  test "URI", %{tmp_dir: tmp_dir} do
+  setup_all do
+    [prepared_other_modules: prepare_other_modules(elixir_modules(URI))]
+  end
+
+  test "URI", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do
     # URLs with a scheme and no port, which get the scheme's default one.
     portless = [["https://example.com/a?b=1#c"], ["ftp://h/x"], ["unknown://h/x"]]
 
@@ -22,7 +26,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.URITest do
         {:parse, 1} => portless
       },
       only: only,
-      other_modules: elixir_modules(URI)
+      prepared_other_modules: prepared_other_modules
     )
   end
 end

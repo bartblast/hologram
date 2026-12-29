@@ -45,6 +45,22 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     assert new(beam_file).functions == %{}
   end
 
+  describe "server_only?/2" do
+    test "holds the functions of CallGraph.server_only_mfas/0 by default", %{context: context} do
+      assert server_only?(context, {Hologram.DB, :sql, 1})
+      refute server_only?(context, {:aaa, :bbb, 1})
+    end
+
+    test "holds only the given functions" do
+      no_mfas = MapSet.new()
+      context = new(@beam_file, no_mfas, no_mfas, no_mfas, MapSet.new([{:aaa, :bbb, 1}]))
+
+      assert server_only?(context, {:aaa, :bbb, 1})
+      refute server_only?(context, {:aaa, :bbb, 2})
+      refute server_only?(context, {Hologram.DB, :sql, 1})
+    end
+  end
+
   describe "for_function/2" do
     test "sets the function's fields", %{context: context} do
       assert %{

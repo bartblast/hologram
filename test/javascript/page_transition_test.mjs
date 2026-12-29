@@ -8,6 +8,7 @@ import {
   errorsRaisedLater,
   ownUrl,
   registerWebApis,
+  setDevTools,
   sinon,
   snapshotKeyOf,
   waitForEventLoop,
@@ -34,6 +35,7 @@ import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Debouncer from "../../assets/js/debouncer.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
+import DevTools from "../../assets/js/dev_tools.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
@@ -380,6 +382,32 @@ describe("PageTransition", () => {
       }
 
       assert.isNotNull(thrown);
+    });
+
+    it("takes the server error overlay down before the patch", async () => {
+      setDevTools();
+      const hideStub = sinon.stub(DevTools, "hideServerError");
+      patchStub = sinon.stub(PageRender, "patch");
+
+      try {
+        await Navigation.loadNewPage("/target", payloadFor("dev-tools"));
+
+        sinon.assert.calledOnce(hideStub);
+        sinon.assert.callOrder(hideStub, patchStub);
+      } finally {
+        hideStub.restore();
+        Hologram.devTools = null;
+      }
+    });
+
+    it("shows the page in a build without the dev tools", async () => {
+      assert.isNull(Hologram.devTools);
+      patchStub = sinon.stub(PageRender, "patch");
+
+      await Navigation.loadNewPage("/target", payloadFor("no-dev-tools"));
+
+      sinon.assert.calledOnce(patchStub);
+      assert.isTrue(PageTransition.isPageShown);
     });
 
     // The property the whole feature rests on: what the server described is on screen while the
@@ -882,7 +910,7 @@ describe("PageTransition", () => {
     });
 
     // A navigation superseded before the mount still runs the bundle once it arrives, so a live
-    // reload must know of it (see LiveReload.handleReload()).
+    // reload must know of it (see DevTools.handleReload()).
     it("records the page's bundle digest when it asks for the bundle, before the mount", async () => {
       try {
         LiveReload.requestedPageDigests = new Map();

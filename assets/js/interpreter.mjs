@@ -1781,9 +1781,9 @@ export default class Interpreter {
     Erlang["error/1"](errorStruct);
   }
 
-  // Raises a throw or an exit from throw/1 or exit/1, whose kind is also the
-  // function's name. The BEAM shows no frame of theirs, so the trace starts at
-  // their caller.
+  // Raises a throw or an exit. When it comes from throw/1 or exit/1, whose name
+  // is also the kind, the trace starts at their caller, since the BEAM shows no
+  // frame of theirs.
   static raiseFromCaller(kind, value) {
     const error = new HologramBoxedError(value, Type.atom(kind));
     const frames = error.stacktrace;
@@ -1952,7 +1952,7 @@ export default class Interpreter {
   }
 
   // Raises in place of a call to a function that runs only on the server, which
-  // no bundle defines (see Hologram.Compiler.CallGraph.server_only_mfas/0). The
+  // no bundle defines (see Hologram.Compiler.CallGraph.server_only_mfas/1). The
   // caller is the Module.function/arity text of the function making the call,
   // named in the message because client stacktraces may be off.
   static raiseServerOnlyCallError(module, functionName, args, caller) {

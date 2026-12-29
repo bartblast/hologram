@@ -3,6 +3,9 @@ defmodule Hologram.Conformance.ERTS.BigSuiteTest do
 
   test "big_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "big_SUITE"}, tmp_dir,
+      # big_float_3, which is new in OTP 29, converts 50,200 random integers, which takes longer than
+      # the default limit.
+      case_timeout: 60_000,
       failing: [
         {"compiles code at runtime, and the client doesn't have the compiler", [:big_literals]},
         {"reads files, which the client can't do yet (#1532)",
@@ -20,12 +23,7 @@ defmodule Hologram.Conformance.ERTS.BigSuiteTest do
         {"reads its own reductions, which the client doesn't count yet (#2311)", [:reductions]},
         {"waits for a message, which a case can't do until it runs in its own process (#2996)",
          [:t_div]}
-      ],
-      not_run:
-        from_otp(29, [
-          {"converts 50,200 random integers, which takes longer than a case may run",
-           [:big_float_3]}
-        ])
+      ]
     )
   end
 end

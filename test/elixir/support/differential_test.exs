@@ -1,7 +1,7 @@
 defmodule Hologram.Test.DifferentialTest do
   use Hologram.Test.BasicCase, async: true
 
-  import Hologram.Test.BytecodeRunner
+  import Hologram.Test.BytecodeRunner, except: [prepare_other_modules: 2]
   import Hologram.Test.Differential
 
   alias Hologram.Compiler.Bytecode.BeamFile
@@ -414,6 +414,22 @@ defmodule Hologram.Test.DifferentialTest do
     assert message =~ "made_up"
     assert Enum.map(kept.functions, & &1.name) == [:k, :q]
     assert kept.exports == MapSet.new([{:k, 1}, {:q, 1}])
+  end
+
+  test "compilable/2 keeps every function of a module that compiles whole" do
+    module = :differential_test_handcrafted
+
+    beam_file = %BeamFile{
+      module: module,
+      exports: MapSet.new([{:f, 1}, {:g, 1}]),
+      functions: [
+        handcrafted_function(:f, [{:call_only, 1, {module, :p, 1}}]),
+        handcrafted_function(:g, [{:call_ext_only, 1, {:extfunc, module, :f, 1}}]),
+        handcrafted_function(:p, [:return])
+      ]
+    }
+
+    assert compilable(beam_file, [Instructions.Calls]) == {beam_file, %{}}
   end
 
   test "compilable/2 keeps a function holding a literal that looks like a skipped function" do
@@ -834,6 +850,60 @@ defmodule Hologram.Test.DifferentialTest do
         )
 
       assert run.different == [{{:run, [1]}, {:ok, {1, [1, 1]}}, {:ok, {1, [1]}}}]
+    end
+
+    test "gives the same with :other_modules and with :prepared_other_modules", %{
+      tmp_dir: tmp_dir
+    } do
+      main_binary =
+        compile_erlang(
+          """
+          -module(differential_test_ported_both).
+          -export([pair/1, run/1]).
+          pair(X) -> [X, X].
+          run(X) -> differential_test_run:pair(pair(X)).
+          """,
+          [:debug_info]
+        )
+
+      # So neither pair/1 can compile, and run/1 is skipped too unless the main module's one counts as
+      # ported.
+      families = families() -- [Instructions.Collections]
+      other_modules = [run_binary()]
+      ported = [{:differential_test_ported_both, :pair, 1}, {:differential_test_run, :pair, 1}]
+
+      setup_js = """
+      #{ported_setup_js("[x]")}
+      if (!("pair/1" in Erlang_Differential_Test_Ported_Both)) {
+        Interpreter.defineErlangFunction("differential_test_ported_both", "pair", 1, (x) =>
+          Type.list([x, x, x]),
+        );
+      }
+      """
+
+      opts = [
+        args: %{{:pair, 1} => [[1]], {:run, 1} => [[1]]},
+        calls: 0,
+        families: families,
+        setup_js: setup_js
+      ]
+
+      prepared = prepare_other_modules(other_modules, families: families, ported: ported)
+
+      [given_run, prepared_run] =
+        for other_modules_opts <- [
+              [other_modules: other_modules, ported: ported],
+              [prepared_other_modules: prepared]
+            ] do
+          run_module(main_binary, tmp_dir, other_modules_opts ++ opts)
+        end
+
+      assert prepared_run == given_run
+
+      assert prepared_run.different == [
+               {{:pair, [1]}, {:ok, [1, 1]}, {:ok, [1, 1, 1]}},
+               {{:run, [1]}, {:ok, [[1, 1], [1, 1]]}, {:ok, [[1, 1, 1]]}}
+             ]
     end
   end
 

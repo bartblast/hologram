@@ -4,6 +4,7 @@ defmodule Hologram.ReflectionTest do
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler
+  alias Hologram.Test.EctoRepo
   alias Hologram.Test.Fixtures.Entity
   alias Hologram.Test.Fixtures.Job
   alias Hologram.Test.Fixtures.Policy
@@ -282,7 +283,10 @@ defmodule Hologram.ReflectionTest do
                implemented_protocol: nil,
                query_stages?: false,
                otp_callbacks: [],
-               child_spec?: false
+               child_spec?: false,
+               ecto_repo?: false,
+               server_only_functions: [],
+               time_zone_database?: false
              } = beam_info(beam_path)
 
       assert is_integer(digest)
@@ -404,6 +408,22 @@ defmodule Hologram.ReflectionTest do
 
     test "module with child_spec/1 and no OTP behaviour" do
       assert %{otp_callbacks: [], child_spec?: true} = beam_info(:code.which(Task))
+    end
+
+    test "Ecto repo" do
+      assert %{ecto_repo?: true, server_only_functions: functions} =
+               beam_info(:code.which(EctoRepo))
+
+      assert {:all, 1} in functions
+      refute {:config, 0} in functions
+    end
+
+    test "module of a database client" do
+      assert %{ecto_repo?: false, server_only_functions: functions} =
+               beam_info(:code.which(Postgrex))
+
+      assert {:query, 3} in functions
+      refute {:__info__, 1} in functions
     end
 
     test "source path is the one the loaded module reports" do
@@ -578,6 +598,38 @@ defmodule Hologram.ReflectionTest do
 
     test "exception module with blame/2" do
       assert %{exception?: true, blame?: true} = beam_info(:code.which(ArithmeticError))
+    end
+
+    test "time zone database module" do
+      assert %{time_zone_database?: true} =
+               beam_info(:code.which(Calendar.UTCOnlyTimeZoneDatabase))
+    end
+
+    test "module exporting one time zone database function, with no behaviour" do
+      for function <- [
+            :time_zone_period_from_utc_iso_days,
+            :time_zone_periods_from_wall_datetime
+          ] do
+        bytecode =
+          compile_with_debug_info("""
+          defmodule Hologram.Test.Fixtures.Reflection.PartialTimeZoneDatabase do
+            def #{function}(_time, _time_zone), do: {:error, :time_zone_not_found}
+          end
+          """)
+
+        assert %{time_zone_database?: true} = beam_info(bytecode)
+      end
+    end
+
+    test "module exporting a time zone database function's name with another arity" do
+      bytecode =
+        compile_with_debug_info("""
+        defmodule Hologram.Test.Fixtures.Reflection.NoTimeZoneDatabase do
+          def time_zone_period_from_utc_iso_days(_iso_days), do: :ok
+        end
+        """)
+
+      assert %{time_zone_database?: false} = beam_info(bytecode)
     end
 
     test "Ecto schema module" do

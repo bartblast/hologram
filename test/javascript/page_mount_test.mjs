@@ -8,6 +8,7 @@ import {
   encodedSubscriptionReceiptKey,
   ownUrl,
   registerWebApis,
+  setDevTools,
   sinon,
   snapshotKeyOf,
   waitForEventLoop,
@@ -1703,6 +1704,7 @@ describe("PageMount", () => {
 
       globalThis.Hologram.assetManifest = {};
       globalThis.Hologram.config.errorOverlay = true;
+      setDevTools();
       window.requestAnimationFrame = (callback) => frames.push(callback);
 
       renderStub = sinon.stub(PageRender, "render");
@@ -1713,6 +1715,7 @@ describe("PageMount", () => {
 
     afterEach(() => {
       ServerErrorOverlay.hide();
+      Hologram.devTools = null;
 
       renderStub.restore();
       window.scrollTo.restore();
@@ -1740,7 +1743,7 @@ describe("PageMount", () => {
     });
 
     // A live reload of the page reloads the tab while the page loads, and not once it is on
-    // screen (see LiveReload.handleReload()).
+    // screen (see DevTools.handleReload()).
     it("leaves no page loading once the page mounts", async () => {
       const payload = errorPagePayload();
 
@@ -1795,6 +1798,15 @@ describe("PageMount", () => {
 
       sinon.assert.calledOnce(renderStub);
       assert.equal(overlayText(), "** (RuntimeError) my message");
+    });
+
+    it("is not shown in a build without the dev tools", async () => {
+      Hologram.devTools = null;
+
+      await mountPage(errorPagePayload());
+
+      sinon.assert.calledOnce(renderStub);
+      assert.isNull(overlay());
     });
 
     it("is shown when the error page's first render raises", async () => {
@@ -2875,10 +2887,7 @@ describe("PageMount", () => {
         globalThis.Hologram.config = {...config, liveReload: true};
 
         try {
-          LiveReload.handleReload(
-            [Type.atomToString(pageModule)],
-            MountedPage.module(),
-          );
+          LiveReload.releasePages([Type.atomToString(pageModule)]);
           assert.isTrue(
             LiveReload.releasedPages.has(Type.atomToString(pageModule)),
           );
