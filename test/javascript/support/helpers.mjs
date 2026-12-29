@@ -876,7 +876,7 @@ export function defineInspectFixture({
 
   const originalModules = Object.keys(modules).map((name) => [
     name,
-    globalThis[name],
+    Object.getOwnPropertyDescriptor(globalThis, name),
   ]);
 
   ERTS.structFields = {};
@@ -896,7 +896,14 @@ export function defineInspectFixture({
   Object.assign(globalThis, modules);
 
   return () => {
-    Object.assign(globalThis, Object.fromEntries(originalModules));
+    for (const [name, descriptor] of originalModules) {
+      if (descriptor === undefined) {
+        delete globalThis[name];
+      } else {
+        Object.defineProperty(globalThis, name, descriptor);
+      }
+    }
+
     ERTS.structFields = originalStructFields;
   };
 }
