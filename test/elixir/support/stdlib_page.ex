@@ -9,6 +9,7 @@ defmodule Hologram.Test.StdlibPage do
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Esbuild
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.Reflection
   alias Hologram.Test.Helpers
@@ -143,10 +144,15 @@ defmodule Hologram.Test.StdlibPage do
     async_mfas = CallGraph.list_async_mfas(call_graph)
     copy_mfas = CallGraph.list_async_copy_mfas(call_graph, async_mfas)
 
+    pausable_mfas =
+      if Hologram.pausable_execution?(),
+        do: PausableFunctions.list(erlang_info_plt, async_mfas),
+        else: MapSet.new()
+
     mfa_sets = %{
       async_mfas: async_mfas,
       copy_mfas: copy_mfas,
-      pausable_mfas: MapSet.new(),
+      pausable_mfas: pausable_mfas,
       server_only_mfas: CallGraph.server_only_mfas(call_graph)
     }
 
@@ -211,6 +217,7 @@ defmodule Hologram.Test.StdlibPage do
     start_opts = %{
       appVersions: Map.new(app_versions),
       config: %{stacktraces: true},
+      pausableExecution: Hologram.pausable_execution?(),
       pcre2Version: :re.version()
     }
 

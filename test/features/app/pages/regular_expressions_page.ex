@@ -26,6 +26,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="character classes" $click="character classes"> character classes </button>
       <button id="client run options" $click="client run options"> client run options </button>
       <button id="client-sent regex" $click="client-sent regex"> client-sent regex </button>
+      <button id="conditions and group names" $click="conditions and group names"> conditions and group names </button>
       <button id="dynamic compilation" $click="dynamic compilation"> dynamic compilation </button>
       <button id="empty matches inside a character" $click="empty matches inside a character"> empty matches inside a character </button>
       <button id="escapes and group references" $click="escapes and group references"> escapes and group references </button>
@@ -45,6 +46,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="regex run" $click="regex run"> regex run </button>
       <button id="regex scan" $click="regex scan"> regex scan </button>
       <button id="regex split" $click="regex split"> regex split </button>
+      <button id="repeated groups and lookarounds" $click="repeated groups and lookarounds"> repeated groups and lookarounds </button>
       <button id="server-sent regex" $click={command: :"server-sent regex"}> server-sent regex </button>
       <button id="unicode property escape" $click="unicode property escape"> unicode property escape </button>
       <button id="unicode property in a fixed regex" $click="unicode property in a fixed regex"> unicode property in a fixed regex </button>
@@ -119,6 +121,18 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
 
   def action(:"client-sent regex result", params, component) do
     put_state(component, :result, params.result)
+  end
+
+  # The page's compiler parses the literal, the client parses the pattern made at runtime.
+  def action(:"conditions and group names", _params, component) do
+    runtime_group_condition = wrap_term("(?<R>a)(?(R)x|y)")
+
+    result = [
+      :re.run("ax", runtime_group_condition),
+      Regex.run(~r/(?(?!(a))b|a)/, "ab", return: :index)
+    ]
+
+    put_state(component, :result, result)
   end
 
   def action(:"dynamic compilation", _params, component) do
@@ -309,6 +323,26 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
 
   def action(:"regex split", _params, component) do
     put_state(component, :result, Regex.split(~r/,/, "1,2,3"))
+  end
+
+  # The u modifier also sets ucp, which keeps a pattern from running as a JS RegExp, so
+  # the lookbehind is compiled with the unicode option alone.
+  def action(:"repeated groups and lookarounds", _params, component) do
+    unicode_lookbehind =
+      "(?<!ia)?"
+      |> wrap_term()
+      |> Regex.compile!([:unicode])
+
+    result = [
+      Regex.run(~r/^(?:(\d+)|(\w+)|\s)*$/, "12 ab", return: :index),
+      Regex.run(~r/(|a)*/, "a", return: :index),
+      Regex.run(~r/(?>a|b)*/, "ab", return: :index),
+      Regex.run(~r/(?<=(?>a))b/, "ab", return: :index),
+      Regex.run(~r/(?=(a))?a/, "a", return: :index),
+      Regex.run(unicode_lookbehind, "a", return: :index)
+    ]
+
+    put_state(component, :result, result)
   end
 
   def action(:"server-sent regex result", params, component) do

@@ -236,17 +236,12 @@ export default class RegexTranslator {
   static #splitQuantifier(node, firstSource, lazySuffix, context) {
     const {groupMapping, splitGroups} = context.state;
     const jsGroupCount = context.state.jsGroupCount;
-    const secondSource = $.#translateNode(node.item, context);
+    const secondSource = $.#translateRepeatedItem(node.item, context);
 
     // The groups in the item are the ones that just got new JS numbers
     for (const [number, jsNumber] of groupMapping) {
       if (jsNumber > jsGroupCount) splitGroups.add(number);
     }
-
-    // The translation of an atomic group is two items in JS
-    const [first, second] = [firstSource, secondSource].map((source) =>
-      node.item.type === "atomicGroup" ? `(?:${source})` : source,
-    );
 
     const requiredBounds =
       node.min === 1 ? "" : $.#quantifierBounds({min: node.min, max: node.min});
@@ -258,8 +253,8 @@ export default class RegexTranslator {
       }) + lazySuffix;
 
     return context.isBackward
-      ? `${first}${optionalBounds}${second}${requiredBounds}`
-      : `${first}${requiredBounds}${second}${optionalBounds}`;
+      ? `${firstSource}${optionalBounds}${secondSource}${requiredBounds}`
+      : `${firstSource}${requiredBounds}${secondSource}${optionalBounds}`;
   }
 
   // Safari's engine drops match starts of patterns with a ^ in some places, so
@@ -318,13 +313,13 @@ export default class RegexTranslator {
   // the captured text. The synthetic group is numbered before the content
   // is translated, because its parenthesis opens first. The group wrapped
   // around the backreference keeps a following literal digit from being
-  // absorbed into its number.
+  // absorbed into its number. Native routing guarantees that JS doesn't read
+  // it backward, where it would check the backreference first.
   static #translateAtomic(context, translateContent) {
     const jsNumber = ++context.state.jsGroupCount;
 
     const source = translateContent({
       ...context,
-      isBackward: false,
       isInLookahead: true,
       isRiskyStart: true,
     });
@@ -714,7 +709,7 @@ export default class RegexTranslator {
     state.repeatDepth = 0;
 
     const itemContext = {...context, isRiskyStart: true};
-    const itemSource = $.#translateNode(node.item, itemContext);
+    const itemSource = $.#translateRepeatedItem(node.item, itemContext);
 
     // The translated item is checked, since the translator adds groups of its
     // own, like the dot under the crlf newline
@@ -744,6 +739,14 @@ export default class RegexTranslator {
     return isVariableRepeat && context.splitsRepeats
       ? $.#splitQuantifier(node, itemSource, lazySuffix, itemContext)
       : `${itemSource}${$.#quantifierBounds(node)}${lazySuffix}`;
+  }
+
+  // The translation of an atomic group is two items in JS, and a quantifier has to
+  // cover both.
+  static #translateRepeatedItem(item, context) {
+    const source = $.#translateNode(item, context);
+
+    return item.type === "atomicGroup" ? `(?:${source})` : source;
   }
 
   static #translateShorthand(node) {

@@ -466,10 +466,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :matches, 3}, {:binary, :match, 3}},
     {{:binary, :part, 2}, {:erlang, :binary_part, 3}},
     {{:binary, :part, 3}, {:erlang, :binary_part, 3}},
-    {{:binary, :replace, 4}, {:binary, :compile_pattern, 1}},
-    {{:binary, :replace, 4}, {:binary, :match, 3}},
-    {{:binary, :replace, 4}, {:binary, :split, 3}},
-    {{:binary, :replace, 4}, {:erlang, :iolist_to_binary, 1}},
     {{:binary, :split, 2}, {:binary, :split, 3}},
     {{:binary, :split, 3}, {:binary, :_is_valid_pattern, 1}},
     {{:binary, :split, 3}, {:binary, :_parse_search_opts, 1}},
@@ -858,7 +854,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
     {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
-    {{:lists, :filter, 2}, {:erlang, :error, 1}},
     {{:lists, :flatten, 1}, {:lists, :_do_flatten, 2}},
     {{:lists, :flatten, 2}, {:lists, :_do_flatten, 2}},
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
@@ -871,7 +866,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:logger, :log_allowed, 4}, {:erlang, :get, 1}},
     {{:logger, :log_allowed, 4}, {:logger, :_format_message, 2}},
     {{:maps, :_iterator_entries, 1}, {:erts_internal, :map_next, 3}},
-    {{:maps, :map, 2}, {:maps, :_iterator_entries, 1}},
     {{:maps, :take, 2}, {:maps, :remove, 2}},
     {{:maps, :update, 3}, {:maps, :is_key, 2}},
     {{:maps, :update, 3}, {:maps, :put, 3}},
@@ -890,7 +884,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:re, :import, 1}, {:erlang, :make_ref, 0}},
     {{:re, :run, 2}, {:re, :run, 3}},
     {{:re, :run, 3}, {:erlang, :iolist_to_binary, 1}},
-    {{:sets, :filter, 2}, {:erlang, :error, 1}},
     {{:unicode, :_normalize_to_binary, 3}, {:unicode, :_read_normalization_input, 1}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :_build_utf8, 2}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :_utf8_need, 1}},
@@ -924,23 +917,16 @@ defmodule Hologram.Compiler.CallGraph do
   # callbacks. Waiting code calls it, so a callback that awaits a task is waited for, and it's
   # rendered right after the port wherever the port is. An async version calls nothing but what the
   # port calls and the async versions of those, so it has no "Deps" comment of its own.
-  # TODO: in #2304, compile these functions instead of using their ports once pausable execution is
-  # on, since a callback a port calls can't wait. :erlang.apply/2 stays a port, since pausable code
-  # doesn't go through it. :elixir_erl_pass.no_parens_remote/2 and :file.format_error/1, which has no
-  # async version, stay ports for the bundle size, so they need another way to let the function they
-  # call pause.
+  # :file.format_error/1 calls a callback too, but has no async version.
   @async_ported_erlang_mfas [
-    {:binary, :replace, 4},
+    # Stays a port for the bundle size.
     {:elixir_erl_pass, :no_parens_remote, 2},
+    # Stays a port because pausable code doesn't go through it.
     {:erlang, :apply, 2},
-    {:lists, :filter, 2},
-    {:lists, :flatmap, 2},
-    {:lists, :foldr, 3},
-    {:lists, :map, 2},
-    {:lists, :mapfoldl, 3},
-    {:lists, :sort, 2},
-    {:maps, :map, 2},
-    {:sets, :filter, 2}
+    # TODO: in #2996, compile foldr/3 instead of using this port, once waiting code doesn't run on
+    # the JS stack. OTP's version recurses to the end of the list before it calls the fun, so its
+    # waiting copy would overflow the stack on a long list.
+    {:lists, :foldr, 3}
   ]
 
   # Manually ported Elixir functions (see @manually_ported_elixir_mfas) that call callbacks. Each has a
@@ -1095,6 +1081,7 @@ defmodule Hologram.Compiler.CallGraph do
     {Kernel, :inspect, 1},
     {Kernel, :inspect, 2},
     {Macro, :inspect_atom, 3},
+    {Module.ParallelChecker, :verify, 1},
     {Protocol.UndefinedError, :message, 1},
     {String, :contains?, 2},
     {String, :replace, 3},
@@ -1352,7 +1339,7 @@ defmodule Hologram.Compiler.CallGraph do
   # wrote answers with such an error, and :io.execute_request/3 is what waits for its answer. In other
   # builds only the pages whose code reaches :erl_posix_msg have it, like the ones that can raise a
   # file error, through :file.format_error/1.
-  # TODO: in #2304, move these edges to @erlang_mfa_edges once pausable execution is always on.
+  # TODO: in #2305, move these edges to @erlang_mfa_edges once pausable execution is always on.
   @pausable_execution_edges [
     {{:io, :execute_request, 3}, {:erl_posix_msg, :message, 1}}
   ]
@@ -2112,7 +2099,9 @@ defmodule Hologram.Compiler.CallGraph do
   pages that get one call neither, so the type's own chunks don't hold them.
 
   The types are the exceptions list_chunk_entries/2 lists `message/1` for. The `blame/2` of
-  `UndefinedFunctionError` is left out, since it raises in the browser for a missing module.
+  `UndefinedFunctionError` is left out, since it raises in the browser for a missing module. Mix's
+  exceptions are left out too: a release has no Mix, and the `exception/1` of `Mix.NoTaskError` reaches
+  Mix's processes, which look up atoms, so every page would list its atoms.
   """
   @spec list_chunk_callback_entries(PLT.t()) :: %{exception_callback => [vertex]}
   def list_chunk_callback_entries(module_info_plt) do
@@ -2130,6 +2119,7 @@ defmodule Hologram.Compiler.CallGraph do
     for {callback, vertex} <- exception_entries ++ blame_entries,
         vertices = reject_hex_mfas([vertex]),
         vertices != [],
+        not mix_exception?(callback),
         into: %{} do
       {callback, vertices}
     end
@@ -5417,6 +5407,13 @@ defmodule Hologram.Compiler.CallGraph do
     Map.merge(entries, more_entries, fn _kind, vertices, more_vertices ->
       vertices ++ more_vertices
     end)
+  end
+
+  # Whether the given exception callback is one of Mix's own exceptions.
+  defp mix_exception?({_callback, type}) do
+    type
+    |> to_string()
+    |> String.starts_with?("Elixir.Mix.")
   end
 
   defp module_flag?(%CallGraph{module_info_plt: module_info_plt}, module, flag) do

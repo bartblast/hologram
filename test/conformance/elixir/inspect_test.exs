@@ -43,16 +43,18 @@ defmodule Hologram.Conformance.Elixir.InspectTest do
        :"test safely inspect missing implementation",
        :"test unsafely inspect missing implementation"
      ]},
-    {"define a module, which starts a process, and the client can't do that yet (#2304), and " <>
-       "past that load the module's code, which it can't do yet either (#2318)",
+    {"define a module, which waits for a message, and a case can't do that until it runs in " <>
+       "its own process (#2996), and past that load the module's code, which the client " <>
+       "can't do yet either (#2318)",
      [
        :"test passing a non-list to the :only option",
        :"test struct missing fields in the :except option",
        :"test struct missing fields in the :only option"
      ]},
-    {"defines a module, which starts a process, and the client can't do that yet (#2304), and " <>
-       "past that loads the module's code (#2318) and sets the application's env, which it " <>
-       "can't do yet either (#3107)", [:"test outdated functions"]}
+    {"defines a module, which waits for a message, and a case can't do that until it runs in " <>
+       "its own process (#2996), and past that loads the module's code (#2318) and sets the " <>
+       "application's env, which the client can't do yet either (#3107)",
+     [:"test outdated functions"]}
   ]
 
   # The test file of Elixir 1.19 doesn't have this test, and it skips itself before OTP 29.

@@ -110,7 +110,7 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   # The ports that stand in for functions that wait for a message, which only a build with pausable
   # execution can do. Such a build compiles the functions instead.
-  # TODO: in #2304, remove these ports once pausable execution is always on.
+  # TODO: in #2305, remove these ports once pausable execution is always on.
   @ports_without_pausable_execution [{:io, :execute_request, 3}]
 
   # How many seconds before the clock a BEAM file's times must be for its stamp to be kept (see

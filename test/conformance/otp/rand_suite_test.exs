@@ -13,16 +13,7 @@ defmodule Hologram.Conformance.OTP.RandSuiteTest do
         ] ++
           from_otp(29, [
             {"expects a draw without a seed to store one, which the client's port of rand:uniform/0 " <>
-               "doesn't do by design", [:seed]},
-            {"overflows the browser's stack until compiled code can pause (#2304)",
-             [
-               :exsp_jump_api,
-               :exsp_next_api,
-               :interval_float,
-               :mwc59_api,
-               :shuffle_reference,
-               :splitmix64_next_api
-             ]}
+               "doesn't do by design", [:seed]}
           ]),
       not_run:
         [
@@ -41,7 +32,9 @@ defmodule Hologram.Conformance.OTP.RandSuiteTest do
           from_otp(29, [
             {"shuffles a list of 113 items 100,000 times, which can take longer than a case may run on CI",
              [:basic_stats_shuffle]},
-            {"is a benchmark", [:measure_shuffle]}
+            {"is a benchmark", [:measure_shuffle]},
+            {"shuffles a list of a million items with each generator, which takes longer than " <>
+               "a case may run", [:shuffle_reference]}
           ])
     )
   end

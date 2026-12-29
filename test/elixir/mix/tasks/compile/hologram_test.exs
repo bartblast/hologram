@@ -1079,9 +1079,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # Whether the bundle at the given path holds the given struct type's struct function of the given
   # arity.
   defp defines_struct_function?(bundle_path, type, arity) do
+    # __struct__/1 calls Enum.reduce/3, so it can pause.
+    define = if arity == 1, do: "definePausableFunction", else: "defineErlangFunction"
+
     bundle_path
     |> File.read!()
-    |> defined_in_minified?("defineErlangFunction", type, "__struct__", arity)
+    |> defined_in_minified?(define, type, "__struct__", arity)
   end
 
   # Fakes an edit of the module after which it is no longer the entity type, role or policy the
@@ -2403,6 +2406,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
     reach =
       call_graph.pid
       |> Agent.get(& &1.reach)
+      # The walk of server code stops at OTP vertices, so whether it finds one of a module that client
+      # code gets built depends on the round, and nothing reads it.
+      |> Map.update!(:server_vertices, &MapSet.reject(&1, fn v -> CallGraph.otp_vertex?(v) end))
       |> Map.new(fn {name, items} -> {{:reach, name}, MapSet.new(items)} end)
 
     Map.merge(reach, %{
@@ -7715,7 +7721,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "keeps the optional subsystems the runtime bundle was built with", %{opts: opts} do
       run(opts)
 
-      assert cache_state().runtime.subsystems == [:data_layer]
+      assert cache_state().runtime.subsystems == [:data_layer, :scheduler]
     end
 
     # The test build declares entity types, so its runtime carries the data layer: the bundle's
@@ -7733,7 +7739,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "bundles no scheduler into the runtime when pausable execution is off", %{opts: opts} do
-      run(opts)
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      Application.put_env(:hologram, :pausable_execution, false)
+
+      run_building(opts, [])
+
+      assert cache_state().runtime.subsystems == [:data_layer]
 
       sources =
         cache_state().runtime.bundle_info.static_source_map_path
@@ -7745,11 +7756,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/process.mjs"))
     end
 
-    test "bundles the scheduler into the runtime when pausable execution is on", %{opts: opts} do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-      Application.put_env(:hologram, :pausable_execution, true)
-
-      run_building(opts, [])
+    test "bundles the scheduler into the runtime", %{opts: opts} do
+      run(opts)
 
       assert cache_state().runtime.subsystems == [:data_layer, :scheduler]
 
@@ -7762,12 +7770,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
     end
 
-    test "bundles no code of OTP's servers when pausable execution is on and nothing asks for it",
-         %{opts: opts} do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-      Application.put_env(:hologram, :pausable_execution, true)
-
+    test "bundles no code of OTP's servers when nothing asks for it", %{opts: opts} do
       run(opts)
+      run_rebuilding(opts, PLT.keys(cache_state().pages_plt))
 
       %{page_mfas_plt: page_mfas_plt, runtime: runtime} = cache_state()
       mfas_by_page = PLT.get_all(page_mfas_plt)
@@ -7792,12 +7797,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       end
     end
 
-    test "bundles a GenServer into the page that starts it on the client only, with pausable execution on",
-         %{opts: opts} do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-      Application.put_env(:hologram, :pausable_execution, true)
-
-      run(opts)
+    test "bundles a GenServer into the page that starts it on the client only", %{opts: opts} do
+      run_rebuilding(opts, [Module23, Module24])
 
       # What the page's bundle holds of the GenServer Module20 and of what only its callbacks use, with
       # an anonymous function given as the function it was written in.
@@ -7855,22 +7856,24 @@ defmodule Mix.Tasks.Compile.HologramTest do
       end
 
       run_building(opts, [])
-      refute server_edge?.()
-
-      Application.put_env(:hologram, :pausable_execution, true)
-      run_building(opts, [])
       assert server_edge?.()
 
       Application.put_env(:hologram, :pausable_execution, false)
       run_building(opts, [])
       refute server_edge?.()
+
+      Application.put_env(:hologram, :pausable_execution, true)
+      run_building(opts, [])
+      assert server_edge?.()
     end
 
     test "a new VM rebuilds the runtime with the scheduler once pausable execution is on", %{
       opts: opts
     } do
       on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-      run(opts)
+
+      Application.put_env(:hologram, :pausable_execution, false)
+      run_building(opts, [])
       Cache.reset()
 
       Application.put_env(:hologram, :pausable_execution, true)
@@ -7895,7 +7898,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(Keyword.put(opts, :bundles_built, record_built))
 
       assert recorded_built.() == [[:runtime]]
-      assert cache_state().runtime.subsystems == [:data_layer]
+      assert cache_state().runtime.subsystems == [:data_layer, :scheduler]
       test_runtime_bundle(opts)
     end
 
@@ -8302,13 +8305,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       items = load_chunk_registry_items(opts)
 
+      # Both callbacks call code that can wait, so they can pause.
       for {callback, type, arity} <- [{:blame, KeyError, 2}, {:exception, URI.Error, 1}] do
         assert Enum.any?(items[{callback, type}], fn digest ->
                  opts[:static_dir]
                  |> Path.join("chunk-#{digest}.js")
                  |> File.read!()
                  |> defined_in_minified?(
-                   "defineErlangFunction",
+                   "definePausableFunction",
                    type,
                    Atom.to_string(callback),
                    arity
@@ -9465,8 +9469,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(opts)
 
       # The chunk registry PLT and the page digest PLT are copied, each for its dump, and the Erlang
-      # info PLT twice, to compare its digests and to record them.
-      assert count_calls({PLT, :get_all, 1}, fn -> run(opts) end) == 4
+      # info PLT three times, to compare its digests, to record them and to list the functions that
+      # can pause.
+      assert count_calls({PLT, :get_all, 1}, fn -> run(opts) end) == 5
     end
 
     # The IR prune reads the IR PLT's keys and forget_removed_pages/2 the page states'.
@@ -10067,9 +10072,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     test "compiles a function again when an edit of the one it calls makes it pausable or plain",
          %{opts: opts} do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-      Application.put_env(:hologram, :pausable_execution, true)
-
       run(opts)
       call_missing_erlang_module({Module1, :template, 0})
       num_pages = count_pages_reaching(Module1)
@@ -10626,7 +10628,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       runtime_js = File.read!(state.runtime.bundle_info.static_bundle_path)
 
-      assert defined_in_minified?(runtime_js, "defineErlangFunction", Enum, "reduce", 3)
+      assert defined_in_minified?(runtime_js, "definePausableFunction", Enum, "reduce", 3)
     end
 
     # Only the function erlc inlined into the one the page's action calls spells the atom.
@@ -11976,9 +11978,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
     @tag timeout: 600_000
     test "have the bundles of a build from scratch after a protocol's only implementation starts or stops being able to pause",
          %{opts: opts} do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-      Application.put_env(:hologram, :pausable_execution, true)
-
       write_pausing_sources()
       opts = put_incremental_pages(opts)
 

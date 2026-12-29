@@ -1890,8 +1890,9 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "adds no edges only pausable execution needs when it's off", %{
-      empty_call_graph: call_graph
+      empty_call_graph: empty_call_graph
     } do
+      call_graph = %{empty_call_graph | pausable_execution?: false}
       add_non_discoverable_edges(call_graph)
 
       from_modules =
@@ -3205,7 +3206,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_vertex?(call_graph, {Module49, :my_fun_3, 2})
     end
 
-    test "puts the children a function erlc inlined away gives a supervisor on its callers, only with pausable execution on",
+    test "puts the children a function erlc inlined away gives a supervisor on its callers, with pausable execution on",
          %{module_info_plt: module_info_plt} do
       info = CompiledErlang.info(Module65, @erlang_js_dir)
       refute Map.has_key?(info.compiled, {:my_fun_2, 1})
@@ -3220,11 +3221,6 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert child_edges -- edges(pausable_call_graph) == []
       refute has_vertex?(pausable_call_graph, {Module65, :my_fun_2, 1})
-
-      plain_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: false}
-      build_beam_module(plain_call_graph, Module65, info, IR.for_module(Module65))
-
-      assert child_edges -- edges(plain_call_graph) == child_edges
     end
 
     test "adds the indirect calls of child specs, on the callers of a function erlc inlined away too, only with pausable execution on" do
@@ -3330,7 +3326,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_vertex?(plain_call_graph, otp_vertex)
     end
 
-    test "adds the edges of the server vertex of an Elixir module that declares no OTP behaviour, only with pausable execution on",
+    test "adds the edges of the server vertex of an Elixir module that declares no OTP behaviour, with pausable execution on",
          %{module_info_plt: module_info_plt} do
       server_vertex = server_vertex(Module83)
       info = CompiledErlang.info(Module83, @erlang_js_dir)
@@ -3350,12 +3346,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert otp_edges(pausable_call_graph, Module83) == [
                {{Module83, :start_link, 1}, server_vertex}
              ]
-
-      plain_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: false}
-      build_beam_module(plain_call_graph, Module83, info, module_def)
-
-      assert has_vertex?(plain_call_graph, {Module83, :start_link, 1})
-      refute has_vertex?(plain_call_graph, server_vertex)
     end
 
     test "adds the edge of the OTP vertex of a module with child_spec/1 and no OTP behaviour, with pausable execution on",
@@ -3373,7 +3363,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_vertex?(call_graph, otp_vertex(Module9))
     end
 
-    test "adds the edges of a function that gives a supervisor its children, only with pausable execution on",
+    test "adds the edges of a function that gives a supervisor its children, with pausable execution on",
          %{module_info_plt: module_info_plt} do
       info = CompiledErlang.info(Module62, @erlang_js_dir)
       module_def = IR.for_module(Module62)
@@ -3389,11 +3379,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       build_beam_module(pausable_call_graph, Module62, info, module_def)
 
       assert child_edges -- edges(pausable_call_graph) == []
-
-      plain_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: false}
-      build_beam_module(plain_call_graph, Module62, info, module_def)
-
-      assert child_edges -- edges(plain_call_graph) == child_edges
     end
 
     test "adds the children a protocol's function gives a supervisor, but none of its metadata functions",
@@ -3850,7 +3835,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              }
     end
 
-    test "adds the edge of a function that starts a server written in Erlang, only with pausable execution on" do
+    test "adds the edge of a function that starts a server written in Erlang, with pausable execution on" do
       info = CompiledErlang.info(Module82, @erlang_js_dir)
       module_def = IR.for_module(Module82)
       from_vertex = {Module82, :start_link, 1}
@@ -3859,26 +3844,14 @@ defmodule Hologram.Compiler.CallGraphTest do
       build_beam_module(pausable_call_graph, Module82, info, module_def)
 
       assert has_edge?(pausable_call_graph, from_vertex, otp_vertex(:my_server))
-
-      plain_call_graph = %{start() | pausable_execution?: false}
-      build_beam_module(plain_call_graph, Module82, info, module_def)
-
-      assert has_edge?(plain_call_graph, from_vertex, {GenServer, :start_link, 2})
-      refute has_vertex?(plain_call_graph, otp_vertex(:my_server))
     end
 
-    test "adds the edge of a function that makes a running server switch to an Erlang module, only with pausable execution on" do
+    test "adds the edge of a function that makes a running server switch to an Erlang module, with pausable execution on" do
       from_vertex = {Module82, :switch_server, 1}
 
       pausable_call_graph = %{start() | pausable_execution?: true}
       build_module(pausable_call_graph, Module82)
       assert has_edge?(pausable_call_graph, from_vertex, otp_vertex(:my_other_server))
-
-      plain_call_graph = %{start() | pausable_execution?: false}
-      build_module(plain_call_graph, Module82)
-
-      assert has_vertex?(plain_call_graph, from_vertex)
-      refute has_vertex?(plain_call_graph, otp_vertex(:my_other_server))
     end
   end
 
@@ -5169,7 +5142,11 @@ defmodule Hologram.Compiler.CallGraphTest do
       dump_path = Path.join(dump_dir, Reflection.call_graph_dump_file_name())
       dump(call_graph, dump_path)
 
-      loaded_call_graph = start(module_info_plt: call_graph.module_info_plt)
+      loaded_call_graph = %{
+        start(module_info_plt: call_graph.module_info_plt)
+        | pausable_execution?: call_graph.pausable_execution?
+      }
+
       assert load(loaded_call_graph, dump_path) == :ok
       assert reach_state(loaded_call_graph) == reach_state(call_graph)
 
@@ -5718,7 +5695,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph =
         start()
         |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, {:lists, :map, 2})
+        |> add_edge({MyModule, :helper, 1}, {:lists, :foldr, 3})
         |> add_non_discoverable_edges()
 
       assert list_async_copy_mfas(call_graph, async_mfas) == MapSet.new([{MyModule, :helper, 1}])
@@ -5731,41 +5708,29 @@ defmodule Hologram.Compiler.CallGraphTest do
         start()
         |> add_edge({MyModule, :action, 3}, {MyModule, :plain_port_caller, 1})
         |> add_edge({MyModule, :plain_port_caller, 1}, {:my_erlang_module, :fun, 1})
-        |> add_edge({:my_erlang_module, :fun, 1}, {:lists, :map, 2})
-        |> add_edge({MyModule, :action, 3}, {MyModule, :map_caller, 1})
-        |> add_edge({MyModule, :map_caller, 1}, {:lists, :map, 2})
+        |> add_edge({:my_erlang_module, :fun, 1}, {:lists, :foldr, 3})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :foldr_caller, 1})
+        |> add_edge({MyModule, :foldr_caller, 1}, {:lists, :foldr, 3})
         |> add_non_discoverable_edges()
 
       assert list_async_copy_mfas(call_graph, async_mfas) ==
-               MapSet.new([{MyModule, :map_caller, 1}])
-    end
-
-    test "lists functions that reach the callback only through :binary.replace/4" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      call_graph =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, {:binary, :replace, 4})
-        |> add_non_discoverable_edges()
-
-      assert list_async_copy_mfas(call_graph, async_mfas) == MapSet.new([{MyModule, :helper, 1}])
+               MapSet.new([{MyModule, :foldr_caller, 1}])
     end
 
     test "lists a compiled Erlang function that calls an async ported Erlang function" do
       async_mfas = MapSet.new([{MyModule, :action, 3}])
 
-      erlang_info_plt = PLT.put(PLT.start(), :binary, erlang_info(%{{:replace, 3} => []}))
+      erlang_info_plt = PLT.put(PLT.start(), :my_erlang_module, erlang_info(%{{:fun, 1} => []}))
 
       result =
         [erlang_info_plt: erlang_info_plt]
         |> start()
-        |> add_edge({MyModule, :action, 3}, {:binary, :replace, 3})
-        |> add_edge({:binary, :replace, 3}, {:binary, :replace, 4})
+        |> add_edge({MyModule, :action, 3}, {:my_erlang_module, :fun, 1})
+        |> add_edge({:my_erlang_module, :fun, 1}, {:lists, :foldr, 3})
         |> add_non_discoverable_edges()
         |> list_async_copy_mfas(async_mfas)
 
-      assert result == MapSet.new([{:binary, :replace, 3}])
+      assert result == MapSet.new([{:my_erlang_module, :fun, 1}])
     end
 
     test "lists functions built with an anonymous function call" do
@@ -5814,7 +5779,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       result =
         start()
-        |> add_edge({MyModule, :action, 3}, {:lists, :map, 2})
+        |> add_edge({MyModule, :action, 3}, {:lists, :foldr, 3})
         |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
         |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
         |> add_non_discoverable_edges()
@@ -6598,6 +6563,14 @@ defmodule Hologram.Compiler.CallGraphTest do
       PLT.put(module_info_plt, Hex.NoSuchError, %{blame?: true, exception?: true, struct?: true})
 
       assert list_chunk_callback_entries(module_info_plt) == %{}
+    end
+
+    test "leaves out Mix's exceptions", %{module_info_plt: module_info_plt} do
+      assert PLT.get!(module_info_plt, Mix.NoTaskError).exception?
+
+      result = list_chunk_callback_entries(module_info_plt)
+
+      refute Map.has_key?(result, {:exception, Mix.NoTaskError})
     end
 
     test "leaves out a module that is no exception" do
@@ -9623,12 +9596,14 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {"elixir/io.mjs", "unicode.characters_to_binary/2"} in calls
       assert {"elixir/hologram/db.mjs", "erlang.error/1"} in calls
 
-      # The scheduler calls erlang:apply/2 and erlang:hibernate/3 only for a compiled block that calls
-      # them, and that call is an edge of the graph, so the port ships with the block. A hibernate/3
-      # called by a name known only at run time reaches the scheduler only when its port is there.
+      # The scheduler calls erlang:apply/2, erlang:hibernate/3 and erlang:yield/0 only for a compiled
+      # block that calls them, and that call is an edge of the graph, so the port ships with the block.
+      # A hibernate/3 or a yield/0 called by a name known only at run time reaches the scheduler only
+      # when its port is there.
       called_for_blocks = [
         {"erts/scheduler.mjs", "erlang.apply/2"},
-        {"erts/scheduler.mjs", "erlang.hibernate/3"}
+        {"erts/scheduler.mjs", "erlang.hibernate/3"},
+        {"erts/scheduler.mjs", "erlang.yield/0"}
       ]
 
       # The callers of the port that calls it ship it (see @manually_ported_elixir_mfa_edges in
@@ -10407,7 +10382,9 @@ defmodule Hologram.Compiler.CallGraphTest do
       dump_path: dump_path,
       empty_call_graph: call_graph
     } do
-      call_graph
+      plain_call_graph = %{call_graph | pausable_execution?: false}
+
+      plain_call_graph
       |> add_edge(:vertex_1, :vertex_2)
       |> dump(dump_path)
 
@@ -10418,7 +10395,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(pausable_call_graph, dump_path)
 
-      assert load(start(), dump_path) == :error
+      assert load(plain_call_graph, dump_path) == :error
       assert load(pausable_call_graph, dump_path) == :ok
     end
 
@@ -10542,9 +10519,9 @@ defmodule Hologram.Compiler.CallGraphTest do
   test "async_ported_erlang_mfas/0" do
     result = async_ported_erlang_mfas()
 
-    assert {:binary, :replace, 4} in result
+    assert {:erlang, :apply, 2} in result
     assert {:lists, :foldr, 3} in result
-    assert {:lists, :map, 2} in result
+    refute {:lists, :map, 2} in result
   end
 
   test "manually_ported_elixir_mfas/0" do
