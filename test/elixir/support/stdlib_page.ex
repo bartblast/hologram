@@ -142,7 +142,14 @@ defmodule Hologram.Test.StdlibPage do
     # Listed before the manually ported MFAs are removed, as in the compile task.
     async_mfas = CallGraph.list_async_mfas(call_graph)
     copy_mfas = CallGraph.list_async_copy_mfas(call_graph, async_mfas)
-    mfa_sets = %{async_mfas: async_mfas, copy_mfas: copy_mfas, pausable_mfas: MapSet.new()}
+
+    mfa_sets = %{
+      async_mfas: async_mfas,
+      copy_mfas: copy_mfas,
+      pausable_mfas: MapSet.new(),
+      server_only_mfas: CallGraph.server_only_mfas(call_graph)
+    }
+
     pattern_makers = CallGraph.list_pattern_makers(call_graph)
 
     CallGraph.remove_manually_ported_mfas(call_graph)

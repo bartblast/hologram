@@ -35,6 +35,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Frame
 
+  alias Hologram.Test.EctoRepo
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Protocol1, as: FallbackProtocol
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module45, as: CallGraphModule45
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module46, as: CallGraphModule46
@@ -257,7 +258,12 @@ defmodule Hologram.CompilerTest do
 
   @tmp_dir Reflection.tmp_dir()
 
-  @mfa_sets %{async_mfas: MapSet.new(), copy_mfas: MapSet.new(), pausable_mfas: MapSet.new()}
+  @mfa_sets %{
+    async_mfas: MapSet.new(),
+    copy_mfas: MapSet.new(),
+    pausable_mfas: MapSet.new(),
+    server_only_mfas: MapSet.new(CallGraph.server_only_mfas())
+  }
 
   # The client's model a build bakes for the given entity types, as the client reads it.
   defp baked_model(entity_types) do
@@ -5406,6 +5412,18 @@ defmodule Hologram.CompilerTest do
       assert erlang_iifes(result) == []
     end
 
+    test "renders a function only the server can run as not implemented", %{
+      ir_plt: ir_plt,
+      render: render
+    } do
+      result = render.([{:gen_tcp, :connect, 3}], [:gen_tcp], ir_plt)
+
+      assert result =~
+               ~s/Interpreter.defineNotImplementedErlangFunction("gen_tcp", "connect", 3);/
+
+      assert erlang_iifes(result) == []
+    end
+
     test "renders a stub for a function of a module with no Erlang info", %{
       ir_plt: ir_plt,
       render: render
@@ -6237,6 +6255,45 @@ defmodule Hologram.CompilerTest do
 
       assert defined_erlang_functions(result, module) == ["run/1"]
       assert result =~ ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
+    end
+
+    @tag :tmp_dir
+    test "raises in an Ecto repo's own function that calls a database function", %{
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      module = __MODULE__.BeamRenderedRepo
+
+      write_elixir_module(
+        """
+        defmodule #{inspect(module)} do
+          use Ecto.Repo, otp_app: :hologram, adapter: Ecto.Adapters.Postgres
+
+          def active_users(query), do: {:ok, all(query, [])}
+        end
+        """,
+        module,
+        tmp_dir
+      )
+
+      server_only_mfas = MapSet.put(@mfa_sets.server_only_mfas, {module, :all, 2})
+      mfa_sets = %{@mfa_sets | server_only_mfas: server_only_mfas}
+
+      result = render.([{module, :active_users, 1}], [module], mfa_sets: mfa_sets)
+
+      assert defined_erlang_functions(result, module) == ["active_users/1"]
+
+      assert result =~
+               ~r/raiseServerOnlyCallError\(c\d+, "all", \[x0, x1\], "#{inspect(module)}\.active_users\/1"\)/
+    end
+
+    test "holds a stub of a listed function that only the server can run", %{render: render} do
+      result = render.([{EctoRepo, :all, 2}, {EctoRepo, :config, 0}], [EctoRepo], [])
+
+      assert defined_erlang_functions(result, EctoRepo) == ["config/0"]
+
+      assert result =~
+               ~s/Interpreter.defineNotImplementedErlangFunction("#{EctoRepo}", "all", 2);/
     end
 
     test "holds nothing for a function the module doesn't define", %{render: render} do

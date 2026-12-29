@@ -145,6 +145,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Compiler.DataModelInputs
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.PausableFunctions
+  alias Hologram.Compiler.ServerOnlyFunctions
   alias Hologram.Compiler.Tracer
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.DB.IndexPlan
@@ -517,11 +518,13 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Compiler.fingerprint_js_inputs(nil)
 
       # The graph answers module questions from the module info PLT of the compile at hand. Its Erlang
-      # info PLT is the cache's, kept and dumped with it.
+      # info PLT is the cache's, kept and dumped with it. The server-only functions come from the module
+      # info PLT, since a module can become or stop being an Ecto repo.
       call_graph = %{
         cache.call_graph
         | module_info_plt: new_module_info_plt,
-          erlang_js_dir: Path.join(opts[:js_dir], "erlang")
+          erlang_js_dir: Path.join(opts[:js_dir], "erlang"),
+          server_only_functions: ServerOnlyFunctions.list(new_module_info_plt)
       }
 
       changed_modules =
@@ -721,7 +724,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       mfa_sets = %{
         async_mfas: async_mfas,
         copy_mfas: async_copy_mfas,
-        pausable_mfas: list_pausable_mfas(call_graph.erlang_info_plt, async_mfas)
+        pausable_mfas: list_pausable_mfas(call_graph.erlang_info_plt, async_mfas),
+        server_only_mfas: CallGraph.server_only_mfas(call_graph)
       }
 
       copy_changed_modules = copy_changed_modules(cache.encoding_inputs, async_copy_mfas)

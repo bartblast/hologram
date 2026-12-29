@@ -158,14 +158,16 @@ defmodule Hologram.Compiler do
   @typedoc """
   The sets of functions that aren't compiled as plain code only: `async_mfas`, the functions whose
   calls lead to `Task.await/1`, compiled as code that waits (see `CallGraph.list_async_mfas/1`),
-  `copy_mfas`, the functions that get a waiting copy (see `CallGraph.list_async_copy_mfas/2`), and
+  `copy_mfas`, the functions that get a waiting copy (see `CallGraph.list_async_copy_mfas/2`),
   `pausable_mfas`, the compiled Erlang functions that run as blocks of the scheduler loop (see
-  `PausableFunctions.list/2`), none when pausable execution is off.
+  `PausableFunctions.list/2`), none when pausable execution is off, and `server_only_mfas`, the
+  functions that only the server can run, whose calls raise (see `CallGraph.server_only_mfas/1`).
   """
   @type mfa_sets :: %{
           async_mfas: MapSet.t(mfa),
           copy_mfas: MapSet.t(mfa),
-          pausable_mfas: MapSet.t(mfa)
+          pausable_mfas: MapSet.t(mfa),
+          server_only_mfas: MapSet.t(mfa)
         }
 
   @typedoc """
@@ -4964,10 +4966,11 @@ defmodule Hologram.Compiler do
 
   # The functions among the given ones to render as a hand port or a stub: those that aren't compiled,
   # given the compiled ones. An Elixir module gets a stub only for a function it defines that the
-  # bytecode compiler can't compile. A manually ported one is already defined in the runtime, where a
-  # stub would overwrite it, so it gets none, and neither does a function of a module with no Erlang
-  # info. One the module doesn't define renders nothing, so a call to it raises undef. An Erlang module
-  # can have a hand port of such a function, like a helper of other ports, which is rendered.
+  # bytecode compiler can't compile or that only the server can run. A manually ported one is already
+  # defined in the runtime, where a stub would overwrite it, so it gets none, and neither does a
+  # function of a module with no Erlang info. One the module doesn't define renders nothing, so a call
+  # to it raises undef. An Erlang module can have a hand port of such a function, like a helper of
+  # other ports, which is rendered.
   defp filter_not_compiled_mfas(erlang_mfas, compiled_mfas, erlang_info_plt, erlang_js_dir) do
     {elixir_mfas, other_mfas} =
       erlang_mfas
@@ -4997,8 +5000,8 @@ defmodule Hologram.Compiler do
     rendered_other_mfas ++ stubbed_elixir_mfas
   end
 
-  # The given MFAs of a module that the bytecode compiler can't compile, going by the module's Erlang
-  # info as its PLT returns it. None without one.
+  # The given MFAs of a module that the bytecode compiler can't compile or that only the server can
+  # run, going by the module's Erlang info as its PLT returns it. None without one.
   defp filter_skipped_mfas(module_mfas, {:ok, %{skipped: skipped}}) do
     Enum.filter(module_mfas, fn {_module, function, arity} ->
       MapSet.member?(skipped, {function, arity})
@@ -5732,8 +5735,8 @@ defmodule Hologram.Compiler do
     end)
   end
 
-  # A manually ported function of an Elixir module is listed as compiled and as skipped (see
-  # CompiledErlang.info/3), and its compiled code isn't used.
+  # A manually ported function of an Elixir module and a function that only the server can run are
+  # listed as compiled and as skipped (see CompiledErlang.info/3), and their compiled code isn't used.
   defp list_compiled_functions(module_mfas, info) do
     for {_module, name, arity} <- module_mfas,
         function = {name, arity},
@@ -8106,6 +8109,7 @@ defmodule Hologram.Compiler do
         external: external,
         functions: MapSet.new(functions),
         pausable_mfas: mfa_sets.pausable_mfas,
+        server_only_mfas: mfa_sets.server_only_mfas,
         skip: source.skipped,
         stacktraces?: Hologram.client_stacktraces?()
       )

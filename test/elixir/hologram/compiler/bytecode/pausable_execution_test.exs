@@ -345,7 +345,8 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       mfa_sets = %{
         async_mfas: MapSet.new(),
         copy_mfas: MapSet.new(),
-        pausable_mfas: pausable_mfas
+        pausable_mfas: pausable_mfas,
+        server_only_mfas: MapSet.new(CallGraph.server_only_mfas())
       }
 
       js =

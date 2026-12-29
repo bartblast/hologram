@@ -208,6 +208,16 @@ defmodule Hologram.Compiler.ServerOnlyFunctionsTest do
       assert list_module_functions(MyRepo, exports, @repo_attributes) == [rollback: 1]
     end
 
+    test "app's own function with the name of a write in a read-only Ecto repo" do
+      exports = [__adapter__: 0, all: 1, all: 2, insert: 1]
+
+      assert list_module_functions(MyRepo, exports, @repo_attributes) == [all: 1, all: 2]
+    end
+
+    test "Ecto repo named without the Elixir prefix" do
+      assert list_module_functions(:my_repo, [__adapter__: 0, all: 2], @repo_attributes) == []
+    end
+
     test "Ecto repo without a SQL adapter" do
       exports = [__adapter__: 0, all: 2, explain: 2, query: 1]
 

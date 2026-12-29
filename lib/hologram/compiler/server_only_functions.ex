@@ -14,6 +14,7 @@ defmodule Hologram.Compiler.ServerOnlyFunctions do
   # Hologram.Reflection.beam_info/1).
 
   alias Hologram.Commons.PLT
+  alias Hologram.Reflection
 
   @compile {:no_warn_undefined, Ecto.Repo}
 
@@ -124,7 +125,8 @@ defmodule Hologram.Compiler.ServerOnlyFunctions do
   @doc """
   Returns the functions among the given exports of a module that only the server can run, sorted. The
   attributes have the same shape as in `ecto_repo?/2`. Returns an empty list for a module that is neither
-  one of the listed modules nor an Ecto repo.
+  one of the listed modules nor an Ecto repo. A repo named without the `Elixir.` prefix has none either,
+  since the module info PLT, where `list/1` finds the repos, holds no module named like that.
   """
   @spec list_module_functions(module, [{atom, arity}], keyword) :: [{atom, arity}]
   def list_module_functions(module, exports, attributes) do
@@ -136,7 +138,7 @@ defmodule Hologram.Compiler.ServerOnlyFunctions do
         |> Enum.reject(&(&1 in exempt_helpers or generated?(&1)))
         |> Enum.sort()
 
-      ecto_repo?(exports, attributes) ->
+      Reflection.alias?(module) and ecto_repo?(exports, attributes) ->
         database_functions = ecto_repo_database_functions(exports)
 
         exports
@@ -151,14 +153,17 @@ defmodule Hologram.Compiler.ServerOnlyFunctions do
   defp ecto_repo, do: Ecto.Repo
 
   # The last param of most callbacks has a default in the repo, so the function with one param less is
-  # there too. Ecto defines no rollback/0, so one can only be the app's own function.
-  defp ecto_repo_callbacks do
+  # there too. Without the full one, as in a read-only repo, which has no insert/2, or for rollback/0,
+  # which Ecto never defines, the shorter one can only be the app's own function.
+  defp ecto_repo_callbacks(exports) do
     repo_module = ecto_repo()
 
     if Code.ensure_loaded?(repo_module) do
       callbacks = repo_module.behaviour_info(:callbacks) -- @ecto_repo_exempt_callbacks
 
-      Enum.flat_map(callbacks, fn
+      callbacks
+      |> Enum.filter(&(&1 in exports))
+      |> Enum.flat_map(fn
         {:rollback, 1} -> [rollback: 1]
         {name, arity} -> [{name, arity}, {name, arity - 1}]
       end)
@@ -171,8 +176,8 @@ defmodule Hologram.Compiler.ServerOnlyFunctions do
   # that the adapter is a SQL one.
   defp ecto_repo_database_functions(exports) do
     if {:to_sql, 2} in exports,
-      do: ecto_repo_callbacks() ++ @ecto_sql_functions,
-      else: ecto_repo_callbacks()
+      do: ecto_repo_callbacks(exports) ++ @ecto_sql_functions,
+      else: ecto_repo_callbacks(exports)
   end
 
   defp generated?({name, _arity} = function) do

@@ -25,7 +25,8 @@ Benchee.run(
     mfa_sets = %{
       async_mfas: async_mfas,
       copy_mfas: CallGraph.list_async_copy_mfas(call_graph, async_mfas),
-      pausable_mfas: MapSet.new()
+      pausable_mfas: MapSet.new(),
+      server_only_mfas: CallGraph.server_only_mfas(call_graph)
     }
 
     runtime_mfas = CallGraph.list_runtime_mfas(call_graph)

@@ -15,6 +15,7 @@ defmodule Hologram.Compiler.CallGraph do
   alias Hologram.Compiler.Helpers
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.OtpChildren
+  alias Hologram.Compiler.ServerOnlyFunctions
   alias Hologram.Reflection
 
   # The agent holds the graph, the modules whose definitions were built into it (see modules/1), and
@@ -26,19 +27,23 @@ defmodule Hologram.Compiler.CallGraph do
   # started on demand, the dynamic calls of OTP's servers, the modules with OTP callbacks (see
   # otp_vertex/1) and code that gives a supervisor its children (see Hologram.Compiler.OtpChildren)
   # get edges, and start functions give indirect calls (see
-  # Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1).
+  # Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1). server_only_functions holds the
+  # functions ServerOnlyFunctions.list/1 lists for the module info PLT, so it has to be set again when
+  # the graph is given another PLT.
   defstruct pid: nil,
             module_info_plt: nil,
             erlang_info_plt: nil,
             erlang_js_dir: nil,
-            pausable_execution?: false
+            pausable_execution?: false,
+            server_only_functions: nil
 
   @type t :: %CallGraph{
           pid: pid,
           module_info_plt: PLT.t() | nil,
           erlang_info_plt: PLT.t() | nil,
           erlang_js_dir: Path.t() | nil,
-          pausable_execution?: boolean
+          pausable_execution?: boolean,
+          server_only_functions: MapSet.t(mfa)
         }
 
   @type broadcast_caller_analysis :: %{referenced_components: [module]}
@@ -1755,6 +1760,7 @@ defmodule Hologram.Compiler.CallGraph do
     |> Keyword.put(:module_info_plt, call_graph.module_info_plt)
     |> Keyword.put(:erlang_info_plt, call_graph.erlang_info_plt)
     |> Keyword.put(:erlang_js_dir, call_graph.erlang_js_dir)
+    |> Keyword.put(:server_only_functions, call_graph.server_only_functions)
     |> start()
     |> Map.put(:pausable_execution?, call_graph.pausable_execution?)
   end
@@ -3325,6 +3331,17 @@ defmodule Hologram.Compiler.CallGraph do
   def server_only_mfas, do: @server_only_mfas
 
   @doc """
+  Returns every function whose call raises the server-only error in the browser: the ones of
+  `server_only_mfas/0` and the graph's own (see `Hologram.Compiler.ServerOnlyFunctions`).
+  """
+  @spec server_only_mfas(t) :: MapSet.t(mfa)
+  def server_only_mfas(%CallGraph{server_only_functions: server_only_functions}) do
+    @server_only_mfas
+    |> MapSet.new()
+    |> MapSet.union(server_only_functions)
+  end
+
+  @doc """
   Returns the vertex that leads to what OTP calls on the given Elixir module when code starts a server
   with it or makes a running one switch to it: every export that can be an OTP callback, whether the
   module declares an OTP behaviour or not (see `Hologram.Compiler.OtpBehaviours.server_callbacks/2`).
@@ -3373,6 +3390,8 @@ defmodule Hologram.Compiler.CallGraph do
       the graph answers module questions from; defaults to none, under which every module fact is false.
     * `:modules` - the modules whose definitions the graph holds (see `modules/1`); defaults to none.
     * `:reach` - what the walk of `build_reach/2` reached on the graph; defaults to nothing.
+    * `:server_only_functions` - the functions that only the server can run; defaults to the ones
+      listed for the module info PLT (see `Hologram.Compiler.ServerOnlyFunctions.list/1`).
     * `:supervisor` - a `DynamicSupervisor` to start the agent under as a `:temporary` child;
       when omitted the agent is linked to the calling process.
   """
@@ -3404,7 +3423,9 @@ defmodule Hologram.Compiler.CallGraph do
       module_info_plt: opts[:module_info_plt],
       erlang_info_plt: opts[:erlang_info_plt],
       erlang_js_dir: opts[:erlang_js_dir],
-      pausable_execution?: Hologram.pausable_execution?()
+      pausable_execution?: Hologram.pausable_execution?(),
+      server_only_functions:
+        opts[:server_only_functions] || ServerOnlyFunctions.list(opts[:module_info_plt])
     }
   end
 

@@ -16,6 +16,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.MFARunners
   alias Hologram.Compiler.OtpBehaviours
+  alias Hologram.Compiler.ServerOnlyFunctions
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
@@ -24,6 +25,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   alias Hologram.NativeRecord
   alias Hologram.Policy
   alias Hologram.Reflection
+  alias Hologram.Test.EctoRepo
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Protocol1
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
@@ -912,6 +914,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                Hologram.Regex.TornStarts,
                OtpBehaviours,
                Policy,
+               ServerOnlyFunctions,
                StringUnicode,
                UnicodeDifferences,
                UnicodeRuns
@@ -1676,6 +1679,24 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       end
 
       assert {:local, {:trim_leading, 1}} in info.compiled[{:trim, 1}]
+    end
+
+    test "lists a function only the server can run as compiled and skipped, with no pause targets" do
+      info = info(EctoRepo, @erlang_js_dir)
+
+      for function <- [all: 1, all: 2, query: 3, start_link: 1] do
+        assert compiled?(info, function)
+        assert MapSet.member?(info.skipped, function)
+        refute Map.has_key?(info.pause_targets, function)
+      end
+
+      assert {:local, {:all, 2}} in info.compiled[{:all, 1}]
+
+      for function <- [config: 0, start_for_test!: 1] do
+        assert compiled?(info, function)
+        refute MapSet.member?(info.skipped, function)
+        assert Map.has_key?(info.pause_targets, function)
+      end
     end
 
     test "lists the other functions as either compiled or skipped" do

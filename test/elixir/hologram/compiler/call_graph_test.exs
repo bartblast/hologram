@@ -20,6 +20,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Reflection
 
   alias Hologram.Test.BytecodeRunner
+  alias Hologram.Test.EctoRepo
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module1, as: BytecodeModule1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module10
@@ -5144,13 +5145,15 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph
       | erlang_info_plt: PLT.start(),
         erlang_js_dir: "my_dir",
-        module_info_plt: PLT.start()
+        module_info_plt: PLT.start(),
+        server_only_functions: MapSet.new([{MyModule, :my_fun, 1}])
     }
 
     assert %CallGraph{} = call_graph_clone = clone(call_graph)
     assert call_graph_clone.erlang_info_plt == call_graph.erlang_info_plt
     assert call_graph_clone.erlang_js_dir == "my_dir"
     assert call_graph_clone.module_info_plt == call_graph.module_info_plt
+    assert call_graph_clone.server_only_functions == call_graph.server_only_functions
 
     refute call_graph_clone == call_graph
     assert get_graph(call_graph_clone) == get_graph(call_graph)
@@ -12461,6 +12464,13 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  test "server_only_mfas/1" do
+    call_graph = start(server_only_functions: MapSet.new([{MyModule, :my_fun, 1}]))
+
+    assert server_only_mfas(call_graph) ==
+             MapSet.new([{MyModule, :my_fun, 1} | server_only_mfas()])
+  end
+
   test "server_vertex/1" do
     assert server_vertex(MyModule) == {MyModule, :"$otp", 1}
   end
@@ -12510,6 +12520,33 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert %CallGraph{module_info_plt: ^module_info_plt} =
                start(module_info_plt: module_info_plt)
+    end
+
+    test "default server_only_functions opt, without a module info PLT" do
+      functions = start().server_only_functions
+
+      assert {:gen_tcp, :connect, 3} in functions
+      refute {EctoRepo, :all, 1} in functions
+    end
+
+    test "default server_only_functions opt, with a module info PLT" do
+      beam_info =
+        EctoRepo
+        |> :code.which()
+        |> Reflection.beam_info()
+
+      module_info_plt = PLT.start(items: [{EctoRepo, beam_info}])
+      functions = start(module_info_plt: module_info_plt).server_only_functions
+
+      assert {:gen_tcp, :connect, 3} in functions
+      assert {EctoRepo, :all, 1} in functions
+      refute {EctoRepo, :config, 0} in functions
+    end
+
+    test "server_only_functions opt specified" do
+      functions = MapSet.new([{MyModule, :my_fun, 1}])
+
+      assert start(server_only_functions: functions).server_only_functions == functions
     end
   end
 
