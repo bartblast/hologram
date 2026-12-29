@@ -72,12 +72,14 @@ defmodule Hologram.Test.BytecodeRunner do
 
   # Compiled other modules: each one's JS with short names for what it uses from the runtime, those
   # names, the atoms that only its function bodies name, the functions the modules import or call
-  # without defining them, and the JS that registers the field names of their struct types.
+  # without defining them, the ported functions left out of their JS, which are left out of the main
+  # module's too, and the JS that registers the field names of their struct types.
   @type prepared_other_modules :: %{
           body_atoms: [String.t()],
           imports: [mfa],
           js: [String.t()],
           names: MapSet.t(SharedNames.name()),
+          ported: [mfa],
           struct_fields_js: String.t()
         }
 
@@ -237,12 +239,14 @@ defmodule Hologram.Test.BytecodeRunner do
       and the other modules (default: `true`). `:stacktraces` turns on the runtime's own
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
       compiled with the same families and put before the main module's JS (default: none)
-    * `:prepared_other_modules` - what `prepare_other_modules/2` gives for the other modules and the
-      run's `:families`, in place of `:other_modules`. Raises together with `:copy_mfas`,
-      `:other_modules`, `:pausable`, `:ported` or `:stacktraces?` (default: none)
+    * `:prepared_other_modules` - what `prepare_other_modules/3` gives for the other modules and the
+      run's `:families`, in place of `:other_modules`. The ported functions it was given count as
+      given in `:ported`. Raises together with `:copy_mfas`, `:other_modules`, `:pausable`,
+      `:ported` or `:stacktraces?` (default: none)
     * `:ported` - `{module, function, arity}` functions of the main module and the other modules to
       leave out of their compiled JS, so the runtime's hand ports of them run, as in a build. The
-      ones of the main module count as given in `:skip` too (default: none)
+      ones of the main module count as given in `:skip` too. With `:prepared_other_modules`, give
+      them to `prepare_other_modules/3` instead (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:stacktraces` - whether client stacktraces are on, from before the modules' JS, as an app
       sets them (default: `false`)
@@ -351,7 +355,8 @@ defmodule Hologram.Test.BytecodeRunner do
         do: Enum.slice(results, index * call_count, call_count)
   end
 
-  # The prepared JS is compiled with none of these options, so it would quietly ignore them.
+  # The prepared JS is compiled without these options, or with the ported functions it was prepared
+  # with, so it would quietly ignore them.
   defp validate_prepared_other_modules!(opts, pausables) do
     if opts[:prepared_other_modules] do
       given =
@@ -376,7 +381,12 @@ defmodule Hologram.Test.BytecodeRunner do
   # It's in braces with the modules, since a run can hold the code of more than one pass.
   defp modules_js(beam_file, other_beam_files, made_fun?, opts, pausable) do
     families = Keyword.get(opts, :families, @families)
-    ported = Keyword.get(opts, :ported, [])
+
+    ported =
+      case opts[:prepared_other_modules] do
+        nil -> Keyword.get(opts, :ported, [])
+        prepared -> prepared.ported
+      end
 
     skip = MapSet.union(opts[:skip] || MapSet.new(), ported_functions(ported, beam_file))
     opts = Keyword.put(opts, :skip, skip)
@@ -472,16 +482,17 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @doc """
   Does the part of a `run_js/4` run that depends only on its `:other_modules`, when it has no
-  `:copy_mfas`, `:pausable`, `:ported` or `:stacktraces?` option, for the `:prepared_other_modules`
-  option of several runs with the same modules.
+  `:copy_mfas`, `:pausable` or `:stacktraces?` option, for the `:prepared_other_modules` option of
+  several runs with the same modules. Takes the ported functions of the runs, as in the `:ported`
+  option, the ones of their main modules included.
   """
-  @spec prepare_other_modules([BeamFile.t()], [module]) :: prepared_other_modules
-  def prepare_other_modules(beam_files, families) do
+  @spec prepare_other_modules([BeamFile.t()], [module], [mfa]) :: prepared_other_modules
+  def prepare_other_modules(beam_files, families, ported \\ []) do
     own_beam_files = Enum.map(beam_files, &without_module_info/1)
 
     {js, names} =
       own_beam_files
-      |> compile_other_modules(families, [], pausable_mfas: MapSet.new())
+      |> compile_other_modules(families, ported, pausable_mfas: MapSet.new())
       |> extract_shared_names()
 
     %{
@@ -489,6 +500,7 @@ defmodule Hologram.Test.BytecodeRunner do
       imports: imports(own_beam_files),
       js: js,
       names: names,
+      ported: ported,
       struct_fields_js: struct_fields_js(own_beam_files)
     }
   end
