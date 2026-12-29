@@ -935,6 +935,20 @@ describe("RegexInterpreter", () => {
         assert.deepEqual(match("(?*a)a", "a"), {start: 0, end: 1});
       });
 
+      it("keeps the captures of a quantified lookaround", () => {
+        assert.deepEqual(matchFull("(?=(a))?a", "a"), {
+          start: 0,
+          end: 1,
+          captures: [null, {start: 0, end: 1}],
+        });
+
+        assert.deepEqual(matchFull("(?:(?<=(b)))?c", "bc"), {
+          start: 1,
+          end: 2,
+          captures: [null, {start: 0, end: 1}],
+        });
+      });
+
       it("matches alpha assertion lookaround", () => {
         assert.deepEqual(match("a(*pla:b)", "ab"), {start: 0, end: 1});
       });
@@ -1226,6 +1240,9 @@ describe("RegexInterpreter", () => {
         ["(?:ab){0,40}+$", "ababab", 7, 7],
         ["(?:ab)?+ab", "abab", 4, 4],
         ["(?:ab){0}+ab", "ab", 2, 2],
+        ["(?=a)+a", "a", 5, 5],
+        ["(?=a){2,}a", "a", 6, 6],
+        ["(?!b){3,}a", "a", 7, 4],
       ]) {
         it(`needs the same limits as PCRE2 for ${source}`, () => {
           const limitError = (opts) =>
@@ -2267,6 +2284,22 @@ describe("RegexInterpreter", () => {
           });
         }
 
+        it("matches an optional call that matches nothing", () => {
+          assert.deepEqual(matchFull("a(|(?1)a)(?1)?", "a"), {
+            start: 0,
+            end: 1,
+            captures: [null, {start: 1, end: 1}],
+          });
+        });
+
+        it("runs no call at the starts where no match can begin", () => {
+          const source = "(?=(a|(?1)c))a";
+
+          assert.deepEqual(match(source, "ba"), {start: 1, end: 2});
+          assert.isNull(match(source, "ba", {no_start_optimize: true}));
+          assert.isNull(match(`(*NO_START_OPT)${source}`, "ba"));
+        });
+
         it("counts an empty round of an optional call as looked at", () => {
           assert.deepEqual(match("(|(?1)(*PRUNE)a(?1)?b)$", "aab"), {
             start: 1,
@@ -2497,6 +2530,29 @@ describe("RegexInterpreter", () => {
           end: 4,
         });
       });
+    });
+
+    describe("empty rounds", () => {
+      for (const [source, subject, end, capture] of [
+        ["(a|)*b", "aab", 3, {start: 2, end: 2}],
+        ["(|a)*", "aa", 0, {start: 0, end: 0}],
+        ["(|a)+", "aa", 0, {start: 0, end: 0}],
+        ["(|a){2,}", "aa", 0, {start: 0, end: 0}],
+        ["(a*)*", "aa", 2, {start: 2, end: 2}],
+        ["(a?){0,3}b", "aab", 3, {start: 2, end: 2}],
+        ["(a?){0,2}a", "aa", 2, {start: 1, end: 1}],
+        // The repeat stops after no round first, then goes on after an empty one
+        ["(|a)*?(?(1)b|c)", "b", 1, {start: 0, end: 0}],
+        ["(a|)*?\\1b", "b", 1, {start: 0, end: 0}],
+      ]) {
+        it(`keeps the captures of ${source}`, () => {
+          assert.deepEqual(matchFull(source, subject), {
+            start: 0,
+            end,
+            captures: [null, capture],
+          });
+        });
+      }
     });
 
     describe("grapheme clusters", () => {

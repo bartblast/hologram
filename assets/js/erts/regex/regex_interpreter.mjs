@@ -105,9 +105,9 @@ const isThen = (signal) => signal instanceof ThenSignal;
 
 export default class RegexInterpreter {
   // Builds what matching needs to know about the whole pattern: whether it has
-  // a (*THEN), how far it looks back, and the subroutine call table, group number →
-  // {flags, node}, with 0 mapping to the whole pattern. The first definition wins for
-  // numbers repeated in branch reset groups.
+  // a subroutine call or a (*THEN), how far it looks back, and the subroutine call
+  // table, group number → {flags, node}, with 0 mapping to the whole pattern. The first
+  // definition wins for numbers repeated in branch reset groups.
   //
   // The flags are the i, m, s and U options in effect where the group is written.
   // A call matches with them, not with the ones in effect at the call: the call in
@@ -127,6 +127,7 @@ export default class RegexInterpreter {
     };
 
     const subroutines = new Map([[0, {flags: patternFlags, node: ast}]]);
+    let hasSubroutine = false;
     let hasThen = false;
     let isInLookbehind = false;
     let looksBehindInLookbehind = false;
@@ -201,6 +202,10 @@ export default class RegexInterpreter {
           visit(flags, node.item);
           return flags;
 
+        case "subroutine":
+          hasSubroutine = true;
+          return flags;
+
         case "verb":
           hasThen ||= node.verb === "then";
           return flags;
@@ -213,7 +218,13 @@ export default class RegexInterpreter {
 
     visit(patternFlags, ast);
 
-    return {hasThen, looksBehindInLookbehind, maxLookbehind, subroutines};
+    return {
+      hasSubroutine,
+      hasThen,
+      looksBehindInLookbehind,
+      maxLookbehind,
+      subroutines,
+    };
   }
 
   // Matches a parsed pattern against a subject string, scanning forward from
@@ -352,14 +363,17 @@ export default class RegexInterpreter {
       unicode: opts.unicode === true || settings.unicode === true,
     };
 
-    // PCRE2 passes over the starts where no match can begin before it counts any step,
-    // which shows only when a limit is given. With firstline it does that only in a text
-    // without a newline, where maxStartPosition is infinite.
+    // PCRE2 passes over the starts where no match can begin before it counts any step or
+    // runs any call. That shows only when a limit is given, or when a call at such a start
+    // would end the search with a recursion loop, like the one of (?=(a|(?1)c))a on "ba".
+    // With firstline it does that only in a text without a newline, where maxStartPosition
+    // is infinite.
     const skipsStarts =
-      (opts.matchLimit ??
-        opts.matchLimitRecursion ??
-        settings.matchLimit ??
-        settings.matchLimitRecursion) !== undefined &&
+      (patternData.hasSubroutine ||
+        (opts.matchLimit ??
+          opts.matchLimitRecursion ??
+          settings.matchLimit ??
+          settings.matchLimitRecursion) !== undefined) &&
       opts.no_start_optimize !== true &&
       settings.noStartOptimize !== true &&
       (opts.maxStartPosition ?? Infinity) === Infinity;
@@ -547,7 +561,8 @@ export default class RegexInterpreter {
   // Returns false when PCRE2 passes over the start at the position, because no match of the
   // whole pattern can begin there. A start that it tries is never passed over here, but
   // some that it passes over are tried, like the ones of (^b) or (*COMMIT)a. That shows
-  // only with a very low limit.
+  // only with a very low limit, or when such a start runs into a recursion loop, like
+  // the first one of b|(?=(?R))b on "ab".
   static #canStart(ast, state, position) {
     const items = ast.type === "concatenation" ? ast.items : [ast];
     let isFirst = true;
@@ -1787,8 +1802,8 @@ export default class RegexInterpreter {
         $.#leave(state, entry);
         shared.depth = depth;
 
-        // An empty round would repeat forever, so it ends the repeat, but unlike in
-        // other repeats it counts and keeps its captures
+        // An empty round would repeat forever, so it ends the repeat, but it counts
+        // and keeps its captures
         return end === start
           ? $.#continueAt(state, end, continuation)
           : matchRound(end, true);
@@ -1914,18 +1929,28 @@ export default class RegexInterpreter {
     return stopAtLast();
   }
 
+  // Matches the rounds of a greedy or lazy repeat, from the one after the given count on.
   static #matchRepetitions(node, state, position, count, isLazy, continuation) {
-    const canStop = count >= node.min;
-    const canContinue = node.max === null || count < node.max;
+    const {item, min} = node;
+
+    // A lookaround always matches nothing, so PCRE2 runs it at most once more than
+    // required when there's no maximum
+    const max =
+      node.max === null && item.type === "lookaround" ? min + 1 : node.max;
+
+    const canStop = count >= min;
+    const canContinue = max === null || count < max;
 
     if (!canContinue) return $.#continueAt(state, position, continuation);
 
     const matchItem = () =>
-      $.#matchNode(node.item, state, position, (nextPosition) => {
-        // An empty iteration beyond the required minimum would repeat
-        // forever, so it stops the repetition, matching PCRE2 behavior
-        if (nextPosition === position && canStop) {
-          return $.#failAt(state, position);
+      $.#matchNode(item, state, position, (nextPosition) => {
+        // Without a maximum PCRE2 loops over the last required round, or over an optional
+        // one when none is required. An empty round would repeat forever there, so it ends
+        // the repeat, but it counts and keeps its captures. With a maximum an empty round
+        // is like any other.
+        if (max === null && nextPosition === position && count + 1 >= min) {
+          return $.#continueAt(state, position, continuation);
         }
 
         return $.#matchRepetitions(
