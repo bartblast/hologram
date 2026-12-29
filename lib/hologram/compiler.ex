@@ -157,8 +157,11 @@ defmodule Hologram.Compiler do
 
   @typedoc """
   The definition of every derived field of a build, keyed by entity type and field name, and the
-  modules a walk followed calls into resolving them - besides the entity types, the modules whose
-  edits can change a definition (see `resolve_derived_definitions/2`).
+  modules whose code resolving them read or ran: the entity types whose fields call a query builder,
+  and the project modules the walks followed calls into, ran or captured. What a function that was
+  run for real calls in turn isn't listed, so an edit of a module that isn't there can change a
+  definition too. Empty exactly when no field calls a query builder (see
+  `resolve_derived_definitions/2`).
   """
   @type derived_definitions :: %{
           definitions: %{{module, atom} => Derived.definition()},
@@ -3861,7 +3864,8 @@ defmodule Hologram.Compiler do
     if name in entity_type.__derived_builder_calls__() do
       {definition, read_modules} = QueryExtractor.derived_definition(entity_type, name, ir_plt)
 
-      {{entity_type, name}, definition, read_modules}
+      # The walk reads the field's own function too, from the entity type's IR.
+      {{entity_type, name}, definition, [entity_type | read_modules]}
     else
       {{entity_type, name}, Derived.resolve(entity_type, name), []}
     end

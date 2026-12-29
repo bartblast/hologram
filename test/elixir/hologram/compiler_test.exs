@@ -12601,7 +12601,7 @@ defmodule Hologram.CompilerTest do
                       take: 2
                     }}
                },
-               read_modules: [DerivedModule2]
+               read_modules: [DerivedModule2, Entity35]
              }
     end
 
@@ -12635,6 +12635,13 @@ defmodule Hologram.CompilerTest do
                },
                read_modules: [Entity43]
              }
+    end
+
+    test "names no read module when no derived field calls a query builder" do
+      assert %{definitions: definitions, read_modules: []} =
+               resolve_derived_definitions([Entity33], PLT.start())
+
+      assert definitions[{Entity33, :tier}] == {:value, :low}
     end
 
     test "resolves nothing for entity types declaring no derived field" do
