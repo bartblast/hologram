@@ -84,6 +84,37 @@ describe("RegexTranslator", () => {
         });
       });
 
+      it("wraps a repeated atomic group, so that the quantifier covers all of it", () => {
+        for (const [quantifier, jsQuantifier] of [
+          ["*", "*"],
+          ["+", "+"],
+          ["?", "?"],
+          ["*?", "*?"],
+          ["{2}", "{2}"],
+          ["{0,3}", "{0,3}"],
+        ]) {
+          assert.deepEqual(translate(`(?>a|b)${quantifier}c`), {
+            source: `(?:(?=(a|b))(?:\\1))${jsQuantifier}c`,
+            flags: "",
+          });
+        }
+      });
+
+      it("wraps an atomic group in a possessive repeat", () => {
+        assert.deepEqual(translate("(?>a|b)*+c"), {
+          source: "(?=((?:(?=(a|b))(?:\\2))*))(?:\\1)c",
+          flags: "",
+        });
+      });
+
+      it("produces a RegExp that repeats an atomic group", () => {
+        const {source, flags} = translate("(?>a|b)*");
+        const regex = new RegExp(source, flags);
+
+        assert.equal(regex.exec("abc")[0], "ab");
+        assert.equal(regex.exec("c")[0], "");
+      });
+
       it("renumbers groups after synthetic group", () => {
         assert.deepEqual(translateFull("(a)(?>b)(c)\\2"), {
           source: "(a)(?=(b))(?:\\2)(c)(?:\\3)",
@@ -735,17 +766,6 @@ describe("RegexTranslator", () => {
         );
       });
 
-      // Checks only the order, since no JS engine matches the translation of an
-      // atomic group in a lookbehind right
-      it("splits repeats in an atomic group in a lookbehind in the normal order", () => {
-        const {source} = translateForSafari("(?<=(?>(?:ab){2,3}(?:cd){1,2}))e");
-
-        assert.equal(
-          source,
-          "(?<=)(?<=(?=((?:ab){2}(?:ab)?(?:cd)(?:cd)?))(?:\\1))e",
-        );
-      });
-
       it("splits possessive repeats", () => {
         assertSafe(
           "(?:ab)++(?:cd){2,3}+e",
@@ -911,7 +931,7 @@ describe("RegexTranslator", () => {
       });
 
       it("makes repeats of groups with several optional rounds safe", () => {
-        assertSafe("(?:[ab]?|bc){0,2}b", "(?:[ab]?|bc){0,2}b", ["bcab", "c"]);
+        assertSafe("(?:[ab]|bc){0,2}b", "(?:[ab]|bc){0,2}b", ["bcab", "c"]);
         assertSafe("(?:ab){2,4}c", "(?:ab){2,4}c", ["ababababc", "abc"]);
       });
 
@@ -969,7 +989,7 @@ describe("RegexTranslator", () => {
         assertSafe("(?<!^)a", "(?<!(?<![^]))a", ["ba", "a"]);
         assertSafe("(?>^|b)a", "(?=((?<![^])|b))(?:\\1)a", ["cba", "a"]);
 
-        assertSafe("(?:^|b)*+a", "(?=((?:(?<![^])|b)*))(?:\\1)a", ["cba", "a"]);
+        assertSafe("(?:b|^)*+a", "(?=((?:b|(?<![^]))*))(?:\\1)a", ["cba", "a"]);
       });
 
       it("rewrites ^ after another item", () => {

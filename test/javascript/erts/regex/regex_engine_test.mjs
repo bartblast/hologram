@@ -909,6 +909,47 @@ describe("RegexEngine", () => {
       });
     });
 
+    it("matches an atomic group in a lookbehind", () => {
+      assert.deepEqual(match("(?<=(?>a))b", "ab"), {
+        start: 1,
+        end: 2,
+        captures: [null],
+      });
+
+      assert.isNull(match("(?<!(?>a))b", "ab"));
+    });
+
+    it("keeps the captures of earlier rounds of a repeat", () => {
+      assert.deepEqual(match("^(?:(\\d+)|(\\w+)|\\s)*$", "12 ab"), {
+        start: 0,
+        end: 5,
+        captures: [null, {start: 0, end: 2}, {start: 3, end: 5}],
+      });
+    });
+
+    it("matches a quantified lookaround", () => {
+      const empty = {start: 0, end: 0, captures: [null]};
+
+      for (const opts of [{}, {unicode: true}]) {
+        assert.deepEqual(match("(?<!ia)?", "a", opts), empty);
+        assert.deepEqual(match("(?<=x)?", "a", opts), empty);
+        assert.deepEqual(match("(?=a)?", "a", opts), empty);
+        assert.deepEqual(match("(?!a){0}", "a", opts), empty);
+
+        assert.deepEqual(match("a(?!c)*", "ac", opts), {
+          start: 0,
+          end: 1,
+          captures: [null],
+        });
+
+        assert.deepEqual(match("(?=(a))?a", "a", opts), {
+          start: 0,
+          end: 1,
+          captures: [null, {start: 0, end: 1}],
+        });
+      }
+    });
+
     it("captures a greedy repeat in a lookbehind", () => {
       assert.deepEqual(match("(?<=(\\d{1,3}))px", "120px"), {
         start: 3,
@@ -1694,11 +1735,51 @@ describe("RegexEngine", () => {
       // source is the one that matches, and that its result is the server's
       for (const [source, subject, expected] of [
         [
+          "((c+)+)+c",
+          "cca",
+          {start: 0, end: 2, captures: [null, [0, 1], [0, 1]]},
+        ],
+        ["(?:(?:c*)+)+c", "ca", {start: 0, end: 1, captures: [null]}],
+        [
+          "((b|bb)+)+b",
+          "bba",
+          {start: 0, end: 2, captures: [null, [0, 1], [0, 1]]},
+        ],
+        [
+          "((?:c){2,}|b+)+b",
+          "bbd",
+          {start: 0, end: 2, captures: [null, [0, 1]]},
+        ],
+        [
+          "(c(d)+)|([b]+){2,}b",
+          "bbbc",
+          {start: 0, end: 3, captures: [null, null, null, [1, 2]]},
+        ],
+      ]) {
+        it(`matches ${source} like the server`, () => {
+          assert.deepEqual(
+            RegexEngine.match(compileSplit(source), subject),
+            withSpans(expected),
+          );
+        });
+      }
+
+      it("takes a capture from an earlier copy when the last one has none", () => {
+        const compiled = compileSplit("(a|b)+(?:c)+");
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "xbcc"),
+          withSpans({start: 1, end: 4, captures: [null, [1, 2]]}),
+        );
+      });
+
+      // A split can't give these captures, or RegExp matches the repeats wrong
+      for (const [source, subject, expected] of [
+        [
           "((c*)+)+c",
           "ca",
           {start: 0, end: 1, captures: [null, [0, 0], [0, 0]]},
         ],
-        ["(?:(?:c*)+)+c", "ca", {start: 0, end: 1, captures: [null]}],
         [
           "((b?)+)+b",
           "ba",
@@ -1714,23 +1795,30 @@ describe("RegexEngine", () => {
           "bc",
           {start: 0, end: 1, captures: [null, null, null, [0, 0]]},
         ],
+        [
+          "(?:(a)|b)+(?:c)+",
+          "aabbc",
+          {start: 0, end: 5, captures: [null, [1, 2]]},
+        ],
+        ["(?:(a)|b)+(?:c)+", "xbc", {start: 1, end: 3, captures: [null, null]}],
+        [
+          "(?:(?:(a|x)|b)+c)+d",
+          "axcbcd",
+          {start: 0, end: 6, captures: [null, [1, 2]]},
+        ],
+        ["(?:[ab]?|bc){0,2}b", "bcab", {start: 0, end: 1, captures: [null]}],
       ]) {
-        it(`matches ${source} like the server`, () => {
+        it(`matches ${source} on the interpreter, on "${subject}"`, () => {
+          const compiled = RegexCompiler.compile(source);
+
+          assert.equal(compiled.strategy, "interpreted");
+
           assert.deepEqual(
-            RegexEngine.match(compileSplit(source), subject),
+            RegexEngine.match(compiled, subject),
             withSpans(expected),
           );
         });
       }
-
-      it("takes a capture from an earlier copy when the last one has none", () => {
-        const compiled = compileSplit("(?:(a)|b)+(?:c)+");
-
-        assert.deepEqual(
-          RegexEngine.match(compiled, "xabbc"),
-          withSpans({start: 1, end: 5, captures: [null, [1, 2]]}),
-        );
-      });
 
       it("takes a capture from the last copy when it has one", () => {
         const compiled = compileSplit("(a|b)+(?:c)+");
@@ -1742,18 +1830,18 @@ describe("RegexEngine", () => {
       });
 
       it("takes a capture from the latest of several earlier copies", () => {
-        const compiled = compileSplit("(?:(?:(a|x)|b)+c)+d");
+        const compiled = compileSplit("(?:(a|x)+c)+d");
 
         assert.deepEqual(
-          RegexEngine.match(compiled, "axcbcd"),
-          withSpans({start: 0, end: 6, captures: [null, [1, 2]]}),
+          RegexEngine.match(compiled, "axcacd"),
+          withSpans({start: 0, end: 6, captures: [null, [3, 4]]}),
         );
       });
 
       it("returns no capture when no copy has one", () => {
-        const compiled = compileSplit("(?:(a)|b)+(?:c)+");
+        const compiled = compileSplit("(?:(a|b)+|d)(?:c)+");
 
-        assert.deepEqual(RegexEngine.match(compiled, "xbc"), {
+        assert.deepEqual(RegexEngine.match(compiled, "xdc"), {
           start: 1,
           end: 3,
           captures: [null, null],
@@ -1774,7 +1862,7 @@ describe("RegexEngine", () => {
       });
 
       it("matches at the start position when anchored", () => {
-        const compiled = compileSplit("(?:(a)|b)+(?:c)+");
+        const compiled = compileSplit("(a|b)+(?:c)+");
 
         const matchAnchored = (startPosition) =>
           RegexEngine.match(compiled, "xabc", {
@@ -1784,27 +1872,27 @@ describe("RegexEngine", () => {
 
         assert.deepEqual(
           matchAnchored(1),
-          withSpans({start: 1, end: 4, captures: [null, [1, 2]]}),
+          withSpans({start: 1, end: 4, captures: [null, [2, 3]]}),
         );
 
         assert.isNull(matchAnchored(0));
 
         assert.equal(
           compiled.regexpSticky.source,
-          "(?<=)(?:(a)|b)(?:(a)|b)*(?:c)(?:c)*",
+          "(?<=)(a|b)(a|b)*(?:c)(?:c)*",
         );
       });
 
       it("tries each start when the engine gives up", () => {
-        const compiled = compileSplit("(?:(a)|b)+(?:c)+");
+        const compiled = compileSplit("(a|b)+(?:c)+");
         sinon.stub(compiled.regexp, "exec").returns(null);
 
         assert.deepEqual(
           RegexEngine.match(compiled, "xabc"),
-          withSpans({start: 1, end: 4, captures: [null, [1, 2]]}),
+          withSpans({start: 1, end: 4, captures: [null, [2, 3]]}),
         );
 
-        const jsSource = "(?<=)(?:(a)|b)(?:(a)|b)*(?:c)(?:c)*";
+        const jsSource = "(?<=)(a|b)(a|b)*(?:c)(?:c)*";
 
         assert.equal(compiled.regexpCheck.source, `(?:${jsSource}|(?![^])())`);
         assert.equal(compiled.regexpStart.source, `${jsSource}|()`);
@@ -1813,11 +1901,11 @@ describe("RegexEngine", () => {
       });
 
       it("finds all matches", () => {
-        const compiled = compileSplit("(?:(a)|b)+(?:c)+");
+        const compiled = compileSplit("(a|b)+(?:c)+");
 
         assert.deepEqual(RegexEngine.matchGlobal(compiled, "abcxbcc"), [
-          withSpans({start: 0, end: 3, captures: [null, [0, 1]]}),
-          {start: 4, end: 7, captures: [null, null]},
+          withSpans({start: 0, end: 3, captures: [null, [1, 2]]}),
+          withSpans({start: 4, end: 7, captures: [null, [4, 5]]}),
         ]);
       });
     });
@@ -1838,8 +1926,8 @@ describe("RegexEngine", () => {
         },
         {
           name: "a {0,n} repeat of a group",
-          source: "(?:[ab]?|bc){0,2}b",
-          jsSource: "(?<=)(?:[ab]?|bc){0,2}b",
+          source: "(?:[ab]|bc){0,2}b",
+          jsSource: "(?<=)(?:[ab]|bc){0,2}b",
           subject: "bcab",
           expected: {start: 0, end: 4, captures: [null]},
         },
