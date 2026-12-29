@@ -987,6 +987,20 @@ describe("RegexInterpreter", () => {
         assert.deepEqual(match("(?*a)a", "a"), {start: 0, end: 1});
       });
 
+      it("keeps the captures of a quantified lookaround", () => {
+        assert.deepEqual(matchFull("(?=(a))?a", "a"), {
+          start: 0,
+          end: 1,
+          captures: [null, {start: 0, end: 1}],
+        });
+
+        assert.deepEqual(matchFull("(?:(?<=(b)))?c", "bc"), {
+          start: 1,
+          end: 2,
+          captures: [null, {start: 0, end: 1}],
+        });
+      });
+
       it("matches alpha assertion lookaround", () => {
         assert.deepEqual(match("a(*pla:b)", "ab"), {start: 0, end: 1});
       });
@@ -1153,6 +1167,27 @@ describe("RegexInterpreter", () => {
         );
       });
 
+      it("counts no step at the starts before the first newline where no match can begin", () => {
+        const limitOpts = {
+          matchLimit: 0,
+          maxStartPosition: 1,
+          reportErrors: true,
+        };
+
+        const run = (source, subject, opts = {}) =>
+          RegexInterpreter.match(RegexParser.parse(source), subject, {
+            ...limitOpts,
+            ...opts,
+          });
+
+        assert.isNull(run("b+a", "aa\nc", {maxStartPosition: 2}));
+
+        // The first newline is always tried, except in anchored matching
+        assert.deepEqual(run("a", "b\na"), {limitError: "match_limit"});
+
+        assert.isNull(run("a", "\na", {anchored: true, maxStartPosition: 0}));
+      });
+
       it("caps the limit with the LIMIT_MATCH start verb", () => {
         assert.isNull(match("(*LIMIT_MATCH=2)a+b", "aaab"));
       });
@@ -1284,6 +1319,9 @@ describe("RegexInterpreter", () => {
         ["(?:ab){0,40}+$", "ababab", 7, 7],
         ["(?:ab)?+ab", "abab", 4, 4],
         ["(?:ab){0}+ab", "ab", 2, 2],
+        ["(?=a)+a", "a", 5, 5],
+        ["(?=a){2,}a", "a", 6, 6],
+        ["(?!b){3,}a", "a", 7, 4],
       ]) {
         it(`needs the same limits as PCRE2 for ${source}`, () => {
           const limitError = (opts) =>
@@ -2325,6 +2363,38 @@ describe("RegexInterpreter", () => {
           });
         }
 
+        it("matches an optional call that matches nothing", () => {
+          assert.deepEqual(matchFull("a(|(?1)a)(?1)?", "a"), {
+            start: 0,
+            end: 1,
+            captures: [null, {start: 1, end: 1}],
+          });
+        });
+
+        it("runs no call at the starts where no match can begin", () => {
+          const source = "(?=(a|(?1)c))a";
+
+          assert.deepEqual(match(source, "ba"), {start: 1, end: 2});
+          assert.isNull(match(source, "ba", {no_start_optimize: true}));
+          assert.isNull(match(`(*NO_START_OPT)${source}`, "ba"));
+        });
+
+        it("runs no call at the starts before the first newline where no match can begin", () => {
+          // The engine passes the first newline as maxStartPosition with firstline
+          for (const [source, subject, maxStartPosition, expected] of [
+            ["(?=(a|(?1)c))a", "ba\n", 2, {start: 1, end: 2}],
+            ["(?=(a|(?1)c))a", "ba\nx", 2, {start: 1, end: 2}],
+            ["(?=(a|(?1)c))a", "b\na", 1, null],
+            ["(?=(\n|(?1)c))\n", "ba\n", 2, {start: 2, end: 3}],
+          ]) {
+            assert.deepEqual(
+              match(source, subject, {maxStartPosition: maxStartPosition}),
+              expected,
+              JSON.stringify([source, subject]),
+            );
+          }
+        });
+
         it("counts an empty round of an optional call as looked at", () => {
           assert.deepEqual(match("(|(?1)(*PRUNE)a(?1)?b)$", "aab"), {
             start: 1,
@@ -2555,6 +2625,29 @@ describe("RegexInterpreter", () => {
           end: 4,
         });
       });
+    });
+
+    describe("empty rounds", () => {
+      for (const [source, subject, end, capture] of [
+        ["(a|)*b", "aab", 3, {start: 2, end: 2}],
+        ["(|a)*", "aa", 0, {start: 0, end: 0}],
+        ["(|a)+", "aa", 0, {start: 0, end: 0}],
+        ["(|a){2,}", "aa", 0, {start: 0, end: 0}],
+        ["(a*)*", "aa", 2, {start: 2, end: 2}],
+        ["(a?){0,3}b", "aab", 3, {start: 2, end: 2}],
+        ["(a?){0,2}a", "aa", 2, {start: 1, end: 1}],
+        // The repeat stops after no round first, then goes on after an empty one
+        ["(|a)*?(?(1)b|c)", "b", 1, {start: 0, end: 0}],
+        ["(a|)*?\\1b", "b", 1, {start: 0, end: 0}],
+      ]) {
+        it(`keeps the captures of ${source}`, () => {
+          assert.deepEqual(matchFull(source, subject), {
+            start: 0,
+            end,
+            captures: [null, capture],
+          });
+        });
+      }
     });
 
     describe("grapheme clusters", () => {

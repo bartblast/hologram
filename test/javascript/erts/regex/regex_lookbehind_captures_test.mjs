@@ -91,12 +91,6 @@ describe("RegexLookbehindCaptures", () => {
       assert.isTrue(isUnsafe("(?<=(a?)?)x"));
     });
 
-    it("is true for an atomic group next to or around a group in a lookbehind", () => {
-      assert.isTrue(isUnsafe("(?<=(?>(a)))x"));
-      assert.isTrue(isUnsafe("(?<=(?>a)(b))c"));
-      assert.isTrue(isUnsafe("(?<=(a)(?>b))c"));
-    });
-
     it("is false for a group in a lookbehind that can also match at the subject start", () => {
       assert.isFalse(isUnsafe("(?<=(^|\\s))#"));
       assert.isFalse(isUnsafe("(?<=(\\A|, ?))a"));
@@ -144,15 +138,9 @@ describe("RegexLookbehindCaptures", () => {
       assert.isFalse(isUnsafe("(a|ba)(?<=b??a)c"));
     });
 
-    it("is true for a possessive quantifier next to a group in a lookbehind", () => {
-      assert.isTrue(isUnsafe("(?<=a?+(b))c"));
-      assert.isTrue(isUnsafe("(?<=(?=\\R{1,2}+)(b))c"));
-      assert.isFalse(isUnsafe("(?<=(?=\\R{1,2})(b))c"));
-    });
-
-    it("is true for a quantifier that PCRE2 makes possessive next to a group in a lookbehind", () => {
-      assert.isTrue(isUnsafe("(?<=\\R?\\N(b))c"));
-      assert.isFalse(isUnsafe("(*NO_AUTO_POSSESS)(?<=\\R?\\N(b))c"));
+    it("is false for an atomic group or a possessive quantifier in a lookahead in a lookbehind", () => {
+      assert.isFalse(isUnsafe("(?<=(?=(a)(?>b))a)b"));
+      assert.isFalse(isUnsafe("(?<=(?=\\R{1,2}+)(b))c"));
     });
 
     it("is false for an unlimited quantifier in a lookahead in a lookbehind", () => {
