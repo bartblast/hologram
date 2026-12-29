@@ -174,12 +174,13 @@ defmodule Hologram do
   end
 
   # Whether the client runs compiled code on the scheduler (see assets/js/erts/scheduler.mjs), which
-  # the runtime bundle ships only then. Internal until compiled code runs on it. Read when called,
-  # not at compile time, so that tests can change it.
+  # the runtime bundle ships only then. On by default, and only tests turn it off. Read when called,
+  # not at compile time, so that they can change it.
+  # TODO: in #2305, remove this setting with the way compiled code runs without the scheduler.
   @doc false
   @spec pausable_execution?() :: boolean
   def pausable_execution? do
-    Application.get_env(:hologram, :pausable_execution, false)
+    Application.get_env(:hologram, :pausable_execution, true)
   end
 
   @doc """

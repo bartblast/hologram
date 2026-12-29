@@ -8,10 +8,10 @@ defmodule Hologram.Conformance.ERTS.HashSuiteTest do
       case_timeout: 50_000,
       failing:
         [
-          {"asks for the BEAM's memory allocators, and past that sleeps, which the client can't do yet " <>
-             "(#2304)", [:test_phash2_10MB_plus_bin]},
-          {"gets a config Common Test refuses in one of its groups, and in the other spawns a process " <>
-             "and waits for its message, which the client can't do yet (#2304)",
+          {"asks for the BEAM's memory allocators, which the client doesn't have",
+           [:test_phash2_10MB_plus_bin]},
+          {"get a config Common Test refuses in one of their groups, and in the other wait for " <>
+             "a message, which a case can't do until it runs in its own process (#2996)",
            [
              :test_phash2_deep_list,
              :test_phash2_deep_tiny,
@@ -27,8 +27,7 @@ defmodule Hologram.Conformance.ERTS.HashSuiteTest do
              :test_phash2_with_super_large_unaligned_sub_binary,
              :test_phash2_with_tiny_bin,
              :test_phash2_with_tiny_unaligned_sub_binary
-           ]},
-          {"overflows the browser's stack until compiled code can pause (#2304)", [:otp_5292]}
+           ]}
         ] ++
           from_otp(29, [
             {"asks for the BEAM's own hash of a term with erts_debug:get_internal_state/1, which the " <>

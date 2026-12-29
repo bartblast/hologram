@@ -121,6 +121,34 @@ describe("UnicodeRuns", () => {
     });
   });
 
+  describe("decodeCovering()", () => {
+    it("no runs", () => {
+      assert.deepStrictEqual(collect(UnicodeRuns.decodeCovering(" ")), []);
+    });
+
+    it("runs next to each other from 0", () => {
+      const runs = UnicodeRuns.decodeCovering("a;b jae7aba");
+
+      assert.deepStrictEqual(collect(runs), [
+        [0, 9, "a"],
+        [10, 10, "b"],
+        [11, 110, "a"],
+      ]);
+
+      assert.equal(UnicodeRuns.find(runs, 10), "b");
+      assert.isUndefined(UnicodeRuns.find(runs, 111));
+    });
+
+    it("gives the values made from the texts", () => {
+      const runs = UnicodeRuns.decodeCovering(";a baab", (text) => [text]);
+
+      assert.deepStrictEqual(collect(runs), [
+        [0, 1, [""]],
+        [2, 2, ["a"]],
+      ]);
+    });
+  });
+
   describe("each()", () => {
     it("calls the function for each run in order", () => {
       assert.deepStrictEqual(collect(runs), [

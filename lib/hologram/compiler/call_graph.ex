@@ -120,7 +120,8 @@ defmodule Hologram.Compiler.CallGraph do
   @type exception_callback :: {:blame, module} | {:exception, module}
 
   # The scripts that run regexes on the client, and the names their chunks have in place of struct
-  # types (see Hologram.Compiler.put_regex_chunks/1).
+  # types (see Hologram.Compiler.put_regex_chunks/2). The scripts with their Unicode data aren't among
+  # them, since which one is needed follows from these.
   @type regex_script :: :regex_compiler | :regex_engine
 
   # What the runtime's own dynamic calls open for every page, what page code can still open through
@@ -183,10 +184,11 @@ defmodule Hologram.Compiler.CallGraph do
   # would not write. That is not only a change in the structure of what dump/2 writes (a key added
   # to or removed from the state, a value of another kind), but also a change in what the code puts
   # in it: what build_beam_module/4 adds to the graph for a module (a new kind of vertex or edge, an
-  # edge no longer added) or what Hologram.Reflection.beam_info/1 records about a module. A kept
-  # dump holds the graph and the module infos of every module whose beam did not change, as the
-  # Hologram that wrote it built them, so without a bump an upgrade keeps them as they were, and the
-  # pages built from them can miss functions without any error. A new edge that
+  # edge no longer added), which functions' bodies Hologram.Compiler.LibraryIR keeps, since edges of
+  # Elixir's and Hologram's own modules come from them, or what Hologram.Reflection.beam_info/1 records
+  # about a module. A kept dump holds the graph and the module infos of every module whose beam did not
+  # change, as the Hologram that wrote it built them, so without a bump an upgrade keeps them as they
+  # were, and the pages built from them can miss functions without any error. A new edge that
   # add_non_discoverable_edges/1 adds from an unchanged module to one the graph may not hold needs a
   # bump too: every compile adds the edge, but the walk starts only from changed modules, so the kept
   # module set and reach go stale. An edge or walk entry for a function that only modules compiled
@@ -405,21 +407,12 @@ defmodule Hologram.Compiler.CallGraph do
 
   # Each group names the client-runtime mechanism that needs its edges.
   # They can't be discovered from static IR analysis, because the target
-  # module is read from data planted by manually ported JavaScript code -
-  # e.g. the error_info entry that maps.mjs raise sites put on the raising
-  # stacktrace frame, which ErlangError.normalize/2 applies at format time.
-  # Deps annotations can't carry these either: the raise sites reference the
-  # format module only as data, and the format function name is implicit
-  # (the :format_error default), so the MFA is not visible in the JS code.
-  # Exception.blame/3 dispatches the same way, on the module of the exception
-  # struct it is given. The two exceptions here are the ones whose blame/2 the
-  # runtime always has: see @exceptions_without_blame_edge for those it leaves out.
+  # module is read from data - e.g. Exception.blame/3 dispatches on the module
+  # of the exception struct it is given. The two exceptions here are the ones
+  # whose blame/2 the runtime always has: see @exceptions_without_blame_edge for
+  # those it leaves out.
   @edges_used_by_client_runtime [
     error_message_derivation: [
-      {{ErlangError, :normalize, 2}, {:erl_erts_errors, :format_bs_fail, 2}},
-      {{ErlangError, :normalize, 2}, {:erl_erts_errors, :format_error, 2}},
-      {{ErlangError, :normalize, 2}, {:erl_kernel_errors, :format_error, 2}},
-      {{ErlangError, :normalize, 2}, {:erl_stdlib_errors, :format_error, 2}},
       {{Exception, :blame, 3}, {ArithmeticError, :blame, 2}},
       {{Exception, :blame, 3}, {FunctionClauseError, :blame, 2}}
     ],
@@ -468,10 +461,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :matches, 3}, {:binary, :match, 3}},
     {{:binary, :part, 2}, {:erlang, :binary_part, 3}},
     {{:binary, :part, 3}, {:erlang, :binary_part, 3}},
-    {{:binary, :replace, 4}, {:binary, :compile_pattern, 1}},
-    {{:binary, :replace, 4}, {:binary, :match, 3}},
-    {{:binary, :replace, 4}, {:binary, :split, 3}},
-    {{:binary, :replace, 4}, {:erlang, :iolist_to_binary, 1}},
     {{:binary, :split, 2}, {:binary, :split, 3}},
     {{:binary, :split, 3}, {:binary, :_is_valid_pattern, 1}},
     {{:binary, :split, 3}, {:binary, :_parse_search_opts, 1}},
@@ -860,7 +849,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
     {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
-    {{:lists, :filter, 2}, {:erlang, :error, 1}},
     {{:lists, :flatten, 1}, {:lists, :_do_flatten, 2}},
     {{:lists, :flatten, 2}, {:lists, :_do_flatten, 2}},
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
@@ -873,7 +861,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:logger, :log_allowed, 4}, {:erlang, :get, 1}},
     {{:logger, :log_allowed, 4}, {:logger, :_format_message, 2}},
     {{:maps, :_iterator_entries, 1}, {:erts_internal, :map_next, 3}},
-    {{:maps, :map, 2}, {:maps, :_iterator_entries, 1}},
     {{:maps, :take, 2}, {:maps, :remove, 2}},
     {{:maps, :update, 3}, {:maps, :is_key, 2}},
     {{:maps, :update, 3}, {:maps, :put, 3}},
@@ -892,7 +879,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:re, :import, 1}, {:erlang, :make_ref, 0}},
     {{:re, :run, 2}, {:re, :run, 3}},
     {{:re, :run, 3}, {:erlang, :iolist_to_binary, 1}},
-    {{:sets, :filter, 2}, {:erlang, :error, 1}},
     {{:unicode, :_normalize_to_binary, 3}, {:unicode, :_read_normalization_input, 1}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :_build_utf8, 2}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :_utf8_need, 1}},
@@ -905,6 +891,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:unicode, :characters_to_nfd_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
     {{:unicode, :characters_to_nfkc_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
     {{:unicode, :characters_to_nfkd_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
+    {{:unicode_util, :gc, 1}, {:unicode_util, :_starts_with_non_character, 1}},
+    {{:unicode_util, :gc, 1}, {:unicode_util, :cp, 1}},
     {{:zlib, :_deflate, 2}, {:zlib, :_adler32, 2}},
     {{:zlib, :_deflate, 2}, {:zlib, :_deflate_writer, 0}},
     {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
@@ -924,23 +912,16 @@ defmodule Hologram.Compiler.CallGraph do
   # callbacks. Waiting code calls it, so a callback that awaits a task is waited for, and it's
   # rendered right after the port wherever the port is. An async version calls nothing but what the
   # port calls and the async versions of those, so it has no "Deps" comment of its own.
-  # TODO: in #2304, compile these functions instead of using their ports once pausable execution is
-  # on, since a callback a port calls can't wait. :erlang.apply/2 stays a port, since pausable code
-  # doesn't go through it. :elixir_erl_pass.no_parens_remote/2 and :file.format_error/1, which has no
-  # async version, stay ports for the bundle size, so they need another way to let the function they
-  # call pause.
+  # :file.format_error/1 calls a callback too, but has no async version.
   @async_ported_erlang_mfas [
-    {:binary, :replace, 4},
+    # Stays a port for the bundle size.
     {:elixir_erl_pass, :no_parens_remote, 2},
+    # Stays a port because pausable code doesn't go through it.
     {:erlang, :apply, 2},
-    {:lists, :filter, 2},
-    {:lists, :flatmap, 2},
-    {:lists, :foldr, 3},
-    {:lists, :map, 2},
-    {:lists, :mapfoldl, 3},
-    {:lists, :sort, 2},
-    {:maps, :map, 2},
-    {:sets, :filter, 2}
+    # TODO: in #2996, compile foldr/3 instead of using this port, once waiting code doesn't run on
+    # the JS stack. OTP's version recurses to the end of the list before it calls the fun, so its
+    # waiting copy would overflow the stack on a long list.
+    {:lists, :foldr, 3}
   ]
 
   # Manually ported Elixir functions (see @manually_ported_elixir_mfas) that call callbacks. Each has a
@@ -988,6 +969,7 @@ defmodule Hologram.Compiler.CallGraph do
   # * the function has only a client-side implementation
   @manually_ported_elixir_mfas [
     {Code, :ensure_compiled, 1},
+    {ErlangError, :normalize, 2},
     {Exception, :format_stacktrace, 1},
     {FunctionClauseError, :blame, 2},
     {FunctionClauseError, :message, 1},
@@ -1093,6 +1075,8 @@ defmodule Hologram.Compiler.CallGraph do
     {Inspect.Algebra, :format, 2},
     {Kernel, :inspect, 1},
     {Kernel, :inspect, 2},
+    {Macro, :inspect_atom, 3},
+    {Module.ParallelChecker, :verify, 1},
     {Protocol.UndefinedError, :message, 1},
     {String, :contains?, 2},
     {String, :replace, 3},
@@ -1113,6 +1097,30 @@ defmodule Hologram.Compiler.CallGraph do
     {{IO, :inspect, 3}, {:io, :put_chars, 2}},
     {{String, :contains?, 2}, {:binary, :match, 2}}
   ]
+
+  # The exceptions that the port of ErlangError.normalize/2 builds. Elixir 1.20 has no BadStructError.
+  @erlang_error_exceptions Enum.filter(
+                             [
+                               ArgumentError,
+                               ArithmeticError,
+                               BadArityError,
+                               BadBooleanError,
+                               BadFunctionError,
+                               BadMapError,
+                               BadStructError,
+                               CaseClauseError,
+                               CondClauseError,
+                               ErlangError,
+                               FunctionClauseError,
+                               KeyError,
+                               MatchError,
+                               SystemLimitError,
+                               TryClauseError,
+                               UndefinedFunctionError,
+                               WithClauseError
+                             ],
+                             &Code.ensure_loaded?/1
+                           )
 
   @mfas_used_by_all_pages_and_components [
     # Used by __params__/0 and __props__/0 functions injected into page and component modules respectively.
@@ -1201,12 +1209,39 @@ defmodule Hologram.Compiler.CallGraph do
     manually_ported_entity_module: [
       {:re, :run, 3}
     ],
+    # The port builds the exceptions by name, for the reason given at manually_ported_auth_module.
+    # Client code that rescues one can build another of its type, and can hold a protocol
+    # implementation for it, so the functions that make its struct are listed too. The formatters
+    # are read from the error_info that the raise sites of ports put on the raising stacktrace
+    # frame, so they're visible only as data.
+    manually_ported_erlang_error_module:
+      [
+        {IO, :chardata_to_string, 1},
+        {String.Chars, :to_string, 1},
+        {:erl_erts_errors, :format_bs_fail, 2},
+        {:erl_erts_errors, :format_error, 2},
+        {:erl_kernel_errors, :format_error, 2},
+        {:erl_stdlib_errors, :format_error, 2},
+        {:erlang, :error, 1},
+        {:erlang, :length, 1},
+        {:lists, :keydelete, 3},
+        {:lists, :keyfind, 3}
+      ] ++
+        for(
+          module <- @erlang_error_exceptions,
+          {function, arity} <- [__struct__: 0, __struct__: 1, exception: 1, message: 1],
+          do: {module, function, arity}
+        ),
     manually_ported_function_clause_error_module: [
       {Exception, :format_mfa, 3}
     ],
     manually_ported_io_module: [
       {String.Chars, :to_string, 1},
       {:unicode, :characters_to_binary, 2}
+    ],
+    manually_ported_macro_module: [
+      {:erlang, :iolist_to_binary, 1},
+      {:lists, :keyfind, 3}
     ],
     manually_ported_protocol_undefined_error_module: [
       {Kernel, :inspect, 2}
@@ -1299,7 +1334,7 @@ defmodule Hologram.Compiler.CallGraph do
   # wrote answers with such an error, and :io.execute_request/3 is what waits for its answer. In other
   # builds only the pages whose code reaches :erl_posix_msg have it, like the ones that can raise a
   # file error, through :file.format_error/1.
-  # TODO: in #2304, move these edges to @erlang_mfa_edges once pausable execution is always on.
+  # TODO: in #2305, move these edges to @erlang_mfa_edges once pausable execution is always on.
   @pausable_execution_edges [
     {{:io, :execute_request, 3}, {:erl_posix_msg, :message, 1}}
   ]
@@ -1499,14 +1534,23 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the definition IR to build the given module from its BEAM file with (see
-  `build_beam_module/4`): an Elixir module's when the IR PLT holds it, otherwise nil, as for an Erlang
-  module.
+  `build_beam_module/4`), which its clause heads are rendered from too: the module's full IR when the IR
+  PLT holds it, otherwise its library IR (see `Hologram.Compiler.LibraryIR`), otherwise nil, as for an
+  Erlang module.
+
+  The IR PLT holds full IR under the module, and library IR under `{:library_ir, module}`, as
+  `{client_stacktraces?, module_def}` with the client stacktraces setting it was built with. Library IR
+  built with another setting is left out.
   """
   @spec beam_module_def(PLT.t(), module) :: IR.ModuleDefinition.t() | nil
   def beam_module_def(ir_plt, module) do
-    case PLT.get(ir_plt, module) do
+    with :error <- PLT.get(ir_plt, module),
+         {:ok, {client_stacktraces?, module_def}} <- PLT.get(ir_plt, {:library_ir, module}),
+         true <- client_stacktraces? == Hologram.client_stacktraces?() do
+      module_def
+    else
       {:ok, module_def} -> module_def
-      :error -> nil
+      _no_ir -> nil
     end
   end
 
@@ -1588,7 +1632,8 @@ defmodule Hologram.Compiler.CallGraph do
   The setting is in the info's digest, so a change of it builds the module again.
   """
   # WARNING: a change in what this adds to the graph needs a bump of @dump_version (see the warning
-  # there), or a kept graph dump keeps what the previous code added.
+  # there), or a kept graph dump keeps what the previous code added. So does a change of which functions'
+  # bodies Hologram.Compiler.LibraryIR keeps, when it changes the edges.
   @spec build_beam_module(t, module, CompiledErlang.info(), IR.ModuleDefinition.t() | nil) :: t
   def build_beam_module(call_graph, module, info, module_def) do
     if Reflection.alias?(module) do
@@ -2035,7 +2080,9 @@ defmodule Hologram.Compiler.CallGraph do
   pages that get one call neither, so the type's own chunks don't hold them.
 
   The types are the exceptions list_chunk_entries/2 lists `message/1` for. The `blame/2` of
-  `UndefinedFunctionError` is left out, since it raises in the browser for a missing module.
+  `UndefinedFunctionError` is left out, since it raises in the browser for a missing module. Mix's
+  exceptions are left out too: a release has no Mix, and the `exception/1` of `Mix.NoTaskError` reaches
+  Mix's processes, which look up atoms, so every page would list its atoms.
   """
   @spec list_chunk_callback_entries(PLT.t()) :: %{exception_callback => [vertex]}
   def list_chunk_callback_entries(module_info_plt) do
@@ -2053,6 +2100,7 @@ defmodule Hologram.Compiler.CallGraph do
     for {callback, vertex} <- exception_entries ++ blame_entries,
         vertices = reject_hex_mfas([vertex]),
         vertices != [],
+        not mix_exception?(callback),
         into: %{} do
       {callback, vertices}
     end
@@ -2530,7 +2578,8 @@ defmodule Hologram.Compiler.CallGraph do
     * `:callers` - the modules whose IR calls the type's `__struct__/1`, and the ones whose IR holds a
       map or a pattern of the struct, which have an edge to the type itself. A module that only names
       the type has that edge too, and the given IR PLT tells the two apart: a module with no IR there
-      counts, since what the graph holds of it can be out of date either way.
+      counts, since what the graph holds of it can be out of date either way. A module with only library
+      IR there doesn't, since it's compiled before the app and can't hold a struct of the app's types.
     * `:inspect_impls` - the types' `Inspect` implementations. A derived one compares the fields to
       their defaults, with no map of the struct and no call of `__struct__/1` in its IR.
 
@@ -4442,11 +4491,12 @@ defmodule Hologram.Compiler.CallGraph do
   defp gated_call?(_vertex), do: false
 
   # Whether the module's IR holds a map or a pattern of a struct of one of the given types, or the
-  # given IR PLT holds no IR of the module to tell.
+  # given IR PLT holds no IR of the module to tell. A module with only library IR holds none: it's
+  # Elixir's or Hologram's own, compiled before the app that defines the types.
   defp holds_struct?(ir_plt, module, types) do
     case PLT.get(ir_plt, module) do
       {:ok, module_ir} -> struct_in_ir?(module_ir, types)
-      :error -> true
+      :error -> not PLT.member?(ir_plt, {:library_ir, module})
     end
   end
 
@@ -5181,6 +5231,13 @@ defmodule Hologram.Compiler.CallGraph do
     Map.merge(entries, more_entries, fn _kind, vertices, more_vertices ->
       vertices ++ more_vertices
     end)
+  end
+
+  # Whether the given exception callback is one of Mix's own exceptions.
+  defp mix_exception?({_callback, type}) do
+    type
+    |> to_string()
+    |> String.starts_with?("Elixir.Mix.")
   end
 
   defp module_flag?(%CallGraph{module_info_plt: module_info_plt}, module, flag) do

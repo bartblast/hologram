@@ -1322,8 +1322,8 @@ export default class Interpreter {
   // literal (:foo), as a key (foo:) or as the name of a remote call (foo).
   // A name that is a plain ASCII identifier renders as it stands, which is what
   // most atoms are - a map key, a struct field, a function name. Every other
-  // name is rendered by Macro.inspect_atom/3, the code the server renders atoms
-  // with, so what needs quoting is decided there rather than guessed at here.
+  // name is rendered by the port of Macro.inspect_atom/3, which decides what
+  // needs quoting the way the server does.
   // The fast path is verified against the server for every 1-to-3-character
   // name, the words Elixir gives meaning to, and the identifiers real
   // applications use: scripts/inspect_atom/verify_fast_path.exs.
@@ -1867,7 +1867,7 @@ export default class Interpreter {
   // call's args in the raising frame), or the bare arity when the server-side
   // args are not representable on the client. It stands in place of the port
   // function's own dispatch frame, which also lets it carry a different
-  // identity (e.g. :lists.map/2 reporting :lists.map_1/2). A capitalized module
+  // identity (e.g. :lists.foldr/3 reporting :lists.foldr_1/3). A capitalized module
   // names an Elixir module and becomes an alias, like in CallStack.boxFrame().
   // The error report gets the args and the attempted clauses back from
   // FunctionClauseError.blame/2, which reads the args from the raising frame
@@ -1940,7 +1940,7 @@ export default class Interpreter {
   // For compiled receive: called when no message matches and the process would have to wait for one
   // (the wait instruction, and wait_timeout when there is time left to wait). A pausable function makes
   // its process wait instead of running a wait, so only plain code and waiting copies call it for one.
-  // TODO: in #2304, remove this with the waiting copies.
+  // TODO: in #2996, remove this with the waiting copies.
   static raiseReceiveWouldWait() {
     // The next receive has to start at the first message.
     Interpreter.receiveReset();
@@ -2043,7 +2043,7 @@ export default class Interpreter {
   // wait_timeout instruction). With timeout 0 it returns, and the code after it, which starts with
   // the timeout instruction, runs the after clause. A pausable function makes its process wait
   // instead, so only plain code and waiting copies call it.
-  // TODO: in #2304, remove this with the waiting copies.
+  // TODO: in #2996, remove this with the waiting copies.
   static receiveWaitTimeout(term) {
     if (Interpreter.receiveTimeout(term) !== 0) {
       Interpreter.raiseReceiveWouldWait();

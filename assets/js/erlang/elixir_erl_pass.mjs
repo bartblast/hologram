@@ -13,6 +13,8 @@ import Type from "../type.mjs";
 // a module.function() call on a map. The client doesn't warn.
 
 const Erlang_Elixir_Erl_Pass = {
+  // TODO: in #2995, let the function this calls wait for a message in pausable code. A port can't
+  // pause, so it can't wait. In an action, the async version of the port awaits a task.
   // Start no_parens_remote/2
   "no_parens_remote/2": (left, right) => {
     if (Type.isAtom(left) && !Type.isBoolean(left) && !Type.isNil(left)) {

@@ -6863,7 +6863,7 @@ A write in an action changes the browser's entities at once. Live reads show it 
 
 The browser validates the values before it writes them, with the same code as the server, and returns the same errors. Reasons that depend on other entities, like `:unique`, only the server can give, so the browser lets those writes through and the server decides. The browser can only change entities it holds, and updating or deleting one it doesn't hold returns `{:error, :entity_not_found}`. It can't set server-only attributes or claim `trust` either, since it acts for the logged-in user.
 
-Browser code writes only in actions. A write anywhere else in the browser, like a derived field or a template, raises a `Hologram.MisuseError`.
+Browser code writes only in actions. A write anywhere else in the browser, like a derived field or a template, raises a `Hologram.MisuseError`. Only the action's own code can write, so code shared with the server that writes from a process it spawned raises the same error in the browser.
 
 ##### One Action, One Batch
 
@@ -10138,7 +10138,7 @@ To report a security vulnerability in Hologram, see the Reporting Vulnerabilitie
 
 ### Bundling
 
-The compiler builds one runtime bundle, which every page loads, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, another holds the regex compiler, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
+The compiler builds one runtime bundle, which every page loads, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, another holds the regex compiler, up to two hold Unicode data for regexes, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
 
 The compiler writes the bundles to Hologram's build dir, `_build/<env>/lib/hologram/priv/static`, so each build environment has its own. `Hologram.Router` serves them under `/hologram/`, and sends a gzip copy to browsers that accept one. A bundle's file name carries a hash of its content, so the browser downloads each bundle once and then uses its cached copy. `mix clean` removes the bundles with the rest of Hologram's build, in every environment even when you pass `--only`, so Hologram's next compile is a full one. In `dev` and `test`, that's the next one with `HOLOGRAM_START=1` set, like when you run `mix holo`.
 
@@ -10187,7 +10187,9 @@ In an app with a data layer, any entity the browser holds can reach client code,
 
 The regex engine, the code that runs regexes in the browser, is a chunk too. A page loads it when its client code can make a regex, with `~r` or `Regex.compile!/1` for example, or when the server sends it one. If an entity attribute the browser gets has a `format:`, every page loads the engine.
 
-The regex compiler, the code that turns a string into a regex in the browser, is a separate chunk of about 83 KB, 28 KB gzipped. A page loads it, next to the engine, only when its client code can make a regex from a string: with `Regex.compile!/1`, with a `~r` that has interpolation, or with a string pattern passed to `:re.run/2`. Any other `~r`, a regex the server sends and a `format:` reach the browser already parsed, so they need only the engine. The browser can't run a few rare regexes that the server can, like one with a callout, `~r/a(?C1)b/`. Using one there raises an error.
+The regex compiler, the code that turns a string into a regex in the browser, is a separate chunk of about 83 KB, 28 KB gzipped. A page loads it, next to the engine, only when its client code can make a regex from a string: with `Regex.compile!/1`, with a `~r` that has interpolation, or with a string pattern passed to `:re.run/2`. Any other `~r`, a regex the server sends and a `format:` reach the browser already parsed, so they don't need the compiler. The browser can't run a few rare regexes that the server can, like one with a callout, `~r/a(?C1)b/`. Using one there raises an error.
+
+Regexes with a Unicode property, like `~r/\p{L}/u`, also need data in the browser, because browsers differ in which characters have a property. With the data, such a regex matches the same characters as on the server. The data comes in two chunks. A page that loads the regex compiler, or gets a regex from the server, loads the data of all the properties, about 17 KB, 9 KB gzipped. Other pages with the engine load only the data of the properties that the regexes in the app's code use, usually about 8 KB, 4 KB gzipped. If those regexes use no property, that chunk doesn't exist.
 
 Hologram doesn't detect a call on `:re` through a module known only at runtime, like `module.compile(source)` where `module` is `:re`. If nothing else makes the page load the regex compiler, the call raises "The regex compiler is not loaded", even on a page that has the engine. Write `:re` in the call, or use `Regex.compile!/1`.
 
@@ -10317,7 +10319,7 @@ The Client Runtime reference page on the website shows live statistics for the n
 
 A call graph of the Elixir standard library shows which Erlang functions each Elixir function depends on. A function's progress is the percentage of those Erlang functions that are done. A module's progress is the average of its functions' progress. Overall Elixir progress is the average across all Elixir functions, and overall Erlang progress is the percentage of Erlang functions that are done.
 
-An Elixir function the compiler can't compile yet, like `Process.sleep/1`, doesn't run in the browser. A function that calls it, directly or through other functions, isn't done either. In the progress of that function, the missing one counts like an Erlang function that isn't done.
+A function that waits for a message, like `Process.sleep/1`, counts as done, but it works only in a process your browser code spawned. Anywhere else, like in an action, it raises when it has to wait. An action can still await a JavaScript promise with `Task.await/1`.
 
 Each Elixir and OTP pair has its own statuses and numbers, because the standard library and its bytecode change between versions.
 
@@ -10329,7 +10331,7 @@ Each Elixir and OTP pair has its own statuses and numbers, because the standard 
 
 #### Implementation Scope
 
-The goal is to run the whole Elixir standard library in the browser, so the numbers count every function in it. Processes, ports and nodes have the most left to do: most functions in the Process, Port and Node modules are still todo.
+The goal is to run the whole Elixir standard library in the browser, so the numbers count every function in it.
 
 Many "in progress" functions with a high percentage already work fine for web development. The percentage counts dependencies, though, not how often your code needs them. If a function needs a missing one for its main job, like reading a file, it won't work even at a high percentage.
 

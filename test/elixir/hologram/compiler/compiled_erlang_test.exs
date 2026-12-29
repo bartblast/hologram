@@ -16,6 +16,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.MFARunners
   alias Hologram.Compiler.OtpBehaviours
+  alias Hologram.Compiler.RegexUnicode
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
@@ -32,11 +33,6 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   @table_functions [
     case_table: 1,
     compose_pair: 2,
-    is_control: 1,
-    is_ext_pict: 1,
-    is_extend: 1,
-    is_indic_consonant: 1,
-    is_spacing_mark: 1,
     is_wide_cp: 1,
     lookup_category: 1,
     unicode_table: 1
@@ -912,6 +908,8 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                Hologram.Regex.TornStarts,
                OtpBehaviours,
                Policy,
+               RegexUnicode,
+               RegexUnicode.Names,
                StringUnicode,
                UnicodeDifferences,
                UnicodeRuns
@@ -1031,7 +1029,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
       expected =
-        {path, beam_digest, [], [], [], compiler_digests, otp_version, System.version(), false,
+        {path, beam_digest, [], [], [], compiler_digests, otp_version, System.version(), true,
          false}
         |> :erlang.term_to_binary([:deterministic, minor_version: 2])
         |> :erlang.md5()
@@ -1190,7 +1188,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       expected =
         {path, beam_digest, hidden, [{type, keys}], [], compiler_digests, otp_version,
-         System.version(), false, false}
+         System.version(), true, false}
         |> :erlang.term_to_binary([:deterministic, minor_version: 2])
         |> :erlang.md5()
 
@@ -1207,8 +1205,8 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
       expected =
-        {path, beam_digest, [], [], ported, compiler_digests, otp_version, System.version(),
-         false, true}
+        {path, beam_digest, [], [], ported, compiler_digests, otp_version, System.version(), true,
+         true}
         |> :erlang.term_to_binary([:deterministic, minor_version: 2])
         |> :erlang.md5()
 
@@ -1268,7 +1266,8 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       result = hand_ported_functions(:lists, @erlang_js_dir)
 
       assert MapSet.member?(result, {:reverse, 2})
-      assert MapSet.member?(result, {:map, 2})
+      assert MapSet.member?(result, {:member, 2})
+      refute MapSet.member?(result, {:map, 2})
       refute MapSet.member?(result, {:nonexistent, 1})
     end
 
@@ -1341,11 +1340,12 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       write_beam(
         """
         -module(compiled_erlang_test_info).
-        -export([run/1, ported/1, wait/0]).
+        -export([run/1, ported/1, native/0]).
+        -nifs([native/0]).
         run(X) -> local(ported(X)).
         local(X) -> queue:in(X, queue:new()).
         ported(X) -> {X}.
-        wait() -> receive X -> X end.
+        native() -> ok.
         """,
         module,
         tmp_dir
@@ -1361,7 +1361,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert info.beam_path == String.to_charlist(beam_file)
       assert info.digest == digest(module, info.named_types, js_dir)
       refute info.records?
-      assert info.skipped == MapSet.new(ported: 1, wait: 0)
+      assert info.skipped == MapSet.new(ported: 1, native: 0)
 
       assert MapSet.new(info.compiled, fn {function, _calls} -> function end) ==
                MapSet.new(local: 1, module_info: 0, module_info: 1, run: 1)
@@ -1409,35 +1409,30 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert compiled?(info, {:halt, 0})
     end
 
-    test "no function of :unicode_util is skipped" do
+    test "only the hand port of :unicode_util is skipped" do
       info = info(:unicode_util, @erlang_js_dir)
 
-      assert info.skipped == MapSet.new()
+      assert info.skipped == MapSet.new(gc: 1)
+      refute compiled?(info, {:gc, 1})
       assert compiled?(info, {:cp, 1})
-      assert compiled?(info, {:gc, 1})
       assert compiled?(info, {:gc_h_lv_lvt, 3})
     end
 
     test "the table lookups of :unicode_util are compiled and call nothing" do
       info = info(:unicode_util, @erlang_js_dir)
 
-      table_functions =
-        Enum.filter(@table_functions, &(MapSet.member?(info.skipped, &1) or compiled?(info, &1)))
-
-      # is_spacing_mark/1 is new in OTP 29.2.
-      assert (@table_functions -- table_functions) in [[], [is_spacing_mark: 1]]
-
-      for function <- table_functions do
+      for function <- @table_functions do
         assert info.compiled[function] == MapSet.new()
         assert info.pause_targets[function] == MapSet.new()
       end
     end
 
-    test "functions the compiler can't compile yet are skipped" do
-      info = info(:gen_server, @erlang_js_dir)
+    test "functions the compiler can't compile are skipped" do
+      info = info(:re, @erlang_js_dir)
 
-      assert MapSet.member?(info.skipped, {:loop, 5})
-      assert compiled?(info, {:call, 2})
+      # Implemented in C.
+      assert MapSet.member?(info.skipped, {:internal_run, 4})
+      assert compiled?(info, {:replace, 4})
     end
 
     @tag :tmp_dir

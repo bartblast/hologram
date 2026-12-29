@@ -55,6 +55,13 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     end
   end
 
+  # The names and the runs of each group of a regex literal.
+  defp regex_groups(literal) do
+    for [_match, names, runs] <- Regex.scan(~r/\{names:"([^"]*)",runs:("[^"]*")\}/, literal) do
+      {String.split(names, " "), runs}
+    end
+  end
+
   # The functions below make the texts tokenize.mjs describes.
 
   defp code_points_text(input, input, _code_point), do: ""
@@ -380,9 +387,11 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     test "give the server's answer about every regex property for every character", %{
       tmp_dir: tmp_dir
     } do
+      names = RegexUnicode.property_names() ++ RegexUnicode.bidi_class_names()
+
       regex_json =
         [{0, @max_code_point}]
-        |> RegexUnicode.property_sets()
+        |> RegexUnicode.property_sets(names)
         |> Map.new(fn {name, set} -> {name, Enum.map(set, &Tuple.to_list/1)} end)
         |> Jason.encode!()
 
@@ -546,14 +555,52 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     end
   end
 
-  describe "regex_literal/2" do
-    test "has every property a supported browser has in names, and the others whole" do
-      literal = regex_literal(RegexUnicode.unassigned(), [])
+  describe "regex_literal/3" do
+    test "has only the given properties, a script in both forms" do
+      unassigned = RegexUnicode.unassigned()
+      literal = regex_literal(unassigned, [{?A, ?C}], ["IDSU", "Lu", "scx=Grek"])
 
-      [_match, names_text] = Regex.run(~r/^\{names:"([^"]*)",/, literal)
-      names = String.split(names_text, " ")
+      assert [{["Lu"], _property_runs}, {["Grek"], _script_runs}] = regex_groups(literal)
+      assert literal =~ "whole:{IDSU:"
+      refute literal =~ "InCB:"
+      assert literal =~ ~s'unassignedProperties:""'
+    end
+
+    test "has the properties of an unassigned character that are among the given ones" do
+      literal = regex_literal(RegexUnicode.unassigned(), [], ["Cn", "Lu"])
+
+      assert literal =~ ~s'unassignedProperties:"Cn"'
+    end
+
+    test "has an empty text for the characters of the bidi classes that aren't given" do
+      literal = regex_literal(RegexUnicode.unassigned(), [], ["bidiAN"])
+      [_match, bidi] = Regex.run(~r/^\{bidi:("[^"]*"),/, literal)
+
+      [{"bidiAN", set}] =
+        RegexUnicode.property_sets([{0, @max_code_point}], ["bidiAN"])
+
+      given_runs = for {first, last} <- set, do: {first, last, "AN"}
+
+      {other_runs, next} =
+        Enum.map_reduce(set, 0, fn {first, last}, next -> {{next, first - 1, ""}, last + 1} end)
+
+      assert bidi ==
+               [{next, @max_code_point, ""} | given_runs ++ other_runs]
+               |> Enum.sort()
+               |> UnicodeRuns.covering_literal()
+    end
+
+    test "has every property a supported browser has in groups, and the others whole" do
+      literal = regex_literal(RegexUnicode.unassigned(), [])
+      [{property_names, _property_runs}, {script_names, _script_runs}] = regex_groups(literal)
+
+      names =
+        property_names ++
+          Enum.map(script_names, &"sc=#{&1}") ++ Enum.map(script_names, &"scx=#{&1}")
 
       known_names = for {name, _set} <- RegexUnicode.property_sets([]), do: name
+
+      assert names -- known_names == []
 
       assert known_names -- names ==
                ~w(Gr_Link ID_Compat_Math_Continue ID_Compat_Math_Start IDSU InCB MCM PCM)
@@ -564,27 +611,54 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       assert literal =~ ",IDSU:#{runs},"
     end
 
-    test "has the indexes of the properties of each listed character" do
+    test "has the listed characters and the indexes of the properties of each" do
       listed = [{?A, ?C}, {?a, ?a}]
       literal = regex_literal(RegexUnicode.unassigned(), listed)
 
-      [_match, names_text] = Regex.run(~r/^\{names:"([^"]*)",/, literal)
-      names = String.split(names_text, " ")
+      assert literal =~ ",listed:#{UnicodeRuns.literal([{?A, ?C, ""}, {?a, ?a, ""}])},"
 
-      indexes = fn code_point ->
-        names
-        |> Enum.with_index()
-        |> Enum.filter(fn {name, _index} ->
-          "\\p{#{name}}"
-          |> Regex.compile!("u")
-          |> Regex.match?(<<code_point>>)
-        end)
-        |> Enum.map_join(",", fn {_name, index} -> index end)
+      [{property_names, property_runs}, {script_names, script_runs}] = regex_groups(literal)
+
+      gaps = fn code_point ->
+        {gaps, _next_index} =
+          property_names
+          |> Enum.with_index()
+          |> Enum.filter(fn {name, _index} ->
+            "\\p{#{name}}"
+            |> Regex.compile!("u")
+            |> Regex.match?(<<code_point>>)
+          end)
+          |> Enum.map_reduce(0, fn {_name, index}, next_index ->
+            {index - next_index, index + 1}
+          end)
+
+        UnicodeRuns.numbers(gaps)
       end
 
-      runs = UnicodeRuns.literal([{?A, ?C, indexes.(?A)}, {?a, ?a, indexes.(?a)}])
+      # The runs are over the positions of the listed characters.
+      assert property_runs == UnicodeRuns.covering_literal([{0, 2, gaps.(?A)}, {3, 3, gaps.(?a)}])
 
-      assert literal =~ ",runs:#{runs},"
+      latin = Enum.find_index(script_names, &(&1 == "Latn"))
+      script_gaps = UnicodeRuns.numbers([latin, length(script_names) - 1])
+
+      assert script_runs == UnicodeRuns.covering_literal([{0, 3, script_gaps}])
+    end
+
+    test "has the bidi class of every character" do
+      [_match, bidi] =
+        Regex.run(~r/^\{bidi:("[^"]*"),/, regex_literal(RegexUnicode.unassigned(), []))
+
+      sets =
+        RegexUnicode.property_sets([{0, @max_code_point}], RegexUnicode.bidi_class_names())
+
+      assert length(sets) == 23
+
+      runs = for {"bidi" <> class, set} <- sets, {first, last} <- set, do: {first, last, class}
+
+      assert bidi ==
+               runs
+               |> Enum.sort()
+               |> UnicodeRuns.covering_literal()
     end
 
     test "has the properties of an unassigned character that isn't listed" do
@@ -661,13 +735,13 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       answers =
         answers(%{
           ccc: [{0, 9, "0"}, {10, 19, "230"}, {20, @max_code_point, "0"}],
-          is_control: [{0, 31, "true"}, {32, @max_code_point, "false"}]
+          is_wide_cp: [{0, 31, "true"}, {32, @max_code_point, "false"}]
         })
 
       fields = string_fields(answers, @categories, %{})
 
       assert fields.ccc == UnicodeRuns.literal([{10, 19, "230"}])
-      assert fields.is_control == UnicodeRuns.literal([{0, 31, "true"}])
+      assert fields.is_wide_cp == UnicodeRuns.literal([{0, 31, "true"}])
     end
 
     test "leaves out the tag that the client uses without an entry" do
@@ -707,10 +781,10 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
 
     test "leaves out what the server doesn't have" do
       listed = %{lowercase: [{5, 5}], compose: [{10, 11}]}
-      is_control = [{0, @max_code_point, "false"}]
+      is_wide_cp = [{0, @max_code_point, "false"}]
 
-      assert string_fields(%{is_control: is_control}, @categories, listed) == %{
-               is_control: UnicodeRuns.literal([])
+      assert string_fields(%{is_wide_cp: is_wide_cp}, @categories, listed) == %{
+               is_wide_cp: UnicodeRuns.literal([])
              }
     end
 
@@ -769,6 +843,15 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     test "has the ranges as runs" do
       assert unassigned_literal([{10, 19}, {30, 30}]) ==
                UnicodeRuns.literal([{10, 19, ""}, {30, 30, ""}])
+    end
+  end
+
+  describe "used_regex_literals/1" do
+    test "has PCRE2's unassigned characters and the answers for the given properties" do
+      unassigned = RegexUnicode.unassigned()
+
+      assert used_regex_literals(["Lu"]) ==
+               {unassigned_literal(unassigned), regex_literal(unassigned, list().regex, ["Lu"])}
     end
   end
 end

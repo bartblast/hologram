@@ -221,7 +221,7 @@ describe("RegexRiskyLength", () => {
         11,
       );
       assert.equal(
-        riskyLength("(?:\\p{Greek}|\\p{Cyrillic})*,", {unicode: true}),
+        riskyLength("(?:\\p{Greek}|\\p{Devanagari})*,", {unicode: true}),
         20,
       );
       assert.isNull(riskyLength("(?:\\x{3b1}|\\x{3b2})*,", {unicode: true}));

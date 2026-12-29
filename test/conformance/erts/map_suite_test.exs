@@ -16,19 +16,10 @@ defmodule Hologram.Conformance.ERTS.MapSuiteTest do
           {"calls erts_internal:term_to_string/2, which only the BEAM has", [:t_map_display]},
           {"checks how the BEAM stores maps in memory",
            [:t_hashmap_balance, :t_update_assoc_sharing]},
-          {"overflows the browser's stack until compiled code can pause (#2304)",
-           [
-             :t_bif_map_merge,
-             :t_bif_map_values,
-             :t_bif_merge_and_check,
-             :t_get_map_elements,
-             :t_hash_entropy,
-             :t_map_size,
-             :t_update_deep
-           ]},
-          {"receives a message, which the client can't do yet (#2304), and past that starts another " <>
-             "node, which the browser can't do", [:t_gc_rare_map_overflow]},
-          {"spawns a process, which the client can't do yet (#2304)",
+          {"reads the BEAM's own tuple of a map's keys, which the client doesn't have",
+           [:t_bif_map_merge]},
+          {"starts another node, which the browser can't do", [:t_gc_rare_map_overflow]},
+          {"wait for a message, which a case can't do until it runs in its own process (#2996)",
            [:t_guard_receive, :t_guard_receive_large, :t_map_compare]},
           {"traces calls, which the client can't do yet (#2329)", [:t_tracing]}
         ] ++

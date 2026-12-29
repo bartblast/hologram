@@ -31,6 +31,8 @@ import {types} from "node:util";
 import {defineModule1Fixture as defineInterpreterModule1Fixture} from "./support/fixtures/ex_js_consistency/interpreter/module_1.mjs";
 import {defineModule1Fixture as defineMatchOperatorModule1Fixture} from "./support/fixtures/ex_js_consistency/match_operator/module_1.mjs";
 
+import {UNICODE_LITERALS} from "./support/unicode_runs.mjs";
+
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../assets/js/erts.mjs";
@@ -45,6 +47,9 @@ import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
+
+// Printing a name that the compiler generated asks the tokenizer about it.
+ERTS.unicodeLiterals = UNICODE_LITERALS;
 defineInterpreterModule1Fixture();
 defineMatchOperatorModule1Fixture();
 
@@ -6881,9 +6886,15 @@ describe("Interpreter", () => {
         assert.equal(Interpreter.inspect(anonFun), '&MyModule."foo bar"/1');
       });
 
-      // The stand-in for Macro.inspect_atom/3 quotes an operator's name, which the transpiled function
-      // doesn't - the Elixir consistency test pins it.
-      // it("remote function capture, operator")
+      it("remote function capture, operator", () => {
+        const anonFun = Interpreter.buildFunctionCapture(
+          Type.atom("erlang"),
+          Type.atom("+"),
+          2,
+        );
+
+        assert.equal(Interpreter.inspect(anonFun), "&:erlang.+/2");
+      });
     });
 
     describe("atom", () => {
@@ -6922,9 +6933,10 @@ describe("Interpreter", () => {
         assert.equal(result, ':"aaa bbb"');
       });
 
-      // The client classifies operators through the transpiled Macro.inspect_atom/3, which the
-      // stand-in here doesn't carry the operator tables for - the Elixir consistency test pins them.
-      // it("operator")
+      it("operator", () => {
+        const result = Interpreter.inspect(Type.atom("<>"));
+        assert.equal(result, ":<>");
+      });
     });
 
     describe("bitstring", () => {
@@ -7208,9 +7220,11 @@ describe("Interpreter", () => {
           assert.equal(Interpreter.inspect(term), "[{:a, 1}, {Aaa.Bbb, 2}]");
         });
 
-        // The stand-in for Macro.inspect_atom/3 quotes a capitalized name, which the transpiled function
-        // doesn't - the Elixir consistency test pins it.
-        // it("capitalized key that isn't an alias")
+        it("capitalized key that isn't an alias", () => {
+          const term = Type.keywordList([[Type.atom("Aaa"), Type.integer(1)]]);
+
+          assert.equal(Interpreter.inspect(term), "[Aaa: 1]");
+        });
 
         it("key that isn't a valid identifier", () => {
           const term = Type.keywordList([
@@ -8741,7 +8755,7 @@ describe("Interpreter", () => {
 
       afterEach(() => {
         console.warn.restore();
-        delete globalThis.Elixir_IO;
+        delete globalThis.Elixir_IO["warn/1"];
       });
 
       it(":as_char_lists, acts as :as_charlists of the charlists option", () => {

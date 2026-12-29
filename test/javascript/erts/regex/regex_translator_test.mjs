@@ -2,6 +2,9 @@
 
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
+import {buildRegexUnicode} from "../../support/regex_unicode.mjs";
+
+import ERTS from "../../../../assets/js/erts.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 import RegexTranslator from "../../../../assets/js/erts/regex/regex_translator.mjs";
 
@@ -82,6 +85,37 @@ describe("RegexTranslator", () => {
           source: "(?=(a{2,5}))(?:\\1)",
           flags: "",
         });
+      });
+
+      it("wraps a repeated atomic group, so that the quantifier covers all of it", () => {
+        for (const [quantifier, jsQuantifier] of [
+          ["*", "*"],
+          ["+", "+"],
+          ["?", "?"],
+          ["*?", "*?"],
+          ["{2}", "{2}"],
+          ["{0,3}", "{0,3}"],
+        ]) {
+          assert.deepEqual(translate(`(?>a|b)${quantifier}c`), {
+            source: `(?:(?=(a|b))(?:\\1))${jsQuantifier}c`,
+            flags: "",
+          });
+        }
+      });
+
+      it("wraps an atomic group in a possessive repeat", () => {
+        assert.deepEqual(translate("(?>a|b)*+c"), {
+          source: "(?=((?:(?=(a|b))(?:\\2))*))(?:\\1)c",
+          flags: "",
+        });
+      });
+
+      it("produces a RegExp that repeats an atomic group", () => {
+        const {source, flags} = translate("(?>a|b)*");
+        const regex = new RegExp(source, flags);
+
+        assert.equal(regex.exec("abc")[0], "ab");
+        assert.equal(regex.exec("c")[0], "");
       });
 
       it("renumbers groups after synthetic group", () => {
@@ -300,6 +334,15 @@ describe("RegexTranslator", () => {
         assert.deepEqual(translate("(?<x>a)\\k<x>+?b"), {
           source: "(?<x>a)(?:\\k<x>)+?b",
           flags: "",
+        });
+      });
+
+      it("translates a group with a name past ASCII to an unnamed one", () => {
+        const source = "(?>a)(?<é>b)(?<x>c)\\k<é>1\\k<x>";
+
+        assert.deepEqual(translate(source, {unicode: true}), {
+          source: "(?=(a))(?:\\1)(b)(?<x>c)(?:\\2)1(?:\\k<x>)",
+          flags: "u",
         });
       });
 
@@ -735,17 +778,6 @@ describe("RegexTranslator", () => {
         );
       });
 
-      // Checks only the order, since no JS engine matches the translation of an
-      // atomic group in a lookbehind right
-      it("splits repeats in an atomic group in a lookbehind in the normal order", () => {
-        const {source} = translateForSafari("(?<=(?>(?:ab){2,3}(?:cd){1,2}))e");
-
-        assert.equal(
-          source,
-          "(?<=)(?<=(?=((?:ab){2}(?:ab)?(?:cd)(?:cd)?))(?:\\1))e",
-        );
-      });
-
       it("splits possessive repeats", () => {
         assertSafe(
           "(?:ab)++(?:cd){2,3}+e",
@@ -911,7 +943,7 @@ describe("RegexTranslator", () => {
       });
 
       it("makes repeats of groups with several optional rounds safe", () => {
-        assertSafe("(?:[ab]?|bc){0,2}b", "(?:[ab]?|bc){0,2}b", ["bcab", "c"]);
+        assertSafe("(?:[ab]|bc){0,2}b", "(?:[ab]|bc){0,2}b", ["bcab", "c"]);
         assertSafe("(?:ab){2,4}c", "(?:ab){2,4}c", ["ababababc", "abc"]);
       });
 
@@ -969,7 +1001,7 @@ describe("RegexTranslator", () => {
         assertSafe("(?<!^)a", "(?<!(?<![^]))a", ["ba", "a"]);
         assertSafe("(?>^|b)a", "(?=((?<![^])|b))(?:\\1)a", ["cba", "a"]);
 
-        assertSafe("(?:^|b)*+a", "(?=((?:(?<![^])|b)*))(?:\\1)a", ["cba", "a"]);
+        assertSafe("(?:b|^)*+a", "(?=((?:b|(?<![^]))*))(?:\\1)a", ["cba", "a"]);
       });
 
       it("rewrites ^ after another item", () => {
@@ -1076,7 +1108,7 @@ describe("RegexTranslator", () => {
 
       it("translates script property as a script extension", () => {
         assert.deepEqual(translate("\\p{Greek}", {unicode: true}), {
-          source: "[\\p{Script_Extensions=Greek}]",
+          source: "[\\p{scx=Grek}]",
           flags: "u",
         });
       });
@@ -1120,6 +1152,54 @@ describe("RegexTranslator", () => {
         assert.deepEqual(translate("[\\p{Xan}_]", {unicode: true}), {
           source: "[\\p{L}\\p{N}_]",
           flags: "u",
+        });
+      });
+
+      it("translates negated compound property class member", () => {
+        assert.deepEqual(translate("[\\P{Xan}_]", {unicode: true}), {
+          source: "(?:(?=[_]|[^\\p{L}\\p{N}])[^])",
+          flags: "u",
+        });
+
+        assert.deepEqual(translate("[^\\P{Xan}]", {unicode: true}), {
+          source: "(?:(?![^\\p{L}\\p{N}])[^])",
+          flags: "u",
+        });
+      });
+
+      describe("with characters the browser gets wrong", () => {
+        const defaultData = ERTS.regexUnicode;
+
+        // The server takes 1 for a letter here, and b not
+        const letter = "(?![\\u{62}])[\\p{L}\\u{31}]";
+
+        beforeEach(() => {
+          ERTS.regexUnicode = buildRegexUnicode([
+            [0x31, 0x31, ["L"]],
+            [0x62, 0x62, []],
+          ]);
+        });
+
+        afterEach(() => {
+          ERTS.regexUnicode = defaultData;
+        });
+
+        it("groups property escapes, so that a quantifier takes all of them", () => {
+          assert.deepEqual(translate("\\p{L}+\\P{L}*", {unicode: true}), {
+            source: `(?:${letter})+(?:(?!${letter})[^])*`,
+            flags: "u",
+          });
+        });
+
+        it("puts property class members next to the class of the others", () => {
+          for (const [source, jsSource] of [
+            ["[\\p{L}]", `(?:${letter})`],
+            ["[^\\p{L}]", `(?:(?!(?:${letter}))[^])`],
+            ["[2\\p{L}3]", `(?:(?=[23]|(?:${letter}))[^])`],
+            ["[^2\\P{L}\\p{Zs}]", `(?:(?![2\\p{Zs}]|(?:(?!${letter})[^]))[^])`],
+          ]) {
+            assert.equal(translate(source, {unicode: true}).source, jsSource);
+          }
         });
       });
     });

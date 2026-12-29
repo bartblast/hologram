@@ -93,7 +93,6 @@ defmodule Hologram.Regex.AutoPossessifier do
 
   # The property names with a set of their own in PCRE2, which has rules for them.
   @special_properties %{
-    "L&" => :cased,
     "LC" => :cased,
     "Xan" => :alphanumeric,
     "Xps" => :space,
@@ -322,10 +321,7 @@ defmodule Hologram.Regex.AutoPossessifier do
   end
 
   defp possessive_paths(state) do
-    steps =
-      state.steps
-      |> Enum.reverse()
-      |> put_script_values()
+    steps = Enum.reverse(state.steps)
 
     context = %{
       groups: state.groups,
@@ -370,27 +366,6 @@ defmodule Hologram.Regex.AutoPossessifier do
       end)
 
     for {path, {true, true}} <- verdicts, into: MapSet.new(), do: path
-  end
-
-  # A script has two names, like Greek and Grek. No character is of two scripts, so the first one of a
-  # script tells it from the others. Each name is looked up once, since finding a high character takes
-  # milliseconds.
-  defp put_script_values(steps) do
-    names = for {:item, %{property: :script, value: name}} <- steps, uniq: true, do: name
-    values = Map.new(names, &{&1, first_of_script(&1)})
-
-    Enum.map(steps, fn
-      {:item, %{property: :script, value: name} = item} -> {:item, %{item | value: values[name]}}
-      step -> step
-    end)
-  end
-
-  defp first_of_script(name) do
-    matches = matcher("\\p{sc:#{name}}", [])
-
-    [0x0..0xD7FF, 0xE000..@max_code_point]
-    |> Stream.concat()
-    |> Enum.find(matches)
   end
 
   # A path holds the indexes that lead to a node, the last one first.
@@ -897,26 +872,22 @@ defmodule Hologram.Regex.AutoPossessifier do
   end
 
   defp describe_property(name, negated?, caseless?) do
-    value =
-      name
-      |> String.split([":", "="])
-      |> List.last()
-
-    property = property_kind(name, value, caseless?)
+    property = property_kind(name, caseless?)
 
     %{
       matches: property_matcher(property, name, negated?, caseless?),
       negated?: negated?,
       property: property,
-      value: value
+      value: property_value(name)
     }
   end
 
-  defp property_kind(name, value, caseless?) do
+  # Reads the kind from the name that stands for the property, as the parser gives it.
+  defp property_kind(name, caseless?) do
     cond do
       special = @special_properties[name] -> special
       caseless? and name in ["Ll", "Lt", "Lu"] -> :cased
-      script?(value) -> :script
+      String.starts_with?(name, ["sc=", "scx="]) -> :script
       name =~ ~r/^[CLMNPSZ][a-z]?$/ -> :category
       true -> :other
     end
@@ -937,12 +908,13 @@ defmodule Hologram.Regex.AutoPossessifier do
     matcher("\\#{if negated?, do: "P", else: "p"}{#{name}}", caseless_opts(caseless?))
   end
 
-  # The name comes from a pattern that compiles, and the regex holds a single item, so matching it
-  # can't backtrack.
-  # sobelow_skip ["DOS.Regex"]
-  defp script?(name) do
-    match?({:ok, _regex}, :re.compile("\\p{scx:#{name}}", [:unicode]))
-  end
+  # PCRE2 compares scripts by their value only, so it takes sc=Grek and scx=Grek for one property,
+  # though the second one has more characters.
+  defp property_value("sc=" <> script), do: script
+
+  defp property_value("scx=" <> script), do: script
+
+  defp property_value(name), do: name
 
   defp caseless_opts(true), do: [:caseless]
 

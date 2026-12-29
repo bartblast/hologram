@@ -4,10 +4,12 @@ import {
   assert,
   assertBatchLimit,
   assertBoxedError,
+  assertWriteRefusedInProcess,
   buildCantWaitErrorMsg,
   clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
+  runInProcess,
   sinon,
 } from "../../support/helpers.mjs";
 
@@ -773,7 +775,7 @@ describe("Elixir_Hologram_DB", () => {
       assertBoxedError(
         () => create(term),
         "Hologram.MisuseError",
-        'create takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :"==", true}]}',
+        "create takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :==, true}]}",
       );
     });
 
@@ -1686,7 +1688,7 @@ describe("Elixir_Hologram_DB", () => {
       assertBoxedError(
         () => update(term),
         "Hologram.MisuseError",
-        'update takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :"==", true}]}',
+        "update takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :==, true}]}",
       );
     });
 
@@ -3443,7 +3445,7 @@ describe("Elixir_Hologram_DB", () => {
       assertBoxedError(
         () => deleteEntity(term),
         "Hologram.MisuseError",
-        'delete takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :"==", true}]}',
+        "delete takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :==, true}]}",
       );
     });
 
@@ -4254,6 +4256,91 @@ describe("Elixir_Hologram_DB", () => {
     });
   });
 
+  describe("in a spawned process", () => {
+    let timers;
+
+    beforeEach(() => {
+      timers = sinon.useFakeTimers(1_756_100_000_123);
+
+      LocalDatabase.putRow(TASK, {
+        done: false,
+        id: ID_1,
+        title: "Draft copy",
+        $revisions: {done: 10, title: 11},
+      });
+
+      Batches.open("todos");
+    });
+
+    afterEach(() => {
+      timers.restore();
+    });
+
+    const id = Type.bitstring(ID_1);
+    const title = [[Type.atom("title"), Type.bitstring("Ship it")]];
+
+    const held = () => Model.box(TASK, {done: false, id: ID_1, title: "x"});
+    const added = () => Model.box(TASK, {done: false, id: ID_2, title: "x"});
+    const changed = () => putAttribute(held(), Type.map(title));
+
+    const fun = (body) =>
+      clauseFunFixture(
+        0,
+        [{params: (_context) => [], guards: [], body}],
+        contextFixture(),
+      );
+
+    const verbs = [
+      ["create/1", "create", () => create(added())],
+      ["create!/1", "create", () => createBang(added())],
+      ["update/1", "update", () => update(changed())],
+      ["update!/1", "update", () => updateBang(changed())],
+      ["update/3", "update", () => updateById(task, id, Type.map(title))],
+      ["update!/3", "update", () => updateByIdBang(task, id, Type.map(title))],
+      ["delete/1", "delete", () => deleteEntity(held())],
+      ["delete!/1", "delete", () => deleteEntityBang(held())],
+      ["delete/2", "delete", () => deleteById(task, id)],
+      ["delete!/2", "delete", () => deleteBang(task, id)],
+      [
+        "transaction/2",
+        "transaction",
+        () =>
+          transaction(
+            fun(() => {
+              create(added());
+
+              return Type.atom("ok");
+            }),
+            Type.list([]),
+          ),
+      ],
+    ];
+
+    for (const [name, verb, write] of verbs) {
+      it(`refuses ${name}`, () => {
+        assertWriteRefusedInProcess(write, verb);
+      });
+    }
+
+    it("answers read/1", () => {
+      assert.deepStrictEqual(
+        runInProcess(() => read(task)),
+        read(task),
+      );
+
+      assert.equal(Type.listLength(read(task)), 1);
+    });
+
+    it("answers read/2", () => {
+      const result = runInProcess(() => readById(task, id));
+
+      assert.deepStrictEqual(
+        field(result, "title"),
+        Type.bitstring("Draft copy"),
+      );
+    });
+  });
+
   describe("the bangs", () => {
     let timers;
 
@@ -4773,7 +4860,7 @@ describe("Elixir_Hologram_DB", () => {
       assertBoxedError(
         () => readById(term, Type.bitstring(ID_1)),
         "Hologram.MisuseError",
-        '%Hologram.Query{entity: MyApp.Task, filter: [{:done, :"==", true}]} is not an entity type module - a by-id read takes the entity type, a query term is read with read/1',
+        "%Hologram.Query{entity: MyApp.Task, filter: [{:done, :==, true}]} is not an entity type module - a by-id read takes the entity type, a query term is read with read/1",
       );
     });
 

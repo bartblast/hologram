@@ -20,6 +20,7 @@ defmodule HologramCowboyTests.PushedRegexPage do
     ~HOLO"""
     <p>Result: <strong id="result">{@result}</strong></p>
     <button id="send" $click={command: :send}>Send</button>
+    <button id="send_property" $click={command: :send_property}>Send property</button>
     <button id="broadcast" $click={command: :broadcast}>Broadcast</button>
     """
   end
@@ -37,5 +38,13 @@ defmodule HologramCowboyTests.PushedRegexPage do
 
   def command(:send, _params, server) do
     put_action(server, :run, regex: ~r/room (\d+)/)
+  end
+
+  # Made from a string, so the property isn't among the ones of the app's fixed regexes. No browser
+  # knows bidi classes.
+  def command(:send_property, _params, server) do
+    regex = Regex.compile!("room (\\p{bc=EN}+)", [:unicode])
+
+    put_action(server, :run, regex: regex)
   end
 end

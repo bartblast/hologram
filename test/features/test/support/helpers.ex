@@ -1003,13 +1003,14 @@ defmodule HologramFeatureTests.Helpers do
   def bundle_defines?(bundle, {module, function, arity}) do
     args = ~s'"#{function}",#{arity},'
 
-    # What calls the runtime's define function: its short name, or its full name in a hand port.
+    # What calls a define function of the runtime: its short name, or its full name in a hand port.
+    # A function that can pause has a define function of its own.
     short_names =
-      ~r/[{,]defineErlangFunction:([\w$]+)[,}]/
+      ~r/[{,]define(?:Erlang|Pausable)Function:([\w$]+)(?=[,}])/
       |> Regex.scan(bundle, capture: :all_but_first)
       |> Enum.map(fn [short_name] -> "(?<![\\w$.])" <> Regex.escape(short_name) end)
 
-    callees = Enum.join(["\\.defineErlangFunction" | short_names], "|")
+    callees = Enum.join(["\\.define(?:Erlang|Pausable)Function" | short_names], "|")
 
     # A module's code ends with its IIFE, as another module can use the same variable name.
     code_by_name =
@@ -1804,6 +1805,21 @@ defmodule HologramFeatureTests.Helpers do
   def reload(session) do
     settle_log_once({:browser, session.id})
     Browser.execute_script(session, "document.location.reload();")
+  end
+
+  @doc """
+  Makes the browser keep the arguments of each call of the given `console` method in
+  `globalThis.__printed`, instead of printing them, and returns the `session`. The runtime logs its
+  own timings to the console too, so those lines are left out.
+  """
+  @spec record_console(Wallaby.Session.t(), String.t()) :: Wallaby.Session.t()
+  def record_console(session, method) do
+    Browser.execute_script(session, """
+    globalThis.__printed = [];
+    console.#{method} = (...args) => {
+      if (!String(args[0]).startsWith("Hologram: ")) globalThis.__printed.push(args);
+    };
+    """)
   end
 
   @doc """

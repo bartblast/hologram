@@ -6257,7 +6257,6 @@ describe("Renderer", () => {
     });
 
     // Only maps and keyword lists recurse, so a non-keyword list nested inside a spread is a value.
-    // String.Chars is stubbed in these tests, hence the dummy stringification result.
     it("nested list which is not a keyword list is a leaf and is stringified", () => {
       const attrsDom = [
         spread(Type.map([[Type.atom("my_key"), Type.charlist("abc")]])),
@@ -6265,14 +6264,7 @@ describe("Renderer", () => {
 
       assert.deepStrictEqual(
         renderElement("div", attrsDom),
-        vnode(
-          "div",
-          {
-            attrs: {"my-key": "Dummy String.Chars protocol result"},
-            on: {},
-          },
-          [],
-        ),
+        vnode("div", {attrs: {"my-key": "abc"}, on: {}}, []),
       );
     });
 
@@ -20481,10 +20473,10 @@ describe("Renderer", () => {
     });
 
     it("list", () => {
-      const term = Type.list([Type.integer(1), Type.integer(2)]);
+      const term = Type.charlist("abc");
       const result = toText(term);
 
-      assert.equal(result, dummyStringCharsProtocolResult);
+      assert.equal(result, "abc");
     });
 
     it("map", () => {

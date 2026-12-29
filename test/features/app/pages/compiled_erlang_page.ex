@@ -23,6 +23,7 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       <button $click="run_otp_module"> Run OTP module </button>
       <button $click="run_unicode"> Run Unicode </button>
       <button $click="run_unicode_differences"> Run browser differences </button>
+      <button $click="run_graphemes"> Run graphemes </button>
       <button $click="run_elixir_aliases"> Run elixir_aliases </button>
       <button $click="run_elixir_config"> Run elixir_config </button>
       <button $click="run_tokenizer"> Run tokenizer </button>
@@ -41,6 +42,7 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       <button $click="run_erlang"> Run erlang </button>
       <button $click="run_errors_without_args"> Run errors without args </button>
       <button $click="run_error_details"> Run error details </button>
+      <button $click="run_derived_errors"> Run derived errors </button>
       <button $click="run_parser_errors"> Run parser errors </button>
       <button $click="run_atom_limit"> Run atom limit </button>
       <button $click="run_integer_limit"> Run integer limit </button>
@@ -70,6 +72,10 @@ defmodule HologramFeatureTests.CompiledErlangPage do
 
   def action(:run_unicode_differences, _params, component) do
     put_state(component, :result, unicode_differences_result())
+  end
+
+  def action(:run_graphemes, _params, component) do
+    put_state(component, :result, graphemes_result())
   end
 
   # Module.concat/1 and Module.safe_concat/1 call :elixir_aliases, which has no hand-written port.
@@ -149,6 +155,10 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     put_state(component, :result, error_details_result())
   end
 
+  def action(:run_derived_errors, _params, component) do
+    put_state(component, :result, derived_errors_result())
+  end
+
   def action(:run_parser_errors, _params, component) do
     put_state(component, :result, parser_errors_result())
   end
@@ -171,8 +181,8 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     put_state(component, :result, :compiled_fixture.run_timed(3, 4))
   end
 
-  # replace/3 is compiled from bytecode and calls the hand-written replace/4. The last subject
-  # has enough matches to overflow the JavaScript stack in a compiled replace/4.
+  # The last subject has enough matches to overflow the JavaScript stack in code that takes a stack
+  # frame per match.
   def binary_result do
     long_subject = :binary.copy("ab", 20_000)
     long_result = :binary.replace(long_subject, "b", "cd", [:global])
@@ -185,6 +195,25 @@ defmodule HologramFeatureTests.CompiledErlangPage do
         :binary.replace("abc", "x", "[]", insert_replaced: 5)
       end),
       long_result == :binary.copy("acd", 20_000)
+    }
+  end
+
+  # Each error is raised as a plain Erlang reason, and the rescue makes the exception from it. The
+  # values are looked up, so that the type checker and Dialyzer accept the calls. The errors are in a
+  # tuple for the same reason as in parser_errors_result/0.
+  def derived_errors_result do
+    atom = Enum.at([:a], 0)
+    map = Enum.at([%{a: 1}], 0)
+    missing_module = Enum.at([HologramFeatureTests.MissingModule], 0)
+
+    {
+      visible_error(fn -> Map.put(atom, :b, 2) end),
+      visible_error(fn -> {:ok, _value} = atom end),
+      visible_error(fn -> map.b end),
+      visible_error(fn -> :maps.get(:b, map) end),
+      visible_error(fn -> atom.(1) end),
+      visible_error(fn -> missing_module.run(1) end),
+      visible_error(fn -> String.to_integer("abc") end)
     }
   end
 
@@ -257,12 +286,36 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     :filename.split("/guides/zażółć//intro.md")
   end
 
+  # The results are in hex, since the text has an invalid byte and the page could show its characters
+  # differently.
+  def graphemes_result do
+    # ZWJ family emoji, flag, Hangul syllable in parts, Devanagari conjunct, CRLF and an invalid
+    # byte after a letter
+    text =
+      "a\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}" <>
+        "\u{1F1F5}\u{1F1F1}" <>
+        "\u{1112}\u{1161}\u{11AB}" <>
+        "\u{0915}\u{094D}\u{0937}" <>
+        "\r\n" <> "e" <> <<0xFF>> <> "z"
+
+    graphemes = String.graphemes(text)
+    reversed = String.reverse(text)
+    slice = String.slice(text, 1, 3)
+    parts = String.split(text, "")
+
+    {
+      Enum.map(graphemes, &Base.encode16/1),
+      String.length(text),
+      Base.encode16(reversed),
+      Base.encode16(slice),
+      Enum.map(parts, &Base.encode16/1)
+    }
+  end
+
   # Maps that would overflow the JavaScript stack in code that takes a stack frame per entry.
-  # TODO: in #2304, build the lists with for again. Until then a for over this many elements
-  # overflows the stack itself.
   def large_maps_result do
-    large_pairs = :lists.map(fn key -> {key, key} end, :lists.seq(1, 20_000))
-    other_pairs = :lists.map(fn key -> {key, 1} end, :lists.seq(10_001, 30_000))
+    large_pairs = for key <- 1..20_000, do: {key, key}
+    other_pairs = for key <- 10_001..30_000, do: {key, 1}
 
     large_map = :maps.from_list(large_pairs)
     other_map = :maps.from_list(other_pairs)
@@ -285,8 +338,20 @@ defmodule HologramFeatureTests.CompiledErlangPage do
 
   # Whether an atom is quoted depends on the classes and scripts of its characters. The escaped
   # ones are Cyrillic be with a middle dot, and Arabic beh with a letter new in Unicode 17.
+  # The last ones are an operator, an alias and a name that needs quotes.
   def inspect_atoms_result do
-    Enum.map([:"\u0431\u00B7", :"\u0628\u088F", :aμ, :"fox狐", :fox_狐], &inspect/1)
+    atoms = [
+      :"\u0431\u00B7",
+      :"\u0628\u088F",
+      :aμ,
+      :"fox狐",
+      :fox_狐,
+      :+,
+      Foo.Bar,
+      :"foo bar"
+    ]
+
+    Enum.map(atoms, &inspect/1)
   end
 
   # Atoms of 255 characters, the most an atom can have, then of 256.
@@ -351,9 +416,8 @@ defmodule HologramFeatureTests.CompiledErlangPage do
   end
 
   # Each source fails in Elixir's parser. The page doesn't name the exceptions, so only the parser
-  # ships them. A message marks the error's column with a caret, so its spaces are made visible,
-  # since the browser would show a run of them as one. The errors are in a tuple, since the browser
-  # prints a list of pairs with alias keys as a keyword list.
+  # ships them. The errors are in a tuple, since the browser prints a list of pairs with alias keys as
+  # a keyword list.
   def parser_errors_result do
     sources = [
       {"5 + 5h", []},
@@ -366,10 +430,10 @@ defmodule HologramFeatureTests.CompiledErlangPage do
 
     eval_errors =
       Enum.map(sources, fn {source, opts} ->
-        parser_error(fn -> Code.eval_string(source, [], opts) end)
+        visible_error(fn -> Code.eval_string(source, [], opts) end)
       end)
 
-    quoted_error = parser_error(fn -> Code.string_to_quoted!("5 + 5h") end)
+    quoted_error = visible_error(fn -> Code.string_to_quoted!("5 + 5h") end)
 
     List.to_tuple([quoted_error | eval_errors])
   end
@@ -550,18 +614,6 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     :erlang.error(:function_clause)
   end
 
-  defp parser_error(fun) do
-    fun.()
-  rescue
-    error ->
-      message =
-        error
-        |> Exception.message()
-        |> String.replace(" ", "_")
-
-      {error.__struct__, message}
-  end
-
   defp rescued_erlang_error(fun) do
     fun.()
   rescue
@@ -598,5 +650,18 @@ defmodule HologramFeatureTests.CompiledErlangPage do
 
   defp sum_values(map) do
     :maps.fold(fn _key, value, acc -> acc + value end, 0, map)
+  end
+
+  # The message's spaces are made visible, since the browser would show a run of them as one.
+  defp visible_error(fun) do
+    fun.()
+  rescue
+    error ->
+      message =
+        error
+        |> Exception.message()
+        |> String.replace(" ", "_")
+
+      {error.__struct__, message}
   end
 end

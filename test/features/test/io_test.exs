@@ -428,16 +428,6 @@ defmodule HologramFeatureTests.IOTest do
     index + 1
   end
 
-  # The runtime logs its own timings to the console too, so those lines are left out.
-  defp record_console(session, method) do
-    execute_script(session, """
-    globalThis.__printed = [];
-    console.#{method} = (...args) => {
-      if (!String(args[0]).startsWith("Hologram: ")) globalThis.__printed.push(args);
-    };
-    """)
-  end
-
   defp unknown_device_msg do
     """
     errors were found at the given arguments:
