@@ -477,8 +477,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   `sse_pid` is the stream that sends the receipt. When it isn't the entry's own, the
   key is bound but the grant id isn't recorded, since a superseded stream still handles
-  messages until it reads its `{:close, :superseded}`, and its receipt never reaches the
-  tab. Nothing is written when no entry exists. Unlike `apply_deltas/4` this doesn't wait
+  messages until it reads its `{:close, :superseded}`, and its receipt never replaces one
+  the tab holds. An anonymous binding stays anonymous then, to match that receipt. Nothing is written when no entry exists. Unlike `apply_deltas/4` this doesn't wait
   for one to attach, since the caller is the stream itself.
   """
   @spec grant_binding(
@@ -1015,6 +1015,11 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
         granted_entry = Map.put(entry, :grants, new_grants)
         apply_grant_to_entry(instance_id, granted_entry, sub_key, authorizing_user_id, granted_at)
+
+      # The client holds a receipt for a binding there is, and doesn't replace it with one from a
+      # superseded stream. So nobody's binding stays nobody's here, like its receipt.
+      [{^instance_id, %{bindings: %{^sub_key => nil}} = entry}] ->
+        apply_grant_to_entry(instance_id, entry, sub_key, nil, granted_at)
 
       [{^instance_id, entry}] ->
         apply_grant_to_entry(instance_id, entry, sub_key, authorizing_user_id, granted_at)

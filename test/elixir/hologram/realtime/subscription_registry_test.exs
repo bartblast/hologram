@@ -2457,6 +2457,23 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       assert_receive {:sub, :room_a}
     end
 
+    test "leaves an anonymous binding to nobody for another process than the entry's stream" do
+      key = {:room_a, "page"}
+      other_pid = spawn(fn -> Process.sleep(:infinity) end)
+      attach_connection("test-instance-id", nil, 7, self(), [{key, nil}])
+      put_time_at("test-instance-id", :since, key, 1_000)
+
+      :ok = grant_binding("test-instance-id", key, 7, 10, other_pid, 2_000)
+
+      assert bindings_of("test-instance-id") == %{key => nil}
+      assert since_of("test-instance-id") == %{key => 2_000}
+
+      # The entry's own stream gets the grant too, and its receipt reaches the tab.
+      :ok = grant_binding("test-instance-id", key, 7, 20, self(), 2_000)
+
+      assert bindings_of("test-instance-id") == %{key => 7}
+    end
+
     test "makes the binding at the given time, one bound already too" do
       key = {:room_a, "page"}
       attach_connection("test-instance-id", nil, 7, self(), [])
