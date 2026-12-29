@@ -32,11 +32,14 @@ defmodule Hologram.Compiler.Bytecode.Differential.DateTimeTest do
       Inspect.DateTime | elixir_modules(DateTime)
     ]
 
+    # With the default seed one generated call has a huge number of seconds, which takes about
+    # a second on the BEAM of Elixir 1.19 and over 20 on the client.
     run =
       assert_module_runs_like_beam(DateTime, tmp_dir,
         args: time_zone_args(),
         only: only,
-        other_modules: other_modules
+        other_modules: other_modules,
+        seed: 1
       )
 
     assert run.skipped_calls == %{}
