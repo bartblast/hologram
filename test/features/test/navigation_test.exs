@@ -223,15 +223,23 @@ defmodule HologramFeatureTests.NavigationTest do
       |> assert_text("Page 1 result B")
     end
 
-    feature "go back to Hologram page (from non-Hologram page)", %{session: session} do
+    # Only the page's snapshot can bring the result back in a new document. The session runs Chrome
+    # with the back/forward cache turned off, and the mark makes the test fail if the browser still
+    # brings the old document back.
+    @sessions [[capabilities: capabilities_without_back_forward_cache()]]
+    feature "go back to Hologram page from non-Hologram page, in a new document", %{
+      session: session
+    } do
       session
       |> visit(Page1)
       |> click(button("Put page 1 result A"))
       |> assert_text("Page 1 result A")
+      |> mark_document()
       |> click(link("External link"))
       |> assert_text("External Page")
       |> go_back()
       |> assert_page(Page1)
+      |> wait_for_unmarked_document()
       |> assert_text("Page 1 title")
       |> assert_text("Page 1 result A")
       |> click(button("Put page 1 result B"))
@@ -272,17 +280,23 @@ defmodule HologramFeatureTests.NavigationTest do
       |> assert_text("Page 2 result B")
     end
 
-    feature "go forward to Hologram page (from non-Hologram page)", %{session: session} do
+    # Loads a new document the same way as the test for Back from a non-Hologram page.
+    @sessions [[capabilities: capabilities_without_back_forward_cache()]]
+    feature "go forward to Hologram page from non-Hologram page, in a new document", %{
+      session: session
+    } do
       session
       |> visit("/external")
       |> assert_text("External Page")
       |> visit(Page1)
       |> click(button("Put page 1 result A"))
       |> assert_text("Page 1 result A")
+      |> mark_document()
       |> go_back()
       |> assert_text("External Page")
       |> go_forward()
       |> assert_page(Page1)
+      |> wait_for_unmarked_document()
       |> assert_text("Page 1 title")
       |> assert_text("Page 1 result A")
       |> click(button("Put page 1 result B"))
@@ -513,14 +527,22 @@ defmodule HologramFeatureTests.NavigationTest do
       |> assert_scroll_position(10, 20)
     end
 
-    feature "when using history navigation coming from non-Hologram page", %{session: session} do
+    # Chrome can restore the scroll position of a new document by itself, so the test turns that
+    # off, which leaves the page's snapshot as the only thing that can bring the position back.
+    @sessions [[capabilities: capabilities_without_back_forward_cache()]]
+    feature "when using history navigation coming from non-Hologram page, in a new document", %{
+      session: session
+    } do
       session
       |> visit(Page4)
+      |> execute_script(~s/history.scrollRestoration = "manual";/)
       |> scroll_to(10, 20)
+      |> mark_document()
       |> click(link("External link"))
       |> assert_text("External Page")
       |> go_back()
       |> assert_page(Page4)
+      |> wait_for_unmarked_document()
       |> assert_scroll_position(10, 20)
     end
   end

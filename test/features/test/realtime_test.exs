@@ -761,14 +761,24 @@ defmodule HologramFeatureTests.RealtimeTest do
       |> assert_text(css("#received-echo"), "echoed")
     end
 
-    feature "survive history back from an external page", %{session: session} do
+    # The session runs Chrome with the back/forward cache turned off, so Back loads a new document,
+    # which restores the page's snapshot.
+    @sessions [[capabilities: capabilities_without_back_forward_cache()]]
+    feature "survive history back from an external page, in a new document", %{
+      session: session
+    } do
       session = visit(session, Page1)
 
       instance_id = current_instance_id(session)
       wait_for_connection(instance_id)
+      wait_for_subscription(session, @channel_1)
+
+      Realtime.broadcast_action(@channel_1, :show, message: "delivered before leaving")
 
       session =
         session
+        |> assert_text(css("#received"), "delivered before leaving")
+        |> mark_document()
         |> visit("/external")
         |> assert_text("External Page")
 
@@ -780,13 +790,13 @@ defmodule HologramFeatureTests.RealtimeTest do
         session
         |> go_back()
         |> assert_page(Page1)
-        |> wait_for_subscription(@channel_1)
+        |> wait_for_unmarked_document()
+        |> assert_text(css("#received"), "delivered before leaving")
 
-      # The restored page reuses the preserved client-side instance id rather than
-      # minting a fresh one, so the registry re-attaches under the same key. A
-      # different value here would mean the page was reloaded from scratch instead
-      # of restored (bfcache or page-snapshot path).
-      assert current_instance_id(session) == instance_id
+      # The snapshot brings back the instance id the page had, so the stream reopens under it
+      # instead of the id the new document came with.
+      wait_for_connection(instance_id)
+      wait_for_subscription(session, @channel_1)
 
       Realtime.broadcast_action(@channel_1, :show, message: "delivered after back navigation")
 
