@@ -32,7 +32,7 @@ defmodule Hologram.Conformance.Elixir.Calendar.DateTimeTest do
            :"test inspect/1"
          ]},
         {"evaluates code, which the client can't do yet (#2330)", [:"test sigil_U"]},
-        {"set the application's env, which calls a process the client doesn't have (#2304)",
+        {"set the application's env, which the client can't do yet (#3107)",
          [
            :"test from_naive uses default time zone database from config",
            :"test shift_zone uses default time zone database from config"

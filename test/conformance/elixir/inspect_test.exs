@@ -51,8 +51,8 @@ defmodule Hologram.Conformance.Elixir.InspectTest do
        :"test struct missing fields in the :only option"
      ]},
     {"defines a module, which starts a process, and the client can't do that yet (#2304), and " <>
-       "past that loads the module's code (#2318) and sets the application's env, which calls a " <>
-       "process the client doesn't have (#2304)", [:"test outdated functions"]}
+       "past that loads the module's code (#2318) and sets the application's env, which it " <>
+       "can't do yet either (#3107)", [:"test outdated functions"]}
   ]
 
   # The test file of Elixir 1.19 doesn't have this test, and it skips itself before OTP 29.

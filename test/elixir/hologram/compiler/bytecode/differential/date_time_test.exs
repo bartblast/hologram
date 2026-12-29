@@ -2,10 +2,12 @@ defmodule Hologram.Compiler.Bytecode.Differential.DateTimeTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.Differential
 
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module5
+
   @moduletag :tmp_dir
 
   test "DateTime", %{tmp_dir: tmp_dir} do
-    # The rest read the clock.
+    # Without the functions that read the clock, and module_info.
     only =
       DateTime.module_info(:exports) --
         [
@@ -21,10 +23,12 @@ defmodule Hologram.Compiler.Bytecode.Differential.DateTimeTest do
         ]
 
     # Application has the function that reads the default time zone database, and Inspect.DateTime
-    # prints the times in the texts of the errors.
+    # prints the times in the texts of the errors. Module5 is a time zone database that knows only
+    # "Europe/Warsaw".
     other_modules = [
       Application,
       Calendar.UTCOnlyTimeZoneDatabase,
+      Module5,
       Inspect.DateTime | elixir_modules(DateTime)
     ]
 
@@ -38,8 +42,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.DateTimeTest do
     assert run.skipped_calls == %{}
   end
 
-  # Calls that reach the time zone database, added to the generated ones. Those with "Etc/UTC"
-  # succeed, and looking up "Europe/Warsaw" gives the error of the UTC only database.
+  # Calls that take a time zone or a time zone database, added to the generated ones. These look a
+  # zone up and succeed: the ones for "Europe/Warsaw" with Module5, and, with the UTC only database,
+  # add on a UTC time and shift_zone from "Europe/Warsaw" to "Etc/UTC". The UTC only database gives
+  # an error for "Europe/Warsaw". It's also the default one, which the calls with no database read
+  # from the application's env.
   defp time_zone_args do
     date = ~D[2026-01-02]
     time = ~T[03:04:05.678]
@@ -47,7 +54,6 @@ defmodule Hologram.Compiler.Bytecode.Differential.DateTimeTest do
     utc = ~U[2026-01-02 03:04:05.678Z]
     warsaw = %{utc | time_zone: "Europe/Warsaw", zone_abbr: "CET", utc_offset: 3600}
 
-    db = Calendar.UTCOnlyTimeZoneDatabase
     zones = ["Etc/UTC", "Europe/Warsaw"]
 
     from_naive = for zone <- zones, do: [naive, zone]
@@ -58,25 +64,29 @@ defmodule Hologram.Compiler.Bytecode.Differential.DateTimeTest do
     %{
       {:add, 2} => [[utc, 60], [utc, -86_400], [warsaw, 60]],
       {:add, 3} => [[utc, 1, :day], [utc, 60, :millisecond], [warsaw, 1, :hour]],
-      {:add, 4} => [[utc, 60, :second, db], [warsaw, 60, :second, db]],
+      {:add, 4} => with_dbs([[utc, 60, :second], [warsaw, 60, :second]]),
       {:from_naive, 2} => from_naive,
-      {:from_naive, 3} => with_db(from_naive, db),
+      {:from_naive, 3} => with_dbs(from_naive),
       {:from_naive!, 2} => from_naive,
-      {:from_naive!, 3} => with_db(from_naive, db),
+      {:from_naive!, 3} => with_dbs(from_naive),
       {:new, 2} => [[date, time]],
       {:new, 3} => new,
-      {:new, 4} => with_db(new, db),
+      {:new, 4} => with_dbs(new),
       {:new!, 2} => [[date, time]],
       {:new!, 3} => new,
-      {:new!, 4} => with_db(new, db),
+      {:new!, 4} => with_dbs(new),
       {:shift, 2} => shift,
-      {:shift, 3} => with_db(shift, db),
+      {:shift, 3} => with_dbs(shift),
       {:shift_zone, 2} => shift_zone,
-      {:shift_zone, 3} => with_db(shift_zone, db),
+      {:shift_zone, 3} => with_dbs(shift_zone),
       {:shift_zone!, 2} => shift_zone,
-      {:shift_zone!, 3} => with_db(shift_zone, db)
+      {:shift_zone!, 3} => with_dbs(shift_zone)
     }
   end
 
-  defp with_db(calls, db), do: Enum.map(calls, &Enum.concat(&1, [db]))
+  defp with_dbs(calls) do
+    for call <- calls,
+        db <- [Calendar.UTCOnlyTimeZoneDatabase, Module5],
+        do: Enum.concat(call, [db])
+  end
 end

@@ -21,7 +21,8 @@ defmodule Hologram.Conformance.Elixir.Kernel.OverridableTest do
            :"test invalid super capture with different arity"
          ]},
         {"evaluate code, which the client can't do yet (#2330), and the code defines a module, " <>
-           "which it can't do yet either (#2318)",
+           "which starts a process (#2304) and loads the module's code (#2318), and it can't do " <>
+           "either yet",
          [
            :"test atom which is not a module can't be passed as argument to defoverridable",
            :"test module with no callbacks can't be passed as argument to defoverridable",
