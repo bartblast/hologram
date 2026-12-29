@@ -15167,6 +15167,34 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "live_reload?/0" do
+    setup do
+      hologram_env = System.get_env("HOLOGRAM_ENV")
+
+      on_exit(fn ->
+        if hologram_env,
+          do: System.put_env("HOLOGRAM_ENV", hologram_env),
+          else: System.delete_env("HOLOGRAM_ENV")
+      end)
+    end
+
+    test "is true in dev and test" do
+      System.put_env("HOLOGRAM_ENV", "dev")
+      assert live_reload?()
+
+      System.put_env("HOLOGRAM_ENV", "test")
+      assert live_reload?()
+    end
+
+    test "is false in any other env" do
+      System.put_env("HOLOGRAM_ENV", "prod")
+      refute live_reload?()
+
+      System.put_env("HOLOGRAM_ENV", "staging")
+      refute live_reload?()
+    end
+  end
+
   test "looks_up_atoms?/1" do
     assert looks_up_atoms?([{Module22, :my_fun, 0}, {:erlang, :_existing_atom, 1}])
     refute looks_up_atoms?([{Module22, :my_fun, 0}, {:erlang, :binary_to_atom, 1}])

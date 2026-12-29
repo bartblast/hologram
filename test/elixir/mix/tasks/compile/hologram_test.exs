@@ -508,6 +508,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
     [file_name, file_name <> ".gz"]
   end
 
+  # The files only the dev tools bring into the runtime.
+  @dev_tools_files [
+    "database_notice.mjs",
+    "dev_tools.mjs",
+    "error_overlay.mjs",
+    "server_error_overlay.mjs",
+    "uncaught_error_overlay.mjs"
+  ]
+
   # A page whose template holds a link to another page, and that page.
   @linked_page Hologram.Test.Fixtures.Page.Module2
   @linking_page Hologram.Test.Fixtures.Page.Module5
@@ -569,6 +578,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @unrendered_component Hologram.Test.Fixtures.Compiler.Module47
 
   @reflection_schema Hologram.Test.Fixtures.Compiler.CallGraph.Module24
+
+  # The files of the dev tools that the runtime holds.
+  defp bundled_dev_tools_files do
+    sources = runtime_sources()
+
+    Enum.filter(@dev_tools_files, fn file ->
+      Enum.any?(sources, &String.ends_with?(&1, "/assets/js/#{file}"))
+    end)
+  end
 
   # The cache's state with the kept module infos as a map, nil while they are untrusted (no editable
   # modules kept), as the tests read them.
@@ -1464,6 +1482,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
     cache_state().chunks.bundle_infos[@runtime_atoms_signature].static_bundle_path
   end
 
+  # The files bundled into the runtime, as its source map lists them.
+  defp runtime_sources do
+    cache_state().runtime.bundle_info.static_source_map_path
+    |> File.read!()
+    |> Jason.decode!()
+    |> Map.fetch!("sources")
+  end
+
   # Compiles, and returns the entries of the bundles it built.
   defp run_recording_built(opts) do
     {record_built, recorded_built} = record_calls()
@@ -1548,6 +1574,19 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   defp page_state(page_module), do: PLT.get!(cache_state().pages_plt, page_module)
+
+  # Sets HOLOGRAM_ENV for the rest of the test.
+  defp put_hologram_env(env) do
+    original_env = System.get_env("HOLOGRAM_ENV")
+
+    on_exit(fn ->
+      if original_env,
+        do: System.put_env("HOLOGRAM_ENV", original_env),
+        else: System.delete_env("HOLOGRAM_ENV")
+    end)
+
+    System.put_env("HOLOGRAM_ENV", env)
+  end
 
   # Makes the first kept pages by name pending, so that a run rebuilds them with no edit, and
   # returns them.
@@ -7626,35 +7665,46 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "bundles the data layer into the runtime of a build with entity types", %{opts: opts} do
       run(opts)
 
-      sources =
-        cache_state().runtime.bundle_info.static_source_map_path
-        |> File.read!()
-        |> Jason.decode!()
-        |> Map.fetch!("sources")
+      sources = runtime_sources()
 
       assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/data_layer.mjs"))
     end
 
-    test "bundles the dev tools into the runtime", %{opts: opts} do
+    test "bundles the dev tools into the runtime in the test env", %{opts: opts} do
       run(opts)
 
-      sources =
-        cache_state().runtime.bundle_info.static_source_map_path
-        |> File.read!()
-        |> Jason.decode!()
-        |> Map.fetch!("sources")
+      assert :dev_tools in cache_state().runtime.subsystems
+      assert bundled_dev_tools_files() == @dev_tools_files
+    end
 
-      assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/dev_tools.mjs"))
+    test "bundles no dev tools into the runtime of a production build", %{opts: opts} do
+      put_hologram_env("prod")
+
+      run(opts)
+
+      assert cache_state().runtime.subsystems == [:data_layer]
+      assert bundled_dev_tools_files() == []
+
+      # What every build reads of live reload stays.
+      assert Enum.any?(runtime_sources(), &String.ends_with?(&1, "/assets/js/live_reload.mjs"))
+    end
+
+    test "bundles the dev tools into the runtime of a production build with the error overlay on",
+         %{opts: opts} do
+      on_exit(fn -> Application.delete_env(:hologram, :client_error_overlay) end)
+      Application.put_env(:hologram, :client_error_overlay, true)
+      put_hologram_env("prod")
+
+      run(opts)
+
+      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools]
+      assert bundled_dev_tools_files() == @dev_tools_files
     end
 
     test "bundles no scheduler into the runtime when pausable execution is off", %{opts: opts} do
       run(opts)
 
-      sources =
-        cache_state().runtime.bundle_info.static_source_map_path
-        |> File.read!()
-        |> Jason.decode!()
-        |> Map.fetch!("sources")
+      sources = runtime_sources()
 
       refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
       refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/process.mjs"))
@@ -7668,11 +7718,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
 
-      sources =
-        cache_state().runtime.bundle_info.static_source_map_path
-        |> File.read!()
-        |> Jason.decode!()
-        |> Map.fetch!("sources")
+      sources = runtime_sources()
 
       assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
     end

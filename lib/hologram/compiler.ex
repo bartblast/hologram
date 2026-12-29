@@ -1936,19 +1936,16 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the client config the runtime bundle sets as `globalThis.Hologram.config`: whether the
   error overlay is on, the default of inspect's `:limit` option, which depends on the Elixir
-  version, whether live reload is on (it runs in dev only, and in test, so that the feature tests can
-  drive it, as the SSE stream's live reload subscription does), the most bytes the JSON of an
-  action's writes may take (see `Hologram.max_write_batch_size/0`), and whether client stack traces
-  are on. `liveReload` lets the client load a page afresh when it holds that page's code in an older
-  version (see live_reload.mjs). The runtime bundle carries it as written here, so the compile task
-  keeps a runtime bundle only while this is what it was built with.
+  version, whether live reload is on (see `live_reload?/0`), the most bytes the JSON of an action's
+  writes may take (see `Hologram.max_write_batch_size/0`), and whether client stack traces are on.
+  `liveReload` lets the client load a page afresh when it holds that page's code in an older version
+  (see live_reload.mjs). The runtime bundle carries it as written here, so the compile task keeps a
+  runtime bundle only while this is what it was built with.
   """
   @spec client_config() :: String.t()
   def client_config do
-    live_reload? = Hologram.env() in [:dev, :test]
-
     "{errorOverlay: #{Hologram.client_error_overlay?()}, " <>
-      "inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: #{live_reload?}, " <>
+      "inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: #{live_reload?()}, " <>
       "maxBatchSize: #{Hologram.max_write_batch_size()}, " <>
       "stacktraces: #{Hologram.client_stacktraces?()}}"
   end
@@ -3052,6 +3049,13 @@ defmodule Hologram.Compiler do
         not MapSet.disjoint?(template_modules[module], changed_modules)
     end)
   end
+
+  @doc """
+  Tells whether live reload is on in the bundles this build makes. It runs in dev only, and in test,
+  so that the feature tests can drive it, as the SSE stream's live reload subscription does.
+  """
+  @spec live_reload?() :: boolean
+  def live_reload?, do: Hologram.env() in [:dev, :test]
 
   @doc """
   Tells whether the given MFAs look up atoms by name, as `String.to_existing_atom/1` does. All such
