@@ -502,6 +502,31 @@ describe("RegexInterpreter", () => {
         assert.deepEqual(match("(?(?=a)ab|cd)", "cd"), {start: 0, end: 2});
       });
 
+      it("keeps the captures of a negated assertion that matches", () => {
+        for (const [source, subject, end, ...captures] of [
+          ["(?(?!(a))b|)", "ab", 0, {start: 0, end: 1}],
+          ["(?(?!(a))b|)", "b", 1, null],
+          ["(?(?<!(a))b|c)", "ac", 2, {start: 0, end: 1}],
+          ["(?(?!(a)(*ACCEPT)b)b|a)", "a", 1, {start: 0, end: 1}],
+          ["(?(?!(a)(*PRUNE)b|a)a|b)", "ac", 1, null],
+          ["(?(?!(a)(*THEN)b|(a))b|a)", "ac", 1, null, {start: 0, end: 1}],
+        ]) {
+          const result = matchFull(source, subject);
+
+          assert.equal(result.end, end, source);
+          assert.deepEqual(result.captures, [null, ...captures], source);
+        }
+      });
+
+      it("drops the marks of an assertion condition", () => {
+        for (const condition of ["(?=(*MARK:q)b)b|c", "(?!(*MARK:q)b)c|b"]) {
+          assert.deepEqual(match(`a+(?${condition})(*SKIP:q)x|a`, "aab"), {
+            start: 0,
+            end: 1,
+          });
+        }
+      });
+
       describe("version condition", () => {
         const originalVersion = ERTS.pcre2Version;
 
@@ -1176,6 +1201,12 @@ describe("RegexInterpreter", () => {
         ["(?<=a?)b", "ab", 5, 5, "b"],
         ["(a)(?1)b", "aab", 4, 4],
         ["(?(?=a)a|b)", "ab", 3, 3, "a"],
+        ["(?(?!a)b|ab)", "ab", 3, 3],
+        ["(?(?!b)ab|b)", "ab", 3, 3],
+        ["(?(?!x|a)b|ab)", "ab", 4, 3],
+        ["(?(?<!(a?))a|b)", "b", 5, 5],
+        ["(?(?!(a)(*ACCEPT))b|ab)", "ab", 4, 4],
+        ["(?(?!a)cd|ab)++$", "ababcd", 10, 4],
         ["a(*PRUNE)(*MARK:x)b", "ab", 4, 4],
         ["(?:ab)++$", "ababab", 6, 3],
         ["(ab)++$", "ababab", 6, 3],
