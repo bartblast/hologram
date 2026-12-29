@@ -835,6 +835,110 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       assert withheld_of("test-instance-id") == %{}
     end
 
+    test "hands an anonymous binding over to the entry's user" do
+      key = {:room_a, "page"}
+      attach_connection("test-instance-id", nil, "my-user", self(), [{key, nil}])
+      put_time_at("test-instance-id", :since, key, 1_000)
+      put_user_since("test-instance-id", 5_000)
+
+      # Started before the user became known, as when it runs during the login.
+      assert apply_deltas("test-instance-id", [key], [], "my-user", 2_000, %{key => 3_000}) ==
+               {[key], []}
+
+      assert bindings_of("test-instance-id") == %{key => "my-user"}
+      assert since_of("test-instance-id") == %{key => 3_000}
+      refute_receive {:sub, :room_a}
+
+      # A repeated ask finds the binding made already.
+      assert apply_deltas("test-instance-id", [key], [], "my-user", 2_000, %{key => 3_000}) ==
+               {[], []}
+    end
+
+    test "hands an anonymous binding over to the user a command logs in, once" do
+      key = {:room_a, "page"}
+      attach_connection("test-instance-id", nil, nil, self(), [{key, nil}])
+      put_user_since("test-instance-id", 2_000)
+
+      assert apply_deltas("test-instance-id", [key], [], "my-user", 2_000, %{key => 3_000}) ==
+               {[key], []}
+
+      assert bindings_of("test-instance-id") == %{key => "my-user"}
+      assert unheard_of("test-instance-id") == %{key => 3_000}
+
+      # A repeated ask finds the binding made already.
+      assert apply_deltas("test-instance-id", [key], [], "my-user", 2_000, %{key => 4_000}) ==
+               {[], []}
+
+      assert unheard_of("test-instance-id") == %{key => 3_000}
+    end
+
+    test "hands an anonymous binding over to the user a command switches to" do
+      key = {:room_a, "page"}
+      attach_connection("test-instance-id", nil, "user-1", self(), [{key, nil}])
+      put_user_since("test-instance-id", 2_000)
+
+      assert apply_deltas("test-instance-id", [key], [], "user-2", 3_000) == {[key], []}
+      assert bindings_of("test-instance-id") == %{key => "user-2"}
+
+      update_identity("test-instance-id", self(), nil, "user-2")
+      assert drop_for_identity_change("test-instance-id", self(), "user-2") == {[], []}
+      assert unheard_of("test-instance-id") == %{}
+    end
+
+    test "keeps an anonymous binding from a late command of a user who logged out or was replaced" do
+      key = {:room_a, "page"}
+
+      for current_user_id <- [nil, "user-2"] do
+        attach_connection("test-instance-id", nil, "user-1", self(), [{key, nil}])
+        update_identity("test-instance-id", self(), nil, current_user_id)
+        put_user_since("test-instance-id", 2_000)
+
+        assert apply_deltas("test-instance-id", [key], [], "user-1", 1_999) == {[], []}
+        assert bindings_of("test-instance-id") == %{key => nil}
+      end
+    end
+
+    test "goes by the entry's user only when the start of the command isn't known" do
+      key = {:room_a, "page"}
+      attach_connection("test-instance-id", nil, "user-1", self(), [{key, nil}])
+
+      assert apply_deltas("test-instance-id", [key], [], "user-2", nil) == {[], []}
+      assert bindings_of("test-instance-id") == %{key => nil}
+
+      assert apply_deltas("test-instance-id", [key], [], "user-1", nil) == {[key], []}
+      assert bindings_of("test-instance-id") == %{key => "user-1"}
+    end
+
+    test "keeps a user's or an anonymous binding from an add by nobody" do
+      user_key = {:room_a, "page"}
+      anonymous_key = {:room_b, "page"}
+      bindings = %{user_key => "my-user", anonymous_key => nil}
+
+      attach_connection("test-instance-id", nil, "my-user", self(), Map.to_list(bindings))
+      started_at = user_since_of("test-instance-id")
+
+      assert apply_deltas("test-instance-id", [user_key, anonymous_key], [], nil, started_at) ==
+               {[], []}
+
+      assert bindings_of("test-instance-id") == bindings
+    end
+
+    test "drops a taken over binding at the logout, unlike the other anonymous ones" do
+      key = {:room_a, "page"}
+      other_key = {:room_b, "page"}
+
+      attach_connection("test-instance-id", nil, "my-user", self(), [
+        {key, nil},
+        {other_key, nil}
+      ])
+
+      apply_deltas("test-instance-id", [key], [], "my-user", System.system_time(:millisecond))
+      update_identity("test-instance-id", self(), nil, nil)
+
+      assert drop_for_identity_change("test-instance-id", self(), nil) == {[key], [:room_a]}
+      assert bindings_of("test-instance-id") == %{other_key => nil}
+    end
+
     @tag attach_wait_ms: @parked_wait_ms
     test "makes the bindings of a parked command at the given times" do
       key = {:room_a, "page"}
@@ -2298,6 +2402,29 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       assert bindings_of("test-instance-id") == %{{:room_a, "page"} => 7}
       assert grants_of("test-instance-id") == %{{:room_a, "page"} => 10}
+    end
+
+    test "hands an anonymous binding over to the entry's user, made at the given time" do
+      key = {:room_a, "page"}
+      attach_connection("test-instance-id", nil, 7, self(), [{key, nil}])
+      put_time_at("test-instance-id", :since, key, 2_000)
+
+      :ok = grant_binding("test-instance-id", key, 7, 10, self(), 1_000)
+
+      assert bindings_of("test-instance-id") == %{key => 7}
+      assert since_of("test-instance-id") == %{key => 1_000}
+      assert grants_of("test-instance-id") == %{key => 10}
+    end
+
+    test "keeps an anonymous binding from another user than the entry's" do
+      key = {:room_a, "page"}
+
+      for entry_user_id <- [nil, 8] do
+        attach_connection("test-instance-id", nil, entry_user_id, self(), [{key, nil}])
+        :ok = grant_binding("test-instance-id", key, 7, 10, self())
+
+        assert bindings_of("test-instance-id") == %{key => nil}
+      end
     end
 
     test "retags a key bound for a user the entry doesn't know" do

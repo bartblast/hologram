@@ -86,6 +86,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       `attach_connection/8`) and an unheard one (see `register_connection/2`)
       are the exception: an add for it counts as new, so it takes the new
       `authorizing_user_id`, is withheld no more and is among the returned adds.
+      So does an add by a user for an anonymous binding, which that user takes over
+      when the entry's user is that one (see `apply_deltas/6` for a command's).
 
     * Dropping a missing key is a no-op.
 
@@ -172,6 +174,15 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   does one that somebody else made while the command ran, so that one isn't found when the
   stream missed it. A repeated ask moves the time again. With `started_at` as `nil`, or with no
   time given for the key, the binding keeps its time.
+
+  A user's add for an anonymous binding takes it over: it counts as new, so the binding is that
+  user's from then on, made at its time in `add_times`, and ends with the login. That's only when the
+  entry's user is that one, or when the command started at or after the time the entry's user became
+  known, whoever that is. The second is a command that logs the user in or switches to them, whose
+  changes are applied before the stream hears of the new user. A late command of a user who logged
+  out or was replaced started before that time, so it leaves the binding as it is. With `started_at`
+  as `nil` only the entry's user counts. An add by nobody takes no user's binding over, except an
+  unheard or a withheld one.
   """
   @spec apply_deltas(
           String.t(),
@@ -454,14 +465,15 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   tell a grant the client had heard of from one it hadn't.
 
   The binding is added the way `apply_deltas/4` does it: a key that is bound already
-  isn't retagged, and `{:sub, channel}` is sent only for the channel's first
+  isn't retagged, unless it's one that `apply_deltas/4` takes as new, like an anonymous one
+  granted to the entry's user. `{:sub, channel}` is sent only for the channel's first
   cid-binding. The grant id is recorded for a key that is bound already too.
 
   `granted_at` is the system time in milliseconds the binding counts as made at (see
   `Hologram.Realtime.Tombstone.binding_times/2`), or `nil` for now. A key that is bound already
   takes it too, so that a removal from before the grant doesn't count against it. When its own
-  time is later it keeps that, except for a withheld or an unheard binding of another user than
-  `authorizing_user_id`, which the grant makes anew for that one.
+  time is later it keeps that, except for a binding of another owner than `authorizing_user_id`
+  that the grant makes anew for that one: a withheld, an unheard or an anonymous one.
 
   `sse_pid` is the stream that sends the receipt. When it isn't the entry's own, the
   key is bound but the grant id isn't recorded, since a superseded stream still handles
@@ -1192,14 +1204,21 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     prior_unwatched = unwatched_bindings(entry)
 
     # An add for a withheld or an unheard binding is a new authorization, so it counts as new. A
-    # kick that was missed before it says nothing about it.
+    # kick that was missed before it says nothing about it. An add that takes over an anonymous
+    # binding is one too.
     actually_added =
-      Enum.reject(
-        adds,
-        &(Map.has_key?(prior_bindings, &1) and
-            (not is_map_key(prior_unwatched, &1) or
-               made_since?(entry, &1, authorizing_user_id, started_at)))
-      )
+      Enum.filter(adds, fn key ->
+        cond do
+          not is_map_key(prior_bindings, key) ->
+            true
+
+          is_map_key(prior_unwatched, key) ->
+            not made_since?(entry, key, authorizing_user_id, started_at)
+
+          true ->
+            takes_over?(entry, key, authorizing_user_id, started_at)
+        end
+      end)
 
     actually_dropped = Enum.filter(drops, &Map.has_key?(prior_bindings, &1))
 
@@ -1261,7 +1280,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   # The time is put in the entry first, for a key that is bound already, which the add leaves alone. A
   # later time there stays, as the binding can have been made since the caller read the clock. The add
-  # takes a withheld or an unheard one as new, so it's given the later time too, for the same owner.
+  # takes a withheld, an unheard or a taken over one as new, so it's given the later time too, for the
+  # same owner.
   defp apply_grant_to_entry(instance_id, entry, sub_key, authorizing_user_id, granted_at) do
     granted_entry = %{
       entry
@@ -1790,6 +1810,19 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       [] ->
         false
     end
+  end
+
+  # Whether an add by the given user takes over the entry's binding, one that is nobody's. The entry's
+  # user can. So can the user of a command that started since the entry's user became known: it's the
+  # one that logs its user in, and the stream hears of that only after the add. A late command of a user
+  # who logged out or was replaced started before that. Its takeover would leave the tab with a
+  # subscription and a receipt of a user who is gone. The two times can come from two nodes' clocks. An
+  # add with no start time goes by the entry's user only.
+  defp takes_over?(_entry, _key, nil, _started_at), do: false
+
+  defp takes_over?(entry, key, user_id, started_at) do
+    entry.bindings[key] == nil and
+      (entry.user_id == user_id or (started_at != nil and started_at >= entry.user_since))
   end
 
   defp unsub_channels(prior_channels, new_channels) do

@@ -1644,6 +1644,30 @@ defmodule Hologram.Realtime.SSETest do
       assert SubscriptionRegistry.bindings_of(instance_id) == %{{:room_a, "page"} => nil}
     end
 
+    test "hands an anonymous subscription over to the connection's user, with a receipt to match" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+
+      SubscriptionRegistry.attach_connection(instance_id, nil, "test-user-id", self(), [
+        {{:room_a, "page"}, nil}
+      ])
+
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+      send(self(), {:add_subscription, :room_a, "page"})
+
+      {:cont, updated_conn} = process_message(conn, "test-session-id", "test-user-id")
+
+      {:ok, receipt} =
+        updated_conn.resp_body
+        |> extract_receipt_token()
+        |> Receipt.verify()
+
+      assert receipt.user_id == "test-user-id"
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{
+               {:room_a, "page"} => "test-user-id"
+             }
+    end
+
     test "emits the zero-crossing for the granted channel" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       :ok = SubscriptionRegistry.register_connection(instance_id, self())
@@ -1875,6 +1899,36 @@ defmodule Hologram.Realtime.SSETest do
 
       assert_receive {:apply_deltas_remote_reply, ^instance_id, {^waiter_ref, nil},
                       {[{:room_a, "page"}], []}}
+    end
+
+    test "hands an anonymous subscription over by the start time of the ask" do
+      key = {:room_a, "page"}
+      conn = prepared_test_conn()
+      now = System.system_time(:millisecond)
+
+      # Of a command that logs the user in, a late one of a user who logged out, and one from a node on
+      # an earlier release, which gives no start time.
+      asks = [
+        {fn ref -> {ref, now} end, {[key], []}, "test-user-id"},
+        {fn ref -> {ref, now - 1} end, {[], []}, nil},
+        {fn ref -> ref end, {[], []}, nil}
+      ]
+
+      for {build_slot, result, owner_id} <- asks do
+        instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+        attach_stream_at(instance_id, "my-session", nil, now, [{key, nil}])
+        slot = build_slot.(make_ref())
+
+        send(
+          self(),
+          {:apply_deltas_remote, instance_id, [key], [], "test-user-id", self(), slot}
+        )
+
+        process_message(conn, "my-session", nil)
+
+        assert_receive {:apply_deltas_remote_reply, ^instance_id, ^slot, ^result}
+        assert SubscriptionRegistry.bindings_of(instance_id) == %{key => owner_id}
+      end
     end
 
     test "replies with the idempotence-filtered deltas, not the requested ones" do
