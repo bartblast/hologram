@@ -46,9 +46,10 @@ defmodule HologramSyncBenchmark.Driver do
   # how long they may take to be caught up, and how many writes per second land while they do; how
   # many replicas write in the backlog case; how long in seconds the lock case runs each number of
   # writers; how many cycles the save cost case runs for each kind of save and how long in seconds
-  # each variant's slice of one takes; the read cost case's rows, cycles and slice length in
-  # seconds; and the server node's memory in GB past which a step is stopped, fixed rather than a
-  # share of the machine's, so a figure means the same on any machine.
+  # each variant's slice of one takes; the read cost case's rows, cycles of sorted queries and slice
+  # length in seconds, and the card counts of its pages and their cycles; and the server node's
+  # memory in GB past which a step is stopped, fixed rather than a share of the machine's, so a
+  # figure means the same on any machine.
   @defaults [
     access_limit: 10,
     cards: 2_000,
@@ -61,6 +62,8 @@ defmodule HologramSyncBenchmark.Driver do
     members: 5,
     memory_limit: 4,
     p99_limit: 1_000,
+    page_cards: "50,2000",
+    page_cycles: 30,
     rate: 2,
     read_cycles: 32,
     read_slice: 2,
@@ -103,6 +106,8 @@ defmodule HologramSyncBenchmark.Driver do
     members: :integer,
     memory_limit: :integer,
     p99_limit: :integer,
+    page_cards: :string,
+    page_cycles: :integer,
     rate: :integer,
     read_cycles: :integer,
     read_slice: :integer,
@@ -153,6 +158,7 @@ defmodule HologramSyncBenchmark.Driver do
         @defaults
         |> Keyword.merge(opts)
         |> Keyword.update(:clients, nil, &parse_counts!(&1, "--clients"))
+        |> Keyword.update!(:page_cards, &parse_counts!(&1, "--page-cards"))
         |> Keyword.update(:rows, nil, &parse_counts!(&1, "--rows"))
         |> Keyword.update(:backlog_rows, nil, &parse_counts!(&1, "--backlog-rows"))
         |> Keyword.update(:catchups, nil, &parse_counts!(&1, "--catchups"))
