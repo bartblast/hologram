@@ -159,13 +159,13 @@ jobs:
 
       # Step: Compile the lib's lazy_html dep, which downloads its precompiled NIF from GitHub. It
       # has a step of its own so that a failed download is retried. Without the download it builds
-      # from source, and a clone left by a failed build would be taken as complete.
+      # from source, so each attempt first removes what a failed build left, since make would take
+      # the leftover clone as complete.
       - name: Compile lib lazy_html dep
         uses: nick-fields/retry@v4
         with:
-          command: rm -rf deps/lazy_html/_build && mix deps.compile lazy_html --include-children
-          shell: bash
-          timeout_minutes: 3
+          command: git clean -ffdxq deps/lazy_html/_build; mix deps.compile lazy_html --include-children
+          timeout_minutes: 5
           max_attempts: 10
           retry_wait_seconds: 30
 
@@ -323,13 +323,13 @@ jobs:
 
       # Step: Compile the lib's lazy_html dep, which downloads its precompiled NIF from GitHub. It
       # has a step of its own so that a failed download is retried. Without the download it builds
-      # from source, and a clone left by a failed build would be taken as complete.
+      # from source, so each attempt first removes what a failed build left, since make would take
+      # the leftover clone as complete.
       - name: Compile lib lazy_html dep
         uses: nick-fields/retry@v4
         with:
-          command: rm -rf deps/lazy_html/_build && mix deps.compile lazy_html --include-children
-          shell: bash
-          timeout_minutes: 3
+          command: git clean -ffdxq deps/lazy_html/_build; mix deps.compile lazy_html --include-children
+          timeout_minutes: 5
           max_attempts: 10
           retry_wait_seconds: 30
 
@@ -473,13 +473,13 @@ jobs:
 
       # Step: Compile the lib's lazy_html dep, which downloads its precompiled NIF from GitHub. It
       # has a step of its own so that a failed download is retried. Without the download it builds
-      # from source, and a clone left by a failed build would be taken as complete.
+      # from source, so each attempt first removes what a failed build left, since make would take
+      # the leftover clone as complete.
       - name: Compile lib lazy_html dep
         uses: nick-fields/retry@v4
         with:
-          command: rm -rf deps/lazy_html/_build && mix deps.compile lazy_html --include-children
-          shell: bash
-          timeout_minutes: 3
+          command: git clean -ffdxq deps/lazy_html/_build; mix deps.compile lazy_html --include-children
+          timeout_minutes: 5
           max_attempts: 10
           retry_wait_seconds: 30
 
@@ -879,13 +879,13 @@ jobs:
 
       # Step: Compile the lib's lazy_html dep, which downloads its precompiled NIF from GitHub. It
       # has a step of its own so that a failed download is retried. Without the download it builds
-      # from source, and a clone left by a failed build would be taken as complete.
+      # from source, so each attempt first removes what a failed build left, since make would take
+      # the leftover clone as complete.
       - name: Compile lib lazy_html dep
         uses: nick-fields/retry@v4
         with:
-          command: rm -rf deps/lazy_html/_build && mix deps.compile lazy_html --include-children
-          shell: bash
-          timeout_minutes: 3
+          command: git clean -ffdxq deps/lazy_html/_build; mix deps.compile lazy_html --include-children
+          timeout_minutes: 5
           max_attempts: 10
           retry_wait_seconds: 30
 
@@ -1088,8 +1088,7 @@ jobs:
 
       # Step: Define how to cache the precompiled lazy_html NIF that the feature tests app downloads.
       # Unlike the keys above, this one has no Hologram package hash, so a change to the library
-      # doesn't download the NIF again. An older archive is safe to restore, because its file name
-      # has the version and lazy_html checks its checksum.
+      # doesn't download the NIF again.
       - name: Cache feature tests app lazy_html NIF
         id: cache-feature-tests-app-lazy-html-nif
         uses: actions/cache@v6
@@ -1098,8 +1097,6 @@ jobs:
         with:
           path: ~/.cache/elixir_make/*.tar.gz
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ hashFiles('test/features/mix.lock') }}
-          restore-keys: |
-            ${{ env.cache-name }}-${{ runner.os }}-
 
       # Step: Download feature tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -1114,14 +1111,15 @@ jobs:
 
       # Step: Compile the feature tests app's lazy_html dep, which downloads its precompiled NIF from
       # GitHub. It has a step of its own so that a failed download is retried. Without the download
-      # it builds from source, and a clone left by a failed build would be taken as complete.
+      # it builds from source, so each attempt first removes what a failed build left, since make
+      # would take the leftover clone as complete.
       - name: Compile feature tests app lazy_html dep
         uses: nick-fields/retry@v4
         with:
           # TODO: set working directory with action input when https://github.com/nick-fields/retry/issues/89 is implemented
           command: cd test/features && rm -rf deps/lazy_html/_build && mix deps.compile lazy_html --include-children
           shell: bash
-          timeout_minutes: 3
+          timeout_minutes: 5
           max_attempts: 10
           retry_wait_seconds: 30
 
@@ -1361,8 +1359,7 @@ jobs:
 
       # Step: Define how to cache the precompiled lazy_html NIF that the feature tests app downloads.
       # Unlike the keys above, this one has no Hologram package hash, so a change to the library
-      # doesn't download the NIF again. An older archive is safe to restore, because its file name
-      # has the version and lazy_html checks its checksum.
+      # doesn't download the NIF again.
       - name: Cache feature tests app lazy_html NIF
         id: cache-feature-tests-app-lazy-html-nif
         uses: actions/cache@v6
@@ -1371,8 +1368,6 @@ jobs:
         with:
           path: ~/.cache/elixir_make/*.tar.gz
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ hashFiles('test/features/mix.lock') }}
-          restore-keys: |
-            ${{ env.cache-name }}-${{ runner.os }}-
 
       # Step: Download feature tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -1387,14 +1382,15 @@ jobs:
 
       # Step: Compile the feature tests app's lazy_html dep, which downloads its precompiled NIF from
       # GitHub. It has a step of its own so that a failed download is retried. Without the download
-      # it builds from source, and a clone left by a failed build would be taken as complete.
+      # it builds from source, so each attempt first removes what a failed build left, since make
+      # would take the leftover clone as complete.
       - name: Compile feature tests app lazy_html dep
         uses: nick-fields/retry@v4
         with:
           # TODO: set working directory with action input when https://github.com/nick-fields/retry/issues/89 is implemented
           command: cd test/features && rm -rf deps/lazy_html/_build && mix deps.compile lazy_html --include-children
           shell: bash
-          timeout_minutes: 3
+          timeout_minutes: 5
           max_attempts: 10
           retry_wait_seconds: 30
 
@@ -1550,8 +1546,7 @@ jobs:
 
       # Step: Define how to cache the precompiled lazy_html NIF that the cluster tests app downloads.
       # Unlike the keys above, this one has no Hologram package hash, so a change to the library
-      # doesn't download the NIF again. An older archive is safe to restore, because its file name
-      # has the version and lazy_html checks its checksum.
+      # doesn't download the NIF again.
       - name: Cache cluster tests app lazy_html NIF
         id: cache-cluster-tests-app-lazy-html-nif
         uses: actions/cache@v6
@@ -1560,8 +1555,6 @@ jobs:
         with:
           path: ~/.cache/elixir_make/*.tar.gz
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ hashFiles('test/cluster/mix.lock') }}
-          restore-keys: |
-            ${{ env.cache-name }}-${{ runner.os }}-
 
       # Step: Download cluster tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -1576,14 +1569,15 @@ jobs:
 
       # Step: Compile the cluster tests app's lazy_html dep, which downloads its precompiled NIF from
       # GitHub. It has a step of its own so that a failed download is retried. Without the download
-      # it builds from source, and a clone left by a failed build would be taken as complete.
+      # it builds from source, so each attempt first removes what a failed build left, since make
+      # would take the leftover clone as complete.
       - name: Compile cluster tests app lazy_html dep
         uses: nick-fields/retry@v4
         with:
           # TODO: set working directory with action input when https://github.com/nick-fields/retry/issues/89 is implemented
           command: cd test/cluster && rm -rf deps/lazy_html/_build && mix deps.compile lazy_html --include-children
           shell: bash
-          timeout_minutes: 3
+          timeout_minutes: 5
           max_attempts: 10
           retry_wait_seconds: 30
 
@@ -1787,8 +1781,7 @@ jobs:
 
       # Step: Define how to cache the precompiled lazy_html NIF that the cowboy tests app downloads.
       # Unlike the keys above, this one has no Hologram package hash, so a change to the library
-      # doesn't download the NIF again. An older archive is safe to restore, because its file name
-      # has the version and lazy_html checks its checksum.
+      # doesn't download the NIF again.
       - name: Cache cowboy tests app lazy_html NIF
         id: cache-cowboy-tests-app-lazy-html-nif
         uses: actions/cache@v6
@@ -1797,8 +1790,6 @@ jobs:
         with:
           path: ~/.cache/elixir_make/*.tar.gz
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ hashFiles('test/cowboy/mix.lock') }}
-          restore-keys: |
-            ${{ env.cache-name }}-${{ runner.os }}-
 
       # Step: Download cowboy tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -1813,14 +1804,15 @@ jobs:
 
       # Step: Compile the cowboy tests app's lazy_html dep, which downloads its precompiled NIF from
       # GitHub. It has a step of its own so that a failed download is retried. Without the download
-      # it builds from source, and a clone left by a failed build would be taken as complete.
+      # it builds from source, so each attempt first removes what a failed build left, since make
+      # would take the leftover clone as complete.
       - name: Compile cowboy tests app lazy_html dep
         uses: nick-fields/retry@v4
         with:
           # TODO: set working directory with action input when https://github.com/nick-fields/retry/issues/89 is implemented
           command: cd test/cowboy && rm -rf deps/lazy_html/_build && mix deps.compile lazy_html --include-children
           shell: bash
-          timeout_minutes: 3
+          timeout_minutes: 5
           max_attempts: 10
           retry_wait_seconds: 30
 
@@ -2004,8 +1996,7 @@ jobs:
 
       # Step: Define how to cache the precompiled lazy_html NIF that the ecosystem tests app
       # downloads. Unlike the keys above, this one has no Hologram package hash, so a change to the
-      # library doesn't download the NIF again. An older archive is safe to restore, because its file
-      # name has the version and lazy_html checks its checksum.
+      # library doesn't download the NIF again.
       - name: Cache ecosystem tests app lazy_html NIF
         id: cache-ecosystem-tests-app-lazy-html-nif
         uses: actions/cache@v6
@@ -2014,8 +2005,6 @@ jobs:
         with:
           path: ~/.cache/elixir_make/*.tar.gz
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ hashFiles('test/ecosystem/mix.lock') }}
-          restore-keys: |
-            ${{ env.cache-name }}-${{ runner.os }}-
 
       # Step: Download ecosystem tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -2030,15 +2019,15 @@ jobs:
 
       # Step: Compile the ecosystem tests app's lazy_html dep, which downloads its precompiled NIF
       # from GitHub. It has a step of its own so that a failed download is retried. Without the
-      # download it builds from source, and a clone left by a failed build would be taken as
-      # complete.
+      # download it builds from source, so each attempt first removes what a failed build left, since
+      # make would take the leftover clone as complete.
       - name: Compile ecosystem tests app lazy_html dep
         uses: nick-fields/retry@v4
         with:
           # TODO: set working directory with action input when https://github.com/nick-fields/retry/issues/89 is implemented
           command: cd test/ecosystem && rm -rf deps/lazy_html/_build && mix deps.compile lazy_html --include-children
           shell: bash
-          timeout_minutes: 3
+          timeout_minutes: 5
           max_attempts: 10
           retry_wait_seconds: 30
 
@@ -2202,8 +2191,7 @@ jobs:
 
       # Step: Define how to cache the precompiled lazy_html NIF that the minimal tests app downloads.
       # Unlike the keys above, this one has no Hologram package hash, so a change to the library
-      # doesn't download the NIF again. An older archive is safe to restore, because its file name
-      # has the version and lazy_html checks its checksum.
+      # doesn't download the NIF again.
       - name: Cache minimal tests app lazy_html NIF
         id: cache-minimal-tests-app-lazy-html-nif
         uses: actions/cache@v6
@@ -2212,8 +2200,6 @@ jobs:
         with:
           path: ~/.cache/elixir_make/*.tar.gz
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ hashFiles('test/minimal/mix.lock') }}
-          restore-keys: |
-            ${{ env.cache-name }}-${{ runner.os }}-
 
       # Step: Download minimal tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -2228,14 +2214,15 @@ jobs:
 
       # Step: Compile the minimal tests app's lazy_html dep, which downloads its precompiled NIF from
       # GitHub. It has a step of its own so that a failed download is retried. Without the download
-      # it builds from source, and a clone left by a failed build would be taken as complete.
+      # it builds from source, so each attempt first removes what a failed build left, since make
+      # would take the leftover clone as complete.
       - name: Compile minimal tests app lazy_html dep
         uses: nick-fields/retry@v4
         with:
           # TODO: set working directory with action input when https://github.com/nick-fields/retry/issues/89 is implemented
           command: cd test/minimal && rm -rf deps/lazy_html/_build && mix deps.compile lazy_html --include-children
           shell: bash
-          timeout_minutes: 3
+          timeout_minutes: 5
           max_attempts: 10
           retry_wait_seconds: 30
 
@@ -2381,8 +2368,7 @@ jobs:
 
       # Step: Define how to cache the precompiled lazy_html NIF that the no-user tests app downloads.
       # Unlike the keys above, this one has no Hologram package hash, so a change to the library
-      # doesn't download the NIF again. An older archive is safe to restore, because its file name
-      # has the version and lazy_html checks its checksum.
+      # doesn't download the NIF again.
       - name: Cache no-user tests app lazy_html NIF
         id: cache-no-user-tests-app-lazy-html-nif
         uses: actions/cache@v6
@@ -2391,8 +2377,6 @@ jobs:
         with:
           path: ~/.cache/elixir_make/*.tar.gz
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ hashFiles('test/no_user/mix.lock') }}
-          restore-keys: |
-            ${{ env.cache-name }}-${{ runner.os }}-
 
       # Step: Download no-user tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -2407,14 +2391,15 @@ jobs:
 
       # Step: Compile the no-user tests app's lazy_html dep, which downloads its precompiled NIF from
       # GitHub. It has a step of its own so that a failed download is retried. Without the download
-      # it builds from source, and a clone left by a failed build would be taken as complete.
+      # it builds from source, so each attempt first removes what a failed build left, since make
+      # would take the leftover clone as complete.
       - name: Compile no-user tests app lazy_html dep
         uses: nick-fields/retry@v4
         with:
           # TODO: set working directory with action input when https://github.com/nick-fields/retry/issues/89 is implemented
           command: cd test/no_user && rm -rf deps/lazy_html/_build && mix deps.compile lazy_html --include-children
           shell: bash
-          timeout_minutes: 3
+          timeout_minutes: 5
           max_attempts: 10
           retry_wait_seconds: 30
 
@@ -2618,8 +2603,7 @@ jobs:
 
       # Step: Define how to cache the precompiled lazy_html NIF that the sync tests app downloads.
       # Unlike the keys above, this one has no Hologram package hash, so a change to the library
-      # doesn't download the NIF again. An older archive is safe to restore, because its file name
-      # has the version and lazy_html checks its checksum.
+      # doesn't download the NIF again.
       - name: Cache sync tests app lazy_html NIF
         id: cache-sync-tests-app-lazy-html-nif
         uses: actions/cache@v6
@@ -2628,8 +2612,6 @@ jobs:
         with:
           path: ~/.cache/elixir_make/*.tar.gz
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ hashFiles('test/sync/mix.lock') }}
-          restore-keys: |
-            ${{ env.cache-name }}-${{ runner.os }}-
 
       # Step: Download sync tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -2644,14 +2626,15 @@ jobs:
 
       # Step: Compile the sync tests app's lazy_html dep, which downloads its precompiled NIF from
       # GitHub. It has a step of its own so that a failed download is retried. Without the download
-      # it builds from source, and a clone left by a failed build would be taken as complete.
+      # it builds from source, so each attempt first removes what a failed build left, since make
+      # would take the leftover clone as complete.
       - name: Compile sync tests app lazy_html dep
         uses: nick-fields/retry@v4
         with:
           # TODO: set working directory with action input when https://github.com/nick-fields/retry/issues/89 is implemented
           command: cd test/sync && rm -rf deps/lazy_html/_build && mix deps.compile lazy_html --include-children
           shell: bash
-          timeout_minutes: 3
+          timeout_minutes: 5
           max_attempts: 10
           retry_wait_seconds: 30
 
@@ -2852,8 +2835,7 @@ jobs:
 
       # Step: Define how to cache the precompiled lazy_html NIF that the umbrella tests app
       # downloads. Unlike the keys above, this one has no Hologram package hash, so a change to the
-      # library doesn't download the NIF again. An older archive is safe to restore, because its file
-      # name has the version and lazy_html checks its checksum.
+      # library doesn't download the NIF again.
       - name: Cache umbrella tests app lazy_html NIF
         id: cache-umbrella-tests-app-lazy-html-nif
         uses: actions/cache@v6
@@ -2862,8 +2844,6 @@ jobs:
         with:
           path: ~/.cache/elixir_make/*.tar.gz
           key: ${{ env.cache-name }}-${{ runner.os }}-${{ hashFiles('test/umbrella/mix.lock') }}
-          restore-keys: |
-            ${{ env.cache-name }}-${{ runner.os }}-
 
       # Step: Download umbrella tests app Elixir dependencies.
       # If unchanged, uses the cached version.
@@ -2878,15 +2858,15 @@ jobs:
 
       # Step: Compile the umbrella tests app's lazy_html dep, which downloads its precompiled NIF
       # from GitHub. It has a step of its own so that a failed download is retried. Without the
-      # download it builds from source, and a clone left by a failed build would be taken as
-      # complete.
+      # download it builds from source, so each attempt first removes what a failed build left, since
+      # make would take the leftover clone as complete.
       - name: Compile umbrella tests app lazy_html dep
         uses: nick-fields/retry@v4
         with:
           # TODO: set working directory with action input when https://github.com/nick-fields/retry/issues/89 is implemented
           command: cd test/umbrella && rm -rf deps/lazy_html/_build && mix deps.compile lazy_html --include-children
           shell: bash
-          timeout_minutes: 3
+          timeout_minutes: 5
           max_attempts: 10
           retry_wait_seconds: 30
 
