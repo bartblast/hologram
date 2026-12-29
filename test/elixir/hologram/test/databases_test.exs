@@ -1788,6 +1788,34 @@ defmodule Hologram.Test.DatabasesTest do
       refute Store.running?()
     end
 
+    test "closes the streams before the units stop when it's stopped", %{run: run} do
+      wait_for_process_cleanup(Hologram.PubSub)
+      start_supervised!({Phoenix.PubSub, name: Hologram.PubSub})
+      start_databases!(run)
+      instance = lease()
+      test_pid = self()
+
+      stream =
+        spawn(fn ->
+          Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.streams_topic(instance))
+          send(test_pid, :subscribed)
+
+          receive do
+            {:close, _reason} = message ->
+              # The unit has to wait for the stream, not only tell it.
+              Process.sleep(100)
+              send(test_pid, {message, pool_running?(instance)})
+          end
+        end)
+
+      on_exit(fn -> Process.exit(stream, :kill) end)
+      assert_receive :subscribed
+
+      stop_supervised!(Databases)
+
+      assert_received {{:close, :lease_ended}, true}
+    end
+
     test "ends the sandboxes and stops their pool when it's stopped", %{run: run} do
       databases = start_databases!(run)
       instance = lease_sandbox()

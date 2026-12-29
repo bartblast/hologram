@@ -141,8 +141,13 @@ defmodule Hologram.Test.Databases.Lease do
 
   def terminate(_reason, state) do
     Store.put_ending(state.instance)
-    stop_unit(state.unit)
-    Store.end_lease(state.instance)
+
+    try do
+      cut_streams(state.instance)
+    after
+      stop_unit(state.unit)
+      Store.end_lease(state.instance)
+    end
   end
 
   defp await_browser_ended(owner) do

@@ -6333,6 +6333,29 @@ defmodule Hologram.Realtime.SSETest do
       assert ended.result.resp_body == ""
     end
 
+    test "starts no sync session when its test ends during the reads its sync starts with" do
+      put_synced_model()
+
+      query =
+        "&data_model_digest=#{History.client_digest()}&page=MyApp.BoardPage" <>
+          "&protocol_version=#{Frame.protocol_version()}"
+
+      ended =
+        open_leased_stream(conn_with_instance_id(%{}, query), fn instance, pid ->
+          # Read by the start of the sync, past the look at the lease that comes before it.
+          stub(QueryCacheMock, :persistent_term_key, fn ->
+            Store.put_ending(instance)
+
+            QueryCacheStub.persistent_term_key()
+          end)
+
+          send(pid, :go)
+        end)
+
+      assert %{log: "", reason: :normal, result: %{status: 200}} = ended
+      assert ended.result.resp_body == ""
+    end
+
     test "ends without an error when its opening fails while its test's lease is ending" do
       registry_pid = Process.whereis(SubscriptionRegistry)
       :sys.suspend(registry_pid)

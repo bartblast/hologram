@@ -2183,9 +2183,7 @@ defmodule Hologram.Realtime.SSE do
   # Nothing is said once the lease of the stream's test database is over: the pool is stopped then, and
   # the warning would land in the log of a test that runs beside it.
   defp warn_read_refused(what, error) do
-    leased_instance = leased_instance()
-
-    if leased_instance == nil or not lease_over?(leased_instance) do
+    unless own_lease_over?() do
       Logger.warning("Hologram: the database pool turned away #{what}: " <> first_line(error))
     end
   end
@@ -2234,6 +2232,13 @@ defmodule Hologram.Realtime.SSE do
 
   defp own_last_grant_id(conn, {handshake_id, last_grant_id}) do
     if conn.query_params["handshake_id"] == handshake_id, do: last_grant_id, else: 0
+  end
+
+  # Whether the lease of the database this stream uses is over, false when it uses no leased one.
+  defp own_lease_over? do
+    leased_instance = leased_instance()
+
+    leased_instance != nil and lease_over?(leased_instance)
   end
 
   # Without the ones of users this stream isn't told the kicks of. Nothing when a stream of another
@@ -2395,12 +2400,20 @@ defmodule Hologram.Realtime.SSE do
     replica_id = verified_replica_id(greeting, conn, user_id)
     connection = %{applied_seq: start_applied_seq(start, replica_id), replica_id: replica_id}
 
-    {:ok, session} =
-      user_id
-      |> sync_session_opts(page, start, connection)
-      |> SyncSession.start_link()
+    # The lease can have ended during the reads, which answer also when the pool refuses them. A session
+    # would crash then, as its unit stops.
+    if own_lease_over?() do
+      send(self(), {:close, :lease_ended})
 
-    {conn, session}
+      {conn, nil}
+    else
+      {:ok, session} =
+        user_id
+        |> sync_session_opts(page, start, connection)
+        |> SyncSession.start_link()
+
+      {conn, session}
+    end
   end
 
   # Splits the handshake's bindings into the ones to attach and the keys of the ones removed since the
