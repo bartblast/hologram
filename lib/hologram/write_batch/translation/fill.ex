@@ -127,8 +127,9 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # rewritten. The logs_elsewhere? flag says whether a fill of the write that doesn't settle reads the log
   # for the fields of other rows, and the step is how many steps lead to the model. The logged fields are, by
   # the key of the write holding them, those a fill made from what the log says, as the batch right before
-  # the op spells them, and the kept_out ones, given the same way, are those no fill may read, the write's
-  # own included. The mark? flag says whether a value made is checked for being one. The write settles when
+  # the op spells them, and the kept_out ones, given the same way, are those the fills of the write may not
+  # read: those of the batch's other writes when it goes without copies, and its own too when a value is
+  # checked for being made from the log. The mark? flag says whether one made is checked so. The write settles when
   # it's an update of the batch's own whose own field is filled. The fields given as as_filled are those an
   # earlier translation of the batch settled in its row, under their current names. The settled fields are,
   # by the key of the write a fill gave them, those winning over the revision the row holds, and the

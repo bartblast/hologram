@@ -1400,8 +1400,8 @@ defmodule Hologram.WriteBatch do
   end
 
   # A batch rewritten from an older model is parsed as rewritten, and its writes are kept as they
-  # arrived. One rewritten a write at a time can hold a value the rewriting didn't judge, in a write that took
-  # it from another one's row, so it's rewritten as a whole when the parse refuses it.
+  # arrived. One rewritten a write at a time can hold a value from the oplog that breaks a rule on each way the
+  # write went, or one the rewriting didn't judge, so it's rewritten as a whole when the parse refuses it.
   defp parse_and_apply(raw, server_struct, translation, clock_allowance_ms) do
     arrived = if translation, do: translation.raw, else: raw
 
