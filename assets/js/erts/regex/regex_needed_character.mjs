@@ -305,6 +305,9 @@ function nextBranchFlags(branch, flags) {
 // pattern that can match only at the start of the text it doesn't look for the character when
 // the text has 5,000 bytes or more. A risky pattern gets a start option for each of the two.
 //
+// A pattern that isn't risky gets none of this, so when it's run with a match limit, the
+// client can find no match where the server gives a limit error, or the other way round.
+//
 // It's worked out here so that the engine, which more pages download, only reads it.
 // The option's name tells whether the case variants count too. The engine adds them,
 // since they depend on the browser's Unicode version. No verb has these names. The

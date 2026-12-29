@@ -17,6 +17,9 @@ defmodule Hologram.Regex.NeededCharacter do
   of the text it doesn't look for the character when the text has 5,000 bytes or more. A risky pattern
   gets a start option for each of the two.
 
+  A pattern that isn't risky gets none of this, so when it's run with a match limit, the client can
+  find no match where the server gives a limit error, or the other way round.
+
   WARNING: must give the same tree as the client's `putNeededCharacter()` in
   `regex_needed_character.mjs`.
   """
