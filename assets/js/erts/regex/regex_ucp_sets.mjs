@@ -38,8 +38,11 @@ export const UCP_SHORTHAND_CLASSES = {d: "digit", s: "space", w: "word"};
 // applyOptionSetting()). Also true for the items that ucp leaves as they are, like \h and
 // the ascii class.
 export function isReadWithUcp({letter, name}, {ascii, ucp}) {
+  // The interpreter can call this for each character, mostly without any ASCII letter
+  if (!ucp || ascii.length === 0) return ucp;
+
   let kinds = letter?.toUpperCase() ?? "P";
   if (name === "digit" || name === "xdigit") kinds = "PT";
 
-  return ucp && !ascii.some((kind) => kinds.includes(kind));
+  return !ascii.some((kind) => kinds.includes(kind));
 }

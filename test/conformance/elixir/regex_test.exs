@@ -2,8 +2,6 @@ defmodule Hologram.Conformance.Elixir.RegexTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [
-    {"classes like [[:lower:]] match only ASCII characters on the client, even with the u flag (#1825)",
-     [:"doctest module Regex (2)", :"test Unicode"]},
     {"defines a module, which starts a process, and the client can't do that yet (#2304), and " <>
        "past that loads the module's code, which it can't do yet either (#2318)",
      [:"test module attribute"]},

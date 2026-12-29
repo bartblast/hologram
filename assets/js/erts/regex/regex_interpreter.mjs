@@ -9,7 +9,6 @@ import {caseVariants} from "./regex_case_folding.mjs";
 import {
   codePointInRanges,
   isWordCodePoint,
-  POSIX_SETS,
   posixSet,
   SHORTHAND_SETS,
 } from "./regex_char_sets.mjs";
@@ -39,7 +38,16 @@ import {
   previousCharacterStart,
 } from "./regex_torn_positions.mjs";
 
-import {unicodePropertySource} from "./regex_unicode_properties.mjs";
+import {
+  isReadWithUcp,
+  UCP_POSIX_SETS,
+  UCP_SHORTHAND_CLASSES,
+} from "./regex_ucp_sets.mjs";
+
+import {
+  unicodePropertySource,
+  unicodeSetSource,
+} from "./regex_unicode_properties.mjs";
 
 // The AST nodes of the groups whose content a possessive repeat matches directly. An
 // atomic group is one of them, since the repeat drops the choices of each round anyway.
@@ -65,12 +73,16 @@ const SINGLE_CHARACTER_TYPES = new Set([
   "unicodeProperty",
 ]);
 
-// Caches of Unicode property name → predicate over a char, one per caseless
-// flag value.
-const propertyMatchers = {caseless: new Map(), caseSensitive: new Map()};
+// Caches of regexes that match one char: by Unicode property name, one cache per
+// caseless flag value, and by the name of a POSIX class read with ucp.
+const unicodeMatchers = {
+  caseless: new Map(),
+  caseSensitive: new Map(),
+  ucpClasses: new Map(),
+};
 
-// The Unicode data the cached predicates were built from.
-let propertyMatchersData = null;
+// The Unicode data the cached regexes were built from.
+let unicodeMatchersData = null;
 
 // The signals of the backtracking control verbs that make a match fail. The call and the
 // assertion are the innermost ones open at the verb, or null.
@@ -112,9 +124,9 @@ export default class RegexInterpreter {
   // {flags, node}, with 0 mapping to the whole pattern. The first definition wins for
   // numbers repeated in branch reset groups.
   //
-  // The flags are the i, m, s and U options in effect where the group is written.
-  // A call matches with them, not with the ones in effect at the call: the call in
-  // (a)(?i:(?1)) matches "a" only.
+  // The flags are the i, m, s and U options and the ASCII option letters in effect
+  // where the group is written. A call matches with them, not with the ones in effect
+  // at the call: the call in (a)(?i:(?1)) matches "a" only.
   //
   // maxLookbehind is what PCRE2 works out under that name: the most characters that
   // a branch of any lookbehind goes back, also in a part of the pattern that never runs,
@@ -123,6 +135,7 @@ export default class RegexInterpreter {
   // back further than that. See RegexEngine.checkStart().
   static buildPatternData(ast, opts = {}) {
     const patternFlags = {
+      ascii: [],
       caseless: opts.caseless === true,
       dotall: opts.dotall === true,
       multiline: opts.multiline === true,
@@ -320,6 +333,8 @@ export default class RegexInterpreter {
 
         return null;
       },
+      // What the ASCII option letters keep from ucp, see applyOptionSetting()
+      ascii: [],
       // The innermost open assertion
       assertion: null,
       bsrAnycrlf: (settings.bsr_anycrlf ?? opts.bsr_anycrlf) === true,
@@ -671,9 +686,7 @@ export default class RegexInterpreter {
         break;
 
       case "shorthand":
-        matches =
-          codePointInRanges(SHORTHAND_SETS[node.letter], codePoint) !==
-          node.negated;
+        matches = $.#shorthandHas(node, codePoint, state) !== node.negated;
         break;
 
       // \C matches one byte, which is a part of a character in unicode mode
@@ -697,8 +710,6 @@ export default class RegexInterpreter {
   }
 
   static #classItemsMatch(items, codePoint, state) {
-    const {caseless, ucp} = state;
-
     for (const item of items) {
       switch (item.type) {
         case "literal":
@@ -706,12 +717,7 @@ export default class RegexInterpreter {
           break;
 
         case "posixClass":
-          if (
-            codePointInRanges(
-              posixSet(item.name, caseless && !ucp),
-              codePoint,
-            ) !== item.negated
-          ) {
+          if ($.#posixClassHas(item, codePoint, state) !== item.negated) {
             return true;
           }
           break;
@@ -721,17 +727,14 @@ export default class RegexInterpreter {
           break;
 
         case "shorthand":
-          if (
-            codePointInRanges(SHORTHAND_SETS[item.letter], codePoint) !==
-            item.negated
-          ) {
+          if ($.#shorthandHas(item, codePoint, state) !== item.negated) {
             return true;
           }
           break;
 
         case "unicodeProperty":
           if (
-            $.#unicodePropertyMatches(item.name, codePoint, caseless) !==
+            $.#unicodePropertyMatches(item.name, codePoint, state.caseless) !==
             item.negated
           ) {
             return true;
@@ -787,14 +790,7 @@ export default class RegexInterpreter {
 
     const listed = items.filter(
       (item) =>
-        item.type !== "unicodeProperty" &&
-        !(
-          state.ucp &&
-          (["d", "s", "w"].includes(item.letter) ||
-            (item.type === "posixClass" &&
-              item.name !== "ascii" &&
-              item.name !== "blank"))
-        ),
+        item.type !== "unicodeProperty" && !$.#isUcpProperty(item, state),
     );
 
     const ranges = listed.flatMap((item) => {
@@ -804,7 +800,7 @@ export default class RegexInterpreter {
       const set =
         item.type === "shorthand"
           ? SHORTHAND_SETS[item.letter]
-          : POSIX_SETS[item.name];
+          : $.#posixRanges(item, state);
 
       // A negated set covers what is before, between and after its ranges
       return item.negated
@@ -1050,6 +1046,20 @@ export default class RegexInterpreter {
         kind === "subjectStart" ||
         (kind === "lineStart" && !state.multiline))
     );
+  }
+
+  // Returns true for a shorthand or a POSIX class that PCRE2 compiles to a property,
+  // because ucp gives it other characters than the ones in the tables. \h, \v and the
+  // ascii and blank classes never are.
+  static #isUcpProperty(item, state) {
+    const {letter, name, type} = item;
+
+    const isChanged =
+      type === "shorthand"
+        ? UCP_SHORTHAND_CLASSES[letter] !== undefined
+        : type === "posixClass" && UCP_POSIX_SETS[name] !== undefined;
+
+    return isChanged && isReadWithUcp(item, state);
   }
 
   // Leaves an atomic group, an assertion or a call for good: drops the choices made
@@ -2202,8 +2212,8 @@ export default class RegexInterpreter {
       case "shorthand":
         if (
           kind === "required" &&
-          !ucp &&
           ["d", "s", "w"].includes(item.letter) &&
+          !$.#isUcpProperty(item, state) &&
           !(item.letter === "d" && item.negated && unicode)
         ) {
           return position;
@@ -2222,6 +2232,26 @@ export default class RegexInterpreter {
     return isTorn(position)
       ? nextBytePosition(state.subject, position)
       : characterEnd(state.subject, position);
+  }
+
+  // Returns true when a POSIX class has the character, before any negation.
+  static #posixClassHas(item, codePoint, state) {
+    return codePoint > 0x7f && state.ucp && $.#isUcpProperty(item, state)
+      ? $.#ucpClassMatches(item.name, codePoint)
+      : codePointInRanges($.#posixRanges(item, state), codePoint);
+  }
+
+  // Returns the ranges of a POSIX class. For one that ucp makes a property they have
+  // only its ASCII characters.
+  static #posixRanges(item, state) {
+    // Only for speed
+    if (!state.ucp) return posixSet(item.name, state.caseless);
+
+    if (item.name === "blank" && isReadWithUcp(item, state)) {
+      return SHORTHAND_SETS.h;
+    }
+
+    return posixSet(item.name, state.caseless && !isReadWithUcp(item, state));
   }
 
   // Returns the position that a greedy repeat of the item goes back to from the
@@ -2318,7 +2348,7 @@ export default class RegexInterpreter {
       item.type === "shorthand" &&
       item.negated &&
       (item.letter === "s" || item.letter === "w") &&
-      !state.ucp;
+      !$.#isUcpProperty(item, state);
 
     return takesRest ? characterEnd(state.subject, position) : end;
   }
@@ -2340,6 +2370,14 @@ export default class RegexInterpreter {
   static #setCapture({shared}, number, start, end) {
     shared.captures = shared.captures.slice();
     shared.captures[number] = {start, end};
+  }
+
+  // Returns true when a shorthand has the character, before any negation.
+  static #shorthandHas(item, codePoint, state) {
+    // The tables are right for ASCII characters with ucp too, and faster
+    return codePoint > 0x7f && state.ucp && $.#isUcpProperty(item, state)
+      ? $.#ucpClassMatches(UCP_SHORTHAND_CLASSES[item.letter], codePoint)
+      : codePointInRanges(SHORTHAND_SETS[item.letter], codePoint);
   }
 
   // Returns the character of a literal, or of a class that PCRE2 compiles like one, or
@@ -2450,29 +2488,36 @@ export default class RegexInterpreter {
       );
     }
 
+    const onlyCodePoint = $.#onlyCodePoint(node);
+
+    if (onlyCodePoint !== null) {
+      // With ucp in byte mode PCRE2 also tries some starts that can't match when the
+      // character has a case variant above U+00FF, like the byte 0xff for a caseless "k"
+      return !(
+        state.caseless &&
+        state.ucp &&
+        !state.unicode &&
+        caseVariants(onlyCodePoint).some((variant) => variant > 0xff)
+      );
+    }
+
     switch (node.type) {
       case "class":
         return (
-          !state.ucp &&
           !node.negated &&
-          node.items.every((item) => item.type !== "unicodeProperty")
-        );
-
-      case "literal":
-        // With ucp in byte mode PCRE2 also tries some starts that can't match when the
-        // character has a case variant above U+00FF, like the byte 0xff for a caseless "k"
-        return !(
-          state.caseless &&
-          state.ucp &&
-          !state.unicode &&
-          caseVariants(node.codePoint).some((variant) => variant > 0xff)
+          node.items.every(
+            (item) =>
+              item.type !== "unicodeProperty" && !$.#isUcpProperty(item, state),
+          )
         );
 
       case "newlineSequence":
         return true;
 
       case "shorthand":
-        return ["h", "v"].includes(node.letter) ? !node.negated : !state.ucp;
+        return ["h", "v"].includes(node.letter)
+          ? !node.negated
+          : !$.#isUcpProperty(node, state);
 
       default:
         return false;
@@ -2536,30 +2581,47 @@ export default class RegexInterpreter {
     return $.#clusterEnd(subject, end, char);
   }
 
-  static #unicodePropertyMatches(name, codePoint, caseless) {
+  // Returns true when a POSIX class that ucp makes a property has the character.
+  static #ucpClassMatches(name, codePoint) {
+    const {ucpClasses} = $.#unicodeMatchers();
+    let matcher = ucpClasses.get(name);
+
+    if (matcher === undefined) {
+      const {names, extra = "", negated = false} = UCP_POSIX_SETS[name];
+
+      matcher = new RegExp(unicodeSetSource(names, extra, negated), "u");
+      ucpClasses.set(name, matcher);
+    }
+
+    return matcher.test(String.fromCodePoint(codePoint));
+  }
+
+  // Returns the caches of regexes, emptied when the Unicode data has changed.
+  static #unicodeMatchers() {
     const data = ERTS.loadedRegexUnicode;
 
     // Another script with data can load after the first match
-    if (data !== propertyMatchersData) {
-      propertyMatchers.caseless.clear();
-      propertyMatchers.caseSensitive.clear();
-      propertyMatchersData = data;
+    if (data !== unicodeMatchersData) {
+      for (const matchers of Object.values(unicodeMatchers)) matchers.clear();
+
+      unicodeMatchersData = data;
     }
 
-    const matchers = caseless
-      ? propertyMatchers.caseless
-      : propertyMatchers.caseSensitive;
+    return unicodeMatchers;
+  }
 
-    if (!matchers.has(name)) {
-      const regex = new RegExp(
-        unicodePropertySource(name, false, caseless),
-        "u",
-      );
+  static #unicodePropertyMatches(name, codePoint, caseless) {
+    const matchers =
+      $.#unicodeMatchers()[caseless ? "caseless" : "caseSensitive"];
 
-      matchers.set(name, (char) => regex.test(char));
+    let matcher = matchers.get(name);
+
+    if (matcher === undefined) {
+      matcher = new RegExp(unicodePropertySource(name, false, caseless), "u");
+      matchers.set(name, matcher);
     }
 
-    return matchers.get(name)(String.fromCodePoint(codePoint));
+    return matcher.test(String.fromCodePoint(codePoint));
   }
 
   // Goes back to the last choice that the verb signal ends at. Without one the
