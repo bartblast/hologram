@@ -1354,7 +1354,13 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":os on Windows", %{tmp_dir: tmp_dir} do
     # The client answers like a Unix BEAM, which takes any character in a variable's name. A Windows
     # BEAM raises on one above 0xFFFF.
-    run = assert_os_runs_like_beam(tmp_dir, %{{:getenv, 2} => "by design"})
+    platform_known = %{{:getenv, 2} => "by design"}
+
+    # Each call looks up every PATH folder with four extensions through the VM's one file server,
+    # which other tests wait on too. No result is compared, since the function is skipped.
+    left_out = [find_executable: 1, find_executable: 2]
+
+    run = assert_os_runs_like_beam(tmp_dir, platform_known, left_out)
 
     assert Enum.all?(run.known, fn
              {{:getenv, [name, default]}, beam_result, js_result} ->
@@ -1993,11 +1999,14 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_module_runs_like_beam_in_modes(module, tmp_dir, modes, opts)
   end
 
-  defp assert_os_runs_like_beam(tmp_dir, platform_known \\ %{}) do
+  defp assert_os_runs_like_beam(tmp_dir, platform_known \\ %{}, left_out \\ []) do
     # The run calls each function on the BEAM too. There cmd/1 and cmd/2 would run drawn strings in a
     # shell, and internal_init_cmd_shell/0 sets the shell they use for the whole VM.
     with_side_effects = [cmd: 1, cmd: 2, internal_init_cmd_shell: 0]
-    only = :os.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ with_side_effects)
+
+    only =
+      :os.module_info(:exports) --
+        ([module_info: 0, module_info: 1] ++ with_side_effects ++ left_out)
 
     assert_runs_like_beam_in_both_modes(:os, tmp_dir,
       only: only,
