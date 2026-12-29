@@ -1532,6 +1532,42 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("ab", "(?<=a)b", [{:offset, 1}]) == {:match, [{1, 1}]}
     end
 
+    test "a lookbehind in another one sees only as far before the offset as the longest one goes back in unicode mode" do
+      for {subject, pattern, offset, opts, expected} <- [
+            {"abcd", "(?<=(?<=ab)c)d", 3, [], :nomatch},
+            {"abcd", "(?<=(?<=ab)c)d", 3, [:anchored], :nomatch},
+            {"écd", "(?<=(?<=é)c)d", 3, [], :nomatch},
+            {"acd", "(?<=\\bc)d", 2, [], {:match, [{2, 1}]}},
+            {"acd", "(?<=\\Bc)d", 2, [], :nomatch},
+            {"acd", "(?<=(?<!a)c)d", 2, [], {:match, [{2, 1}]}},
+            {"abcdabcd", "(?<=(?<=ab)c)d", 3, [], {:match, [{7, 1}]}}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:unicode, {:offset, offset} | opts])} ==
+                 {pattern, expected}
+      end
+
+      {:ok, compiled} = :re.compile("(?<=(?<=ab)c)d", [:unicode])
+
+      assert :re.run("abcd", compiled, [{:offset, 3}]) == :nomatch
+      assert :re.run("abcd", "(*UTF)(?<=(?<=ab)c)d", [{:offset, 3}]) == :nomatch
+
+      # Without unicode mode it sees the whole text
+      assert :re.run("abcd", "(?<=(?<=ab)c)d", [{:offset, 3}]) == {:match, [{3, 1}]}
+      assert :re.run("acd", "(?<=\\bc)d", [{:offset, 2}]) == :nomatch
+    end
+
+    test "a lookbehind that never runs counts as the longest one in unicode mode" do
+      for {subject, pattern, offset, opts, expected} <- [
+            {"abcd", "(?<=(?<=\\bb)c)d", 3, [], :nomatch},
+            {"abcd", "(?<=(?<=\\bb)c)d|(*F)(?<=xy)", 3, [], {:match, [{3, 1}]}},
+            {"abcd", "(?<=(?<=\\bb)c)d(?:(?<=xy)){0}", 3, [], {:match, [{3, 1}]}},
+            {"abcd", "(?<=(?<=\\bb)c)d(?(DEFINE)(?<=xy))", 3, [], {:match, [{3, 1}]}}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:unicode, {:offset, offset} | opts])} ==
+                 {pattern, expected}
+      end
+    end
+
     test "offset counts bytes in unicode mode" do
       assert :re.run("éb", "b", [:unicode, {:offset, 2}]) == {:match, [{2, 1}]}
     end
@@ -1970,6 +2006,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
     test "global starts at the offset" do
       assert :re.run("abab", "a", [:global, {:offset, 1}]) == {:match, [[{2, 1}]]}
+    end
+
+    test "global looks back to the subject start after the first match in unicode mode" do
+      for {subject, pattern, offset, opts, expected} <- [
+            {"abcd", "(?<=(?<=ab)c)d|", 3, [], {:match, [[{3, 0}], [{3, 1}], [{4, 0}]]}},
+            {"acdacd cd", "(?<=\\bc)d", 2, [:ucp], {:match, [[{2, 1}], [{8, 1}]]}},
+            {"abcd", "(?<=(?<=ab)c)d|abc", 0, [], {:match, [[{0, 3}], [{3, 1}]]}}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:global, :unicode, {:offset, offset} | opts])} ==
+                 {pattern, expected}
+      end
+    end
+
+    test "global retries at the offset after an empty match past it in unicode mode" do
+      for {subject, pattern, offset, opts, expected} <- [
+            {"abcd", "(?<=(?<=ab)c)d|$", 3, [], {:match, [[{4, 0}], [{3, 1}]]}},
+            {"abcdxabcd", "(?<=(?<=ab)c)d|(?=x)", 3, [],
+             {:match, [[{4, 0}], [{3, 1}], [{8, 1}]]}},
+            {"acd", "(?<=\\Bc)d|$", 2, [:ucp], {:match, [[{3, 0}], [{2, 1}]]}},
+            {"abcd", "(?<=(?<=(?<=a)b)c)()|(?=d)", 2, [], {:match, [[{3, 0}], [{3, 0}, {3, 0}]]}},
+            {"abcdé", "(?<=(?<=ab)c)dé|$", 3, [], {:match, [[{6, 0}], [{3, 3}]]}},
+            {"abcdefgh", "(?<=(?<=ab)c)de|(?=f)", 3, [], {:match, [[{5, 0}], [{3, 2}]]}},
+            {"xab", "(?<=a)b\\K", 2, [], {:match, [[{3, 0}]]}},
+            {"abcdy", "(?<=(?<=ab)c)d\\K|$", 3, [], {:match, [[{5, 0}], [{4, 0}]]}},
+            {"abcdyx", "(?<=(?<=ab)c)d\\K|(?=x)", 3, [], {:match, [[{5, 0}], [{4, 0}], [{5, 0}]]}}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:global, :unicode, {:offset, offset} | opts])} ==
+                 {pattern, expected}
+      end
     end
 
     test "global returns nomatch on offset beyond the subject" do

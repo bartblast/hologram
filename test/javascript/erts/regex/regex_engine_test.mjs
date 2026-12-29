@@ -230,6 +230,51 @@ describe("RegexEngine", () => {
     });
   });
 
+  describe("checkStart()", () => {
+    const checkStart = (source, subject, startPosition) =>
+      RegexEngine.checkStart(
+        RegexCompiler.compile(source, {unicode: true}),
+        subject,
+        startPosition,
+      );
+
+    it("goes back by the longest lookbehind", () => {
+      assert.equal(checkStart("(?<=a)b|(?<=abc|a{1,2})d", "abcdefg", 6), 3);
+    });
+
+    it("doesn't add up lookbehinds inside each other", () => {
+      assert.equal(checkStart("(?<=(?<=ab)c)d", "abcdefg", 6), 4);
+    });
+
+    it("counts a lookbehind that never runs", () => {
+      assert.equal(checkStart("a(?:(?<=xyz)){0}", "abcdefg", 6), 3);
+    });
+
+    it("counts a lookbehind in a condition", () => {
+      assert.equal(checkStart("(?(?<=xyz)a|b)", "abcdefg", 6), 3);
+    });
+
+    it("goes back by one character for \\b, \\B and \\A", () => {
+      for (const source of ["\\ba", "\\Ba", "\\Aa"]) {
+        assert.equal(checkStart(source, "abcdefg", 6), 5);
+      }
+    });
+
+    it("doesn't go back without anything that looks behind", () => {
+      for (const source of ["a", "^a", "(?=a)a"]) {
+        assert.equal(checkStart(source, "abcdefg", 6), 6);
+      }
+    });
+
+    it("stops at the subject start", () => {
+      assert.equal(checkStart("(?<=abc)d", "abcdefg", 2), 0);
+    });
+
+    it("counts a surrogate pair as one character", () => {
+      assert.equal(checkStart("(?<=ab)c", "a😀😀b", 5), 1);
+    });
+  });
+
   describe("checksumMatches()", () => {
     // CRC32's published check value for this text is 0xCBF43926
     const code = Type.bitstring("123456789");
@@ -695,6 +740,39 @@ describe("RegexEngine", () => {
       );
 
       sinon.assert.notCalled(exec);
+    });
+
+    it("doesn't run the native engine only when a match could look back past the check start", () => {
+      const nested = "(?<=(?<=ab)c)d";
+
+      for (const [source, opts, runOpts, isNative] of [
+        [nested, {unicode: true}, {startPosition: 3}, false],
+        ["(?<=\\bc)d", {unicode: true}, {startPosition: 3}, false],
+        ["(?<=(?=\\B)c)d", {unicode: true}, {startPosition: 3}, false],
+        // The check start is the subject start
+        [nested, {unicode: true}, {startPosition: 2}, true],
+        [nested, {unicode: true}, {}, true],
+        [
+          nested,
+          {unicode: true},
+          {skipsUtfCheck: true, startPosition: 3},
+          true,
+        ],
+        [nested, {}, {startPosition: 3}, true],
+        ["(?<=bc)d", {unicode: true}, {startPosition: 3}, true],
+        ["(?<=b)(?<=c)d", {unicode: true}, {startPosition: 3}, true],
+        ["\\Bd", {unicode: true}, {startPosition: 3}, true],
+      ]) {
+        const compiled = RegexCompiler.compile(source, opts);
+
+        assert.equal(compiled.strategy, "native");
+
+        const exec = sinon.spy(compiled.regexp, "exec");
+
+        RegexEngine.match(compiled, "abcd", runOpts);
+
+        assert.equal(exec.called, isNative, source);
+      }
     });
 
     it("doesn't look for a needed character in a long text of an anchored run", () => {
@@ -2113,6 +2191,18 @@ describe("RegexEngine", () => {
 
       assert.deepEqual(
         matchGlobal("|(a+)+$", "a".repeat(20) + "c", {}, runOpts),
+        {limitError: "match_limit"},
+      );
+    });
+
+    it("returns the limit error of a retry at the first attempt's position when errors are reported", () => {
+      assert.deepEqual(
+        matchGlobal(
+          "(?<=(?<=ab)c)(a+)+$|(?=x)",
+          "abc" + "a".repeat(20) + "x",
+          {unicode: true},
+          {matchLimit: 50, reportErrors: true, startPosition: 3},
+        ),
         {limitError: "match_limit"},
       );
     });

@@ -3567,6 +3567,78 @@ describe("Erlang_Re", () => {
       assertMatchResult(result, [[1, 1]]);
     });
 
+    it("a lookbehind in another one sees only as far before the offset as the longest one goes back in unicode mode", () => {
+      for (const [subject, pattern, offset, opts, expected] of [
+        ["abcd", "(?<=(?<=ab)c)d", 3, [], null],
+        ["abcd", "(?<=(?<=ab)c)d", 3, ["anchored"], null],
+        ["écd", "(?<=(?<=\u00e9)c)d", 3, [], null],
+        ["acd", "(?<=\\bc)d", 2, [], [[2, 1]]],
+        ["acd", "(?<=\\Bc)d", 2, [], null],
+        ["acd", "(?<=(?<!a)c)d", 2, [], [[2, 1]]],
+        ["abcdabcd", "(?<=(?<=ab)c)d", 3, [], [[7, 1]]],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+          offsetOption(offset),
+          ...opts.map(Type.atom),
+        ]);
+
+        if (expected === null) {
+          assert.deepEqual(result, Type.atom("nomatch"));
+        } else {
+          assertMatchResult(result, expected);
+        }
+      }
+
+      const compiled = compilePattern("(?<=(?<=ab)c)d", [Type.atom("unicode")]);
+
+      for (const pattern of [
+        compiled,
+        Type.bitstring("(*UTF)(?<=(?<=ab)c)d"),
+      ]) {
+        assert.deepEqual(
+          run(Type.bitstring("abcd"), pattern, [offsetOption(3)]),
+          Type.atom("nomatch"),
+        );
+      }
+
+      // Without unicode mode it sees the whole text
+      assertMatchResult(
+        run(Type.bitstring("abcd"), Type.bitstring("(?<=(?<=ab)c)d"), [
+          offsetOption(3),
+        ]),
+        [[3, 1]],
+      );
+
+      assert.deepEqual(
+        run(Type.bitstring("acd"), Type.bitstring("(?<=\\bc)d"), [
+          offsetOption(2),
+        ]),
+        Type.atom("nomatch"),
+      );
+    });
+
+    it("a lookbehind that never runs counts as the longest one in unicode mode", () => {
+      for (const [subject, pattern, offset, opts, expected] of [
+        ["abcd", "(?<=(?<=\\bb)c)d", 3, [], null],
+        ["abcd", "(?<=(?<=\\bb)c)d|(*F)(?<=xy)", 3, [], [[3, 1]]],
+        ["abcd", "(?<=(?<=\\bb)c)d(?:(?<=xy)){0}", 3, [], [[3, 1]]],
+        ["abcd", "(?<=(?<=\\bb)c)d(?(DEFINE)(?<=xy))", 3, [], [[3, 1]]],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+          offsetOption(offset),
+          ...opts.map(Type.atom),
+        ]);
+
+        if (expected === null) {
+          assert.deepEqual(result, Type.atom("nomatch"));
+        } else {
+          assertMatchResult(result, expected);
+        }
+      }
+    });
+
     it("offset counts bytes in unicode mode", () => {
       const result = run(Type.bitstring("éb"), Type.bitstring("b"), [
         Type.atom("unicode"),
@@ -4625,6 +4697,70 @@ describe("Erlang_Re", () => {
       ]);
 
       assertGlobalMatchResult(result, [[[2, 1]]]);
+    });
+
+    it("global looks back to the subject start after the first match in unicode mode", () => {
+      for (const [subject, pattern, offset, opts, expected] of [
+        ["abcd", "(?<=(?<=ab)c)d|", 3, [], [[[3, 0]], [[3, 1]], [[4, 0]]]],
+        ["acdacd cd", "(?<=\\bc)d", 2, ["ucp"], [[[2, 1]], [[8, 1]]]],
+        ["abcd", "(?<=(?<=ab)c)d|abc", 0, [], [[[0, 3]], [[3, 1]]]],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("global"),
+          Type.atom("unicode"),
+          offsetOption(offset),
+          ...opts.map(Type.atom),
+        ]);
+
+        assertGlobalMatchResult(result, expected);
+      }
+    });
+
+    it("global retries at the offset after an empty match past it in unicode mode", () => {
+      for (const [subject, pattern, offset, opts, expected] of [
+        ["abcd", "(?<=(?<=ab)c)d|$", 3, [], [[[4, 0]], [[3, 1]]]],
+        [
+          "abcdxabcd",
+          "(?<=(?<=ab)c)d|(?=x)",
+          3,
+          [],
+          [[[4, 0]], [[3, 1]], [[8, 1]]],
+        ],
+        ["acd", "(?<=\\Bc)d|$", 2, ["ucp"], [[[3, 0]], [[2, 1]]]],
+        [
+          "abcd",
+          "(?<=(?<=(?<=a)b)c)()|(?=d)",
+          2,
+          [],
+          [
+            [[3, 0]],
+            [
+              [3, 0],
+              [3, 0],
+            ],
+          ],
+        ],
+        ["abcdé", "(?<=(?<=ab)c)d\u00e9|$", 3, [], [[[6, 0]], [[3, 3]]]],
+        ["abcdefgh", "(?<=(?<=ab)c)de|(?=f)", 3, [], [[[5, 0]], [[3, 2]]]],
+        ["xab", "(?<=a)b\\K", 2, [], [[[3, 0]]]],
+        ["abcdy", "(?<=(?<=ab)c)d\\K|$", 3, [], [[[5, 0]], [[4, 0]]]],
+        [
+          "abcdyx",
+          "(?<=(?<=ab)c)d\\K|(?=x)",
+          3,
+          [],
+          [[[5, 0]], [[4, 0]], [[5, 0]]],
+        ],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("global"),
+          Type.atom("unicode"),
+          offsetOption(offset),
+          ...opts.map(Type.atom),
+        ]);
+
+        assertGlobalMatchResult(result, expected);
+      }
     });
 
     it("global returns nomatch on offset beyond the subject", () => {

@@ -102,13 +102,19 @@ const isThen = (signal) => signal instanceof ThenSignal;
 
 export default class RegexInterpreter {
   // Builds what matching needs to know about the whole pattern: whether it has
-  // a (*THEN), and the subroutine call table, group number → {flags, node}, with 0
-  // mapping to the whole pattern. The first definition wins for numbers
-  // repeated in branch reset groups.
+  // a (*THEN), how far it looks back, and the subroutine call table, group number →
+  // {flags, node}, with 0 mapping to the whole pattern. The first definition wins for
+  // numbers repeated in branch reset groups.
   //
   // The flags are the i, m, s and U options in effect where the group is written.
   // A call matches with them, not with the ones in effect at the call: the call in
   // (a)(?i:(?1)) matches "a" only.
+  //
+  // maxLookbehind is what PCRE2 works out under that name: the most characters that
+  // a branch of any lookbehind goes back, also in a part of the pattern that never runs,
+  // and at least 1 with a \b, \B or \A. looksBehindInLookbehind tells whether
+  // a lookbehind has another one, a \b or a \B inside, so that together they can look
+  // back further than that. See RegexEngine.checkStart().
   static buildPatternData(ast, opts = {}) {
     const patternFlags = {
       caseless: opts.caseless === true,
@@ -119,6 +125,9 @@ export default class RegexInterpreter {
 
     const subroutines = new Map([[0, {flags: patternFlags, node: ast}]]);
     let hasThen = false;
+    let isInLookbehind = false;
+    let looksBehindInLookbehind = false;
+    let maxLookbehind = 0;
 
     // Returns the flags in effect after the node. An option setting changes them up
     // to the end of its group, the branches after it included.
@@ -126,6 +135,16 @@ export default class RegexInterpreter {
       switch (node.type) {
         case "alternation":
           return node.branches.reduce(visit, flags);
+
+        case "anchor":
+          if (node.kind === "wordBoundary" || node.kind === "nonWordBoundary") {
+            looksBehindInLookbehind ||= isInLookbehind;
+            maxLookbehind = Math.max(maxLookbehind, 1);
+          } else if (node.kind === "subjectStart") {
+            maxLookbehind = Math.max(maxLookbehind, 1);
+          }
+
+          return flags;
 
         case "concatenation":
           return node.items.reduce(visit, flags);
@@ -146,6 +165,27 @@ export default class RegexInterpreter {
             subroutines.set(node.number, {flags, node});
           }
           break;
+
+        case "lookaround": {
+          const wasInLookbehind = isInLookbehind;
+
+          if (node.direction === "behind") {
+            looksBehindInLookbehind ||= isInLookbehind;
+            isInLookbehind = true;
+
+            // A lookbehind that PCRE2 doesn't measure has no lengths, see
+            // #matchLookbehind()
+            for (const length of node.lengths ?? []) {
+              const max = Array.isArray(length) ? length[1] : length;
+              maxLookbehind = Math.max(maxLookbehind, max);
+            }
+          }
+
+          visit(flags, node.content);
+          isInLookbehind = wasInLookbehind;
+
+          return flags;
+        }
 
         case "optionGroup":
           visit(applyOptionSetting(flags, node), node.content);
@@ -170,7 +210,7 @@ export default class RegexInterpreter {
 
     visit(patternFlags, ast);
 
-    return {hasThen, subroutines};
+    return {hasThen, looksBehindInLookbehind, maxLookbehind, subroutines};
   }
 
   // Matches a parsed pattern against a subject string, scanning forward from
@@ -183,6 +223,10 @@ export default class RegexInterpreter {
   // line boundaries, and notempty/notemptyAtStart reject empty matches
   // (everywhere or at the start position only) during backtracking, so a
   // longer match at the same position can still be found.
+  //
+  // opts.checkStart is the position that lookbehinds, \b and \B can't look back
+  // past, 0 when not given, see RegexEngine.checkStart(). ^ and \A still go by the
+  // subject's real start.
   //
   // opts.subjectCache holds data derived from the subject alone, so calls on
   // the same subject can share it instead of each deriving it again. It is
@@ -272,6 +316,7 @@ export default class RegexInterpreter {
       assertion: null,
       bsrAnycrlf: (settings.bsr_anycrlf ?? opts.bsr_anycrlf) === true,
       caseless: opts.caseless === true,
+      checkStart: opts.checkStart ?? 0,
       dollarEndonly: opts.dollar_endonly === true,
       dotall: opts.dotall === true,
       groupNames: groupMap.names,
@@ -1044,7 +1089,7 @@ export default class RegexInterpreter {
       case "nonWordBoundary":
       case "wordBoundary": {
         const beforeIsWord =
-          position > 0 &&
+          position > state.checkStart &&
           isWordCodePoint(state.subject.charCodeAt(Math.ceil(position) - 1));
 
         const atCodePoint = $.#subjectCodePointAt(state, position);
@@ -1399,9 +1444,10 @@ export default class RegexInterpreter {
 
   // Matches the content of a lookbehind. Each of its top-level branches goes
   // back by its own number of whole characters, and one of variable length tries
-  // the longest first.
+  // the longest first. A branch that would go back past the check start fails, see
+  // RegexEngine.checkStart().
   static #matchLookbehind(node, state, position, continuation) {
-    const {subject, unicode} = state;
+    const {checkStart, subject, unicode} = state;
 
     const branches =
       node.content.type === "alternation"
@@ -1422,7 +1468,7 @@ export default class RegexInterpreter {
       let count = unicode ? 0 : Math.min(max, position);
       let from = position - count;
 
-      if (unicode && max > 0 && position > 0) {
+      if (unicode && max > 0 && position > checkStart) {
         const last = state.lookbehindStarts.get(branch);
 
         from = previousCharacterStart(subject, position);
@@ -1432,10 +1478,11 @@ export default class RegexInterpreter {
         // back all the way at every position is slow for a long lookbehind.
         if (last?.position === from) {
           count = Math.min(last.count + 1, max);
-          from = last.count < max ? 0 : characterEnd(subject, last.from);
+          from =
+            last.count < max ? checkStart : characterEnd(subject, last.from);
         }
 
-        while (count < max && from > 0) {
+        while (count < max && from > checkStart) {
           from = previousCharacterStart(subject, from);
           count++;
         }

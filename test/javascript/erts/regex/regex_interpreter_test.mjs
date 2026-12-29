@@ -100,6 +100,15 @@ describe("RegexInterpreter", () => {
         assert.deepEqual(match("\\Bb", "ab"), {start: 1, end: 2});
       });
 
+      it("takes the check start as having no character before it for word boundaries only", () => {
+        const opts = {checkStart: 1, startPosition: 1, unicode: true};
+
+        assert.deepEqual(match("\\bb", "ab", opts), {start: 1, end: 2});
+        assert.isNull(match("\\Bb", "ab", opts));
+        assert.isNull(match("^b", "ab", opts));
+        assert.isNull(match("\\Ab", "ab", opts));
+      });
+
       it("keeps a word boundary fold-free under caseless", () => {
         // The subject ends with long s, which folds together with S and s
         assert.deepEqual(match("a\\b", "aſ", {caseless: true, unicode: true}), {
@@ -891,6 +900,34 @@ describe("RegexInterpreter", () => {
           start: 3,
           end: 4,
           captures: [null, {start: 1, end: 3}],
+        });
+      });
+
+      it("doesn't go back past the check start", () => {
+        const opts = {checkStart: 1, startPosition: 3, unicode: true};
+
+        assert.deepEqual(match("(?<=bc)d", "abcd", opts), {start: 3, end: 4});
+        assert.isNull(match("(?<=abc)d", "abcd", opts));
+
+        assert.deepEqual(matchFull("(?<=(.{1,3}))d", "abcd", opts), {
+          start: 3,
+          end: 4,
+          captures: [null, {start: 1, end: 3}],
+        });
+      });
+
+      it("keeps the check start while the search moves on", () => {
+        const opts = {checkStart: 1, startPosition: 1, unicode: true};
+
+        assert.deepEqual(matchFull("(?<=(.{2,3}))[de]", "abcde", opts), {
+          start: 3,
+          end: 4,
+          captures: [null, {start: 1, end: 3}],
+        });
+
+        assert.deepEqual(match("(?<=.{3})[de]", "abcde", opts), {
+          start: 4,
+          end: 5,
         });
       });
 
