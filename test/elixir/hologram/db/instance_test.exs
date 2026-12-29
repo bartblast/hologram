@@ -661,6 +661,38 @@ defmodule Hologram.DB.InstanceTest do
     end
   end
 
+  describe "peek/0" do
+    setup do
+      start_supervised!(Store)
+
+      :ok
+    end
+
+    test "returns the instance of the process" do
+      instance = lease!()
+
+      assert peek() == instance
+    end
+
+    test "returns an instance whose lease has ended" do
+      instance = lease!()
+      Store.end_lease(instance)
+
+      assert peek() == instance
+    end
+
+    test "returns the shared instance in a process of no test" do
+      shared = new("my_db")
+      Store.put_shared(shared)
+
+      assert in_unowned(&peek/0) == shared
+    end
+
+    test "returns nil in a process of no test while no instance is shared" do
+      assert in_unowned(&peek/0) == nil
+    end
+  end
+
   describe "put_current/1" do
     test "puts the instance in the calling process" do
       start_supervised!(Store)
