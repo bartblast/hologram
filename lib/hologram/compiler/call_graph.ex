@@ -2474,7 +2474,7 @@ defmodule Hologram.Compiler.CallGraph do
     * `:gate` - the gate described above (default: none).
     * `:server_only_functions` - as in `reachable_mfas/5`.
 
-  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/list_page_mfas_4/README.md
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/list_page_mfas_5/README.md
   """
   @spec list_page_mfas(Digraph.t(), module, PLT.t(), PLT.t() | nil, T.opts()) :: [mfa]
   def list_page_mfas(graph, page_module, analyses, module_info_plt, opts \\ []) do

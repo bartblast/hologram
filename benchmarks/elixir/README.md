@@ -150,11 +150,11 @@ Comparison:
 ```
 
 
-### ✅ compiler » call_graph » list_page_mfas_4
+### ✅ compiler » call_graph » list_page_mfas_5
 
 ```
 Name                       ips        average  deviation         median         99th %
-list_page_mfas/4        611.53        1.64 ms    ±19.59%        1.58 ms        2.13 ms
+list_page_mfas/5        611.53        1.64 ms    ±19.59%        1.58 ms        2.13 ms
 ```
 
 

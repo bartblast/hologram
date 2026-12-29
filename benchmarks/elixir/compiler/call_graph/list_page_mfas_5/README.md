@@ -1,6 +1,6 @@
 Benchmark
 
-Hologram.Compiler.CallGraph.list_page_mfas/4
+Hologram.Compiler.CallGraph.list_page_mfas/5
 
 ## System
 
@@ -62,7 +62,7 @@ Run Time
   </tr>
 
   <tr>
-    <td style="white-space: nowrap">list_page_mfas/4</td>
+    <td style="white-space: nowrap">list_page_mfas/5</td>
     <td style="white-space: nowrap; text-align: right">611.53</td>
     <td style="white-space: nowrap; text-align: right">1.64 ms</td>
     <td style="white-space: nowrap; text-align: right">&plusmn;19.59%</td>

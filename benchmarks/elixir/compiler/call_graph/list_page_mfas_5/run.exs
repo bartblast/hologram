@@ -6,7 +6,7 @@ alias Hologram.Reflection
 
 Benchee.run(
   %{
-    "list_page_mfas/4" => fn {graph, analyses, module_info_plt, opts} ->
+    "list_page_mfas/5" => fn {graph, analyses, module_info_plt, opts} ->
       CallGraph.list_page_mfas(graph, Page1, analyses, module_info_plt, opts)
     end
   },
@@ -32,7 +32,7 @@ Benchee.run(
   formatters: [
     Benchee.Formatters.Console,
     {Benchee.Formatters.Markdown,
-     description: "Hologram.Compiler.CallGraph.list_page_mfas/4",
+     description: "Hologram.Compiler.CallGraph.list_page_mfas/5",
      file: Path.join(__DIR__, "README.md")}
   ],
   time: 10
