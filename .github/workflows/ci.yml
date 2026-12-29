@@ -283,7 +283,8 @@ jobs:
       # A part's time follows the number of full builds its tests make, not the number of tests.
       # When a part becomes much slower than the other jobs of a run, first look for tests that
       # make a full build they don't need, and for modules the tests don't need that the module's
-      # @ignored_modules could leave out.
+      # @ignored_modules could leave out. A test on the fake app starts from
+      # restore_initial_build/1 when it can.
       # Only then add a part, since every job takes a slot of the 40-job limit: tag another big
       # describe (for example "data layer") and run it as a third part on that tier. The other
       # tests part is the one that grows.
