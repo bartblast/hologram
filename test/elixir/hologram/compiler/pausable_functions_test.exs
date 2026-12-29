@@ -103,7 +103,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
     end
 
     test "call of a hand port that calls callbacks" do
-      functions = %{{:m, :a, 0} => [{:lists, :map, 2}], {:m, :b, 0} => [{:lists, :reverse, 2}]}
+      functions = %{{:m, :a, 0} => [{:erlang, :apply, 2}], {:m, :b, 0} => [{:lists, :reverse, 2}]}
 
       assert list_pausable(functions) == [{:m, :a, 0}]
     end
@@ -139,8 +139,10 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       # Calls orddict:reverse_pairs/2, which calls itself.
       assert MapSet.member?(result, {:orddict, :from_list, 1})
       refute MapSet.member?(result, {:orddict, :new, 0})
+      # Calls a callback.
+      assert MapSet.member?(result, {:lists, :map, 2})
       # A hand port.
-      refute MapSet.member?(result, {:lists, :map, 2})
+      refute MapSet.member?(result, {:lists, :foldr, 3})
     end
 
     test "dispatcher of a consolidated protocol whose only implementation can't pause, and its caller" do

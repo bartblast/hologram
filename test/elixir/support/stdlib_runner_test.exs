@@ -602,6 +602,62 @@ defmodule Hologram.Test.StdlibRunnerTest do
     end
   end
 
+  describe "run/4 with pausable execution on" do
+    test "runs an OTP suite in the root process, cleared before each case", %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/pausable_SUITE.erl")
+        |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, [])
+
+      cant_wait =
+        {:failed, "HologramInterpreterError: the root process can't wait for a message"}
+
+      assert statuses == [
+               recurses_deep: :passed,
+               shares_dictionary: :passed,
+               waits_for_message: cant_wait,
+               waits_with_timeout: cant_wait,
+               takes_own_message: :passed,
+               leaves_process: :passed,
+               finds_no_process: :passed,
+               leaves_message: :passed,
+               finds_no_message: :passed,
+               leaves_name: :passed,
+               finds_no_name: :passed,
+               calls_replaced_functions: :passed
+             ]
+    end
+
+    test "runs an ExUnit file, each test in a process shared with its setup", %{tmp_dir: tmp_dir} do
+      results =
+        @fixtures_dir
+        |> Path.join("stdlib/context_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_built_suite(tmp_dir, [])
+
+      failed = for %{status: {:failed, _failure}} = result <- results, do: result.name
+
+      assert length(results) == 12
+
+      assert failed == [
+               :"test has a setup that raises",
+               :"test has a setup that throws a skip",
+               :setup_all
+             ]
+    end
+
+    test "runs an ExUnit file that implements protocols", %{tmp_dir: tmp_dir} do
+      results =
+        @fixtures_dir
+        |> Path.join("stdlib/protocol_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_built_suite(tmp_dir, [])
+
+      assert Enum.map(results, & &1.status) == List.duplicate(:passed, 6)
+    end
+  end
+
   @doc false
   @spec handle_request([atom], map, map, {Path.t(), map}) :: :ok
   def handle_request(_event, _measurements, _metadata, {page_path, answers}),

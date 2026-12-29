@@ -30,7 +30,7 @@ defmodule Hologram.Test.StdlibPageTest do
       for {module, name, arity} <-
             [{:fixture_SUITE, :helper, 0} | case_mfas(suite)] ++
               callback_mfas(suite) do
-        assert defined_in_minified?(functions_js, "defineErlangFunction", module, name, arity)
+        assert defined_from_bytecode?(functions_js, module, name, arity)
       end
     end
 
@@ -53,19 +53,13 @@ defmodule Hologram.Test.StdlibPageTest do
 
       for {module, name, arity} <-
             [{Helper, :value, 0}, {Required, :value, 0} | case_mfas(suite)] ++ ex_unit_mfas do
-        assert defined_in_minified?(functions_js, "defineErlangFunction", module, name, arity)
+        assert defined_from_bytecode?(functions_js, module, name, arity)
       end
 
       assert runner_js =~ ~s'defineFunctionClauseHeads("Code","ensure_compiled",1'
 
       # The modules that aren't the suite's come from bytecode too.
-      assert defined_in_minified?(
-               functions_js,
-               "defineErlangFunction",
-               ExUnit.Assertions,
-               :assert,
-               2
-             )
+      assert defined_from_bytecode?(functions_js, ExUnit.Assertions, :assert, 2)
     end
 
     test "defines all the functions the called modules export", %{tmp_dir: tmp_dir} do
@@ -76,8 +70,7 @@ defmodule Hologram.Test.StdlibPageTest do
           build_and_read_scripts(%{suite | called: called}, Path.join(tmp_dir, "#{defined?}"))
 
         for {name, arity} <- [drop_r: 1, new: 0] do
-          assert defined_in_minified?(functions_js, "defineErlangFunction", :queue, name, arity) ==
-                   defined?
+          assert defined_from_bytecode?(functions_js, :queue, name, arity) == defined?
         end
       end
     end
@@ -483,6 +476,14 @@ defmodule Hologram.Test.StdlibPageTest do
     on_exit(fn -> StdlibSuite.unload(suite) end)
 
     suite
+  end
+
+  # A function that can pause is defined with a function of its own.
+  defp defined_from_bytecode?(js, module, name, arity) do
+    Enum.any?(
+      ["defineErlangFunction", "definePausableFunction"],
+      &defined_in_minified?(js, &1, module, name, arity)
+    )
   end
 
   # Calls the page's functions one after another, each given as [function, name], with the config

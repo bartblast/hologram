@@ -4,8 +4,8 @@ defmodule Hologram.Conformance.Elixir.URITest do
   test "uri_test.exs", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:elixir, "uri_test"}, tmp_dir,
       failing: [
-        {"calls the :elixir_config process, which the client doesn't have yet (#2304)",
-         [:"test default_port/1,2"]}
+        {"calls the :elixir_config process and waits for its answer, which a case can't do " <>
+           "until it runs in its own process (#2996)", [:"test default_port/1,2"]}
       ]
     )
   end

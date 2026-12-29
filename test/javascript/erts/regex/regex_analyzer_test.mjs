@@ -389,6 +389,155 @@ describe("RegexAnalyzer", () => {
       assert.equal(route("(?=(?<=(a)b)\\1)a"), "native");
     });
 
+    it("routes atomic group in a lookbehind to interpreted", () => {
+      assert.equal(route("(?<=(?>a))b"), "interpreted");
+      assert.equal(route("(?<!(?:b|(?>a)))b"), "interpreted");
+    });
+
+    it("routes atomic group in a lookahead inside a lookbehind to native", () => {
+      assert.equal(route("(?<=(?=(?>a))a)b"), "native");
+    });
+
+    const assertRoutes = (expected, sources, opts = {}) => {
+      for (const source of sources) {
+        assert.equal(route(source, opts), expected, source);
+      }
+    };
+
+    it("routes repeated lookaround to interpreted", () => {
+      const sources = [
+        "(?=a)?",
+        "(?!a)*",
+        "(?<=a)+",
+        "(?<!a){2}",
+        "(?=a){0}",
+        "(?=a){1}",
+        "(?=a)*+",
+        "(?:(?<=a)?b){0}",
+      ];
+
+      assertRoutes("interpreted", sources);
+      assertRoutes("interpreted", sources, {unicode: true});
+    });
+
+    it("routes repeated group around a lookaround to native", () => {
+      assertRoutes("native", ["(?:(?=a))*", "(?:(?=a)a)*", "(?:b|(?!a))?"]);
+    });
+
+    it("routes optional rounds that can match nothing and capture to interpreted", () => {
+      assertRoutes("interpreted", [
+        "(a*)*",
+        "(a?){0,3}b",
+        "(a|)+",
+        "(a*)?",
+        "(\\b)*a",
+        "()*",
+        "((?i))*A",
+        "(?:(a)*)*",
+        "(?:(?=(a)))?a",
+        "(?>(a?))*",
+        "(a)(\\1)*",
+        "(a*)*+",
+        "(a?){2,3}",
+        "((a){0})?",
+      ]);
+    });
+
+    it("routes optional rounds that try an empty match before a longer one to interpreted", () => {
+      assertRoutes("interpreted", [
+        "(?:|a)*",
+        "(?:a*?)*",
+        "(?:a??)?",
+        "(?:a*|b)*",
+        "(?:^|a)+",
+        "(?:(?:|a)b*)*",
+        "(?:(?:a*?){2})*",
+        "(?:(?:|a)+)?",
+        "(?:|a)*+",
+      ]);
+    });
+
+    it("routes optional rounds that match nothing last, without a capture, to native", () => {
+      assertRoutes("native", [
+        "(?:a*)*",
+        "(?:a|b?)+",
+        "(?:a|)*",
+        "(?:a|^|$)*",
+        "(?:a*b?)*",
+        "(?:\\b)*a",
+        "(?:(?:a?){2})*",
+        "(?:(?:a*)+)?",
+        "(?>|a)*",
+        "(?:(?:|a){0})*",
+        "(a)(?:\\1)*",
+        "(a)\\1*",
+      ]);
+    });
+
+    it("routes a fixed number of rounds that can match nothing to native", () => {
+      assertRoutes("native", ["(a*){2}", "(|a){3}", "(?:a*?){2}", "(a|){0}"]);
+    });
+
+    it("routes optional rounds that always take a character to native", () => {
+      assertRoutes("native", [
+        "(a)+",
+        "(a|b)*",
+        "(?:a|b)*",
+        "(a+)*",
+        "(a*?b)*",
+        "(?>a)*",
+        "(\\w+)(\\s\\w+)?",
+      ]);
+    });
+
+    it("takes a greedy repeat for a lazy one when the pattern can be ungreedy", () => {
+      const source = "(?:a*)*";
+
+      assertRoutes("native", [source, "(?i)" + source, "(?s:b)" + source]);
+      assertRoutes("interpreted", [source], {ungreedy: true});
+      assertRoutes("interpreted", ["(?U)" + source, "(?U:b)" + source]);
+
+      assertRoutes("native", ["(?:a+)*", "(?:a*+)*", "(?:a{2})*"], {
+        ungreedy: true,
+      });
+    });
+
+    it("routes several rounds with a capture that not every round sets to interpreted", () => {
+      assertRoutes("interpreted", [
+        "(?:(a)|b)*",
+        "((a)|b)+",
+        "(?:(x)?y)+",
+        "(?:(a)|b){2}",
+        "(?>(a)|b)*",
+        "(?:(?=(a))a|b)*",
+        "^(?:(\\d+)|(\\w+)|\\s)*$",
+        "(?:(?:(a)|b)c)*",
+      ]);
+    });
+
+    it("routes several rounds with captures that every round sets to native", () => {
+      assertRoutes("native", ["((a)b)*", "(?:(?=(a))a)*", "(?:(a){2}b)+"]);
+    });
+
+    it("routes a single round with a capture that isn't always set to native", () => {
+      assertRoutes("native", [
+        "(?:(a)|b)?",
+        "(?:(a)|b){1}",
+        "(?:(a)|b){0}",
+        "(?:(?:(a)|b)c){1}",
+      ]);
+    });
+
+    it("routes a repeat with a capture in a negated lookaround to native", () => {
+      assertRoutes("native", ["(?:(?!(a|b)).)*", "(?:b|(?<!(a)))?"]);
+    });
+
+    it("routes a repeat of a branch reset group or duplicate names to interpreted", () => {
+      assertRoutes("interpreted", ["(?|(a)|(b))*", "(?:(?|(a)|(b))|c)*"]);
+
+      assertRoutes("interpreted", ["(?:(?<n>a)|(?<n>b))*"], {dupnames: true});
+    });
+
     it("routes group in a lookbehind that can capture other text to interpreted", () => {
       assert.equal(route("(?<=(a|ba))c"), "interpreted");
       assert.equal(route("a+(?<=(a|ba))c"), "interpreted");
@@ -529,6 +678,25 @@ describe("RegexAnalyzer", () => {
         "group",
         "concatenation",
         "literal",
+        "literal",
+      ]);
+    });
+
+    it("skips the content of a node that visit returns false for", () => {
+      const types = [];
+
+      walkAst(RegexParser.parse("(?=a)(b)"), (node) => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        types.push(node.type);
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        return node.type !== "lookaround";
+      });
+
+      assert.deepEqual(types, [
+        "concatenation",
+        "lookaround",
+        "group",
         "literal",
       ]);
     });

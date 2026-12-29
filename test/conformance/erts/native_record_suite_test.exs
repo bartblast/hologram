@@ -9,7 +9,8 @@ defmodule Hologram.Conformance.ERTS.NativeRecordSuiteTest do
           {"asks for the BEAM's own definition of a record with " <>
              "erts_debug:get_internal_state/1, which the client doesn't have",
            [:external_term_format]},
-          {"spawns a process, which the client can't do yet (#2304)", [:create, :messages]},
+          {"wait for a message, which a case can't do until it runs in its own process (#2996)",
+           [:create, :messages]},
           {"starts another node, which the client can't do", [:dist]}
         ]
       )

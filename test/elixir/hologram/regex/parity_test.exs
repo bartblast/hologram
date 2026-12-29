@@ -18,11 +18,9 @@ defmodule Hologram.Regex.ParityTest do
   @pcre2_10_48? String.starts_with?(:re.version(), "10.48 ")
 
   # Patterns the server and the client's engine disagree on accepting, on PCRE2 10.48: a match limit
-  # that is too big, a group name with a non-ASCII letter in a condition, and a callout. Each kind
-  # waits for its own fix in the client's engine.
+  # that is too big and a callout. Each kind waits for its own fix in the client's engine.
   @known_differences [
     {"(*LIMIT_MATCH=4294967296)a", []},
-    {"(?<é>a)(?(é)b)", ["unicode"]},
     {"a(?C1)b", []}
   ]
 
@@ -111,8 +109,8 @@ defmodule Hologram.Regex.ParityTest do
     client_result == expected_client_result(server_result, pattern)
   end
 
-  # Deeply nested patterns by name. The ones that compile stay below the depth that the client's
-  # passes after the parser take and the server's own stack limit.
+  # Deeply nested patterns, and ones with too many groups, by name. The ones that compile stay
+  # below the depth that the client's passes after the parser take and the server's own stack limit.
   defp deep_patterns do
     accepted = [
       {"capturing groups", nest("(", 800, "a")},
@@ -130,6 +128,7 @@ defmodule Hologram.Regex.ParityTest do
     ]
 
     deep = nest("(", 1_180, "a")
+    most_groups = String.duplicate("()", 65_535)
 
     rejected = [
       {"too many non-capturing groups", nest("(?:", 376, "a")},
@@ -137,6 +136,7 @@ defmodule Hologram.Regex.ParityTest do
       {"too many branch reset groups", nest("(?|", 376, "a")},
       {"too many atomic script runs", nest("(*asr:", 376, "a")},
       {"too many assertion conditions", nest("(?(?=", 376, "a")},
+      {"too many alpha assertion conditions", nest("(?(*pla:", 376, "a")},
       {"too many option settings", nest("((?i)", 376, "a")},
       {"an option setting past the last block", nest("(?:", 375, "(?i)a")},
       {"too deep capturing groups", nest("(", 10_001, "a")},
@@ -150,7 +150,10 @@ defmodule Hologram.Regex.ParityTest do
       {"a missing group after", deep <> "(?5000)"},
       {"an unlimited lookbehind after", deep <> "(?<=a*)"},
       {"a missing parenthesis after", deep <> "("},
-      {"too many branches before", "()(?(1)a|b|c)" <> deep}
+      {"too many branches before", "()(?(1)a|b|c)" <> deep},
+      {"too many capturing groups", most_groups <> "()"},
+      {"too many capturing groups with a named one", most_groups <> "(?<n>a)"},
+      {"an unclosed group after the most groups", most_groups <> "("}
     ]
 
     {accepted, rejected}
@@ -288,7 +291,7 @@ defmodule Hologram.Regex.ParityTest do
   unless @pcre2_10_48?, do: @tag(skip: "the client's nesting limits follow PCRE2 10.48")
   @tag :tmp_dir
 
-  test "the server, the Elixir parser and the client agree on deeply nested patterns", %{
+  test "the server, the Elixir parser and the client agree on deep or too many groups", %{
     data_paths: data_paths,
     tmp_dir: tmp_dir
   } do

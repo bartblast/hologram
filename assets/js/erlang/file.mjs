@@ -323,9 +323,8 @@ const Erlang_File = {
       }
     }
 
-    // TODO: in #2304, let the module's function wait, once compiled code that calls a port can pause.
-    // Until then a format_error/1 that waits for a message crashes here, also with pausable execution
-    // on, where OTP's function would let it wait.
+    // TODO: in #2995, let the module's function wait for a message in pausable code. A port can't
+    // pause, so a format_error/1 that waits crashes here, where OTP's function would let it wait.
     const text = Interpreter.applySync(
       module,
       Type.atom("format_error"),

@@ -6,8 +6,8 @@ defmodule Hologram.Conformance.OTP.UnicodeUtilSuiteTest do
       failing: [
         {"reads a file of the suite, which the client can't do yet (#1532)",
          [:gc, :lookup, :nfc, :nfd, :nfkc, :nfkd]},
-        {"receives a message, which the client can't do yet (#2304), and past that reads a file, " <>
-           "which the client can't do yet either (#1532)", [:count]}
+        {"waits for a message, which a case can't do until it runs in its own process " <>
+           "(#2996), and past that reads a file, which the client can't do yet (#1532)", [:count]}
       ]
     )
   end

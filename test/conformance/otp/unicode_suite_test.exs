@@ -11,10 +11,8 @@ defmodule Hologram.Conformance.OTP.UnicodeSuiteTest do
       case_timeout: 50_000,
       failing:
         [
-          {"overflows the browser's stack until compiled code can pause (#2304)",
-           [:ex_binaries_errors_utf16_big, :ex_binaries_errors_utf16_little]},
-          {"spawns processes, which the client can't do yet (#2304)",
-           [:roundtrips, :utf8_illegal_sequences_bif]}
+          {"waits for a message, which a case can't do until it runs in its own process (#2996)",
+           [:roundtrips]}
         ] ++
           from_otp(29, [
             {"reads a file of the suite, which the client can't do yet (#1532)",
@@ -22,7 +20,7 @@ defmodule Hologram.Conformance.OTP.UnicodeSuiteTest do
           ]),
       not_run: [
         {"makes hundreds of thousands of conversions or more, which takes longer than a case may run",
-         [:random_lists, :utf16_illegal_sequences_bif]}
+         [:random_lists, :utf16_illegal_sequences_bif, :utf8_illegal_sequences_bif]}
       ]
     )
   end

@@ -164,10 +164,7 @@ defmodule Hologram.Framework do
   @stdlib_status_opts [
     in_progress_erlang_funs: [],
     overrides: %{
-      # Goes when pausable execution is on by default. Without it :erlang.hibernate/3 always raises.
-      {Process, :hibernate, 3} => {:todo, 0},
-      # Goes when the client supports receive. A function that uses it needs no override, as the bytecode
-      # compiler refuses it.
+      # TODO: in #2995, remove this override. Until then a receive that has to wait raises in an action.
       {Kernel.SpecialForms, :receive, 1} => {:todo, 0}
     }
   ]
@@ -213,7 +210,7 @@ defmodule Hologram.Framework do
 
       iex> {status, warnings} = client_runtime_status("assets/js/erlang")
       iex> status.elixir_funs_info[{Process, :sleep, 1}].status
-      :todo
+      :done
       iex> warnings
       []
   """
@@ -513,13 +510,12 @@ defmodule Hologram.Framework do
   What a protocol can dispatch to counts, as for the Erlang dependencies, so a function that calls
   `Enumerable` depends on the refused functions of all its implementations.
 
+  The map is empty when the bytecode compiler compiles all the functions they depend on.
+
   ## Example
 
-      iex> refused_deps = elixir_stdlib_refused_deps()
-      iex> refused_deps[{Process, :sleep, 1}]
-      [{Process, :sleep, 1}]
-      iex> {Task, :yield_receive, 3} in refused_deps[{Task, :yield, 2}]
-      true
+      iex> elixir_stdlib_refused_deps()
+      %{}
   """
   @spec elixir_stdlib_refused_deps :: %{mfa => [mfa]}
   def elixir_stdlib_refused_deps, do: stdlib_deps().refused_deps
@@ -764,7 +760,7 @@ defmodule Hologram.Framework do
       iex> stdlib_status_opts()
       [
         in_progress_erlang_funs: [],
-        overrides: %{{Process, :hibernate, 3} => {:todo, 0}, ...}
+        overrides: %{{Kernel.SpecialForms, :receive, 1} => {:todo, 0}}
       ]
   """
   @spec stdlib_status_opts :: keyword()

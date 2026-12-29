@@ -21,6 +21,7 @@ describe("PortedFunctions", () => {
     "Elixir_Inspect_Algebra",
     "Elixir_Kernel",
     "Elixir_Macro",
+    "Elixir_Module_ParallelChecker",
     "Elixir_Protocol_UndefinedError",
     "Elixir_String",
     "Elixir_String_Tokenizer",

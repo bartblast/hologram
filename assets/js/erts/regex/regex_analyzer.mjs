@@ -60,9 +60,9 @@ export function resolveGroupNumbers(reference, names) {
 }
 
 // Walks the AST pre-order, calling visit on every node and recursing into
-// all child nodes.
+// all child nodes, except those of a node that visit returns false for.
 export function walkAst(node, visit) {
-  visit(node);
+  if (visit(node) === false) return;
 
   switch (node.type) {
     case "alternation":
@@ -159,6 +159,8 @@ export default class RegexAnalyzer {
     }
 
     if ($.#requiresInterpreter(ast, unicode)) return "interpreted";
+
+    if ($.#hasUnsafeRepeat(ast, groupMap, opts)) return "interpreted";
 
     // A backreference that can be reached with its group unset, in PCRE2 or
     // in a lookbehind that JS reads backward, matches differently in JS
@@ -321,6 +323,86 @@ export default class RegexAnalyzer {
     });
   }
 
+  // Tells whether a node can match nothing, and when it tries that:
+  // - "never": it always takes at least one character
+  // - "only": it never takes any
+  // - "last": only after all the longer matches
+  // - "early": before a longer match, or when that can't be ruled out
+  //
+  // mayBeUngreedy tells that a greedy repeat can be a lazy one. The nodes that
+  // always run on the interpreter count as "never", which doesn't matter.
+  static #emptiness(node, mayBeUngreedy) {
+    switch (node.type) {
+      case "alternation": {
+        const kinds = node.branches.map((branch) =>
+          $.#emptiness(branch, mayBeUngreedy),
+        );
+
+        if (kinds.every((kind) => kind === "never")) return "never";
+        if (kinds.every((kind) => kind === "only")) return "only";
+
+        const firstEmpty = kinds.findIndex((kind) => kind !== "never");
+
+        const isLast =
+          !kinds.includes("early") &&
+          kinds.slice(firstEmpty + 1).every((kind) => kind === "only");
+
+        return isLast ? "last" : "early";
+      }
+
+      case "anchor":
+      case "lookaround":
+      case "optionSetting":
+      case "startOption":
+        return "only";
+
+      // It has a single match, so it never tries another one after an empty one
+      case "atomicGroup": {
+        const kind = $.#emptiness(node.content, mayBeUngreedy);
+
+        return kind === "early" ? "last" : kind;
+      }
+
+      // The group it refers to can hold an empty text
+      case "backreference":
+        return "last";
+
+      case "concatenation": {
+        const kinds = node.items.map((item) =>
+          $.#emptiness(item, mayBeUngreedy),
+        );
+
+        return (
+          ["never", "early", "last"].find((kind) => kinds.includes(kind)) ??
+          "only"
+        );
+      }
+
+      case "group":
+      case "nonCapturingGroup":
+      case "optionGroup":
+        return $.#emptiness(node.content, mayBeUngreedy);
+
+      case "quantifier": {
+        if (node.max === 0) return "only";
+
+        const kind = $.#emptiness(node.item, mayBeUngreedy);
+
+        if (kind === "only" || (kind === "never" && node.min > 0)) return kind;
+
+        if (node.mode === "possessive") return "last";
+        if (node.min === node.max) return kind;
+
+        return kind === "early" || node.mode === "lazy" || mayBeUngreedy
+          ? "early"
+          : "last";
+      }
+
+      default:
+        return "never";
+    }
+  }
+
   // Returns true when any part of the pattern can match caselessly: via the
   // caseless compile option or an inline option setting turning i on.
   static #hasCaselessScope(ast, opts) {
@@ -401,12 +483,76 @@ export default class RegexAnalyzer {
     return state.unsafe;
   }
 
+  // Returns true when the pattern has a repeat that JS matches differently than
+  // PCRE2, see #isUnsafeRepeat().
+  static #hasUnsafeRepeat(ast, groupMap, opts) {
+    let mayBeUngreedy = opts.ungreedy === true;
+
+    walkAst(ast, (node) => {
+      if (
+        (node.type === "optionSetting" || node.type === "optionGroup") &&
+        node.set.includes("U")
+      ) {
+        mayBeUngreedy = true;
+      }
+    });
+
+    let found = false;
+
+    walkAst(ast, (node) => {
+      if (
+        !found &&
+        node.type === "quantifier" &&
+        $.#isUnsafeRepeat(node, groupMap, mayBeUngreedy)
+      ) {
+        found = true;
+      }
+    });
+
+    return found;
+  }
+
   static #hasUtfStartOption(ast) {
     for (const item of startOptions(ast)) {
       if (item.name === "UTF" || item.name === "UTF8") return true;
     }
 
     return false;
+  }
+
+  // Returns true when JS matches a repeat differently than PCRE2:
+  // - it refuses a quantifier on a lookbehind, and with the u flag on any
+  //   lookaround
+  // - it drops an optional round that matched nothing, with its captures, and
+  //   goes on to the item's longer matches. PCRE2 keeps the round.
+  // - it clears the captures in the item at the start of each round. PCRE2 keeps
+  //   the ones from earlier rounds.
+  static #isUnsafeRepeat({item, max, min}, groupMap, mayBeUngreedy) {
+    if (item.type === "lookaround") return true;
+
+    if (max === 0) return false;
+
+    const groupNumbers = $.#visibleGroupNumbers(item);
+
+    if (min !== max) {
+      const emptiness = $.#emptiness(item, mayBeUngreedy);
+
+      if (
+        emptiness === "early" ||
+        (emptiness !== "never" && groupNumbers.size > 0)
+      ) {
+        return true;
+      }
+    }
+
+    if (max === 1 || groupNumbers.size === 0) return false;
+
+    // Only the groups matter here, not the backreferences
+    const state = {backward: false, caseless: false, isMixed: false};
+
+    const definite = $.#collectDefiniteGroups(item, new Set(), groupMap, state);
+
+    return [...groupNumbers].some((number) => !definite.has(number));
   }
 
   // An option setting leaks out of an alternation branch unless a group
@@ -435,7 +581,14 @@ export default class RegexAnalyzer {
             $.#leaksOptionSetting(branch),
         );
 
+      // It translates to a lookahead and a backreference to what it matched,
+      // and JS reads a lookbehind backward, so there it would check the
+      // backreference first
       case "atomicGroup":
+        return (
+          backward || $.#requiresInterpreter(node.content, unicode, backward)
+        );
+
       case "group":
       case "nonCapturingGroup":
       case "optionGroup":
@@ -474,9 +627,7 @@ export default class RegexAnalyzer {
         );
 
       case "quantifier":
-        // A possessive quantifier translates to a lookahead and a backreference
-        // to what it matched, and JS reads a lookbehind backward, so there it
-        // would check the backreference first
+        // A possessive quantifier translates like an atomic group
         return (
           (backward && node.mode === "possessive") ||
           $.#requiresInterpreter(node.item, unicode, backward)
@@ -498,6 +649,20 @@ export default class RegexAnalyzer {
       default:
         return false;
     }
+  }
+
+  // Returns the numbers of the groups in a node whose captures can be seen
+  // outside it. The ones in a negated lookaround can't.
+  static #visibleGroupNumbers(node) {
+    const numbers = new Set();
+
+    walkAst(node, (visited) => {
+      if (visited.type === "group") numbers.add(visited.number);
+
+      return !(visited.type === "lookaround" && visited.negated);
+    });
+
+    return numbers;
   }
 }
 

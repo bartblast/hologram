@@ -43,8 +43,9 @@ defmodule Hologram.Conformance.Elixir.InspectTest do
        :"test safely inspect missing implementation",
        :"test unsafely inspect missing implementation"
      ]},
-    {"define a module, which starts a process, and the client can't do that yet (#2304), and " <>
-       "past that load the module's code, which it can't do yet either (#2318)",
+    {"define a module, which waits for a message, and a case can't do that until it runs in " <>
+       "its own process (#2996), and past that load the module's code, which the client " <>
+       "can't do yet either (#2318)",
      [
        :"test outdated functions",
        :"test passing a non-list to the :only option",
