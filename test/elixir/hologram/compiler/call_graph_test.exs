@@ -1114,6 +1114,18 @@ defmodule Hologram.Compiler.CallGraphTest do
     )
   end
 
+  # An empty call graph that has EctoRepo.all/1 and :gen_tcp.connect/3 as server-only functions. The
+  # latter is compiled, like :gen_tcp.helper/1, which isn't server-only.
+  defp start_with_server_only_functions do
+    erlang_info_plt =
+      PLT.put(PLT.start(), :gen_tcp, erlang_info(%{{:connect, 3} => [], {:helper, 1} => []}))
+
+    start(
+      erlang_info_plt: erlang_info_plt,
+      server_only_functions: MapSet.new([{EctoRepo, :all, 1}, {:gen_tcp, :connect, 3}])
+    )
+  end
+
   # The pretty printer's functions that the given function of Module58 reaches, in the given graph.
   defp reached_pretty_printer_mfas(call_graph, function, arity) do
     call_graph
@@ -5895,6 +5907,58 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result == MapSet.new([{MyModule, :neighbour, 1}])
     end
 
+    test "doesn't list the functions of ServerOnlyFunctions" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start_with_server_only_functions()
+        |> add_edge({MyModule, :action, 3}, {EctoRepo, :all, 1})
+        |> add_edge({EctoRepo, :all, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {:gen_tcp, :connect, 3})
+        |> add_edge({:gen_tcp, :connect, 3}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {:gen_tcp, :helper, 1})
+        |> add_edge({:gen_tcp, :helper, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{:gen_tcp, :helper, 1}])
+    end
+
+    test "doesn't list a function that reaches a callback call only through a function of ServerOnlyFunctions" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start_with_server_only_functions()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :repo_caller, 1})
+        |> add_edge({MyModule, :repo_caller, 1}, {EctoRepo, :all, 1})
+        |> add_edge({EctoRepo, :all, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :socket_caller, 1})
+        |> add_edge({MyModule, :socket_caller, 1}, {:gen_tcp, :connect, 3})
+        |> add_edge({:gen_tcp, :connect, 3}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list what only a function of ServerOnlyFunctions calls" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start_with_server_only_functions()
+        |> add_edge({MyModule, :action, 3}, {EctoRepo, :all, 1})
+        |> add_edge({EctoRepo, :all, 1}, {MyModule, :repo_helper, 1})
+        |> add_edge({MyModule, :repo_helper, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {:gen_tcp, :connect, 3})
+        |> add_edge({:gen_tcp, :connect, 3}, {MyModule, :socket_helper, 1})
+        |> add_edge({MyModule, :socket_helper, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
     test "doesn't list dynamic call vertices" do
       async_mfas = MapSet.new([{MyModule, :action, 3}])
       dynamic_call = {:dynamic_call, {MyModule, :action, 3}, :fun, 1, :open}
@@ -6286,6 +6350,32 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert {Hologram.DB, :sql, 3} in server_only_mfas()
       assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
+    end
+
+    test "excludes the functions of ServerOnlyFunctions and what reaches Task.await/1 only through one" do
+      result =
+        start_with_server_only_functions()
+        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
+        |> add_edge({EctoRepo, :all, 1}, {MyModule, :fetch_data, 1})
+        |> add_edge({MyModule, :repo_caller, 1}, {EctoRepo, :all, 1})
+        |> add_edge({:gen_tcp, :connect, 3}, {MyModule, :fetch_data, 1})
+        |> add_edge({MyModule, :socket_caller, 1}, {:gen_tcp, :connect, 3})
+        |> add_edge({:gen_tcp, :helper, 1}, {MyModule, :fetch_data, 1})
+        |> list_async_mfas()
+
+      assert result ==
+               MapSet.new([{:gen_tcp, :helper, 1}, {MyModule, :fetch_data, 1}, {Task, :await, 1}])
+    end
+
+    test "includes a function that calls one of ServerOnlyFunctions and reaches Task.await/1 another way" do
+      result =
+        start_with_server_only_functions()
+        |> add_edge({MyModule, :action, 3}, {EctoRepo, :all, 1})
+        |> add_edge({EctoRepo, :all, 1}, {Task, :await, 1})
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> list_async_mfas()
+
+      assert result == MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
     end
 
     test "does not copy the graph out of the agent" do
