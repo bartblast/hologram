@@ -2669,6 +2669,44 @@ defmodule Hologram.Realtime.SSETest do
       assert {:halt, ^conn} = process_message(conn, nil, nil)
     end
 
+    test "halts only after its sync session has stopped when its test's lease ends" do
+      conn = prepared_test_conn()
+      test_pid = self()
+
+      task =
+        Task.async(fn ->
+          session =
+            spawn_link(fn ->
+              receive do
+                :sync_stop -> send(test_pid, {:sync_stop_received, self()})
+              end
+
+              receive do
+                :go -> :ok
+              end
+            end)
+
+          send(self(), {:close, :lease_ended})
+          result = process_message(conn, nil, nil, sync_session: session)
+
+          {result, Process.alive?(session)}
+        end)
+
+      assert_receive {:sync_stop_received, session}
+      assert Task.yield(task, 50) == nil
+
+      send(session, :go)
+
+      assert {{:halt, ^conn}, false} = Task.await(task)
+    end
+
+    test "halts when its test's lease ends while its sync waits for a held data model" do
+      conn = prepared_test_conn()
+      send(self(), {:close, :lease_ended})
+
+      assert {:halt, ^conn} = process_message(conn, nil, nil, sync_session: {:held, true})
+    end
+
     test "halts when a stream of another session took the entry over and no close message comes" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       attach_stream(instance_id, nil, nil, "other-session-#{instance_id}")

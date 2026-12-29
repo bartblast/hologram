@@ -62,6 +62,10 @@ defmodule Hologram.Realtime.SSE do
 
   @receipts_refresh_interval_ms 12 * 60 * 60 * 1000
 
+  # How long a stream whose test has ended waits for its sync session to stop. A session stops after the
+  # read it is in.
+  @session_stop_timeout_ms 2_000
+
   # How long a superseded stream keeps delivering broadcasts. The stream that replaced it
   # subscribes to the channels right after its attach, so this only has to outlast those
   # subscribes and a publisher that read the subscribers just before them.
@@ -754,6 +758,14 @@ defmodule Hologram.Realtime.SSE do
            user_id: user_id
          }}
 
+      # The lease of the test database the stream uses is ending. It waits for this stream, but can't see
+      # a session that hasn't registered yet, which would crash once the database is gone. So the stream
+      # ends only after its session.
+      {:close, :lease_ended} ->
+        if is_pid(sync_session), do: stop_sync_session_and_wait(sync_session)
+
+        {:halt, conn}
+
       {:close, _reason} ->
         {:halt, conn}
 
@@ -1231,10 +1243,10 @@ defmodule Hologram.Realtime.SSE do
     SyncHandshake.check(greeting)
   rescue
     error in DBConnection.ConnectionError ->
-      Logger.warning(
-        "Hologram: the database pool turned away the migration history a sync stream of an " <>
-          "older build needs, so the stream ends and the browser comes back: " <>
-          first_line(error)
+      warn_read_refused(
+        "the migration history a sync stream of an older build needs, so the stream ends and the " <>
+          "browser comes back",
+        error
       )
 
       :refused
@@ -2168,10 +2180,20 @@ defmodule Hologram.Realtime.SSE do
       {true, nil}
   end
 
+  # Nothing is said once the lease of the stream's test database is over: the pool is stopped then, and
+  # the warning would land in the log of a test that runs beside it.
+  defp warn_read_refused(what, error) do
+    leased_instance = leased_instance()
+
+    if leased_instance == nil or not lease_over?(leased_instance) do
+      Logger.warning("Hologram: the database pool turned away #{what}: " <> first_line(error))
+    end
+  end
+
   defp warn_start_read_refused(what, error) do
-    Logger.warning(
-      "Hologram: the database pool turned away a sync stream's #{what} as it started, so its " <>
-        "session reads it once its turn comes: " <> first_line(error)
+    warn_read_refused(
+      "a sync stream's #{what} as it started, so its session reads it once its turn comes",
+      error
     )
   end
 
@@ -2504,6 +2526,20 @@ defmodule Hologram.Realtime.SSE do
   defp stop_sync_session(session) do
     Process.unlink(session)
     send(session, :sync_stop)
+
+    :ok
+  end
+
+  # Only for a stream that ends: what the session sends until it stops is left in the mailbox.
+  defp stop_sync_session_and_wait(session) do
+    ref = Process.monitor(session)
+    stop_sync_session(session)
+
+    receive do
+      {:DOWN, ^ref, :process, ^session, _reason} -> :ok
+    after
+      @session_stop_timeout_ms -> Process.demonitor(ref, [:flush])
+    end
 
     :ok
   end
