@@ -6,6 +6,7 @@ import Clock from "../../clock.mjs";
 import Config from "../../config.mjs";
 import Elixir_Hologram_Entity, {typeValid} from "./entity.mjs";
 import Elixir_Hologram_Query_Stage from "./query/stage.mjs";
+import ERTS from "../../erts.mjs";
 // A cycle - auth.mjs takes currentBatch from here - and a safe one: neither module calls the
 // other while it is being evaluated, so both bindings are in place by the time a verb runs.
 import {grantEntry, grantId, refuseDeniedChange} from "./auth.mjs";
@@ -72,7 +73,17 @@ function aliasName(value) {
 
 // The batch an action's writes go to, or a refusal naming why there is none. A write outside an
 // action has nowhere to belong: no batch would ship it and nothing would ever answer for it.
+//
+// A write from a spawned process is refused even with a batch open. A batch belongs to one action
+// and one user, and is undone with its action, while a process can outlive all of that. The open
+// batch can also be the one of an action that has nothing to do with the process.
 function currentBatch(verb) {
+  if (ERTS.scheduler?.isSpawnedProcessRunning()) {
+    Interpreter.raiseMisuseError(
+      `${verb} was called in a spawned process - only an action's own code can write, not a process it spawned`,
+    );
+  }
+
   const batch = Batches.current();
 
   if (batch === null) {

@@ -4,14 +4,15 @@ defmodule Hologram.Conformance.Elixir.Kernel.ComprehensionTest do
   test "kernel/comprehension_test.exs", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:elixir, "kernel/comprehension_test"}, tmp_dir,
       failing: [
-        {"capture IO, which starts a process, and the client can't do that yet (#2304)",
+        {"capture IO, which reads the group leader with process_info/2, and the client can't " <>
+           "do that yet (#2312)",
          [
            :"test binary for comprehensions where value is not used",
            :"test for comprehensions where value is not used",
            :"test list for comprehensions where value is not used"
          ]},
-        {"capture IO, which starts a process, and the client can't do that yet (#2304), and past " <>
-           "that evaluate code, which it can't do yet either (#2330)",
+        {"call ExUnit's capture server, which the page doesn't start, and past that evaluate " <>
+           "code, which the client can't do yet (#2330)",
          [
            :"test for comprehensions with unique option where value is assigned to _",
            :"test for comprehensions with unique option where value is not used"

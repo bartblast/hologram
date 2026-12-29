@@ -4,9 +4,9 @@ defmodule Hologram.Conformance.Elixir.RegexTest do
   @failing [
     {"classes like [[:lower:]] match only ASCII characters on the client, even with the u flag (#1825)",
      [:"doctest module Regex (2)", :"test Unicode"]},
-    {"defines a module, which starts a process, and the client can't do that yet (#2304), and " <>
-       "past that loads the module's code, which it can't do yet either (#2318)",
-     [:"test module attribute"]},
+    {"defines a module, which waits for a message, and a case can't do that until it runs " <>
+       "in its own process (#2996), and past that loads the module's code, which the client " <>
+       "can't do yet either (#2318)", [:"test module attribute"]},
     {"evaluates code, which the client can't do yet (#2330), and the code defines a module, " <>
        "which it can't do yet either (#2318)", [:"test module attribute in match context"]}
   ]

@@ -34,6 +34,8 @@ defmodule Hologram.Regex.Parser do
               lookbehind_count: 0,
               newline: :lf,
               no_auto_capture: false,
+              recursion_names: [],
+              recursion_word?: false,
               ucp: false,
               unicode: false
 
@@ -47,6 +49,8 @@ defmodule Hologram.Regex.Parser do
             lookbehind_count: non_neg_integer,
             newline: :any | :anycrlf | :cr | :crlf | :lf | :nul,
             no_auto_capture: boolean,
+            recursion_names: [String.t()],
+            recursion_word?: boolean,
             ucp: boolean,
             unicode: boolean
           }
@@ -64,6 +68,8 @@ defmodule Hologram.Regex.Parser do
     "negative_lookbehind" => {:lookaround, "behind", true, true},
     "nla" => {:lookaround, "ahead", true, true},
     "nlb" => {:lookaround, "behind", true, true},
+    "non_atomic_positive_lookahead" => {:lookaround, "ahead", false, false},
+    "non_atomic_positive_lookbehind" => {:lookaround, "behind", false, false},
     "pla" => {:lookaround, "ahead", false, true},
     "plb" => {:lookaround, "behind", false, true},
     "positive_lookahead" => {:lookaround, "ahead", false, true},
@@ -202,7 +208,10 @@ defmodule Hologram.Regex.Parser do
         unicode: unicode?
       }
 
-      {parsed_ast, end_state} = parse_pattern(chars, state)
+      {pattern_ast, end_state} = parse_pattern(chars, state)
+
+      # Comes before every pass, since none of them knows the {:recursion_word, word} condition
+      parsed_ast = put_recursion_conditions(pattern_ast, end_state)
 
       ast =
         if end_state.lookbehind_count > 0,
@@ -256,6 +265,12 @@ defmodule Hologram.Regex.Parser do
   defp put_minimum_length(ast, opts, torn_starts?, state) do
     if torn_starts? or state.has_reference,
       do: MinimumLength.put(ast, opts, %{torn_starts?: torn_starts?, unicode: state.unicode}),
+      else: ast
+  end
+
+  defp put_recursion_conditions(ast, state) do
+    if state.recursion_word?,
+      do: resolve_recursion_words(ast, state.recursion_names),
       else: ast
   end
 
@@ -449,14 +464,15 @@ defmodule Hologram.Regex.Parser do
   end
 
   # Parses the condition of a conditional group, with the chars past the condition's (.
-  defp parse_condition([?? | rest], state) do
-    case parse_in_option_scope(state, &parse_group_extension(rest, &1)) do
-      {{:lookaround, _direction, _negated?, _atomic?, _content, _lengths} = assertion, rest,
-       state} ->
-        {{:assertion_condition, assertion}, rest, state}
-
-      _other ->
-        unsupported()
+  # An assertion's parentheses are the condition's own. When they start a comment, the assertion
+  # comes later, after everything PCRE2 ignores between items.
+  defp parse_condition([char | _rest] = chars, state) when char in [??, ?*] do
+    with [?( | rest] <- skip_ignored([?( | chars], state),
+         {{:lookaround, _direction, _negated?, _atomic?, _content, _lengths} = assertion, rest,
+          state} <- parse_group(rest, state) do
+      {{:assertion_condition, assertion}, rest, state}
+    else
+      _other -> unsupported()
     end
   end
 
@@ -467,10 +483,20 @@ defmodule Hologram.Regex.Parser do
     {{:group_condition, nil, name}, require_group_close(rest), state}
   end
 
+  defp parse_condition([?R, ?& | rest], state) do
+    {name, rest} = parse_subpattern_name(rest, state, ?))
+    {{:recursion_condition, nil, name}, rest, state}
+  end
+
+  # Not a group's name, even when a group has it
+  defp parse_condition([?V, ?E, ?R, ?S, ?I, ?O, ?N, char | rest], state) when char != ?) do
+    parse_version_condition([char | rest], state)
+  end
+
   defp parse_condition(chars, state) do
     case try_parse_group_number(chars, state) do
       nil ->
-        {word, rest} = Enum.split_while(chars, &word_char?/1)
+        {word, rest} = parse_subpattern_name(chars, state, ?))
         parse_word_condition(word, rest, state)
 
       {number, rest} ->
@@ -919,7 +945,12 @@ defmodule Hologram.Regex.Parser do
   # Parses a named capturing group, with the chars at the name start.
   defp parse_named_group(chars, state, terminator) do
     {name, rest} = parse_subpattern_name(chars, state, terminator)
-    parse_capturing_group(rest, state, name)
+
+    # Only these can be the name that an R or R<digits> condition tests
+    names =
+      if recursion_word?(name), do: [name | state.recursion_names], else: state.recursion_names
+
+    parse_capturing_group(rest, %{state | recursion_names: names}, name)
   end
 
   defp parse_numbered_subroutine(chars, state) do
@@ -1078,40 +1109,16 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_version_condition(_chars, _state), do: unsupported()
 
-  # Parses a bare-word condition: DEFINE, an R recursion form, a VERSION check or a group name,
-  # with the word's chars and the chars past it. Words are ASCII, like in the client's parser.
-  defp parse_word_condition(~c"DEFINE", [?) | rest], state) do
-    {{:define_condition}, rest, state}
+  # Parses the bare word of a condition: DEFINE, R with an optional number, or a group name, with the
+  # chars past it. R and R<digits> are a recursion test, unless the pattern has a group with that name,
+  # which can come later, so resolve_recursion_words/2 settles them.
+  defp parse_word_condition("DEFINE", chars, state), do: {{:define_condition}, chars, state}
+
+  defp parse_word_condition(word, chars, state) do
+    if recursion_word?(word),
+      do: {{:recursion_word, word}, chars, %{state | recursion_word?: true}},
+      else: {{:group_condition, nil, word}, chars, state}
   end
-
-  defp parse_word_condition(~c"R", [?) | rest], state) do
-    {{:recursion_condition, nil, nil}, rest, state}
-  end
-
-  defp parse_word_condition(~c"R", [?& | rest], state) do
-    {name, rest} = parse_subpattern_name(rest, state, ?))
-    {{:recursion_condition, nil, name}, rest, state}
-  end
-
-  defp parse_word_condition(~c"VERSION", [char | _rest] = chars, state) when char in [?>, ?=] do
-    parse_version_condition(chars, state)
-  end
-
-  defp parse_word_condition([], _chars, _state), do: unsupported()
-
-  defp parse_word_condition([?R | digits] = word, [?) | rest], state) when digits != [] do
-    if Enum.all?(digits, &digit?/1) do
-      {{:recursion_condition, List.to_integer(digits), nil}, rest, state}
-    else
-      {{:group_condition, nil, List.to_string(word)}, rest, state}
-    end
-  end
-
-  defp parse_word_condition(word, [?) | rest], state) do
-    {{:group_condition, nil, List.to_string(word)}, rest, state}
-  end
-
-  defp parse_word_condition(_word, _chars, _state), do: unsupported()
 
   # Applies the parse-affecting inline option letters to the state. The i, m, s and U options only
   # affect matching and are handled by the engines from the tree.
@@ -1499,10 +1506,37 @@ defmodule Hologram.Regex.Parser do
 
   defp octal_digit?(char), do: char in ?0..?7
 
+  defp recursion_word?(word), do: word =~ ~r/\AR[0-9]*\z/
+
   # Resolves a relative group number against the groups opened so far.
   defp relative_group_number(?-, offset, state), do: state.group_count + 1 - offset
 
   defp relative_group_number(?+, offset, state), do: state.group_count + offset
+
+  # Turns each {:recursion_word, word} condition in the given tree into a test of the group with that
+  # name, when the pattern has one, or into a recursion test.
+  defp resolve_recursion_words({:recursion_word, "R" <> digits = word}, names) do
+    if word in names do
+      {:group_condition, nil, word}
+    else
+      # Like in PCRE2, zero stands for any recursion
+      number = String.to_integer("0" <> digits)
+      {:recursion_condition, if(number > 0, do: number), nil}
+    end
+  end
+
+  defp resolve_recursion_words(node, names) when is_tuple(node) do
+    node
+    |> Tuple.to_list()
+    |> resolve_recursion_words(names)
+    |> List.to_tuple()
+  end
+
+  defp resolve_recursion_words(nodes, names) when is_list(nodes) do
+    Enum.map(nodes, &resolve_recursion_words(&1, names))
+  end
+
+  defp resolve_recursion_words(value, _names), do: value
 
   defp skip_spaces_and_tabs([char | rest]) when char in [?\s, ?\t], do: skip_spaces_and_tabs(rest)
 

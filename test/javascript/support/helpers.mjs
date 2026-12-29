@@ -23,6 +23,7 @@ import Interpreter from "../../../assets/js/interpreter.mjs";
 import PageSnapshots from "../../../assets/js/page_snapshots.mjs";
 import RegexParseError from "../../../assets/js/erts/regex/regex_parse_error.mjs";
 import RegexParser from "../../../assets/js/erts/regex/regex_parser.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptEvaluator from "../../../assets/js/script_evaluator.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -340,6 +341,32 @@ export function assertRegexParseError(source, message, position, opts = {}) {
   assert.instanceOf(error, RegexParseError);
   assert.equal(error.message, message);
   assert.equal(error.position, position);
+}
+
+// Asserts that the write, which names itself verb in its errors, is refused in a spawned process and
+// adds nothing to the open batch, that the same write goes to that batch in the root process, and
+// that a process is refused the same way with no batch open.
+export function assertWriteRefusedInProcess(callable, verb) {
+  const message = `${verb} was called in a spawned process - only an action's own code can write, not a process it spawned`;
+
+  const assertRefused = () =>
+    assertBoxedError(
+      () => runInProcess(callable),
+      "Hologram.MisuseError",
+      message,
+    );
+
+  const {writes} = Batches.current();
+  const before = [...writes];
+
+  assertRefused();
+  assert.deepStrictEqual(writes, before);
+
+  callable();
+  assert.isAbove(writes.length, before.length);
+
+  Batches.reset();
+  assertRefused();
 }
 
 // An anonymous function whose body waits without setting a timer, for tests
@@ -992,6 +1019,38 @@ export function resetNodeTable() {
   ERTS.nativeObjectRegistry.clear();
   ERTS.promiseRegistry.clear();
   ERTS.regexPatternRegistry.clear();
+}
+
+// Calls the function in a spawned process, and returns what it returned or throws what it threw.
+export function runInProcess(callable) {
+  const previousScheduler = ERTS.scheduler;
+  let outcome = null;
+
+  Scheduler.reset();
+  ERTS.scheduler = Scheduler;
+
+  try {
+    Scheduler.spawn((stack) => {
+      try {
+        outcome = {result: callable()};
+      } catch (error) {
+        outcome = {error};
+      }
+
+      return stack.pop();
+    }, []);
+
+    Scheduler.run();
+  } finally {
+    Scheduler.reset();
+    ERTS.scheduler = previousScheduler;
+  }
+
+  if ("error" in outcome) {
+    throw outcome.error;
+  }
+
+  return outcome.result;
 }
 
 // Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.

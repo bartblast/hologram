@@ -62,7 +62,7 @@ defmodule Hologram.Compiler.Bytecode.FileErrorsTest do
   end
 
   # The BEAM waits, but a function that a port calls can't.
-  # TODO: in #2304, expect the result of the BEAM.
+  # TODO: in #2995, expect the result of the BEAM.
   test "file:format_error/1 with a module whose format_error/1 waits for a message", %{
     binary: binary,
     opts: opts,

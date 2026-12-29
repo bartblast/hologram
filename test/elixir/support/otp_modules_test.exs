@@ -7,11 +7,6 @@ defmodule Hologram.Test.OtpModulesTest do
 
   alias Hologram.Compiler.CallGraph
 
-  setup do
-    on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-    Application.put_env(:hologram, :pausable_execution, true)
-  end
-
   describe "reached_mfas/2" do
     test "gives the functions of Erlang modules, hand-ported ones included" do
       mfas = reached_mfas([{:queue, :peek, 1}])
@@ -107,6 +102,7 @@ defmodule Hologram.Test.OtpModulesTest do
     end
 
     test "raises when pausable execution is off" do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
       Application.put_env(:hologram, :pausable_execution, false)
 
       assert_raise ArgumentError, "pausable execution is off", fn ->

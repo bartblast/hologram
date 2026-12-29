@@ -832,17 +832,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
              ]
     end
 
-    test "compiled funs passed to hand-written functions", %{tmp_dir: tmp_dir} do
+    test "a compiled fun passed to a hand-written function", %{tmp_dir: tmp_dir} do
       source = """
       -module(funs_test_lists).
-      -export([map/2, fold/2]).
-      map(K, L) -> lists:map(fun(X) -> {K, X} end, L).
+      -export([fold/2]).
       fold(K, L) -> lists:foldr(fun(X, Acc) -> [{K, X} | Acc] end, [], L).
       """
 
       assert_keys(compile_erlang(source), [:make_fun3])
 
-      assert_runs_like_beam(source, [{:map, [:k, [1, 2, 3]]}, {:fold, [:k, [1, 2]]}], tmp_dir)
+      assert_runs_like_beam(source, [{:fold, [:k, [1, 2, 3]]}], tmp_dir)
     end
 
     test "an error of a compiled fun goes through the hand-written function that called it",
@@ -852,7 +851,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       -export([caught/1, uncaught/1]).
       caught(L) -> K = {k, L}, R = try map(L) catch C:E -> {C, E} end, {K, R, map([1])}.
       uncaught(L) -> [map(L)].
-      map(L) -> lists:map(fun(X) -> check(X) end, L).
+      map(L) -> lists:foldr(fun(X, Acc) -> [check(X) | Acc] end, [], L).
       check(X) when X > 2 -> throw({big, X});
       check(0) -> erlang:error(zero);
       check(X) -> X * 2.
@@ -875,7 +874,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       -module(funs_test_lists_nested).
       -export([f/2]).
       f(K, Ls) ->
-          lists:map(fun(L) -> {K, lists:foldr(fun(X, Acc) -> [{L, pair(X)} | Acc] end, [], L)} end, Ls).
+          lists:foldr(fun(L, Acc) -> [{K, pairs(L)} | Acc] end, [], Ls).
+      pairs(L) -> lists:foldr(fun(X, Acc) -> [{L, pair(X)} | Acc] end, [], L).
       pair(X) -> {X, X}.
       """
 
@@ -887,10 +887,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       source = """
       -module(funs_test_lists_process).
       -export([self/1, dictionary/1]).
-      self(L) -> Self = self(), lists:map(fun(X) -> {X, self() =:= Self} end, L).
+      self(L) -> Self = self(), lists:foldr(fun(X, Acc) -> [{X, self() =:= Self} | Acc] end, [], L).
       dictionary(L) ->
           put(sum, 10),
-          Olds = lists:map(fun(X) -> put(sum, get(sum) + X) end, L),
+          Olds = lists:foldr(fun(X, Acc) -> [put(sum, get(sum) + X) | Acc] end, [], L),
           {Olds, get(sum)}.
       """
 
