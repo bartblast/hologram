@@ -41,9 +41,11 @@ defmodule Hologram.Sync.Dispatcher do
   @default_poll_interval_ms :timer.seconds(5)
 
   # How soon a round waiting for a save looks again. A save that rolls back or loses its connection
-  # announces nothing, so without a look the limit would wait for the poll. Measured with the
-  # limit worked out this often beside 50 busy writers, its cost is within what saves pay for their
-  # serials (see the cost check in #1784).
+  # announces nothing, so without a look the limit would wait for the poll. Beside 50 busy
+  # writers, whose saves wake the dispatcher too, a node ran about 125 rounds a second at about 1 ms
+  # of Postgres CPU time each, some 12% of a core. With that, saves cost more than the 5% #1784
+  # allows for the numbers (see the save_cost results in benchmarks/sync/README.md). #3144 covers a
+  # cheaper and less frequent check.
   @default_recheck_interval_ms 10
 
   # How soon a round looks again while the published limit is unchecked, as right after the server
