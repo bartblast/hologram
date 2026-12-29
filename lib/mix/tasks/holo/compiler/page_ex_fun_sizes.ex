@@ -27,17 +27,16 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Compiler.DynamicCallGate
   alias Hologram.Reflection
 
   @requirements ["app.config"]
 
   @doc false
-  @impl Mix.Task
-  def run([page_module_name]) do
-    page_module = String.to_existing_atom("Elixir." <> page_module_name)
-    ir_plt = PLT.start()
-
-    {call_graph, gate} = Compiler.build_bundle_pages_graph!(ir_plt)
+  # Prints the sizes of the given page's functions, listed on the graph and with the gate that
+  # Hologram.Compiler.build_bundle_pages_graph!/1 returns.
+  @spec print_sizes(module, CallGraph.t(), DynamicCallGate.t()) :: :ok
+  def print_sizes(page_module, call_graph, gate) do
     graph = CallGraph.get_graph(call_graph)
     analyses = PLT.start()
 
@@ -55,6 +54,15 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
     |> IO.inspect(limit: :infinity)
 
     :ok
+  end
+
+  @doc false
+  @impl Mix.Task
+  def run([page_module_name]) do
+    page_module = String.to_existing_atom("Elixir." <> page_module_name)
+    {call_graph, gate} = Compiler.build_bundle_pages_graph!(PLT.start())
+
+    print_sizes(page_module, call_graph, gate)
   end
 
   # Each module's BEAM file is read once. The module's other functions are given as ones another bundle
