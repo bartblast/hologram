@@ -277,8 +277,9 @@ jobs:
       # --partitions deals out whole files, so it can't split the module itself. Every tier
       # splits it by tag instead, into the kept compile state tests (tagged :kept_compile_state)
       # with the data layer tests (tagged :data_layer), and the rest. Each part pays for
-      # its own setup_all compile. A part takes about 6 to 14 minutes: the kept compile state
-      # tests 6 to 10 and the other tests 12 to 14, with Windows the slowest tier for both.
+      # its own setup_all compile. In the one CI run measured, a part took 11 to 23 minutes:
+      # the kept compile state and data layer tests 11 to 18, with Windows the slowest tier, and
+      # the other tests 16 to 23, with Ubuntu on Elixir 1.20.5 and OTP 28.5 the slowest.
       #
       # A part's time follows the number of full builds its tests make, not the number of tests.
       # When a part becomes much slower than the other jobs of a run, first look for tests that
