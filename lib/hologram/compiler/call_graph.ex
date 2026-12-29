@@ -1208,7 +1208,8 @@ defmodule Hologram.Compiler.CallGraph do
       {:erlang, :error, 1},
       {:erlang, :float_to_binary, 2},
       {:lists, :keyfind, 3},
-      {:lists, :sort, 1}
+      {:lists, :sort, 1},
+      {:persistent_term, :get, 2}
     ],
     interpreter_class: [
       # Interpreter.raiseMisuseError raises this by name, for the reason given at

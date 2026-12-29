@@ -1,5 +1,5 @@
 defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
-  use Hologram.Test.BasicCase, async: true
+  use Hologram.Test.BasicCase, async: true, group: :default_inspect_fun
 
   import Hologram.Test.Differential
 
@@ -59,8 +59,38 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
         BytecodeRunner.compile_erlang(
           """
           -module(hologram_inspect_caller).
-          -export([color_doc/3, impl/3, inspect/2, run/2, to_doc/2, to_doc_with_opts/2, twice/3]).
+          -export([color_doc/3, custom/4, default/2, impl/3, inspect/2, run/2, to_doc/2, to_doc_with_opts/2, twice/3]).
           color_doc(Doc, Key, Opts) -> 'Elixir.Inspect.Algebra':color_doc(Doc, Key, Opts).
+          custom(Function, Name, Term, Opts) ->
+            Fun = fun(Item, ItemOpts) -> custom_doc(Name, Item, ItemOpts) end,
+            case Function of
+              inspect -> run(Term, [{inspect_fun, Fun} | Opts]);
+              to_doc -> to_doc(Term, Opts\#{inspect_fun := Fun});
+              to_doc_with_opts ->
+                {Doc, OptsLeft} = to_doc_with_opts(Term, Opts\#{inspect_fun := Fun}),
+                {Doc, OptsLeft\#{inspect_fun := nil}}
+            end.
+          custom_doc(change_opts, 255, Opts) -> {<<"hex">>, Opts\#{base := hex}};
+          custom_doc(change_opts, 1, Opts) -> {<<"limit">>, Opts\#{limit := 2}};
+          custom_doc(change_opts, a, Opts) ->
+            {<<"default">>, Opts\#{inspect_fun := fun 'Elixir.Inspect':inspect/2}};
+          custom_doc(mark, Term, Opts) when is_integer(Term); is_atom(Term) ->
+            [<<"<">>, 'Elixir.Inspect.Algebra':to_doc(Term, Opts\#{inspect_fun := fun 'Elixir.Inspect':inspect/2}) | <<">">>];
+          custom_doc(no_doc, 255, _Opts) -> {no_doc};
+          custom_doc(raise_for_structs, \#{'__struct__' := _}, _Opts) -> erlang:error(badarith);
+          custom_doc(raise, 255, _Opts) -> erlang:error(badarith);
+          custom_doc(replace_structs, \#{'__struct__' := Module}, _Opts) when is_atom(Module) ->
+            <<"struct">>;
+          custom_doc(_Name, Term, Opts) -> 'Elixir.Inspect':inspect(Term, Opts).
+          default(Term, Opts) ->
+            Fun = fun
+              (inspect_fun_test, _ItemOpts) -> <<"marked">>;
+              (Item, ItemOpts) -> 'Elixir.Inspect':inspect(Item, ItemOpts)
+            end,
+            'Elixir.Inspect.Opts':default_inspect_fun(Fun),
+            try run(Term, Opts)
+            after 'Elixir.Inspect.Opts':default_inspect_fun(fun 'Elixir.Inspect':inspect/2)
+            end.
           impl(Impl, Term, Opts) -> without_frames(fun() -> Impl:inspect(Term, Opts) end).
           inspect(Term, Opts) -> without_frames(fun() -> 'Elixir.Inspect':inspect(Term, Opts) end).
           run(Term, Opts) -> without_frames(fun() -> 'Elixir.Kernel':inspect(Term, Opts) end).
@@ -673,6 +703,63 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
       },
       context
     )
+  end
+
+  test "inspect_fun", context do
+    names = [:change_opts, :mark, :no_doc, :pass, :raise, :raise_for_structs, :replace_structs]
+
+    opts_list = [
+      [],
+      [base: :hex, limit: 3],
+      [limit: 0],
+      [limit: 1],
+      [limit: :infinity],
+      [pretty: true, width: 10],
+      [safe: false],
+      [structs: false]
+    ]
+
+    nested =
+      for struct <- structs() ++ queries(), do: [1, struct, {struct, 255}, %{a: struct}, 2, 3]
+
+    terms = built_in_terms() ++ ranges() ++ queries() ++ structs() ++ struct_maps() ++ nested
+
+    calls =
+      for name <- names, term <- terms, opts <- opts_list do
+        [:inspect, name, term, opts ++ @sorted_maps]
+      end
+
+    assert_calls_run_like_beam(%{{:custom, 4} => calls}, context)
+  end
+
+  test "inspect_fun, Inspect.Algebra.to_doc/2 and to_doc_with_opts/2", context do
+    calls =
+      for function <- [:to_doc, :to_doc_with_opts],
+          name <- [:change_opts, :mark, :no_doc, :raise],
+          term <- built_in_terms() ++ structs(),
+          opts <- impl_opts(),
+          do: [function, name, term, opts]
+
+    assert_calls_run_like_beam(%{{:custom, 4} => calls}, context)
+  end
+
+  # Tests of other modules run at the same time, but only the ones in this module's group print the atom the
+  # function changes.
+  test "Inspect.Opts.default_inspect_fun/1", context do
+    marked = :inspect_fun_test
+
+    calls =
+      for term <- [
+            marked,
+            [1, marked],
+            %{marked => 1..2},
+            %Module5{b: marked},
+            %Module8{a: marked}
+          ],
+          opts <- [[], [limit: 1], [structs: false]],
+          do: [term, opts ++ @sorted_maps]
+
+    assert_calls_run_like_beam(%{{:default, 2} => calls}, context)
   end
 
   test "Inspect.Algebra.color_doc/3 without colors", context do

@@ -38,6 +38,7 @@ import {UNICODE_LITERALS} from "./support/unicode_runs.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../assets/js/erts.mjs";
+import Elixir_Inspect_Hologram_Query from "../../assets/js/elixir/inspect/hologram/query.mjs";
 import Elixir_IO from "../../assets/js/elixir/io.mjs";
 import Erlang from "../../assets/js/erlang/erlang.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
@@ -142,6 +143,7 @@ const INSPECT_FIXTURE = {
 
       return Erlang["raise/3"](kind, reason, Type.list());
     },
+    "Hologram.Query": Elixir_Inspect_Hologram_Query["inspect/2"],
     "MyApp.NotLoaded": null,
   },
   structFields: {
@@ -10484,6 +10486,474 @@ describe("Interpreter", () => {
 
           assert.strictEqual(caught, thrown);
         }
+      });
+    });
+
+    describe("inspect_fun option", () => {
+      const raise = () => Interpreter.raiseError("RuntimeError", "a");
+
+      const struct4 = module4Fixture(Type.integer(1));
+
+      // An inspect_fun that calls the given JS function, and passes the terms it returns null for on to
+      // Inspect.inspect/2.
+      const buildFun = (callback) =>
+        Type.compiledFunction(
+          Type.atom("my_module"),
+          "-my_fun/0-fun-0-",
+          2,
+          0,
+          12345,
+          [],
+          (term, opts) =>
+            callback(term, opts) ??
+            globalThis.Elixir_Inspect["inspect/2"](term, opts),
+        );
+
+      const isStructOf = (term, type) => Type.isStruct(term, type);
+
+      const markInteger = (term) =>
+        Type.isInteger(term) ? Type.bitstring(`<${term}>`) : null;
+
+      const markingFun = buildFun(markInteger);
+
+      // The keys are sorted, as their order on the server depends on the VM
+      const inspectWith = (term, inspectFun, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList([
+            ...Object.entries({inspect_fun: inspectFun, ...opts}).map(
+              ([name, value]) => [Type.atom(name), value],
+            ),
+            [
+              Type.atom("custom_options"),
+              Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+            ],
+          ]),
+        );
+
+      it("gets every nested term", () => {
+        const term = Type.list([
+          Type.integer(1),
+          Type.tuple([
+            Type.integer(2),
+            Type.map([
+              [Type.integer(3), Type.range(1, 2, 1)],
+              [
+                Type.atom("a"),
+                Type.keywordList([[Type.atom("b"), Type.integer(4)]]),
+              ],
+            ]),
+          ]),
+          Type.bitstring("a"),
+          module4Fixture(Type.improperList([Type.integer(5), Type.integer(6)])),
+        ]);
+
+        assert.equal(
+          inspectWith(term, markingFun),
+          '[<1>, {<2>, %{<3> => <1>..<2>, :a => [b: <4>]}}, "a", #Module4<[<5> | <6>]>]',
+        );
+      });
+
+      it("gets structs", () => {
+        const fun = buildFun((term) => {
+          if (isStructOf(term, MODULE_4)) return Type.bitstring("hidden");
+          if (isStructOf(term, "Hologram.Query"))
+            return Type.bitstring("query");
+
+          return null;
+        });
+
+        const term = Type.list([
+          struct4,
+          module3Fixture(Type.integer(1), module4Fixture()),
+          filteredQueryFixture(),
+        ]);
+
+        assert.equal(
+          inspectWith(term, fun),
+          `[hidden, %${MODULE_3}{b: 1, a: hidden}, query]`,
+        );
+      });
+
+      it("gets the values of a query", () => {
+        assert.equal(
+          inspectWith(filteredQueryFixture(), markingFun),
+          "%Hologram.Query{entity: MyApp.Task, filter: [{:priority, :in, [<255>]}], take: <20>}",
+        );
+      });
+
+      it("with limit, pretty and width", () => {
+        const term = Type.list([
+          Type.integer(1),
+          Type.tuple([Type.integer(2), Type.integer(3)]),
+          module4Fixture(Type.list([Type.integer(4), Type.integer(5)])),
+          Type.integer(6),
+        ]);
+
+        assert.equal(
+          inspectWith(term, markingFun, {limit: Type.integer(4)}),
+          "[<1>, {<2>, <3>}, ...]",
+        );
+
+        assert.equal(
+          inspectWith(term, markingFun, {
+            pretty: Type.boolean(true),
+            width: Type.integer(20),
+          }),
+          "[\n  <1>,\n  {<2>, <3>},\n  #Module4<[<4>,\n   <5>]>,\n  <6>\n]",
+        );
+      });
+
+      it("gives back options for what comes next", () => {
+        const changes = {
+          default: [
+            "inspect_fun",
+            Interpreter.buildFunctionCapture(
+              Type.alias("Inspect"),
+              Type.atom("inspect"),
+              2,
+            ),
+          ],
+          hex: ["base", Type.atom("hex")],
+          limit: ["limit", Type.integer(1)],
+        };
+
+        const fun = buildFun((term, opts) => {
+          if (!Type.isAtom(term)) return null;
+
+          const name = Type.atomToString(term);
+          const change = changes[name];
+
+          return change
+            ? Type.tuple([
+                Type.bitstring(name),
+                Type.mapPut(opts, Type.atom(change[0]), change[1]),
+              ])
+            : Type.bitstring(`<${name}>`);
+        });
+
+        const int255 = Type.integer(255);
+
+        assert.equal(
+          inspectWith(
+            Type.list([
+              int255,
+              Type.atom("hex"),
+              Type.tuple([int255]),
+              Type.atom("a"),
+              Type.atom("default"),
+              Type.atom("a"),
+              int255,
+            ]),
+            fun,
+          ),
+          "[255, hex, {0xFF}, <a>, default, :a, 0xFF]",
+        );
+
+        assert.equal(
+          inspectWith(
+            Type.list([
+              Type.integer(1),
+              Type.atom("limit"),
+              Type.integer(2),
+              Type.integer(3),
+            ]),
+            fun,
+          ),
+          "[1, limit, 2, ...]",
+        );
+      });
+
+      it("with structs: false", () => {
+        assert.equal(
+          inspectWith(Type.list([struct4]), markingFun, {
+            structs: Type.boolean(false),
+          }),
+          `[%{__struct__: ${MODULE_4}, value: <1>}]`,
+        );
+      });
+
+      it("lets through what it raises for a term that isn't a struct", () => {
+        assertBoxedError(
+          () => inspectWith(Type.list([Type.integer(1)]), buildFun(raise)),
+          "RuntimeError",
+          "a",
+        );
+      });
+
+      it("prints the error it raises for a struct with the default function", () => {
+        const fun = buildFun((term) =>
+          isStructOf(term, MODULE_4) ? raise() : markInteger(term),
+        );
+
+        assert.equal(
+          inspectWith(Type.list([struct4, Type.integer(2)]), fun, {
+            width: Type.integer(200),
+          }),
+          `[#Inspect.Error<\n    got RuntimeError with message:\n\n      """\n      a\n      """\n\n  while inspecting:\n\n      %{__struct__: ${MODULE_4}, value: 1}\n>, <2>]`,
+        );
+
+        try {
+          inspectWith(module4Fixture(), fun, {safe: Type.boolean(false)});
+          assert.fail("nothing was raised");
+        } catch (error) {
+          assert.isTrue(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            isStructOf(Interpreter.catchError(error).value, "Inspect.Error"),
+          );
+        }
+      });
+
+      it("raises BadFunctionError if it isn't a function", () => {
+        assertBoxedError(
+          () => inspectWith(Type.integer(1), Type.atom("abc")),
+          "BadFunctionError",
+          "expected a function, got: :abc",
+        );
+      });
+
+      it("calls another function of Inspect with two params", () => {
+        const fun = Interpreter.buildFunctionCapture(
+          Type.alias("Inspect"),
+          Type.atom("nope"),
+          2,
+        );
+
+        // A missing function of a build's module does the same
+        globalThis.Elixir_Inspect["nope/2"] = (...args) =>
+          Interpreter.raiseUndefinedFunctionError(
+            Type.alias("Inspect"),
+            "nope",
+            args,
+          );
+
+        try {
+          assertBoxedError(
+            () => inspectWith(Type.integer(1), fun),
+            "UndefinedFunctionError",
+            "function Inspect.nope/2 is undefined or private",
+          );
+        } finally {
+          delete globalThis.Elixir_Inspect["nope/2"];
+        }
+      });
+
+      const withDefaultFun = (defaultFun, fun) => {
+        const key = Type.tuple([
+          Type.alias("Inspect.Opts"),
+          Type.atom("inspect_fun"),
+        ]);
+
+        Erlang_Persistent_Term["put/2"](key, defaultFun);
+
+        try {
+          fun();
+        } finally {
+          Erlang_Persistent_Term["erase/1"](key);
+        }
+      };
+
+      it("defaults to the function set with Inspect.Opts.default_inspect_fun/1", () => {
+        const marked = Type.atom("inspect_fun_test");
+
+        const defaultFun = buildFun((term) =>
+          Interpreter.isStrictlyEqual(term, marked)
+            ? Type.bitstring("marked")
+            : null,
+        );
+
+        const protocolFun = Interpreter.buildFunctionCapture(
+          Type.alias("Inspect"),
+          Type.atom("inspect"),
+          2,
+        );
+
+        const term = Type.list([Type.integer(1), marked]);
+
+        withDefaultFun(defaultFun, () => {
+          assert.equal(Interpreter.inspect(term), "[1, marked]");
+          assert.equal(
+            inspectWith(term, protocolFun),
+            "[1, :inspect_fun_test]",
+          );
+
+          const fun = buildFun((term) =>
+            isStructOf(term, MODULE_4) ? raise() : null,
+          );
+
+          assert.include(
+            inspectWith(module4Fixture(marked), fun),
+            "value: marked",
+          );
+        });
+      });
+
+      it("raises what the default function raises", () => {
+        const defaultFun = buildFun((term) =>
+          Interpreter.isStrictlyEqual(term, Type.atom("inspect_fun_test"))
+            ? raise()
+            : null,
+        );
+
+        withDefaultFun(defaultFun, () =>
+          assertBoxedError(
+            () =>
+              Interpreter.inspect(
+                Type.list([Type.integer(1), Type.atom("inspect_fun_test")]),
+              ),
+            "RuntimeError",
+            "a",
+          ),
+        );
+      });
+
+      // On the client only, as on the server the function would break the tests that run at the same time.
+      // The report of the error prints terms too, so it can't use the function, which would raise again.
+      it("raises what a default function that raises for every term raises", () => {
+        const term = Type.list([Type.integer(1)]);
+        let callCount = 0;
+
+        const catchWithDefaultFun = (raiseInFun) => {
+          const defaultFun = buildFun(() => {
+            ++callCount;
+            return raiseInFun();
+          });
+
+          let error;
+
+          withDefaultFun(defaultFun, () => {
+            try {
+              Interpreter.inspect(term);
+            } catch (thrown) {
+              error = thrown;
+            }
+          });
+
+          return error;
+        };
+
+        const raisedError = catchWithDefaultFun(raise);
+
+        assert.isTrue(HologramBoxedError.isError(raisedError));
+        assert.isTrue(isStructOf(raisedError.struct, "RuntimeError"));
+        assert.include(raisedError.message, '%RuntimeError{message: "a"}');
+
+        const thrownError = catchWithDefaultFun(() => Erlang["throw/1"](term));
+
+        assert.isTrue(HologramBoxedError.is(thrownError));
+        assert.deepEqual(thrownError.kind, Type.atom("throw"));
+        assert.include(thrownError.message, "[1]");
+
+        assert.isBelow(callCount, 20);
+      });
+
+      // On the client only
+      it("doesn't get a value that isn't a term", () => {
+        const callback = sinon.fake.returns(null);
+
+        assert.equal(
+          inspectWith(Type.list([{a: 1}]), buildFun(callback)),
+          '[{"a":1}]',
+        );
+
+        sinon.assert.calledOnce(callback);
+      });
+
+      // On the client only
+      it("a struct whose implementation the client doesn't have is printed as a map if the function doesn't print it", () => {
+        const term = Type.struct("MyApp.NotLoaded", [
+          [Type.atom("a"), Type.integer(1)],
+        ]);
+
+        assert.equal(
+          inspectWith(term, markingFun),
+          "%{__struct__: MyApp.NotLoaded, a: <1>}",
+        );
+
+        assert.equal(
+          inspectWith(
+            term,
+            buildFun(() => Type.bitstring("hidden")),
+          ),
+          "hidden",
+        );
+
+        assert.include(
+          inspectWith(term, buildFun(raise)),
+          "got RuntimeError with message",
+        );
+      });
+
+      // On the client only: the server has the implementation of every struct
+      it("shows the error of another missing function than that implementation's inspect/2", () => {
+        const term = Type.struct("MyApp.NotLoaded", [
+          [Type.atom("a"), Type.integer(1)],
+        ]);
+
+        const callMissingFunction = (module, functionName, args) =>
+          buildFun(() =>
+            Interpreter.applySync(
+              Type.alias(module),
+              Type.atom(functionName),
+              Type.list(args),
+            ),
+          );
+
+        for (const [module, functionName, args] of [
+          ["MyApp.Missing", "foo", []],
+          ["MyApp.Missing", "inspect", [term, term]],
+          ["Inspect.MyApp.NotLoaded", "foo", [term, term]],
+          ["Inspect.MyApp.NotLoaded", "inspect", [term]],
+        ]) {
+          const text = inspectWith(
+            term,
+            callMissingFunction(module, functionName, args),
+          );
+
+          assert.include(text, "got UndefinedFunctionError with message");
+          assert.include(text, `${module}.${functionName}/${args.length}`);
+        }
+      });
+
+      // On the client only: the server doesn't run out of the stack
+      describe("JS stack overflow", () => {
+        const nest = (depth, wrap) => {
+          let term = Type.integer(1);
+
+          for (let i = 0; i < depth; ++i) term = wrap(term);
+
+          return term;
+        };
+
+        const assertOverflow = (fun) =>
+          assert.throws(fun, RangeError, "Maximum call stack size exceeded");
+
+        it("lets the error through for deeply nested terms", () => {
+          const wrapInList = (term) => Type.list([term]);
+
+          for (const wrap of [wrapInList, module4Fixture]) {
+            assertOverflow(() =>
+              inspectWith(nest(5_000, wrap), markingFun, {
+                limit: Type.atom("infinity"),
+              }),
+            );
+          }
+        });
+
+        // Printing again at each level would double the time with each one
+        it("lets the error through at once when the function calls inspect without an end", () => {
+          let callCount = 0;
+
+          const fun = buildFun((term) => {
+            // Ends the test when the time doubles
+            if (++callCount > 100_000) throw new Error("too many calls");
+
+            return Type.bitstring(inspectWith(term, fun));
+          });
+
+          assertOverflow(() => inspectWith(Type.integer(1), fun));
+          assertOverflow(() => inspectWith(struct4, fun));
+        });
       });
     });
 

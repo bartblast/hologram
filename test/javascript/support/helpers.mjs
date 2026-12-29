@@ -13,8 +13,12 @@ import ComponentRegistry from "../../../assets/js/component_registry.mjs";
 import Config from "../../../assets/js/config.mjs";
 import DataLayer from "../../../assets/js/data_layer.mjs";
 import Elixir_Inspect_Any from "../../../assets/js/elixir/inspect/any.mjs";
+import Elixir_Inspect_Atom from "../../../assets/js/elixir/inspect/atom.mjs";
+import Elixir_Inspect_BitString from "../../../assets/js/elixir/inspect/bit_string.mjs";
+import Elixir_Inspect_Integer from "../../../assets/js/elixir/inspect/integer.mjs";
 import Elixir_Inspect_List from "../../../assets/js/elixir/inspect/list.mjs";
 import Elixir_Inspect_Map from "../../../assets/js/elixir/inspect/map.mjs";
+import Elixir_Inspect_Tuple from "../../../assets/js/elixir/inspect/tuple.mjs";
 import Elixir_Hologram_Query_Stage from "../../../assets/js/elixir/hologram/query/stage.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -801,9 +805,10 @@ function buildInspectError(arguments_) {
 // Defines the functions of Inspect and the implementations of the given types, and gives the types
 // their field names, as the compiled code of a build does. Returns a function that undoes it. The
 // implementations are JS functions by the type's module, with null for one the client doesn't have. A
-// type that isn't among them falls back to Inspect.Any. Ranges and Inspect.Error always have their names
-// and their implementation. The compiled implementations are compared with Elixir's in
-// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+// type that isn't among them falls back to Inspect.Any. Of the built-in types, atoms, bitstrings,
+// integers, lists, maps and tuples have theirs, which a custom inspect_fun can call. Ranges and
+// Inspect.Error always have their names and their implementation. The compiled implementations are
+// compared with Elixir's in test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
 export function defineInspectFixture({
   implementations = {},
   structFields = {},
@@ -814,9 +819,22 @@ export function defineInspectFixture({
     ...implementations,
   };
 
-  const implFor = (struct) => {
+  const builtInImplementations = {
+    atom: "Atom",
+    bitstring: "BitString",
+    integer: "Integer",
+    list: "List",
+    map: "Map",
+    tuple: "Tuple",
+  };
+
+  const implFor = (term) => {
+    if (!Type.isStruct(term)) {
+      return Type.alias(`Inspect.${builtInImplementations[Type.typeOf(term)]}`);
+    }
+
     const type = Type.capturedModuleName(
-      Type.mapGet(struct, Type.atom("__struct__")),
+      Type.mapGet(term, Type.atom("__struct__")),
     );
 
     return Type.alias(
@@ -828,14 +846,23 @@ export function defineInspectFixture({
     Elixir_Inspect: {
       "impl_for/1": implFor,
       "inspect/2": (term, opts) =>
-        Interpreter.moduleProxy(implFor(term))["inspect/2"](term, opts),
+        Interpreter.applySync(
+          implFor(term),
+          Type.atom("inspect"),
+          Type.list([term, opts]),
+        ),
     },
     Elixir_Inspect_Any,
+    Elixir_Inspect_Atom,
+    Elixir_Inspect_BitString,
     Elixir_Inspect_Error: {"exception/1": buildInspectError},
+    Elixir_Inspect_Integer,
+    Elixir_Inspect_List,
     Elixir_Inspect_Map: {
       ...Elixir_Inspect_Map,
       "inspect_as_struct/4": inspectAsStruct,
     },
+    Elixir_Inspect_Tuple,
   };
 
   for (const [type, implementation] of Object.entries(implementationsByType)) {

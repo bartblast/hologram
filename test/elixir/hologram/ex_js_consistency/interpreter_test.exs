@@ -4,7 +4,7 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
   Each Elixir consistency test has a related unit JavaScript or Elixir feature test.
   Always update both together.
   """
-  use Hologram.Test.BasicCase, async: true
+  use Hologram.Test.BasicCase, async: true, group: :default_inspect_fun
   import ExUnit.CaptureIO
 
   alias Hologram.Query
@@ -62,6 +62,14 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       "\\1  \\2\n>"
     )
   end
+
+  defp inspect_marking_atoms(term, _opts) when is_atom(term), do: "<#{term}>"
+
+  defp inspect_marking_atoms(term, opts), do: Inspect.inspect(term, opts)
+
+  defp inspect_marking_integers(term, _opts) when is_integer(term), do: "<#{term}>"
+
+  defp inspect_marking_integers(term, opts), do: Inspect.inspect(term, opts)
 
   # The call is put in a list, so that it isn't a tail call.
   @char_lists_line __ENV__.line + 2
@@ -1780,6 +1788,146 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
                "[%{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6, kind: :error, nested: nil, reason: 1}, 2]"
 
       assert Process.get(:inspect_trap) == true
+    end
+
+    test "inspect_fun option, gets every nested term" do
+      term = [1, {2, %{3 => 1..2, a: [b: 4]}}, "a", %Module4{value: [5 | 6]}]
+
+      assert Kernel.inspect(term, [inspect_fun: &inspect_marking_integers/2] ++ @sorted_maps) ==
+               ~s'[<1>, {<2>, %{<3> => <1>..<2>, :a => [b: <4>]}}, "a", #Module4<[<5> | <6>]>]'
+    end
+
+    test "inspect_fun option, gets structs" do
+      fun = fn
+        %Module4{}, _opts -> "hidden"
+        %Query{}, _opts -> "query"
+        term, opts -> Inspect.inspect(term, opts)
+      end
+
+      term = [%Module4{value: 1}, %Module3{a: %Module4{}, b: 1}, @filtered_query]
+
+      assert Kernel.inspect(term, inspect_fun: fun) ==
+               "[hidden, %Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3{b: 1, a: hidden}, query]"
+    end
+
+    test "inspect_fun option, gets the values of a query" do
+      assert Kernel.inspect(@filtered_query, inspect_fun: &inspect_marking_integers/2) ==
+               "%Hologram.Query{entity: MyApp.Task, filter: [{:priority, :in, [<255>]}], take: <20>}"
+    end
+
+    test "inspect_fun option, with limit, pretty and width" do
+      term = [1, {2, 3}, %Module4{value: [4, 5]}, 6]
+      opts = [inspect_fun: &inspect_marking_integers/2]
+
+      assert Kernel.inspect(term, [limit: 4] ++ opts) == "[<1>, {<2>, <3>}, ...]"
+
+      assert Kernel.inspect(term, [pretty: true, width: 20] ++ opts) ==
+               "[\n  <1>,\n  {<2>, <3>},\n  #Module4<[<4>,\n   <5>]>,\n  <6>\n]"
+    end
+
+    test "inspect_fun option, gives back options for what comes next" do
+      fun = fn
+        :hex, opts -> {"hex", %{opts | base: :hex}}
+        :default, opts -> {"default", %{opts | inspect_fun: &Inspect.inspect/2}}
+        :limit, opts -> {"limit", %{opts | limit: 1}}
+        term, opts -> inspect_marking_atoms(term, opts)
+      end
+
+      assert Kernel.inspect([255, :hex, {255}, :a, :default, :a, 255], inspect_fun: fun) ==
+               "[255, hex, {0xFF}, <a>, default, :a, 0xFF]"
+
+      assert Kernel.inspect([1, :limit, 2, 3], inspect_fun: fun) == "[1, limit, 2, ...]"
+    end
+
+    test "inspect_fun option, with structs: false" do
+      opts = [inspect_fun: &inspect_marking_integers/2, structs: false] ++ @sorted_maps
+
+      assert Kernel.inspect([%Module4{value: 1}], opts) ==
+               "[%{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module4, value: <1>}]"
+    end
+
+    test "inspect_fun option, lets through what it raises for a term that isn't a struct" do
+      fun = fn _term, _opts -> raise "a" end
+
+      assert_error RuntimeError, "a", fn -> Kernel.inspect([1], inspect_fun: fun) end
+    end
+
+    test "inspect_fun option, prints the error it raises for a struct with the default function" do
+      fun = fn
+        %Module4{}, _opts -> raise "a"
+        term, opts -> inspect_marking_integers(term, opts)
+      end
+
+      opts = [inspect_fun: fun, width: 200] ++ @sorted_maps
+
+      assert inspect_without_stacktrace([%Module4{value: 1}, 2], opts) ==
+               ~s'[#Inspect.Error<\n    got RuntimeError with message:\n\n      """\n      a\n      """\n\n  while inspecting:\n\n      %{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module4, value: 1}\n>, <2>]'
+
+      assert_raise Inspect.Error, fn -> Kernel.inspect(%Module4{}, [safe: false] ++ opts) end
+    end
+
+    test "inspect_fun option, raises BadFunctionError if it isn't a function" do
+      assert_error BadFunctionError, "expected a function, got: :abc", fn ->
+        Kernel.inspect(1, inspect_fun: wrap_term(:abc))
+      end
+    end
+
+    test "inspect_fun option, calls another function of Inspect with two params" do
+      assert_error UndefinedFunctionError,
+                   "function Inspect.nope/2 is undefined or private",
+                   fn ->
+                     Kernel.inspect(1, inspect_fun: Function.capture(Inspect, :nope, 2))
+                   end
+    end
+
+    test "inspect_fun option, defaults to the function set with Inspect.Opts.default_inspect_fun/1" do
+      previous_fun = Inspect.Opts.default_inspect_fun()
+
+      # Tests of other modules run at the same time in the same VM, so only this atom is printed in another way.
+      # The modules that set the default are in one group, which runs them one after another.
+      default_fun = fn
+        :inspect_fun_test, _opts -> "marked"
+        term, opts -> previous_fun.(term, opts)
+      end
+
+      Inspect.Opts.default_inspect_fun(default_fun)
+
+      try do
+        assert Kernel.inspect([1, :inspect_fun_test]) == "[1, marked]"
+
+        assert Kernel.inspect([1, :inspect_fun_test], inspect_fun: &Inspect.inspect/2) ==
+                 "[1, :inspect_fun_test]"
+
+        fun = fn
+          %Module4{}, _opts -> raise "a"
+          term, opts -> Inspect.inspect(term, opts)
+        end
+
+        text = Kernel.inspect(%Module4{value: :inspect_fun_test}, inspect_fun: fun)
+        assert text =~ "value: marked"
+      after
+        Inspect.Opts.default_inspect_fun(previous_fun)
+      end
+    end
+
+    test "inspect_fun option, raises what the default function raises" do
+      previous_fun = Inspect.Opts.default_inspect_fun()
+
+      # Raises only for this atom, for the reason given in the test above
+      default_fun = fn
+        :inspect_fun_test, _opts -> raise "a"
+        term, opts -> previous_fun.(term, opts)
+      end
+
+      Inspect.Opts.default_inspect_fun(default_fun)
+
+      try do
+        assert_error RuntimeError, "a", fn ->
+          Kernel.inspect([1, wrap_term(:inspect_fun_test)])
+        end
+      after
+        Inspect.Opts.default_inspect_fun(previous_fun)
+      end
     end
 
     # The client's message has no arguments

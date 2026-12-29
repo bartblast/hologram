@@ -28,6 +28,7 @@ const DOC_OPTION_NAMES = [
   "char_lists",
   "charlists",
   "custom_options",
+  "inspect_fun",
   "limit",
   "printable_limit",
   "structs",
@@ -107,17 +108,14 @@ export default class Inspector {
       return Inspector.implResultWithoutOpts(term);
     }
 
-    const module = Type.isMap(term)
-      ? Type.mapGet(term, Type.atom("__struct__"))
-      : undefined;
-
-    if (module === undefined || !Type.isAtom(module)) {
+    if (!Inspector.#hasStructModule(term)) {
       Interpreter.raiseFunctionClauseError("Inspect.Any", "inspect", 2, [
         term,
         opts,
       ]);
     }
 
+    const module = Type.mapGet(term, Type.atom("__struct__"));
     const fieldNames = ERTS.structFieldNames(module);
 
     if (fieldNames === null) {
@@ -167,7 +165,7 @@ export default class Inspector {
   static implResult(moduleName, term, opts) {
     const options = Inspector.#implOptions(moduleName, term, opts);
 
-    return Inspector.#boxImplResult(Inspector.#termDoc(term, options));
+    return Inspector.#boxImplResult(Inspector.#termDoc(term, options, true));
   }
 
   // Returns what the Inspect implementation of a type that doesn't read the options gives.
@@ -180,6 +178,12 @@ export default class Inspector {
   // pretty is.
   static inspect(term, opts, followsWidthAlways = false) {
     const options = Inspector.#parseOptions(opts, followsWidthAlways);
+
+    // A custom inspect_fun is called for each nested term, so printing without structs could run out of
+    // the stack too. When the fun calls inspect() itself, each call would print again, and the time would
+    // double with each level. Printing without the fun could show data that it hides. So the RangeError
+    // is let through.
+    if (options.customFun !== null) return Inspector.#termText(term, options);
 
     return Inspector.#printWithinStack((isWithoutStructs) =>
       Inspector.#termText(
@@ -397,8 +401,9 @@ export default class Inspector {
 
   // Runs a generator that builds a document (see #nestedDoc()) and returns its result. The generators
   // of the containers being printed are kept in an array rather than on the JS stack, as terms can
-  // nest deeper than the stack allows.
-  static #buildDoc(rootGenerator) {
+  // nest deeper than the stack allows. A custom inspect_fun can be skipped for the terms the root
+  // generator yields, not for the ones in them.
+  static #buildDoc(rootGenerator, isInspectFunSkipped = false) {
     const generators = [rootGenerator];
     let result;
 
@@ -414,6 +419,19 @@ export default class Inspector {
       }
 
       const {term, limit, options} = value;
+
+      // Structs are left to #mapDoc(), as the ones printed as maps don't go to the fun and the errors of
+      // the others are caught. A value no boxed type describes can't be passed to it.
+      if (
+        options.customFun !== null &&
+        (generators.length > 1 || !isInspectFunSkipped) &&
+        Type.typeOf(term) !== undefined &&
+        !Inspector.#hasStructModule(term)
+      ) {
+        result = Inspector.#inspectFunDoc(term, limit, options);
+        continue;
+      }
+
       const generator = Inspector.#nestedDoc(term, limit, options);
 
       if (generator !== null) {
@@ -514,8 +532,9 @@ export default class Inspector {
   }
 
   // Prints the items until the limit runs out, each with what the ones before it left of the limit and
-  // with the options they gave back, which only a struct's implementation changes. breakMode is the
-  // :break option of Elixir's function. The last item of an improper list is its tail.
+  // with the options they gave back, which only a struct's implementation or a custom inspect_fun
+  // changes. breakMode is the :break option of Elixir's function. The last item of an improper list is
+  // its tail.
   // Based on Inspect.Algebra.container_doc_with_opts/6
   static *#containerDoc(items, limit, options, config) {
     const {left, right, breakMode, itemDoc, isImproper = false} = config;
@@ -615,12 +634,17 @@ export default class Inspector {
     return limit <= 0 ? limit : limit - 1;
   }
 
+  // Based on Inspect.Opts.default_inspect_fun/0
+  // Deps: [:persistent_term.get/2]
   static #defaultInspectFun() {
-    return Interpreter.buildFunctionCapture(
-      Type.alias("Inspect"),
-      Type.atom("inspect"),
-      2,
-    );
+    const protocolFun = Inspector.#protocolInspectFun();
+
+    return HologramBoxedError.isRawForm
+      ? protocolFun
+      : Erlang_Persistent_Term["get/2"](
+          Type.tuple([Type.alias("Inspect.Opts"), Type.atom("inspect_fun")]),
+          protocolFun,
+        );
   }
 
   // Spells a byte that isn't a part of a valid UTF-8 character, or a character below 0x100 that isn't
@@ -668,10 +692,18 @@ export default class Inspector {
         Interpreter.rawRaise(Type.atom("error"), inspectError, error);
       }
 
-      return Inspector.#structDoc(inspectError, limit, options);
+      return Inspector.#inspectFunDoc(inspectError, limit, options, null);
     } finally {
       ERTS.processDictionary.delete(trapKey);
     }
+  }
+
+  // Based on Kernel.is_struct/1
+  static #hasStructModule(term) {
+    return (
+      Type.isMap(term) &&
+      Type.typeOf(Type.mapGet(term, Type.atom("__struct__"))) === "atom"
+    );
   }
 
   // Whether a map that names a struct type has exactly the type's fields. A type the client doesn't
@@ -710,6 +742,31 @@ export default class Inspector {
     const moduleProxy = Interpreter.moduleProxy(impl);
 
     return moduleProxy !== undefined && "inspect/2" in moduleProxy;
+  }
+
+  // Whether the error is the one of calling inspect/2 of the struct's Inspect implementation when the
+  // client doesn't have it.
+  // Deps: [Inspect.impl_for/1]
+  static #isImplMissing(error, struct) {
+    const {struct: exception} = error;
+
+    // An error raised while another one's message is worked out may have no struct
+    if (!exception || !Type.isStruct(exception, "UndefinedFunctionError")) {
+      return false;
+    }
+
+    const mfa = ["module", "function", "arity"].map((name) =>
+      Type.mapGet(exception, Type.atom(name)),
+    );
+
+    return Interpreter.isStrictlyEqual(
+      Type.tuple(mfa),
+      Type.tuple([
+        Elixir_Inspect["impl_for/1"](struct),
+        Type.atom("inspect"),
+        Type.integer(2),
+      ]),
+    );
   }
 
   static #inspectAnonymousFunction(term) {
@@ -755,6 +812,35 @@ export default class Inspector {
     return Bitstring.toText(
       Erlang["float_to_binary/2"](term, Type.list([Type.atom("short")])),
     );
+  }
+
+  // Returns the document that the fun gives for a term. It's the custom inspect_fun by default, and null
+  // stands for &Inspect.inspect/2. The fun can give back changed options too. The result is marked as
+  // irregular when what the fun returned for the document can't be treated as the printer's own ones: it
+  // isn't a document, or it's the empty one.
+  // Based on Inspect.Algebra.to_doc_with_opts/2 and pack_opts/2
+  // Deps: [Inspect.inspect/2]
+  static #inspectFunDoc(term, limit, options, fun = options.customFun) {
+    const opts = Inspector.#putLimit(limit, options);
+
+    const returned = Interpreter.callAnonymousFunctionSync(
+      fun ?? Inspector.#protocolInspectFun(),
+      [term, opts],
+    );
+
+    const hasOpts =
+      Type.isTupleOfSize(returned, 2) &&
+      Type.isStruct(Type.tupleGet(returned, 1), "Inspect.Opts");
+
+    const doc = hasOpts ? Type.tupleGet(returned, 0) : returned;
+    const nextOpts = hasOpts ? Type.tupleGet(returned, 1) : opts;
+    const isIrregular = !InspectAlgebra.isDoc(doc) || Type.isEmptyList(doc);
+
+    if (nextOpts === opts) return {doc, limit, options, isIrregular};
+
+    const nextOptions = Inspector.#unboxOptions(nextOpts);
+
+    return {doc, limit: nextOptions.limit, options: nextOptions, isIrregular};
   }
 
   static #inspectPid(term) {
@@ -845,9 +931,7 @@ export default class Inspector {
   // Based on Inspect.Algebra.to_doc_with_opts/2
   // Deps: [:erlang.error/1]
   static #isFormattedStruct(term, {structs}) {
-    const module = Type.mapGet(term, Type.atom("__struct__"));
-
-    if (module === undefined || !Type.isAtom(module)) return false;
+    if (!Inspector.#hasStructModule(term)) return false;
 
     if (!Type.isBoolean(structs)) {
       Erlang["error/1"](
@@ -976,7 +1060,7 @@ export default class Inspector {
   }
 
   // The documents are irregular when one may be empty, which gets no separator, or not a document (see
-  // #structDoc()).
+  // #inspectFunDoc()).
   // Based on join/4
   static #joinDocs(docs, isFlex, {isIrregular = false, separator = ","} = {}) {
     let result = docs.at(-1);
@@ -1090,19 +1174,22 @@ export default class Inspector {
   }
 
   // A struct with other keys than its type's fields prints as a map, and so does one whose
-  // implementation the client doesn't have.
+  // implementation the client doesn't have, unless a custom inspect_fun prints it.
   // Based on Inspect.Algebra.to_doc_with_opts/2
   static #mapDoc(term, limit, options) {
     if (Inspector.#isFormattedStruct(term, options)) {
-      if (Inspector.#isPrintedAsQuery(term)) {
-        return Inspector.#rescuedDoc(term, limit, options, () =>
-          Inspector.#buildDoc(Inspector.#queryDoc(term, limit, options)),
-        );
-      }
+      const isFunCustom = options.customFun !== null;
+      const isQuery = Inspector.#isPrintedAsQuery(term);
 
-      if (Inspector.#hasTypeFields(term) && Inspector.#isImplLoaded(term)) {
+      if (
+        isQuery ||
+        (Inspector.#hasTypeFields(term) &&
+          (isFunCustom || Inspector.#isImplLoaded(term)))
+      ) {
         return Inspector.#rescuedDoc(term, limit, options, () =>
-          Inspector.#structDoc(term, limit, options),
+          isQuery && !isFunCustom
+            ? Inspector.#buildDoc(Inspector.#queryDoc(term, limit, options))
+            : Inspector.#inspectFunDoc(term, limit, options),
         );
       }
     }
@@ -1281,6 +1368,15 @@ export default class Inspector {
     }
   }
 
+  // Returns &Inspect.inspect/2.
+  static #protocolInspectFun() {
+    return Interpreter.buildFunctionCapture(
+      Type.alias("Inspect"),
+      Type.atom("inspect"),
+      2,
+    );
+  }
+
   // Returns the boxed options with what is left of the limit. What was subtracted from a float limit is
   // subtracted from its term, as the options hold the limit moved (see #toDocOptions()).
   static #putLimit(limit, options) {
@@ -1389,7 +1485,10 @@ export default class Inspector {
 
   // Returns the generator that gives what printStruct returns for a struct, or, when that raises, the
   // document of an Inspect.Error, or of the struct as a map when that happens inside the text of
-  // another Inspect.Error. A throw, an exit and a JS error pass through.
+  // another Inspect.Error. A throw, an exit and a JS error pass through. With a custom inspect_fun, which
+  // can call an implementation the client doesn't have, such a struct is printed as a map too. But when
+  // the fun gives Inspect.inspect/2 another struct than the one it got, the Inspect.Error can name the
+  // implementation of that struct.
   // Based on Inspect.Algebra.to_doc_with_opts/2
   static *#rescuedDoc(struct, limit, options, printStruct) {
     const previous = HologramBoxedError.deferring;
@@ -1411,7 +1510,8 @@ export default class Inspector {
 
     const trap = ERTS.processDictionary.get(Type.atom(INSPECT_TRAP));
 
-    return trap !== undefined && Type.isTruthy(trap)
+    return (trap !== undefined && Type.isTruthy(trap)) ||
+      (options.customFun !== null && Inspector.#isImplMissing(error, struct))
       ? yield* Inspector.#plainMapDoc(struct, limit, options)
       : Inspector.#errorDoc(error, struct, limit, options);
   }
@@ -1474,35 +1574,6 @@ export default class Inspector {
     return `"${text}"`;
   }
 
-  // Returns the document of a struct from its Inspect implementation, which can give back changed
-  // options too. The result is marked as irregular when what the implementation returned for the
-  // document can't be treated as the printer's own ones: it isn't a document, or it's the empty one.
-  // Based on Inspect.Algebra.to_doc_with_opts/2 and pack_opts/2
-  // Deps: [Inspect.inspect/2]
-  static #structDoc(term, limit, options) {
-    const opts = Inspector.#putLimit(limit, options);
-
-    const returned = Interpreter.applySync(
-      Type.alias("Inspect"),
-      Type.atom("inspect"),
-      Type.list([term, opts]),
-    );
-
-    const hasOpts =
-      Type.isTupleOfSize(returned, 2) &&
-      Type.isStruct(Type.tupleGet(returned, 1), "Inspect.Opts");
-
-    const doc = hasOpts ? Type.tupleGet(returned, 0) : returned;
-    const nextOpts = hasOpts ? Type.tupleGet(returned, 1) : opts;
-    const isIrregular = !InspectAlgebra.isDoc(doc) || Type.isEmptyList(doc);
-
-    if (nextOpts === opts) return {doc, limit, options, isIrregular};
-
-    const nextOptions = Inspector.#unboxOptions(nextOpts);
-
-    return {doc, limit: nextOptions.limit, options: nextOptions, isIrregular};
-  }
-
   // Returns the text of a struct printed as a map, without colors and with the default printing function.
   // The width is followed also without pretty. A struct that holds structs nested too deep for the JS
   // stack gets a text too, as otherwise the error the text is for would be lost.
@@ -1532,10 +1603,12 @@ export default class Inspector {
   }
 
   // Returns the document of the term with what is left of the limit and the options for what comes
-  // next.
-  static #termDoc(term, options) {
+  // next. The implementation of a built-in type skips a custom inspect_fun, which is what calls it, for
+  // the term itself but not for the terms in it.
+  static #termDoc(term, options, isInspectFunSkipped = false) {
     return Inspector.#buildDoc(
       Inspector.#termItemDoc(term, options.limit, options),
+      isInspectFunSkipped,
     );
   }
 
@@ -1583,11 +1656,19 @@ export default class Inspector {
       printableLimit = Infinity;
     }
 
+    const inspectFun = values.inspect_fun;
+
+    const isProtocolFun =
+      inspectFun.capturedModule === "Inspect" &&
+      inspectFun.capturedFunction === "inspect" &&
+      inspectFun.arity === 2;
+
     return {
       base: values.base,
       binaries: values.binaries,
       charLists: values.char_lists,
       charlists: values.charlists,
+      customFun: isProtocolFun ? null : inspectFun,
       customOptions: values.custom_options,
       limit,
       limitTerm: values.limit,

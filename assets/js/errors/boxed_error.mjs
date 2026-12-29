@@ -44,6 +44,10 @@ export default class HologramBoxedError extends Error {
   // leave the flag on.
   static deferring = false;
 
+  // On while an error in its raw form works out its parts and report. Terms are then printed without
+  // the default inspect_fun, as that may be what raised the error, and would raise again for its report.
+  static isRawForm = false;
+
   // Set while an error is deriving its struct and message. Both run transpiled Elixir, which can
   // itself raise - a port that isn't in the bundle, a formatter that fails on the term it is
   // given. Deriving that inner error would run the same code and raise the same way, so an error
@@ -204,10 +208,7 @@ export default class HologramBoxedError extends Error {
     this.#part("text");
     this.#part("type");
 
-    this.message =
-      Type.atomToString(this.kind) === "error"
-        ? this.#guardDerivation(() => $.#report(this))
-        : $.#report(this);
+    this.message = this.#guardDerivation(() => $.#report(this));
 
     return this.message;
   }
@@ -216,7 +217,9 @@ export default class HologramBoxedError extends Error {
   // throwing on. A struct already worked out stays, since rescue may have given it to the code.
   #guardDerivation(step) {
     const wasDeriving = $.#isDeriving;
+    const wasRawForm = $.isRawForm;
     $.#isDeriving = true;
+    $.isRawForm = this.#isRaw;
 
     try {
       return step();
@@ -229,6 +232,7 @@ export default class HologramBoxedError extends Error {
     } finally {
       // Reset even when the derivation raises, so the error carrying that raise out still derives.
       $.#isDeriving = wasDeriving;
+      $.isRawForm = wasRawForm;
     }
   }
 
@@ -273,7 +277,9 @@ export default class HologramBoxedError extends Error {
     switch (name) {
       case "text":
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        return (this.#parts.text ??= Interpreter.inspect(this.value));
+        return (this.#parts.text ??= this.#guardDerivation(() =>
+          Interpreter.inspect(this.value),
+        ));
 
       case "type":
         return Type.atomToString(this.kind);
