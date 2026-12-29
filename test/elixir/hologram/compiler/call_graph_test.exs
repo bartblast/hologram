@@ -9358,8 +9358,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     test "includes MFAs that are reachable by Elixir functions used by the runtime", %{
       runtime_mfas: result
     } do
-      assert {Enum, :into, 2} in result
-      assert {Enum, :into_protocol, 2} in result
+      assert {Enum, :reduce, 3} in result
+      assert {Enum, :reduce_range, 5} in result
 
       # Enum is compiled with :inline_list_funcs, so its calls of :lists.foldl/3 are functions of its own.
       assert Enum.any?(result, fn {module, function, _arity} ->
@@ -9369,6 +9369,19 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {Enum, :to_list, 1} in result
       assert {Enum, :reverse, 1} in result
       assert {:lists, :reverse, 1} in result
+    end
+
+    # Nothing in the client's hand-written code calls it, and with the Collectable code it reaches it
+    # takes about 8 KB gzipped.
+    test "excludes Enum.into/2", %{bundle_runtime_mfas: result} do
+      refute {Enum, :into, 2} in result
+    end
+
+    # Nearly every page calls it, so with the edge each of them would hold a copy of the code that the
+    # runtime leaves out.
+    test "Component.put_state/2 doesn't reach Enum.into/2", %{full_call_graph: call_graph} do
+      assert has_edge?(call_graph, {Component, :put_state, 2}, {:maps, :from_list, 1})
+      refute has_edge?(call_graph, {Component, :put_state, 2}, {Enum, :into, 2})
     end
 
     # A walk skips an entry the graph has no vertex for, and the client's hand-written code then calls
@@ -9516,10 +9529,10 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph_clone = CallGraph.clone(call_graph)
 
       call_graph_clone
-      |> add_edge({Enum, :into, 2}, {Calendar.ISO, :dummy_function_1, 1})
-      |> add_edge({Enum, :into, 2}, {NonExistingModuleFixture, :dummy_function_2, 2})
-      |> add_edge({Enum, :into, 2}, {:maps, :dummy_function_3, 3})
-      |> add_edge({Enum, :into, 2}, {:non_existing_module_fixture, :dummy_function_4, 4})
+      |> add_edge({Enum, :to_list, 1}, {Calendar.ISO, :dummy_function_1, 1})
+      |> add_edge({Enum, :to_list, 1}, {NonExistingModuleFixture, :dummy_function_2, 2})
+      |> add_edge({Enum, :to_list, 1}, {:maps, :dummy_function_3, 3})
+      |> add_edge({Enum, :to_list, 1}, {:non_existing_module_fixture, :dummy_function_4, 4})
 
       result = list_runtime_mfas(call_graph_clone)
 
@@ -9533,12 +9546,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph_clone = CallGraph.clone(call_graph)
 
       call_graph_clone
-      |> add_edge({Enum, :into, 2}, {Hex, :start, 2})
-      |> add_edge({Enum, :into, 2}, {Hex, :version, 0})
+      |> add_edge({Enum, :to_list, 1}, {Hex, :start, 2})
+      |> add_edge({Enum, :to_list, 1}, {Hex, :version, 0})
 
       result = list_runtime_mfas(call_graph_clone)
 
-      assert {Enum, :into, 2} in result
+      assert {Enum, :to_list, 1} in result
 
       refute {Hex, :start, 2} in result
       refute {Hex, :version, 0} in result
@@ -9548,12 +9561,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph_clone = CallGraph.clone(call_graph)
 
       call_graph_clone
-      |> add_edge({Enum, :into, 2}, {Hex.API, :request, 4})
-      |> add_edge({Enum, :into, 2}, {Hex.Registry.Server, :versions, 2})
+      |> add_edge({Enum, :to_list, 1}, {Hex.API, :request, 4})
+      |> add_edge({Enum, :to_list, 1}, {Hex.Registry.Server, :versions, 2})
 
       result = list_runtime_mfas(call_graph_clone)
 
-      assert {Enum, :into, 2} in result
+      assert {Enum, :to_list, 1} in result
 
       refute {Hex.API, :request, 4} in result
       refute {Hex.Registry.Server, :versions, 2} in result
@@ -12392,8 +12405,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {StringCharsModule12, :to_string, 1} in result.mfas
     end
 
-    # Which structs the runtime's functions name depends on the Elixir version (Enum.into/2 names
-    # MapSet from 1.20 on), so a runtime entry is made to name a fixture struct.
+    # Which structs the runtime's functions name can depend on the Elixir version, so a runtime entry
+    # is made to name a fixture struct.
     test "mfas hold the implementations for the struct types the runtime's code names", %{
       full_call_graph: call_graph
     } do

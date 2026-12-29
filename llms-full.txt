@@ -10152,6 +10152,8 @@ It's a separate file so that a change to an entity type leaves the runtime bundl
 
 An app with no entity types gets neither. It has no data model bundle, and the data layer's code is left out of its runtime bundle.
 
+Outside `dev` and `test`, the compiler also leaves the code of live reload and the error overlay out of the runtime bundle, unless `client_error_overlay` is on (see Configuration).
+
 #### Struct Types
 
 Client code that works with a struct needs the struct's code: its protocol implementations, like `String.Chars` to interpolate it in a template, and its `__struct__` functions, which build it. Neither the runtime bundle nor a page bundle holds them. The compiler writes them to chunks, which are separate files, and the browser loads a type's chunks when a struct of that type reaches it: in the state `init/3` sets, in an action a command returns, or in an action the server broadcasts. An exception type's chunks also hold its `message/1`, so `Exception.message/1` works on an exception the server sent.

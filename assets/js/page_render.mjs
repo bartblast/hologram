@@ -9,7 +9,6 @@ import EventListenerRegistry from "./event_listener_registry.mjs";
 import EventListeners from "./event_listeners.mjs";
 import Hologram from "./hologram.mjs";
 import InitialScripts from "./initial_scripts.mjs";
-import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
 import MountedPage from "./mounted_page.mjs";
 import PageMount from "./page_mount.mjs";
@@ -163,9 +162,9 @@ export default class PageRender {
   // The patch then adopts those nodes instead of recreating the whole page.
   static #mirrorServerPage(newVirtualDocument, servedVirtualDocument) {
     // Phoenix's live reload iframe and the nodes the runtime renders for the first load only
-    // are taken out before the mirror reads the page (see LiveReload.removePhoenixReloader(),
+    // are taken out before the mirror reads the page (see DevTools.removePhoenixReloader(),
     // BootData.removeBlock() and InitialScripts.remove()).
-    LiveReload.removePhoenixReloader();
+    Hologram.devTools?.removePhoenixReloader();
     BootData.removeBlock();
     InitialScripts.remove();
 

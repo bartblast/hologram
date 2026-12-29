@@ -1932,7 +1932,7 @@ defmodule Hologram.CompilerTest do
 
     # A manually ported function and one of the runtime's.
     refute CallGraph.has_vertex?(call_graph, {Kernel, :inspect, 1})
-    refute CallGraph.has_vertex?(call_graph, {Enum, :into, 2})
+    refute CallGraph.has_vertex?(call_graph, {Enum, :to_list, 1})
 
     assert %{held_types: %MapSet{}, ir_plt: ^ir_plt, pausable_execution?: true} = gate
 
@@ -2201,6 +2201,14 @@ defmodule Hologram.CompilerTest do
                  Hologram.WriteError,
                  Time
                ]
+             },
+             dev_tools: %{
+               class: "DevTools",
+               file: "dev_tools.mjs",
+               handle: "devTools",
+               owner: "Hologram",
+               ported_modules: [],
+               struct_modules: []
              },
              scheduler: %{
                class: "Scheduler",
@@ -6905,6 +6913,10 @@ defmodule Hologram.CompilerTest do
     pages = Reflection.list_pages()
     call_graph = build_bundle_call_graph!(ir_plt, pages)
 
+    # Their Collectable implementations do the writing, and the chunks hold those only when a page
+    # calls the protocol.
+    CallGraph.add_edge(call_graph, {hd(pages), :template, 0}, {Enum, :into, 2})
+
     %{client_protocols: client_protocols, entries_by_type: entries_by_type} =
       build_chunk_reach!(call_graph, ir_plt, pages, Reflection.list_components())
 
@@ -9227,17 +9239,17 @@ defmodule Hologram.CompilerTest do
         )
 
       enum_functions = defined_erlang_functions(js, Enum)
-      assert "into/2" in enum_functions
-      assert "into_protocol/2" in enum_functions
+      assert "reduce/3" in enum_functions
+      assert "reduce_range/5" in enum_functions
 
       assert String.contains?(
                js,
-               ~s/Interpreter.defineFunctionClauseHeads("Enum", "into", 2, "public"/
+               ~s/Interpreter.defineFunctionClauseHeads("Enum", "reduce", 3, "public"/
              )
 
       assert String.contains?(
                js,
-               ~s/Interpreter.defineFunctionClauseHeads("Enum", "into_protocol", 2, "private"/
+               ~s/Interpreter.defineFunctionClauseHeads("Enum", "reduce_range", 5, "private"/
              )
 
       string_chars_functions = defined_erlang_functions(js, String.Chars)
@@ -9276,12 +9288,12 @@ defmodule Hologram.CompilerTest do
 
       enum_js = compiled_module_js(js, Enum)
 
-      {into_pos, _length} = :binary.match(enum_js, ~s/defineErlangFunction(m, "into", 2/)
+      {reduce_pos, _length} = :binary.match(enum_js, ~s/defineErlangFunction(m, "reduce", 3/)
 
-      {into_protocol_pos, _length} =
-        :binary.match(enum_js, ~s/defineErlangFunction(m, "into_protocol", 2/)
+      {reduce_range_pos, _length} =
+        :binary.match(enum_js, ~s/defineErlangFunction(m, "reduce_range", 5/)
 
-      assert into_pos < into_protocol_pos
+      assert reduce_pos < reduce_range_pos
     end
 
     test "starts the runtime without waiting for a page script", %{
@@ -9881,6 +9893,24 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(js, "\n\nHologram.dataLayer = DataLayer;\n\nHologram.run();\n\n")
     end
 
+    test "imports the dev tools and hands them to the runtime when the build ships them" do
+      js =
+        []
+        |> build_runtime_js(PLT.start(), @mfa_sets, [],
+          erlang_info_plt: PLT.start(),
+          js_dir: @js_dir,
+          subsystems: [:data_layer, :dev_tools, :scheduler]
+        )
+        |> normalize_newlines()
+
+      assert String.contains?(js, ~s'\nimport DevTools from "#{@js_dir}/dev_tools.mjs";\n')
+
+      assert String.contains?(
+               js,
+               "\n\nHologram.dataLayer = DataLayer;\nHologram.devTools = DevTools;\nERTS.scheduler = Scheduler;\n\nHologram.run();\n\n"
+             )
+    end
+
     test "imports the scheduler and hands it to the runtime when the build ships it" do
       js =
         []
@@ -9930,6 +9960,7 @@ defmodule Hologram.CompilerTest do
       assert String.starts_with?(js, expected_imports)
 
       refute String.contains?(js, "Hologram.dataLayer")
+      refute String.contains?(js, "Hologram.devTools")
       refute String.contains?(js, "Scheduler")
     end
 
@@ -11716,7 +11747,7 @@ defmodule Hologram.CompilerTest do
     assert entry_file_path == Path.join(opts[:tmp_dir], "runtime.entry.js")
 
     js = File.read!(entry_file_path)
-    assert "into/2" in defined_erlang_functions(js, Enum)
+    assert "to_list/1" in defined_erlang_functions(js, Enum)
   end
 
   describe "data_model_bundle/3" do
@@ -15882,6 +15913,34 @@ defmodule Hologram.CompilerTest do
 
       assert list_used_regex_properties(%{regex_engine: makers}, []) == []
       assert list_used_regex_properties(%{regex_engine: MapSet.new()}, []) == []
+    end
+  end
+
+  describe "live_reload?/0" do
+    setup do
+      hologram_env = System.get_env("HOLOGRAM_ENV")
+
+      on_exit(fn ->
+        if hologram_env,
+          do: System.put_env("HOLOGRAM_ENV", hologram_env),
+          else: System.delete_env("HOLOGRAM_ENV")
+      end)
+    end
+
+    test "is true in dev and test" do
+      System.put_env("HOLOGRAM_ENV", "dev")
+      assert live_reload?()
+
+      System.put_env("HOLOGRAM_ENV", "test")
+      assert live_reload?()
+    end
+
+    test "is false in any other env" do
+      System.put_env("HOLOGRAM_ENV", "prod")
+      refute live_reload?()
+
+      System.put_env("HOLOGRAM_ENV", "staging")
+      refute live_reload?()
     end
   end
 
