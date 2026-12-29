@@ -88,13 +88,15 @@ export default class Batches {
   static #releasedOpen = new Set();
 
   // Sealed batches of other users that no store holds, by user: the ones this tab made where there
-  // was nowhere to file them. A change of user takes them off the queue, and nothing else holds
-  // them, so this is what sends them once their user is signed in again.
+  // was nowhere to file them, or whose filing was cut short by the store's loss. A change of user
+  // takes them off the queue, and nothing else holds them, so this is what sends them once their
+  // user is signed in again.
   static #setAside = new Map();
 
-  // Batches of other users whose filing was still out at the change of user, by user. Where the
-  // filing finds no store they're set aside like the ones above. A user signed in again before that
-  // takes theirs back at once, rather than after the actions started since.
+  // Batches of other users whose filing was still out at the change of user, by user. A filing that
+  // fails is made again for as long as the store works (see #number), and a batch stays here until
+  // it's stored. Where the store is lost first, it's set aside like the ones above. A user signed
+  // in again before that takes theirs back at once, rather than after the actions started since.
   static #filingAside = new Map();
 
   // The order the batches of both maps above were made in, which is the order they come back in:
@@ -320,9 +322,10 @@ export default class Batches {
   // The given user's that an earlier change took off the queue or the screen come back.
   //
   // Unlike disown, nothing else holds these for this tab. They stay in the store, which is where
-  // their owner's next page takes them up. The ones no store holds stay in this tab, which sends
-  // them once their owner is signed in again. Until then they're the reason to keep the owner's
-  // pair (see heldFor).
+  // their owner's next page takes them up, or are still on their way into it. The ones made with no
+  // store, or left without one before they were stored, stay in this tab, which sends them once
+  // their owner is signed in again. Until then they're the reason to keep the owner's pair (see
+  // heldFor).
   static releaseForeign(owner) {
     // A mount can leave the actor undefined, and batches of a visitor are stamped null.
     const current = owner ?? null;
@@ -377,8 +380,8 @@ export default class Batches {
     }
   }
 
-  // Whether this tab holds batches of the given user that no store holds, set aside at a change of
-  // user until that user is signed in again.
+  // Whether this tab holds batches of the given user that no store holds or will hold, set aside at
+  // a change of user until that user is signed in again. Not one still being filed.
   static heldFor(owner) {
     return Batches.#setAside.has(owner ?? null);
   }
@@ -587,7 +590,8 @@ export default class Batches {
           continue;
         }
 
-        // No number means no store took this batch, and the tab has no identity of its own to
+        // No number means the store was lost before it took this batch, since a filing that fails
+        // in a working store is made again (see #number), and the tab has no identity of its own to
         // number it under (see #numbered). Every batch the store does hold goes first, including
         // one whose filing may still land. Then the tab asks for an identity and numbers what's
         // left under it, in the order it was made.
@@ -689,7 +693,8 @@ export default class Batches {
         // one tab's messages arrive in order.
         //
         // Not one an open store never got, whose answer is withheld too (see below): a tab that
-        // took it up would hold a number the store never recorded, and keep it on screen.
+        // took it up would hold a number the store never recorded, and keep it on screen. Only a
+        // safeguard, since an open store is given a batch again until it holds it (see #number).
         if (batch.filed !== false || Durability.mode === "memory") {
           Tabs.postNow({kind: "sealed", record: batch.record()});
         }
@@ -907,8 +912,9 @@ export default class Batches {
         // ends the group, and a tab that never heard would send the batch again.
         //
         // Not for a batch an open store never got, though: no tab heard of it, and its number was
-        // never recorded, so what the store holds under it can be another tab's batch. A tab with
-        // no store files nothing, and its forget checks whose the number is (see forgetBatch).
+        // never recorded, so what the store holds under it can be another tab's batch. A safeguard
+        // too, like the one before the send. A tab with no store files nothing, and its forget
+        // checks whose the number is (see forgetBatch).
         if (batch.filed !== false || Durability.mode === "memory") {
           Tabs.post({answer, kind: "answered", seq: batch.seq});
 
@@ -1416,6 +1422,14 @@ export default class Batches {
   // that cannot store - this tab counts for itself, which is what it did everywhere before there
   // was anywhere to file a batch, and is safe for the same reason it was then: nothing is shared.
   //
+  // A filing can fail and leave the store working: one made on a visit to a group the tab has since
+  // left, or one held back behind it (see Durability.fileBatch). It's made again right away, also
+  // while another user is signed in, since the batch is stored under its owner. Left without a
+  // number instead, the batch would go out under a pair of this tab's own once its owner is back,
+  // while the other tabs' batches wait under the group's. This ends: a failure on the current visit
+  // is the store's loss, and one held back is behind a batch that is filed again ahead of it.
+  // `recorded` settles only once the batch is stored or the store is lost.
+  //
   // `#seq` is what this tab has SEEN rather than what it has spent: it follows a number the store
   // handed out, so a tab that later has to count for itself counts on from there.
   static #number(batch) {
@@ -1435,6 +1449,10 @@ export default class Batches {
     }
 
     return filing.then((stored) => {
+      if (!stored && Durability.mode !== "memory") {
+        return Batches.#number(batch);
+      }
+
       batch.filed = stored;
 
       if (stored && Batches.#disowned.has(batch)) {
@@ -1467,9 +1485,9 @@ export default class Batches {
     SyncStream.scheduleRender();
   }
 
-  // A batch whose number is settled: taken from this tab's own count if the store gave none, and
-  // followed by `#seq` either way, so a tab that later has to count for itself counts on from the
-  // highest number it has seen rather than from the last one it spent.
+  // A batch whose number is settled: taken from this tab's own count if there was no store to give
+  // one, and followed by `#seq` either way, so a tab that later has to count for itself counts on
+  // from the highest number it has seen rather than from the last one it spent.
   //
   // Except in a page that has had a store, until the server has minted it a pair of its own. Any
   // other pair it presents can be one the store holds, or is about to, and a number spent under it
@@ -1477,9 +1495,9 @@ export default class Batches {
   // would refuse that write. So the batch waits, unnumbered and behind every stored batch, for that
   // pair (see flush).
   //
-  // And under that pair it waits for the batches made before it, whose filings can still fail and
-  // need a number too. Numbers are the order batches go out in, and a later batch may name a row an
-  // earlier one created.
+  // And under that pair it waits for the batches made before it, whose filings can still end with
+  // the store lost and need a number too. Numbers are the order batches go out in, and a later
+  // batch may name a row an earlier one created.
   static #numbered(batch) {
     if (batch.seq === null) {
       if (Durability.hadStore && !Batches.#isNextToNumber(batch)) {
@@ -1514,8 +1532,9 @@ export default class Batches {
     }
   }
 
-  // Only the ones the store never got. One whose filing is still in flight is decided when it
-  // settles, unless its owner is signed in again by then and took it back (see #filingAside).
+  // Only the ones no store holds. One whose filing is still in flight, or being made again, is
+  // decided once it's stored or the store is lost, unless its owner is signed in again by then and
+  // took it back (see #filingAside).
   static #putAside(batches) {
     for (const batch of batches) {
       // The retry that would end its wait reaches only the batches the tab sends, and its owner is
@@ -1706,8 +1725,8 @@ export default class Batches {
   }
 
   // A batch with no number yet has not been sent, so it has no marks. One an open store never got is
-  // left out too: its number was never recorded, so the store and the other tabs can hold another
-  // tab's batch under it (see #sendPending).
+  // left out too, as a safeguard: its number was never recorded, so the store and the other tabs
+  // can hold another tab's batch under it (see #sendPending).
   static #marksOn(rowKeys, isMarked) {
     const keys = new Set(rowKeys);
 

@@ -5305,7 +5305,17 @@ describe("Batches", () => {
     describe("whether the store holds it", () => {
       const closedFiled = async (stored) => {
         Durability.mode = "indexeddb";
-        sinon.stub(Durability, "fileBatch").resolves(stored);
+
+        // Lost once the filing is out, as a store that fails is.
+        sinon.stub(Durability, "fileBatch").callsFake(async () => {
+          await Promise.resolve();
+
+          if (!stored) {
+            Durability.mode = "memory";
+          }
+
+          return stored;
+        });
 
         Batches.open("todos");
         wrote("t1");
@@ -5329,6 +5339,64 @@ describe("Batches", () => {
         wrote("t1");
 
         assert.isFalse(Batches.close().filed);
+      });
+    });
+
+    // A filing made on a visit to a group the tab has since left can fail and leave the store
+    // working.
+    describe("when a filing fails in a store that works", () => {
+      let batch, filing, filings;
+
+      beforeEach(() => {
+        filings = [];
+        Durability.mode = "indexeddb";
+
+        filing = sinon
+          .stub(Durability, "fileBatch")
+          .callsFake(() => new Promise((resolve) => filings.push(resolve)));
+
+        Batches.open("todos");
+        wrote("t1");
+        batch = Batches.close();
+      });
+
+      it("files the batch again, and settles once it's stored", async () => {
+        let isSettled = false;
+        batch.recorded.then(() => (isSettled = true));
+
+        filings[0](false);
+        await waitForEventLoop();
+
+        sinon.assert.calledTwice(filing);
+        sinon.assert.alwaysCalledWithExactly(filing, batch);
+        assert.isFalse(isSettled);
+        assert.isNull(batch.filed);
+        assert.isNull(batch.seq);
+
+        batch.seal(7);
+        filings[1](true);
+        await batch.recorded;
+
+        sinon.assert.calledTwice(filing);
+        assert.isTrue(batch.filed);
+        assert.equal(batch.seq, 7);
+        assert.deepStrictEqual(Batches.pending, [batch]);
+      });
+
+      it("stops once the store is lost, and numbers the batch itself", async () => {
+        filings[0](false);
+        await waitForEventLoop();
+
+        sinon.assert.calledTwice(filing);
+
+        Durability.mode = "memory";
+        filings[1](false);
+        await batch.recorded;
+
+        sinon.assert.calledTwice(filing);
+        assert.isFalse(batch.filed);
+        assert.equal(batch.seq, 1);
+        assert.deepStrictEqual(Batches.pending, [batch]);
       });
     });
 
@@ -5432,7 +5500,7 @@ describe("Batches", () => {
 
         LocalDatabase.actorKey = "u2";
 
-        answer();
+        answer(true);
         await batch.recorded;
 
         assert.isFalse(posting.called);
@@ -5468,6 +5536,13 @@ describe("Batches", () => {
         Durability.mode = "indexeddb";
         sinon.stub(Durability, "fileBatch").callsFake(async (batch) => {
           batch.seal(7);
+
+          // Lost once the filing is out, as a store that fails is.
+          await Promise.resolve();
+
+          if (!stored) {
+            Durability.mode = "memory";
+          }
 
           return stored;
         });
@@ -5574,9 +5649,13 @@ describe("Batches", () => {
 
       Durability.mode = "indexeddb";
 
-      sinon
-        .stub(Durability, "fileBatch")
-        .callsFake((batch) => filing.then(() => batch.seal(4)));
+      sinon.stub(Durability, "fileBatch").callsFake((batch) =>
+        filing.then(() => {
+          batch.seal(4);
+
+          return true;
+        }),
+      );
 
       Batches.adopt([
         {actorKey: null, seq: 9, syncedWriteIndexes: [], writes: [write("t9")]},
@@ -5630,7 +5709,7 @@ describe("Batches", () => {
       Batches.close();
 
       filings[0].batch.seal(4);
-      filings[0].file();
+      filings[0].file(true);
 
       await first.recorded;
 
@@ -6257,6 +6336,8 @@ describe("Batches", () => {
             filings.push((stored) => {
               if (stored) {
                 batch.seal(5);
+              } else {
+                Durability.mode = "memory";
               }
 
               resolve(stored);
