@@ -51,6 +51,11 @@ defmodule HologramSyncBenchmark.Paired do
 
   @type cycle :: %{atom => slice}
 
+  @typedoc """
+  A cycle of slices that hold the wait ratio and whatever else the case measures.
+  """
+  @type gauged_cycle :: %{atom => %{required(:wait_ratio) => number, optional(atom) => term}}
+
   @type summary :: %{
           count: non_neg_integer,
           high: float | nil,
@@ -96,8 +101,7 @@ defmodule HologramSyncBenchmark.Paired do
   """
   @spec compare([cycle], atom, atom, atom) :: comparison
   def compare(cycles, variant, base, null) do
-    median_loads = median_loads(cycles)
-    kept = Enum.filter(cycles, &steady_load?(&1, median_loads))
+    {kept, median_loads} = steady(cycles)
 
     %{
       all: summarize_ratios(cycles, variant, base),
@@ -117,15 +121,12 @@ defmodule HologramSyncBenchmark.Paired do
   """
   @spec difference(comparison) :: String.t()
   def difference(comparison) do
-    if mostly_dropped?(comparison) do
-      mostly_dropped_text(comparison)
-    else
+    too_many_dropped(comparison.dropped, comparison.cycles) ||
       Enum.map_join(@figures, ", ", fn figure ->
         state = figure_state(comparison.kept[figure], comparison.null[figure])
 
         describe_figure({figure, state}, comparison)
       end)
-    end
   end
 
   @doc """
@@ -179,6 +180,18 @@ defmodule HologramSyncBenchmark.Paired do
   end
 
   @doc """
+  Returns the given cycles without the ones where one slice was held up more than another, by the
+  rule of `compare/4`, and each variant's median of 1 + the wait ratio over all of them. For a case
+  that compares something else than ratios of wall and CPU time.
+  """
+  @spec steady([gauged_cycle]) :: {[gauged_cycle], %{atom => float}}
+  def steady(cycles) do
+    median_loads = median_loads(cycles)
+
+    {Enum.filter(cycles, &steady_load?(&1, median_loads)), median_loads}
+  end
+
+  @doc """
   Returns the median and the mean of the given values and the 95% interval of the mean, by
   Student's t. The interval is nil for fewer than two values, and everything is for none.
   """
@@ -200,6 +213,18 @@ defmodule HologramSyncBenchmark.Paired do
   end
 
   @doc """
+  Returns why a run that dropped the given number of its cycles tells nothing, as text, or nil when
+  it dropped at most half of them.
+  """
+  @spec too_many_dropped(non_neg_integer, non_neg_integer) :: String.t() | nil
+  def too_many_dropped(dropped, cycles) do
+    if dropped * 2 > cycles do
+      "not settled: in #{dropped} of #{cycles} cycles the measured processes waited for a " <>
+        "core unevenly, behind other programs or each other"
+    end
+  end
+
+  @doc """
   Returns whether the given comparison's variant costs at most the given share more than the base,
   like 0.05, and a line saying which figure that rests on.
 
@@ -213,8 +238,8 @@ defmodule HologramSyncBenchmark.Paired do
   """
   @spec verdict(comparison, float) :: {:not_settled | :over | :within, String.t()}
   def verdict(comparison, target) do
-    if mostly_dropped?(comparison) do
-      {:not_settled, mostly_dropped_text(comparison)}
+    if text = too_many_dropped(comparison.dropped, comparison.cycles) do
+      {:not_settled, text}
     else
       @figures
       |> Enum.map(&{&1, figure_verdict(comparison.kept[&1], comparison.null[&1], target)})
@@ -324,13 +349,6 @@ defmodule HologramSyncBenchmark.Paired do
     |> Enum.flat_map(&Map.to_list/1)
     |> Enum.group_by(&elem(&1, 0), fn {_variant, slice} -> 1 + slice.wait_ratio end)
     |> Map.new(fn {variant, loads} -> {variant, median(loads)} end)
-  end
-
-  defp mostly_dropped?(comparison), do: comparison.dropped * 2 > comparison.cycles
-
-  defp mostly_dropped_text(comparison) do
-    "not settled: in #{comparison.dropped} of #{comparison.cycles} cycles the benchmark's " <>
-      "processes waited for a core unevenly, behind other programs or each other"
   end
 
   defp null_holds?(null) do

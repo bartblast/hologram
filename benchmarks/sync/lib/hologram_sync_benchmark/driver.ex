@@ -14,6 +14,7 @@ defmodule HologramSyncBenchmark.Driver do
   alias HologramSyncBenchmark.Cases.Catchups
   alias HologramSyncBenchmark.Cases.Deploy
   alias HologramSyncBenchmark.Cases.Lock
+  alias HologramSyncBenchmark.Cases.NumberDelivery
   alias HologramSyncBenchmark.Cases.ReadCost
   alias HologramSyncBenchmark.Cases.Reconnect
   alias HologramSyncBenchmark.Cases.SaveCost
@@ -34,7 +35,8 @@ defmodule HologramSyncBenchmark.Driver do
   @board_page "HologramSyncBenchmark.BoardPage"
 
   @cases ~w(boot seed smoke board board_roles tenants access deploy deploy_tenants reconnect
-            reconnect_tenants catchups session_memory backlog big_set lock save_cost read_cost)
+            reconnect_tenants catchups session_memory backlog big_set lock save_cost read_cost
+            number_delivery)
 
   # The options and their defaults: the board's size; the tenants, members per tenant and tasks
   # per tenant of the tenants case; the access case's docs and the seconds a change of access may
@@ -47,12 +49,18 @@ defmodule HologramSyncBenchmark.Driver do
   # many replicas write in the backlog case; how long in seconds the lock case runs each number of
   # writers; how many cycles the save cost case runs for each kind of save and how long in seconds
   # each variant's slice of one takes; the read cost case's rows, cycles of sorted queries and slice
-  # length in seconds, and the card counts of its pages and their cycles; and the server node's
+  # length in seconds, and the card counts of its pages and their cycles; the number delivery case's
+  # pairs of phases, how long in seconds each lasts, its writes per second and how many writers make
+  # them; and the server node's
   # memory in GB past which a step is stopped, fixed rather than a share of the machine's, so a
   # figure means the same on any machine.
   @defaults [
     access_limit: 10,
     cards: 2_000,
+    delivery_pairs: 12,
+    delivery_phase: 30,
+    delivery_rate: 20,
+    delivery_writers: 4,
     docs: 5_000,
     duration: 30,
     entries: 100_000,
@@ -94,6 +102,10 @@ defmodule HologramSyncBenchmark.Driver do
     backlog_rows: :string,
     cards: :integer,
     catchups: :string,
+    delivery_pairs: :integer,
+    delivery_phase: :integer,
+    delivery_rate: :integer,
+    delivery_writers: :integer,
     docs: :integer,
     case: :string,
     clients: :string,
@@ -293,6 +305,8 @@ defmodule HologramSyncBenchmark.Driver do
   defp run_case("save_cost", opts), do: SaveCost.run(DB.connect!(), opts)
 
   defp run_case("read_cost", opts), do: ReadCost.run(DB.connect!(), opts)
+
+  defp run_case("number_delivery", opts), do: NumberDelivery.run(DB.connect!(), opts)
 
   # A case with clients and writes: seeds what it needs, sweeps the client counts, and writes the
   # figures into the README.

@@ -3,7 +3,7 @@ defmodule HologramSyncBenchmark.Seed do
 
   # Writes a case's rows through Hologram on the server node, so they are stored exactly as an
   # app's writes are. Runs before any client connects, and the driver empties the log afterwards,
-  # except for the read cost case, which has no clients, so no session ever sees these writes.
+  # except for the read cost and the number delivery cases, which need the numbers the log gives.
 
   alias Hologram.Auth
   alias Hologram.DB
