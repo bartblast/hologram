@@ -102,7 +102,6 @@ describe("Navigation", () => {
   });
 
   describe("followCommandRedirect()", () => {
-    const module7 = Type.alias("Hologram.Test.Fixtures.Module7");
     const pageRedirect = redirectTo("/target");
 
     let loadNewPageStub, navigation;
@@ -124,18 +123,13 @@ describe("Navigation", () => {
     it("fetches the page the redirect names once and loads it under the redirect's path", async () => {
       const payload = {type: "page"};
 
-      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) =>
-        onSuccess(payload),
-      );
+      fetchPageStub.callsFake((onSuccess, _onNotPage) => onSuccess(payload));
 
       await Navigation.followCommandRedirect(pageRedirect, 3, navigation);
 
       sinon.assert.calledOnce(fetchPageStub);
 
-      assert.deepStrictEqual(
-        fetchPageStub.firstCall.args[0],
-        Type.tuple([module7, Type.map()]),
-      );
+      assert.equal(fetchPageStub.firstCall.args[2].pagePath, "/target");
 
       sinon.assert.calledOnceWithExactly(
         loadNewPageStub,
@@ -191,7 +185,7 @@ describe("Navigation", () => {
     it("gives way to a navigation begun while the page is fetched", async () => {
       let onPage;
 
-      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
+      fetchPageStub.callsFake((onSuccess, _onNotPage) => {
         onPage = onSuccess;
       });
 
@@ -236,21 +230,21 @@ describe("Navigation", () => {
 
       assert.equal(Navigation.count, count + 1);
       sinon.assert.calledOnce(fetchPageStub);
-      assert.strictEqual(fetchPageStub.firstCall.args[0], module7);
+      assert.equal(fetchPageStub.firstCall.args[2].pagePath, pagePath);
     });
 
     it("loads the page the server answers with, under its path", async () => {
       const payload = {type: "page"};
 
       await Navigation.goTo(module7);
-      fetchPageStub.firstCall.args[1](payload);
+      fetchPageStub.firstCall.args[0](payload);
 
       sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, payload);
     });
 
     it("loads the page afresh when the answer isn't a page", async () => {
       await Navigation.goTo(module7);
-      fetchPageStub.firstCall.args[2]();
+      fetchPageStub.firstCall.args[1]();
       await waitForEventLoop();
 
       assert.deepStrictEqual(assignedUrls, [pagePath]);
@@ -262,7 +256,7 @@ describe("Navigation", () => {
 
       await Navigation.goTo(module7);
       Navigation.begin();
-      fetchPageStub.firstCall.args[1]({claimedSubReceipts: claim});
+      fetchPageStub.firstCall.args[0]({claimedSubReceipts: claim});
 
       sinon.assert.notCalled(loadNewPageStub);
       assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
@@ -274,7 +268,7 @@ describe("Navigation", () => {
       try {
         await Navigation.goTo(module7);
         Navigation.begin();
-        fetchPageStub.firstCall.args[2]();
+        fetchPageStub.firstCall.args[1]();
 
         sinon.assert.notCalled(loadAfreshStub);
       } finally {
@@ -343,7 +337,7 @@ describe("Navigation", () => {
     it("tells a redirect hop's fetch when a later navigation takes over", async () => {
       await Navigation.loadNewPage("/clicked", redirectTo("/target"));
 
-      const [, , , {isTakenOver}] = fetchPageStub.firstCall.args;
+      const [, , {isTakenOver}] = fetchPageStub.firstCall.args;
       assert.isFalse(isTakenOver());
 
       Navigation.begin();
@@ -352,7 +346,7 @@ describe("Navigation", () => {
 
     // The server reads such a target as a path, which a route with a param can match.
     it("refuses a disguised javascript: redirect target whose hop finds no page", async () => {
-      fetchPageStub.callsFake((_toParam, _onSuccess, onNotPage) => onNotPage());
+      fetchPageStub.callsFake((_onSuccess, onNotPage) => onNotPage());
 
       const unhandledRejections = [];
       const onUnhandledRejection = (reason) => unhandledRejections.push(reason);
@@ -385,7 +379,7 @@ describe("Navigation", () => {
     it("waits for the store before handing over a redirect hop that names no page in a tab stopped meanwhile", async () => {
       let notPage, record;
 
-      fetchPageStub.callsFake((_toParam, _onSuccess, onNotPage) => {
+      fetchPageStub.callsFake((_onSuccess, onNotPage) => {
         notPage = onNotPage;
       });
 
@@ -420,7 +414,7 @@ describe("Navigation", () => {
     it("lets go of the claim of a redirect target a later navigation took over from", async () => {
       let success;
 
-      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
+      fetchPageStub.callsFake((onSuccess, _onNotPage) => {
         success = onSuccess;
       });
 
@@ -448,7 +442,7 @@ describe("Navigation", () => {
       let replaceStateStub;
 
       beforeEach(() => {
-        fetchPageStub.callsFake((_toParam, _onSuccess, onNotPage) => {
+        fetchPageStub.callsFake((_onSuccess, onNotPage) => {
           notPage = onNotPage;
         });
 
@@ -617,24 +611,17 @@ describe("Navigation", () => {
       });
     });
 
-    it("follows a redirect by asking for the page it names", async () => {
-      fetchPageStub.callsFake((toParam, _onSuccess, _onNotPage) => {
-        assert.equal(
-          toParam.data[0].value,
-          "Elixir.Hologram.Test.Fixtures.Module7",
-        );
-        return null;
-      });
-
-      await Navigation.loadNewPage("/clicked", redirectTo("/target"));
+    it("follows a redirect by asking for the page at its target", async () => {
+      await Navigation.loadNewPage("/clicked", redirectTo("/target?x=1"));
 
       sinon.assert.calledOnce(fetchPageStub);
+      assert.equal(fetchPageStub.firstCall.args[2].pagePath, "/target?x=1");
     });
 
     // A redirect can point at a page that redirects again, and a cycle would otherwise fetch
     // forever without anything to show for it.
     it("gives up after too many redirect hops", async () => {
-      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) =>
+      fetchPageStub.callsFake((onSuccess, _onNotPage) =>
         onSuccess(redirectTo("/loop")),
       );
 
@@ -924,7 +911,7 @@ describe("Navigation", () => {
       it("follows a redirect into the same entry", async () => {
         let showRedirectTarget;
 
-        fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
+        fetchPageStub.callsFake((onSuccess, _onNotPage) => {
           showRedirectTarget = onSuccess;
           return null;
         });
@@ -1045,7 +1032,7 @@ describe("Navigation", () => {
         it("loads the last path asked for in the entry when the hop limit is reached", async () => {
           let hopCount = 0;
 
-          fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
+          fetchPageStub.callsFake((onSuccess, _onNotPage) => {
             hopCount += 1;
 
             return onSuccess(redirectTo(`/hop-${hopCount + 1}`));
@@ -1331,8 +1318,6 @@ describe("Navigation", () => {
 
     // A prefetch kept across a logout, or a response read before one.
     describe("a page described for an identity that has since changed", () => {
-      const fetchedPage = Type.alias("Hologram.Test.Fixtures.Fetched");
-
       let frames, pushStateStub, reloadStub, settlingStub;
 
       beforeEach(() => {
@@ -1360,7 +1345,6 @@ describe("Navigation", () => {
         return {
           ...payload,
           identityPeriod: identityPeriod,
-          fetchedPage: fetchedPage,
         };
       };
 
@@ -1369,7 +1353,7 @@ describe("Navigation", () => {
         await Navigation.loadNewPage("/target", staleTo(payloadFor("stale-1")));
 
         sinon.assert.calledOnce(fetchPageStub);
-        assert.strictEqual(fetchPageStub.firstCall.args[0], fetchedPage);
+        assert.equal(fetchPageStub.firstCall.args[2].pagePath, "/target");
         assert.deepStrictEqual(assignedUrls, []);
         sinon.assert.notCalled(reloadStub);
         assert.deepStrictEqual(frames, []);
@@ -1431,7 +1415,6 @@ describe("Navigation", () => {
           await Navigation.loadNewPage("/target", {
             ...payloadFor("stale-10"),
             identityPeriod: IdentityTracker.period,
-            fetchedPage: fetchedPage,
           });
 
           IdentityTracker.observe("2.tag-2");
@@ -1443,7 +1426,7 @@ describe("Navigation", () => {
 
         it("is asked for again", () => {
           sinon.assert.calledOnce(fetchPageStub);
-          assert.strictEqual(fetchPageStub.firstCall.args[0], fetchedPage);
+          assert.equal(fetchPageStub.firstCall.args[2].pagePath, "/target");
         });
 
         it("adds no history entry", () => {
@@ -1460,7 +1443,7 @@ describe("Navigation", () => {
 
         await Navigation.loadNewPage("/target", staleTo(payloadFor("stale-2")));
 
-        const onSuccess = fetchPageStub.firstCall.args[1];
+        const onSuccess = fetchPageStub.firstCall.args[0];
 
         await onSuccess({
           ...payloadFor("fresh-2", "fresh content"),
@@ -1508,7 +1491,6 @@ describe("Navigation", () => {
             {
               ...payloadFor("stale-12"),
               identityPeriod: IdentityTracker.period,
-              fetchedPage: fetchedPage,
             },
             0,
             "history-entry-stale",
@@ -1539,7 +1521,7 @@ describe("Navigation", () => {
       });
 
       // Where it led was the server's answer for the previous identity.
-      it("asks for the page it answered rather than following a kept redirect", async () => {
+      it("asks at the address it answered rather than following a kept redirect", async () => {
         seedCurrentPage();
 
         await Navigation.loadNewPage(
@@ -1548,10 +1530,10 @@ describe("Navigation", () => {
         );
 
         sinon.assert.calledOnce(fetchPageStub);
-        assert.strictEqual(fetchPageStub.firstCall.args[0], fetchedPage);
+        assert.equal(fetchPageStub.firstCall.args[2].pagePath, "/clicked");
         assert.deepStrictEqual(assignedUrls, []);
 
-        await fetchPageStub.firstCall.args[1]({
+        await fetchPageStub.firstCall.args[0]({
           ...payloadFor("stale-11"),
           identityPeriod: IdentityTracker.period,
         });
@@ -1722,7 +1704,7 @@ describe("Navigation", () => {
             claimedSubReceipts: claim,
           });
 
-          const [, , , {previousClaim}] = fetchPageStub.firstCall.args;
+          const [, , {previousClaim}] = fetchPageStub.firstCall.args;
 
           assert.strictEqual(previousClaim, claim);
           assert.isTrue(App.subscriptionReceiptRegistry.claims.has(claim));
@@ -1802,7 +1784,7 @@ describe("Navigation", () => {
         let showTarget;
 
         // The outer describe stubs the page fetch already.
-        fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
+        fetchPageStub.callsFake((onSuccess, _onNotPage) => {
           showTarget = onSuccess;
           return null;
         });

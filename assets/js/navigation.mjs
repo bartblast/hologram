@@ -13,7 +13,6 @@ import LiveReload from "./live_reload.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
-import Type from "./type.mjs";
 
 // Gets the next page and decides whether the app or the browser shows it.
 export default class Navigation {
@@ -38,7 +37,7 @@ export default class Navigation {
     return $.count;
   }
 
-  // Goes where the middleware that ended a command said to go, by asking for the page it named, so
+  // Goes where the middleware that ended a command said to go, by asking for the page there, so
   // that the page's middleware and init/3 run once.
   //
   // Given the epoch of the page the command belongs to and the count of navigations when it was
@@ -75,7 +74,6 @@ export default class Navigation {
     }
 
     return Client.fetchPage(
-      toParam,
       (payload) =>
         isTakenOver()
           ? $.releaseClaimOf(payload)
@@ -87,7 +85,7 @@ export default class Navigation {
 
         $.loadAfresh(navigation, pagePath);
       },
-      {isTakenOver},
+      {isTakenOver, pagePath},
     );
   }
 
@@ -269,8 +267,8 @@ export default class Navigation {
 
   // Asks again for a page that was described for an identity that has since changed, once it's
   // known who is signed in, so that the page shown is the one the server renders for them, with
-  // its middleware run for them. The same request that got the payload, so a redirect leads where
-  // it leads now.
+  // its middleware run for them. At the address that got the payload, so a redirect leads where it
+  // leads now.
   static async #fetchForCurrentIdentity(
     payload,
     pagePath,
@@ -288,7 +286,6 @@ export default class Navigation {
 
     return $.#fetchNextPage(
       payload,
-      payload.fetchedPage,
       pagePath,
       hopCount,
       historyEntryId,
@@ -300,7 +297,6 @@ export default class Navigation {
   // claim.
   static #fetchNextPage(
     payload,
-    toParam,
     pagePath,
     hopCount,
     historyEntryId,
@@ -317,7 +313,6 @@ export default class Navigation {
     const isTakenOver = () => $.isTakenOver(navigation);
 
     return Client.fetchPage(
-      toParam,
       (nextPayload) =>
         isTakenOver()
           ? $.releaseClaimOf(nextPayload)
@@ -329,13 +324,18 @@ export default class Navigation {
 
         $.loadAfresh(navigation, pagePath, historyEntryId !== null);
       },
-      {isTakenOver, previousClaim: payload.claimedSubReceipts ?? null},
+      {
+        isTakenOver,
+        pagePath,
+        previousClaim: payload.claimedSubReceipts ?? null,
+      },
     );
   }
 
-  // Goes where a page's middleware or init/3 said to go instead, by asking for the page it named.
+  // Goes where a page's middleware or init/3 said to go instead, by asking for the page at the
+  // address it named.
   //
-  // A target outside the app carries no page to ask for, so the browser takes it. The hop limit is
+  // A target outside the app carries no page module, so the browser takes it. The hop limit is
   // there because a redirect can point at a page that redirects again: a cycle would otherwise
   // fetch forever, silently.
   //
@@ -348,14 +348,8 @@ export default class Navigation {
       return $.loadAfresh(navigation, payload.to, historyEntryId !== null);
     }
 
-    const toParam = Type.tuple([
-      Deserializer.deserialize(payload.pageModule),
-      Deserializer.deserialize(payload.pageParams),
-    ]);
-
     return $.#fetchNextPage(
       payload,
-      toParam,
       payload.to,
       hopCount,
       historyEntryId,

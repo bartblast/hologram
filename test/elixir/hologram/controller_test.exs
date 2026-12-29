@@ -59,6 +59,8 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module113
   alias Hologram.Test.Fixtures.Controller.Module115
   alias Hologram.Test.Fixtures.Controller.Module116
+  alias Hologram.Test.Fixtures.Controller.Module117
+  alias Hologram.Test.Fixtures.Controller.Module118
   alias Hologram.Test.Fixtures.Controller.Module12
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
@@ -1102,7 +1104,7 @@ defmodule Hologram.ControllerTest do
     body = page_request_body("test-instance-id", client_claimed_sub_keys, extra_entries)
 
     :post
-    |> Plug.Test.conn("/hologram/page/Hologram.Test.Fixtures.Controller.Module115", "")
+    |> Plug.Test.conn("/hologram-test-fixtures-controller-module115", "")
     |> Plug.Test.init_test_session(%{
       hologram_session_id: @hologram_session_id,
       hologram_user_id: 7
@@ -2018,7 +2020,7 @@ defmodule Hologram.ControllerTest do
     end
   end
 
-  describe "resolve_redirect_target/1" do
+  describe "resolve_redirect_target/3" do
     setup do
       stub_page_module_resolver([Module1, Module111, Module11, Module32, Module4])
     end
@@ -2026,20 +2028,24 @@ defmodule Hologram.ControllerTest do
     test "resolves a path to the page that owns it" do
       to = Module4.__route__()
 
-      assert resolve_redirect_target(to) == {:redirect, to, Module4, %{}}
+      assert resolve_redirect_target(to, "/", "") == {:redirect, to, Module4, %{}}
     end
 
     test "casts params carried by the path" do
       assert {:redirect, _to, Module1, %{aaa: 111, bbb: 222}} =
                resolve_redirect_target(
-                 "/hologram-test-fixtures-runtime-controller-module1/111/ccc/222"
+                 "/hologram-test-fixtures-runtime-controller-module1/111/ccc/222",
+                 "/",
+                 ""
                )
     end
 
     test "decodes params carried by the path" do
       assert {:redirect, _to, Module11, %{param_a: "hello world", param_b: "x"}} =
                resolve_redirect_target(
-                 "/hologram-test-fixtures-controller-module11/hello%20world/x"
+                 "/hologram-test-fixtures-controller-module11/hello%20world/x",
+                 "/",
+                 ""
                )
     end
 
@@ -2048,7 +2054,9 @@ defmodule Hologram.ControllerTest do
     test "casts params carried by the query string" do
       assert {:redirect, _to, Module32, %{param_a: "hello world", param_b: 42}} =
                resolve_redirect_target(
-                 "/hologram-test-fixtures-controller-module32?param_a=hello+world&param_b=42"
+                 "/hologram-test-fixtures-controller-module32?param_a=hello+world&param_b=42",
+                 "/",
+                 ""
                )
     end
 
@@ -2057,7 +2065,7 @@ defmodule Hologram.ControllerTest do
     test "leaves out a query param the page does not declare" do
       to = Module4.__route__() <> "?utm_source=x"
 
-      assert resolve_redirect_target(to) == {:redirect, to, Module4, %{}}
+      assert resolve_redirect_target(to, "/", "") == {:redirect, to, Module4, %{}}
     end
 
     test "keeps the params the page declares when undeclared ones travel with them" do
@@ -2065,25 +2073,29 @@ defmodule Hologram.ControllerTest do
         "/hologram-test-fixtures-controller-module11/hello%20world/x?utm_source=y"
 
       assert {:redirect, ^to, Module11, %{param_a: "hello world", param_b: "x"}} =
-               resolve_redirect_target(to)
+               resolve_redirect_target(to, "/", "")
     end
 
     test "gives a query param with an empty value its default" do
       assert {:redirect, _to, Module111, %{param_a: "x", category: nil, page: 1}} =
                resolve_redirect_target(
-                 "/hologram-test-fixtures-controller-module111/x?category=&page="
+                 "/hologram-test-fixtures-controller-module111/x?category=&page=",
+                 "/",
+                 ""
                )
     end
 
     test "keeps the path value of a route param the query string names too" do
       assert {:redirect, _to, Module11, %{param_a: "hello", param_b: "x"}} =
                resolve_redirect_target(
-                 "/hologram-test-fixtures-controller-module11/hello/x?param_a=other"
+                 "/hologram-test-fixtures-controller-module11/hello/x?param_a=other",
+                 "/",
+                 ""
                )
     end
 
     test "resolves a target no page owns to no module" do
-      assert resolve_redirect_target("https://example.com/x") ==
+      assert resolve_redirect_target("https://example.com/x", "/", "") ==
                {:redirect, "https://example.com/x", nil, nil}
     end
 
@@ -2092,31 +2104,117 @@ defmodule Hologram.ControllerTest do
     test "resolves a target on another origin to no module, path collision or not" do
       to = "https://example.com" <> Module4.__route__()
 
-      assert resolve_redirect_target(to) == {:redirect, to, nil, nil}
+      assert resolve_redirect_target(to, "/", "") == {:redirect, to, nil, nil}
     end
 
     test "resolves a protocol-relative target to no module" do
       to = "//example.com" <> Module4.__route__()
 
-      assert resolve_redirect_target(to) == {:redirect, to, nil, nil}
+      assert resolve_redirect_target(to, "/", "") == {:redirect, to, nil, nil}
     end
 
     # A scheme with no authority still names something other than a path within this app.
     test "resolves a target carrying a scheme to no module" do
       to = "https://" <> Module4.__route__()
 
-      assert resolve_redirect_target(to) == {:redirect, to, nil, nil}
+      assert resolve_redirect_target(to, "/", "") == {:redirect, to, nil, nil}
     end
 
     test "resolves a path with an empty segment to no module" do
       to = "/hologram-test-fixtures-runtime-controller-module1//111/ccc/222"
 
-      assert resolve_redirect_target(to) == {:redirect, to, nil, nil}
+      assert resolve_redirect_target(to, "/", "") == {:redirect, to, nil, nil}
     end
 
     test "resolves a path the framework itself serves to no module" do
-      assert resolve_redirect_target("/hologram/ping") ==
+      assert resolve_redirect_target("/hologram/ping", "/", "") ==
                {:redirect, "/hologram/ping", nil, nil}
+    end
+
+    test "resolves a relative target against a path one level deep" do
+      to = Module4.__route__()
+      "/" <> target = to
+
+      assert resolve_redirect_target(target, "/settings", "") == {:redirect, to, Module4, %{}}
+    end
+
+    test "resolves a relative target against a path two levels deep" do
+      assert {:redirect, "/hologram-test-fixtures-controller-module11/hello/y", Module11,
+              %{param_a: "hello", param_b: "y"}} =
+               resolve_redirect_target(
+                 "y",
+                 "/hologram-test-fixtures-controller-module11/hello/x",
+                 "a=1"
+               )
+    end
+
+    test "resolves a relative target with dot segments" do
+      to = Module4.__route__()
+
+      assert resolve_redirect_target("../.." <> to, "/a/b/c", "") ==
+               {:redirect, to, Module4, %{}}
+    end
+
+    test "reads a backslash in the path of a relative target as a slash, as a browser does" do
+      assert resolve_redirect_target("a\\b/../done", "/projects/5", "") ==
+               {:redirect, "/projects/a/done", nil, nil}
+
+      assert resolve_redirect_target("a\\b?x=\\c#\\d", "/projects/5", "") ==
+               {:redirect, "/projects/a/b?x=\\c#\\d", nil, nil}
+    end
+
+    test "resolves a target that is only a query string against the path, dropping its own query string" do
+      path = "/hologram-test-fixtures-controller-module32"
+      to = path <> "?param_a=x&param_b=42"
+
+      assert resolve_redirect_target("?param_a=x&param_b=42", path, "param_a=y&param_b=1") ==
+               {:redirect, to, Module32, %{param_a: "x", param_b: 42}}
+    end
+
+    test "keeps the fragment and the query string of a relative target" do
+      "/" <> target = Module4.__route__() <> "?a=1#my-fragment"
+
+      assert resolve_redirect_target(target, "/settings", "") ==
+               {:redirect, "/" <> target, Module4, %{}}
+    end
+
+    test "keeps the path and the query string when the target is only a fragment" do
+      path = Module4.__route__()
+
+      assert resolve_redirect_target("#my-fragment", path, "a=1") ==
+               {:redirect, path <> "?a=1#my-fragment", Module4, %{}}
+
+      assert resolve_redirect_target("#my-fragment", path, "") ==
+               {:redirect, path <> "#my-fragment", Module4, %{}}
+    end
+
+    test "resolves a relative target no page owns to no module" do
+      assert resolve_redirect_target("no-such-page", "/projects/5", "") ==
+               {:redirect, "/projects/no-such-page", nil, nil}
+    end
+
+    test "returns a target that isn't relative as given, whatever path it comes from" do
+      path = Module4.__route__() <> "?a=1#my-fragment"
+
+      assert resolve_redirect_target(path, "/projects/5", "b=2") ==
+               {:redirect, path, Module4, %{}}
+
+      for to <- ["https://example.com/x", "//example.com/x", "mailto:me@example.com", "\\\\login"] do
+        assert resolve_redirect_target(to, "/projects/5", "b=2") == {:redirect, to, nil, nil}
+      end
+    end
+
+    # Two slashes at the start would send the client to another site, and a browser reads a backslash
+    # as a slash.
+    test "keeps a relative target whose path resolves to one with two slashes at the start on this site" do
+      assert resolve_redirect_target(".//example.com/x", "/settings", "") ==
+               {:redirect, "/.//example.com/x", nil, nil}
+
+      assert resolve_redirect_target("./\\example.com/x", "/settings", "") ==
+               {:redirect, "/.//example.com/x", nil, nil}
+
+      assert resolve_redirect_target("?a=1", "/\\example.com", "") ==
+               {:redirect, "/./\\example.com?a=1", nil, nil}
     end
   end
 
@@ -3451,6 +3549,18 @@ defmodule Hologram.ControllerTest do
                "subReceiptDrops" => serialized_term([]),
                "subReceiptDropsRefused" => false
              }
+    end
+
+    test "resolves the relative target of a command's redirect against the root" do
+      stub_page_module_resolver([Module4])
+
+      conn = execute_ended_command_request(:redirect_to_relative_path)
+
+      assert %{"pageModule" => page_module, "to" => to} =
+               Jason.decode!(conn.resp_body)["redirect"]
+
+      assert page_module == serialized_term(Module4)
+      assert to == Module4.__route__()
     end
 
     test "names no page for a command's redirect to a path no page owns" do
@@ -6898,6 +7008,20 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "location") == [Module4.__route__()]
     end
 
+    # The browser resolves it.
+    test "sends a redirect's relative target as given" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module118, :dummy_module_118_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-controller-module118/start")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module118)
+
+      assert conn.status == 302
+      assert Plug.Conn.get_resp_header(conn, "location") == ["done?from=start"]
+    end
+
     test "applies what an init/3 that set a status put on the server struct" do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module56, :dummy_module_56_digest)
 
@@ -9392,7 +9516,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module4"
+        "/hologram-test-fixtures-runtime-controller-module4"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module4)
 
@@ -9420,7 +9544,7 @@ defmodule Hologram.ControllerTest do
 
       {conn, log} =
         with_log(fn ->
-          "/hologram/page/Hologram.Test.Fixtures.Controller.Module2"
+          "/hologram-test-fixtures-controller-module2"
           |> subsequent_page_request_conn()
           |> Plug.Conn.put_req_header("cookie", "my_cookie_name=#{compressed_cookie_value()}")
           |> handle_subsequent_page_request(Module2)
@@ -9439,7 +9563,7 @@ defmodule Hologram.ControllerTest do
       ])
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module33"
+        "/hologram-test-fixtures-controller-module33"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module33)
 
@@ -9454,7 +9578,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, :dummy_module_1_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module1?aaa=111&bbb=222"
+        "/hologram-test-fixtures-runtime-controller-module1/111/ccc/222"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module1)
 
@@ -9475,7 +9599,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module111?param_a=x&category="
+        "/hologram-test-fixtures-controller-module111/x?category="
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module111)
 
@@ -9489,7 +9613,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module111?param_a=x&utm_source=y&page=2"
+        "/hologram-test-fixtures-controller-module111/x?utm_source=y&page=2"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module111)
 
@@ -9499,11 +9623,28 @@ defmodule Hologram.ControllerTest do
       assert response["pageParams"] == Jason.decode!(serialized_params)
     end
 
+    test "raises for a query param whose value isn't valid UTF-8" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module111, :dummy_module_111_digest)
+
+      conn =
+        subsequent_page_request_conn(
+          "/hologram-test-fixtures-controller-module111/x?category=%E0%A4"
+        )
+
+      assert_raise Hologram.ParamError,
+                   ~s/can't cast param "category" with value <<224, 164>> to string / <>
+                     ~s/in page "Hologram.Test.Fixtures.Controller.Module111", / <>
+                     "because it's not valid UTF-8",
+                   fn ->
+                     handle_subsequent_page_request(conn, Module111)
+                   end
+    end
+
     test "passes the cast page params to middleware" do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module50, :dummy_module_50_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module50?aaa=333&bbb=def"
+        "/hologram-test-fixtures-controller-module50/333/def"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module50)
 
@@ -9514,7 +9655,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module5, :dummy_module_5_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module5"
+        "/hologram-test-fixtures-runtime-controller-module5"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module5)
 
@@ -9534,7 +9675,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module4"
+        "/hologram-test-fixtures-runtime-controller-module4"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module4)
 
@@ -9547,7 +9688,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module29, :dummy_module_29_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module29"
+        "/hologram-test-fixtures-controller-module29"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module29)
 
@@ -9565,11 +9706,27 @@ defmodule Hologram.ControllerTest do
              ]
     end
 
+    test "resolves a redirect's relative target against the path of the request" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module118, :dummy_module_118_digest)
+      stub_page_module_resolver([Module118])
+
+      conn =
+        "/hologram-test-fixtures-controller-module118/start"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module118)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["to"] == "/hologram-test-fixtures-controller-module118/done?from=start"
+      assert response["pageModule"] == serialized_term(Module118)
+      assert response["pageParams"] == serialized_term(%{step: "done"})
+    end
+
     test "tells the browser to store nothing of a page described for a logged-in user" do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module4"
+        "/hologram-test-fixtures-runtime-controller-module4"
         |> subsequent_page_request_conn(%{hologram_user_id: 7})
         |> handle_subsequent_page_request(Module4)
 
@@ -9580,7 +9737,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module4"
+        "/hologram-test-fixtures-runtime-controller-module4"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module4)
 
@@ -9593,7 +9750,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module29, :dummy_module_29_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module29"
+        "/hologram-test-fixtures-controller-module29"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module29)
 
@@ -9608,7 +9765,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module31, :dummy_module_31_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module31"
+        "/hologram-test-fixtures-controller-module31"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module31)
 
@@ -9622,7 +9779,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module29, :dummy_module_29_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module29"
+        "/hologram-test-fixtures-controller-module29"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module29)
 
@@ -9635,7 +9792,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module44, :dummy_module_44_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module44"
+        "/hologram-test-fixtures-controller-module44"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module44)
 
@@ -9652,7 +9809,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module25, :dummy_module_25_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module25"
+        "/hologram-test-fixtures-controller-module25"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module25)
 
@@ -9666,7 +9823,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module30, :dummy_module_30_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module30"
+        "/hologram-test-fixtures-controller-module30"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module30)
 
@@ -9679,7 +9836,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module56, :dummy_module_56_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module56"
+        "/hologram-test-fixtures-controller-module56"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module56)
 
@@ -9702,7 +9859,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module55, :dummy_module_55_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module55"
+        "/hologram-test-fixtures-controller-module55"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module55)
 
@@ -9717,7 +9874,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module57, :dummy_module_57_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module57"
+        "/hologram-test-fixtures-controller-module57"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module57)
 
@@ -9730,7 +9887,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module3, :dummy_module_3_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module3"
+        "/hologram-test-fixtures-controller-module3"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module3)
 
@@ -9741,7 +9898,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module37, :dummy_module_37_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module37"
+        "/hologram-test-fixtures-controller-module37"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module37)
 
@@ -9753,7 +9910,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module4"
+        "/hologram-test-fixtures-runtime-controller-module4"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module4)
 
@@ -9767,7 +9924,7 @@ defmodule Hologram.ControllerTest do
 
       # URL encoded: "hello world" -> "hello%20world", "foo/bar" -> "foo%2Fbar"
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module11?param_a=hello%20world&param_b=foo%2Fbar"
+        "/hologram-test-fixtures-controller-module11/hello%20world/foo%2Fbar"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module11)
 
@@ -9783,7 +9940,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module10, :dummy_module_10_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module10"
+        "/hologram-test-fixtures-controller-module10"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module10)
 
@@ -9796,7 +9953,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module4"
+        "/hologram-test-fixtures-runtime-controller-module4"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module4)
 
@@ -9815,7 +9972,7 @@ defmodule Hologram.ControllerTest do
 
       :post
       |> Plug.Test.conn(
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+        "/hologram-test-fixtures-runtime-controller-module4",
         ""
       )
       |> Plug.Test.init_test_session(%{})
@@ -9829,7 +9986,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module4"
+        "/hologram-test-fixtures-runtime-controller-module4"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module4)
 
@@ -9842,7 +9999,7 @@ defmodule Hologram.ControllerTest do
       assert_error RuntimeError,
                    "Response header content-security-policy was set to \"script-src 'self'\", but a page's policy is set under config :hologram, :content_security_policy, which Hologram sends with the page's nonce on every page a visit starts on. Set content-security-policy only on a response that middleware or a page's init/3 ends with put_status, which an error page's can't.",
                    fn ->
-                     "/hologram/page/Hologram.Test.Fixtures.Controller.Module46"
+                     "/hologram-test-fixtures-controller-module46"
                      |> subsequent_page_request_conn()
                      |> handle_subsequent_page_request(Module46)
                    end
@@ -9854,7 +10011,7 @@ defmodule Hologram.ControllerTest do
       assert_error RuntimeError,
                    "Response header content-type was set to \"text/csv\", but Hologram writes this response's body, so it sets the content type itself. Set content-type only on a response that middleware or a page's init/3 ends with put_status, which an error page's can't.",
                    fn ->
-                     "/hologram/page/Hologram.Test.Fixtures.Controller.Module42"
+                     "/hologram-test-fixtures-controller-module42"
                      |> subsequent_page_request_conn()
                      |> handle_subsequent_page_request(Module42)
                    end
@@ -9869,7 +10026,7 @@ defmodule Hologram.ControllerTest do
         conn =
           :post
           |> conn_with_parsed_json(
-            "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+            "/hologram-test-fixtures-runtime-controller-module4",
             [4, %{"t" => "m", "d" => entries}],
             %{}
           )
@@ -9893,7 +10050,7 @@ defmodule Hologram.ControllerTest do
       assert_undecodable_body_refused(entries, fn body ->
         :post
         |> conn_with_parsed_json(
-          "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+          "/hologram-test-fixtures-runtime-controller-module4",
           body,
           %{}
         )
@@ -9915,7 +10072,7 @@ defmodule Hologram.ControllerTest do
       conn =
         :post
         |> conn_with_parsed_json(
-          "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+          "/hologram-test-fixtures-runtime-controller-module4",
           [4, %{"t" => "m", "d" => entries}],
           %{}
         )
@@ -9936,7 +10093,7 @@ defmodule Hologram.ControllerTest do
         with_log(fn ->
           :post
           |> conn_with_parsed_json(
-            "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+            "/hologram-test-fixtures-runtime-controller-module4",
             parsed_json
           )
           |> handle_subsequent_page_request(Module4)
@@ -9962,7 +10119,7 @@ defmodule Hologram.ControllerTest do
           with_log(fn ->
             :post
             |> conn_with_parsed_json(
-              "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+              "/hologram-test-fixtures-runtime-controller-module4",
               body
             )
             |> handle_subsequent_page_request(Module4)
@@ -9980,7 +10137,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module4"
+        "/hologram-test-fixtures-runtime-controller-module4"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module4)
 
@@ -9997,7 +10154,7 @@ defmodule Hologram.ControllerTest do
     end
 
     defp request_page_from_build(build) do
-      "/hologram/page/Hologram.Test.Fixtures.Controller.Module110"
+      "/hologram-test-fixtures-controller-module110"
       |> subsequent_page_request_conn(%{}, build)
       |> handle_subsequent_page_request(Module110)
     end
@@ -10094,7 +10251,7 @@ defmodule Hologram.ControllerTest do
 
     test "describes the error page as data, with the status the page's middleware set" do
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=403"
+        "/hologram-test-fixtures-controller-module63/403"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module63)
 
@@ -10119,7 +10276,7 @@ defmodule Hologram.ControllerTest do
 
     test "describes the error page as data, with the status the page's init/3 set" do
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module64?status=404"
+        "/hologram-test-fixtures-controller-module64/404"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module64)
 
@@ -10137,7 +10294,7 @@ defmodule Hologram.ControllerTest do
 
     test "carries the digest and the chunks of the error page" do
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=404"
+        "/hologram-test-fixtures-controller-module63/404"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module63)
 
@@ -10149,7 +10306,7 @@ defmodule Hologram.ControllerTest do
 
     test "carries the requested page, apart from the error page" do
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module67?my_param=abc"
+        "/hologram-test-fixtures-controller-module67/abc"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module67)
 
@@ -10167,7 +10324,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module4"
+        "/hologram-test-fixtures-runtime-controller-module4"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module4)
 
@@ -10179,7 +10336,7 @@ defmodule Hologram.ControllerTest do
       conn =
         request_page_data(
           Module63,
-          "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=404"
+          "/hologram-test-fixtures-controller-module63/404"
         )
 
       assert %{"requestedPage" => _requested_page} = response = Jason.decode!(conn.resp_body)
@@ -10190,7 +10347,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
 
       conn =
-        request_page_data(Module4, "/hologram/page/Hologram.Test.Fixtures.Controller.Module4")
+        request_page_data(Module4, "/hologram-test-fixtures-runtime-controller-module4")
 
       assert %{"type" => "page"} = response = Jason.decode!(conn.resp_body)
       refute Map.has_key?(response, "serverError")
@@ -10198,7 +10355,7 @@ defmodule Hologram.ControllerTest do
 
     test "describes the error page for an error status set along with a redirect's location" do
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module66"
+        "/hologram-test-fixtures-controller-module66"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module66)
 
@@ -10213,7 +10370,7 @@ defmodule Hologram.ControllerTest do
       stub_page_module_resolver([])
 
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=404"
+        "/hologram-test-fixtures-controller-module63/404"
         |> subsequent_page_request_conn()
         |> handle_subsequent_page_request(Module63)
 
@@ -10231,7 +10388,7 @@ defmodule Hologram.ControllerTest do
         assert_raise WrapperError, fn ->
           request_page_data(
             Module70,
-            "/hologram/page/Hologram.Test.Fixtures.Controller.Module70?my_param=abc"
+            "/hologram-test-fixtures-controller-module70/abc"
           )
         end
 
@@ -10248,7 +10405,7 @@ defmodule Hologram.ControllerTest do
     test "shows the error page for an exception raised in the page's init/3, then raises it again" do
       error =
         assert_raise WrapperError, fn ->
-          request_page_data(Module71, "/hologram/page/Hologram.Test.Fixtures.Controller.Module71")
+          request_page_data(Module71, "/hologram-test-fixtures-controller-module71")
         end
 
       assert %WrapperError{
@@ -10264,7 +10421,7 @@ defmodule Hologram.ControllerTest do
     test "shows the error page for an exception raised in the page's template, then raises it again" do
       error =
         assert_raise WrapperError, fn ->
-          request_page_data(Module72, "/hologram/page/Hologram.Test.Fixtures.Controller.Module72")
+          request_page_data(Module72, "/hologram-test-fixtures-controller-module72")
         end
 
       assert %WrapperError{
@@ -10280,7 +10437,7 @@ defmodule Hologram.ControllerTest do
     test "shows the error page for an exception raised in the layout, then raises it again" do
       error =
         assert_raise WrapperError, fn ->
-          request_page_data(Module74, "/hologram/page/Hologram.Test.Fixtures.Controller.Module74")
+          request_page_data(Module74, "/hologram-test-fixtures-controller-module74")
         end
 
       assert %WrapperError{
@@ -10296,7 +10453,7 @@ defmodule Hologram.ControllerTest do
     test "shows the error page for an exception raised in a component, then raises it again" do
       error =
         assert_raise WrapperError, fn ->
-          request_page_data(Module76, "/hologram/page/Hologram.Test.Fixtures.Controller.Module76")
+          request_page_data(Module76, "/hologram-test-fixtures-controller-module76")
         end
 
       assert %WrapperError{
@@ -10312,7 +10469,7 @@ defmodule Hologram.ControllerTest do
     test "shows the error page for an exception raised by the checks that follow the render" do
       error =
         assert_raise WrapperError, fn ->
-          request_page_data(Module42, "/hologram/page/Hologram.Test.Fixtures.Controller.Module42")
+          request_page_data(Module42, "/hologram-test-fixtures-controller-module42")
         end
 
       assert %WrapperError{reason: %RuntimeError{message: message}} = error
@@ -10325,7 +10482,7 @@ defmodule Hologram.ControllerTest do
     test "shows the error page for state that can't be serialized into the payload" do
       error =
         assert_raise WrapperError, fn ->
-          request_page_data(Module89, "/hologram/page/Hologram.Test.Fixtures.Controller.Module89")
+          request_page_data(Module89, "/hologram-test-fixtures-controller-module89")
         end
 
       assert %WrapperError{
@@ -10345,7 +10502,7 @@ defmodule Hologram.ControllerTest do
 
       error =
         assert_raise WrapperError, fn ->
-          request_page_data(Module90, "/hologram/page/Hologram.Test.Fixtures.Controller.Module90")
+          request_page_data(Module90, "/hologram-test-fixtures-controller-module90")
         end
 
       assert %WrapperError{
@@ -10367,7 +10524,7 @@ defmodule Hologram.ControllerTest do
       stub_page_module_resolver([], %{404 => ErrorPage1, :any => ErrorPage2})
 
       assert_raise WrapperError, fn ->
-        request_page_data(Module72, "/hologram/page/Hologram.Test.Fixtures.Controller.Module72")
+        request_page_data(Module72, "/hologram-test-fixtures-controller-module72")
       end
 
       assert_received {_ref, {500, _headers, body}}
@@ -10380,7 +10537,7 @@ defmodule Hologram.ControllerTest do
           assert_raise WrapperError, fn ->
             request_page_data(
               Module80,
-              "/hologram/page/Hologram.Test.Fixtures.Controller.Module80"
+              "/hologram-test-fixtures-controller-module80"
             )
           end
 
@@ -10393,7 +10550,7 @@ defmodule Hologram.ControllerTest do
 
     test "marks the response as page data" do
       assert_raise WrapperError, fn ->
-        request_page_data(Module72, "/hologram/page/Hologram.Test.Fixtures.Controller.Module72")
+        request_page_data(Module72, "/hologram-test-fixtures-controller-module72")
       end
 
       assert_received {_ref, {500, headers, body}}
@@ -10407,7 +10564,7 @@ defmodule Hologram.ControllerTest do
       assert_raise WrapperError, fn ->
         request_page_data(
           Module70,
-          "/hologram/page/Hologram.Test.Fixtures.Controller.Module70?my_param=abc"
+          "/hologram-test-fixtures-controller-module70/abc"
         )
       end
 
@@ -10425,7 +10582,7 @@ defmodule Hologram.ControllerTest do
     test "carries the exception's text in the payload" do
       %WrapperError{reason: reason, stack: stacktrace} =
         assert_raise WrapperError, fn ->
-          request_page_data(Module72, "/hologram/page/Hologram.Test.Fixtures.Controller.Module72")
+          request_page_data(Module72, "/hologram-test-fixtures-controller-module72")
         end
 
       assert_received {_ref, {500, _headers, body}}
@@ -10441,7 +10598,7 @@ defmodule Hologram.ControllerTest do
     test "carries the text of the original exception when the one raised wraps it already" do
       {_log, %WrapperError{reason: reason, stack: stacktrace}} =
         capture_exception_log(fn ->
-          request_page_data(Module84, "/hologram/page/Hologram.Test.Fixtures.Controller.Module84")
+          request_page_data(Module84, "/hologram-test-fixtures-controller-module84")
         end)
 
       assert_received {_ref, {500, _headers, body}}
@@ -10459,9 +10616,7 @@ defmodule Hologram.ControllerTest do
     end
 
     test "carries the text of a throw in the payload" do
-      catch_throw(
-        request_page_data(Module77, "/hologram/page/Hologram.Test.Fixtures.Controller.Module77")
-      )
+      catch_throw(request_page_data(Module77, "/hologram-test-fixtures-controller-module77"))
 
       assert_received {_ref, {500, _headers, body}}
 
@@ -10472,9 +10627,7 @@ defmodule Hologram.ControllerTest do
     end
 
     test "carries the text of an exit in the payload" do
-      catch_exit(
-        request_page_data(Module78, "/hologram/page/Hologram.Test.Fixtures.Controller.Module78")
-      )
+      catch_exit(request_page_data(Module78, "/hologram-test-fixtures-controller-module78"))
 
       assert_received {_ref, {500, _headers, body}}
 
@@ -10486,7 +10639,7 @@ defmodule Hologram.ControllerTest do
 
     test "carries the text of an exception whose message holds a closing script tag" do
       assert_raise WrapperError, fn ->
-        request_page_data(Module91, "/hologram/page/Hologram.Test.Fixtures.Controller.Module91")
+        request_page_data(Module91, "/hologram-test-fixtures-controller-module91")
       end
 
       assert_received {_ref, {500, _headers, body}}
@@ -10503,7 +10656,7 @@ defmodule Hologram.ControllerTest do
 
     test "carries the text of an exception whose message isn't valid UTF-8" do
       assert_raise WrapperError, fn ->
-        request_page_data(Module92, "/hologram/page/Hologram.Test.Fixtures.Controller.Module92")
+        request_page_data(Module92, "/hologram-test-fixtures-controller-module92")
       end
 
       assert_received {_ref, {500, _headers, body}}
@@ -10518,9 +10671,7 @@ defmodule Hologram.ControllerTest do
     test "shows the error page without the exception's text when the text can't be read" do
       # Not assert_raise, which reads the message itself.
       error =
-        catch_error(
-          request_page_data(Module94, "/hologram/page/Hologram.Test.Fixtures.Controller.Module94")
-        )
+        catch_error(request_page_data(Module94, "/hologram-test-fixtures-controller-module94"))
 
       assert %WrapperError{reason: %Module93{}} = error
 
@@ -10535,7 +10686,7 @@ defmodule Hologram.ControllerTest do
       put_hologram_config(:client_error_overlay, false)
 
       assert_raise WrapperError, fn ->
-        request_page_data(Module72, "/hologram/page/Hologram.Test.Fixtures.Controller.Module72")
+        request_page_data(Module72, "/hologram-test-fixtures-controller-module72")
       end
 
       assert_received {_ref, {500, _headers, body}}
@@ -10550,7 +10701,7 @@ defmodule Hologram.ControllerTest do
       put_hologram_env("prod")
 
       assert_raise WrapperError, fn ->
-        request_page_data(Module72, "/hologram/page/Hologram.Test.Fixtures.Controller.Module72")
+        request_page_data(Module72, "/hologram-test-fixtures-controller-module72")
       end
 
       assert_received {_ref, {500, _headers, body}}
@@ -10562,7 +10713,7 @@ defmodule Hologram.ControllerTest do
 
     test "keeps the exception's text out of the error page's params, state and markup" do
       assert_raise WrapperError, fn ->
-        request_page_data(Module72, "/hologram/page/Hologram.Test.Fixtures.Controller.Module72")
+        request_page_data(Module72, "/hologram-test-fixtures-controller-module72")
       end
 
       assert_received {_ref, {500, _headers, body}}
@@ -10584,7 +10735,7 @@ defmodule Hologram.ControllerTest do
       assert_raise WrapperError, fn ->
         request_page_data(
           Module81,
-          "/hologram/page/Hologram.Test.Fixtures.Controller.Module81",
+          "/hologram-test-fixtures-controller-module81",
           %{hologram_user_id: 5}
         )
       end
@@ -10608,7 +10759,7 @@ defmodule Hologram.ControllerTest do
         assert_raise WrapperError, fn ->
           request_page_data(
             Module81,
-            "/hologram/page/Hologram.Test.Fixtures.Controller.Module81",
+            "/hologram-test-fixtures-controller-module81",
             %{hologram_user_id: 5}
           )
         end
@@ -10634,7 +10785,7 @@ defmodule Hologram.ControllerTest do
       assert_raise WrapperError, fn ->
         request_page_data(
           Module81,
-          "/hologram/page/Hologram.Test.Fixtures.Controller.Module81",
+          "/hologram-test-fixtures-controller-module81",
           %{hologram_session_id: session_id}
         )
       end
@@ -10652,7 +10803,7 @@ defmodule Hologram.ControllerTest do
       )
 
       assert_raise WrapperError, fn ->
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module81"
+        "/hologram-test-fixtures-controller-module81"
         |> subsequent_page_request_conn(%{}, switch_number: "i20")
         |> handle_subsequent_page_request(Module81)
       end
@@ -10678,7 +10829,7 @@ defmodule Hologram.ControllerTest do
       assert_raise WrapperError, fn ->
         request_page_data(
           Module89,
-          "/hologram/page/Hologram.Test.Fixtures.Controller.Module89",
+          "/hologram-test-fixtures-controller-module89",
           %{hologram_session_id: session_id}
         )
       end
@@ -10703,7 +10854,7 @@ defmodule Hologram.ControllerTest do
       assert_raise WrapperError, fn ->
         request_page_data(
           Module90,
-          "/hologram/page/Hologram.Test.Fixtures.Controller.Module90",
+          "/hologram-test-fixtures-controller-module90",
           %{hologram_session_id: session_id}
         )
       end
@@ -10719,7 +10870,7 @@ defmodule Hologram.ControllerTest do
       Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
 
       assert_raise WrapperError, fn ->
-        request_page_data(Module89, "/hologram/page/Hologram.Test.Fixtures.Controller.Module89")
+        request_page_data(Module89, "/hologram-test-fixtures-controller-module89")
       end
 
       assert apply_subscription_replacements("test-instance-id") == [[]]
@@ -10733,7 +10884,7 @@ defmodule Hologram.ControllerTest do
       stub_page_module_resolver([], %{404 => ErrorPage1})
 
       assert_error RuntimeError, "expected template error", fn ->
-        request_page_data(Module72, "/hologram/page/Hologram.Test.Fixtures.Controller.Module72")
+        request_page_data(Module72, "/hologram-test-fixtures-controller-module72")
       end
 
       refute_received {:plug_conn, :sent}
@@ -10747,7 +10898,7 @@ defmodule Hologram.ControllerTest do
           assert_error RuntimeError, "expected template error", fn ->
             request_page_data(
               Module72,
-              "/hologram/page/Hologram.Test.Fixtures.Controller.Module72"
+              "/hologram-test-fixtures-controller-module72"
             )
           end
         end)
@@ -10769,7 +10920,7 @@ defmodule Hologram.ControllerTest do
           assert_error RuntimeError, "expected template error", fn ->
             request_page_data(
               Module72,
-              "/hologram/page/Hologram.Test.Fixtures.Controller.Module72"
+              "/hologram-test-fixtures-controller-module72"
             )
           end
         end)
@@ -10793,7 +10944,7 @@ defmodule Hologram.ControllerTest do
         assert_error RuntimeError, "expected template error", fn ->
           request_page_data(
             Module72,
-            "/hologram/page/Hologram.Test.Fixtures.Controller.Module72"
+            "/hologram-test-fixtures-controller-module72"
           )
         end
       end)
@@ -10809,7 +10960,7 @@ defmodule Hologram.ControllerTest do
           assert_error RuntimeError, "expected template error", fn ->
             request_page_data(
               Module72,
-              "/hologram/page/Hologram.Test.Fixtures.Controller.Module72"
+              "/hologram-test-fixtures-controller-module72"
             )
           end
         end)
@@ -10827,7 +10978,7 @@ defmodule Hologram.ControllerTest do
 
     test "logs the exception raised when the error page is sent, and raises the original one" do
       conn =
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module72"
+        "/hologram-test-fixtures-controller-module72"
         |> subsequent_page_request_conn()
         |> Plug.Conn.register_before_send(fn _conn -> raise "expected send error" end)
 
@@ -10854,7 +11005,7 @@ defmodule Hologram.ControllerTest do
           catch_error(
             request_page_data(
               Module96,
-              "/hologram/page/Hologram.Test.Fixtures.Controller.Module96"
+              "/hologram-test-fixtures-controller-module96"
             )
           )
         end)
@@ -10877,7 +11028,7 @@ defmodule Hologram.ControllerTest do
           assert_error RuntimeError, "expected template error", fn ->
             request_page_data(
               Module72,
-              "/hologram/page/Hologram.Test.Fixtures.Controller.Module72"
+              "/hologram-test-fixtures-controller-module72"
             )
           end
         end)
@@ -10899,7 +11050,7 @@ defmodule Hologram.ControllerTest do
           assert_error RuntimeError, "expected error page init error", fn ->
             request_page_data(
               Module63,
-              "/hologram/page/Hologram.Test.Fixtures.Controller.Module63?status=403"
+              "/hologram-test-fixtures-controller-module63/403"
             )
           end
         end)
@@ -10907,6 +11058,62 @@ defmodule Hologram.ControllerTest do
       assert log == ""
       refute_received {:error_page_7_middleware_run, _server}
       refute_received {:plug_conn, :sent}
+    end
+  end
+
+  describe "handle_subsequent_page_request/2 page URL" do
+    setup do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module117, :dummy_module_117_digest)
+
+      :ok
+    end
+
+    defp url_fields(server) do
+      server
+      |> Map.take([:method, :path, :query, :raw_query])
+      |> Map.put(:request_url, Server.request_url(server))
+    end
+
+    test "gives middleware and init/3 the page's URL, as a full page load does" do
+      page_path = "/hologram-test-fixtures-controller-module117/5?utm_source=x&tab=files"
+
+      request_page(Module117, page_path)
+
+      assert_received {:middleware_run, initial_middleware_server}
+      assert_received {:init_run, initial_init_server}
+
+      conn = request_page_data(Module117, page_path)
+
+      assert conn.status == 200
+
+      assert_received {:middleware_run, middleware_server}
+      assert_received {:init_run, init_server}
+
+      assert url_fields(init_server) == %{
+               method: :get,
+               path: "/hologram-test-fixtures-controller-module117/5",
+               query: %{"tab" => "files", "utm_source" => "x"},
+               raw_query: "utm_source=x&tab=files",
+               request_url: "http://www.example.com#{page_path}"
+             }
+
+      assert url_fields(middleware_server) == url_fields(init_server)
+      assert url_fields(middleware_server) == url_fields(initial_middleware_server)
+      assert url_fields(init_server) == url_fields(initial_init_server)
+    end
+
+    test "gives an error page the URL of the requested page" do
+      ETS.put(ChunkRegistryStub.ets_table_name(), {:page, ErrorPage1}, [])
+      ETS.put(PageDigestRegistryStub.ets_table_name(), ErrorPage1, :dummy_error_page_1_digest)
+
+      stub_page_module_resolver([Module67], %{403 => ErrorPage1})
+
+      conn =
+        request_page_data(Module67, "/hologram-test-fixtures-controller-module67/abc")
+
+      assert conn.status == 403
+
+      assert conn.resp_body =~ "path = /hologram-test-fixtures-controller-module67/abc"
     end
   end
 
@@ -10932,7 +11139,7 @@ defmodule Hologram.ControllerTest do
 
       :post
       |> conn_with_parsed_json(
-        "/hologram/page/Hologram.Test.Fixtures.Controller.Module14",
+        "/hologram-test-fixtures-controller-module14",
         body,
         %{}
       )
@@ -10940,13 +11147,13 @@ defmodule Hologram.ControllerTest do
     end
 
     defp request_module_20(extra_entries) do
-      "/hologram/page/Hologram.Test.Fixtures.Controller.Module20"
+      "/hologram-test-fixtures-controller-module20"
       |> subsequent_page_request_conn(%{}, extra_entries)
       |> handle_subsequent_page_request(Module20)
     end
 
     defp request_module_67(extra_entries) do
-      "/hologram/page/Hologram.Test.Fixtures.Controller.Module67?my_param=abc"
+      "/hologram-test-fixtures-controller-module67/abc"
       |> subsequent_page_request_conn(%{}, extra_entries)
       |> handle_subsequent_page_request(Module67)
     end
@@ -10986,7 +11193,7 @@ defmodule Hologram.ControllerTest do
       conn =
         :post
         |> conn_with_parsed_json(
-          "/hologram/page/Hologram.Test.Fixtures.Controller.Module67?my_param=abc",
+          "/hologram-test-fixtures-controller-module67/abc",
           body,
           %{}
         )
@@ -11675,7 +11882,7 @@ defmodule Hologram.ControllerTest do
       receipt = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
       post_subscriptions("test-instance-id", session, [receipt], [switch_number_entry("i20")])
 
-      "/hologram/page/Hologram.Test.Fixtures.Controller.Module14"
+      "/hologram-test-fixtures-controller-module14"
       |> subsequent_page_request_conn(session, switch_number: "i10")
       |> handle_subsequent_page_request(Module14)
 

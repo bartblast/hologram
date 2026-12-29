@@ -1422,7 +1422,7 @@ describe("ActionRunner", () => {
       try {
         ActionRunner.execute(actionFor(cid1));
 
-        const [, , , {isTakenOver}] = fetchPageStub.firstCall.args;
+        const [, , {isTakenOver}] = fetchPageStub.firstCall.args;
         assert.isFalse(isTakenOver());
 
         Navigation.begin();
@@ -1461,7 +1461,7 @@ describe("ActionRunner", () => {
       try {
         ActionRunner.execute(actionFor(cid1));
 
-        const [_toParam, _onSuccess, onNotPage] = fetchPageStub.firstCall.args;
+        const [_onSuccess, onNotPage] = fetchPageStub.firstCall.args;
 
         Hologram.dataLayer = {
           saved: () =>
@@ -1530,7 +1530,15 @@ describe("ActionRunner", () => {
         Type.componentStruct(),
       );
 
-      sinon.assert.calledOnceWithMatch(fetchPageStub, module7);
+      sinon.assert.calledOnceWithExactly(
+        fetchPageStub,
+        sinon.match.func,
+        sinon.match.func,
+        {
+          isTakenOver: sinon.match.func,
+          pagePath: "/hologram-test-fixtures-module7",
+        },
+      );
     });
 
     it("navigates once when another action runs after the one that put the next page", () => {
@@ -1565,7 +1573,15 @@ describe("ActionRunner", () => {
       ActionRunner.execute(actionFor(cid1));
       ActionRunner.execute(actionFor(cid1));
 
-      sinon.assert.calledOnceWithMatch(fetchPageStub, module7);
+      sinon.assert.calledOnceWithExactly(
+        fetchPageStub,
+        sinon.match.func,
+        sinon.match.func,
+        {
+          isTakenOver: sinon.match.func,
+          pagePath: "/hologram-test-fixtures-module7",
+        },
+      );
     });
 
     it("raises for state an asynchronous action put without declaring it", async () => {

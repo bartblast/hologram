@@ -3,7 +3,6 @@
 import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import AwaitedReplies from "./awaited_replies.mjs";
-import Bitstring from "./bitstring.mjs";
 import BrowserLocation from "./browser_location.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Config from "./config.mjs";
@@ -139,64 +138,6 @@ export default class Client {
     }
 
     return Type.map(entries);
-  }
-
-  static buildPageQueryString(params) {
-    if (Type.isList(params)) {
-      params = Type.map(
-        params.data.map((param) => [param.data[0], param.data[1]]),
-      );
-    }
-
-    let queryParts = [];
-
-    Object.values(params.data).forEach((param) => {
-      const key = param[0];
-
-      if (key.type !== "atom") {
-        throw new HologramRuntimeError(
-          `invalid param key type (only atom type is allowed), got: ${Interpreter.inspect(key)}`,
-        );
-      }
-
-      const value = param[1];
-
-      // A nil value is left out as if not given, so the server takes the param's default again,
-      // rather than sending the string "nil".
-      if (Type.isNil(value)) {
-        return;
-      }
-
-      if (
-        value.type !== "atom" &&
-        value.type !== "float" &&
-        value.type !== "integer" &&
-        !Type.isBinary(value)
-      ) {
-        throw new HologramRuntimeError(
-          `invalid param value type (only atom, float, integer and string types are allowed), got: ${Interpreter.inspect(value)}`,
-        );
-      }
-
-      const encodedKey = encodeURIComponent(key.value);
-
-      let rawValue;
-
-      if (Type.isBitstring(value)) {
-        rawValue = Bitstring.toText(value);
-      } else if (Object.is(value.value, -0)) {
-        // JS prints -0 as "0", which the server would read as 0.0.
-        rawValue = "-0";
-      } else {
-        rawValue = value.value.toString();
-      }
-
-      const encodedValue = encodeURIComponent(rawValue);
-
-      queryParts.push(`${encodedKey}=${encodedValue}`);
-    });
-
-    return queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
   }
 
   // The build values are the stream greeting's (see SyncStream.buildGreeting): a server of another
@@ -336,6 +277,14 @@ export default class Client {
 
   // Asks the server to describe a page rather than render it, for a client that renders it itself.
   //
+  // The page is asked for at its own address, the one the address bar shows for it, so the server
+  // picks the page the way it does for a full page load. That can be another page than the one the
+  // link named. The header tells the request from a POST of the app's own.
+  //
+  // The URL is absolute, so that a pathname that starts with two slashes once resolved isn't read as a
+  // host, and a base element doesn't change where the request goes. A path the browser resolves to
+  // another origin isn't asked for, and ends in onNotPage.
+  //
   // The answer is a page only when it says so: a page's middleware or init/3 can answer the request
   // instead, with any status it likes including a plain 200, so the marker header rather than the
   // status is what tells the two apart. Anything that is not a page goes to onNotPage, for the
@@ -352,20 +301,16 @@ export default class Client {
   // A request that goes on with the navigation of an earlier one gives the claim of that one, which
   // is let go of here (see SubscriptionReceiptRegistry.claim).
   static async fetchPage(
-    toParam,
     onSuccess,
     onNotPage,
-    {isPrefetch = false, isTakenOver = () => false, previousClaim = null} = {},
+    {
+      isPrefetch = false,
+      isTakenOver = () => false,
+      pagePath,
+      previousClaim = null,
+    },
   ) {
-    let claimedSubReceipts, pageModule, queryString;
-
-    if (Type.isAlias(toParam)) {
-      pageModule = toParam;
-      queryString = "";
-    } else {
-      pageModule = toParam.data[0];
-      queryString = $.buildPageQueryString(toParam.data[1]);
-    }
+    let claimedSubReceipts;
 
     if (!isPrefetch && $.#binding !== null) {
       // Again for a run started meanwhile.
@@ -380,20 +325,33 @@ export default class Client {
     }
 
     try {
-      const pageModuleName = Interpreter.moduleExName(pageModule);
-      const url = `/hologram/page/${pageModuleName}${queryString}`;
-
       // The receipts the request claims, which the page's adds and drops are worked out from. Taken
-      // together with the payload, so that the two hold the same entries.
+      // together with the payload, so that the two hold the same entries, and before anything that can
+      // throw, since it lets go of the earlier claim.
       claimedSubReceipts = App.subscriptionReceiptRegistry.claim(previousClaim);
+
+      const {origin, pathname, search} = new URL(
+        pagePath,
+        window.location.href,
+      );
+
+      if (origin !== window.location.origin) {
+        App.subscriptionReceiptRegistry.releaseClaim(claimedSubReceipts);
+        await onNotPage();
+
+        return;
+      }
 
       // Taken after the wait above, so a navigation that is never sent takes none. A prefetch
       // switches nothing.
       const switchNumber = isPrefetch ? null : $.#nextSwitchNumber();
 
-      const response = await fetch(url, {
+      const response = await fetch(`${origin}${pathname}${search}`, {
         method: "POST",
-        headers: {"Content-Type": "application/json"},
+        headers: {
+          "Content-Type": "application/json",
+          "hologram-page-request": "true",
+        },
         body: Serializer.serialize(
           $.buildPageRequestPayload(
             isPrefetch,
@@ -419,9 +377,6 @@ export default class Client {
         // prefetched page can wait a while before it is shown, and the identity can change
         // meanwhile.
         payload.identityPeriod = identityPeriod;
-
-        // A redirect doesn't name the page it answers for, and a stale one is asked for again.
-        payload.fetchedPage = toParam;
 
         // The mount starts the registry from these (see PageMount.#mount).
         payload.claimedSubReceipts = claimedSubReceipts;

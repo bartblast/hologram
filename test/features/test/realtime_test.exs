@@ -65,13 +65,8 @@ defmodule HologramFeatureTests.RealtimeTest do
   @channel_42 {:room, 42}
   @channel_9 {:room, 9}
 
-  # Counts the page requests that were answered, since a request is listed once its response is in.
-  @page_fetches_script """
-  return performance
-    .getEntriesByType("resource")
-    .filter((entry) => new URL(entry.name).pathname.startsWith("/hologram/page/"))
-    .length;
-  """
+  # Counts the page requests that were answered.
+  @page_fetches_script "return globalThis.__pageFetches.answered;"
 
   # Counts the requests that switched the tab to the subscriptions of a prefetched page.
   @subscriptions_posts_script """
@@ -94,7 +89,7 @@ defmodule HologramFeatureTests.RealtimeTest do
   end
 
   # Presses the link with the given text, which prefetches its page, and waits until the prefetch is
-  # answered. The button stays down.
+  # answered. The button stays down. The tab must count its page fetches by then, with none answered.
   defp press_link(session, text) do
     session
     |> hover(link(text))
@@ -788,6 +783,7 @@ defmodule HologramFeatureTests.RealtimeTest do
     feature "kept when a link is pressed but not clicked", %{session: session} do
       session
       |> visit(Page28)
+      |> count_page_fetches()
       |> wait_for_own_subscription(@channel_30)
       |> press_link("Go to Page 29")
       |> release_off_link()
@@ -801,6 +797,7 @@ defmodule HologramFeatureTests.RealtimeTest do
             %{session: session} do
       session
       |> visit(Page28)
+      |> count_page_fetches()
       |> wait_for_own_subscription(@channel_30)
       |> press_link("Go to Page 29")
       |> release_off_link()
@@ -821,6 +818,7 @@ defmodule HologramFeatureTests.RealtimeTest do
             %{session: session} do
       session
       |> visit(Page28)
+      |> count_page_fetches()
       |> wait_for_own_subscription(@channel_31)
       |> click(button("Unsubscribe slowly"))
       |> press_link("Go to Page 29")
@@ -837,6 +835,7 @@ defmodule HologramFeatureTests.RealtimeTest do
     feature "switched when a prefetched page is shown", %{session: session} do
       session
       |> visit(Page28)
+      |> count_page_fetches()
       |> wait_for_own_subscription(@channel_30)
       |> press_link("Go to Page 29")
       |> button_up(:left)
@@ -859,6 +858,7 @@ defmodule HologramFeatureTests.RealtimeTest do
     feature "added by a command a prefetched page sends as it mounts", %{session: session} do
       session
       |> visit(Page28)
+      |> count_page_fetches()
       |> wait_for_own_subscription(@channel_30)
       |> press_link("Go to Page 29")
       |> button_up(:left)
@@ -880,6 +880,7 @@ defmodule HologramFeatureTests.RealtimeTest do
             %{session: session} do
       session
       |> visit(Page30)
+      |> count_page_fetches()
       |> click(button("Put Page 31"))
       |> click(button("Put Page 32"))
       |> assert_page(Page32)
@@ -900,6 +901,7 @@ defmodule HologramFeatureTests.RealtimeTest do
             %{session: session} do
       session
       |> visit(Page30)
+      |> count_page_fetches()
       |> click(button("Put Page 31"))
       |> press_link("Go to Page 32")
       |> button_up(:left)

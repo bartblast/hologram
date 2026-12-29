@@ -209,9 +209,9 @@ defmodule Hologram.Controller do
   chunk digests name the chunks the page needs before it mounts (see
   `Hologram.Assets.ChunkRegistry`), which the client loads unless it has them.
 
-  An error page's payload also carries the page that was asked for, its module and params, so the
-  client can ask for that page again rather than for the error page. One shown for an exception
-  carries the exception's text too, in dev and test, when the client shows errors in the page (see
+  An error page's payload also carries the page that was asked for, its module and params, which tell
+  the client that an error page is shown in that page's place. One shown for an exception carries the
+  exception's text too, in dev and test, when the client shows errors in the page (see
   `Hologram.client_error_overlay?/0`): the lines `Hologram.LiveReload.Diagnostic` reads it into.
 
   Every value but the tree and the exception's text travels in Hologram's term format, as a nested
@@ -224,9 +224,10 @@ defmodule Hologram.Controller do
   one: a `fetch` following redirects consumes the 302 invisibly, and one set to leave it alone gets
   a response whose Location it is not allowed to read. Carrying the target as data is what lets the
   client go there without reloading the document, which is the whole point of navigating in the
-  first place. The target's own page module and params ride along, resolved server-side, so the
-  client can ask for that page's data without a round trip to find out what it is. A target no page
-  owns carries no module, and the client hands it to the browser.
+  first place. The target's own page module rides along, resolved server-side, which tells the client
+  that the target is one of the app's pages, whose data it can ask for at the target's address. A
+  target no page owns carries no module, and the client hands it to the browser. The params are there
+  for the client of an earlier release, which reads them along with the module.
   """
   @spec build_page_data_payload(map | {:redirect, String.t(), module | nil, map | nil}) :: map
   def build_page_data_payload({:redirect, to, nil, _params}) do
@@ -251,8 +252,8 @@ defmodule Hologram.Controller do
   end
 
   @doc """
-  Resolves a redirect target into the page it names, so a client that navigates by page module can
-  ask for that page's data directly.
+  Resolves a redirect target into the page it names, so the client can tell a target that is one of
+  the app's pages, whose data it can ask for, from one to hand to the browser.
 
   Uses the same resolution the router uses for an incoming request, which is what keeps a redirect
   landing on the page a browser would have landed on. Params come from both places a page can carry
@@ -263,9 +264,17 @@ defmodule Hologram.Controller do
 
   A target no page owns - an external URL, or a path the framework itself serves - resolves to no
   module, leaving the client to hand it to the browser.
+
+  A relative target is resolved against the given path and query string, the way a browser resolves
+  a Location header against the address that answered with it, and the resolved one is returned. The
+  client can't do that itself, since the address it is at is the one of the page being left. Any
+  other target is returned as given.
   """
-  @spec resolve_redirect_target(String.t()) :: {:redirect, String.t(), module | nil, map | nil}
-  def resolve_redirect_target(to) do
+  @spec resolve_redirect_target(String.t(), String.t(), String.t()) ::
+          {:redirect, String.t(), module | nil, map | nil}
+  def resolve_redirect_target(target, base_path, base_query_string) do
+    to = resolve_relative_url(target, base_path, base_query_string)
+
     %URI{host: host, path: path, query: query, scheme: scheme} = URI.parse(to)
 
     # Only a target that names no host of its own can be one of this app's pages. The same path
@@ -932,7 +941,8 @@ defmodule Hologram.Controller do
 
   Runs the same lifecycle the initial request runs - session, middleware, render, subscription
   transition, broadcasts - and differs only in what it sends back, so a page behaves the same way
-  however it is reached.
+  however it is reached. The request is a POST to the page's own address, and the server struct has
+  `:get` as its method, as on a full page load.
 
   A tab of another build - another data model or sync protocol - is answered 409 with no page
   before anything runs, since the rows a page carries would be filed under the tab's model. The
@@ -958,45 +968,6 @@ defmodule Hologram.Controller do
 
     instance_token = Map.get(payload, "instance_token")
 
-    cond do
-      other_build?(client_build) ->
-        refuse_other_build_page_request(conn)
-
-      # The client loads the page as a new document then, which comes with an instance of its own.
-      not InstanceToken.valid?(instance_token, instance_id) ->
-        forbid(conn, "page request instance token check failed")
-
-      true ->
-        answer_subsequent_page_request(
-          conn,
-          page_module,
-          instance_id,
-          client_claimed_sub_keys,
-          prefetch?,
-          client_replica_id,
-          switch_number,
-          last_grant
-        )
-    end
-  end
-
-  defp answer_subsequent_page_request(
-         conn,
-         page_module,
-         instance_id,
-         client_claimed_sub_keys,
-         prefetch?,
-         client_replica_id,
-         switch_number,
-         last_grant
-       ) do
-    # The route params travel in the query string here too, since the client asks for the page by
-    # its module, not by its URL.
-    params =
-      conn.query_string
-      |> URI.decode_query()
-      |> Page.resolve_params(page_module)
-
     renderer_opts = [
       client_replica_id: client_replica_id,
       initial_page?: false,
@@ -1006,14 +977,26 @@ defmodule Hologram.Controller do
       switch_number: switch_number
     ]
 
-    answer_page_request(
-      conn,
-      page_module,
-      params,
-      client_claimed_sub_keys,
-      renderer_opts,
-      &build_subsequent_page_response/1
-    )
+    cond do
+      other_build?(client_build) ->
+        refuse_other_build_page_request(conn)
+
+      # The client loads the page as a new document then, which comes with an instance of its own.
+      not InstanceToken.valid?(instance_token, instance_id) ->
+        forbid(conn, "page request instance token check failed")
+
+      true ->
+        params = resolve_page_params(conn.request_path, conn.query_string, page_module)
+
+        answer_page_request(
+          conn,
+          page_module,
+          params,
+          client_claimed_sub_keys,
+          renderer_opts,
+          &build_subsequent_page_response/1
+        )
+    end
   end
 
   @doc """
@@ -1445,10 +1428,17 @@ defmodule Hologram.Controller do
        ) do
     conn = Session.init(initial_conn)
 
+    request_server_struct = Server.from(conn)
+
+    # The client asks for a page with a POST, which the page's code sees as the visit it stands for.
+    method =
+      if renderer_opts[:initial_page?], do: request_server_struct.method, else: :get
+
     server_struct = %{
-      Server.from(conn)
+      request_server_struct
       | cid: "page",
         instance_id: renderer_opts[:instance_id],
+        method: method,
         params: params
     }
 
@@ -2249,10 +2239,11 @@ defmodule Hologram.Controller do
     }
   end
 
-  # The redirect to the given target as the JSON value a command's reply carries.
+  # The redirect to the given target as the JSON value a command's reply carries. A relative target
+  # is resolved against the root, since the command's own address is internal.
   defp encode_redirect(to) do
     to
-    |> resolve_redirect_target()
+    |> resolve_redirect_target("/", "")
     |> build_page_data_payload()
     |> Jason.encode!()
     |> Jason.Fragment.new()
@@ -2872,6 +2863,8 @@ defmodule Hologram.Controller do
         put_response(conn, server)
 
       to ->
+        redirect = resolve_redirect_target(to, conn.request_path, conn.query_string)
+
         # The headers travel even though the redirect itself does not: they were applied with the
         # run's other decorations, and whatever sets one alongside a redirect means it for the
         # response. Location is left behind, since the payload carries the target and a
@@ -2881,7 +2874,7 @@ defmodule Hologram.Controller do
         conn
         |> Plug.Conn.delete_resp_header("location")
         |> Plug.Conn.delete_resp_header("content-type")
-        |> put_page_data(build_page_data_payload(resolve_redirect_target(to)))
+        |> put_page_data(build_page_data_payload(redirect))
     end
   end
 
@@ -2967,11 +2960,36 @@ defmodule Hologram.Controller do
     |> Page.resolve_params(page_module)
   end
 
+  # The given URL as given when it names a scheme, a host or a path from the root, which a browser
+  # takes a leading backslash for too. Any other URL is resolved against the given path and query
+  # string, with each backslash in its path read as a slash, as a browser does.
+  defp resolve_relative_url(url, base_path, base_query_string) do
+    uri = URI.parse(url)
+
+    if uri.scheme || uri.host || String.starts_with?(uri.path || "", ["/", "\\"]) do
+      url
+    else
+      base_query = if base_query_string != "", do: base_query_string
+
+      # The scheme and the host only make the base a URL that can be merged onto.
+      base_uri = %URI{scheme: "http", host: "localhost", path: base_path, query: base_query}
+
+      slashed_uri = %{uri | path: uri.path && String.replace(uri.path, "\\", "/")}
+
+      %URI{fragment: fragment, path: path, query: query} = URI.merge(base_uri, slashed_uri)
+
+      # What follows two slashes at the start, or a slash and a backslash, would read as a host.
+      rooted_path = if String.starts_with?(path, ["//", "/\\"]), do: "/." <> path, else: path
+
+      URI.to_string(%URI{fragment: fragment, path: rooted_path, query: query})
+    end
+  end
+
   # Renders an error page in place of the response the requested page's run ended with, or of the one it
   # never got to when it raised, with the status of the given terminal server struct. The identity
   # announce and the decorations compare against the server struct the requested page's run started
   # from, so what the terminal server struct and the error page's run changed is applied once. The
-  # result names the requested page with its params, so the client can ask for it again.
+  # result names the requested page with its params, so the client knows which page it stands in for.
   defp run_error_page_lifecycle(
          conn,
          error_page,
