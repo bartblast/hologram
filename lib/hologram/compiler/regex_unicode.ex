@@ -146,7 +146,7 @@ defmodule Hologram.Compiler.RegexUnicode do
   # The properties the POSIX classes are made of with ucp, where PCRE2 reads them by Unicode. The
   # classes that aren't here need no property: ascii, blank and xdigit.
   #
-  # WARNING: must have the names of the client's UCP_POSIX_SETS (regex_auto_possessifier.mjs).
+  # WARNING: must have the names of the client's UCP_POSIX_SETS (regex_ucp_sets.mjs).
   @ucp_posix_classes %{
     "alnum" => ["L", "N"],
     "alpha" => ["L"],

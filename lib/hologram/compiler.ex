@@ -137,7 +137,7 @@ defmodule Hologram.Compiler do
 
   # The POSIX classes with the same characters as the shorthands that ucp changes.
   #
-  # WARNING: must equal the client's UCP_SHORTHAND_CLASSES (regex_auto_possessifier.mjs).
+  # WARNING: must equal the client's UCP_SHORTHAND_CLASSES (regex_ucp_sets.mjs).
   @ucp_shorthand_classes %{"d" => "digit", "s" => "space", "w" => "word"}
 
   # The hand-written runtime modules a build ships only when it needs them, each with its file under

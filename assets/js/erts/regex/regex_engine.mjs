@@ -31,6 +31,11 @@ import {
 } from "./regex_torn_positions.mjs";
 import RegexTranslator from "./regex_translator.mjs";
 import {
+  isReadWithUcp,
+  UCP_POSIX_SETS,
+  UCP_SHORTHAND_CLASSES,
+} from "./regex_ucp_sets.mjs";
+import {
   unicodePropertySource,
   unicodeSetSource,
 } from "./regex_unicode_properties.mjs";
@@ -79,8 +84,11 @@ export default class RegexEngine {
   // conditions here, for the same reason.
   static applyOptionSetting = applyOptionSetting;
   static caseVariants = caseVariants;
+  static isReadWithUcp = isReadWithUcp;
   static posixSet = posixSet;
   static SHORTHAND_SETS = SHORTHAND_SETS;
+  static UCP_POSIX_SETS = UCP_POSIX_SETS;
+  static UCP_SHORTHAND_CLASSES = UCP_SHORTHAND_CLASSES;
   static unicodePropertySource = unicodePropertySource;
   static unicodeSetSource = unicodeSetSource;
   static versionHolds = RegexInterpreter.versionHolds;
