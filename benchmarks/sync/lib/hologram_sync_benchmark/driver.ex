@@ -44,9 +44,9 @@ defmodule HologramSyncBenchmark.Driver do
   # their clients are away, how long in milliseconds those clients take to come back and in seconds
   # how long they may take to be caught up, and how many writes per second land while they do; how
   # many replicas write in the backlog case; how long in seconds the lock case runs each number of
-  # writers; how many cycles the save cost case runs and how long in seconds each variant's slice of
-  # one takes; and the server node's memory in GB past which a step is stopped, fixed rather than a
-  # share of the machine's, so a figure means the same on any machine.
+  # writers; how many cycles the save cost case runs for each kind of save and how long in seconds
+  # each variant's slice of one takes; and the server node's memory in GB past which a step is
+  # stopped, fixed rather than a share of the machine's, so a figure means the same on any machine.
   @defaults [
     access_limit: 10,
     cards: 2_000,
@@ -61,7 +61,7 @@ defmodule HologramSyncBenchmark.Driver do
     rate: 2,
     refill_limit: 60,
     replicas: 1_000,
-    save_cycles: 30,
+    save_cycles: 32,
     save_slice: 2,
     tasks: 100,
     tenants: 20,

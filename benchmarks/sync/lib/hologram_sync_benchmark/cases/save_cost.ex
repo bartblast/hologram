@@ -8,20 +8,24 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
   # What the server sequence numbers add to the cost of a save, with many writers at once. The
   # target is at most 5% more (#1784).
   #
-  # The statements of one `DB.update!` are traced on the server node, so they're always the ones the
-  # library runs, and the driver replays them over connections of its own, each writer on cards of
-  # its own. Three variants take turns in short slices (see `Paired`):
+  # The statements of one `DB.update!` and of one `DB.create!` are traced on the server node, so
+  # they're always the ones the library runs, and the driver replays them over connections of its
+  # own, first the updates, each writer on cards of its own, then the creates. For each kind of save
+  # four variants take turns in short slices (see `Paired`), each with writer connections and a copy
+  # of the card table of its own, so the rows one leaves dead cost only itself:
   #
-  # - shipped: the statements as they are, with one reader working the final limit out,
-  # - base: the same statements without the numbers, edited as text, against a copy of the card
-  #   table without the two number columns, and no reader,
-  # - base again: a second base, on connections and a copy of its own, which shows how far two equal
-  #   variants come out apart.
+  # - shipped, 1 reader: the statements as they are, with one reader working the final limit out,
+  # - shipped, 4 readers: the same with four, as on four server nodes,
+  # - base: the same statements without the numbers, edited as text, against a copy of the table
+  #   without the two number columns, and no reader,
+  # - base again: a second base, which shows how far two equal variants come out apart.
   #
-  # The reader stands in for the dispatcher of one node: it runs a round of the final limit per wake
+  # A reader stands in for the dispatcher of one node: it runs a round of the final limit per wake
   # and looks again while a save it saw is running. It leaves out what a round does with the limit,
-  # like reading the effects. The connection hearing the wakes listens during the base slices too,
-  # since a node listened for writes before there were numbers.
+  # like reading the effects. A node listened for writes before there were numbers, so the
+  # connections hearing the wakes, one per node, listen in every slice, whatever the variant. They
+  # make every variant pay the same for four nodes listening, so the ratios differ by the numbers
+  # alone.
   #
   # CPU is that of the Postgres backends serving the variant. The replay leaves out the work Hologram
   # does in Elixir, which is the same with and without the numbers, so the share the numbers add to a
@@ -32,6 +36,7 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
   alias Hologram.DB.Connection
   alias Hologram.DB.Mapper
   alias Hologram.DB.Oplog
+  alias Hologram.Entity
   alias Hologram.Sync.FinalLimit
   alias HologramSyncBenchmark.Cases.Lock
   alias HologramSyncBenchmark.Clients
@@ -54,6 +59,15 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
 
   @listener_name "bench_save_cost_listener"
 
+  # How many server nodes listen for writes, the most readers a variant has.
+  @nodes 4
+
+  # The columns the statements of a save return the row's number in.
+  @number_columns ["server_created_seq", "server_updated_seq"]
+
+  # How many readers each variant with the numbers has.
+  @readers %{shipped: 1, shipped_on_all: @nodes}
+
   # How soon the dispatcher looks again while a round waits for a save (see
   # `Hologram.Sync.Dispatcher`).
   @recheck_interval_ms 10
@@ -68,7 +82,7 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
   # How much more a save may cost with the numbers.
   @target 0.05
 
-  @variants [:base, :shipped, :base_again]
+  @variants [:base, :shipped, :base_again, :shipped_on_all]
 
   @doc """
   Runs the save cost case with the given options, writes its section into the README, and returns
@@ -90,6 +104,26 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
     if reason != :normal, do: exit(reason)
 
     :ok
+  end
+
+  @doc """
+  Creates a card with the given id and position and returns the statements it ran in its
+  transaction, as `trace_update!/1` does. Runs on the server node.
+  """
+  @spec trace_create!(String.t(), non_neg_integer) :: [
+          %{params: list, result: Postgrex.Result.t(), sql: String.t()}
+        ]
+  def trace_create!(id, position) do
+    card = Card.new(id: id, position: position, title: @traced_title)
+
+    # As for an update, the first one isn't traced.
+    [position: position, title: "warm-up"]
+    |> Card.new()
+    |> Hologram.DB.create!()
+
+    fn -> Hologram.DB.create!(card) end
+    |> trace_driver_calls()
+    |> transaction_statements!()
   end
 
   @doc """
@@ -126,23 +160,29 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
     :ok = Report.check_readme!()
     run_line = Report.run_line(conn)
 
-    {_seeding, nil} = Seeding.board!(conn, Card, writers * @cards_per_writer)
+    cards = writers * @cards_per_writer
+    {_seeding, nil} = Seeding.board!(conn, Card, cards)
 
-    {statements, table} = Peer.with_peer(&trace_update/1)
-    card_ids = card_ids(conn, table)
+    {statements, table} = Peer.with_peer(&trace_saves(&1, cards))
+    card_ids = card_ids(conn, table, cards)
     server_pids = server_pids!(conn)
-    node = start_node(conn)
+    nodes = Enum.map(1..@nodes, &start_node(conn, &1))
+    create_schema!(conn)
 
     variants =
       Map.new(@variants, fn name ->
-        {name, start_variant(conn, name, statements, table, card_ids, node)}
+        {name, start_variant(conn, name, statements, table, card_ids, nodes)}
       end)
 
     tables = [log_table() | Enum.map(@variants, &variants[&1].table)]
-    context = %{node: node, process_cost: process_cost, server_pids: server_pids}
-    cycles = run_cycles(conn, variants, tables, context, opts)
+    context = %{nodes: nodes, process_cost: process_cost, server_pids: server_pids}
 
-    write_section!(cycles, writers, run_line, opts)
+    results =
+      for kind <- [:update, :create] do
+        {kind, run_cycles(conn, kind, variants, tables, context, opts)}
+      end
+
+    write_section!(results, writers, run_line, opts)
     ProcessCost.stop(process_cost)
   end
 
@@ -204,24 +244,68 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
     raise "the traced save isn't one transaction: #{inspect(events)}"
   end
 
-  defp trace_update(peer) do
-    id =
+  # The traced cards get the position after the seeded ones, which tells them apart.
+  defp trace_saves(peer, position) do
+    update_id =
       peer
       |> Peer.rpc(Writer, :ids, [Card])
       |> elem(0)
 
-    traced = Peer.rpc(peer, __MODULE__, :trace_update!, [id])
+    create_id = Entity.generate_id()
 
-    {to_templates!(traced, Codec.encode(id, :id)), Seeding.table_name(peer, Card)}
+    update = Peer.rpc(peer, __MODULE__, :trace_update!, [update_id])
+    create = Peer.rpc(peer, __MODULE__, :trace_create!, [create_id, position])
+
+    statements = %{
+      create: to_templates!(create, create_id, create_counts()),
+      update: to_templates!(update, update_id, update_counts())
+    }
+
+    {statements, Seeding.table_name(peer, Card)}
+  end
+
+  # How many times each value that differs between saves is in the params of a create.
+  defp create_counts do
+    %{
+      # The insert and the log entry.
+      card_id: 2,
+      # A create stores no revision for a column written with the row.
+      revision: 0,
+      # The log entry's number, the same as the row's.
+      row_number: 1,
+      # When the row was created and updated, on the client's and the server's clock, and the log
+      # entry's two times.
+      saved_at: 6,
+      # The title, its sort key and the log entry's data.
+      title: 3
+    }
+  end
+
+  # The same for an update.
+  defp update_counts do
+    %{
+      # The read that locks the row, the update, the log entry and the read of the result.
+      card_id: 4,
+      # The title's revision.
+      revision: 1,
+      # The log entry's number, the same as the row's.
+      row_number: 1,
+      # When the row was updated, on the client's and the server's clock, in the row and in the log.
+      saved_at: 4,
+      # The title, its sort key and the log entry's data.
+      title: 3
+    }
   end
 
   # The traced statements with what differs between saves marked in their params, for each save to put
   # its own in: the row's id, the number the row's statement returned, the title and the time. They're
   # found by value, so a value that's there another number of times than expected raises rather than
   # have the wrong one swapped.
-  defp to_templates!(traced, id) do
+  defp to_templates!(traced, id, counts) do
     [[[number]]] =
-      for %{result: %{columns: ["server_updated_seq"], rows: rows}} <- traced, do: rows
+      for %{result: %{columns: [column], rows: rows}} <- traced,
+          column in @number_columns,
+          do: rows
 
     params = Enum.map(traced, & &1.params)
 
@@ -231,26 +315,17 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
       |> Enum.filter(&is_struct(&1, DateTime))
       |> Enum.uniq()
 
-    revision = DateTime.to_unix(saved_at, :microsecond)
-
-    # The read that locks the row, the update, the log entry and the read of the result.
-    expect_count!(params, id, 4, "the row's id")
-    expect_count!(params, number, 1, "the row's number")
-
-    # The title, its sort key and the log entry's data.
-    expect_count!(params, @traced_title, 3, "the title")
-
-    # When the row was updated, on the client's and the server's clock, in the row and in the log.
-    expect_count!(params, saved_at, 4, "the time of the save")
-    expect_count!(params, revision, 1, "the title's revision")
-
-    markers = %{
-      id => :card_id,
-      number => :row_number,
-      revision => :revision,
-      saved_at => :saved_at,
-      @traced_title => :title
+    values = %{
+      card_id: Codec.encode(id, :id),
+      revision: DateTime.to_unix(saved_at, :microsecond),
+      row_number: number,
+      saved_at: saved_at,
+      title: @traced_title
     }
+
+    Enum.each(values, fn {name, value} -> expect_count!(params, value, counts[name], name) end)
+
+    markers = Map.new(values, fn {name, value} -> {value, name} end)
 
     Enum.map(traced, fn statement ->
       %{
@@ -261,14 +336,14 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
     end)
   end
 
-  defp expect_count!(params, value, expected, title) do
+  defp expect_count!(params, value, expected, name) do
     count =
       params
       |> leaves()
       |> Enum.count(&(&1 === value))
 
     if count != expected do
-      raise "expected #{title} #{expected} times in the params of a save, found it #{count} times"
+      raise "expected #{name} #{expected} times in the params of a save, found it #{count} times"
     end
   end
 
@@ -289,22 +364,48 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
 
   defp swap(param, replacements), do: Map.get(replacements, param, param)
 
-  # The statements as they'd be without the numbers, writing to the given copy of the card table.
-  # An edit that finds another number of places than expected raises: the library's statements changed
-  # then, and both sides would run the same or the base would run something else.
-  defp base_statements!(statements, table, copy) do
-    number_set = ~s|, "server_updated_seq" = #{Oplog.next_seq_sql()}|
+  # The statements of the given kind of save as the given variant runs them, against its own copy of
+  # the card table. An edit that finds another number of places than expected raises: the library's
+  # statements changed then, and both sides would run the same or the base would run something else.
+  defp variant_statements!(statements, kind, name, table, copy) do
+    statements = if name in @bases, do: base_statements!(statements, kind), else: statements
+
+    # An update reads the row before and after.
+    places = if kind == :update, do: 3, else: 1
+
+    edit!(statements, table, copy, places)
+  end
+
+  # The statements as they'd be without the numbers.
+  defp base_statements!(statements, kind) do
     sequence = ~s|'"#{Mapper.system_schema()}"."oplog_seq_$seq"'::pg_catalog.regclass|
 
     statements
-    |> edit!(number_set, "", 1)
-    |> edit!(~s| RETURNING "server_updated_seq"|, "", 1)
+    |> drop_row_numbers!(kind)
+    # What's left is the log entry's own.
     |> edit!(Oplog.next_seq_sql(), "pg_catalog.nextval(#{sequence})", 1)
-    # The two reads of the row, and those and the update.
+    |> Enum.map(&%{&1 | params: swap(&1.params, %{row_number: nil})})
+  end
+
+  # The insert goes back to plain values, without the subquery that takes the number.
+  defp drop_row_numbers!(statements, :create) do
+    serial = ~s| FROM (SELECT #{Oplog.next_seq_sql()} AS "n" OFFSET 0) AS "$serial"|
+
+    statements
+    |> edit!(~s|#{serial} RETURNING "server_created_seq"|, ")", 1)
+    |> edit!(~s|, "$serial"."n"|, "", 2)
+    |> edit!(") SELECT $1, ", ") VALUES ($1, ", 1)
+    |> edit!(~s|, "server_created_seq"|, "", 1)
+    |> edit!(~s|, "server_updated_seq"|, "", 1)
+  end
+
+  defp drop_row_numbers!(statements, :update) do
+    statements
+    |> edit!(~s|, "server_updated_seq" = #{Oplog.next_seq_sql()}|, "", 1)
+    |> edit!(~s| RETURNING "server_updated_seq"|, "", 1)
+    # The two reads of the row.
     |> edit!(~s|, "server_created_seq"|, "", 2)
     |> edit!(~s|, "server_updated_seq"|, "", 2)
-    |> edit!(table, copy, 3)
-    |> Enum.map(&%{&1 | params: swap(&1.params, %{row_number: nil})})
   end
 
   defp edit!(statements, text, replacement, expected) do
@@ -318,9 +419,12 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
     Enum.map(statements, &%{&1 | sql: String.replace(&1.sql, text, replacement)})
   end
 
-  defp card_ids(conn, table) do
-    %{rows: rows} =
-      Postgrex.query!(conn, ~s(SELECT "id" FROM #{card_table(table)} ORDER BY "position"), [])
+  # The seeded cards' ids, without the traced creates' cards.
+  defp card_ids(conn, table, count) do
+    statement =
+      ~s(SELECT "id" FROM #{card_table(table)} WHERE "position" < $1 ORDER BY "position")
+
+    %{rows: rows} = Postgrex.query!(conn, statement, [count])
 
     List.flatten(rows)
   end
@@ -331,32 +435,30 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
 
   defp log_table, do: ~s("#{Mapper.system_schema()}"."oplog")
 
-  defp start_variant(conn, name, statements, table, card_ids, node) do
-    shipped_table = card_table(table)
-
-    {variant_table, variant_statements} =
-      if name in @bases do
-        copy = create_copy!(conn, name, shipped_table)
-
-        {copy, base_statements!(statements, shipped_table, copy)}
-      else
-        {shipped_table, statements}
-      end
+  defp start_variant(conn, name, statements, table, card_ids, nodes) do
+    seeded_table = card_table(table)
+    copy = create_copy!(conn, name, seeded_table)
 
     writers =
       card_ids
       |> Enum.chunk_every(@cards_per_writer)
       |> Enum.map(&start_writer/1)
 
-    rounds? = name not in @bases
-    writer_pids = Enum.map(writers, & &1.backend)
-    node_pids = if rounds?, do: [node.listener, node.reader], else: [node.listener]
+    readers = Map.get(@readers, name, 0)
+
+    reader_pids =
+      nodes
+      |> Enum.take(readers)
+      |> Enum.map(& &1.reader)
 
     %{
-      pids: writer_pids ++ node_pids,
-      rounds?: rounds?,
-      statements: variant_statements,
-      table: variant_table,
+      pids: Enum.map(writers, & &1.backend) ++ Enum.map(nodes, & &1.listener) ++ reader_pids,
+      readers: readers,
+      statements:
+        Map.new(statements, fn {kind, kind_statements} ->
+          {kind, variant_statements!(kind_statements, kind, name, seeded_table, copy)}
+        end),
+      table: copy,
       writers: writers
     }
   end
@@ -367,16 +469,22 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
     copy = "#{@schema}.card_#{name}"
     draft = "#{copy}_draft"
 
-    if name == hd(@bases), do: create_schema!(conn)
+    drop_numbers =
+      if name in @bases do
+        ["ALTER TABLE #{draft} DROP COLUMN server_created_seq, DROP COLUMN server_updated_seq"]
+      else
+        []
+      end
 
-    for statement <- [
-          "CREATE TABLE #{draft} (LIKE #{table} INCLUDING ALL)",
-          "ALTER TABLE #{draft} DROP COLUMN server_created_seq, DROP COLUMN server_updated_seq",
+    statements =
+      ["CREATE TABLE #{draft} (LIKE #{table} INCLUDING ALL)"] ++
+        drop_numbers ++
+        [
           "CREATE TABLE #{copy} (LIKE #{draft} INCLUDING ALL) WITH (autovacuum_enabled = false)",
           "DROP TABLE #{draft}"
-        ] do
-      Postgrex.query!(conn, statement, [])
-    end
+        ]
+
+    Enum.each(statements, &Postgrex.query!(conn, &1, []))
 
     %{columns: columns} = Postgrex.query!(conn, "SELECT * FROM #{copy} LIMIT 0", [])
     column_list = Enum.map_join(columns, ", ", &Mapper.quote_identifier/1)
@@ -461,8 +569,9 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
 
   # The stand-in for a node: hears the wakes all the time and works the final limit out while it's
   # told to.
-  defp start_node(conn) do
+  defp start_node(conn, number) do
     owner = self()
+    listener_name = "#{@listener_name}_#{number}"
 
     process =
       spawn_link(fn ->
@@ -470,7 +579,7 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
 
         {:ok, notifications} =
           connection_opts()
-          |> Keyword.put(:parameters, application_name: @listener_name)
+          |> Keyword.put(:parameters, application_name: listener_name)
           |> Postgrex.Notifications.start_link()
 
         {:ok, _ref} = Postgrex.Notifications.listen(notifications, Oplog.channel())
@@ -498,7 +607,7 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
         SELECT pid FROM pg_stat_activity
         WHERE application_name = $1 AND datname = current_database()
         """,
-        [@listener_name]
+        [listener_name]
       )
 
     %{listener: listener, process: process, reader: reader}
@@ -550,8 +659,14 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
     }
   end
 
-  # Turns the node's rounds on or off and returns how many it ran since the last time, once the one
-  # under way is over.
+  # Turns the rounds on for the given number of nodes and off for the others, and returns how many
+  # rounds they all ran since the last time, once the ones under way are over.
+  defp set_readers(nodes, count) do
+    nodes
+    |> Enum.with_index()
+    |> Enum.sum_by(fn {node, index} -> set_rounds(node, index < count) end)
+  end
+
   defp set_rounds(node, rounds?) do
     send(node.process, {:set_rounds, self(), rounds?})
 
@@ -563,14 +678,14 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
   end
 
   # One cycle more than asked for: the first one warms the connections up and isn't counted.
-  defp run_cycles(conn, variants, tables, context, opts) do
+  defp run_cycles(conn, kind, variants, tables, context, opts) do
     slice_ms = opts[:save_slice] * 1_000
 
-    _warm_up = run_cycle(conn, 0, variants, tables, context, slice_ms)
+    _warm_up = run_cycle(conn, kind, 0, variants, tables, context, slice_ms)
 
     Enum.map(1..opts[:save_cycles], fn number ->
-      cycle = run_cycle(conn, number, variants, tables, context, slice_ms)
-      IO.puts("  cycle #{number}: #{cycle_summary(cycle)}")
+      cycle = run_cycle(conn, kind, number, variants, tables, context, slice_ms)
+      IO.puts("  #{kind}, cycle #{number}: #{cycle_summary(cycle)}")
 
       cycle
     end)
@@ -578,30 +693,30 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
 
   # Vacuumed between cycles rather than slices, so the rows a slice leaves dead count against the
   # variant that left them.
-  defp run_cycle(conn, number, variants, tables, context, slice_ms) do
+  defp run_cycle(conn, kind, number, variants, tables, context, slice_ms) do
     Postgrex.query!(conn, "VACUUM ANALYZE #{Enum.join(tables, ", ")}", [], timeout: :infinity)
 
     @variants
     |> Paired.order(number)
-    |> Map.new(&{&1, run_slice(variants[&1], context, slice_ms)})
+    |> Map.new(&{&1, run_slice(variants[&1], kind, context, slice_ms)})
   end
 
-  defp run_slice(variant, context, slice_ms) do
+  defp run_slice(variant, kind, context, slice_ms) do
     pids = variant.pids ++ Map.values(context.server_pids)
 
     # Every count is per slice, so the ones from before it go.
-    set_rounds(context.node, variant.rounds?)
+    set_readers(context.nodes, variant.readers)
     before = ProcessCost.read!(context.process_cost, pids)
 
     {{latencies, elapsed_ms}, lock} =
       Lock.with_sampler(fn ->
         started_at = System.monotonic_time(:microsecond)
-        latencies = save_all(variant, slice_ms)
+        latencies = save_all(variant, kind, slice_ms)
 
         {latencies, (System.monotonic_time(:microsecond) - started_at) / 1_000}
       end)
 
-    rounds = set_rounds(context.node, false)
+    rounds = set_readers(context.nodes, 0)
     later = ProcessCost.read!(context.process_cost, pids)
 
     saves = length(latencies)
@@ -635,28 +750,34 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
 
   # Runs every writer of the variant for the given time and returns how long each save took, in
   # milliseconds.
-  defp save_all(variant, slice_ms) do
+  defp save_all(variant, kind, slice_ms) do
     deadline = System.monotonic_time(:millisecond) + slice_ms
 
     variant.writers
-    |> Task.async_stream(&save_until(&1, variant.statements, deadline, []),
+    |> Task.async_stream(&save_until(&1, kind, variant.statements[kind], deadline, []),
       max_concurrency: length(variant.writers),
       timeout: :infinity
     )
     |> Enum.flat_map(fn {:ok, latencies} -> latencies end)
   end
 
-  defp save_until(writer, statements, deadline, latencies) do
+  defp save_until(writer, kind, statements, deadline, latencies) do
     if System.monotonic_time(:millisecond) >= deadline do
       latencies
     else
-      card_id = elem(writer.card_ids, rem(length(latencies), tuple_size(writer.card_ids)))
+      card_id = card_id(writer, kind, length(latencies))
       started_at = System.monotonic_time(:microsecond)
       :ok = save(writer.connection, statements, card_id)
       latency = (System.monotonic_time(:microsecond) - started_at) / 1_000
 
-      save_until(writer, statements, deadline, [latency | latencies])
+      save_until(writer, kind, statements, deadline, [latency | latencies])
     end
+  end
+
+  defp card_id(_writer, :create, _saves), do: Codec.encode(Entity.generate_id(), :id)
+
+  defp card_id(writer, :update, saves) do
+    elem(writer.card_ids, rem(saves, tuple_size(writer.card_ids)))
   end
 
   defp save(connection, statements, card_id) do
@@ -691,14 +812,18 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
     params = swap(statement.params, Map.put(values, :row_number, number))
 
     case Postgrex.query(transaction, statement.sql, params) do
-      {:ok, %{columns: ["server_updated_seq"], num_rows: ^num_rows, rows: [[number]]}} -> number
-      {:ok, %{num_rows: ^num_rows}} -> number
+      {:ok, %{columns: [column], num_rows: ^num_rows, rows: [[number]]}}
+      when column in @number_columns ->
+        number
+
+      {:ok, %{num_rows: ^num_rows}} ->
+        number
     end
   end
 
   defp cycle_summary(cycle) do
     ratios =
-      for name <- [:shipped, :base_again] do
+      for name <- [:shipped, :shipped_on_all, :base_again] do
         wall = cycle[name].wall / cycle.base.wall
         cpu = cycle[name].cpu / cycle.base.cpu
 
@@ -715,40 +840,74 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
 
   defp label(:base_again), do: "base again"
 
-  defp label(:shipped), do: "shipped"
+  defp label(:shipped), do: "shipped, 1 reader"
 
-  defp write_section!(cycles, writers, run_line, opts) do
-    comparison = Paired.compare(cycles, :shipped, :base, :base_again)
-    {_verdict, line} = Paired.verdict(comparison, @target)
-    figure = "An update with the numbers, against one without: #{line}."
+  defp label(:shipped_on_all), do: "shipped, #{@nodes} readers"
 
-    IO.puts(figure)
-    IO.puts("  #{comparison.dropped} of #{comparison.cycles} cycles dropped")
+  defp write_section!(results, writers, run_line, opts) do
+    summaries = Enum.map(results, fn {kind, cycles} -> summarize(kind, cycles, writers) end)
+    figure = Enum.map_join(summaries, " ", & &1.figure)
+    all_cycles = Enum.flat_map(results, fn {_kind, cycles} -> cycles end)
 
     Report.write_case!(
       "save_cost",
       "The cost of the sequence numbers in a save",
       run_line,
-      options(comparison, writers, opts) ++ foreign_lock_option(cycles),
+      options(summaries, writers, opts) ++ foreign_lock_option(all_cycles),
       figure,
-      [
-        {"An update against base", ratio_columns(), ratio_rows(comparison)},
-        {"An update by variant", variant_columns(),
-         Enum.map(@variants, &variant_row(&1, cycles, comparison, writers))}
-      ],
+      Enum.flat_map(summaries, & &1.tables),
       figure_label: "Verdict"
     )
   end
 
-  defp options(comparison, writers, opts) do
+  defp summarize(kind, cycles, writers) do
+    comparisons =
+      for name <- [:shipped, :shipped_on_all] do
+        {name, Paired.compare(cycles, name, :base, :base_again)}
+      end
+
+    # Which cycles are dropped and the null variant's figures are the same in both.
+    [{_name, comparison} | _more] = comparisons
+
+    lines =
+      Enum.map(comparisons, fn {name, variant_comparison} ->
+        {_verdict, line} = Paired.verdict(variant_comparison, @target)
+
+        "#{kind_title(kind)} with the numbers (#{label(name)}), against one without: #{line}."
+      end)
+
+    dropped = "#{comparison.dropped} of #{comparison.cycles} #{kind} cycles dropped"
+
+    Enum.each(lines, &IO.puts/1)
+    IO.puts("  #{dropped}")
+
+    %{
+      dropped: dropped,
+      figure: Enum.join(lines, " "),
+      tables: [
+        {"#{kind_title(kind)} against base", ratio_columns(), ratio_rows(comparisons)},
+        {"#{kind_title(kind)} by variant", variant_columns(),
+         Enum.map(@variants, &variant_row(&1, cycles, comparison, writers))}
+      ]
+    }
+  end
+
+  defp kind_title(:create), do: "A create"
+
+  defp kind_title(:update), do: "An update"
+
+  defp options(summaries, writers, opts) do
     [
-      "#{writers} #{if writers == 1, do: "writer", else: "writers"} at once, each on " <>
-        "#{@cards_per_writer} cards of its own, replaying the statements of one `DB.update!`",
-      "#{comparison.cycles} cycles of one #{opts[:save_slice]} s slice per variant, " <>
-        "#{comparison.dropped} dropped because the wait for a core differed between their slices",
+      "#{writers} #{if writers == 1, do: "writer", else: "writers"} at once, replaying the " <>
+        "statements of one `DB.update!`, each on #{@cards_per_writer} cards of its own, then " <>
+        "those of one `DB.create!`",
+      "#{opts[:save_cycles]} cycles of one #{opts[:save_slice]} s slice per variant for each, " <>
+        "#{Enum.map_join(summaries, " and ", & &1.dropped)} because the wait for a core " <>
+        "differed between their slices",
       ~s("base" saves without the numbers, "base again" is the same on connections and a table of ) <>
-        ~s(its own, and "shipped" is what the library runs, with one reader working the final limit ) <>
-        "out as a node does",
+        ~s(its own, and "shipped" is what the library runs, with 1 or #{@nodes} readers working ) <>
+        "the final limit out as that many nodes do",
+      "#{@nodes} connections listen for the writes in every variant, as #{@nodes} nodes do",
       "the target is at most #{round(@target * 100)}% more, for wall time and CPU time both"
     ]
   end
@@ -782,11 +941,13 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
     ]
   end
 
-  defp ratio_rows(comparison) do
-    for {name, kept, all} <- [
-          {:shipped, comparison.kept, comparison.all},
-          {:base_again, comparison.null, comparison.null_all}
-        ],
+  defp ratio_rows(comparisons) do
+    [{_name, comparison} | _more] = comparisons
+
+    shipped = Enum.map(comparisons, fn {name, %{all: all, kept: kept}} -> {name, kept, all} end)
+    null = {:base_again, comparison.null, comparison.null_all}
+
+    for {name, kept, all} <- Enum.concat(shipped, [null]),
         {figure, title} <- [wall: "wall time", cpu: "CPU time"] do
       %{high: high, low: low, mean: mean, median: median} = kept[figure]
 
@@ -816,7 +977,7 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
       "Wait for a core per CPU time",
       "Notify lock held",
       "Writers queued on it",
-      "Limit rounds/s",
+      "Limit rounds/s, all readers",
       "WAL writer CPU µs per save",
       "Checkpointer CPU µs per save"
     ]
