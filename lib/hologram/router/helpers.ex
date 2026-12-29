@@ -1,6 +1,7 @@
 defmodule Hologram.Router.Helpers do
   alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
   alias Hologram.Reflection
+  alias Hologram.Router.PathSegment
 
   @doc """
   Retrieves the asset path, including the digest, for the specified static file within the static directory.
@@ -54,6 +55,9 @@ defmodule Hologram.Router.Helpers do
   Params the route names go into the path. The page's other params go into the query string, sorted
   by name. A query param that isn't given, is nil or "", or equals its default is left out, so the
   page takes its default.
+
+  A route param of "." or ".." is written with a "~" in front, because browsers drop such path
+  segments, and the page gets the value itself.
 
   Raises if the page module is an error page, which has no route, if a route param or a query param
   without a default isn't given or is nil or "", if a param isn't declared by the page, or if a
@@ -248,7 +252,7 @@ defmodule Hologram.Router.Helpers do
     ensure_param_value_type!(value)
 
     param_segment = ":#{key}"
-    encoded_value = encode_param_value(value)
+    encoded_value = PathSegment.encode(value)
 
     path
     |> :binary.split("/", [:global])

@@ -27,6 +27,7 @@ defmodule Hologram.Controller do
   alias Hologram.Realtime.Tombstone
   alias Hologram.Reflection
   alias Hologram.Router.PageModuleResolver
+  alias Hologram.Router.PathSegment
   alias Hologram.Runtime.CappedProcess
   alias Hologram.Runtime.ContentSecurityPolicy
   alias Hologram.Runtime.Cookie
@@ -308,7 +309,7 @@ defmodule Hologram.Controller do
     |> Enum.zip(url_path_segments)
     |> Enum.reduce([], fn
       {":" <> key, value}, acc ->
-        [{key, URI.decode(value)} | acc]
+        [{key, PathSegment.decode(value)} | acc]
 
       _non_param_segment, acc ->
         acc
