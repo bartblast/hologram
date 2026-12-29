@@ -372,7 +372,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> click(button("Eval NaN"))
       |> assert_text(
         css("#call_result"),
-        "{%{__struct__: Hologram.JS.NativeValue, type: :number, value: :nan}, true}"
+        "{%Hologram.JS.NativeValue{type: :number, value: :nan}, true}"
       )
     end
 
@@ -382,7 +382,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> click(button("Eval negative infinity"))
       |> assert_text(
         css("#call_result"),
-        "{%{__struct__: Hologram.JS.NativeValue, type: :number, value: :neg_infinity}, false}"
+        "{%Hologram.JS.NativeValue{type: :number, value: :neg_infinity}, false}"
       )
     end
 
@@ -497,7 +497,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       )
       |> assert_text(
         css("#call_result"),
-        "%{value: %{__struct__: Hologram.JS.NativeValue, type: :number, value: :infinity}}"
+        "%{value: %Hologram.JS.NativeValue{type: :number, value: :infinity}}"
       )
     end
 

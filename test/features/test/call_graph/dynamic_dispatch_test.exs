@@ -3,18 +3,11 @@ defmodule HologramFeatureTests.DynamicDispatchTest do
 
   alias HologramFeatureTests.CallGraph.DynamicDispatchPage
 
-  # The client inspects a struct as a plain map with its keys sorted.
-  defp datetime_utc(hour) do
-    ~s(%{__struct__: DateTime, calendar: Calendar.ISO, day: 15, hour: #{hour}, microsecond: {0, 0}, minute: 0, month: 6, second: 0, std_offset: 0, time_zone: "Etc/UTC", utc_offset: 0, year: 2024, zone_abbr: "UTC"})
-  end
-
   feature "Date.new/3", %{session: session} do
-    expected = "{:ok, %{__struct__: Date, calendar: Calendar.ISO, day: 15, month: 6, year: 2024}}"
-
     session
     |> visit(DynamicDispatchPage)
     |> click(button("Date.new"))
-    |> assert_text(css("#result"), expected)
+    |> assert_text(css("#result"), "{:ok, ~D[2024-06-15]}")
   end
 
   describe "default time zone database, Etc/UTC" do
@@ -22,21 +15,21 @@ defmodule HologramFeatureTests.DynamicDispatchTest do
       session
       |> visit(DynamicDispatchPage)
       |> click(button("DateTime.add/2 (Etc/UTC)"))
-      |> assert_text(css("#result"), datetime_utc(13))
+      |> assert_text(css("#result"), "~U[2024-06-15 13:00:00Z]")
     end
 
     feature "DateTime.from_naive/2", %{session: session} do
       session
       |> visit(DynamicDispatchPage)
       |> click(button("DateTime.from_naive/2 (Etc/UTC)"))
-      |> assert_text(css("#result"), "{:ok, #{datetime_utc(12)}}")
+      |> assert_text(css("#result"), "{:ok, ~U[2024-06-15 12:00:00Z]}")
     end
 
     feature "DateTime.new/3", %{session: session} do
       session
       |> visit(DynamicDispatchPage)
       |> click(button("DateTime.new/3 (Etc/UTC)"))
-      |> assert_text(css("#result"), "{:ok, #{datetime_utc(12)}}")
+      |> assert_text(css("#result"), "{:ok, ~U[2024-06-15 12:00:00Z]}")
     end
 
     feature "DateTime.now/1", %{session: session} do
@@ -50,14 +43,14 @@ defmodule HologramFeatureTests.DynamicDispatchTest do
       session
       |> visit(DynamicDispatchPage)
       |> click(button("DateTime.shift/2 (Etc/UTC)"))
-      |> assert_text(css("#result"), datetime_utc(13))
+      |> assert_text(css("#result"), "~U[2024-06-15 13:00:00Z]")
     end
 
     feature "DateTime.shift_zone/2", %{session: session} do
       session
       |> visit(DynamicDispatchPage)
       |> click(button("DateTime.shift_zone/2 (Etc/UTC)"))
-      |> assert_text(css("#result"), "{:ok, #{datetime_utc(12)}}")
+      |> assert_text(css("#result"), "{:ok, ~U[2024-06-15 12:00:00Z]}")
     end
   end
 
@@ -138,7 +131,7 @@ defmodule HologramFeatureTests.DynamicDispatchTest do
       session
       |> visit(DynamicDispatchPage)
       |> click(button("DateTime.add/4 (explicit database)"))
-      |> assert_text(css("#result"), datetime_utc(13))
+      |> assert_text(css("#result"), "~U[2024-06-15 13:00:00Z]")
     end
 
     feature "DateTime.shift_zone/3", %{session: session} do
