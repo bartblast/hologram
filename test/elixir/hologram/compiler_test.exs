@@ -11360,6 +11360,34 @@ defmodule Hologram.CompilerTest do
       refute String.Chars.Integer in impls
       refute String.Chars.List in impls
     end
+
+    test "keeps the implementations a page reaches only without their ported functions", %{
+      module_info_plt: module_info_plt
+    } do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+
+      call_graph =
+        page
+        |> grow_page_graph({Inspect, :inspect, 2}, module_info_plt)
+        |> CallGraph.remove_manually_ported_mfas()
+
+      page_mfas =
+        call_graph
+        |> CallGraph.get_graph()
+        |> CallGraph.list_page_mfas(page, PLT.start(), CallGraph.module_info_plt(call_graph))
+
+      reachable_modules = MapSet.new(page_mfas, fn {module, _function, _arity} -> module end)
+      dropped = dropped_protocol_impls(Inspect, reachable_modules, module_info_plt)
+
+      ported_impls =
+        for type <- CallGraph.built_in_protocol_types() -- [Any],
+            do: Module.safe_concat(Inspect, type)
+
+      for impl <- ported_impls do
+        refute {impl, :inspect, 2} in page_mfas
+        refute Atom.to_string(impl) in dropped
+      end
+    end
   end
 
   describe "dump_module_info_plt/2" do

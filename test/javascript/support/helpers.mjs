@@ -771,6 +771,31 @@ export function initComponentRegistryEntry(cid, module) {
   ComponentRegistry.putEntry(cid, entry);
 }
 
+// A boxed %Inspect.Opts{} with the given fields in place of the defaults, without inspect_fun, which the
+// client doesn't read.
+export function inspectOptsFixture(fields = {}) {
+  const values = {
+    base: Type.atom("decimal"),
+    binaries: Type.atom("infer"),
+    char_lists: Type.atom("infer"),
+    charlists: Type.atom("infer"),
+    custom_options: Type.list(),
+    limit: Type.integer(200),
+    pretty: Type.boolean(false),
+    printable_limit: Type.integer(4096),
+    safe: Type.boolean(true),
+    structs: Type.boolean(true),
+    syntax_colors: Type.list(),
+    width: Type.integer(80),
+    ...fields,
+  };
+
+  return Type.struct(
+    "Inspect.Opts",
+    Object.entries(values).map(([name, value]) => [Type.atom(name), value]),
+  );
+}
+
 export function inspectJs(term) {
   console.log(Serializer.serialize(term, "client"));
   return term;

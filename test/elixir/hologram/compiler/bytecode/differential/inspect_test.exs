@@ -3,6 +3,8 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
 
   import Hologram.Test.Differential
 
+  alias Hologram.Compiler.CallGraph
+  alias Hologram.Query
   alias Hologram.Test.BytecodeRunner
 
   @moduletag :tmp_dir
@@ -26,28 +28,49 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
         BytecodeRunner.compile_erlang(
           """
           -module(hologram_inspect_caller).
-          -export([run/2]).
+          -export([color_doc/3, impl/3, inspect/2, run/2, to_doc/2, to_doc_with_opts/2, twice/3]).
+          color_doc(Doc, Key, Opts) -> 'Elixir.Inspect.Algebra':color_doc(Doc, Key, Opts).
+          impl(Impl, Term, Opts) -> Impl:inspect(Term, Opts).
+          inspect(Term, Opts) -> 'Elixir.Inspect':inspect(Term, Opts).
           run(Term, Opts) -> 'Elixir.Kernel':inspect(Term, Opts).
+          to_doc(Term, Opts) -> 'Elixir.Inspect.Algebra':to_doc(Term, Opts).
+          to_doc_with_opts(Term, Opts) -> 'Elixir.Inspect.Algebra':to_doc_with_opts(Term, Opts).
+          twice(Term1, Term2, Opts) ->
+            {Doc1, Opts1} = to_doc_with_opts(Term1, Opts),
+            {Doc2, Opts2} = to_doc_with_opts(Term2, Opts1\#{base := hex}),
+            {Doc1, Doc2, Opts2}.
           """,
           [:debug_info]
         ),
-      other_modules: prepare_other_modules(elixir_modules(Kernel))
+      other_modules:
+        prepare_other_modules(
+          elixir_modules(Kernel),
+          BytecodeRunner.families(),
+          CallGraph.manually_ported_elixir_mfas()
+        )
     ]
+  end
+
+  # Checks the given calls of the caller's functions, by {name, arity}.
+  defp assert_calls_run_like_beam(calls, context) do
+    run =
+      assert_module_runs_like_beam(context.caller, context.tmp_dir,
+        args: calls,
+        calls: 0,
+        only: Map.keys(calls),
+        prepared_other_modules: context.other_modules,
+        setup_js: BytecodeRunner.ported_functions_js()
+      )
+
+    # A call that reached a function the client lacks wasn't compared.
+    assert run.skipped_calls == %{}
   end
 
   # Checks each term with each list of options.
   defp assert_inspects_like_beam(terms, opts_list, context) do
     calls = for term <- terms, opts <- opts_list, do: [term, opts ++ @sorted_maps]
 
-    run =
-      assert_module_runs_like_beam(context.caller, context.tmp_dir,
-        args: %{{:run, 2} => calls},
-        calls: 0,
-        prepared_other_modules: context.other_modules
-      )
-
-    # A call that reached a function the client lacks wasn't compared.
-    assert run.skipped_calls == %{}
+    assert_calls_run_like_beam(%{{:run, 2} => calls}, context)
   end
 
   defp big_terms do
@@ -81,6 +104,34 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
     ]
   end
 
+  # Every built-in type apart from pids, ports and references, which can't be passed to the client,
+  # so test/javascript/elixir/inspect checks them.
+  defp built_in_terms do
+    scalars() ++ bitstrings() ++ lists() ++ nested_terms()
+  end
+
+  # The options an implementation can be given or pass on, one of each kind the documents depend on,
+  # apart from printable_limit, which has a test of its own.
+  defp impl_opts do
+    for opts <- [
+          [],
+          [base: :hex],
+          [binaries: :as_binaries],
+          [charlists: :as_lists],
+          [limit: 0],
+          [limit: 1],
+          [limit: 3],
+          [limit: :infinity],
+          [limit: 2.0],
+          [limit: 4_503_599_627_370_498.0],
+          [limit: -1],
+          [limit: :abc],
+          [structs: false],
+          [pretty: true, safe: false, width: 10]
+        ],
+        do: struct!(Inspect.Opts, opts ++ @sorted_maps)
+  end
+
   defp lists do
     [
       [],
@@ -112,6 +163,14 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
       %{"b" => 1, 2 => 3},
       %{a: {255, "é", <<255>>}, b: ["abc", 1..20//3]},
       %{a: %{b: %{c: String.duplicate("x", 60)}}, d: 1}
+    ]
+  end
+
+  defp queries do
+    [
+      %Query{entity: Foo},
+      %Query{entity: Foo, filter: [{:a, :==, 255}], take: 10},
+      %Query{entity: Foo, sort: [a: :asc, b: :desc], skip: 1, take: 2, trust: true}
     ]
   end
 
@@ -262,6 +321,99 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
 
     assert_inspects_like_beam(terms() ++ struct_maps(), false_opts_list, context)
     assert_inspects_like_beam([%{__struct__: 1, a: 1} | terms()], other_opts_list, context)
+  end
+
+  test "the hand ports aren't among the compiled functions", context do
+    impls =
+      [Inspect.Atom, Inspect.BitString, Inspect.Float, Inspect.Function] ++
+        [Inspect.Integer, Inspect.List, Inspect.Map, Inspect.Tuple]
+
+    for module <- [Inspect.Algebra | impls] do
+      module_js = Enum.find(context.other_modules.js, &(&1 =~ ~s'const m = "#{module}";'))
+      assert module_js =~ ~s'(m, "__info__", 1,'
+
+      for {^module, function, arity} <- CallGraph.manually_ported_elixir_mfas() do
+        refute module_js =~ ~s'(m, "#{function}", #{arity},'
+      end
+    end
+  end
+
+  test "Inspect.inspect/2 on the built-in types", context do
+    calls = for term <- built_in_terms(), opts <- impl_opts(), do: [term, opts]
+
+    assert_calls_run_like_beam(%{{:inspect, 2} => calls}, context)
+  end
+
+  test "the implementation of maps on a struct", context do
+    calls =
+      for term <- ranges() ++ struct_maps(), opts <- impl_opts(), do: [Inspect.Map, term, opts]
+
+    assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
+  end
+
+  test "the implementation of queries", context do
+    calls = for query <- queries(), opts <- impl_opts(), do: [Inspect.Hologram.Query, query, opts]
+
+    assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
+  end
+
+  test "Inspect.Algebra.to_doc/2 and to_doc_with_opts/2", context do
+    calls =
+      for term <- built_in_terms() ++ ranges() ++ queries(), opts <- impl_opts(), do: [term, opts]
+
+    struct_calls =
+      for term <- struct_maps(),
+          do: [term, struct!(Inspect.Opts, [structs: false] ++ @sorted_maps)]
+
+    all_calls = calls ++ struct_calls
+
+    assert_calls_run_like_beam(
+      %{{:to_doc, 2} => all_calls, {:to_doc_with_opts, 2} => all_calls},
+      context
+    )
+  end
+
+  @tag skip: @skip_with_older_charlists
+  test "Inspect.inspect/2 and Inspect.Algebra.to_doc_with_opts/2 with printable_limit", context do
+    calls =
+      for term <- built_in_terms(), limit <- [0, 2, :infinity] do
+        [term, struct!(Inspect.Opts, [printable_limit: limit] ++ @sorted_maps)]
+      end
+
+    assert_calls_run_like_beam(
+      %{{:inspect, 2} => calls, {:to_doc_with_opts, 2} => calls},
+      context
+    )
+  end
+
+  test "Inspect.Algebra.to_doc_with_opts/2 with the options another call gave", context do
+    terms = [255, <<1, 2, 255>>, [255, 1], {255, [1, 2]}, %{a: 255}]
+    calls = for term_1 <- terms, term_2 <- terms, opts <- impl_opts(), do: [term_1, term_2, opts]
+
+    assert_calls_run_like_beam(%{{:twice, 3} => calls}, context)
+  end
+
+  test "options that aren't an %Inspect.Opts{}", context do
+    wrong_opts = [nil, [], %{limit: 1}, %{__struct__: Foo}]
+
+    doc_calls = for term <- [1, "a", [1]], opts <- wrong_opts, do: [term, opts]
+    impl_calls = for opts <- wrong_opts, do: [1, opts]
+
+    assert_calls_run_like_beam(
+      %{
+        {:inspect, 2} => [[1, %Inspect.Opts{}] | impl_calls],
+        {:to_doc, 2} => [[1, %Inspect.Opts{}] | doc_calls],
+        {:to_doc_with_opts, 2} => [[1, %Inspect.Opts{}] | doc_calls]
+      },
+      context
+    )
+  end
+
+  test "Inspect.Algebra.color_doc/3 without colors", context do
+    docs = ["a", [], ["a" | "b"], :doc_line, {:doc_group, "a", :normal}, nil, 1, {:abc, "a"}]
+    calls = for doc <- docs, opts <- [%Inspect.Opts{}, nil, []], do: [doc, :atom, opts]
+
+    assert_calls_run_like_beam(%{{:color_doc, 3} => calls}, context)
   end
 
   test "limit, pretty and width", context do

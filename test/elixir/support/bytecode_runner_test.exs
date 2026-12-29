@@ -705,6 +705,23 @@ defmodule Hologram.Test.BytecodeRunnerTest do
                [{:ok, "first,last,step"}]
     end
 
+    test "leaves the ported functions out of the modules", %{
+      binary: binary,
+      other_binary: other_binary,
+      tmp_dir: tmp_dir
+    } do
+      ported = [{:bytecode_runner_test_prepared, :f, 1}, {:another_module, :g, 1}]
+      prepared = prepare_other_modules([BeamFile.read(other_binary)], families(), ported)
+      calls = [{:f, [1]}, {:g, [1]}]
+
+      assert [js] = prepared.js
+      refute js =~ ~s'(m, "f", 1,'
+      assert js =~ ~s'(m, "g", 1,'
+
+      assert run_js(binary, calls, tmp_dir, prepared_other_modules: prepared) ==
+               run_js(binary, calls, tmp_dir, other_modules: [other_binary], ported: ported)
+    end
+
     test "raises together with an option it can't take", %{
       binary: binary,
       other_binary: other_binary,

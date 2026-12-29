@@ -19,6 +19,18 @@ const ALIAS_REGEX = /^Elixir(\.[A-Z][a-zA-Z0-9_]*)*$/;
 // The default of the printable_limit option, the same in every supported Elixir version.
 const DEFAULT_PRINTABLE_LIMIT = 4096;
 
+// The options the documents are built with, by their names in Elixir.
+const DOC_OPTION_NAMES = [
+  "base",
+  "binaries",
+  "char_lists",
+  "charlists",
+  "custom_options",
+  "limit",
+  "printable_limit",
+  "structs",
+];
+
 // The radix and the prefix of each value of the base option.
 const INTEGER_BASES = new Map([
   ["binary", {prefix: "0b", radix: 2}],
@@ -92,13 +104,30 @@ export default class Inspector {
     });
   }
 
+  // Returns what the Inspect implementation of a built-in type, the module with the given name, gives
+  // for a term of its type: a document, or a tuple of it and the options left for what comes next.
+  static implResult(moduleName, term, opts) {
+    const options = Inspector.#implOptions(moduleName, term, opts);
+
+    return Inspector.#boxImplResult(
+      Inspector.#termDoc(term, options),
+      opts,
+      options,
+    );
+  }
+
+  // Returns what the Inspect implementation of a type that doesn't read the options gives.
+  static implResultWithoutOpts(term) {
+    return Inspector.#leafDoc(term, {});
+  }
+
   // TODO: use String.Chars (to_string/1) protocol for structs
   // Kernel.inspect/2 follows the width option only with pretty, and IO.inspect/3 always does, whatever
   // pretty is.
   static inspect(term, opts, followsWidthAlways = false) {
     const options = Inspector.#parseOptions(opts, followsWidthAlways);
 
-    const doc = InspectAlgebra.group(Inspector.#termDoc(term, options));
+    const doc = InspectAlgebra.group(Inspector.#termDoc(term, options).doc);
 
     return InspectAlgebra.format(doc, options.width);
   }
@@ -126,6 +155,52 @@ export default class Inspector {
 
   static isAliasName(name) {
     return ALIAS_REGEX.test(name);
+  }
+
+  // Returns what the Inspect implementation of maps gives. It prints a struct as a map too.
+  static mapImplResult(term, opts) {
+    const options = Inspector.#implOptions("Inspect.Map", term, opts);
+
+    const result = Inspector.#buildDoc(
+      Inspector.#plainMapDoc(term, options.limit, options),
+      options,
+    );
+
+    return Inspector.#boxImplResult(result, opts, options);
+  }
+
+  // Returns what the Inspect implementation of queries gives, which is only a document.
+  static queryImplResult(term, opts) {
+    const options = Inspector.#implOptions(
+      "Inspect.Hologram.Query",
+      term,
+      opts,
+    );
+
+    const struct = Inspector.#queryStruct(term) ?? term;
+
+    return Inspector.#buildDoc(
+      Inspector.#queryDoc(struct, options.limit),
+      options,
+    ).doc;
+  }
+
+  // Returns the document of a term and the options left for what comes next, both boxed.
+  // Based on Inspect.Algebra.to_doc_with_opts/2
+  static toDocWithOpts(term, opts) {
+    if (!Type.isStruct(opts, "Inspect.Opts")) {
+      Interpreter.raiseFunctionClauseError(
+        "Inspect.Algebra",
+        "to_doc_with_opts",
+        2,
+        [term, opts],
+      );
+    }
+
+    const options = Inspector.#unboxOptions(opts);
+    const {doc, limit} = Inspector.#termDoc(term, options);
+
+    return {doc, opts: Inspector.#putLimit(opts, limit, options)};
   }
 
   // Raises the error of the server, which subtracts from the limit without checking it first.
@@ -175,27 +250,26 @@ export default class Inspector {
     const shownBytes = isCut ? bytes.subarray(0, limit) : bytes;
     const leftoverBitCount = Bitstring.leftoverBitCount(term);
 
-    const itemTexts = Array.from(shownBytes, (byte) =>
-      Inspector.#integerText(byte, options.base),
+    const itemDocs = Array.from(shownBytes, (byte) =>
+      Type.bitstring(Inspector.#integerText(byte, options.base)),
     );
 
     // Elixir prints a byte before it subtracts from the limit, so a refused base raises first
     Inspector.#assertNumericLimit(limit);
 
     if (isCut) {
-      itemTexts.push("...");
+      itemDocs.push(Type.bitstring("..."));
     } else if (leftoverBitCount > 0) {
       const leftoverBits = bytes.at(-1) >>> (8 - leftoverBitCount);
       const leftoverText = Inspector.#integerText(leftoverBits, options.base);
 
-      itemTexts[itemTexts.length - 1] =
-        `${leftoverText}::size(${leftoverBitCount})`;
+      itemDocs[itemDocs.length - 1] = InspectAlgebra.concat(
+        Type.bitstring(leftoverText),
+        Type.bitstring(`::size(${leftoverBitCount})`),
+      );
     }
 
-    const itemsDoc = Inspector.#joinDocs(
-      itemTexts.map((text) => Type.bitstring(text)),
-      true,
-    );
+    const itemsDoc = Inspector.#joinDocs(itemDocs, true);
 
     const doc = InspectAlgebra.group(
       InspectAlgebra.concat(
@@ -208,6 +282,48 @@ export default class Inspector {
     );
 
     return {doc, limit: Math.max(0, limit - bytes.length)};
+  }
+
+  // Boxes what the implementation of a built-in type gives. In Elixir only the ones that count
+  // something against the limit give the options too, and theirs are the documents that aren't a
+  // plain text.
+  static #boxImplResult({doc, limit}, opts, options) {
+    return Type.isBinary(doc)
+      ? doc
+      : Type.tuple([doc, Inspector.#putLimit(opts, limit, options)]);
+  }
+
+  // Runs a generator that builds a document (see #nestedDoc()) and returns its result. The generators
+  // of the containers being printed are kept in an array rather than on the JS stack, as terms can
+  // nest deeper than the stack allows.
+  static #buildDoc(rootGenerator, options) {
+    const generators = [rootGenerator];
+    let result;
+
+    while (generators.length > 0) {
+      // The first call of a generator ignores the result, which isn't one of its terms
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      const {done, value} = generators.at(-1).next(result);
+
+      if (done) {
+        generators.pop();
+        result = value;
+        continue;
+      }
+
+      const {term, limit} = value;
+      const generator = Inspector.#nestedDoc(term, limit, options);
+
+      if (generator !== null) {
+        generators.push(generator);
+      } else if (Type.typeOf(term) === "bitstring") {
+        result = Inspector.#bitstringDoc(term, limit, options);
+      } else {
+        result = {doc: Inspector.#leafDoc(term, options), limit};
+      }
+    }
+
+    return result;
   }
 
   // Spells a nonempty list the way a charlist literal does, up to the printable limit, or returns
@@ -371,6 +487,18 @@ export default class Inspector {
   // printable.
   static #escapeByte(byte) {
     return `\\x${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+
+  // Returns the options the printer reads from the boxed ones an Inspect implementation was given.
+  static #implOptions(moduleName, term, opts) {
+    if (!Type.isStruct(opts, "Inspect.Opts")) {
+      Interpreter.raiseFunctionClauseError(moduleName, "inspect", 2, [
+        term,
+        opts,
+      ]);
+    }
+
+    return Inspector.#unboxOptions(opts);
   }
 
   static #inspectAnonymousFunction(term) {
@@ -736,16 +864,7 @@ export default class Inspector {
       }
     }
 
-    const pairs = Inspector.#mapPairs(term, options);
-
-    return Inspector.#containerDoc(pairs, limit, {
-      left: "%{",
-      right: "}",
-      breakMode: "strict",
-      itemDoc: Inspector.#isAtomKeyMapPairs(pairs)
-        ? Inspector.#keywordItemDoc
-        : Inspector.#assocItemDoc,
-    });
+    return Inspector.#plainMapDoc(term, limit, options);
   }
 
   // The sorted pairs stay an array: a map rebuilt from them wouldn't keep their order.
@@ -818,12 +937,7 @@ export default class Inspector {
   }
 
   // Returns the options the printer reads. The last one with a given key counts, and the unknown
-  // ones are ignored. The limit is a JS number, or the term itself when it isn't one: Elixir
-  // compares the limit with 0 and raises only when it subtracts from it. A float is moved to half
-  // below the next integer, which shows as many items and stays distinct from an integer limit. The
-  // base isn't checked: Elixir raises for it only when it prints an integer or a byte. The printable
-  // limit isn't checked either: it is a JS number, or null when it isn't an integer or :infinity,
-  // next to its term. The structs option is checked only when a struct is printed.
+  // ones are ignored.
   // Based on Inspect.Opts.new/1, Kernel.inspect/2 and IO.inspect/3
   static #parseOptions(opts, followsWidthAlways) {
     const values = {
@@ -865,39 +979,43 @@ export default class Inspector {
       Interpreter.raiseCaseClauseError(values.pretty);
     }
 
-    let limit = values.limit;
-
-    if (Type.isInteger(limit) || Type.isFloat(limit)) {
-      limit = Type.isInteger(limit)
-        ? Number(Type.integerToBigInt(limit))
-        : Math.ceil(Type.floatToNumber(limit)) - 0.5;
-    } else if (Type.atomText(limit) === "infinity") {
-      limit = Infinity;
-    }
-
-    let printableLimit = null;
-
-    if (Type.isInteger(values.printable_limit)) {
-      printableLimit = Number(Type.integerToBigInt(values.printable_limit));
-    } else if (Type.atomText(values.printable_limit) === "infinity") {
-      printableLimit = Infinity;
-    }
-
     return {
-      base: values.base,
-      binaries: values.binaries,
-      charLists: values.char_lists,
-      charlists: values.charlists,
-      customOptions: values.custom_options,
-      limit,
-      printableLimit,
-      printableLimitTerm: values.printable_limit,
-      structs: values.structs,
+      ...Inspector.#toDocOptions(values),
       width:
         followsWidthAlways || Type.isTrue(values.pretty)
           ? values.width
           : Type.atom("infinity"),
     };
+  }
+
+  // Based on Inspect.Map.inspect_as_map/2
+  static #plainMapDoc(term, limit, options) {
+    const pairs = Inspector.#mapPairs(term, options);
+
+    return Inspector.#containerDoc(pairs, limit, {
+      left: "%{",
+      right: "}",
+      breakMode: "strict",
+      itemDoc: Inspector.#isAtomKeyMapPairs(pairs)
+        ? Inspector.#keywordItemDoc
+        : Inspector.#assocItemDoc,
+    });
+  }
+
+  // Returns the boxed options with what is left of the limit. What was subtracted from a float limit is
+  // subtracted from its term, as the options hold the limit moved (see #toDocOptions()).
+  static #putLimit(opts, limit, options) {
+    if (limit === options.limit) return opts;
+
+    // A bitstring leaves an integer 0 of any limit it takes more than, also of a float one
+    const limitTerm =
+      limit === 0 || Type.isInteger(options.limitTerm)
+        ? Type.integer(limit)
+        : Type.float(
+            Type.floatToNumber(options.limitTerm) - (options.limit - limit),
+          );
+
+    return Type.mapPut(opts, Type.atom("limit"), limitTerm);
   }
 
   // Mirrors Inspect.Hologram.Query: only the fields that differ from their default are printed, and
@@ -906,7 +1024,7 @@ export default class Inspector {
     const shownFields = Inspector.#queryFields()
       .map(([name, defaultValue]) => [
         name,
-        Type.mapGet(term, Type.atom(name)),
+        Interpreter.dotOperator(term, Type.atom(name)),
         defaultValue,
       ])
       .filter(
@@ -929,7 +1047,10 @@ export default class Inspector {
     const result = yield {term: value, limit};
 
     return {
-      doc: InspectAlgebra.concat(Type.bitstring(`${name}: `), result.doc),
+      doc: InspectAlgebra.concat(
+        Type.bitstring(name),
+        InspectAlgebra.concat(Type.bitstring(": "), result.doc),
+      ),
       limit,
     };
   }
@@ -1049,52 +1170,68 @@ export default class Inspector {
     return `"${text}"`;
   }
 
-  // Returns the document of the term. The generators of the containers being printed are kept in an
-  // array rather than on the JS stack, as terms can nest deeper than the stack allows.
+  // Returns the document of the term with what is left of the limit.
   static #termDoc(term, options) {
-    const generators = [];
-    let request = {term, limit: options.limit};
-
-    while (true) {
-      const generator = Inspector.#nestedDoc(
-        request.term,
-        request.limit,
-        options,
-      );
-
-      let result;
-
-      if (generator === null) {
-        result =
-          Type.typeOf(request.term) === "bitstring"
-            ? Inspector.#bitstringDoc(request.term, request.limit, options)
-            : {
-                doc: Inspector.#leafDoc(request.term, options),
-                limit: request.limit,
-              };
-      } else {
-        generators.push(generator);
-      }
-
-      while (true) {
-        if (generators.length === 0) return result.doc;
-
-        // The first call of a generator ignores the result, there is none for it yet
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        const {done, value} = generators.at(-1).next(result);
-
-        if (!done) {
-          request = value;
-          break;
-        }
-
-        generators.pop();
-        result = value;
-      }
-    }
+    return Inspector.#buildDoc(
+      Inspector.#termItemDoc(term, options.limit),
+      options,
+    );
   }
 
   static *#termItemDoc(term, limit) {
     return yield {term, limit};
+  }
+
+  // Returns the options the documents are built with, from their terms by name. The limit is a JS
+  // number, or the term itself when it isn't one: Elixir compares the limit with 0 and raises only
+  // when it subtracts from it. A float is moved to half below the next integer, which shows as many
+  // items and stays distinct from an integer limit. The base isn't checked: Elixir raises for it only
+  // when it prints an integer or a byte. The printable limit isn't checked either: it is a JS number,
+  // or null when it isn't an integer or :infinity, next to its term. The structs option is checked
+  // only when a struct is printed.
+  static #toDocOptions(values) {
+    let limit = values.limit;
+
+    if (Type.isInteger(limit) || Type.isFloat(limit)) {
+      limit = Type.isInteger(limit)
+        ? Number(Type.integerToBigInt(limit))
+        : Math.ceil(Type.floatToNumber(limit)) - 0.5;
+    } else if (Type.atomText(limit) === "infinity") {
+      limit = Infinity;
+    }
+
+    let printableLimit = null;
+
+    if (Type.isInteger(values.printable_limit)) {
+      printableLimit = Number(Type.integerToBigInt(values.printable_limit));
+    } else if (Type.atomText(values.printable_limit) === "infinity") {
+      printableLimit = Infinity;
+    }
+
+    return {
+      base: values.base,
+      binaries: values.binaries,
+      charLists: values.char_lists,
+      charlists: values.charlists,
+      customOptions: values.custom_options,
+      limit,
+      limitTerm: values.limit,
+      printableLimit,
+      printableLimitTerm: values.printable_limit,
+      structs: values.structs,
+    };
+  }
+
+  // Returns the options the documents are built with, from a boxed %Inspect.Opts{}. A field missing from
+  // a hand-made one raises KeyError.
+  static #unboxOptions(opts) {
+    return Inspector.#toDocOptions(
+      Object.fromEntries(
+        DOC_OPTION_NAMES.map((name) => [
+          name,
+          Interpreter.dotOperator(opts, Type.atom(name)),
+        ]),
+      ),
+    );
   }
 }

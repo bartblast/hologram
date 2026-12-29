@@ -832,6 +832,28 @@ describe("InspectAlgebra", () => {
     );
   });
 
+  it("isDoc()", () => {
+    const docs = [
+      text("a"),
+      Type.list(),
+      Type.list([Type.integer(1)]),
+      Type.atom("doc_line"),
+      InspectAlgebra.group(text("a")),
+    ];
+
+    const others = [
+      Type.atom("abc"),
+      Type.integer(1),
+      Type.nil(),
+      Type.bitstring([1, 0, 1]),
+      Type.tuple([]),
+      Type.tuple([Type.atom("abc"), text("a")]),
+    ];
+
+    for (const doc of docs) assert.isTrue(InspectAlgebra.isDoc(doc));
+    for (const term of others) assert.isFalse(InspectAlgebra.isDoc(term));
+  });
+
   it("isSimple()", () => {
     assert.isTrue(isSimple(empty()));
     assert.isTrue(isSimple(text("a")));

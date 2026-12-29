@@ -237,7 +237,7 @@ defmodule Hologram.Test.BytecodeRunner do
       and the other modules (default: `true`). `:stacktraces` turns on the runtime's own
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
       compiled with the same families and put before the main module's JS (default: none)
-    * `:prepared_other_modules` - what `prepare_other_modules/2` gives for the other modules and the
+    * `:prepared_other_modules` - what `prepare_other_modules/3` gives for the other modules and the
       run's `:families`, in place of `:other_modules`. Raises together with `:copy_mfas`,
       `:other_modules`, `:pausable`, `:ported` or `:stacktraces?` (default: none)
     * `:ported` - `{module, function, arity}` functions of the main module and the other modules to
@@ -473,15 +473,16 @@ defmodule Hologram.Test.BytecodeRunner do
   @doc """
   Does the part of a `run_js/4` run that depends only on its `:other_modules`, when it has no
   `:copy_mfas`, `:pausable`, `:ported` or `:stacktraces?` option, for the `:prepared_other_modules`
-  option of several runs with the same modules.
+  option of several runs with the same modules. The given ported functions,
+  `{module, function, arity}`, are left out of the modules' JS, like the ones of `:ported`.
   """
-  @spec prepare_other_modules([BeamFile.t()], [module]) :: prepared_other_modules
-  def prepare_other_modules(beam_files, families) do
+  @spec prepare_other_modules([BeamFile.t()], [module], [mfa]) :: prepared_other_modules
+  def prepare_other_modules(beam_files, families, ported \\ []) do
     own_beam_files = Enum.map(beam_files, &without_module_info/1)
 
     {js, names} =
       own_beam_files
-      |> compile_other_modules(families, [], pausable_mfas: MapSet.new())
+      |> compile_other_modules(families, ported, pausable_mfas: MapSet.new())
       |> extract_shared_names()
 
     %{

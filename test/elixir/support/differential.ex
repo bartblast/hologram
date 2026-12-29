@@ -153,7 +153,7 @@ defmodule Hologram.Test.Differential do
 
   @type difference :: {{atom, [term]}, compared_result, compared_result}
 
-  # What BytecodeRunner.prepare_other_modules/2 gives, and the exports left out because they can't
+  # What BytecodeRunner.prepare_other_modules/3 gives, and the exports left out because they can't
   # compile.
   @type prepared_other_modules :: %{
           body_atoms: [String.t()],
@@ -462,7 +462,7 @@ defmodule Hologram.Test.Differential do
     * `:other_modules` - modules, or BEAM binaries with debug info, that the module calls, compiled
       and put before its JS, apart from the functions `compilable/2` skips (default: none). Their C
       functions stay hand-written, and a call that reaches another skipped one counts as missing
-    * `:prepared_other_modules` - what `prepare_other_modules/2` gives for the other modules and the
+    * `:prepared_other_modules` - what `prepare_other_modules/3` gives for the other modules and the
       run's `:families`, in place of `:other_modules`, for several runs with the same modules. Raises
       together with `:other_modules`, `:pausable`, `:ported` or `:stacktraces?` (default: none)
     * `:ported` - `{module, function, arity}` functions of the module and the other modules to leave
@@ -707,17 +707,18 @@ defmodule Hologram.Test.Differential do
   @doc """
   Loads the modules, or BEAM binaries with debug info, on the BEAM and compiles them with the
   families, apart from the functions `compilable/2` skips, for the `:prepared_other_modules` option of
-  several `run_module/3` runs. The result holds no BEAM files, so it's cheap to pass through the test
-  context.
+  several `run_module/3` runs. The given ported functions, `{module, function, arity}`, are left out of
+  the modules' JS, like the ones of `:ported`. The result holds no BEAM files, so it's cheap to pass
+  through the test context.
   """
-  @spec prepare_other_modules([module | binary], [module]) :: prepared_other_modules
-  def prepare_other_modules(modules, families \\ BytecodeRunner.families()) do
+  @spec prepare_other_modules([module | binary], [module], [mfa]) :: prepared_other_modules
+  def prepare_other_modules(modules, families \\ BytecodeRunner.families(), ported \\ []) do
     binaries = Enum.map(modules, &object_code!/1)
     Enum.each(binaries, &BytecodeRunner.load_beam/1)
-    {beam_files, removed_exports} = compilable_others(binaries, families, [])
+    {beam_files, removed_exports} = compilable_others(binaries, families, ported)
 
     beam_files
-    |> BytecodeRunner.prepare_other_modules(families)
+    |> BytecodeRunner.prepare_other_modules(families, ported)
     |> Map.put(:removed_exports, removed_exports)
   end
 

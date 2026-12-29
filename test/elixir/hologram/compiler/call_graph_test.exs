@@ -7814,6 +7814,18 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {String.Chars.Hex.Solver.PackageRange, :to_string, 1} in result
     end
 
+    # The dispatcher of a bundle names only the implementations with a listed function.
+    test "lists the implementation of Inspect for a built-in type whose inspect/2 is ported" do
+      call_graph = start(module_info_plt: module_info_plt_fixture())
+      build_module(call_graph, Module17)
+      remove_manually_ported_mfas(call_graph)
+
+      result = list_page_mfas_with_analysis(call_graph, Module17)
+
+      assert {Inspect.Integer, :__impl__, 1} in result
+      refute {Inspect.Integer, :inspect, 2} in result
+    end
+
     test "excludes protocol implementations whose concrete type is not reachable", %{
       full_call_graph: full_call_graph
     } do
@@ -10106,7 +10118,16 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert {String, :trim, 1} in result
 
     assert {FunctionClauseError, :blame, 2} in result
+    assert {Inspect.Algebra, :color_doc, 3} in result
     assert {Inspect.Algebra, :format, 2} in result
+    assert {Inspect.Algebra, :to_doc, 2} in result
+    assert {Inspect.Algebra, :to_doc_with_opts, 2} in result
+
+    for type <- built_in_protocol_types() -- [Any] do
+      assert {Module.safe_concat(Inspect, type), :inspect, 2} in result
+    end
+
+    assert {Inspect.Hologram.Query, :inspect, 2} in result
 
     assert {Hologram.Auth, :has_role?, 2} in result
     assert {Hologram.Auth, :has_role?, 3} in result
