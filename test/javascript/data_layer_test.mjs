@@ -7454,25 +7454,153 @@ describe("DataLayer", () => {
       }
     };
 
-    describe("a pair for the tab's writes", () => {
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+    const write = (id) => {
+      Batches.open("page");
+      Batches.current().append({
+        entity_id: id,
+        entity_type: TASK,
+        op: "delete",
+        stamp: 1,
+      });
+
+      return Batches.close();
+    };
+
+    describe("a write whose save failed during a change of user", () => {
       const page = {id: "replica-page", token: "token-page"};
-      const next = {id: "replica-next", token: "token-next"};
 
-      let sent;
+      let sent, user;
 
-      const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+      const follow = (actorKey, identityTag) => {
+        user = {actorEntityId: actorKey, actorKey, identityTag};
 
-      const write = (id) => {
-        Batches.open("page");
-        Batches.current().append({
+        DataLayer.followIdentity(user);
+      };
+
+      // Another tab stores a batch under the next number, then tells this one.
+      const writeElsewhere = async (id) => {
+        const batch = new Batch(null);
+
+        batch.actorKey = "u1";
+        batch.append({
           entity_id: id,
           entity_type: TASK,
           op: "delete",
           stamp: 1,
         });
 
-        return Batches.close();
+        await writeStore((transaction) => {
+          const counter = transaction.objectStore("meta").get("seq");
+
+          counter.onsuccess = () => {
+            batch.seal((counter.result ?? 0) + 1);
+            transaction.objectStore("queue").put(batch.record());
+            putMeta(transaction, {seq: batch.seq});
+          };
+        });
+
+        Tabs.receive({kind: "sealed", record: batch.record()});
+        await settled();
       };
+
+      beforeEach(async () => {
+        sent = [];
+        user = {actorEntityId: "u1", actorKey: "u1", identityTag: "1.tag-1"};
+
+        Batches.flush.restore();
+
+        sinon.stub(Replica, "requestOwn").callThrough();
+        sinon.stub(Sse, "isStarted").value(true);
+
+        // The server mints a pair for every stream that opens.
+        Sse.reconnect.callsFake(async () => {
+          await waitForEventLoop();
+
+          const count = Sse.reconnect.callCount;
+          const replica = {id: `replica-${count}`, token: `token-${count}`};
+
+          if (DataLayer.takeHandshake({...user, replica})) {
+            DataLayer.streamOpened();
+          }
+        });
+
+        sinon.stub(Writes, "send").callsFake(async ({seq, writes}) => {
+          sent.push([Replica.id, seq, writes[0].entity_id]);
+
+          return {
+            overridden_values: {},
+            replacement_values: {},
+            status: "confirmed",
+          };
+        });
+
+        await DataLayer.boot({readActorKey: () => "u1", replica: page});
+        DataLayer.restore();
+      });
+
+      it("goes out ahead of another tab's later writes once the user is back", async () => {
+        const starting = sinon.spy(FDBDatabase.prototype, "transaction");
+
+        write("own");
+        const saving = starting.lastCall.returnValue;
+
+        follow("u2", "2.tag-2");
+        saving.abort();
+        await settled();
+
+        assert.deepStrictEqual(sent, []);
+
+        follow("u1", "3.tag-3");
+        await settled();
+
+        await writeElsewhere("created");
+        await writeElsewhere("edited");
+
+        assert.deepStrictEqual(sent, [
+          [page.id, 1, "own"],
+          [page.id, 2, "created"],
+          [page.id, 3, "edited"],
+        ]);
+
+        assert.deepStrictEqual(await Durability.queuedBatches(), []);
+        sinon.assert.notCalled(Replica.requestOwn);
+      });
+
+      it("goes out ahead of newer writes when the user is back before the save fails", async () => {
+        const starting = sinon.spy(FDBDatabase.prototype, "transaction");
+
+        write("own");
+        const saving = starting.lastCall.returnValue;
+
+        follow("u2", "2.tag-2");
+        follow("u1", "3.tag-3");
+        write("second");
+        saving.abort();
+        write("third");
+        await settled();
+
+        await writeElsewhere("created");
+
+        assert.equal(Durability.mode, "indexeddb");
+
+        assert.deepStrictEqual(sent, [
+          [page.id, 1, "own"],
+          [page.id, 2, "second"],
+          [page.id, 3, "third"],
+          [page.id, 4, "created"],
+        ]);
+
+        sinon.assert.notCalled(Replica.requestOwn);
+      });
+    });
+
+    describe("a pair for the tab's writes", () => {
+      const page = {id: "replica-page", token: "token-page"};
+      const next = {id: "replica-next", token: "token-next"};
+
+      let sent;
 
       const replaceSession = () =>
         DataLayer.takeHandshake({
