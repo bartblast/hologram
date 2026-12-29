@@ -10,7 +10,7 @@ defmodule Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module7 
   def template do
     ~HOLO"""
     Module7 template
-    {fun_7a(:abc)}
+    {fun_7a(@socket)}
     """
   end
 

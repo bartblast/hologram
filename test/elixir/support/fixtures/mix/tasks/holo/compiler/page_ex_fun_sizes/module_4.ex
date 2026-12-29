@@ -9,7 +9,7 @@ defmodule Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageExFunSizes.Module4 
   @impl Page
   def template do
     ~HOLO"""
-    {fun_1(1)}, {fun_2(1)}
+    {fun_1(@x)}, {fun_2(@x)}
     """
   end
 
