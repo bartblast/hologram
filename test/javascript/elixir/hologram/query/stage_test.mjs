@@ -1381,7 +1381,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
 
       assert.equal(
         Interpreter.inspect(take(filter(task, spec), Type.integer(5))),
-        '%Hologram.Query{entity: MyApp.Task, filter: [{:position, :"==", 3}], take: 5}',
+        "%Hologram.Query{entity: MyApp.Task, filter: [{:position, :==, 3}], take: 5}",
       );
     });
 
@@ -2708,7 +2708,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
       assertBoxedError(
         () => filter(task, predicates([["title", values]])),
         "Hologram.MisuseError",
-        'invalid filter list ["a", {:">=", 3}] for attribute :title - use either a membership list of plain values or a list of operator tuples',
+        'invalid filter list ["a", {:>=, 3}] for attribute :title - use either a membership list of plain values or a list of operator tuples',
       );
     });
 
@@ -2822,19 +2822,17 @@ describe("Elixir_Hologram_Query_Stage", () => {
       assertActorRefused(task, predicates([["id", actor]]), "[id: {:actor}]");
     });
 
-    // The test stand-in for Macro.inspect_atom/3 quotes an operator's name, which the bundle's
-    // transpiled function doesn't.
     it("raises on the actor under an equality operator", () => {
       assertActorRefused(
         task,
         predicates([["id", op("==", actor)]]),
-        '[id: {:"==", {:actor}}]',
+        "[id: {:==, {:actor}}]",
       );
 
       assertActorRefused(
         task,
         predicates([["id", op("!=", actor)]]),
-        '[id: {:"!=", {:actor}}]',
+        "[id: {:!=, {:actor}}]",
       );
     });
 
@@ -4105,15 +4103,13 @@ describe("Elixir_Hologram_Query_Stage", () => {
       );
     });
 
-    // The test stand-in for Macro.inspect_atom/3 quotes an operator's name, which the bundle's
-    // transpiled function doesn't.
     it("raises on options of an operator that takes none", () => {
       const value = searchWith("==", Type.bitstring("ab"), mode("exact"));
 
       assertBoxedError(
         () => filter(task, predicates([["title", value]])),
         "Hologram.MisuseError",
-        'invalid filter value {:"==", "ab", [mode: :exact]} for attribute :title',
+        'invalid filter value {:==, "ab", [mode: :exact]} for attribute :title',
       );
     });
 
@@ -6831,8 +6827,6 @@ describe("Elixir_Hologram_Query_Stage", () => {
       assert.deepStrictEqual(normalize(struct), normalize(term));
     };
 
-    // The test stand-in for Macro.inspect_atom/3 quotes an operator's name, which the bundle's
-    // transpiled function doesn't.
     const assertFilter = (query, spec, expected) => {
       const term = filter(query, spec);
 
@@ -6931,7 +6925,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
             [["title", Type.bitstring("a")]],
           ),
         ]),
-        '[or: [[{:done, :"==", true}, {:position, :">", 3}], [{:title, :"==", "a"}]]]',
+        '[or: [[{:done, :==, true}, {:position, :>, 3}], [{:title, :==, "a"}]]]',
       );
     });
 
@@ -6943,7 +6937,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
             "position",
             Type.integer(1),
           ]),
-          `[${quantifier}: {[:messages], [{:position, :"==", 1}]}]`,
+          `[${quantifier}: {[:messages], [{:position, :==, 1}]}]`,
         );
       });
     }
@@ -6965,7 +6959,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
       assertFilter(
         shelf,
         quantified("any", atoms("items"), ["or", alternatives]),
-        '[any: {[:items], [or: [[{{:outer, 1, :tier}, :"==", :high}], [{:priority, :"==", :low}]]]}]',
+        "[any: {[:items], [or: [[{{:outer, 1, :tier}, :==, :high}], [{:priority, :==, :low}]]]}]",
       );
     });
 
@@ -6976,7 +6970,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
           "position",
           Type.integer(1),
         ]),
-        '[any: {[:recent_messages], [{:position, :"==", 1}]}]',
+        "[any: {[:recent_messages], [{:position, :==, 1}]}]",
       );
     });
 
@@ -6989,7 +6983,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
       assertFilter(
         user,
         quantified("any", atoms("projects", "tasks"), ["none", inner]),
-        '[any: {[:projects, :tasks], [none: {{:outer, 1, [:projects]}, [{:name, :"==", "a"}]}]}]',
+        '[any: {[:projects, :tasks], [none: {{:outer, 1, [:projects]}, [{:name, :==, "a"}]}]}]',
       );
     });
 
@@ -6997,13 +6991,13 @@ describe("Elixir_Hologram_Query_Stage", () => {
       assertFilter(
         booking,
         pairs([atoms("owner", "starts_on"), Type.nil()]),
-        '[{[:owner, :starts_on], :"==", nil}]',
+        "[{[:owner, :starts_on], :==, nil}]",
       );
 
       assertFilter(
         booking,
         pairs([atoms("owner", "manager", "logins"), Type.integer(2)]),
-        '[{[:owner, :manager, :logins], :"==", 2}]',
+        "[{[:owner, :manager, :logins], :==, 2}]",
       );
     });
 
@@ -7016,7 +7010,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
           outer(1, "tier"),
           Type.atom("high"),
         ]),
-        '[any: {[:items], [{{:outer, 1, :tier}, :"==", :high}]}]',
+        "[any: {[:items], [{{:outer, 1, :tier}, :==, :high}]}]",
       );
 
       const inner = Type.tuple([
@@ -7038,13 +7032,13 @@ describe("Elixir_Hologram_Query_Stage", () => {
       assertFilter(
         booking,
         pairs(["check_in", op("<", attribute("check_out"))]),
-        '[{:check_in, :"<", {:attribute, :check_out}}]',
+        "[{:check_in, :<, {:attribute, :check_out}}]",
       );
 
       assertFilter(
         booking,
         pairs(["name", attribute(atoms("owner", "email"))]),
-        '[{:name, :"==", {:attribute, [:owner, :email]}}]',
+        "[{:name, :==, {:attribute, [:owner, :email]}}]",
       );
 
       assertFilter(
@@ -7053,7 +7047,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
           "priority",
           attribute(outer(1, "floor")),
         ]),
-        '[any: {[:items], [{:priority, :"==", {:attribute, {:outer, 1, :floor}}}]}]',
+        "[any: {[:items], [{:priority, :==, {:attribute, {:outer, 1, :floor}}}]}]",
       );
     });
 
@@ -7116,7 +7110,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
         assertFilter(
           query,
           pairs([name, value]),
-          `[{:${name}, :"==", ${expected}}]`,
+          `[{:${name}, :==, ${expected}}]`,
         );
       }
     });

@@ -528,7 +528,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   # pages and the broadcast callers) first, then the walk. Returns the call graph and the modules
   # the walk built.
   defp reach_cold(modules, roots, pausable_execution? \\ false) do
-    call_graph = %{reach_start(modules) | pausable_execution?: pausable_execution?}
+    call_graph = reach_start(modules, pausable_execution?)
     reach_build(call_graph, modules, roots)
 
     built_modules = build_reach(call_graph, &reach_build(call_graph, modules, &1))
@@ -623,7 +623,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   # The graph every module of the given ones builds, which the walk's graph must answer every
   # listing the same as.
   defp reach_full(modules, pausable_execution? \\ false) do
-    call_graph = %{reach_start(modules) | pausable_execution?: pausable_execution?}
+    call_graph = reach_start(modules, pausable_execution?)
     reach_build(call_graph, modules, Map.keys(modules))
     call_graph
   end
@@ -822,14 +822,19 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  # Starts an empty call graph for the given modules. It has an Erlang info PLT only when some of them
+  # Starts a call graph for the given modules that holds only the hand-kept edges and vertices, which the
+  # compile task adds before it walks the graph. It has an Erlang info PLT only when some of the modules
   # are Erlang modules, since with one the walks ask for every Erlang module they reach.
-  defp reach_start(modules) do
+  defp reach_start(modules, pausable_execution? \\ false) do
     module_info_plt = reach_module_info_plt(modules)
 
-    if Enum.all?(modules, fn {module, _definition} -> Reflection.alias?(module) end),
-      do: start(module_info_plt: module_info_plt),
-      else: start(erlang_info_plt: PLT.start(), module_info_plt: module_info_plt)
+    call_graph =
+      if Enum.all?(modules, fn {module, _definition} -> Reflection.alias?(module) end),
+        do: start(module_info_plt: module_info_plt),
+        else: start(erlang_info_plt: PLT.start(), module_info_plt: module_info_plt)
+
+    # Set before the edges are added, since some of them are only added with the setting on.
+    add_non_discoverable_edges(%{call_graph | pausable_execution?: pausable_execution?})
   end
 
   # A small app for the walk: a page whose template calls a protocol function and creates a TypeA
@@ -9258,10 +9263,15 @@ defmodule Hologram.Compiler.CallGraphTest do
     test "includes every entry except the manually ported Elixir functions", %{
       bundle_runtime_mfas: result
     } do
-      assert list_runtime_entry_mfas() -- result == [{IO, :warn, 1}, {Kernel, :inspect, 2}]
+      ported_mfas = [
+        {FunctionClauseError, :message, 1},
+        {IO, :warn, 1},
+        {Kernel, :inspect, 2},
+        {Macro, :inspect_atom, 3}
+      ]
 
-      assert {IO, :warn, 1} in manually_ported_elixir_mfas()
-      assert {Kernel, :inspect, 2} in manually_ported_elixir_mfas()
+      assert Enum.sort(list_runtime_entry_mfas() -- result) == ported_mfas
+      assert ported_mfas -- manually_ported_elixir_mfas() == []
     end
 
     # A port or the interpreter raises these by name, so no edge reaches the error modules and the
@@ -9274,6 +9284,67 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {Hologram.WriteBatchTooLargeError, :message, 1} in result
       assert {Hologram.MisuseError, :message, 1} in result
       assert {Hologram.WriteError, :message, 1} in result
+    end
+
+    # The port of ErlangError.normalize/2 builds the exceptions by name and reads the formatters from
+    # data, so no edge reaches them.
+    test "includes what the port of ErlangError.normalize/2 needs", %{
+      bundle_runtime_mfas: result
+    } do
+      error_modules = [
+        ArgumentError,
+        ArithmeticError,
+        BadArityError,
+        BadBooleanError,
+        BadFunctionError,
+        BadMapError,
+        CaseClauseError,
+        CondClauseError,
+        ErlangError,
+        FunctionClauseError,
+        KeyError,
+        MatchError,
+        SystemLimitError,
+        TryClauseError,
+        UndefinedFunctionError,
+        WithClauseError
+      ]
+
+      # Elixir 1.20 doesn't have it.
+      optional_error_modules = Enum.filter([BadStructError], &Code.ensure_loaded?/1)
+
+      error_mfas =
+        for module <- error_modules ++ optional_error_modules,
+            {function, arity} <- [__struct__: 0, __struct__: 1, exception: 1, message: 1] do
+          {module, function, arity}
+        end
+
+      # The one that is a port itself.
+      assert error_mfas -- result == [{FunctionClauseError, :message, 1}]
+
+      assert {:erl_erts_errors, :format_bs_fail, 2} in result
+      assert {:erl_erts_errors, :format_error, 2} in result
+      assert {:erl_kernel_errors, :format_error, 2} in result
+      assert {:erl_stdlib_errors, :format_error, 2} in result
+
+      assert {:lists, :keydelete, 3} in result
+      assert {:lists, :keyfind, 3} in result
+      assert {IO, :chardata_to_string, 1} in result
+      assert {String.Chars, :to_string, 1} in result
+
+      refute {ErlangError, :normalize, 2} in result
+    end
+
+    test "includes only what the port of Macro.inspect_atom/3 calls", %{
+      bundle_runtime_mfas: result
+    } do
+      assert {:erlang, :iolist_to_binary, 1} in result
+      assert {:lists, :keyfind, 3} in result
+
+      refute {Code.Identifier, :escape, 2} in result
+
+      # The compiled function of arity 2 only calls the port.
+      assert Enum.filter(result, &(elem(&1, 0) == Macro)) == [{Macro, :inspect_atom, 2}]
     end
 
     # The runtime names other exceptions too, so a blame/2 that a later Elixir adds to one of them
@@ -10029,7 +10100,9 @@ defmodule Hologram.Compiler.CallGraphTest do
     result = manually_ported_elixir_mfas()
 
     assert is_list(result)
+    assert {ErlangError, :normalize, 2} in result
     assert {Kernel, :inspect, 1} in result
+    assert {Macro, :inspect_atom, 3} in result
     assert {String, :trim, 1} in result
 
     assert {FunctionClauseError, :blame, 2} in result

@@ -176,6 +176,7 @@ defmodule Hologram.Compiler do
   # :struct_modules, except for Regex, which is here.
   @runtime_struct_modules [
     ArgumentError,
+    ArithmeticError,
     BadArityError,
     BadFunctionError,
     BadMapError,
@@ -468,8 +469,9 @@ defmodule Hologram.Compiler do
   modules (see `build_bundle_inputs/2`): the client stack traces setting (bundles built with it on
   register module metadata and app versions), the pausable execution setting (the runtime bundle
   ships the scheduler only with it on), the version of esbuild, the version of PCRE2 (the runtime
-  bundle carries it), and the mtime and size of each of Hologram's JavaScript sources under the
-  `:js_dir` opt (esbuild copies them into every bundle).
+  bundle carries it), the MD5 of `:unicode_util` (the runtime bundle carries its answers about
+  graphemes), and the mtime and size of each of Hologram's JavaScript sources under the `:js_dir` opt
+  (esbuild copies them into every bundle).
 
   The JavaScript sources are compared by mtime and size rather than by content: they belong to a
   dependency, which changes with an upgrade or a fetch, never within a second of a compile.
@@ -479,7 +481,8 @@ defmodule Hologram.Compiler do
           pausable_execution?: boolean,
           esbuild_version: String.t(),
           js_sources: [{String.t(), integer, non_neg_integer}],
-          pcre2: String.t()
+          pcre2: String.t(),
+          unicode_util: binary
         }
   def build_bundle_inputs(opts) do
     %{
@@ -487,7 +490,8 @@ defmodule Hologram.Compiler do
       pausable_execution?: Hologram.pausable_execution?(),
       esbuild_version: Esbuild.version(),
       js_sources: list_js_sources(opts[:js_dir]),
-      pcre2: :re.version()
+      pcre2: :re.version(),
+      unicode_util: :unicode_util.module_info(:md5)
     }
   end
 
@@ -505,7 +509,8 @@ defmodule Hologram.Compiler do
           esbuild_version: String.t(),
           hologram_modules: [{module, integer}],
           js_sources: [{String.t(), integer, non_neg_integer}],
-          pcre2: String.t()
+          pcre2: String.t(),
+          unicode_util: binary
         }
   def build_bundle_inputs(module_info_plt, opts) do
     opts
@@ -1633,7 +1638,7 @@ defmodule Hologram.Compiler do
 
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
 
-    ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};#{module_metadata_registration}#{struct_fields_registration}#{js_bindings_registration_call}#{subsystem_handles}#{defs}#{atom_list}
+    ERTS.unicodeLiterals = #{UnicodeLiterals.js()};#{module_metadata_registration}#{struct_fields_registration}#{js_bindings_registration_call}#{subsystem_handles}#{defs}#{atom_list}
 
     Hologram.run();
 

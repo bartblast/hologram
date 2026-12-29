@@ -35,11 +35,6 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
     {:case_table, 1} =>
       {"caseTable(x0)", [:casefold, :lowercase, :titlecase, :unassigned, :uppercase]},
     {:compose_pair, 2} => {"composePair(x0, x1)", [:compose, :unassigned]},
-    {:is_control, 1} => {~s'is("is_control", x0)', [:is_control]},
-    {:is_ext_pict, 1} => {~s'is("is_ext_pict", x0)', [:is_ext_pict]},
-    {:is_extend, 1} => {~s'is("is_extend", x0)', [:is_extend]},
-    {:is_indic_consonant, 1} => {~s'is("is_indic_consonant", x0)', [:is_indic_consonant]},
-    {:is_spacing_mark, 1} => {~s'is("is_spacing_mark", x0)', [:is_spacing_mark]},
     {:is_wide_cp, 1} => {~s'is("is_wide_cp", x0)', [:is_wide_cp]},
     {:lookup_category, 1} => {"lookupCategory(x0)", [:categories, :category, :unassigned]},
     {:unicode_table, 1} => {"unicodeTable(x0)", [:canonical, :ccc, :compat, :unassigned]}
@@ -55,11 +50,6 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
   @shapes %{
     {:case_table, 1} => :case,
     {:compose_pair, 2} => :compose,
-    {:is_control, 1} => :boolean,
-    {:is_ext_pict, 1} => :boolean,
-    {:is_extend, 1} => :extend,
-    {:is_indic_consonant, 1} => :boolean,
-    {:is_spacing_mark, 1} => :boolean,
     {:is_wide_cp, 1} => :boolean,
     {:lookup_category, 1} => :category,
     {:unicode_table, 1} => :unicode_table
@@ -420,7 +410,7 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
 
   defp scan(fun, name, shape, cp, value, start, template, runs) do
     case fun.(cp) do
-      ^value when shape in [:boolean, :category, :extend] ->
+      ^value when shape in [:boolean, :category] ->
         scan(fun, name, shape, cp + 1, value, start, template, runs)
 
       new_value ->
@@ -481,8 +471,6 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
   defp template(:category, {category, subcategory} = value, _cp)
        when is_atom(category) and is_atom(subcategory),
        do: {:ok, value}
-
-  defp template(:extend, value, _cp) when value in [true, false, :zwj], do: {:ok, value}
 
   # {CombiningClass, CanonicalDecomposition, CompatibilityDecomposition, Category}: the
   # decompositions are lists of {CombiningClass, CodePoint}, the compatibility one tagged as

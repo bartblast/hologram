@@ -66,11 +66,6 @@ export default class StringUnicode {
   #memos = {
     case_table: new Map(),
     compose_pair: new Map(),
-    is_control: new Map(),
-    is_ext_pict: new Map(),
-    is_extend: new Map(),
-    is_indic_consonant: new Map(),
-    is_spacing_mark: new Map(),
     is_wide_cp: new Map(),
     lookup_category: new Map(),
     unicode_table: new Map(),
@@ -114,8 +109,7 @@ export default class StringUnicode {
     );
   }
 
-  // Returns the answer to a yes/no question, like "is_control": true or false, or zwj for the zero
-  // width joiner in "is_extend".
+  // Returns the answer to a yes/no question, like "is_wide_cp": true or false.
   is(question, codePoint) {
     return (
       this.#memos[question].get(codePoint) ??

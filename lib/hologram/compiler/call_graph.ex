@@ -405,21 +405,12 @@ defmodule Hologram.Compiler.CallGraph do
 
   # Each group names the client-runtime mechanism that needs its edges.
   # They can't be discovered from static IR analysis, because the target
-  # module is read from data planted by manually ported JavaScript code -
-  # e.g. the error_info entry that maps.mjs raise sites put on the raising
-  # stacktrace frame, which ErlangError.normalize/2 applies at format time.
-  # Deps annotations can't carry these either: the raise sites reference the
-  # format module only as data, and the format function name is implicit
-  # (the :format_error default), so the MFA is not visible in the JS code.
-  # Exception.blame/3 dispatches the same way, on the module of the exception
-  # struct it is given. The two exceptions here are the ones whose blame/2 the
-  # runtime always has: see @exceptions_without_blame_edge for those it leaves out.
+  # module is read from data - e.g. Exception.blame/3 dispatches on the module
+  # of the exception struct it is given. The two exceptions here are the ones
+  # whose blame/2 the runtime always has: see @exceptions_without_blame_edge for
+  # those it leaves out.
   @edges_used_by_client_runtime [
     error_message_derivation: [
-      {{ErlangError, :normalize, 2}, {:erl_erts_errors, :format_bs_fail, 2}},
-      {{ErlangError, :normalize, 2}, {:erl_erts_errors, :format_error, 2}},
-      {{ErlangError, :normalize, 2}, {:erl_kernel_errors, :format_error, 2}},
-      {{ErlangError, :normalize, 2}, {:erl_stdlib_errors, :format_error, 2}},
       {{Exception, :blame, 3}, {ArithmeticError, :blame, 2}},
       {{Exception, :blame, 3}, {FunctionClauseError, :blame, 2}}
     ],
@@ -905,6 +896,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:unicode, :characters_to_nfd_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
     {{:unicode, :characters_to_nfkc_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
     {{:unicode, :characters_to_nfkd_binary, 1}, {:unicode, :_normalize_to_binary, 3}},
+    {{:unicode_util, :gc, 1}, {:unicode_util, :_starts_with_non_character, 1}},
+    {{:unicode_util, :gc, 1}, {:unicode_util, :cp, 1}},
     {{:zlib, :_deflate, 2}, {:zlib, :_adler32, 2}},
     {{:zlib, :_deflate, 2}, {:zlib, :_deflate_writer, 0}},
     {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
@@ -988,6 +981,7 @@ defmodule Hologram.Compiler.CallGraph do
   # * the function has only a client-side implementation
   @manually_ported_elixir_mfas [
     {Code, :ensure_compiled, 1},
+    {ErlangError, :normalize, 2},
     {Exception, :format_stacktrace, 1},
     {FunctionClauseError, :blame, 2},
     {FunctionClauseError, :message, 1},
@@ -1093,6 +1087,7 @@ defmodule Hologram.Compiler.CallGraph do
     {Inspect.Algebra, :format, 2},
     {Kernel, :inspect, 1},
     {Kernel, :inspect, 2},
+    {Macro, :inspect_atom, 3},
     {Protocol.UndefinedError, :message, 1},
     {String, :contains?, 2},
     {String, :replace, 3},
@@ -1113,6 +1108,30 @@ defmodule Hologram.Compiler.CallGraph do
     {{IO, :inspect, 3}, {:io, :put_chars, 2}},
     {{String, :contains?, 2}, {:binary, :match, 2}}
   ]
+
+  # The exceptions that the port of ErlangError.normalize/2 builds. Elixir 1.20 has no BadStructError.
+  @erlang_error_exceptions Enum.filter(
+                             [
+                               ArgumentError,
+                               ArithmeticError,
+                               BadArityError,
+                               BadBooleanError,
+                               BadFunctionError,
+                               BadMapError,
+                               BadStructError,
+                               CaseClauseError,
+                               CondClauseError,
+                               ErlangError,
+                               FunctionClauseError,
+                               KeyError,
+                               MatchError,
+                               SystemLimitError,
+                               TryClauseError,
+                               UndefinedFunctionError,
+                               WithClauseError
+                             ],
+                             &Code.ensure_loaded?/1
+                           )
 
   @mfas_used_by_all_pages_and_components [
     # Used by __params__/0 and __props__/0 functions injected into page and component modules respectively.
@@ -1201,12 +1220,39 @@ defmodule Hologram.Compiler.CallGraph do
     manually_ported_entity_module: [
       {:re, :run, 3}
     ],
+    # The port builds the exceptions by name, for the reason given at manually_ported_auth_module.
+    # Client code that rescues one can build another of its type, and can hold a protocol
+    # implementation for it, so the functions that make its struct are listed too. The formatters
+    # are read from the error_info that the raise sites of ports put on the raising stacktrace
+    # frame, so they're visible only as data.
+    manually_ported_erlang_error_module:
+      [
+        {IO, :chardata_to_string, 1},
+        {String.Chars, :to_string, 1},
+        {:erl_erts_errors, :format_bs_fail, 2},
+        {:erl_erts_errors, :format_error, 2},
+        {:erl_kernel_errors, :format_error, 2},
+        {:erl_stdlib_errors, :format_error, 2},
+        {:erlang, :error, 1},
+        {:erlang, :length, 1},
+        {:lists, :keydelete, 3},
+        {:lists, :keyfind, 3}
+      ] ++
+        for(
+          module <- @erlang_error_exceptions,
+          {function, arity} <- [__struct__: 0, __struct__: 1, exception: 1, message: 1],
+          do: {module, function, arity}
+        ),
     manually_ported_function_clause_error_module: [
       {Exception, :format_mfa, 3}
     ],
     manually_ported_io_module: [
       {String.Chars, :to_string, 1},
       {:unicode, :characters_to_binary, 2}
+    ],
+    manually_ported_macro_module: [
+      {:erlang, :iolist_to_binary, 1},
+      {:lists, :keyfind, 3}
     ],
     manually_ported_protocol_undefined_error_module: [
       {Kernel, :inspect, 2}

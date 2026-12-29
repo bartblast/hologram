@@ -7,12 +7,16 @@ import {
   resetNodeTable,
 } from "./support/helpers.mjs";
 
+import {UNICODE_LITERALS} from "./support/unicode_runs.mjs";
+
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
+
+ERTS.unicodeLiterals = UNICODE_LITERALS;
 
 describe("ERTS", () => {
   describe("INIT_PID", () => {
@@ -206,6 +210,18 @@ describe("ERTS", () => {
       ERTS.formatErrorMap(["not_atom"], 1, map, expandError);
 
       assert.deepStrictEqual(map, Type.map());
+    });
+  });
+
+  describe("graphemes", () => {
+    it("answers from the server's literals", () => {
+      assert.equal(ERTS.graphemes.start(0x2764), "x");
+      assert.equal(ERTS.graphemes.next("x", 0x200d), "y");
+      assert.isNull(ERTS.graphemes.next("x", 0x61));
+    });
+
+    it("is built once", () => {
+      assert.strictEqual(ERTS.graphemes, ERTS.graphemes);
     });
   });
 

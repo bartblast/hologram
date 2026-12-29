@@ -1843,6 +1843,10 @@ defmodule Hologram.CompilerTest do
     test "names the version of PCRE2", %{opts: opts} do
       assert build_bundle_inputs(opts).pcre2 == :re.version()
     end
+
+    test "names the MD5 of :unicode_util", %{opts: opts} do
+      assert build_bundle_inputs(opts).unicode_util == :unicode_util.module_info(:md5)
+    end
   end
 
   describe "build_bundle_inputs/2" do
@@ -9070,6 +9074,9 @@ defmodule Hologram.CompilerTest do
       # The places that take the type from a variable, which the scan can't check. Before adding one
       # here, make sure that every type it can get is registered.
       assert computed == [
+               # exception(), for the types the port of ErlangError.normalize/2 builds. The runtime always
+               # has their __struct__/0, see @mfas_used_by_client_runtime in Hologram.Compiler.CallGraph.
+               {"elixir/erlang_error.mjs", "aliasStr"},
                # The entity type of a gate check, whose field names come from the model.
                {"elixir/hologram/auth.mjs", "entityType"},
                {"elixir/hologram/auth.mjs", "entityType"},
@@ -9156,10 +9163,7 @@ defmodule Hologram.CompilerTest do
           subsystems: [:data_layer]
         )
 
-      assert String.contains?(
-               js,
-               "ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};"
-             )
+      assert String.contains?(js, "ERTS.unicodeLiterals = #{UnicodeLiterals.js()};")
     end
 
     # The data model goes into the data model bundle (see build_data_model_js/1), so that a data

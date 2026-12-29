@@ -12,6 +12,7 @@ import ProcessDictionary from "./erts/process_dictionary.mjs";
 import PromiseRegistry from "./erts/promise_registry.mjs";
 import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
 import StandardDevices from "./erts/standard_devices.mjs";
+import GraphemeUnicode from "./erts/unicode/grapheme_unicode.mjs";
 import StringUnicode from "./erts/unicode/string_unicode.mjs";
 import Sequence from "./common/sequence.mjs";
 import ErlangTermPrinter from "./erlang_term_printer.mjs";
@@ -133,6 +134,14 @@ export default class ERTS {
   // Entries are released once no ref for them is in memory (see RefTable).
   static regexPatternRegistry = RegexPatternRegistry;
 
+  // How the server joins characters into graphemes, see GraphemeUnicode. Built on the first use, since
+  // the runtime bundle assigns unicodeLiterals after this class is loaded.
+  static #graphemes = null;
+
+  static get graphemes() {
+    return ($.#graphemes ??= new GraphemeUnicode($.unicodeLiterals));
+  }
+
   static graphemeSegmenter = new Intl.Segmenter(undefined, {
     granularity: "grapheme",
   });
@@ -199,7 +208,8 @@ export default class ERTS {
   }
 
   // The server's answers to questions about Unicode characters, which the constructors of the Unicode
-  // classes (see erts/unicode/) take, as {identifiers: ...}. Assigned by the runtime bundle.
+  // classes (see erts/unicode/) take, as {identifiers: ..., graphemes: ...}. Assigned by the runtime
+  // bundle.
   static unicodeLiterals = null;
 
   static uniqueIntegerSequence = new Sequence();
