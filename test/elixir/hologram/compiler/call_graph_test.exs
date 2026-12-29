@@ -1954,6 +1954,50 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert Digraph.vertices(graph) == [:vertex_3]
   end
 
+  describe "beam_module_def/2" do
+    setup do
+      [ir_plt: PLT.start()]
+    end
+
+    test "gives the full IR", %{ir_plt: ir_plt} do
+      PLT.put(ir_plt, Module1, :full_ir)
+
+      assert beam_module_def(ir_plt, Module1) == :full_ir
+    end
+
+    test "gives the library IR built with the current client stacktraces setting", %{
+      ir_plt: ir_plt
+    } do
+      entry = {Hologram.client_stacktraces?(), :library_ir}
+      PLT.put(ir_plt, {:library_ir, Module1}, entry)
+
+      assert beam_module_def(ir_plt, Module1) == :library_ir
+    end
+
+    test "gives the full IR when there's library IR too", %{ir_plt: ir_plt} do
+      entry = {Hologram.client_stacktraces?(), :library_ir}
+
+      ir_plt
+      |> PLT.put(Module1, :full_ir)
+      |> PLT.put({:library_ir, Module1}, entry)
+
+      assert beam_module_def(ir_plt, Module1) == :full_ir
+    end
+
+    test "gives nil for library IR built with another client stacktraces setting", %{
+      ir_plt: ir_plt
+    } do
+      entry = {not Hologram.client_stacktraces?(), :library_ir}
+      PLT.put(ir_plt, {:library_ir, Module1}, entry)
+
+      assert beam_module_def(ir_plt, Module1) == nil
+    end
+
+    test "gives nil for a module with no IR", %{ir_plt: ir_plt} do
+      assert beam_module_def(ir_plt, Module1) == nil
+    end
+  end
+
   describe "broadcast_caller_analysis/2" do
     test "collects component modules referenced in broadcast caller code" do
       graph =
@@ -9829,6 +9873,23 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert list_struct_dependents(call_graph, ir_plt, [ReadersReport], [ReadersReport]).callers ==
                Enum.sort([Module10, Module11])
+    end
+
+    test "leaves out a module with only library IR, whatever setting it was built with", %{
+      empty_call_graph: call_graph
+    } do
+      ir_plt =
+        PLT.start()
+        |> PLT.put({:library_ir, Module9}, {true, :library_ir})
+        |> PLT.put({:library_ir, Module10}, {false, :library_ir})
+
+      for module <- [Module9, Module10, Module11] do
+        build_module(call_graph, module)
+        add_edge(call_graph, {module, :fun_1, 0}, ReadersReport)
+      end
+
+      assert list_struct_dependents(call_graph, ir_plt, [ReadersReport], [ReadersReport]).callers ==
+               [Module11]
     end
 
     test "returns a module whose IR calls an entity type's __struct__/1 and whose only edge is to the type",

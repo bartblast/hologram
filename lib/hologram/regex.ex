@@ -11,6 +11,18 @@ defmodule Hologram.Regex do
   @client_code_prefix "S2RP" <> AstFormat.version()
 
   @doc """
+  Parses a regex, given as `:re.compile/2` takes it (see `Hologram.Regex.Parser.parse/2`).
+
+  Returns `:error` when the regex doesn't compile, or when it uses a construct the parser doesn't
+  handle.
+  """
+  @spec parse(any, any) :: {:ok, tuple} | :error
+  def parse(source, opts) do
+    # The parser takes only a pattern that compiles.
+    if compiles?(source, opts), do: Parser.parse(source, opts), else: :error
+  end
+
+  @doc """
   Converts an exported regex, as `:re.compile/2` returns it with the `:export` option, to the
   form the client reads, where the code is the parsed regex instead of PCRE2's own.
 
@@ -64,13 +76,7 @@ defmodule Hologram.Regex do
   """
   @spec to_parsed_json(any, any) :: {:ok, String.t()} | :error
   def to_parsed_json(source, opts) do
-    # The parser takes only a pattern that compiles.
-    with true <- compiles?(source, opts),
-         {:ok, ast} <- Parser.parse(source, opts) do
-      {:ok, AstFormat.encode(ast)}
-    else
-      _unparsable -> :error
-    end
+    with {:ok, ast} <- parse(source, opts), do: {:ok, AstFormat.encode(ast)}
   end
 
   # sobelow_skip ["DOS.Regex"]

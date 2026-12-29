@@ -117,6 +117,13 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     )
   end
 
+  feature "lookbehind with an offset", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='lookbehind with an offset']"))
+    |> assert_text(css("#result"), inspect([nil, nil, [{2, 1}], [{1, 1}]]))
+  end
+
   feature "match operator", %{session: session} do
     session
     |> visit(RegularExpressionsPage)
@@ -129,6 +136,26 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> visit(RegularExpressionsPage)
     |> click(css("button[id='named captures']"))
     |> assert_text(css("#result"), inspect(%{"number" => "42"}))
+  end
+
+  feature "nested groups far over limit", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='nested groups far over limit']"))
+    |> assert_text(
+      css("#result"),
+      inspect({:error, {~c"(?| and/or (?J: or (?x: parentheses are too deeply nested", 1127}})
+    )
+  end
+
+  feature "nested groups just over limit", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='nested groups just over limit']"))
+    |> assert_text(
+      css("#result"),
+      inspect({:error, {~c"(?| and/or (?J: or (?x: parentheses are too deeply nested", 1127}})
+    )
   end
 
   feature "option scope and quantifier mode", %{session: session} do
@@ -192,5 +219,19 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> visit(RegularExpressionsPage)
     |> click(css("button[id='unicode property escape']"))
     |> assert_text(css("#result"), inspect(["zażółć"]))
+  end
+
+  feature "unicode property in a fixed regex", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='unicode property in a fixed regex']"))
+    |> assert_text(css("#result"), inspect(["12"]))
+  end
+
+  feature "unicode property in a regex from a string", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='unicode property in a regex from a string']"))
+    |> assert_text(css("#result"), inspect(["αβ1"]))
   end
 end

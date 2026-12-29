@@ -2,6 +2,8 @@
 
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
+import {buildRegexUnicode} from "../../support/regex_unicode.mjs";
+
 import ERTS from "../../../../assets/js/erts.mjs";
 import RegexInterpreter from "../../../../assets/js/erts/regex/regex_interpreter.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
@@ -98,6 +100,15 @@ describe("RegexInterpreter", () => {
 
       it("matches non-word boundary", () => {
         assert.deepEqual(match("\\Bb", "ab"), {start: 1, end: 2});
+      });
+
+      it("takes the check start as having no character before it for word boundaries only", () => {
+        const opts = {checkStart: 1, startPosition: 1, unicode: true};
+
+        assert.deepEqual(match("\\bb", "ab", opts), {start: 1, end: 2});
+        assert.isNull(match("\\Bb", "ab", opts));
+        assert.isNull(match("^b", "ab", opts));
+        assert.isNull(match("\\Ab", "ab", opts));
       });
 
       it("keeps a word boundary fold-free under caseless", () => {
@@ -671,6 +682,31 @@ describe("RegexInterpreter", () => {
         assert.deepEqual(match("\\p{Xuc}", "a@"), {start: 1, end: 2});
       });
 
+      it("matches a bidi class", () => {
+        assert.deepEqual(match("\\p{bc=AL}", "a\u0628", {unicode: true}), {
+          start: 1,
+          end: 2,
+        });
+
+        assert.deepEqual(match("\\p{bc=L}", "1a"), {start: 1, end: 2});
+      });
+
+      it("follows the data that loads after a match", () => {
+        const defaultData = ERTS.regexUnicode;
+
+        assert.isNull(match("\\p{L}", "1"));
+
+        try {
+          ERTS.regexUnicode = buildRegexUnicode([[0x31, 0x31, ["L"]]]);
+
+          assert.deepEqual(match("\\p{L}", "1"), {start: 0, end: 1});
+        } finally {
+          ERTS.regexUnicode = defaultData;
+        }
+
+        assert.isNull(match("\\p{L}", "1"));
+      });
+
       it("matches Common script chars by script", () => {
         // The subject is the middle dot, whose script extensions are
         // other scripts
@@ -891,6 +927,34 @@ describe("RegexInterpreter", () => {
           start: 3,
           end: 4,
           captures: [null, {start: 1, end: 3}],
+        });
+      });
+
+      it("doesn't go back past the check start", () => {
+        const opts = {checkStart: 1, startPosition: 3, unicode: true};
+
+        assert.deepEqual(match("(?<=bc)d", "abcd", opts), {start: 3, end: 4});
+        assert.isNull(match("(?<=abc)d", "abcd", opts));
+
+        assert.deepEqual(matchFull("(?<=(.{1,3}))d", "abcd", opts), {
+          start: 3,
+          end: 4,
+          captures: [null, {start: 1, end: 3}],
+        });
+      });
+
+      it("keeps the check start while the search moves on", () => {
+        const opts = {checkStart: 1, startPosition: 1, unicode: true};
+
+        assert.deepEqual(matchFull("(?<=(.{2,3}))[de]", "abcde", opts), {
+          start: 3,
+          end: 4,
+          captures: [null, {start: 1, end: 3}],
+        });
+
+        assert.deepEqual(match("(?<=.{3})[de]", "abcde", opts), {
+          start: 4,
+          end: 5,
         });
       });
 
@@ -2487,6 +2551,60 @@ describe("RegexInterpreter", () => {
 
       it("does not match at the subject end", () => {
         assert.isNull(match("a\\X", "a"));
+      });
+
+      it("counts the flag halves before the position", () => {
+        const opts = {startPosition: 2, unicode: true};
+
+        assert.deepEqual(match("\\X", "🇦🇧🇨🇩", opts), {start: 2, end: 4});
+      });
+
+      it("counts the flag halves only back to the check start", () => {
+        const opts = {checkStart: 2, startPosition: 2, unicode: true};
+
+        assert.deepEqual(match("\\X", "🇦🇧🇨🇩", opts), {start: 2, end: 6});
+
+        assert.deepEqual(match("\\X", "🇦🇧🇨🇩", {...opts, startPosition: 4}), {
+          start: 4,
+          end: 6,
+        });
+      });
+
+      it("keeps the clusters after a check start out of the subject cache", () => {
+        const subjectCache = {graphemeSegments: null};
+        const opts = {startPosition: 2, subjectCache, unicode: true};
+
+        assert.deepEqual(match("\\X", "🇦🇧🇨🇩", opts), {start: 2, end: 4});
+
+        assert.deepEqual(match("\\X", "🇦🇧🇨🇩", {...opts, checkStart: 2}), {
+          start: 2,
+          end: 6,
+        });
+
+        assert.deepEqual(match("\\X", "🇦🇧🇨🇩", opts), {start: 2, end: 4});
+      });
+
+      it("reads on from a position inside a cluster", () => {
+        const unicode = {unicode: true};
+
+        assert.deepEqual(match("^.\\X", "👩\u200d🔬", unicode), {
+          start: 0,
+          end: 3,
+        });
+
+        assert.deepEqual(match("^..\\X", "👩\u200d🔬", unicode), {
+          start: 0,
+          end: 5,
+        });
+      });
+
+      it("reads a long rest of a cluster to its end", () => {
+        const subject = "e" + "\u0301".repeat(100) + "a";
+
+        assert.deepEqual(match("^.\\X", subject, {unicode: true}), {
+          start: 0,
+          end: 101,
+        });
       });
     });
 

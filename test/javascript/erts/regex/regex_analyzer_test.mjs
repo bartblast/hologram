@@ -164,8 +164,8 @@ describe("RegexAnalyzer", () => {
       assert.equal(route("[\\p{Xan}]", {unicode: true}), "native");
     });
 
-    it("routes negated compound property class member to the interpreter", () => {
-      assert.equal(route("[\\P{Xan}]", {unicode: true}), "interpreted");
+    it("routes negated compound property class member in unicode mode to native", () => {
+      assert.equal(route("[\\P{Xan}]", {unicode: true}), "native");
     });
 
     it("routes caseless unicode property escape to the interpreter", () => {

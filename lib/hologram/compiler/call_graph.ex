@@ -120,7 +120,8 @@ defmodule Hologram.Compiler.CallGraph do
   @type exception_callback :: {:blame, module} | {:exception, module}
 
   # The scripts that run regexes on the client, and the names their chunks have in place of struct
-  # types (see Hologram.Compiler.put_regex_chunks/1).
+  # types (see Hologram.Compiler.put_regex_chunks/2). The scripts with their Unicode data aren't among
+  # them, since which one is needed follows from these.
   @type regex_script :: :regex_compiler | :regex_engine
 
   # What the runtime's own dynamic calls open for every page, what page code can still open through
@@ -183,10 +184,11 @@ defmodule Hologram.Compiler.CallGraph do
   # would not write. That is not only a change in the structure of what dump/2 writes (a key added
   # to or removed from the state, a value of another kind), but also a change in what the code puts
   # in it: what build_beam_module/4 adds to the graph for a module (a new kind of vertex or edge, an
-  # edge no longer added) or what Hologram.Reflection.beam_info/1 records about a module. A kept
-  # dump holds the graph and the module infos of every module whose beam did not change, as the
-  # Hologram that wrote it built them, so without a bump an upgrade keeps them as they were, and the
-  # pages built from them can miss functions without any error. A new edge that
+  # edge no longer added), which functions' bodies Hologram.Compiler.LibraryIR keeps, since edges of
+  # Elixir's and Hologram's own modules come from them, or what Hologram.Reflection.beam_info/1 records
+  # about a module. A kept dump holds the graph and the module infos of every module whose beam did not
+  # change, as the Hologram that wrote it built them, so without a bump an upgrade keeps them as they
+  # were, and the pages built from them can miss functions without any error. A new edge that
   # add_non_discoverable_edges/1 adds from an unchanged module to one the graph may not hold needs a
   # bump too: every compile adds the edge, but the walk starts only from changed modules, so the kept
   # module set and reach go stale. An edge or walk entry for a function that only modules compiled
@@ -1544,14 +1546,23 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the definition IR to build the given module from its BEAM file with (see
-  `build_beam_module/4`): an Elixir module's when the IR PLT holds it, otherwise nil, as for an Erlang
-  module.
+  `build_beam_module/4`), which its clause heads are rendered from too: the module's full IR when the IR
+  PLT holds it, otherwise its library IR (see `Hologram.Compiler.LibraryIR`), otherwise nil, as for an
+  Erlang module.
+
+  The IR PLT holds full IR under the module, and library IR under `{:library_ir, module}`, as
+  `{client_stacktraces?, module_def}` with the client stacktraces setting it was built with. Library IR
+  built with another setting is left out.
   """
   @spec beam_module_def(PLT.t(), module) :: IR.ModuleDefinition.t() | nil
   def beam_module_def(ir_plt, module) do
-    case PLT.get(ir_plt, module) do
+    with :error <- PLT.get(ir_plt, module),
+         {:ok, {client_stacktraces?, module_def}} <- PLT.get(ir_plt, {:library_ir, module}),
+         true <- client_stacktraces? == Hologram.client_stacktraces?() do
+      module_def
+    else
       {:ok, module_def} -> module_def
-      :error -> nil
+      _no_ir -> nil
     end
   end
 
@@ -1633,7 +1644,8 @@ defmodule Hologram.Compiler.CallGraph do
   The setting is in the info's digest, so a change of it builds the module again.
   """
   # WARNING: a change in what this adds to the graph needs a bump of @dump_version (see the warning
-  # there), or a kept graph dump keeps what the previous code added.
+  # there), or a kept graph dump keeps what the previous code added. So does a change of which functions'
+  # bodies Hologram.Compiler.LibraryIR keeps, when it changes the edges.
   @spec build_beam_module(t, module, CompiledErlang.info(), IR.ModuleDefinition.t() | nil) :: t
   def build_beam_module(call_graph, module, info, module_def) do
     if Reflection.alias?(module) do
@@ -2575,7 +2587,8 @@ defmodule Hologram.Compiler.CallGraph do
     * `:callers` - the modules whose IR calls the type's `__struct__/1`, and the ones whose IR holds a
       map or a pattern of the struct, which have an edge to the type itself. A module that only names
       the type has that edge too, and the given IR PLT tells the two apart: a module with no IR there
-      counts, since what the graph holds of it can be out of date either way.
+      counts, since what the graph holds of it can be out of date either way. A module with only library
+      IR there doesn't, since it's compiled before the app and can't hold a struct of the app's types.
     * `:inspect_impls` - the types' `Inspect` implementations. A derived one compares the fields to
       their defaults, with no map of the struct and no call of `__struct__/1` in its IR.
 
@@ -4487,11 +4500,12 @@ defmodule Hologram.Compiler.CallGraph do
   defp gated_call?(_vertex), do: false
 
   # Whether the module's IR holds a map or a pattern of a struct of one of the given types, or the
-  # given IR PLT holds no IR of the module to tell.
+  # given IR PLT holds no IR of the module to tell. A module with only library IR holds none: it's
+  # Elixir's or Hologram's own, compiled before the app that defines the types.
   defp holds_struct?(ir_plt, module, types) do
     case PLT.get(ir_plt, module) do
       {:ok, module_ir} -> struct_in_ir?(module_ir, types)
-      :error -> true
+      :error -> not PLT.member?(ir_plt, {:library_ir, module})
     end
   end
 

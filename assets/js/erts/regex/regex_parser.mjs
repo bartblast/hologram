@@ -10,6 +10,7 @@ import {putLookbehindCaptures} from "./regex_lookbehind_captures.mjs";
 import {putMinimumLength} from "./regex_minimum_length.mjs";
 import {putNeededCharacter} from "./regex_needed_character.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
+import {canonicalPropertyName} from "./regex_property_names.mjs";
 import {putTornStarts} from "./regex_torn_starts.mjs";
 
 // Alpha assertion names accepted in the (*name:...) form, each mapped to
@@ -80,6 +81,11 @@ const CHAR_ESCAPE_CODE_POINTS = {
   t: 9,
 };
 
+// The bytes that a group which just closed takes in PCRE2's workspace: an empty
+// group is left there in its place. A quantifier can make it bigger, so with one
+// PCRE2 refuses a few patterns that the client takes.
+const CLOSED_GROUP_SIZE = 6;
+
 // Anchor and simple assertion escapes outside character classes.
 const ESCAPE_ANCHOR_KINDS = {
   A: "subjectStart",
@@ -106,54 +112,6 @@ const EXTENDED_WHITESPACE = new Set([
   "\u2029",
 ]);
 
-// Unicode general category names and PCRE2 special property names,
-// used to validate one- and two-letter property names.
-const GENERAL_CATEGORIES = new Set([
-  "Any",
-  "C",
-  "Cc",
-  "Cf",
-  "Cn",
-  "Co",
-  "Cs",
-  "L",
-  "LC",
-  "Ll",
-  "Lm",
-  "Lo",
-  "Lt",
-  "Lu",
-  "M",
-  "Mc",
-  "Me",
-  "Mn",
-  "N",
-  "Nd",
-  "Nl",
-  "No",
-  "P",
-  "Pc",
-  "Pd",
-  "Pe",
-  "Pf",
-  "Pi",
-  "Po",
-  "S",
-  "Sc",
-  "Sk",
-  "Sm",
-  "So",
-  "Xan",
-  "Xps",
-  "Xsp",
-  "Xuc",
-  "Xwd",
-  "Z",
-  "Zl",
-  "Zp",
-  "Zs",
-]);
-
 // Escape letters valid only outside character classes that PCRE2 rejects in
 // a class with a shared message. \N has its own one.
 const INVALID_CLASS_ESCAPES = new Set([..."ABCGKRXZz"]);
@@ -168,8 +126,26 @@ const MAX_LOOKBEHIND_BRANCHES = 2001;
 // Max length of a lookbehind branch, matching PCRE2 behavior.
 const MAX_LOOKBEHIND_LENGTH = 65535;
 
+// Max number of named groups (see #namedGroupCount), matching PCRE2 behavior.
+const MAX_NAMED_GROUPS = 10000;
+
+// Max number of groups open at the same time, matching PCRE2 behavior.
+const MAX_NESTING_DEPTH = 10000;
+
+// Max number of option blocks open at the same time (see #openOptionBlock()),
+// matching PCRE2 behavior.
+const MAX_OPTION_BLOCKS = 375;
+
+// Max number of characters in a braced property name, without the skipped ones and
+// a leading ^, matching PCRE2 behavior.
+const MAX_PROPERTY_NAME_LENGTH = 48;
+
 // The maximum repetition count allowed in a {} quantifier by PCRE2.
 const MAX_QUANTIFIER_BOUND = 65535;
+
+// How deep groups can nest before the space they take in PCRE2's workspace has to
+// be counted. No level takes more than 8 bytes of it.
+const MAX_UNCOUNTED_NESTING_DEPTH = 700;
 
 // Max length of a branch in a lookbehind with a variable-length branch, matching
 // PCRE2 behavior.
@@ -177,6 +153,9 @@ const MAX_VARIABLE_LOOKBEHIND_LENGTH = 255;
 
 // The maximum major or minor number allowed in a VERSION condition by PCRE2.
 const MAX_VERSION_NUMBER = 1000;
+
+// The bytes that PCRE2 has in its workspace for the groups open at the same time.
+const MAX_WORKSPACE_SIZE = 5900;
 
 // The class names recognized by PCRE2 in [:name:] POSIX class elements.
 const POSIX_CLASS_NAMES = new Set([
@@ -292,6 +271,8 @@ export function* scanStartOptions(source) {
 
 export default class RegexParser {
   #activeGroups = new Set();
+  // The first error for a conditional group with too many branches
+  #branchCountError = null;
   #dupnames;
   #extended;
   #extendedMore = false;
@@ -301,16 +282,26 @@ export default class RegexParser {
   // Also true with a possessive repeat of a group, which PCRE2 makes atomic
   #hasAtomicGroup = false;
   #hasBranchReset = false;
+  // Whether the group that's being parsed has an option block
+  #hasOptionBlock = false;
   #hasSingleByte = false;
   #hasUtfVerb = false;
-  #kViolationPosition = null;
+  #isDeeplyNested = false;
+  // The first \K in a lookaround
+  #kViolation = null;
   #lookaroundDepth = 0;
   #lookbehindBranchCount = 0;
   #lookbehindPositions = new Map();
+  #nameCharRegex = null;
+  #nameDigitRegex = null;
+  // A name counts once for each number it has
+  #namedGroupCount = 0;
   #namedGroupNumbers = new Map();
+  #nestingDepth = 0;
   #neverUtf;
   #newlineType;
   #noAutoCapture;
+  #optionBlockCount = 0;
   #position = 0;
   #references = new Map();
   #smallBackreferencePositions = new Map();
@@ -320,7 +311,7 @@ export default class RegexParser {
 
   static parse(source, opts = {}) {
     const parser = new RegexParser(source, opts);
-    const parsedAst = parser.#parsePattern();
+    const parsedAst = ERTS.regex.runSteps(parser.#parsePattern());
     parser.#reportDeferredErrors(parsedAst);
 
     const settings = {
@@ -745,6 +736,62 @@ export default class RegexParser {
     }
   }
 
+  // Raises when the groups in the given node, which stands in groups that take the
+  // given number of bytes, need more than PCRE2 has in its workspace. A group takes
+  // its bytes while it's open. Other items take some too, which aren't counted, so
+  // the client takes a few patterns near the limit that PCRE2 refuses, but never
+  // refuses one that PCRE2 takes.
+  *#checkWorkspace(node, size, isQuantified = false) {
+    // PCRE2 finds these two in the same pass, so the first problem wins
+    if (
+      node === this.#kViolation?.node ||
+      this.#isMissingReference(node.condition ?? node)
+    ) {
+      this.#raiseReferenceErrors();
+    }
+
+    switch (node.type) {
+      case "alternation":
+        for (const branch of node.branches) {
+          yield this.#checkWorkspace(branch, size);
+        }
+        return;
+
+      case "concatenation":
+        for (const item of node.items) yield this.#checkWorkspace(item, size);
+        return;
+
+      case "quantifier":
+        yield this.#checkWorkspace(node.item, size, true);
+        return;
+    }
+
+    const groupSize = this.#groupSize(node, isQuantified);
+
+    if (groupSize === 0) return;
+
+    const branches =
+      node.type === "conditional"
+        ? this.#listConditionalBranches(node)
+        : this.#listBranches(node.content);
+
+    for (const [index, branch] of branches.entries()) {
+      const length = node.lengths?.[index] ?? 0;
+
+      // PCRE2 puts how far a lookbehind goes back at the start of each branch
+      const lengthSize = Array.isArray(length) ? 5 : length > 0 ? 3 : 0;
+      const branchSize = size + groupSize + lengthSize;
+
+      this.#requireWorkspace(branchSize);
+      yield this.#checkWorkspace(branch, branchSize);
+    }
+
+    // An atomic script run is two groups, and the inner one closes first
+    this.#requireWorkspace(
+      size + CLOSED_GROUP_SIZE + (this.#isAtomicScriptRun(node) ? 3 : 0),
+    );
+  }
+
   // Adds the length range of an item repeated the given number of times to the
   // length range of its branch. The numbers are -1 to take the item back.
   #extendLengthRange(range, itemRange, minCount, maxCount, position) {
@@ -786,12 +833,60 @@ export default class RegexParser {
     return null;
   }
 
+  // Returns the number of bytes that a group takes in PCRE2's workspace while it's
+  // open, or 0 when the node isn't a group.
+  #groupSize(node, isQuantified) {
+    switch (node.type) {
+      case "atomicGroup":
+      case "branchResetGroup":
+      case "nonCapturingGroup":
+      case "optionGroup":
+        return 3;
+
+      case "conditional": {
+        const {kind, name} = node.condition;
+
+        if (kind === "assertion") return 3;
+        if (kind === "define" || kind === "version") return 4;
+
+        // A duplicated name takes two numbers instead of one
+        return this.#namedGroupNumbers.get(name)?.length > 1 ? 8 : 6;
+      }
+
+      case "group":
+        return 5;
+
+      // PCRE2 turns (?!) without a quantifier into (*FAIL). An option setting inside
+      // stops that only when it changes an option, which the node doesn't tell, so a
+      // (?!) with nothing but settings never counts.
+      case "lookaround":
+        return !isQuantified &&
+          node.negated &&
+          node.direction === "ahead" &&
+          this.#listItems(node.content).every(
+            (item) => item.type === "optionSetting",
+          )
+          ? 0
+          : 3;
+
+      case "scriptRun":
+        return this.#isAtomicScriptRun(node) ? 6 : 3;
+
+      default:
+        return 0;
+    }
+  }
+
   #isAlphanumeric(char) {
     return (
       (char >= "a" && char <= "z") ||
       (char >= "A" && char <= "Z") ||
       this.#isDigit(char)
     );
+  }
+
+  #isAtomicScriptRun(node) {
+    return node.type === "scriptRun" && node.atomic;
   }
 
   #isDigit(char) {
@@ -806,6 +901,15 @@ export default class RegexParser {
     );
   }
 
+  // Tells whether the node is a reference to a group that doesn't exist.
+  #isMissingReference(node) {
+    if (!this.#references.has(node)) return false;
+
+    return node.name === null
+      ? node.number > this.#groupCount
+      : !this.#groupNames.has(node.name);
+  }
+
   // In UTF mode PCRE2 extends subpattern name syntax beyond ASCII word chars
   // to all Unicode letters and decimal digits.
   #isNameCharCodePoint(codePoint) {
@@ -813,7 +917,14 @@ export default class RegexParser {
 
     if (this.#isWordChar(char)) return true;
 
-    return this.#unicode && /[\p{L}\p{Nd}]/u.test(char);
+    if (!this.#unicode) return false;
+
+    this.#nameCharRegex ??= new RegExp(
+      ERTS.regex.unicodeSetSource(["L", "Nd"], "", false),
+      "u",
+    );
+
+    return this.#nameCharRegex.test(char);
   }
 
   #isNameDigitCodePoint(codePoint) {
@@ -821,7 +932,14 @@ export default class RegexParser {
 
     if (this.#isDigit(char)) return true;
 
-    return this.#unicode && /\p{Nd}/u.test(char);
+    if (!this.#unicode) return false;
+
+    this.#nameDigitRegex ??= new RegExp(
+      ERTS.regex.unicodeSetSource(["Nd"], "", false),
+      "u",
+    );
+
+    return this.#nameDigitRegex.test(char);
   }
 
   #isOctalDigit(char) {
@@ -855,7 +973,8 @@ export default class RegexParser {
     return content.type === "alternation" ? content.branches : [content];
   }
 
-  // Returns the branches of a conditional group. Like in PCRE2, an assertion
+  // Returns the branches of a conditional group, incl. the ones past the second,
+  // which it can have until that error is raised. Like in PCRE2, an assertion
   // condition is the first item of the first branch.
   //
   // PCRE2 bug, copied on purpose to match the server: a missing second branch
@@ -871,16 +990,49 @@ export default class RegexParser {
           }
         : yes;
 
-    return no === null ? [firstBranch] : [firstBranch, no];
+    return no === null
+      ? [firstBranch]
+      : [firstBranch, ...this.#listBranches(no)];
   }
 
   #listItems(branch) {
     return branch.type === "concatenation" ? branch.items : [branch];
   }
 
+  // Counts a group as open, with the position where PCRE2 goes on after the group's
+  // opening. PCRE2 checks the depth only when something follows there.
+  #openGroup() {
+    this.#nestingDepth++;
+
+    if (this.#nestingDepth > MAX_UNCOUNTED_NESTING_DEPTH) {
+      this.#isDeeplyNested = true;
+    }
+
+    if (this.#nestingDepth > MAX_NESTING_DEPTH && !this.#atEnd()) {
+      throw new RegexParseError(
+        "parentheses are too deeply nested",
+        this.#position,
+      );
+    }
+  }
+
+  // Opens the block in which PCRE2 keeps the options to restore at the end of the
+  // group that's being parsed. Only some kinds of groups have one.
+  #openOptionBlock() {
+    if (this.#optionBlockCount === MAX_OPTION_BLOCKS) {
+      throw new RegexParseError(
+        "(?| and/or (?J: or (?x: parentheses are too deeply nested",
+        this.#position,
+      );
+    }
+
+    this.#optionBlockCount++;
+    this.#hasOptionBlock = true;
+  }
+
   // Parses the content of a (*name:...) alpha assertion, with the position
   // at the colon.
-  #parseAlphaAssertion(word) {
+  *#parseAlphaAssertion(word) {
     // Where PCRE2 reports a lookbehind, which is the start of the word only when
     // the word has three letters
     const lookbehindStart = this.#position - 3;
@@ -890,7 +1042,7 @@ export default class RegexParser {
     const assertion = ALPHA_ASSERTIONS[word];
 
     if (assertion.type === "lookaround") {
-      return this.#parseLookaround(
+      return yield this.#parseLookaround(
         assertion.direction,
         assertion.negated,
         assertion.atomic,
@@ -898,17 +1050,19 @@ export default class RegexParser {
       );
     }
 
+    if (this.#isAtomicScriptRun(assertion)) this.#openOptionBlock();
+
     this.#hasAtomicGroup ||= assertion.type === "atomicGroup";
 
-    return {...assertion, content: this.#parseDelimitedContent()};
+    return {...assertion, content: yield this.#parseDelimitedContent()};
   }
 
-  #parseAlternation() {
-    const branches = [this.#parseConcatenation()];
+  *#parseAlternation() {
+    const branches = [yield this.#parseConcatenation()];
 
     while (this.#peek() === "|") {
       this.#position++;
-      branches.push(this.#parseConcatenation());
+      branches.push(yield this.#parseConcatenation());
     }
 
     return branches.length === 1
@@ -916,6 +1070,7 @@ export default class RegexParser {
       : {type: "alternation", branches: branches};
   }
 
+  // Parses an atom other than a group, which #parseGroup() parses.
   #parseAtom() {
     const char = this.#peek();
 
@@ -937,8 +1092,6 @@ export default class RegexParser {
       this.#position++;
       return {type: "anchor", kind: "lineEnd"};
     }
-
-    if (char === "(") return this.#parseGroup();
 
     return {type: "literal", codePoint: this.#takeCodePoint()};
   }
@@ -1004,8 +1157,9 @@ export default class RegexParser {
   // Parses a (?|...) branch reset group, with the position at the |.
   // Each top-level branch restarts group numbering from the same base, and
   // duplicate names are allowed across branches, matching PCRE2 behavior.
-  #parseBranchReset() {
+  *#parseBranchReset() {
     this.#position++;
+    this.#openGroup();
 
     this.#hasBranchReset = true;
 
@@ -1019,7 +1173,7 @@ export default class RegexParser {
       this.#groupCount = baseGroupCount;
       this.#groupNames = new Set(outerNames);
 
-      branches.push(this.#parseConcatenation());
+      branches.push(yield this.#parseConcatenation());
 
       if (this.#groupCount > maxGroupCount) maxGroupCount = this.#groupCount;
 
@@ -1033,6 +1187,7 @@ export default class RegexParser {
     this.#groupCount = maxGroupCount;
     this.#groupNames = collectedNames;
     this.#requireGroupClose();
+    this.#nestingDepth--;
 
     const content =
       branches.length === 1
@@ -1042,19 +1197,14 @@ export default class RegexParser {
     return {type: "branchResetGroup", content: content};
   }
 
-  #parseCapturingGroup(name) {
+  *#parseCapturingGroup(name) {
     // Groups are numbered by opening parenthesis order
     const number = ++this.#groupCount;
     const start = this.#position;
 
-    if (name !== null) {
-      const numbers = this.#namedGroupNumbers.get(name);
+    if (name !== null) this.#recordNamedGroup(name, number);
 
-      if (numbers === undefined) this.#namedGroupNumbers.set(name, [number]);
-      else numbers.push(number);
-    }
-
-    const content = this.#parseDelimitedContent();
+    const content = yield this.#parseDelimitedContent();
 
     // Lookbehind length checks resolve references through a duplicated
     // number to the first group that received it
@@ -1284,7 +1434,7 @@ export default class RegexParser {
     }
   }
 
-  #parseConcatenation() {
+  *#parseConcatenation() {
     const items = [];
 
     while (true) {
@@ -1324,7 +1474,10 @@ export default class RegexParser {
       const bounds = this.#tryParseQuantifierBounds();
 
       if (bounds === null) {
-        items.push(this.#parseAtom());
+        items.push(
+          this.#peek() === "(" ? yield this.#parseGroup() : this.#parseAtom(),
+        );
+
         continue;
       }
 
@@ -1364,7 +1517,7 @@ export default class RegexParser {
 
   // Parses the condition of a conditional group, with the position just past
   // the condition's opening parenthesis.
-  #parseCondition(conditionOpenPosition) {
+  *#parseCondition(conditionOpenPosition) {
     if (this.#atEnd()) {
       throw new RegexParseError("missing closing parenthesis", this.#position);
     }
@@ -1373,16 +1526,29 @@ export default class RegexParser {
 
     // Assertion condition: the condition parentheses are the assertion's own
     if (char === "?") {
-      const assertion = this.#parseInOptionScope(() =>
-        this.#parseGroupExtension(),
-      );
+      // PCRE2 goes on at the condition's parenthesis
+      this.#position = conditionOpenPosition;
+      this.#openGroup();
+      this.#position++;
 
-      if (assertion.type !== "lookaround") {
+      // PCRE2 checks what the condition is before it parses it. The client doesn't
+      // have the callouts and comments that can stand here.
+      if (
+        !/^\?(?:[=!].|<[=!]|[#C])/s.test(
+          this.#source.slice(this.#position, this.#position + 3),
+        )
+      ) {
         throw new RegexParseError(
-          "assertion expected after (?( or (?(?C)",
-          conditionOpenPosition,
+          "atomic assertion expected after (?( or (?(?C)",
+          this.#position,
         );
       }
+
+      const assertion = yield this.#parseInOptionScope(
+        this.#parseGroupExtension(true),
+      );
+
+      this.#nestingDepth--;
 
       return {kind: "assertion", assertion: assertion};
     }
@@ -1492,37 +1658,41 @@ export default class RegexParser {
 
   // Parses a conditional group (?(condition)yes|no), with the position
   // at the condition's opening parenthesis.
-  #parseConditional() {
+  *#parseConditional() {
     const conditionalStart = this.#position - 2;
     const conditionOpenPosition = this.#position;
 
     this.#position++;
 
-    const condition = this.#parseCondition(conditionOpenPosition);
-    const content = this.#parseDelimitedContent();
+    const condition = yield this.#parseCondition(conditionOpenPosition);
+    const content = yield this.#parseDelimitedContent();
 
-    const branches = this.#listBranches(content);
+    const [yes, ...noBranches] = this.#listBranches(content);
 
+    // PCRE2 raises these two after all the other errors
     if (condition.kind === "define") {
-      if (branches.length > 1) {
-        throw new RegexParseError(
+      if (noBranches.length > 0) {
+        this.#branchCountError ??= new RegexParseError(
           "DEFINE subpattern contains more than one branch",
           conditionOpenPosition + 1,
         );
       }
-    } else if (branches.length > 2) {
-      throw new RegexParseError(
+    } else if (noBranches.length > 1) {
+      this.#branchCountError ??= new RegexParseError(
         "conditional subpattern contains more than two branches",
         conditionalStart,
       );
     }
 
-    return {
-      type: "conditional",
-      condition: condition,
-      yes: branches[0],
-      no: branches.length > 1 ? branches[1] : null,
-    };
+    let no = null;
+
+    if (noBranches.length === 1) no = noBranches[0];
+    // The other checks still have to see all the branches
+    else if (noBranches.length > 1) {
+      no = {type: "alternation", branches: noBranches};
+    }
+
+    return {type: "conditional", condition: condition, yes: yes, no: no};
   }
 
   // Parses a \cx control escape, with the position just past the c.
@@ -1547,10 +1717,13 @@ export default class RegexParser {
   }
 
   // Parses an alternation and consumes the required closing parenthesis.
-  #parseDelimitedContent() {
-    const content = this.#parseAlternation();
+  *#parseDelimitedContent() {
+    this.#openGroup();
+
+    const content = yield this.#parseAlternation();
 
     this.#requireGroupClose();
+    this.#nestingDepth--;
 
     return content;
   }
@@ -1627,12 +1800,14 @@ export default class RegexParser {
     if (char === "k") return this.#parseKReference();
 
     if (char === "K") {
+      const node = {type: "matchStartReset"};
+
       if (this.#lookaroundDepth > 0) {
-        this.#kViolationPosition ??= this.#position;
+        this.#kViolation ??= {node: node, position: this.#position};
       }
 
       this.#position++;
-      return {type: "matchStartReset"};
+      return node;
     }
 
     if (char === "p" || char === "P") return this.#parseUnicodeProperty(char);
@@ -1705,56 +1880,53 @@ export default class RegexParser {
     return this.#buildGBackreference(number);
   }
 
-  #parseGroup() {
+  *#parseGroup() {
     this.#position++;
 
-    return this.#parseInOptionScope(() => {
-      if (this.#peek() === "*") return this.#parseVerb();
+    const char = this.#peek();
+    let parsing;
 
-      if (this.#peek() === "?") return this.#parseGroupExtension();
+    if (char === "*") parsing = this.#parseVerb();
+    else if (char === "?") parsing = this.#parseGroupExtension();
+    else if (this.#noAutoCapture) parsing = this.#parseNonCapturingGroup();
+    else parsing = this.#parseCapturingGroup(null);
 
-      if (this.#noAutoCapture) {
-        const content = this.#parseDelimitedContent();
-
-        return {type: "nonCapturingGroup", content: content};
-      }
-
-      return this.#parseCapturingGroup(null);
-    });
+    return yield this.#parseInOptionScope(parsing);
   }
 
-  // Parses a group form starting with (?, with the position at the ?.
-  #parseGroupExtension() {
+  // Parses a group form starting with (?, with the position at the ?. It can be the
+  // assertion that is the condition of a conditional group.
+  *#parseGroupExtension(isCondition = false) {
     this.#position++;
 
     const char = this.#peek();
 
     if (char === ":") {
+      this.#openOptionBlock();
       this.#position++;
-
-      const content = this.#parseDelimitedContent();
-
-      return {type: "nonCapturingGroup", content: content};
+      return yield this.#parseNonCapturingGroup();
     }
 
     if (char === ">") {
       this.#position++;
       this.#hasAtomicGroup = true;
 
-      const content = this.#parseDelimitedContent();
+      const content = yield this.#parseDelimitedContent();
 
       return {type: "atomicGroup", content: content};
     }
 
     if (char === "=" || char === "!") {
       this.#position++;
-      return this.#parseLookaround("ahead", char === "!", true, null);
+      if (isCondition) this.#openOptionBlock();
+
+      return yield this.#parseLookaround("ahead", char === "!", true, null);
     }
 
     // (?* is a non-atomic positive lookahead
     if (char === "*") {
       this.#position++;
-      return this.#parseLookaround("ahead", false, false, null);
+      return yield this.#parseLookaround("ahead", false, false, null);
     }
 
     if (char === "<") {
@@ -1765,8 +1937,9 @@ export default class RegexParser {
         const lookbehindStart = this.#position - 2;
 
         this.#position += 2;
+        if (isCondition) this.#openOptionBlock();
 
-        return this.#parseLookaround(
+        return yield this.#parseLookaround(
           "behind",
           nextChar === "!",
           nextChar !== "*",
@@ -1775,12 +1948,12 @@ export default class RegexParser {
       }
 
       this.#position++;
-      return this.#parseNamedGroup(">");
+      return yield this.#parseNamedGroup(">");
     }
 
     if (char === "'") {
       this.#position++;
-      return this.#parseNamedGroup("'");
+      return yield this.#parseNamedGroup("'");
     }
 
     if (char === "P") {
@@ -1788,7 +1961,7 @@ export default class RegexParser {
 
       if (nextChar === "<") {
         this.#position += 2;
-        return this.#parseNamedGroup(">");
+        return yield this.#parseNamedGroup(">");
       }
 
       if (nextChar === "=") {
@@ -1864,12 +2037,18 @@ export default class RegexParser {
       return this.#parseNamedCall();
     }
 
-    if (char === "(") return this.#parseConditional();
+    if (char === "(") return yield this.#parseConditional();
+
+    // PCRE2 takes anything else for an option setting before it reads the letters,
+    // except for (?C callouts and (?[ classes, which the client doesn't have
+    if (char !== undefined && char !== "C" && char !== "[") {
+      this.#openOptionBlock();
+    }
 
     // (?) is an option setting without letters
-    if ("iJmnsUxa^-)".includes(char)) return this.#parseOptionSetting();
+    if ("iJmnsUxa^-)".includes(char)) return yield this.#parseOptionSetting();
 
-    if (char === "|") return this.#parseBranchReset();
+    if (char === "|") return yield this.#parseBranchReset();
 
     this.#position++;
     throw new RegexParseError(
@@ -1903,15 +2082,20 @@ export default class RegexParser {
     return parseInt(this.#source.slice(digitsStart, this.#position), 16);
   }
 
-  // Runs the given function, which parses a parenthesized item, and restores
-  // the parse options its content changed, matching PCRE2 behavior.
-  #parseInOptionScope(parseItem) {
+  // Runs the given generator, which parses a parenthesized item, and restores
+  // the parse options its content changed, matching PCRE2 behavior. It also closes
+  // the item's option block.
+  *#parseInOptionScope(parsing) {
     const savedDupnames = this.#dupnames;
     const savedExtended = this.#extended;
     const savedExtendedMore = this.#extendedMore;
+    const savedHasOptionBlock = this.#hasOptionBlock;
     const savedNoAutoCapture = this.#noAutoCapture;
+    const savedOptionBlockCount = this.#optionBlockCount;
 
-    const node = parseItem();
+    this.#hasOptionBlock = false;
+
+    const node = yield parsing;
 
     // Inline option settings persist to the end of the enclosing group
     if (node.type !== "optionSetting") {
@@ -1919,6 +2103,13 @@ export default class RegexParser {
       this.#extended = savedExtended;
       this.#extendedMore = savedExtendedMore;
       this.#noAutoCapture = savedNoAutoCapture;
+    }
+
+    // The block of an option setting stays open as the block of the enclosing group,
+    // unless that has one already
+    if (node.type !== "optionSetting" || savedHasOptionBlock) {
+      this.#hasOptionBlock = savedHasOptionBlock;
+      this.#optionBlockCount = savedOptionBlockCount;
     }
 
     return node;
@@ -1951,9 +2142,9 @@ export default class RegexParser {
   // Parses lookaround content up to the closing parenthesis and builds the
   // node, recording where a lookbehind starts for the length checks, which run
   // only after the whole pattern has been parsed.
-  #parseLookaround(direction, negated, atomic, start) {
+  *#parseLookaround(direction, negated, atomic, start) {
     this.#lookaroundDepth++;
-    const content = this.#parseDelimitedContent();
+    const content = yield this.#parseDelimitedContent();
     this.#lookaroundDepth--;
 
     const node = {
@@ -1981,8 +2172,16 @@ export default class RegexParser {
   }
 
   // Parses a named capturing group, with the position at the name start.
-  #parseNamedGroup(terminator) {
+  *#parseNamedGroup(terminator) {
     const {name} = this.#parseSubpatternName(terminator);
+
+    // PCRE2 checks this before it looks the name up, so also for a repeated name
+    if (this.#namedGroupCount >= MAX_NAMED_GROUPS) {
+      throw new RegexParseError(
+        `too many named subpatterns (maximum ${MAX_NAMED_GROUPS})`,
+        this.#position,
+      );
+    }
 
     if (!this.#dupnames && this.#groupNames.has(name)) {
       throw new RegexParseError(
@@ -1993,7 +2192,7 @@ export default class RegexParser {
 
     this.#groupNames.add(name);
 
-    return this.#parseCapturingGroup(name);
+    return yield this.#parseCapturingGroup(name);
   }
 
   // Parses a subpattern name followed by the given terminator, if any, into
@@ -2006,6 +2205,13 @@ export default class RegexParser {
       {type: type, number: null, name: name},
       nameStart,
     );
+  }
+
+  // Parses the content of a non-capturing group, with the position at its start.
+  *#parseNonCapturingGroup() {
+    const content = yield this.#parseDelimitedContent();
+
+    return {type: "nonCapturingGroup", content: content};
   }
 
   // Parses \N (not-newline), which a quantifier can follow, or the \N{U+hhhh}
@@ -2077,7 +2283,7 @@ export default class RegexParser {
   // Parses an inline option setting (?imsx-imsx) or option group
   // (?imsx-imsx:...), incl. the (?^...) reset forms, with the position
   // at the first option char.
-  #parseOptionSetting() {
+  *#parseOptionSetting() {
     let reset = false;
 
     if (this.#peek() === "^") {
@@ -2105,7 +2311,7 @@ export default class RegexParser {
       this.#position++;
       this.#applyOptionLetters(reset, set, unset);
 
-      const content = this.#parseDelimitedContent();
+      const content = yield this.#parseDelimitedContent();
 
       return {
         type: "optionGroup",
@@ -2134,9 +2340,9 @@ export default class RegexParser {
     );
   }
 
-  #parsePattern() {
+  *#parsePattern() {
     const startOptions = this.#parseStartOptions();
-    const node = this.#parseAlternation();
+    const node = yield this.#parseAlternation();
 
     // Only an unmatched ) can stop the top-level alternation before the end
     if (!this.#atEnd()) {
@@ -2295,71 +2501,30 @@ export default class RegexParser {
   #parseUnicodeProperty(letter) {
     this.#position++;
 
-    let negated = letter === "P";
+    const {isCaretNegated, spelling} =
+      this.#peek() === "{"
+        ? this.#scanBracedPropertyName()
+        : {isCaretNegated: false, spelling: this.#scanPropertyLetter()};
 
-    if (this.#peek() !== "{") {
-      if (this.#atEnd()) {
-        throw new RegexParseError(
-          "malformed \\P or \\p sequence",
-          this.#position,
-        );
-      }
+    const name = canonicalPropertyName(spelling);
 
-      const name = String.fromCodePoint(this.#takeCodePoint());
-
-      if (!/^[A-Za-z]$/.test(name)) {
-        throw new RegexParseError(
-          "malformed \\P or \\p sequence",
-          this.#position,
-        );
-      }
-
-      if (!GENERAL_CATEGORIES.has(name)) {
-        throw new RegexParseError(
-          "unknown property after \\P or \\p",
-          this.#position,
-        );
-      }
-
-      return {type: "unicodeProperty", name: name, negated: negated};
-    }
-
-    this.#position++;
-
-    if (this.#peek() === "^") {
-      negated = !negated;
-      this.#position++;
-    }
-
-    const nameStart = this.#position;
-
-    while (!this.#atEnd() && this.#peek() !== "}") this.#position++;
-
-    if (this.#atEnd()) {
-      throw new RegexParseError(
-        "malformed \\P or \\p sequence",
-        this.#position,
-      );
-    }
-
-    const name = this.#source.slice(nameStart, this.#position);
-    this.#position++;
-
-    // TODO: validate longer property names (scripts, name=value pairs)
-    // against Unicode tables
-    if (name === "" || (name.length <= 2 && !GENERAL_CATEGORIES.has(name))) {
+    if (name === null) {
       throw new RegexParseError(
         "unknown property after \\P or \\p",
         this.#position,
       );
     }
 
-    return {type: "unicodeProperty", name: name, negated: negated};
+    return {
+      type: "unicodeProperty",
+      name: name,
+      negated: (letter === "P") !== isCaretNegated,
+    };
   }
 
   // Parses a (*VERB) or (*VERB:name) backtracking control verb,
   // with the position at the *.
-  #parseVerb() {
+  *#parseVerb() {
     const asteriskPosition = this.#position;
 
     this.#position++;
@@ -2382,7 +2547,7 @@ export default class RegexParser {
 
     if (kind === undefined) {
       if (Object.hasOwn(ALPHA_ASSERTIONS, word) && this.#peek() === ":") {
-        return this.#parseAlphaAssertion(word);
+        return yield this.#parseAlphaAssertion(word);
       }
 
       if (/[a-z]/.test(word)) {
@@ -2532,11 +2697,50 @@ export default class RegexParser {
     );
   }
 
+  // Raises the first \K-in-lookaround or missing-reference error in source order,
+  // if there's one. PCRE2 reports the \K error at the end of the pattern.
+  #raiseReferenceErrors() {
+    let missingPosition = null;
+
+    for (const [reference, {errorPosition}] of this.#references) {
+      if (this.#isMissingReference(reference)) {
+        missingPosition = errorPosition;
+        break;
+      }
+    }
+
+    if (
+      this.#kViolation !== null &&
+      (missingPosition === null || this.#kViolation.position < missingPosition)
+    ) {
+      throw new RegexParseError(
+        "\\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)",
+        this.#source.length,
+      );
+    }
+
+    if (missingPosition !== null) {
+      this.#raiseMissingGroup(missingPosition);
+    }
+  }
+
   #raiseUnlimitedLookbehind(position) {
     throw new RegexParseError(
       "length of lookbehind assertion is not limited",
       position,
     );
+  }
+
+  // Records the number of a named group. In a (?|...) a name can repeat with the
+  // number it already has, which PCRE2 doesn't count as another named group.
+  #recordNamedGroup(name, number) {
+    const numbers = this.#namedGroupNumbers.get(name);
+
+    if (numbers === undefined) this.#namedGroupNumbers.set(name, [number]);
+    else if (numbers.includes(number)) return;
+    else numbers.push(number);
+
+    this.#namedGroupCount++;
   }
 
   // Records where the given reference node ends, and the position to report when
@@ -2564,41 +2768,22 @@ export default class RegexParser {
   }
 
   // Raises the checks PCRE2 runs only after the whole pattern has been
-  // parsed: lookbehind length checks first, then the \K-in-lookaround and
-  // missing-reference errors in source order. PCRE2 reports the \K error
-  // at the end of the pattern.
+  // parsed: lookbehind length checks first, then the too complicated,
+  // \K-in-lookaround and missing-reference errors in source order, then too many
+  // branches in a conditional group.
   #reportDeferredErrors(ast) {
     if (this.#lookbehindPositions.size > 0) {
-      this.#runSteps(this.#checkLookbehinds(ast));
+      ERTS.regex.runSteps(this.#checkLookbehinds(ast));
     }
 
-    let missingPosition = null;
-
-    for (const [reference, {errorPosition}] of this.#references) {
-      const exists =
-        reference.name === null
-          ? reference.number <= this.#groupCount
-          : this.#groupNames.has(reference.name);
-
-      if (!exists) {
-        missingPosition = errorPosition;
-        break;
-      }
+    // PCRE2 puts the whole pattern in a group, which takes 3 bytes
+    if (this.#isDeeplyNested) {
+      ERTS.regex.runSteps(this.#checkWorkspace(ast, 3));
     }
 
-    if (
-      this.#kViolationPosition !== null &&
-      (missingPosition === null || this.#kViolationPosition < missingPosition)
-    ) {
-      throw new RegexParseError(
-        "\\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)",
-        this.#source.length,
-      );
-    }
+    this.#raiseReferenceErrors();
 
-    if (missingPosition !== null) {
-      this.#raiseMissingGroup(missingPosition);
-    }
+    if (this.#branchCountError !== null) throw this.#branchCountError;
   }
 
   // Consumes the closing parenthesis of a condition, raising when absent.
@@ -2631,6 +2816,13 @@ export default class RegexParser {
     }
 
     this.#position++;
+  }
+
+  // Raises when the given number of bytes doesn't fit in PCRE2's workspace.
+  #requireWorkspace(size) {
+    if (size > MAX_WORKSPACE_SIZE) {
+      throw new RegexParseError("regular expression is too complicated", 0);
+    }
   }
 
   // Returns the group that a backreference or a subroutine call in a lookbehind
@@ -2674,21 +2866,39 @@ export default class RegexParser {
     return group;
   }
 
-  // Runs a generator method that yields its calls of other generator methods and
-  // gets their results back. The calls wait in a list and not on the JS stack,
-  // which long chains of regex groups that call each other would overflow.
-  #runSteps(generator) {
-    const calls = [generator];
-    let result;
+  // Scans the {name} or {^name} of a Unicode property escape, with the position at
+  // the {. The spelling comes without the characters that PCRE2 skips, also before
+  // the ^. The error positions follow PCRE2 10.47 and later: 10.46 (OTP 28.1) gives the
+  // position right after the first byte of a non-ASCII character, not after its last.
+  #scanBracedPropertyName() {
+    this.#position++;
 
-    while (calls.length > 0) {
-      const {done, value} = calls.at(-1).next(result);
+    let isCaretNegated = false;
+    let spelling = "";
 
-      if (done) calls.pop();
-      else calls.push(value);
+    while (!this.#atEnd()) {
+      const codePoint = this.#takeCodePoint();
+      const char = String.fromCodePoint(codePoint);
 
-      result = done ? value : undefined;
+      if (/[ \t\n\v\f\r_-]/.test(char)) continue;
+
+      if (char === "}") return {isCaretNegated, spelling};
+
+      // PCRE2 takes only the ASCII characters from & to z in a name, and finds out
+      // later that the ones that aren't letters or digits are in no name
+      if (codePoint < 0x26 || codePoint > 0x7a) break;
+
+      if (char === "^" && spelling === "" && !isCaretNegated) {
+        isCaretNegated = true;
+        continue;
+      }
+
+      if (spelling.length === MAX_PROPERTY_NAME_LENGTH) break;
+
+      spelling += char;
     }
+
+    throw new RegexParseError("malformed \\P or \\p sequence", this.#position);
   }
 
   #scanOptionLetters() {
@@ -2713,6 +2923,17 @@ export default class RegexParser {
     }
 
     return this.#source.slice(start, this.#position);
+  }
+
+  // Scans the single letter of a \pX Unicode property escape.
+  #scanPropertyLetter() {
+    if (!this.#atEnd()) {
+      const char = String.fromCodePoint(this.#takeCodePoint());
+
+      if (/^[A-Za-z]$/.test(char)) return char;
+    }
+
+    throw new RegexParseError("malformed \\P or \\p sequence", this.#position);
   }
 
   // Skips a (?#...) comment, with the position at the (.
