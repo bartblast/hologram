@@ -15854,6 +15854,20 @@ defmodule Hologram.CompilerTest do
              |> list_used_regex_properties([]) == RegexUnicode.data_names("Xwd")
     end
 
+    test "reads the operands of an extended character class", %{tmp_dir: tmp_dir} do
+      code = ~S"""
+      defmodule Hologram.CompilerTest.PropertyExtendedClass do
+        def made, do: ~r/(?[ \p{Nd} + ([a\p{Zs}] - !\P{Pc}) ])/u
+      end
+      """
+
+      makers = [{Hologram.CompilerTest.PropertyExtendedClass, :made, 0}]
+
+      assert code
+             |> load_makers(makers, tmp_dir)
+             |> list_used_regex_properties([]) == ["Nd", "Pc", "Zs"]
+    end
+
     test "gives what a caseless property and a PCRE2 one need", %{tmp_dir: tmp_dir} do
       code = ~S"""
       defmodule Hologram.CompilerTest.PropertyNeeds do
