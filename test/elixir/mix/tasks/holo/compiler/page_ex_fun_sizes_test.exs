@@ -104,4 +104,23 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
     # Ported by hand.
     refute output =~ "ensure_compiled"
   end
+
+  # The error call holds the name of the calling function, so it makes a longer function than a plain
+  # call does.
+  test "run/1 counts the error call in place of a call to a function only the server can run" do
+    arg = "Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageExFunSizes.Module4"
+
+    output =
+      capture_io(fn ->
+        assert Task.run([arg]) == :ok
+      end)
+
+    [_match_1, fun_1_size] =
+      Regex.run(~r/PageExFunSizes\.Module4,\s+:fun_1, 1\}, (\d+)\}/, output)
+
+    [_match_2, fun_2_size] =
+      Regex.run(~r/PageExFunSizes\.Module4,\s+:fun_2, 1\}, (\d+)\}/, output)
+
+    assert String.to_integer(fun_1_size) > String.to_integer(fun_2_size)
+  end
 end

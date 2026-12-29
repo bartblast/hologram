@@ -40,6 +40,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Frame
 
+  alias Hologram.Test.EctoRepo
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Protocol1, as: FallbackProtocol
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module45, as: CallGraphModule45
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module46, as: CallGraphModule46
@@ -262,7 +263,12 @@ defmodule Hologram.CompilerTest do
 
   @tmp_dir Reflection.tmp_dir()
 
-  @mfa_sets %{async_mfas: MapSet.new(), copy_mfas: MapSet.new(), pausable_mfas: MapSet.new()}
+  @mfa_sets %{
+    async_mfas: MapSet.new(),
+    copy_mfas: MapSet.new(),
+    pausable_mfas: MapSet.new(),
+    server_only_mfas: MapSet.new(CallGraph.server_only_mfas())
+  }
 
   # The client's model a build bakes for the given entity types, as the client reads it.
   defp baked_model(entity_types) do
@@ -1857,14 +1863,18 @@ defmodule Hologram.CompilerTest do
       setup_bundle_inputs_test("build_bundle_inputs_2")
     end
 
-    test "adds the digests of Hologram's modules to the inputs that need no module", %{
-      module_info_plt: module_info_plt,
-      opts: opts
-    } do
+    test "adds the digests of Hologram's modules and the server-only Erlang functions to the inputs that need no module",
+         %{
+           module_info_plt: module_info_plt,
+           opts: opts
+         } do
       bundle_inputs = build_bundle_inputs(module_info_plt, opts)
 
-      assert Map.delete(bundle_inputs, :hologram_modules) == build_bundle_inputs(opts)
+      assert Map.drop(bundle_inputs, [:hologram_modules, :server_only_erlang_functions]) ==
+               build_bundle_inputs(opts)
+
       assert bundle_inputs.hologram_modules != []
+      assert bundle_inputs.server_only_erlang_functions != []
     end
 
     test "leaves out the :hologram app's modules compiled from outside Hologram's lib dir", %{
@@ -1900,6 +1910,18 @@ defmodule Hologram.CompilerTest do
       assert Enum.all?(hologram_modules, fn {module, _digest} ->
                module in hologram_app_modules
              end)
+    end
+
+    test "lists the Erlang functions that only the server can run, sorted", %{
+      module_info_plt: module_info_plt,
+      opts: opts
+    } do
+      %{server_only_erlang_functions: functions} = build_bundle_inputs(module_info_plt, opts)
+
+      assert {:gen_tcp, :connect, 3} in functions
+      refute {:ssl, :format_error, 1} in functions
+      refute Enum.any?(functions, fn {module, _name, _arity} -> Reflection.alias?(module) end)
+      assert functions == Enum.sort(functions)
     end
   end
 
@@ -2371,6 +2393,22 @@ defmodule Hologram.CompilerTest do
   describe "validate_server_only_mfas!/1" do
     test "passes a page reading with SQL in a command handler", %{call_graph: call_graph} do
       assert validate_server_only_mfas!(page_reach(call_graph)) == :ok
+    end
+
+    test "passes a page whose client code opens a socket", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {:gen_tcp, :connect, 3})
+
+      assert validate_server_only_mfas!(page_reach(graph)) == :ok
+    end
+
+    # What a listed function calls runs only on the server too, so it isn't the page's.
+    test "passes a page that reaches SQL only through a repo", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {EctoRepo, :all, 1})
+      CallGraph.add_edge(graph, {EctoRepo, :all, 1}, {Hologram.DB, :sql, 3})
+
+      assert validate_server_only_mfas!(page_reach(graph)) == :ok
     end
 
     test "raises for a page whose client code reads with SQL", %{call_graph: call_graph} do
@@ -5536,6 +5574,18 @@ defmodule Hologram.CompilerTest do
       assert erlang_iifes(result) == []
     end
 
+    test "renders a function only the server can run as not implemented", %{
+      ir_plt: ir_plt,
+      render: render
+    } do
+      result = render.([{:gen_tcp, :connect, 3}], [:gen_tcp], ir_plt)
+
+      assert result =~
+               ~s/Interpreter.defineNotImplementedErlangFunction("gen_tcp", "connect", 3);/
+
+      assert erlang_iifes(result) == []
+    end
+
     test "renders a stub for a function of a module with no Erlang info", %{
       ir_plt: ir_plt,
       render: render
@@ -6366,6 +6416,45 @@ defmodule Hologram.CompilerTest do
 
       assert result =~
                ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "native", 0);/
+    end
+
+    @tag :tmp_dir
+    test "raises in an Ecto repo's own function that calls a database function", %{
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      module = __MODULE__.BeamRenderedRepo
+
+      write_elixir_module(
+        """
+        defmodule #{inspect(module)} do
+          use Ecto.Repo, otp_app: :hologram, adapter: Ecto.Adapters.Postgres
+
+          def active_users(query), do: {:ok, all(query, [])}
+        end
+        """,
+        module,
+        tmp_dir
+      )
+
+      server_only_mfas = MapSet.put(@mfa_sets.server_only_mfas, {module, :all, 2})
+      mfa_sets = %{@mfa_sets | server_only_mfas: server_only_mfas}
+
+      result = render.([{module, :active_users, 1}], [module], mfa_sets: mfa_sets)
+
+      assert defined_erlang_functions(result, module) == ["active_users/1"]
+
+      assert result =~
+               ~r/raiseServerOnlyCallError\(c\d+, "all", \[x0, x1\], "#{inspect(module)}\.active_users\/1"\)/
+    end
+
+    test "holds a stub of a listed function that only the server can run", %{render: render} do
+      result = render.([{EctoRepo, :all, 2}, {EctoRepo, :config, 0}], [EctoRepo], [])
+
+      assert defined_erlang_functions(result, EctoRepo) == ["config/0"]
+
+      assert result =~
+               ~s/Interpreter.defineNotImplementedErlangFunction("#{EctoRepo}", "all", 2);/
     end
 
     test "holds nothing for a function the module doesn't define", %{render: render} do

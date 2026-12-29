@@ -149,7 +149,13 @@ defmodule Hologram.Test.StdlibPage do
         do: PausableFunctions.list(erlang_info_plt, async_mfas),
         else: MapSet.new()
 
-    mfa_sets = %{async_mfas: async_mfas, copy_mfas: copy_mfas, pausable_mfas: pausable_mfas}
+    mfa_sets = %{
+      async_mfas: async_mfas,
+      copy_mfas: copy_mfas,
+      pausable_mfas: pausable_mfas,
+      server_only_mfas: CallGraph.server_only_mfas(call_graph)
+    }
+
     pattern_makers = CallGraph.list_pattern_makers(call_graph)
 
     CallGraph.remove_manually_ported_mfas(call_graph)

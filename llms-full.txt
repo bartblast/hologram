@@ -10349,6 +10349,23 @@ A match spec with a guard or body nested too deep gives an error in the browser,
 
 In the browser, `:crypto` hashes with SHA-224, SHA-256, SHA-384 and SHA-512, and encrypts and decrypts with AES in CTR and ECB mode, with keys of 128, 192 or 256 bits. ECB mode can't pad data there yet, so give it whole blocks of 16 bytes, and leave out the `:padding` option or set it to `:none`. Other hashes and ciphers, like `:sha` or `:aes_256_gcm`, raise an error that says they aren't ported yet. JavaScript can't guarantee that encryption takes the same time for every key, and that time can give away parts of a key. For real secrets, the browser's own Web Crypto API is the safer choice.
 
+#### Functions That Run Only on the Server
+
+Some functions can do their work only on the server, because they need a network socket or a database connection. Hologram leaves them, and the code that only they need, out of the browser's bundles:
+
+- The functions of `:gen_tcp`, `:gen_udp`, `:gen_sctp`, `:socket` and `:ssl`
+- The database functions of an Ecto repo, like `MyApp.Repo.all/2` and `MyApp.Repo.insert/2`
+- The functions of `DBConnection`, `Postgrex`, `Postgrex.Notifications`, `Postgrex.ReplicationConnection` and `Postgrex.SimpleConnection`
+- The functions of the HTTP server modules `Bandit`, `ThousandIsland`, `:cowboy` and `:ranch`
+
+Code that runs in the browser can still contain a call to one of them, and the app builds. The call raises an `UndefinedFunctionError` when the browser gets to it, with a message that names the caller and the function, like `MyApp.HomePage.action/3 calls MyApp.Repo.all/1, which runs only on the server`. A call through a capture or `apply/3` raises too, but its message doesn't name the caller.
+
+Call these functions from a command instead, and send the browser what it needs with `put_action`. See Commands.
+
+A few helpers in these modules work in the browser, because they only return a fixed value or turn one value into another, like `:ssl.format_error/1`. In a repo module, only the database functions raise. Hologram compiles the functions you add there like any other code.
+
+`DB.sql` is stricter. A page whose browser code reaches it fails the build. See Reading Data.
+
 #### Existing Atoms
 
 These functions accept only the name of an atom that already exists, and raise an `ArgumentError` for any other name:

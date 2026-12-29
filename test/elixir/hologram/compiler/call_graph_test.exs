@@ -20,6 +20,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Reflection
 
   alias Hologram.Test.BytecodeRunner
+  alias Hologram.Test.EctoRepo
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module1, as: BytecodeModule1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module10
@@ -748,7 +749,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     |> erlang_info()
   end
 
-  # What list_page_impl_mfas/5 lists for reach_modules/0's page on the graph of the given modules.
+  # What list_page_impl_mfas/6 lists for reach_modules/0's page on the graph of the given modules.
   defp reach_impl_mfas(modules) do
     call_graph = reach_full(modules)
     graph = CallGraph.get_graph(call_graph)
@@ -926,6 +927,16 @@ defmodule Hologram.Compiler.CallGraphTest do
     })
   end
 
+  # A module with a function of ServerOnlyFunctions, which calls a helper, and one that isn't.
+  defp reach_driver_modules do
+    %{
+      Postgrex =>
+        {%{server_only_functions: [query: 4]},
+         [{:helper, 0, []}, {:query, 4, [{ReachTest.SqlHelper, :fun, 0}]}]},
+      ReachTest.SqlHelper => {%{}, [{:fun, 0, []}]}
+    }
+  end
+
   # reach_modules/0 with a second protocol that no page, component or runtime code calls: TypeB's
   # implementation of the first protocol calls it, and it is implemented for TypeC, a struct no
   # code names.
@@ -1095,6 +1106,41 @@ defmodule Hologram.Compiler.CallGraphTest do
       DBConnection => {%{}, [{:execute, 4, []}]},
       impl => reach_impl(type, [{Hologram.DB, :sql, 1}])
     })
+  end
+
+  # Adds calls from the given function to :gen_tcp.connect/3 and EctoRepo.all/1, which call a function of
+  # Module5 and one of Module9 that nothing else the tests walk from calls.
+  defp add_server_only_calls(call_graph, caller) do
+    call_graph
+    |> add_edge(caller, {:gen_tcp, :connect, 3})
+    |> add_edge(caller, {EctoRepo, :all, 1})
+    |> add_edge({:gen_tcp, :connect, 3}, {Module5, :my_fun, 0})
+    |> add_edge({EctoRepo, :all, 1}, {Module9, :my_fun_1, 0})
+  end
+
+  # The functions add_server_only_calls/2 adds that are among the given MFAs.
+  defp server_only_call_mfas(mfas) do
+    Enum.filter(
+      [
+        {:gen_tcp, :connect, 3},
+        {EctoRepo, :all, 1},
+        {Module5, :my_fun, 0},
+        {Module9, :my_fun_1, 0}
+      ],
+      &(&1 in mfas)
+    )
+  end
+
+  # An empty call graph that has EctoRepo.all/1 and :gen_tcp.connect/3 as server-only functions. The
+  # latter is compiled, like :gen_tcp.helper/1, which isn't server-only.
+  defp start_with_server_only_functions do
+    erlang_info_plt =
+      PLT.put(PLT.start(), :gen_tcp, erlang_info(%{{:connect, 3} => [], {:helper, 1} => []}))
+
+    start(
+      erlang_info_plt: erlang_info_plt,
+      server_only_functions: MapSet.new([{EctoRepo, :all, 1}, {:gen_tcp, :connect, 3}])
+    )
   end
 
   # The pretty printer's functions that the given function of Module58 reaches, in the given graph.
@@ -1410,6 +1456,22 @@ defmodule Hologram.Compiler.CallGraphTest do
       opts =
         reach_added_exception_opts(
           runtime_mfas: [{Exception, :message, 1}, {ReachTest.NamedHelper, :fun, 0}],
+          types: MapSet.new([ReachTest.Error])
+        )
+
+      assert added_functions(edges, opts) == []
+    end
+
+    test "adds nothing for a call in the message/1 of an exception when only a server-only function calls Exception.message/1" do
+      edges = [
+        {{ReachTest.Page, :template, 0}, {Postgrex, :query, 4}},
+        {{Postgrex, :query, 4}, {Exception, :message, 1}},
+        reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})
+      ]
+
+      opts =
+        reach_added_exception_opts(
+          modules: reach_driver_modules(),
           types: MapSet.new([ReachTest.Error])
         )
 
@@ -2418,6 +2480,32 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert Hologram.DB in result.built_modules
       refute ReachTest.SqlHelper in modules(call_graph)
+    end
+
+    test "doesn't build what only a function of ServerOnlyFunctions an implementation calls does" do
+      modules =
+        Map.merge(reach_modules(), %{
+          Postgrex =>
+            {%{server_only_functions: [query: 4]},
+             [{:query, 4, [{ReachTest.SqlHelper, :fun, 0}]}]},
+          ReachTest.Proto.TypeB => reach_impl(ReachTest.TypeB, [{Postgrex, :query, 4}]),
+          ReachTest.SqlHelper => {%{}, [{:fun, 0, []}]}
+        })
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      assert ReachTest.Proto.TypeB in result.built_modules
+      refute Postgrex in modules(call_graph)
+      refute ReachTest.SqlHelper in modules(call_graph)
+      refute is_map_key(result.reach, :server_only_functions)
     end
 
     # Kernel.inspect/1 runs as hand-written JavaScript on the client, so the protocol its Elixir
@@ -4528,6 +4616,65 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert ReachTest.SqlHelper in modules(server_call_graph)
     end
 
+    test "builds neither the module of a function of ServerOnlyFunctions nor what only it calls when only client code calls it" do
+      server_only_mfa = {Postgrex, :query, 4}
+
+      {call_graph, built_modules} =
+        []
+        |> reach_modules_with_server_calls([server_only_mfa])
+        |> Map.merge(reach_driver_modules())
+        |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+      assert server_only_mfa in reach_state(call_graph).reached_vertices
+      refute Postgrex in built_modules
+      refute ReachTest.SqlHelper in built_modules
+    end
+
+    test "builds the module of a function of ServerOnlyFunctions and what it calls when server code calls it too" do
+      server_only_mfa = {Postgrex, :query, 4}
+
+      {_call_graph, built_modules} =
+        [server_only_mfa]
+        |> reach_modules_with_server_calls([server_only_mfa])
+        |> Map.merge(reach_driver_modules())
+        |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+      assert Postgrex in built_modules
+      assert ReachTest.SqlHelper in built_modules
+    end
+
+    test "builds the module of a function of ServerOnlyFunctions when client code calls another function of it" do
+      {_call_graph, built_modules} =
+        []
+        |> reach_modules_with_server_calls([{Postgrex, :query, 4}, {Postgrex, :helper, 0}])
+        |> Map.merge(reach_driver_modules())
+        |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+      assert Postgrex in built_modules
+      refute ReachTest.SqlHelper in built_modules
+    end
+
+    test "builds an Erlang module of ServerOnlyFunctions only when server code calls it" do
+      server_only_mfa = {:gen_tcp, :connect, 3}
+      erlang_modules = %{:gen_tcp => {%{}, [{:connect, 3, []}]}}
+
+      {_call_graph, client_built_modules} =
+        []
+        |> reach_modules_with_server_calls([server_only_mfa])
+        |> Map.merge(erlang_modules)
+        |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+      refute :gen_tcp in client_built_modules
+
+      {_call_graph, server_built_modules} =
+        [server_only_mfa]
+        |> reach_modules_with_server_calls()
+        |> Map.merge(erlang_modules)
+        |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+      assert :gen_tcp in server_built_modules
+    end
+
     test "keeps no list of server-only functions in the reach" do
       {call_graph, _built_modules} =
         reach_cold(reach_modules(), [ReachTest.Page, ReachTest.Caller])
@@ -5281,13 +5428,15 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph
       | erlang_info_plt: PLT.start(),
         erlang_js_dir: "my_dir",
-        module_info_plt: PLT.start()
+        module_info_plt: PLT.start(),
+        server_only_functions: MapSet.new([{MyModule, :my_fun, 1}])
     }
 
     assert %CallGraph{} = call_graph_clone = clone(call_graph)
     assert call_graph_clone.erlang_info_plt == call_graph.erlang_info_plt
     assert call_graph_clone.erlang_js_dir == "my_dir"
     assert call_graph_clone.module_info_plt == call_graph.module_info_plt
+    assert call_graph_clone.server_only_functions == call_graph.server_only_functions
 
     refute call_graph_clone == call_graph
     assert get_graph(call_graph_clone) == get_graph(call_graph)
@@ -5329,7 +5478,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {13, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {15, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -5345,7 +5494,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build_module(Module9)
       |> dump(dump_path)
 
-      {13, %{modules: modules}} =
+      {15, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -5360,7 +5509,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {13, %{erlang_infos: erlang_infos}} =
+      {15, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -5380,7 +5529,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {13, _state} =
+      assert {15, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -5942,6 +6091,58 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result == MapSet.new([{MyModule, :neighbour, 1}])
     end
 
+    test "doesn't list the functions of ServerOnlyFunctions" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start_with_server_only_functions()
+        |> add_edge({MyModule, :action, 3}, {EctoRepo, :all, 1})
+        |> add_edge({EctoRepo, :all, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {:gen_tcp, :connect, 3})
+        |> add_edge({:gen_tcp, :connect, 3}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {:gen_tcp, :helper, 1})
+        |> add_edge({:gen_tcp, :helper, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{:gen_tcp, :helper, 1}])
+    end
+
+    test "doesn't list a function that reaches a callback call only through a function of ServerOnlyFunctions" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start_with_server_only_functions()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :repo_caller, 1})
+        |> add_edge({MyModule, :repo_caller, 1}, {EctoRepo, :all, 1})
+        |> add_edge({EctoRepo, :all, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :socket_caller, 1})
+        |> add_edge({MyModule, :socket_caller, 1}, {:gen_tcp, :connect, 3})
+        |> add_edge({:gen_tcp, :connect, 3}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list what only a function of ServerOnlyFunctions calls" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start_with_server_only_functions()
+        |> add_edge({MyModule, :action, 3}, {EctoRepo, :all, 1})
+        |> add_edge({EctoRepo, :all, 1}, {MyModule, :repo_helper, 1})
+        |> add_edge({MyModule, :repo_helper, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {:gen_tcp, :connect, 3})
+        |> add_edge({:gen_tcp, :connect, 3}, {MyModule, :socket_helper, 1})
+        |> add_edge({MyModule, :socket_helper, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
     test "doesn't list dynamic call vertices" do
       async_mfas = MapSet.new([{MyModule, :action, 3}])
       dynamic_call = {:dynamic_call, {MyModule, :action, 3}, :fun, 1, :open}
@@ -6333,6 +6534,32 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert {Hologram.DB, :sql, 3} in server_only_mfas()
       assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
+    end
+
+    test "excludes the functions of ServerOnlyFunctions and what reaches Task.await/1 only through one" do
+      result =
+        start_with_server_only_functions()
+        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
+        |> add_edge({EctoRepo, :all, 1}, {MyModule, :fetch_data, 1})
+        |> add_edge({MyModule, :repo_caller, 1}, {EctoRepo, :all, 1})
+        |> add_edge({:gen_tcp, :connect, 3}, {MyModule, :fetch_data, 1})
+        |> add_edge({MyModule, :socket_caller, 1}, {:gen_tcp, :connect, 3})
+        |> add_edge({:gen_tcp, :helper, 1}, {MyModule, :fetch_data, 1})
+        |> list_async_mfas()
+
+      assert result ==
+               MapSet.new([{:gen_tcp, :helper, 1}, {MyModule, :fetch_data, 1}, {Task, :await, 1}])
+    end
+
+    test "includes a function that calls one of ServerOnlyFunctions and reaches Task.await/1 another way" do
+      result =
+        start_with_server_only_functions()
+        |> add_edge({MyModule, :action, 3}, {EctoRepo, :all, 1})
+        |> add_edge({EctoRepo, :all, 1}, {Task, :await, 1})
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> list_async_mfas()
+
+      assert result == MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
     end
 
     test "does not copy the graph out of the agent" do
@@ -7038,6 +7265,26 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert driver_mfas(mfas) == []
     end
 
+    test "leaves out the functions of ServerOnlyFunctions and what only they call", %{
+      full_call_graph: call_graph
+    } do
+      server_only_call_graph =
+        call_graph
+        |> CallGraph.clone()
+        |> add_server_only_calls({StringCharsModule12, :to_string, 1})
+
+      entries_by_type = %{Module12 => [{StringCharsModule12, :to_string, 1}]}
+      client_protocols = MapSet.new([String.Chars])
+
+      mfas =
+        list_chunk_mfas_by_type(server_only_call_graph, entries_by_type, client_protocols, [])[
+          Module12
+        ]
+
+      assert {StringCharsModule12, :to_string, 1} in mfas
+      assert server_only_call_mfas(mfas) == []
+    end
+
     test "lists the struct functions of a type with no implementation of a client protocol", %{
       client_protocols: client_protocols
     } do
@@ -7360,7 +7607,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  describe "list_client_protocols/4" do
+  describe "list_client_protocols/5" do
     test "excludes a protocol called only by a function of another protocol" do
       graph =
         Digraph.new()
@@ -7382,6 +7629,18 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> Digraph.add_edge(Module15, {Module15, :action, 3})
         |> Digraph.add_edge({Module15, :action, 3}, server_only_mfa)
         |> Digraph.add_edge(server_only_mfa, {Protocol1, :my_fun, 1})
+
+      result = list_client_protocols(graph, [], [Module15], module_info_plt_fixture())
+
+      refute Protocol1 in result
+    end
+
+    test "excludes a protocol called only by a function of ServerOnlyFunctions" do
+      graph =
+        Digraph.new()
+        |> Digraph.add_edge(Module15, {Module15, :action, 3})
+        |> Digraph.add_edge({Module15, :action, 3}, {EctoRepo, :all, 1})
+        |> Digraph.add_edge({EctoRepo, :all, 1}, {Protocol1, :my_fun, 1})
 
       result = list_client_protocols(graph, [], [Module15], module_info_plt_fixture())
 
@@ -7540,6 +7799,22 @@ defmodule Hologram.Compiler.CallGraphTest do
                MapSet.new([:module_1, :module_2, :module_3, :module_4, :module_7])
     end
 
+    # As when only client code calls a function of an Ecto repo.
+    test "includes the callers of a given module the graph has only a called function of" do
+      {call_graph, _built_modules} =
+        []
+        |> reach_modules_with_server_calls([{Postgrex, :query, 4}])
+        |> Map.merge(reach_driver_modules())
+        |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+      refute Postgrex in modules(call_graph)
+
+      reaching_modules = list_modules_reaching(call_graph, [Postgrex])
+
+      assert ReachTest.Page in reaching_modules
+      refute ReachTest.Caller in reaching_modules
+    end
+
     test "given no module, returns the empty set", %{empty_call_graph: call_graph} do
       assert list_modules_reaching(call_graph, []) == MapSet.new()
     end
@@ -7583,7 +7858,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  describe "list_page_impl_mfas/5" do
+  describe "list_page_impl_mfas/6" do
     test "lists what the implementation for a type the page's client code names reaches" do
       assert reach_impl_mfas(reach_modules()) == [
                {ReachTest.ImplHelper, :fun, 0},
@@ -7601,6 +7876,25 @@ defmodule Hologram.Compiler.CallGraphTest do
         )
 
       assert {ReachTest.Proto.TypeB, :fun, 1} in reach_impl_mfas(modules)
+    end
+
+    test "lists the implementation for a type named only behind a repo call in a command" do
+      modules =
+        Map.merge(reach_modules(), %{
+          ReachTest.Page =>
+            {%{page?: true, layout_module: ReachTest.Layout},
+             [
+               {:command, 3, [{ReachTest.Repo, :all, 1}]},
+               {:template, 0, [{ReachTest.Proto, :fun, 1}]}
+             ]},
+          ReachTest.Repo =>
+            {%{ecto_repo?: true, server_only_functions: [all: 1]}, [{:all, 1, [ReachTest.TypeB]}]}
+        })
+
+      result = reach_impl_mfas(modules)
+
+      assert {ReachTest.Proto.TypeB, :fun, 1} in result
+      refute {ReachTest.Repo, :all, 1} in result
     end
 
     test "lists the implementation for a type broadcast callers' code names" do
@@ -7734,6 +8028,24 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {DBConnection, :execute, 4} in result
     end
 
+    test "leaves out the functions of ServerOnlyFunctions and what only they call" do
+      modules =
+        Map.merge(reach_modules(), %{
+          Postgrex =>
+            {%{server_only_functions: [query: 4]},
+             [{:query, 4, [{ReachTest.SqlHelper, :fun, 0}]}]},
+          ReachTest.Proto.TypeA => reach_impl(ReachTest.TypeA, [{Postgrex, :query, 4}]),
+          ReachTest.SqlHelper => {%{}, [{:fun, 0, []}]}
+        })
+
+      result = reach_impl_mfas(modules)
+
+      assert {ReachTest.Proto.TypeA, :fun, 1} in result
+
+      refute {Postgrex, :query, 4} in result
+      refute {ReachTest.SqlHelper, :fun, 0} in result
+    end
+
     test "takes in what the server callbacks of a component an implementation reaches name" do
       modules =
         Map.merge(reach_modules(), %{
@@ -7834,6 +8146,45 @@ defmodule Hologram.Compiler.CallGraphTest do
                {Kernel, :inspect, 1},
                {:erlang, :hd, 1}
              ]
+    end
+
+    test "leaves out the functions of ServerOnlyFunctions and what only they call", %{
+      full_call_graph: full_call_graph
+    } do
+      result =
+        full_call_graph
+        |> CallGraph.clone()
+        |> add_server_only_calls({Module14, :template, 0})
+        |> list_page_mfas_with_analysis(Module14)
+
+      assert {Module14, :template, 0} in result
+      assert server_only_call_mfas(result) == []
+    end
+
+    test "keeps what other client code calls besides a function of ServerOnlyFunctions", %{
+      full_call_graph: full_call_graph
+    } do
+      result =
+        full_call_graph
+        |> CallGraph.clone()
+        |> add_server_only_calls({Module14, :template, 0})
+        |> add_edge({Module14, :action, 3}, {Module5, :my_fun, 0})
+        |> list_page_mfas_with_analysis(Module14)
+
+      assert server_only_call_mfas(result) == [{Module5, :my_fun, 0}]
+    end
+
+    test "lists a SQL function the page reaches, and what it calls", %{
+      full_call_graph: full_call_graph
+    } do
+      result =
+        full_call_graph
+        |> CallGraph.clone()
+        |> add_edge({Module14, :template, 0}, {Hologram.DB, :sql, 1})
+        |> list_page_mfas_with_analysis(Module14)
+
+      assert {Hologram.DB, :sql, 1} in result
+      assert {Hologram.DB, :sql, 3} in result
     end
 
     test "includes the function Protocol.UndefinedError's message calls, without the implementations it names",
@@ -8729,6 +9080,31 @@ defmodule Hologram.Compiler.CallGraphTest do
              )
     end
 
+    # The page passes the function a module written in the code. The server-only function's call passes
+    # one the code doesn't show, but it never runs in the browser.
+    test "takes no server-only function for a caller" do
+      build_mfa = {ReachTest.Builder, :build, 1}
+      page_mfa = {ReachTest.Page, :template, 0}
+      driver_mfa = {Postgrex, :query, 4}
+
+      edges = [
+        {page_mfa, build_mfa},
+        {page_mfa, driver_mfa},
+        {driver_mfa, build_mfa},
+        reach_reflection_edge(build_mfa, {:param, 0})
+      ]
+
+      driver_modules = reach_driver_modules()
+      opts = [ir_plt: reach_caller_ir_plt(build_mfa), modules: driver_modules]
+
+      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [], opts)
+
+      other_modules = Map.update!(driver_modules, Postgrex, fn {_info, funs} -> {%{}, funs} end)
+      other_opts = Keyword.put(opts, :modules, other_modules)
+
+      assert {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [], other_opts)
+    end
+
     test "lists the reflection functions of the types a component only an implementation reaches holds" do
       impl_mfa = {ReachTest.Proto3.TypeA, :fun, 1}
 
@@ -8850,6 +9226,20 @@ defmodule Hologram.Compiler.CallGraphTest do
              )
     end
 
+    test "lists no reflection functions only an exception's message/1 opens on a page where only a server-only function calls Exception.message/1" do
+      edges = [
+        {{ReachTest.Page, :template, 0}, {Postgrex, :query, 4}},
+        {{Postgrex, :query, 4}, {Exception, :message, 1}},
+        reach_reflection_edge({ReachTest.Error, :message, 1})
+      ]
+
+      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(
+               edges,
+               [{Exception, :message, 1}],
+               reach_exception_opts(modules: reach_driver_modules())
+             )
+    end
+
     test "lists no reflection functions only the message/1 of an exception the page can't hold opens" do
       edges = [reach_reflection_edge({ReachTest.Error2, :message, 1})]
 
@@ -8909,7 +9299,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert ReachTest.Proto.TypeA in reach.impl_modules
     end
 
-    test "lists the MFAs list_page_impl_mfas/5 lists with seeds", %{
+    test "lists the MFAs list_page_impl_mfas/6 lists with seeds", %{
       graph: graph,
       module_info_plt: module_info_plt
     } do
@@ -10331,7 +10721,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  describe "narrow_diff/2" do
+  describe "narrow_diff/3" do
     setup do
       module_info_plt =
         PLT.start()
@@ -10562,6 +10952,24 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert narrow_diff(call_graph, diff) == diff
     end
 
+    # What calls NarrowDiff.Other isn't in the reach, as when only a chunk's code does.
+    test "keeps an edited module the graph does not hold that lost a server-only function the graph's code calls",
+         %{call_graph: call_graph} do
+      add_edge(call_graph, {NarrowDiff.Held, :fun, 0}, {NarrowDiff.Other, :fun, 0})
+      diff = narrow_diff_fixture([], [NarrowDiff.Other], [])
+
+      assert narrow_diff(call_graph, diff, [NarrowDiff.Other]) == diff
+      assert narrow_diff(call_graph, diff) == narrow_diff_fixture([], [], [])
+    end
+
+    test "drops an edited module that lost a server-only function nothing calls", %{
+      call_graph: call_graph
+    } do
+      diff = narrow_diff_fixture([], [NarrowDiff.Other], [])
+
+      assert narrow_diff(call_graph, diff, [NarrowDiff.Other]) == narrow_diff_fixture([], [], [])
+    end
+
     test "keeps the order of the given lists", %{call_graph: call_graph} do
       diff =
         narrow_diff_fixture(
@@ -10649,7 +11057,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  describe "page_impl_seeds/2" do
+  describe "page_impl_seeds/3" do
     test "lists the struct types broadcast callers' code names" do
       modules =
         Map.put(reach_modules(), ReachTest.CallerHelper, {%{}, [{:fun, 0, [ReachTest.TypeB]}]})
@@ -10686,6 +11094,19 @@ defmodule Hologram.Compiler.CallGraphTest do
       seeds = page_impl_seeds(CallGraph.get_graph(call_graph), module_info_plt)
 
       refute ReachTest.TypeB in seeds.types
+    end
+
+    test "leaves out what only a function of ServerOnlyFunctions names" do
+      graph =
+        Digraph.new()
+        |> Digraph.add_edge({Exception, :message, 1}, {EctoRepo, :all, 1})
+        |> Digraph.add_edge({EctoRepo, :all, 1}, Module12)
+        |> Digraph.add_edge({EctoRepo, :all, 1}, {Protocol1, :my_fun, 1})
+
+      seeds = page_impl_seeds(graph, module_info_plt_fixture())
+
+      refute Module12 in seeds.types
+      assert seeds.runtime_protocol_vertices == []
     end
 
     test "lists the protocol functions the runtime's entries reach" do
@@ -11192,7 +11613,21 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  describe "protocol_dispatch_dependency_vertices/3" do
+  describe "protocol_dispatch_dependency_vertices/4" do
+    test "doesn't go past a function of ServerOnlyFunctions", %{full_call_graph: call_graph} do
+      result =
+        call_graph
+        |> CallGraph.clone()
+        |> add_server_only_calls({String.Chars, :impl_for!, 1})
+        |> get_graph()
+        |> protocol_dispatch_dependency_vertices(
+          [{String.Chars, :to_string, 1}],
+          module_info_plt_fixture()
+        )
+
+      assert server_only_call_mfas(result) == [{:gen_tcp, :connect, 3}, {EctoRepo, :all, 1}]
+    end
+
     test "retains dispatch helpers of reached protocol functions", %{
       full_call_graph: call_graph
     } do
@@ -11415,6 +11850,29 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_vertex?(call_graph, {ReachTest.Late, :fun, 0})
     end
 
+    test "drops the module of a function of ServerOnlyFunctions once only client code calls it" do
+      server_only_mfa = {Postgrex, :query, 4}
+
+      old_modules =
+        [server_only_mfa]
+        |> reach_modules_with_server_calls([server_only_mfa])
+        |> Map.merge(reach_driver_modules())
+
+      new_modules =
+        Map.merge(old_modules, reach_modules_with_server_calls([], [server_only_mfa]))
+
+      {call_graph, _built_modules} = reach_cold(old_modules, [ReachTest.Page, ReachTest.Caller])
+      reach_prune(call_graph, old_modules)
+
+      assert Postgrex in modules(call_graph)
+
+      reach_edit(call_graph, new_modules, [ReachTest.Server])
+
+      assert reach_prune(call_graph, new_modules) == [Postgrex, ReachTest.SqlHelper]
+      assert has_edge?(call_graph, {ReachTest.Page, :template, 0}, server_only_mfa)
+      refute has_vertex?(call_graph, {ReachTest.SqlHelper, :fun, 0})
+    end
+
     # The caller stays, since it broadcasts, but nothing reaches its other function.
     test "keeps the vertex of a dropped module's function that kept code calls" do
       modules =
@@ -11528,6 +11986,41 @@ defmodule Hologram.Compiler.CallGraphTest do
                module_info_plt_fixture()
              ) ==
                [{Module5, :my_fun, 0}]
+    end
+
+    test "leaves out the functions of the server_only_functions opt and what only they call" do
+      graph =
+        Digraph.new()
+        |> Digraph.add_edge({Module5, :my_fun, 0}, {Module9, :my_fun_1, 0})
+        |> Digraph.add_edge({Module9, :my_fun_1, 0}, {Module13, :my_fun, 0})
+        |> Digraph.add_edge({Module5, :my_fun, 0}, {:gen_tcp, :connect, 3})
+
+      opts = [server_only_functions: MapSet.new([{Module9, :my_fun_1, 0}])]
+
+      result =
+        reachable_mfas(
+          graph,
+          [{Module5, :my_fun, 0}],
+          MapSet.new(),
+          module_info_plt_fixture(),
+          opts
+        )
+
+      assert Enum.sort(result) == [{Module5, :my_fun, 0}, {:gen_tcp, :connect, 3}]
+    end
+
+    test "leaves out the functions of ServerOnlyFunctions by default" do
+      graph =
+        Digraph.new()
+        |> Digraph.add_edge({Module5, :my_fun, 0}, {EctoRepo, :all, 1})
+        |> Digraph.add_edge({EctoRepo, :all, 1}, {Module13, :my_fun, 0})
+
+      assert reachable_mfas(
+               graph,
+               [{Module5, :my_fun, 0}],
+               MapSet.new(),
+               module_info_plt_fixture()
+             ) == [{Module5, :my_fun, 0}]
     end
 
     test "drops the callback call vertex" do
@@ -12437,6 +12930,19 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert driver_mfas(result.mfas) == []
     end
 
+    test "mfas hold no function of ServerOnlyFunctions and nothing only one calls", %{
+      full_call_graph: call_graph
+    } do
+      result =
+        call_graph
+        |> CallGraph.clone()
+        |> add_server_only_calls({Enum, :to_list, 1})
+        |> runtime_analysis()
+
+      assert {Enum, :to_list, 1} in result.mfas
+      assert server_only_call_mfas(result.mfas) == []
+    end
+
     # A broadcast-referenced component's client code is runtime code, so a struct it names is one
     # the runtime's code names.
     test "types hold a struct type a broadcast-referenced component's client code names", %{
@@ -12557,6 +13063,19 @@ defmodule Hologram.Compiler.CallGraphTest do
       result = runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start())
 
       assert result.exception_message_callers == [{:module_1, :fun_a, 1}, {:module_2, :fun_b, 1}]
+    end
+
+    test "leaves a server-only function out of the callers of Exception.message/1" do
+      call_graph = start_with_server_only_functions()
+
+      add_edges(call_graph, [
+        {{EctoRepo, :all, 1}, {Exception, :message, 1}},
+        {{:module_1, :fun_a, 1}, {Exception, :message, 1}}
+      ])
+
+      result = runtime_dynamic_calls(call_graph, [{Exception, :message, 1}], PLT.start())
+
+      assert result.exception_message_callers == [{:module_1, :fun_a, 1}]
     end
 
     test "gives the struct implementations of the runtime's protocol functions" do
@@ -12707,6 +13226,13 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  test "server_only_mfas/1" do
+    call_graph = start(server_only_functions: MapSet.new([{MyModule, :my_fun, 1}]))
+
+    assert server_only_mfas(call_graph) ==
+             MapSet.new([{MyModule, :my_fun, 1} | server_only_mfas()])
+  end
+
   test "server_vertex/1" do
     assert server_vertex(MyModule) == {MyModule, :"$otp", 1}
   end
@@ -12756,6 +13282,33 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert %CallGraph{module_info_plt: ^module_info_plt} =
                start(module_info_plt: module_info_plt)
+    end
+
+    test "default server_only_functions opt, without a module info PLT" do
+      functions = start().server_only_functions
+
+      assert {:gen_tcp, :connect, 3} in functions
+      refute {EctoRepo, :all, 1} in functions
+    end
+
+    test "default server_only_functions opt, with a module info PLT" do
+      beam_info =
+        EctoRepo
+        |> :code.which()
+        |> Reflection.beam_info()
+
+      module_info_plt = PLT.start(items: [{EctoRepo, beam_info}])
+      functions = start(module_info_plt: module_info_plt).server_only_functions
+
+      assert {:gen_tcp, :connect, 3} in functions
+      assert {EctoRepo, :all, 1} in functions
+      refute {EctoRepo, :config, 0} in functions
+    end
+
+    test "server_only_functions opt specified" do
+      functions = MapSet.new([{MyModule, :my_fun, 1}])
+
+      assert start(server_only_functions: functions).server_only_functions == functions
     end
   end
 

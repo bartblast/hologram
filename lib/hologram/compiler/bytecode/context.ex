@@ -8,49 +8,52 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.UnsupportedError
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.JsCode
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled. functions,
-  # md5, lambda_md5s, async_mfas, copy_mfas, pausable_mfas, stacktraces?, the constants and lambdas
-  # are module-wide; the other fields belong to the current function. md5 is the module's MD5 (see
-  # BeamFile.read/1), or nil, and lambda_md5s holds the new uniqs of the lambdas that have another
-  # one (see BeamFile). async_mfas holds the functions of the build that wait for what they call
-  # (the async set), which are compiled as async JS functions. copy_mfas holds the functions the
-  # bundle has a waiting copy of besides their plain version (from the copy set). pausable_mfas
-  # holds the functions of the build that run as blocks of the scheduler loop (the pausable set).
-  # mode is :waiting for the code of a function of the async set or of a waiting copy, which awaits
-  # what may wait, :pausable for the code of a function of the pausable set, and :plain otherwise.
-  # In pausable mode, frame_size is the number of y registers the stack frame has at the current
-  # instruction (see Hologram.Compiler.Bytecode.FrameSizes), and resume_labels holds the labels the
-  # function goes on at after its split calls, newest first. catches? says whether the function has
-  # a try or a catch anywhere, which its split calls and waits have to know before the code reaches
-  # it. self_calls? says whether the JS function that holds the function's code calls itself in a
-  # non-tail call: for a function compiled in pausable mode without a try or a catch, whether it
-  # calls itself, and in a group, whether any member calls a member. Such a call pushes the frame
-  # and jumps to the callee's entry, and the returns in that JS function go on in place when the
-  # caller on the stack is in it too. group maps the functions that share the current function's JS
-  # function (see Hologram.Compiler.Bytecode.CallGroups), itself included, to their entry labels,
-  # and is empty when the function has a JS function of its own. functions maps each compiled
-  # function to its JS name. constants maps each interned term to its JS name and encoding, and
-  # constant_order lists the terms newest first. lambdas maps each lambda the compiled functions
-  # make a fun of to the JS name of its definition and the JS that gives its function. location is
-  # the {file, line} of the last line instruction, or nil, and head_location the line of the
-  # function head (its func_info), or nil. site is the number of the current instruction among those
-  # with its location, location_counts how many of them each location had so far, and previous_call
-  # the location and site of the instruction before it when that's a call whose frames wait right
-  # after it, or nil (see put_site/2). registers holds the registers the function uses, locals the
-  # other function-local JS variables, labels the labels a jump can target, last_label the highest
-  # label the function has, or in a group the highest one its members have so far, jumps? whether
-  # the function jumps to one of its labels, catch the JS of the function's catch block, or nil,
-  # calls what the function's code calls or refers to, and error_info_formatters the formatters its
+  # md5, lambda_md5s, async_mfas, copy_mfas, pausable_mfas, server_only_mfas, stacktraces?, the
+  # constants and lambdas are module-wide; the other fields belong to the current function. md5 is
+  # the module's MD5 (see BeamFile.read/1), or nil, and lambda_md5s holds the new uniqs of the
+  # lambdas that have another one (see BeamFile). async_mfas holds the functions of the build that
+  # wait for what they call (the async set), which are compiled as async JS functions. copy_mfas
+  # holds the functions the bundle has a waiting copy of besides their plain version (from the copy
+  # set). pausable_mfas holds the functions of the build that run as blocks of the scheduler loop
+  # (the pausable set). server_only_mfas holds the functions no bundle has, since only the server
+  # can run them, and a call to one raises an error that says so. mode is :waiting for the code of
+  # a function of the async set or of a waiting copy, which awaits what may wait, :pausable for the
+  # code of a function of the pausable set, and :plain otherwise. In pausable mode, frame_size is
+  # the number of y registers the stack frame has at the current instruction (see
+  # Hologram.Compiler.Bytecode.FrameSizes), and resume_labels holds the labels the function goes on
+  # at after its split calls, newest first. catches? says whether the function has a try or a catch
+  # anywhere, which its split calls and waits have to know before the code reaches it. self_calls?
+  # says whether the JS function that holds the function's code calls itself in a non-tail call:
+  # for a function compiled in pausable mode without a try or a catch, whether it calls itself, and
+  # in a group, whether any member calls a member. Such a call pushes the frame and jumps to the
+  # callee's entry, and the returns in that JS function go on in place when the caller on the stack
+  # is in it too. group maps the functions that share the current function's JS function (see
+  # Hologram.Compiler.Bytecode.CallGroups), itself included, to their entry labels, and is empty
+  # when the function has a JS function of its own. functions maps each compiled function to its JS
+  # name. constants maps each interned term to its JS name and encoding, and constant_order lists
+  # the terms newest first. lambdas maps each lambda the compiled functions make a fun of to the JS
+  # name of its definition and the JS that gives its function. location is the {file, line} of the
+  # last line instruction, or nil, and head_location the line of the function head (its func_info),
+  # or nil. site is the number of the current instruction among those with its location,
+  # location_counts how many of them each location had so far, and previous_call the location and
+  # site of the instruction before it when that's a call whose frames wait right after it, or nil
+  # (see put_site/2). registers holds the registers the function uses, locals the other
+  # function-local JS variables, labels the labels a jump can target, last_label the highest label
+  # the function has, or in a group the highest one its members have so far, jumps? whether the
+  # function jumps to one of its labels, catch the JS of the function's catch block, or nil, calls
+  # what the function's code calls or refers to, and error_info_formatters the formatters its
   # literals name in an error_info option, which it calls when it raises through erlang:error/3
   # (Hologram.Compiler.Bytecode.ErrorInfoFormatters finds those named in the maps it builds at
-  # runtime). names_modules? says whether the module is Elixir-named, which makes the alias atoms it
-  # names calls. stacktraces? says whether the code writes source locations, for client stacktraces.
-  # unicode_lookups holds the table lookups of :unicode_util, which are compiled to calls on the
-  # client's StringUnicode class (see Hologram.Compiler.Bytecode.UnicodeTables).
+  # runtime). names_modules? says whether the module is Elixir-named, which makes the alias atoms
+  # it names calls. stacktraces? says whether the code writes source locations, for client
+  # stacktraces. unicode_lookups holds the table lookups of :unicode_util, which are compiled to
+  # calls on the client's StringUnicode class (see Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
           async_mfas: MapSet.t(mfa),
@@ -85,6 +88,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           registers: MapSet.t(register),
           resume_labels: [pos_integer],
           self_calls?: boolean,
+          server_only_mfas: MapSet.t(mfa),
           site: non_neg_integer,
           stacktraces?: boolean,
           unicode_lookups: MapSet.t({atom, arity})
@@ -148,23 +152,26 @@ defmodule Hologram.Compiler.Bytecode.Context do
             registers: nil,
             resume_labels: [],
             self_calls?: false,
+            server_only_mfas: nil,
             site: 0,
             stacktraces?: true,
             unicode_lookups: nil
 
   @doc """
   Builds the module-wide context, naming the module's functions f0, f1, ... in BEAM order, with the
-  build's async set, copy set and pausable set.
+  build's async set, copy set and pausable set, and the functions that only the server can run (by
+  default the ones of `Hologram.Compiler.CallGraph.server_only_mfas/0`).
 
   Functions the BEAM implements in C (BIFs, whose BEAM code is a stub) get no name: they stay
   hand-written.
   """
-  @spec new(BeamFile.t(), MapSet.t(mfa), MapSet.t(mfa), MapSet.t(mfa)) :: t
+  @spec new(BeamFile.t(), MapSet.t(mfa), MapSet.t(mfa), MapSet.t(mfa), MapSet.t(mfa)) :: t
   def new(
         %BeamFile{module: module, functions: functions, md5: md5, lambda_md5s: lambda_md5s},
         async_mfas \\ MapSet.new(),
         copy_mfas \\ MapSet.new(),
-        pausable_mfas \\ MapSet.new()
+        pausable_mfas \\ MapSet.new(),
+        server_only_mfas \\ MapSet.new(CallGraph.server_only_mfas())
       ) do
     function_names =
       functions
@@ -186,6 +193,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
       names_modules?: alias?(module),
       pausable_mfas: pausable_mfas,
       registers: MapSet.new(),
+      server_only_mfas: server_only_mfas,
       unicode_lookups: MapSet.new()
     }
   end
@@ -267,6 +275,13 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @spec pausable?(t, mfa) :: boolean
   def pausable?(%Context{pausable_mfas: pausable_mfas}, mfa),
     do: MapSet.member?(pausable_mfas, mfa)
+
+  @doc """
+  Returns whether only the server can run the function, so no bundle has it.
+  """
+  @spec server_only?(t, mfa) :: boolean
+  def server_only?(%Context{server_only_mfas: server_only_mfas}, mfa),
+    do: MapSet.member?(server_only_mfas, mfa)
 
   @doc """
   Returns the JS name of the waiting copy of a function of the module, wN for the function named
