@@ -551,6 +551,15 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   // how long a case may run (see Hologram.Test.StdlibRunner), so no timetrap is set.
   replaceFunction("ct", "timetrap", 1, () => Type.atom("infinity"));
 
+  // The compiled one asks Common Test's processes too. The answer is the one for a time limit that isn't
+  // scaled, which benchmarks check before they run.
+  replaceFunction("ct", "get_timetrap_info", 0, () =>
+    Type.tuple([
+      Type.atom("infinity"),
+      Type.tuple([Type.boolean(false), Type.integer(1)]),
+    ]),
+  );
+
   // The compiled one reads a table Common Test creates when it starts. The page has no config file, so
   // the answer is always the default.
   replaceFunction(
