@@ -8,7 +8,6 @@ import Erlang_Zlib from "../erlang/zlib.mjs";
 import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
-import Inspector from "../inspector.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -9245,7 +9244,7 @@ const Erlang = {
           "erlang",
           "process_info",
           2,
-          `the ${Inspector.inspectAtom(item)} item`,
+          `the ${Interpreter.inspectAtomAs("literal", Type.atomToString(item))} item`,
         );
       }
 
@@ -9813,7 +9812,7 @@ const Erlang = {
       }
 
       throw new HologramInterpreterError(
-        `the ${Inspector.inspectAtom(item)} system info item is not yet implemented in Hologram`,
+        `the ${Interpreter.inspectAtomAs("literal", Type.atomToString(item))} system info item is not yet implemented in Hologram`,
         {isUnported: true},
       );
     }
