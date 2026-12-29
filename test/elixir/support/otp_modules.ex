@@ -14,9 +14,6 @@ defmodule Hologram.Test.OtpModules do
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
-  # How many seconds before the clock a BEAM file's times must be for what's made of it to be kept.
-  @stamp_min_age_s 2
-
   @type opts :: [elixir_modules: [module]]
 
   @doc """
@@ -104,14 +101,14 @@ defmodule Hologram.Test.OtpModules do
   # Keeps what the function makes of the BEAM file for the later calls of the VM, since most walks reach
   # the same modules. An entry is never replaced with another value, since that starts a garbage
   # collection of every process, so processes that work out one key at the same time have to get equal
-  # values. Nothing is kept for a file written a moment ago, like by a test.
+  # values. The key has the MD5 of the file, since its times and size can stay the same when it changes,
+  # on Windows above all (see trusted_stamp/2 in Hologram.Compiler.CompiledErlang). It only tells files
+  # apart, it isn't used for security.
+  # sobelow_skip ["Crypto.WeakHash"]
   defp cached(name, beam_path, fun) do
-    case file_stamp(beam_path) do
-      nil ->
-        fun.()
-
-      stamp ->
-        key = {__MODULE__, name, beam_path, stamp}
+    case File.read(beam_path) do
+      {:ok, binary} ->
+        key = {__MODULE__, name, beam_path, :erlang.md5(binary)}
 
         case :persistent_term.get(key, nil) do
           nil ->
@@ -122,6 +119,9 @@ defmodule Hologram.Test.OtpModules do
           value ->
             value
         end
+
+      {:error, _reason} ->
+        fun.()
     end
   end
 
@@ -148,20 +148,6 @@ defmodule Hologram.Test.OtpModules do
   end
 
   defp followed_mfa?(_vertex, _elixir_modules), do: false
-
-  # What tells that a file is still the same one. It's nil when the file is gone, or was written so
-  # recently that another write could give the same stamp, since the times are whole seconds. See
-  # trusted_stamp/2 in Hologram.Compiler.CompiledErlang.
-  defp file_stamp(path) do
-    clock = System.os_time(:second)
-
-    with {:ok, stat} <- File.stat(path, time: :posix),
-         true <- max(stat.ctime, stat.mtime) <= clock - @stamp_min_age_s do
-      {stat.ctime, stat.inode, stat.mtime, stat.size}
-    else
-      _missing_or_new -> nil
-    end
-  end
 
   defp info(module) do
     case CompiledErlang.beam_path(module) do
