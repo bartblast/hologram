@@ -3124,14 +3124,15 @@ defmodule Mix.Tasks.Compile.Hologram do
   # Hologram.Compiler.optional_runtime_subsystems/0), one predicate per subsystem: the data layer
   # when the application declares an entity type, the same fact that gates the database children,
   # the sync handshake and the sync constants statement, and decides whether the build serves a
-  # data model bundle (see Hologram.Compiler.data_model_bundle/3), and the scheduler when pausable
-  # execution is on (see Hologram.pausable_execution?/0), a setting the bundle inputs carry, so
-  # that flipping it rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1).
+  # data model bundle (see Hologram.Compiler.data_model_bundle/3), the dev tools always, and the
+  # scheduler when pausable execution is on (see Hologram.pausable_execution?/0), a setting the bundle
+  # inputs carry, so that flipping it rebuilds every bundle (see
+  # Hologram.Compiler.build_bundle_inputs/1).
   defp runtime_subsystems(entity_types) do
     data_layer = if entity_types == [], do: [], else: [:data_layer]
     scheduler = if Hologram.pausable_execution?(), do: [:scheduler], else: []
 
-    data_layer ++ scheduler
+    data_layer ++ [:dev_tools] ++ scheduler
   end
 
   defp compiler_enabled? do

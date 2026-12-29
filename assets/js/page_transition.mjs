@@ -6,6 +6,7 @@ import Debouncer from "./debouncer.mjs";
 import Deserializer from "./deserializer.mjs";
 import ElementRefRegistry from "./element_ref_registry.mjs";
 import EventListenerRegistry from "./event_listener_registry.mjs";
+import Hologram from "./hologram.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageCode from "./page_code.mjs";
@@ -14,7 +15,6 @@ import PageMount from "./page_mount.mjs";
 import PageRender from "./page_render.mjs";
 import PageUser from "./page_user.mjs";
 import Renderer from "./renderer.mjs";
-import ServerErrorOverlay from "./server_error_overlay.mjs";
 import Throttler from "./throttler.mjs";
 
 // Takes the page being left down and puts the next one on screen before its code is in.
@@ -115,7 +115,7 @@ export default class PageTransition {
     const isPageModuleRegistered = PageCode.isPageModuleRegistered(pageModule);
 
     // Whether or not the tab holds the page's code, a live reload of it before the mount reloads
-    // the tab (see LiveReload.handleReload()).
+    // the tab (see DevTools.handleReload()).
     $.beginLoading(pageModule);
     $.isPageOnItsWay = true;
 
@@ -178,7 +178,7 @@ export default class PageTransition {
 
     // The overlay belongs to the page being left. Taken down before the patch, since taking it down
     // gives the body back the scrolling that page had, and the patch may set the destination's.
-    ServerErrorOverlay.hide();
+    Hologram.devTools?.hideServerError();
 
     PageRender.patch(newVirtualDocument);
 

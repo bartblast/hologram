@@ -2199,6 +2199,14 @@ defmodule Hologram.CompilerTest do
                  Time
                ]
              },
+             dev_tools: %{
+               class: "DevTools",
+               file: "dev_tools.mjs",
+               handle: "devTools",
+               owner: "Hologram",
+               ported_modules: [],
+               struct_modules: []
+             },
              scheduler: %{
                class: "Scheduler",
                file: "erts/scheduler.mjs",
@@ -9358,6 +9366,24 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(js, "\n\nHologram.dataLayer = DataLayer;\n\nHologram.run();\n\n")
     end
 
+    test "imports the dev tools and hands them to the runtime when the build ships them" do
+      js =
+        []
+        |> build_runtime_js(PLT.start(), @mfa_sets, [],
+          erlang_info_plt: PLT.start(),
+          js_dir: @js_dir,
+          subsystems: [:data_layer, :dev_tools, :scheduler]
+        )
+        |> normalize_newlines()
+
+      assert String.contains?(js, ~s'\nimport DevTools from "#{@js_dir}/dev_tools.mjs";\n')
+
+      assert String.contains?(
+               js,
+               "\n\nHologram.dataLayer = DataLayer;\nHologram.devTools = DevTools;\nERTS.scheduler = Scheduler;\n\nHologram.run();\n\n"
+             )
+    end
+
     test "imports the scheduler and hands it to the runtime when the build ships it" do
       js =
         []
@@ -9407,6 +9433,7 @@ defmodule Hologram.CompilerTest do
       assert String.starts_with?(js, expected_imports)
 
       refute String.contains?(js, "Hologram.dataLayer")
+      refute String.contains?(js, "Hologram.devTools")
       refute String.contains?(js, "Scheduler")
     end
 

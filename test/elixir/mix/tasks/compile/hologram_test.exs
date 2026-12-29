@@ -7618,7 +7618,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "keeps the optional subsystems the runtime bundle was built with", %{opts: opts} do
       run(opts)
 
-      assert cache_state().runtime.subsystems == [:data_layer]
+      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools]
     end
 
     # The test build declares entity types, so its runtime carries the data layer: the bundle's
@@ -7633,6 +7633,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
         |> Map.fetch!("sources")
 
       assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/data_layer.mjs"))
+    end
+
+    test "bundles the dev tools into the runtime", %{opts: opts} do
+      run(opts)
+
+      sources =
+        cache_state().runtime.bundle_info.static_source_map_path
+        |> File.read!()
+        |> Jason.decode!()
+        |> Map.fetch!("sources")
+
+      assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/dev_tools.mjs"))
     end
 
     test "bundles no scheduler into the runtime when pausable execution is off", %{opts: opts} do
@@ -7654,7 +7666,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run_building(opts, [])
 
-      assert cache_state().runtime.subsystems == [:data_layer, :scheduler]
+      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
 
       sources =
         cache_state().runtime.bundle_info.static_source_map_path
@@ -7781,7 +7793,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) ==
                @num_pages + 1 + num_chunk_bundles()
 
-      assert cache_state().runtime.subsystems == [:data_layer, :scheduler]
+      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
       test_runtime_bundle(opts)
     end
 
@@ -7798,7 +7810,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(Keyword.put(opts, :bundles_built, record_built))
 
       assert recorded_built.() == [[:runtime]]
-      assert cache_state().runtime.subsystems == [:data_layer]
+      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools]
       test_runtime_bundle(opts)
     end
 

@@ -129,10 +129,10 @@ defmodule Hologram.Compiler do
   # the js dir, its class, the handle the runtime reads it through, the class that owns the handle,
   # the Elixir modules whose manually ported functions it defines and the struct types it builds
   # itself (see @runtime_struct_modules). The handle is a public static of its owner, null when the
-  # module is not shipped: the runtime calls the data layer's through `?.` and gets the scheduler's
-  # from Interpreter.scheduler(), which throws when it is null. The bundler only follows imports, so
-  # a module no other runtime module imports is left out of a bundle whose entry file does not import
-  # it either.
+  # module is not shipped: the runtime calls the data layer's and the dev tools' through `?.` and gets
+  # the scheduler's from Interpreter.scheduler(), which throws when it is null. The bundler only
+  # follows imports, so a module no other runtime module imports is left out of a bundle whose entry
+  # file does not import it either.
   @optional_runtime_subsystems [
     data_layer: %{
       class: "DataLayer",
@@ -158,6 +158,14 @@ defmodule Hologram.Compiler do
         Hologram.WriteError,
         Time
       ]
+    },
+    dev_tools: %{
+      class: "DevTools",
+      file: "dev_tools.mjs",
+      handle: "devTools",
+      owner: "Hologram",
+      ported_modules: [],
+      struct_modules: []
     },
     scheduler: %{
       class: "Scheduler",
