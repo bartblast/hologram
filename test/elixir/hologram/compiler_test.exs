@@ -277,6 +277,32 @@ defmodule Hologram.CompilerTest do
     Jason.decode!(model)
   end
 
+  # What build_chunk_reach!/4 returns for a page that calls a protocol, with the graph and the IR PLT
+  # it filled.
+  defp build_protocol_chunk_reach(module_info_plt) do
+    page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+    protocol = Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
+
+    call_graph =
+      CallGraph.start(
+        erlang_info_plt: PLT.start(),
+        erlang_js_dir: @erlang_js_dir,
+        module_info_plt: module_info_plt
+      )
+
+    ir_plt = build_missing_ir!(PLT.start(), [page, protocol])
+    build_graph_modules!(call_graph, ir_plt, [page, protocol])
+
+    # The page's client code calls the protocol, and no code names the struct it is implemented for.
+    CallGraph.add_edge(call_graph, {page, :action, 3}, {protocol, :my_fun, 1})
+
+    %{
+      call_graph: call_graph,
+      ir_plt: ir_plt,
+      result: build_chunk_reach!(call_graph, ir_plt, [page], [])
+    }
+  end
+
   # Bundles an entry file that runs the given JavaScript, in a tmp dir of the given name, with a
   # js dir of its own, and returns the inputs the bundle recorded. Each file written through
   # write_js_input/3 gets an mtime in the past, so that none counts as written during the bundling.
@@ -964,17 +990,44 @@ defmodule Hologram.CompilerTest do
     # the compile puts them before it derives the constants.
     Derived.put_definitions(derived_definitions)
 
+    page_modules = Reflection.list_pages()
+
     # Derived once for all the tests that only read them, since deriving them for every page is slow.
     sync_constants =
-      derive_sync_constants(Reflection.list_pages(), call_graph, module_info_plt, [])
+      derive_sync_constants(page_modules, call_graph, module_info_plt, [])
+
+    runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
+
+    # The graphs and the lists below are built once too, for the tests that only read them. A test
+    # that changes a graph clones it first.
+    call_graph_without_runtime_mfas =
+      call_graph
+      |> CallGraph.clone()
+      |> CallGraph.remove_runtime_mfas!(runtime_mfas)
+
+    # Without the ported MFAs too, like the graph a build lists its pages on. With them, a page
+    # reaches the code its ports stand for, thousands of functions no build renders.
+    call_graph_without_ported_mfas =
+      call_graph
+      |> CallGraph.clone()
+      |> CallGraph.remove_manually_ported_mfas()
+      |> CallGraph.remove_runtime_mfas!(runtime_mfas)
 
     [
+      bundle_call_graph: build_bundle_call_graph!(ir_plt),
       call_graph: call_graph,
+      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
+      chunk_reach: build_protocol_chunk_reach(module_info_plt),
       derived_definitions: derived_definitions,
       erlang_info_plt: call_graph.erlang_info_plt,
       ir_plt: ir_plt,
+      mfas_by_page_with_ported:
+        list_page_mfa_lists(page_modules, call_graph_without_runtime_mfas),
+      mfas_by_page_without_ported:
+        list_page_mfa_lists(page_modules, call_graph_without_ported_mfas),
       module_info_plt: module_info_plt,
-      runtime_mfas: CallGraph.list_runtime_mfas(call_graph),
+      page_modules: page_modules,
+      runtime_mfas: runtime_mfas,
       sync_constants: sync_constants
     ]
   end
@@ -1190,12 +1243,10 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "build_page_js/4" do
-    setup %{call_graph: call_graph, runtime_mfas: runtime_mfas} do
-      call_graph_without_runtime_mfas =
-        call_graph
-        |> CallGraph.clone()
-        |> CallGraph.remove_runtime_mfas!(runtime_mfas)
-
+    setup %{
+      call_graph: call_graph,
+      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas
+    } do
       [
         analyses: PLT.start(),
         graph: CallGraph.get_graph(call_graph_without_runtime_mfas),
@@ -1655,15 +1706,14 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "build_bundle_call_graph!/2" do
-    test "adds non-discoverable edges", %{ir_plt: ir_plt} do
-      call_graph = build_bundle_call_graph!(ir_plt)
-
+    test "adds non-discoverable edges", %{bundle_call_graph: call_graph} do
       assert CallGraph.has_edge?(call_graph, {:binary, :match, 2}, {:binary, :match, 3})
       assert CallGraph.has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
-    test "builds the Elixir and Erlang modules the runtime reaches", %{ir_plt: ir_plt} do
-      call_graph = build_bundle_call_graph!(ir_plt)
+    test "builds the Elixir and Erlang modules the runtime reaches", %{
+      bundle_call_graph: call_graph
+    } do
       erlang_info_plt = call_graph.erlang_info_plt
 
       assert PLT.member?(erlang_info_plt, Enum)
@@ -1680,25 +1730,18 @@ defmodule Hologram.CompilerTest do
       assert {:reverse, 2} in PLT.get!(erlang_info_plt, :lists).skipped
     end
 
-    test "walks from the broadcast callers", %{ir_plt: ir_plt} do
+    test "walks from the broadcast callers", %{bundle_call_graph: call_graph} do
       broadcast_caller = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module6
-
-      reached_vertices =
-        ir_plt
-        |> build_bundle_call_graph!()
-        |> reached_vertices()
+      reached_vertices = reached_vertices(call_graph)
 
       assert {broadcast_caller, :notify, 0} in reached_vertices
     end
 
-    test "walks from the given pages", %{ir_plt: ir_plt} do
+    test "walks from the given pages", %{bundle_call_graph: call_graph, ir_plt: ir_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
       vertex = {page, :template, 0}
 
-      reached_vertices =
-        ir_plt
-        |> build_bundle_call_graph!()
-        |> reached_vertices()
+      reached_vertices = reached_vertices(call_graph)
 
       page_reached_vertices =
         ir_plt
@@ -1709,9 +1752,7 @@ defmodule Hologram.CompilerTest do
       assert vertex in page_reached_vertices
     end
 
-    test "builds no module that is not reached", %{ir_plt: ir_plt} do
-      call_graph = build_bundle_call_graph!(ir_plt)
-
+    test "builds no module that is not reached", %{bundle_call_graph: call_graph} do
       refute CallGraph.has_vertex?(call_graph, {Compiler, :build_graph_modules!, 3})
       refute PLT.member?(call_graph.erlang_info_plt, Compiler)
     end
@@ -1750,9 +1791,8 @@ defmodule Hologram.CompilerTest do
       assert CallGraph.has_vertex?(call_graph, {Jason, :encode, 1})
     end
 
-    test "builds a broadcast caller from its BEAM file", %{ir_plt: ir_plt} do
+    test "builds a broadcast caller from its BEAM file", %{bundle_call_graph: call_graph} do
       broadcast_caller = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module6
-      call_graph = build_bundle_call_graph!(ir_plt)
 
       assert {broadcast_caller, :notify, 0} in reached_vertices(call_graph)
       assert PLT.member?(call_graph.erlang_info_plt, broadcast_caller)
@@ -6774,28 +6814,8 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "build_chunk_reach!/4" do
-    setup %{module_info_plt: module_info_plt} do
-      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
-      protocol = Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
-
-      call_graph =
-        CallGraph.start(
-          erlang_info_plt: PLT.start(),
-          erlang_js_dir: @erlang_js_dir,
-          module_info_plt: module_info_plt
-        )
-
-      ir_plt = build_missing_ir!(PLT.start(), [page, protocol])
-      build_graph_modules!(call_graph, ir_plt, [page, protocol])
-
-      # The page's client code calls the protocol, and no code names the struct it is implemented for.
-      CallGraph.add_edge(call_graph, {page, :action, 3}, {protocol, :my_fun, 1})
-
-      [
-        call_graph: call_graph,
-        ir_plt: ir_plt,
-        result: build_chunk_reach!(call_graph, ir_plt, [page], [])
-      ]
+    setup %{chunk_reach: chunk_reach} do
+      chunk_reach
     end
 
     test "builds the IR and the vertices of an implementation for a struct type no code names",
@@ -11510,31 +11530,17 @@ defmodule Hologram.CompilerTest do
 
   describe "create_page_entry_files/5" do
     setup %{
-      call_graph: call_graph,
       erlang_info_plt: erlang_info_plt,
-      module_info_plt: module_info_plt,
-      runtime_mfas: runtime_mfas
+      mfas_by_page_without_ported: mfas_by_page,
+      module_info_plt: module_info_plt
     } do
-      page_modules = Reflection.list_pages()
-
-      # Without the ported MFAs too, like the graph a build lists its pages on. With them, a page
-      # reaches the code its ports stand for, thousands of functions no build renders.
-      call_graph_without_runtime_mfas =
-        call_graph
-        |> CallGraph.clone()
-        |> CallGraph.remove_manually_ported_mfas()
-        |> CallGraph.remove_runtime_mfas!(runtime_mfas)
-
-      mfas_by_page = list_page_mfa_lists(page_modules, call_graph_without_runtime_mfas)
-
       [
         mfas_by_page: mfas_by_page,
         opts: [
           erlang_info_plt: erlang_info_plt,
           js_dir: @js_dir,
           module_info_plt: module_info_plt
-        ],
-        page_modules: page_modules
+        ]
       ]
     end
 
@@ -14473,18 +14479,6 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "list_bundle_reach_by_page/3" do
-    setup %{call_graph: call_graph, runtime_mfas: runtime_mfas} do
-      call_graph_without_runtime_mfas =
-        call_graph
-        |> CallGraph.clone()
-        |> CallGraph.remove_runtime_mfas!(runtime_mfas)
-
-      [
-        call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
-        page_modules: Reflection.list_pages()
-      ]
-    end
-
     test "lists what each page reaches", %{
       call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
       page_modules: page_modules
@@ -14616,19 +14610,6 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "list_bundle_reach_by_page/5" do
-    setup %{call_graph: call_graph, runtime_mfas: runtime_mfas} do
-      call_graph_without_runtime_mfas =
-        call_graph
-        |> CallGraph.clone()
-        |> CallGraph.remove_runtime_mfas!(runtime_mfas)
-
-      [
-        call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
-        module_info_plt: CallGraph.module_info_plt(call_graph_without_runtime_mfas),
-        page_modules: Reflection.list_pages()
-      ]
-    end
-
     test "lists what each page reaches through the graph reader", %{
       call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
       module_info_plt: module_info_plt,
@@ -16207,16 +16188,7 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "partition_pages_to_rebuild/3" do
-    setup %{call_graph: call_graph, runtime_mfas: runtime_mfas} do
-      call_graph_without_runtime_mfas =
-        call_graph
-        |> CallGraph.clone()
-        |> CallGraph.remove_runtime_mfas!(runtime_mfas)
-
-      page_modules = Reflection.list_pages()
-
-      mfas_by_page = list_page_mfa_lists(page_modules, call_graph_without_runtime_mfas)
-
+    setup %{mfas_by_page_with_ported: mfas_by_page} do
       test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "partition_pages_to_rebuild_3"])
       clean_dir(test_tmp_dir)
       bundle_path = Path.join(test_tmp_dir, "page-kept.js")
@@ -16249,10 +16221,8 @@ defmodule Hologram.CompilerTest do
       end)
 
       [
-        call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
         mfas_by_page: mfas_by_page,
         page_mfas_plt: page_mfas_plt,
-        page_modules: page_modules,
         pages_plt: pages_plt,
         static_dir: static_dir
       ]
