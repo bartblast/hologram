@@ -39,9 +39,9 @@ export default class UiEvents {
   // check, preventDefault, stopPropagation, and reading the event payload (the browser nulls
   // currentTarget once dispatch returns) - run synchronously here. Callers invoke the returned
   // dispatch immediately, or hand it to the debouncer so that only the dispatch is deferred
-  // while preventDefault still takes effect on every event. While a click is held, the returned
-  // dispatch only puts the action or command on the list that waits for the release (see
-  // ClickHold.hold).
+  // while preventDefault still takes effect on every event. During a hold, which a click or a
+  // submit event starts, the returned dispatch only puts the action or command on the list that
+  // waits for the release (see ClickHold).
   static handle(
     event,
     eventType,
@@ -93,7 +93,7 @@ export default class UiEvents {
     const eventTarget = event.target;
 
     // The dispatch below can run later than the event that caused it - a debounce, a throttle or a
-    // click (see ClickHold.hold) holds it, and a navigation can start in between - so the page the
+    // hold (see ClickHold) delays it, and a navigation can start in between - so the page the
     // user acted on is recorded now, while it is still the page on screen, and so is the logged-in
     // user it was acting as.
     const context = {
@@ -255,7 +255,7 @@ export default class UiEvents {
         );
 
         // Enqueuing directly keeps an undelayed dispatch synchronous on a stable page, unless a
-        // click holds it - an idle queue runs it at once - which is what lets a raising action
+        // hold delays it - an idle queue runs it at once - which is what lets a raising action
         // reach the "error" event the feature tests read.
         if (delay.value === 0n) {
           return ActionScheduler.enqueue(dispatch, epoch, actorKeyChanges);

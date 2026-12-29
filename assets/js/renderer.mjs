@@ -1373,13 +1373,17 @@ export default class Renderer {
   // modifiers, dispatches through UiEvents.handle, and runs the dispatch under the binding's
   // debounce/throttle window. slotKey scopes that window within getThrottleTarget(event) - the
   // object whose timers the window lives on. A DOM event reads its currentTarget there (the default);
-  // a ResizeObserverEntry has none, so the observer path passes a getter reading the entry's target.
+  // a ResizeObserverEntry has none, so the observer path passes a getter reading the entry's target,
+  // and click_outside listens on the document, so it passes one reading the bound element. holdsClick
+  // makes a dispatch that runs during the event, a click, hold what else the click dispatches (see
+  // ClickHold.hold). Only click_outside sets it.
   static #buildEventHandler(
     attrDom,
     slotKey,
     effectiveDomEventName,
     defaultTarget,
     getThrottleTarget = (event) => event.currentTarget,
+    holdsClick = false,
   ) {
     const modifiersDom = attrDom.data[2];
     const allowDefault = $.#allowDefaultFromModifiers(modifiersDom);
@@ -1414,8 +1418,8 @@ export default class Renderer {
 
       // The throttle target is read synchronously here - a DOM event nulls its currentTarget after
       // dispatch. Debounce and throttle are mutually exclusive (enforced at compile time), so at
-      // most one applies. It doubles as the once key: the bound element for DOM and window/document,
-      // the observed element or reach container for the observer transports.
+      // most one applies. It doubles as the once key: the bound element for DOM, click_outside and
+      // window/document, the observed element or reach container for the observer transports.
       const throttleTarget = getThrottleTarget(event);
 
       // A spent once binding has already run preventDefault / stop_propagation above, so it only
@@ -1424,15 +1428,38 @@ export default class Renderer {
         return;
       }
 
-      // Mark fired when the dispatch actually runs, not when the event arrives, so once is spent on
-      // the real fire: a debounce coalesces the burst into one trailing fire that spends it, and a
-      // throttle leading edge spends it before the next event so the trailing edge never fires.
-      const finalDispatch = once
-        ? () => {
-            Once.markFired(throttleTarget, slotKey);
-            dispatch();
-          }
-        : dispatch;
+      // A click on a label comes with a second click on its input. The check comes before the
+      // throttle, which would keep the second click for its trailing edge.
+      if (holdsClick && ClickHold.hasDispatched(throttleTarget, slotKey)) {
+        return;
+      }
+
+      // Whether the dispatch has been handed on, so that one that runs now comes from a timer or a
+      // flush.
+      let isRouted = false;
+
+      const finalDispatch = () => {
+        // Mark fired when the dispatch actually runs, not when the event arrives, so once is spent
+        // on the real fire: a debounce coalesces the burst into one trailing fire that spends it,
+        // and a throttle leading edge spends it before the next event so the trailing edge never
+        // fires.
+        if (once) {
+          Once.markFired(throttleTarget, slotKey);
+        }
+
+        // The click hasn't reached its target yet, and the action's render can remove the target,
+        // so the dispatch waits until the click is over. One that runs from a timer has no click to
+        // wait for, and a hold would only delay it and what else is dispatched then. One that a
+        // submit flushes waits until the form's fields are read, since the render can remove them.
+        if (holdsClick && !isRouted) {
+          ClickHold.hold(event, throttleTarget, slotKey);
+          dispatch();
+        } else if (holdsClick && ClickHold.isFlushingForm()) {
+          ClickHold.dispatchPastSubmit(event, dispatch);
+        } else {
+          dispatch();
+        }
+      };
 
       if (debounceMs !== null) {
         Debouncer.run(throttleTarget, slotKey, debounceMs, finalDispatch);
@@ -1441,6 +1468,8 @@ export default class Renderer {
       } else {
         finalDispatch();
       }
+
+      isRouted = true;
     };
   }
 
@@ -1530,53 +1559,33 @@ export default class Renderer {
 
   // Records each $click_outside attribute on the element as a document-level "click" binding: it
   // listens on the document (the dismissing click lands on another element) and dispatches only when
-  // the click target is outside the bound element's subtree. The element is read from the vnode's
-  // live `.elm` at dispatch - Snabbdom sets it during patch, and the binding is only reconciled into
-  // a real listener after that. The Hologram event type is the synthetic "click_outside" - the DSL
-  // name unchanged, deliberately not run through #normalizeEventName, since there is no DOM event to
-  // map to. A once modifier keys on the bound element (re-arming when it is re-created) and stays
-  // inert until then, like a DOM-element once binding - click_outside does not go through
-  // #buildEventHandler, so its once is wired here rather than inheriting the shared dispatch path.
+  // the click target is outside the bound element's subtree, so an inside click runs no modifier
+  // either, not even prevent_default. The element is read from the vnode's live `.elm` at dispatch -
+  // Snabbdom sets it during patch, and the binding is only reconciled into a real listener after
+  // that. The Hologram event type is the synthetic "click_outside" - the DSL name unchanged,
+  // deliberately not run through #normalizeEventName, since there is no DOM event to map to.
+  //
+  // The handler keys its once state and its debounce/throttle window on the bound element, as
+  // the event's currentTarget is the document. So a once binding re-arms when the element is
+  // re-created and stays inert until then, like a DOM-element once binding.
   static #collectClickOutsideBindings(attrsDom, elementVnode, defaultTarget) {
     attrsDom.data.forEach((attrDom, attrIndex) => {
       if ($.#eventAttributeName(attrDom) !== "$click_outside") {
         return;
       }
 
-      const dispatchSpecDom = attrDom.data[1];
-      const once = $.#onceFromModifiers(attrDom.data[2]);
+      const dispatchOutsideClick = $.#buildEventHandler(
+        attrDom,
+        attrIndex,
+        "click_outside",
+        defaultTarget,
+        () => elementVnode.elm,
+        true,
+      );
 
       const handler = (event) => {
-        if (elementVnode.elm.contains(event.target)) {
-          return;
-        }
-
-        const dispatch = UiEvents.handle(
-          event,
-          "click_outside",
-          dispatchSpecDom,
-          defaultTarget,
-        );
-
-        if (dispatch === null) {
-          return;
-        }
-
-        // once keys on the bound element and its attribute index, so it re-arms only when the
-        // element is re-created (a new node, a fresh fired-state) and stays spent across re-renders.
-        if (once && Once.hasFired(elementVnode.elm, attrIndex)) {
-          return;
-        }
-
-        if (once) {
-          Once.markFired(elementVnode.elm, attrIndex);
-        }
-
-        // The click hasn't reached its target yet, and the action's render can remove the target, so
-        // the dispatch waits until the click is over, and is made once by then (see
-        // ClickHold.hold).
-        if (ClickHold.hold(event, elementVnode.elm, attrIndex)) {
-          dispatch();
+        if (!elementVnode.elm.contains(event.target)) {
+          dispatchOutsideClick(event);
         }
       };
 
