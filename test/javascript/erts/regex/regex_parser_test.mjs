@@ -6,6 +6,10 @@ import {
   defineRuntimeGlobals,
 } from "../../support/helpers.mjs";
 
+import {buildRegexUnicode, NEW_LETTER} from "../../support/regex_unicode.mjs";
+
+import ERTS from "../../../../assets/js/erts.mjs";
+import HologramRuntimeError from "../../../../assets/js/errors/runtime_error.mjs";
 import {walkAst} from "../../../../assets/js/erts/regex/regex_analyzer.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
@@ -3855,6 +3859,65 @@ describe("RegexParser", () => {
         );
       });
 
+      describe("group names with characters the browser gets wrong", () => {
+        const defaultData = ERTS.regexUnicode;
+
+        beforeEach(() => {
+          ERTS.regexUnicode = buildRegexUnicode([
+            // The server takes é for no letter here, and ² for a digit
+            [0xb2, 0xb2, ["N", "Nd"]],
+            [0xe9, 0xe9, []],
+            NEW_LETTER,
+          ]);
+        });
+
+        afterEach(() => {
+          ERTS.regexUnicode = defaultData;
+        });
+
+        it("parses the server's letters and digits", () => {
+          assert.deepEqual(
+            RegexParser.parse("(?<\u088f²>x)", {unicode: true}),
+            grp(1, lit("x"), "\u088f²"),
+          );
+        });
+
+        it("raises on a letter that the server doesn't take", () => {
+          assertRegexParseError("(?<é>x)", "subpattern name expected", 3, {
+            unicode: true,
+          });
+        });
+
+        it("raises on the server's digit at the start", () => {
+          assertRegexParseError(
+            "(?<²a>x)",
+            "subpattern name must start with a non-digit",
+            4,
+            {unicode: true},
+          );
+        });
+
+        it("raises without the data", () => {
+          ERTS.regexUnicode = null;
+
+          assert.throws(
+            () => RegexParser.parse("(?<é>x)", {unicode: true}),
+            HologramRuntimeError,
+            "The Unicode data of \\p{Nd} is not loaded",
+          );
+        });
+
+        it("raises without the data of a property in a repeat", () => {
+          ERTS.regexUnicode = null;
+
+          assert.throws(
+            () => RegexParser.parse("\\C\\p{L}*a", {unicode: true}),
+            HologramRuntimeError,
+            "The Unicode data of \\p{L} is not loaded",
+          );
+        });
+      });
+
       it("parses supplementary letter in group name in unicode mode", () => {
         assert.deepEqual(
           RegexParser.parse("(?<\u{1d400}>a)", {unicode: true}),
@@ -5870,7 +5933,7 @@ describe("RegexParser", () => {
       it("parses script property", () => {
         assert.deepEqual(RegexParser.parse("\\p{Greek}"), {
           type: "unicodeProperty",
-          name: "Greek",
+          name: "scx=Grek",
           negated: false,
         });
       });
@@ -5878,8 +5941,47 @@ describe("RegexParser", () => {
       it("parses name=value property", () => {
         assert.deepEqual(RegexParser.parse("\\p{sc=Greek}"), {
           type: "unicodeProperty",
-          name: "sc=Greek",
+          name: "sc=Grek",
           negated: false,
+        });
+      });
+
+      it("gives each spelling of a property the same name", () => {
+        const cases = [
+          ["\\p{greek}", "scx=Grek"],
+          ["\\p{Script=Grek}", "sc=Grek"],
+          ["\\p{L&}", "LC"],
+          ["\\p{bc=AL}", "bidiAL"],
+          ["\\p{White_Space}", "space"],
+          ["\\pl", "L"],
+        ];
+
+        for (const [source, name] of cases) {
+          assert.deepEqual(RegexParser.parse(source), {
+            type: "unicodeProperty",
+            name: name,
+            negated: false,
+          });
+        }
+      });
+
+      it("skips whitespace, hyphens and underscores before the caret", () => {
+        for (const source of ["\\p{ ^Lu}", "\\p{_^-Lu}", "\\p{\t^ Lu}"]) {
+          assert.deepEqual(RegexParser.parse(source), {
+            type: "unicodeProperty",
+            name: "Lu",
+            negated: true,
+          });
+        }
+      });
+
+      it("doesn't count the skipped characters in the length of a name", () => {
+        const source = "\\p{^" + "-".repeat(60) + "Lu" + " ".repeat(60) + "}";
+
+        assert.deepEqual(RegexParser.parse(source), {
+          type: "unicodeProperty",
+          name: "Lu",
+          negated: true,
         });
       });
 
@@ -5938,6 +6040,53 @@ describe("RegexParser", () => {
           "\\p{Zz}",
           "unknown property after \\P or \\p",
           6,
+        );
+      });
+
+      it("raises on unknown property with a longer name", () => {
+        const cases = [
+          ["\\p{Letter}", 10],
+          ["\\p{gc=Lu}", 9],
+          ["\\p{sc=}", 7],
+          ["\\p{^}", 5],
+          ["\\p{^^Lu}", 8],
+          ["\\p{sc=^Grek}", 12],
+          ["\\p{L.u}", 7],
+          ["\\p{" + "a".repeat(48) + "}", 52],
+        ];
+
+        for (const [source, position] of cases) {
+          assertRegexParseError(
+            source,
+            "unknown property after \\P or \\p",
+            position,
+          );
+        }
+      });
+
+      it("raises on a character that no property name can have", () => {
+        const cases = [
+          ["\\p{L{}", 5],
+          ["\\p{L%u}", 5],
+          ["\\p{Lé}", 5],
+          ["\\p{L\u00a0}", 5],
+          ["\\p{😀}", 5],
+        ];
+
+        for (const [source, position] of cases) {
+          assertRegexParseError(
+            source,
+            "malformed \\P or \\p sequence",
+            position,
+          );
+        }
+      });
+
+      it("raises on a property name that is too long", () => {
+        assertRegexParseError(
+          "\\p{^ " + "a".repeat(49) + "}",
+          "malformed \\P or \\p sequence",
+          54,
         );
       });
 

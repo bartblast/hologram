@@ -3,6 +3,21 @@ defmodule Hologram.RegexTest do
 
   import Hologram.Regex
 
+  describe "parse/2" do
+    test "gives the parsed regex" do
+      assert parse("\\p{Lu}", [:unicode]) == {:ok, {:unicode_property, "Lu", false}}
+    end
+
+    test "returns :error when the parser doesn't handle a construct" do
+      assert parse("a(?C1)b", []) == :error
+    end
+
+    test "returns :error for a regex that doesn't compile" do
+      assert parse("(", []) == :error
+      assert parse(:bad, []) == :error
+    end
+  end
+
   describe "to_client_pattern/1" do
     test "puts the parsed regex in place of the server's code" do
       options = [:export, :unicode]

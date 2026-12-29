@@ -3,6 +3,7 @@ defmodule Hologram.Compiler.RegexUnicodeTest do
   import Hologram.Compiler.RegexUnicode
 
   alias Hologram.Commons.TaskUtils
+  alias Hologram.Compiler.RegexUnicode.Names
 
   # The first 0x3001 code points, the ones around the surrogates and some astral ones: cased
   # letters, an emoji, an ideograph, a tag and the last code point.
@@ -41,6 +42,13 @@ defmodule Hologram.Compiler.RegexUnicodeTest do
       :match -> true
       :nomatch -> false
     end
+  end
+
+  # The names in the literal, without the prefixes
+  defp literal_spellings do
+    ~r/(?:names|scripts):"([^"]*)"/
+    |> Regex.scan(names_literal(), capture: :all_but_first)
+    |> Enum.flat_map(fn [properties] -> String.split(properties, [" ", "/"]) end)
   end
 
   defp match_within_block?(block) do
@@ -279,6 +287,159 @@ defmodule Hologram.Compiler.RegexUnicodeTest do
 
   test "build/0, version", %{data: data} do
     assert data.version == :re.version()
+  end
+
+  # Any changes to the canonical_name/1 tests should be mirrored in
+  # test/javascript/erts/regex/regex_property_names_test.mjs
+  describe "canonical_name/1" do
+    test "returns the first spelling of a property" do
+      assert canonical_name("Lu") == {:ok, "Lu"}
+      assert canonical_name("L&") == {:ok, "LC"}
+      assert canonical_name("LC") == {:ok, "LC"}
+      assert canonical_name("Any") == {:ok, "Any"}
+      assert canonical_name("Xan") == {:ok, "Xan"}
+      assert canonical_name("Alphabetic") == {:ok, "Alpha"}
+      assert canonical_name("White_Space") == {:ok, "space"}
+    end
+
+    test "ignores case, whitespace, hyphens and underscores" do
+      assert canonical_name("lU") == {:ok, "Lu"}
+      assert canonical_name(" \t\n\v\f\rL-_u ") == {:ok, "Lu"}
+      assert canonical_name("ascii hex-digit") == {:ok, "AHex"}
+      assert canonical_name("SCRIPT extensions = gr_eek") == {:ok, "scx=Grek"}
+    end
+
+    test "takes a bare script for its extensions" do
+      assert canonical_name("Greek") == {:ok, "scx=Grek"}
+      assert canonical_name("grek") == {:ok, "scx=Grek"}
+      assert canonical_name("Common") == {:ok, "scx=Zyyy"}
+      assert canonical_name("Qaai") == {:ok, "scx=Zinh"}
+    end
+
+    test "takes a prefix with either separator" do
+      assert canonical_name("sc=Greek") == {:ok, "sc=Grek"}
+      assert canonical_name("Script:Grek") == {:ok, "sc=Grek"}
+      assert canonical_name("scx=Greek") == {:ok, "scx=Grek"}
+      assert canonical_name("Script_Extensions:Greek") == {:ok, "scx=Grek"}
+      assert canonical_name("bc=AL") == {:ok, "bidiAL"}
+      assert canonical_name("Bidi_Class:al") == {:ok, "bidiAL"}
+      assert canonical_name("bidi_AL") == {:ok, "bidiAL"}
+    end
+
+    # PCRE2 looks up the value with "bidi" before it, among all the names
+    test "takes the binary bidi properties for bidi classes" do
+      assert canonical_name("bc=C") == {:ok, "Bidi_C"}
+      assert canonical_name("bc=Mirrored") == {:ok, "Bidi_M"}
+    end
+
+    test "returns :error for a name PCRE2 refuses" do
+      for spelling <- [
+            "",
+            "Foo",
+            "Letter",
+            "gc=Lu",
+            "sc=",
+            "=Lu",
+            "sc=Lu",
+            "sc=Any",
+            "sc=Grek=",
+            "bc=bidiAL",
+            "bidic=AL",
+            "bc=Greek",
+            "L.u"
+          ] do
+        refute compiles?(spelling)
+        assert canonical_name(spelling) == :error
+      end
+    end
+
+    test "gives every spelling the name of a property with the same code points" do
+      spellings =
+        for name <- literal_spellings(),
+            prefix <- ["", "sc=", "scx=", "bc="],
+            compiles?(prefix <> name),
+            do: prefix <> name
+
+      different =
+        spellings
+        |> TaskUtils.map_concurrently(fn spelling ->
+          {:ok, name} = canonical_name(spelling)
+          {spelling, sample_set(spelling) == sample_set(name)}
+        end)
+        |> Enum.reject(fn {_spelling, same?} -> same? end)
+
+      assert different == []
+    end
+  end
+
+  test "bidi_class_names/0", %{data: data} do
+    keys = MapSet.new(bidi_class_names(), &String.downcase/1)
+
+    assert keys == MapSet.new(data.groups.bidi_classes.names, fn {key, _index} -> key end)
+  end
+
+  describe "data_names/1" do
+    test "gives a property with data of its own as it is" do
+      assert data_names("Nd") == ["Nd"]
+      assert data_names("scx=Grek") == ["scx=Grek"]
+      assert data_names("bidiL") == ["bidiL"]
+    end
+
+    test "gives the caseless class with each class it replaces" do
+      assert data_names("Ll") == ["LC", "Ll"]
+      assert data_names("Lt") == ["LC", "Lt"]
+      assert data_names("Lu") == ["LC", "Lu"]
+    end
+
+    test "gives the properties PCRE2's own ones are made of" do
+      assert data_names("Any") == []
+      assert data_names("Xan") == ["L", "N"]
+      assert data_names("Xps") == ["space"]
+      assert data_names("Xsp") == ["space"]
+      assert data_names("Xuc") == []
+      assert data_names("Xwd") == ["L", "Mn", "N", "Pc"]
+    end
+
+    test "gives only names with data" do
+      names = property_names() ++ bidi_class_names()
+
+      for name <- names ++ ~w(Any Xan Xps Xsp Xuc Xwd),
+          do: assert(data_names(name) -- names == [])
+    end
+  end
+
+  describe "names_literal/0" do
+    test "has the names by their first spellings and the prefixes" do
+      literal = names_literal()
+
+      assert literal =~ ~r/^\{names:"C Cc [^"]*",prefixes:\{[^}]*\},scripts:"[^"]*"\}$/
+      assert literal =~ " LC/L& "
+      assert literal =~ " Alpha/Alphabetic "
+      assert literal =~ " Grek/Greek "
+
+      assert literal =~
+               ~s'prefixes:{bc:"bidi",bidiclass:"bidi",sc:"sc=",script:"sc=",scriptextensions:"scx=",scx:"scx="}'
+    end
+
+    test "has only the spellings :re takes, each of a different property" do
+      spellings = literal_spellings()
+
+      assert Enum.reject(spellings, &compiles?/1) == []
+      assert Enum.uniq(spellings) == spellings
+    end
+
+    test "has every name of the data", %{data: data} do
+      keys = MapSet.new(literal_spellings(), &Names.key/1)
+
+      missing =
+        for {_id, group} <- data.groups,
+            {key, _index} <- group.names,
+            name = String.replace(key, ~r/^scx?=/, ""),
+            name not in keys,
+            do: key
+
+      assert missing == []
+    end
   end
 
   describe "property_names/0" do

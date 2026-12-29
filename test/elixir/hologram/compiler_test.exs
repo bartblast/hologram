@@ -22,7 +22,10 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.JsCode
+  alias Hologram.Compiler.LibraryIR
   alias Hologram.Compiler.PausableFunctions
+  alias Hologram.Compiler.RegexUnicode
+  alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Derived
@@ -6575,6 +6578,33 @@ defmodule Hologram.CompilerTest do
       assert js =~ ~s/Erlang["is_number\/1"]/
     end
 
+    test "are the same from library IR as from full IR", %{
+      module_info_plt: module_info_plt,
+      render: render
+    } do
+      mfas = [{URI, :encode, 2}, {URI, :merge, 2}, {URI, :parse, 1}, {URI, :unpercent, 3}]
+      js = render.(mfas, [URI], true)
+
+      assert clause_head_functions(js, URI) == [
+               {"encode/2", "public"},
+               {"merge/2", "public"},
+               {"parse/1", "public"},
+               {"unpercent/3", "private"}
+             ]
+
+      library_ir_plt = build_missing_module_defs!(PLT.start(), [URI], module_info_plt)
+      assert PLT.keys(library_ir_plt) == [{:library_ir, URI}]
+
+      library_ir_js =
+        build_page_js(mfas, library_ir_plt, @mfa_sets,
+          erlang_info_plt: erlang_info_plt([URI]),
+          js_dir: @js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      assert library_ir_js == js
+    end
+
     test "aren't registered with client stacktraces off", %{render: render} do
       mfas = [{CallGraphModule50, :my_fun_1, 1}, {CallGraphModule50, :my_fun_2, 1}]
       js = render.(mfas, [CallGraphModule50], false)
@@ -6798,13 +6828,8 @@ defmodule Hologram.CompilerTest do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
       protocol = Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
 
-      ir_modules =
-        ir_plt
-        |> PLT.keys()
-        |> Enum.sort()
-
       elixir_modules = Enum.filter(result.built_modules, &Reflection.alias?/1)
-      assert ir_modules == Enum.sort([page, protocol | elixir_modules])
+      assert list_ir_modules(ir_plt) == Enum.sort([page, protocol | elixir_modules])
     end
 
     test "returns the client protocols", %{result: result} do
@@ -6914,11 +6939,24 @@ defmodule Hologram.CompilerTest do
 
       compiler_bundle_info = %{bundle_name: "chunk", digest: "DDDDDDDD", entry_name: "d0d0d0d0"}
       engine_bundle_info = %{bundle_name: "chunk", digest: "EEEEEEEE", entry_name: "e0e0e0e0"}
+      unicode_bundle_info = %{bundle_name: "chunk", digest: "UUUUUUUU", entry_name: "a0a0a0a0"}
+
+      used_unicode_bundle_info = %{
+        bundle_name: "chunk",
+        digest: "VVVVVVVV",
+        entry_name: "b0b0b0b0"
+      }
 
       bundle_infos_with_regex =
         Map.merge(bundle_infos_by_signature, %{
           MapSet.new([:regex_compiler]) => compiler_bundle_info,
           MapSet.new([:regex_engine]) => engine_bundle_info
+        })
+
+      bundle_infos_with_unicode =
+        Map.merge(bundle_infos_with_regex, %{
+          MapSet.new([:regex_unicode]) => unicode_bundle_info,
+          MapSet.new([:regex_used_unicode]) => used_unicode_bundle_info
         })
 
       bundle_infos_with_runtime_atoms =
@@ -6935,6 +6973,7 @@ defmodule Hologram.CompilerTest do
         bundle_infos_by_signature: bundle_infos_by_signature,
         bundle_infos_with_regex: bundle_infos_with_regex,
         bundle_infos_with_runtime_atoms: bundle_infos_with_runtime_atoms,
+        bundle_infos_with_unicode: bundle_infos_with_unicode,
         opts: [build_dir: build_dir]
       ]
     end
@@ -7157,6 +7196,113 @@ defmodule Hologram.CompilerTest do
       assert PLT.get(plt, {:type, DateTime}) == {:ok, ["BBBBBBBB", "EEEEEEEE"]}
       assert PLT.get(plt, {:type, Time}) == {:ok, ["CCCCCCCC", "DDDDDDDD", "EEEEEEEE"]}
       assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC", "DDDDDDDD", "EEEEEEEE"]}
+    end
+
+    test "gives a page all the regex Unicode data with the compiler, and the used one with only the engine",
+         %{
+           bundle_infos_with_unicode: bundle_infos_with_unicode,
+           opts: opts
+         } do
+      chunk_types_by_page = %{
+        MyPage1 => [:regex_compiler, :regex_engine],
+        MyPage2 => [:regex_engine],
+        MyPage3 => [Time]
+      }
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos_with_unicode, chunk_types_by_page, [], opts)
+
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["DDDDDDDD", "EEEEEEEE", "UUUUUUUU"]}
+      assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["EEEEEEEE", "VVVVVVVV"]}
+      assert PLT.get(plt, {:page, MyPage3}) == {:ok, ["CCCCCCCC"]}
+    end
+
+    # As when only a format: needs the engine.
+    test "gives every page the used regex Unicode data when the engine is a shared type", %{
+      bundle_infos_with_unicode: bundle_infos_with_unicode,
+      opts: opts
+    } do
+      {plt, _dump_path} =
+        build_chunk_registry_plt(
+          bundle_infos_with_unicode,
+          %{MyPage1 => []},
+          [:regex_engine],
+          opts
+        )
+
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["EEEEEEEE", "VVVVVVVV"]}
+    end
+
+    test "gives a page with only the engine all the regex Unicode data when a shared type has the compiler",
+         %{
+           bundle_infos_with_unicode: bundle_infos_with_unicode,
+           opts: opts
+         } do
+      opts =
+        Keyword.put(opts, :pattern_making_types, %{Time => [:regex_compiler, :regex_engine]})
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(
+          bundle_infos_with_unicode,
+          %{MyPage1 => [:regex_engine]},
+          [Time],
+          opts
+        )
+
+      assert PLT.get(plt, {:page, MyPage1}) ==
+               {:ok, ["CCCCCCCC", "DDDDDDDD", "EEEEEEEE", "UUUUUUUU"]}
+    end
+
+    test "gives a type and an exception callback the regex Unicode data their scripts need", %{
+      bundle_infos_with_unicode: bundle_infos_with_unicode,
+      opts: opts
+    } do
+      bundle_infos =
+        Map.merge(bundle_infos_with_unicode, %{
+          MapSet.new([{:blame, KeyError}]) => %{bundle_name: "chunk", digest: "GGGGGGGG"},
+          MapSet.new([{:exception, KeyError}]) => %{bundle_name: "chunk", digest: "HHHHHHHH"}
+        })
+
+      opts =
+        Keyword.put(opts, :pattern_making_types, %{
+          DateTime => [:regex_engine],
+          Time => [:regex_compiler, :regex_engine],
+          {:blame, KeyError} => [:regex_compiler, :regex_engine],
+          {:exception, KeyError} => [:regex_engine]
+        })
+
+      {plt, _dump_path} = build_chunk_registry_plt(bundle_infos, %{}, [], opts)
+
+      assert PLT.get!(plt, {:type, DateTime}) == ["BBBBBBBB", "EEEEEEEE", "VVVVVVVV"]
+      assert PLT.get!(plt, {:type, Time}) == ["CCCCCCCC", "DDDDDDDD", "EEEEEEEE", "UUUUUUUU"]
+      assert PLT.get!(plt, {:blame, KeyError}) == ["DDDDDDDD", "EEEEEEEE", "GGGGGGGG", "UUUUUUUU"]
+      assert PLT.get!(plt, {:exception, KeyError}) == ["EEEEEEEE", "HHHHHHHH", "VVVVVVVV"]
+    end
+
+    test "gives Regex all the regex Unicode data, and each regex script its own chunk only", %{
+      bundle_infos_with_unicode: bundle_infos_with_unicode,
+      opts: opts
+    } do
+      {plt, _dump_path} = build_chunk_registry_plt(bundle_infos_with_unicode, %{}, [], opts)
+
+      assert PLT.get!(plt, {:type, Regex}) == ["EEEEEEEE", "UUUUUUUU"]
+      assert PLT.get!(plt, {:type, :regex_compiler}) == ["DDDDDDDD"]
+      assert PLT.get!(plt, {:type, :regex_engine}) == ["EEEEEEEE"]
+      assert PLT.get!(plt, {:type, :regex_unicode}) == ["UUUUUUUU"]
+      assert PLT.get!(plt, {:type, :regex_used_unicode}) == ["VVVVVVVV"]
+    end
+
+    test "gives a page with only the engine no regex Unicode data when no fixed regex uses a property",
+         %{
+           bundle_infos_with_unicode: bundle_infos_with_unicode,
+           opts: opts
+         } do
+      bundle_infos = Map.delete(bundle_infos_with_unicode, MapSet.new([:regex_used_unicode]))
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos, %{MyPage1 => [:regex_engine]}, [], opts)
+
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["EEEEEEEE"]}
     end
 
     test "adds no item while the regex chunks are not built", %{
@@ -7451,7 +7597,7 @@ defmodule Hologram.CompilerTest do
 
       assert CallGraph.has_edge?(call_graph, {Enum, :into, 2}, {Enum, :into_protocol, 2})
       assert PLT.member?(call_graph.erlang_info_plt, Enum)
-      assert PLT.member?(ir_plt, Enum)
+      assert PLT.keys(ir_plt) == [{:library_ir, Enum}]
     end
 
     test "builds Erlang modules from their BEAM files", %{call_graph: call_graph} do
@@ -7482,6 +7628,39 @@ defmodule Hologram.CompilerTest do
       assert CallGraph.modules(call_graph) == MapSet.new(modules)
       assert CallGraph.has_vertex?(call_graph, {CallGraphModule45, :my_fun_3, 0})
       assert CallGraph.has_vertex?(call_graph, {CallGraphModule46, :my_fun, 1})
+    end
+
+    for client_stacktraces? <- [false, true] do
+      test "builds the same graph from library IR as from full IR with client stacktraces set to #{client_stacktraces?}",
+           %{call_graph: call_graph} do
+        on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+        Application.put_env(:hologram, :client_stacktraces, unquote(client_stacktraces?))
+
+        modules = [Code, Date, Enum, Enumerable, Hologram.Reflection, Kernel, Module1]
+        full_ir_plt = build_missing_ir!(PLT.start(), modules)
+        ir_plt = PLT.start()
+
+        full_ir_call_graph =
+          CallGraph.start(
+            erlang_info_plt: PLT.start(),
+            erlang_js_dir: @erlang_js_dir,
+            module_info_plt: call_graph.module_info_plt
+          )
+
+        build_graph_modules!(full_ir_call_graph, full_ir_plt, modules)
+        build_graph_modules!(call_graph, ir_plt, modules)
+
+        assert PLT.member?(ir_plt, {:library_ir, Kernel})
+        refute PLT.member?(ir_plt, Kernel)
+
+        edges = CallGraph.edges(call_graph)
+        full_ir_edges = CallGraph.edges(full_ir_call_graph)
+
+        # The IR gives this edge, not the compiled code.
+        assert Enum.any?(edges, &match?({{Kernel, _, _}, {:indirect_call, _, _, _}}, &1))
+
+        assert Enum.sort(edges) == Enum.sort(full_ir_edges)
+      end
     end
   end
 
@@ -7892,6 +8071,260 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "build_missing_module_defs!/3" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, false)
+    end
+
+    test "builds library IR of Elixir's and Hologram's modules, and full IR of the rest", %{
+      module_info_plt: module_info_plt
+    } do
+      library_modules = [Hologram.Reflection, Inspect.Hologram.Query, URI]
+
+      # Enumerable has a consolidated beam.
+      full_ir_modules = [Enumerable, Module1]
+
+      ir_plt =
+        build_missing_module_defs!(
+          PLT.start(),
+          library_modules ++ full_ir_modules,
+          module_info_plt
+        )
+
+      keys = PLT.keys(ir_plt)
+      library_keys = Enum.map(library_modules, &{:library_ir, &1})
+
+      assert Enum.sort(keys) == Enum.sort(library_keys ++ full_ir_modules)
+
+      for module <- library_modules do
+        {:ok, debug_info} =
+          module
+          |> :code.which()
+          |> BeamFile.debug_info()
+
+        assert PLT.get!(ir_plt, {:library_ir, module}) ==
+                 {false, LibraryIR.build(module, debug_info, false)}
+      end
+
+      for module <- full_ir_modules do
+        assert PLT.get!(ir_plt, module) == IR.for_module(module)
+      end
+    end
+
+    # A protocol of Elixir's the VM loaded from Elixir's own beam. URI stands in for one, since the VM
+    # can't do without the real ones while a test loads them again.
+    @tag :tmp_dir
+    test "builds full IR of a module of Elixir's with a consolidated beam", %{
+      module_info_plt: module_info_plt,
+      tmp_dir: tmp_dir
+    } do
+      consolidated_dir = Path.join(tmp_dir, "consolidated")
+      File.mkdir!(consolidated_dir)
+
+      URI
+      |> :code.which()
+      |> File.cp!(Path.join(consolidated_dir, "#{URI}.beam"))
+
+      on_exit(fn -> Code.delete_path(consolidated_dir) end)
+      Code.append_path(consolidated_dir)
+
+      ir_plt = build_missing_module_defs!(PLT.start(), [URI], module_info_plt)
+
+      assert PLT.keys(ir_plt) == [URI]
+    end
+
+    test "builds full IR of a module the module info PLT doesn't hold" do
+      ir_plt = build_missing_module_defs!(PLT.start(), [URI], PLT.start())
+
+      assert PLT.keys(ir_plt) == [URI]
+    end
+
+    test "builds full IR of every module without a module info PLT" do
+      ir_plt = build_missing_module_defs!(PLT.start(), [URI], nil)
+
+      assert PLT.keys(ir_plt) == [URI]
+    end
+
+    test "builds library IR with clause heads with client stacktraces on", %{
+      module_info_plt: module_info_plt
+    } do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      ir_plt = build_missing_module_defs!(PLT.start(), [Module1, URI], module_info_plt)
+
+      {:ok, debug_info} =
+        URI
+        |> :code.which()
+        |> BeamFile.debug_info()
+
+      assert PLT.get_all(ir_plt) == %{
+               {:library_ir, URI} => {true, LibraryIR.build(URI, debug_info, true)},
+               Module1 => IR.for_module(Module1)
+             }
+    end
+
+    test "reads a protocol's consolidated beam when the VM loaded it from its own beam", %{
+      module_info_plt: module_info_plt
+    } do
+      load_protocol_from_own_beam(FallbackProtocol)
+
+      protocol_info_plt =
+        module_info_plt
+        |> PLT.clone()
+        |> PLT.put(FallbackProtocol, %{})
+
+      ir_plt = build_missing_module_defs!(PLT.start(), [FallbackProtocol], protocol_info_plt)
+
+      consolidated_beam = Reflection.list_consolidated_beams()[FallbackProtocol]
+
+      assert PLT.get_all(ir_plt) == %{
+               FallbackProtocol => IR.for_module(FallbackProtocol, consolidated_beam)
+             }
+    end
+
+    test "leaves the entries it holds alone, without listing the consolidated beams", %{
+      module_info_plt: module_info_plt
+    } do
+      items = [
+        {Module1, :full_ir_1},
+        {URI, :full_ir_2},
+        {{:library_ir, Enum}, {false, :library_ir}}
+      ]
+
+      ir_plt = PLT.start(items: items)
+
+      count =
+        count_calls({Reflection, :list_consolidated_beams, 0}, fn ->
+          assert build_missing_module_defs!(ir_plt, [Enum, Module1, URI], module_info_plt) ==
+                   ir_plt
+        end)
+
+      assert count == 0
+      assert PLT.get_all(ir_plt) == Map.new(items)
+    end
+
+    test "rebuilds library IR built with another client stacktraces setting", %{
+      module_info_plt: module_info_plt
+    } do
+      ir_plt = PLT.put(PLT.start(), {:library_ir, URI}, {true, :library_ir})
+
+      build_missing_module_defs!(ir_plt, [URI], module_info_plt)
+
+      assert {false, %IR.ModuleDefinition{}} = PLT.get!(ir_plt, {:library_ir, URI})
+    end
+
+    @tag :tmp_dir
+    test "builds full IR of a module in the Hologram namespace that isn't Hologram's own", %{
+      tmp_dir: tmp_dir
+    } do
+      module = Hologram.CompilerTestAppModule
+
+      write_elixir_module(
+        "defmodule #{inspect(module)}, do: def(run, do: :ok)",
+        module,
+        tmp_dir
+      )
+
+      module_info_plt = PLT.start(items: [{module, %{}}])
+      ir_plt = build_missing_module_defs!(PLT.start(), [module], module_info_plt)
+
+      assert PLT.get_all(ir_plt) == %{module => IR.for_module(module)}
+    end
+
+    @tag :tmp_dir
+    test "hides a default that becomes server-only between two builds in the clause heads of an app's module in the Hologram namespace",
+         %{tmp_dir: tmp_dir} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      entity = Hologram.CompilerTestAppEntity
+      holder = Hologram.CompilerTestAppEntityHolder
+
+      write_entity = fn opts ->
+        write_elixir_module(
+          """
+          defmodule #{inspect(entity)} do
+            use Hologram.Entity
+
+            attribute :token, :string, #{opts}
+          end
+          """,
+          entity,
+          tmp_dir
+        )
+      end
+
+      write_entity.(~s/default: "token-default"/)
+
+      write_elixir_module(
+        """
+        defmodule #{inspect(holder)} do
+          @blank %#{inspect(entity)}{}
+
+          def blank?(@blank), do: true
+        end
+        """,
+        holder,
+        tmp_dir
+      )
+
+      holder_info =
+        holder
+        |> :code.which()
+        |> Reflection.beam_info()
+
+      module_info_plt = PLT.start(items: [{holder, holder_info}])
+      ir_plt = PLT.start()
+
+      call_graph =
+        CallGraph.start(
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      # The part of the holder's script that registers its clause heads.
+      clause_heads_js = fn ->
+        js =
+          build_page_js([{holder, :blank?, 1}], ir_plt, @mfa_sets,
+            erlang_info_plt: call_graph.erlang_info_plt,
+            js_dir: @js_dir,
+            module_info_plt: module_info_plt
+          )
+
+        [clause_heads_js] =
+          Regex.run(
+            ~r/Interpreter\.defineFunctionClauseHeads\("#{inspect(holder)}", .*/,
+            js
+          )
+
+        clause_heads_js
+      end
+
+      build_graph_modules!(call_graph, ir_plt, [holder])
+      assert clause_heads_js.() =~ "token-default"
+
+      # Compiling a module that is loaded or on the code path warns that it's redefined.
+      tmp_dir
+      |> Path.join("#{entity}.beam")
+      |> File.rm!()
+
+      :code.delete(entity)
+      :code.purge(entity)
+
+      # The holder's BEAM file stays the same.
+      write_entity.(~s/default: "token-default", server_only: true/)
+
+      # What the compile task does for a changed entity type.
+      dependents = CallGraph.list_struct_dependents(call_graph, ir_plt, [entity], [entity])
+      delete_module_ir(ir_plt, dependents.callers)
+      build_graph_modules!(call_graph, ir_plt, [holder])
+
+      assert dependents.callers == [holder]
+      refute clause_heads_js.() =~ "token-default"
+    end
+  end
+
   describe "build_module_info_plt!/3" do
     test "adds an entry for every Elixir module that has a BEAM, none for the rest" do
       assert %PLT{} = plt = build_module_info_plt!(PLT.start(), nil)
@@ -8122,13 +8555,8 @@ defmodule Hologram.CompilerTest do
     } do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
 
-      ir_modules =
-        ir_plt
-        |> PLT.keys()
-        |> Enum.sort()
-
       elixir_modules = Enum.filter(built_modules, &Reflection.alias?/1)
-      assert ir_modules == Enum.sort([page | elixir_modules])
+      assert list_ir_modules(ir_plt) == Enum.sort([page | elixir_modules])
     end
 
     # has_role?/2 is ported to JavaScript. Its Elixir body calls Hologram.DB, whose callbacks, which a
@@ -8445,10 +8873,14 @@ defmodule Hologram.CompilerTest do
                ~s'import RegexCompiler from "#{@js_dir}/erts/regex/regex_compiler.mjs";'
              )
 
-      assert String.contains?(
-               result,
-               "RegexCompiler.provideDeps({Bitstring, ERTS, Type});\nERTS.regexCompiler = RegexCompiler;"
-             )
+      expected_defs =
+        normalize_newlines("""
+        RegexCompiler.provideDeps({Bitstring, ERTS, Type});
+        RegexCompiler.providePropertyNames(#{RegexUnicode.names_literal()});
+        ERTS.regexCompiler = RegexCompiler;
+        """)
+
+      assert String.contains?(result, expected_defs)
 
       refute String.contains?(result, "RegexEngine")
     end
@@ -8490,6 +8922,7 @@ defmodule Hologram.CompilerTest do
                "regex_needed_character.mjs",
                "regex_parse_error.mjs",
                "regex_parser.mjs",
+               "regex_property_names.mjs",
                "regex_torn_starts.mjs"
              ]
 
@@ -8539,6 +8972,56 @@ defmodule Hologram.CompilerTest do
 
       assert "regex_engine.mjs" in sources
       refute "regex_parser.mjs" in sources
+    end
+  end
+
+  describe "build_regex_unicode_js/1" do
+    test "gives the runtime the data of every property" do
+      result =
+        @js_dir
+        |> build_regex_unicode_js()
+        |> normalize_newlines()
+
+      assert String.contains?(
+               result,
+               ~s'import RegexUnicode from "#{@js_dir}/erts/unicode/regex_unicode.mjs";'
+             )
+
+      assert String.contains?(
+               result,
+               "ERTS.regexUnicode = new RegexUnicode({unassigned:#{UnicodeLiterals.unassigned()},regex:#{UnicodeLiterals.regex()}});"
+             )
+    end
+
+    test "leaves its code for the runtime to define, under its own digest" do
+      result = build_regex_unicode_js(@js_dir)
+
+      assert String.contains?(result, "globalThis.Hologram.pendingScripts.push({")
+      assert String.contains?(result, "define: ((deps) => {")
+
+      assert String.ends_with?(
+               result,
+               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+             )
+    end
+  end
+
+  describe "build_regex_used_unicode_js/2" do
+    test "gives the runtime the data of the given properties" do
+      properties = ["LC", "Lu"]
+      {unassigned, regex} = UnicodeDifferences.used_regex_literals(properties)
+
+      result =
+        properties
+        |> build_regex_used_unicode_js(@js_dir)
+        |> normalize_newlines()
+
+      assert String.contains?(
+               result,
+               "ERTS.usedRegexUnicode = new RegexUnicode({unassigned:#{unassigned},regex:#{regex}});"
+             )
+
+      assert byte_size(result) < byte_size(build_regex_unicode_js(@js_dir))
     end
   end
 
@@ -8611,6 +9094,31 @@ defmodule Hologram.CompilerTest do
       assert with_plt == without_plt
       assert checks_without_plt > 0
       assert checks_with_plt == 0
+    end
+
+    test "gives the same script from library IR as from full IR with client stacktraces on", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      runtime_mfas: runtime_mfas
+    } do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      opts = [
+        erlang_info_plt: erlang_info_plt,
+        js_dir: @js_dir,
+        module_info_plt: module_info_plt,
+        subsystems: [:data_layer]
+      ]
+
+      modules = list_ir_modules(runtime_mfas, module_info_plt)
+      library_ir_plt = build_missing_module_defs!(PLT.start(), modules, module_info_plt)
+      assert PLT.member?(library_ir_plt, {:library_ir, Enum})
+
+      js = build_runtime_js(runtime_mfas, ir_plt, @mfa_sets, [], opts)
+
+      assert js =~ "defineFunctionClauseHeads"
+      assert build_runtime_js(runtime_mfas, library_ir_plt, @mfa_sets, [], opts) == js
     end
 
     @tag :tmp_dir
@@ -8889,6 +9397,27 @@ defmodule Hologram.CompilerTest do
                js,
                ~s/Interpreter.defineFunctionClauseHeads("Task", "await", 2, "public"/
              )
+    end
+
+    test "renders no clause heads when client stacktraces are disabled", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt,
+      runtime_mfas: runtime_mfas
+    } do
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          @mfa_sets,
+          [],
+          erlang_info_plt: erlang_info_plt,
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
+
+      refute String.contains?(js, "defineFunctionClauseHeads")
     end
 
     test "injects the client config when the presentation settings are enabled", %{
@@ -10916,10 +11445,18 @@ defmodule Hologram.CompilerTest do
 
       compiler_signature = MapSet.new([:regex_compiler])
       engine_signature = MapSet.new([:regex_engine])
-      chunk_opts = Keyword.put(opts, :tmp_dir, tmp_dir)
+      unicode_signature = MapSet.new([:regex_unicode])
+      used_unicode_signature = MapSet.new([:regex_used_unicode])
+
+      chunk_opts = Keyword.merge(opts, tmp_dir: tmp_dir, used_regex_properties: ["Lu"])
 
       js_by_signature =
-        %{compiler_signature => [], engine_signature => []}
+        %{
+          compiler_signature => [],
+          engine_signature => [],
+          unicode_signature => [],
+          used_unicode_signature => []
+        }
         |> create_chunk_entry_files(ir_plt, @mfa_sets, chunk_opts)
         |> Map.new(fn {signature, _signature_digest, entry_file_path} ->
           {signature, File.read!(entry_file_path)}
@@ -10927,7 +11464,9 @@ defmodule Hologram.CompilerTest do
 
       assert js_by_signature == %{
                compiler_signature => build_regex_compiler_js(@js_dir),
-               engine_signature => build_regex_engine_js(@js_dir)
+               engine_signature => build_regex_engine_js(@js_dir),
+               unicode_signature => build_regex_unicode_js(@js_dir),
+               used_unicode_signature => build_regex_used_unicode_js(["Lu"], @js_dir)
              }
     end
 
@@ -11242,6 +11781,21 @@ defmodule Hologram.CompilerTest do
       assert PLT.get(ir_plt, Module1) == :error
       assert PLT.get(ir_plt, Module2) == {:ok, :ir_2}
       assert PLT.get(ir_plt, Module3) == :error
+    end
+
+    test "deletes the library IR of the given modules and keeps the rest", %{ir_plt: ir_plt} do
+      ir_plt
+      |> PLT.put({:library_ir, Module1}, {true, :library_ir_1})
+      |> PLT.put({:library_ir, Module2}, {true, :library_ir_2})
+      |> PLT.put({:library_ir, Module4}, {false, :library_ir_4})
+
+      delete_module_ir(ir_plt, [Module1, Module4])
+
+      assert PLT.get_all(ir_plt) == %{
+               Module2 => :ir_2,
+               Module3 => :ir_3,
+               {:library_ir, Module2} => {true, :library_ir_2}
+             }
     end
 
     test "a module with no entry is fine", %{ir_plt: ir_plt} do
@@ -15136,6 +15690,200 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "list_used_regex_properties/2" do
+    @describetag :tmp_dir
+
+    defmodule PropertyFormatEntity do
+      use Hologram.Entity
+
+      attribute :name, :string, format: ~r/^\p{Nd}+$/u
+      attribute :token, :string, format: ~r/^\p{Zs}+$/u, server_only: true
+
+      allow :read
+    end
+
+    # Compiles the given Elixir code, or the given Erlang forms, and loads the modules from BEAM files,
+    # since the literals are read from those. Returns the pattern makers with the given functions.
+    defp load_makers(code, makers, tmp_dir) do
+      for {module, beam} <- compile_makers(code) do
+        path = Path.join(tmp_dir, Atom.to_string(module))
+        File.write!(path <> ".beam", beam)
+
+        :code.purge(module)
+        :code.delete(module)
+
+        {:module, ^module} =
+          path
+          |> String.to_charlist()
+          |> :code.load_abs()
+
+        on_exit(fn ->
+          :code.purge(module)
+          :code.delete(module)
+        end)
+      end
+
+      %{regex_compiler: MapSet.new(), regex_engine: MapSet.new(makers)}
+    end
+
+    defp compile_makers(code) when is_binary(code) do
+      {beams, _diagnostics} = Code.with_diagnostics(fn -> Code.compile_string(code) end)
+      beams
+    end
+
+    defp compile_makers(forms) do
+      {:ok, module, beam} = :compile.forms(forms, [:binary])
+      [{module, beam}]
+    end
+
+    test "reads the regexes of every function of an Elixir module, each property once", %{
+      tmp_dir: tmp_dir
+    } do
+      code = ~S"""
+      defmodule Hologram.CompilerTest.PropertyLiterals do
+        def made, do: ~r/\p{Nd}[^\p{Greek}]/u
+        def not_made, do: [~r/a|(\P{Nd}\p{Pc})+/u, ~r/abc/]
+      end
+      """
+
+      makers = [{Hologram.CompilerTest.PropertyLiterals, :made, 0}]
+
+      assert code
+             |> load_makers(makers, tmp_dir)
+             |> list_used_regex_properties([]) == ["Nd", "Pc", "scx=Grek"]
+    end
+
+    test "reads a regex with the E modifier", %{tmp_dir: tmp_dir} do
+      code = ~S"""
+      defmodule Hologram.CompilerTest.PropertyExported do
+        def made, do: ~r/\p{Nd}/uE
+      end
+      """
+
+      makers = [{Hologram.CompilerTest.PropertyExported, :made, 0}]
+
+      assert code
+             |> load_makers(makers, tmp_dir)
+             |> list_used_regex_properties([]) == ["Nd"]
+    end
+
+    test "reads the persisted attributes only when module_info/0 or module_info/1 makes patterns",
+         %{tmp_dir: tmp_dir} do
+      code = ~S"""
+      defmodule Hologram.CompilerTest.PropertyAttribute do
+        Module.register_attribute(__MODULE__, :my_regex, persist: true)
+        @my_regex ~r/\p{Nd}/uE
+
+        def made, do: :ok
+      end
+      """
+
+      module = Hologram.CompilerTest.PropertyAttribute
+
+      list_properties = fn function, arity ->
+        code
+        |> load_makers([{module, function, arity}], tmp_dir)
+        |> list_used_regex_properties([])
+      end
+
+      assert list_properties.(:module_info, 0) == ["Nd"]
+      assert list_properties.(:module_info, 1) == ["Nd"]
+      assert list_properties.(:made, 0) == []
+    end
+
+    test "reads the regexes of an Erlang module", %{tmp_dir: tmp_dir} do
+      {:ok, exported} = :re.compile("\\p{Nd}", [:export, :unicode])
+
+      forms = [
+        {:attribute, 1, :module, :hologram_compiler_test_property_literals},
+        {:attribute, 1, :export, [made: 0]},
+        {:function, 1, :made, 0, [{:clause, 1, [], [], [:erl_parse.abstract({:ok, exported})]}]}
+      ]
+
+      makers = [{:hologram_compiler_test_property_literals, :made, 0}]
+
+      assert forms
+             |> load_makers(makers, tmp_dir)
+             |> list_used_regex_properties([]) == ["Nd"]
+    end
+
+    test "reads the regexes in an improper list and in a map", %{tmp_dir: tmp_dir} do
+      code = ~S"""
+      defmodule Hologram.CompilerTest.PropertyNested do
+        def improper, do: [~r/\p{Nd}/uE | ~r/\p{Pc}/uE]
+        def map, do: %{a: ~r/\p{Zs}/uE}
+      end
+      """
+
+      makers = [{Hologram.CompilerTest.PropertyNested, :improper, 0}]
+
+      assert code
+             |> load_makers(makers, tmp_dir)
+             |> list_used_regex_properties([]) == ["Nd", "Pc", "Zs"]
+    end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "reads the regexes in a native record", %{tmp_dir: tmp_dir} do
+        {:ok, exported} = :re.compile("\\p{Nd}", [:export, :unicode])
+        module = :hologram_compiler_test_property_record
+        record = :records.create(module, :info, [regex: exported], %{is_exported: true})
+
+        forms = [{:attribute, 1, :module, module}, {:attribute, 1, :my_regex, [record]}]
+
+        assert forms
+               |> load_makers([{module, :module_info, 0}], tmp_dir)
+               |> list_used_regex_properties([]) == ["Nd"]
+      end
+    end
+
+    test "gives what a word boundary class needs, and nothing for a regex the parser doesn't handle",
+         %{tmp_dir: tmp_dir} do
+      code = ~S"""
+      defmodule Hologram.CompilerTest.PropertyParsed do
+        def word_start, do: ~r/[[:<:]]a/u
+        def unparsable, do: ~r/\p{Zs}(?C1)/u
+      end
+      """
+
+      makers = [{Hologram.CompilerTest.PropertyParsed, :word_start, 0}]
+
+      assert code
+             |> load_makers(makers, tmp_dir)
+             |> list_used_regex_properties([]) == RegexUnicode.data_names("Xwd")
+    end
+
+    test "gives what a caseless property and a PCRE2 one need", %{tmp_dir: tmp_dir} do
+      code = ~S"""
+      defmodule Hologram.CompilerTest.PropertyNeeds do
+        def caseless, do: ~r/(?i)\p{Lu}/u
+        def xan, do: ~r/\p{Xan}/u
+        def any, do: ~r/\p{Any}/u
+      end
+      """
+
+      makers = [{Hologram.CompilerTest.PropertyNeeds, :caseless, 0}]
+
+      assert code
+             |> load_makers(makers, tmp_dir)
+             |> list_used_regex_properties([]) == ["L", "LC", "Lu", "N"]
+    end
+
+    test "reads the format: regexes of the attributes the client's data model holds" do
+      pattern_makers = %{regex_compiler: MapSet.new(), regex_engine: MapSet.new()}
+
+      assert list_used_regex_properties(pattern_makers, [Entity1, Entity47, PropertyFormatEntity]) ==
+               ["Nd"]
+    end
+
+    test "gives none for a module without a BEAM file, and for no makers" do
+      makers = MapSet.new([{Hologram.CompilerTest.NoSuchModule, :made, 0}])
+
+      assert list_used_regex_properties(%{regex_engine: makers}, []) == []
+      assert list_used_regex_properties(%{regex_engine: MapSet.new()}, []) == []
+    end
+  end
+
   test "looks_up_atoms?/1" do
     assert looks_up_atoms?([{Module22, :my_fun, 0}, {:erlang, :_existing_atom, 1}])
     refute looks_up_atoms?([{Module22, :my_fun, 0}, {:erlang, :binary_to_atom, 1}])
@@ -16521,23 +17269,48 @@ defmodule Hologram.CompilerTest do
       assert PLT.get(ir_plt, Module3) == {:ok, :ir_3}
       assert PLT.get(ir_plt, Module4) == :error
     end
+
+    test "keeps the library IR of the listed modules only", %{ir_plt: ir_plt} do
+      ir_plt
+      |> PLT.put({:library_ir, Module1}, {true, :library_ir_1})
+      |> PLT.put({:library_ir, Module2}, {true, :library_ir_2})
+      |> PLT.put({:library_ir, Module4}, {false, :library_ir_4})
+
+      prune_ir_plt(ir_plt, [Module1, Module4])
+
+      assert PLT.get_all(ir_plt) == %{
+               Module1 => :ir_1,
+               {:library_ir, Module1} => {true, :library_ir_1},
+               {:library_ir, Module4} => {false, :library_ir_4}
+             }
+    end
   end
 
-  describe "put_regex_chunks/1" do
+  describe "put_regex_chunks/2" do
     test "puts the chunks with no MFAs among the others" do
       mfas_by_signature = %{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}
 
-      assert put_regex_chunks(mfas_by_signature) == %{
+      assert put_regex_chunks(mfas_by_signature, ["Lu"]) == %{
                MapSet.new([Date]) => [{Module18, :my_fun, 0}],
                MapSet.new([:regex_compiler]) => [],
-               MapSet.new([:regex_engine]) => []
+               MapSet.new([:regex_engine]) => [],
+               MapSet.new([:regex_unicode]) => [],
+               MapSet.new([:regex_used_unicode]) => []
+             }
+    end
+
+    test "puts no chunk for the used properties when there are none" do
+      assert put_regex_chunks(%{}, []) == %{
+               MapSet.new([:regex_compiler]) => [],
+               MapSet.new([:regex_engine]) => [],
+               MapSet.new([:regex_unicode]) => []
              }
     end
 
     test "leaves chunks that hold them already as they are" do
-      mfas_by_signature = put_regex_chunks(%{MapSet.new([Date]) => []})
+      mfas_by_signature = put_regex_chunks(%{MapSet.new([Date]) => []}, ["Lu"])
 
-      assert put_regex_chunks(mfas_by_signature) == mfas_by_signature
+      assert put_regex_chunks(mfas_by_signature, ["Lu"]) == mfas_by_signature
     end
   end
 
@@ -16623,7 +17396,40 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "render_manually_ported_clause_heads/2" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+    end
+
+    test "renders the clause heads when client stacktraces are enabled", %{ir_plt: ir_plt} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      assert render_manually_ported_clause_heads(ir_plt, []) =~
+               ~s/Interpreter.defineFunctionClauseHeads("Code", "ensure_compiled", 1, "public"/
+    end
+
+    test "renders the same from library IR as from full IR", %{
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt
+    } do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      modules = list_ir_modules([], module_info_plt)
+      library_ir_plt = build_missing_module_defs!(PLT.start(), modules, module_info_plt)
+      assert PLT.member?(library_ir_plt, {:library_ir, Code})
+
+      assert render_manually_ported_clause_heads(library_ir_plt, []) ==
+               render_manually_ported_clause_heads(ir_plt, [])
+    end
+
+    test "renders nothing when client stacktraces are disabled", %{ir_plt: ir_plt} do
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      assert render_manually_ported_clause_heads(ir_plt, []) == ""
+    end
+
     test "leaves out a private function with the name of a port", %{ir_plt: ir_plt} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
       js = render_manually_ported_clause_heads(ir_plt, [])
 
       assert String.contains?(

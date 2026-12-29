@@ -13,36 +13,33 @@ defmodule Hologram.Compiler.UnicodeRuns do
   @type run :: {non_neg_integer, non_neg_integer, String.t()}
 
   @doc """
+  Returns the JS literal of the given runs like `literal/1`, but without the gaps. The runs must be
+  sorted and cover everything from 0 to the end of the last one. Raises an error when they don't.
+  """
+  @spec covering_literal([run]) :: String.t()
+  def covering_literal(runs) do
+    validate_covering!(runs, 0)
+
+    runs
+    |> merge()
+    |> merged_literal([])
+  end
+
+  @doc """
   Returns the JS literal of the given runs, which must be sorted and not overlap. Runs next to each
   other with equal texts are merged. Raises an error when a text has a semicolon or a space, which
   separate the parts of the literal.
   """
   @spec literal([run]) :: String.t()
-  # Texts are numbered in the order they first appear.
   def literal(runs) do
     merged_runs = merge(runs)
-
-    texts =
-      merged_runs
-      |> Enum.map(fn {_first, _last, text} -> text end)
-      |> Enum.uniq()
-
-    Enum.each(texts, &validate_text!/1)
-
-    indexes =
-      texts
-      |> Enum.with_index()
-      |> Map.new()
 
     {gaps, _last} =
       Enum.map_reduce(merged_runs, 0, fn {first, last, _text}, previous_last ->
         {first - previous_last, last}
       end)
 
-    extra_lengths = Enum.map(merged_runs, fn {first, last, _text} -> last - first end)
-    text_indexes = Enum.map(merged_runs, fn {_first, _last, text} -> indexes[text] end)
-
-    Jason.encode!("#{Enum.join(texts, ";")} #{numbers(gaps ++ extra_lengths ++ text_indexes)}")
+    merged_literal(merged_runs, gaps)
   end
 
   @doc """
@@ -73,6 +70,26 @@ defmodule Hologram.Compiler.UnicodeRuns do
     |> Enum.reverse()
   end
 
+  # Texts are numbered in the order they first appear.
+  defp merged_literal(merged_runs, gaps) do
+    texts =
+      merged_runs
+      |> Enum.map(fn {_first, _last, text} -> text end)
+      |> Enum.uniq()
+
+    Enum.each(texts, &validate_text!/1)
+
+    indexes =
+      texts
+      |> Enum.with_index()
+      |> Map.new()
+
+    extra_lengths = Enum.map(merged_runs, fn {first, last, _text} -> last - first end)
+    text_indexes = Enum.map(merged_runs, fn {_first, _last, text} -> indexes[text] end)
+
+    Jason.encode!("#{Enum.join(texts, ";")} #{numbers(gaps ++ extra_lengths ++ text_indexes)}")
+  end
+
   defp number_text(integer) when integer < 26, do: <<?a + integer>>
 
   defp number_text(integer) when integer < @letter_count, do: <<?A + integer - 26>>
@@ -81,6 +98,15 @@ defmodule Hologram.Compiler.UnicodeRuns do
     rest = integer - @letter_count
 
     number_text(div(rest, 10)) <> <<?0 + rem(rest, 10)>>
+  end
+
+  defp validate_covering!([], _next_first), do: :ok
+
+  defp validate_covering!([{next_first, last, _text} | rest], next_first),
+    do: validate_covering!(rest, last + 1)
+
+  defp validate_covering!([{first, _last, _text} | _rest], next_first) do
+    raise ArgumentError, "expected a run that starts at #{next_first}, got one at #{first}"
   end
 
   defp validate_text!(text) do

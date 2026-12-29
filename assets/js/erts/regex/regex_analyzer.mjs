@@ -3,7 +3,6 @@
 "use strict";
 
 import {applyOptionSetting, startOptions} from "./regex_options.mjs";
-import {isCompoundUnicodeProperty} from "./regex_unicode_properties.mjs";
 
 // POSIX classes whose ASCII set contains a simple-fold target of U+017F or
 // U+212A (s or k), so JS /iu canonicalization would fold those chars into
@@ -454,14 +453,9 @@ export default class RegexAnalyzer {
 
       case "class":
         // Property escapes need the JS u flag, unavailable on the byte-mode
-        // native path, and a negated compound property member is the
-        // intersection of negated escapes, which a JS u-mode class can't
-        // express
-        return node.items.some(
-          (item) =>
-            item.type === "unicodeProperty" &&
-            (!unicode ||
-              (item.negated && isCompoundUnicodeProperty(item.name))),
+        // native path
+        return (
+          !unicode && node.items.some((item) => item.type === "unicodeProperty")
         );
 
       case "concatenation":

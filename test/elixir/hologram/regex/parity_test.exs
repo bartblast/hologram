@@ -1,6 +1,10 @@
 defmodule Hologram.Regex.ParityTest do
   use Hologram.Test.BasicCase, async: true
 
+  alias Hologram.Commons.FileUtils
+  alias Hologram.Compiler.RegexUnicode
+  alias Hologram.Compiler.UnicodeLiterals
+  alias Hologram.Reflection
   alias Hologram.Regex.AstFormat
   alias Hologram.Regex.Parser
   alias Hologram.Test.NodeRunner
@@ -23,7 +27,21 @@ defmodule Hologram.Regex.ParityTest do
   @stack_check_message "parentheses are too deeply nested (stack check)"
 
   setup_all do
-    output = run_client(@patterns_path)
+    tmp_dir = Path.join([Reflection.tmp_dir(), "tests", "regex", "parity"])
+    FileUtils.recreate_dir(tmp_dir)
+
+    names_path = Path.join(tmp_dir, "property_names.mjs")
+    File.write!(names_path, "export default #{RegexUnicode.names_literal()};\n")
+
+    unicode_data_path = Path.join(tmp_dir, "unicode_data.mjs")
+
+    unicode_data =
+      "{unassigned: #{UnicodeLiterals.unassigned()}, regex: #{UnicodeLiterals.regex()}}"
+
+    File.write!(unicode_data_path, "export default #{unicode_data};\n")
+
+    data_paths = [names_path, unicode_data_path]
+    output = run_client(@patterns_path, data_paths)
 
     # An entry is [source, options] or [source, options, subjects], see parse.mjs
     {patterns, subjects} =
@@ -57,7 +75,7 @@ defmodule Hologram.Regex.ParityTest do
           {subject, client_match} <- Enum.zip(subjects, client_matches),
           do: {pattern, subject, client_match}
 
-    [matches: matches, results: results]
+    [data_paths: data_paths, matches: matches, results: results]
   end
 
   defp binary(source, options) do
@@ -171,10 +189,10 @@ defmodule Hologram.Regex.ParityTest do
     end
   end
 
-  defp run_client(patterns_path) do
+  defp run_client(patterns_path, data_paths) do
     {output, status} =
       NodeRunner.run(
-        [@script_path, patterns_path],
+        [@script_path, patterns_path | data_paths],
         Path.dirname(@script_path),
         "parsing the patterns",
         60_000
@@ -274,6 +292,7 @@ defmodule Hologram.Regex.ParityTest do
   @tag :tmp_dir
 
   test "the server, the Elixir parser and the client agree on deep or too many groups", %{
+    data_paths: data_paths,
     tmp_dir: tmp_dir
   } do
     {accepted, rejected} = deep_patterns()
@@ -285,7 +304,7 @@ defmodule Hologram.Regex.ParityTest do
 
     client_results =
       patterns_path
-      |> run_client()
+      |> run_client(data_paths)
       |> decode_client_results()
 
     assert length(client_results) == length(patterns)

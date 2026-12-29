@@ -4,6 +4,7 @@ import RegexAstEncoder from "./regex_ast_encoder.mjs";
 import {Bitstring, ERTS, provideDeps, Type} from "./regex_deps.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
 import RegexParser, {scanStartOptions} from "./regex_parser.mjs";
+import {providePropertyNames} from "./regex_property_names.mjs";
 
 // Compiles PCRE2 patterns given as source strings: parses them, reports their
 // errors the way PCRE2 does, and hands the parsed patterns to the engine.
@@ -139,6 +140,12 @@ export default class RegexCompiler {
   // use.
   static provideDeps(deps) {
     provideDeps(deps);
+  }
+
+  // Hands the compiler the names of the server's Unicode properties, before its
+  // first use.
+  static providePropertyNames(names) {
+    providePropertyNames(names);
   }
 
   static #compileValid(source, opts) {

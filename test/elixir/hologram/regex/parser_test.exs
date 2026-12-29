@@ -503,6 +503,25 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("\\P{^Lu}", []) == {:ok, {:unicode_property, "Lu", false}}
     end
 
+    test "gives each spelling of a property the same name" do
+      for {source, name} <- [
+            {"\\p{greek}", "scx=Grek"},
+            {"\\p{Script=Grek}", "sc=Grek"},
+            {"\\p{L&}", "LC"},
+            {"\\p{bc=AL}", "bidiAL"},
+            {"\\p{White_Space}", "space"},
+            {"\\pl", "L"}
+          ] do
+        assert parse(source, []) == {:ok, {:unicode_property, name, false}}
+      end
+    end
+
+    test "skips whitespace, hyphens and underscores before the ^ of a property" do
+      for source <- ["\\p{ ^Lu}", "\\p{_^-Lu}", "\\p{\t^ Lu}"] do
+        assert parse(source, []) == {:ok, {:unicode_property, "Lu", true}}
+      end
+    end
+
     test "\\d and \\D" do
       assert parse("\\d\\D", []) ==
                {:ok, concat([{:shorthand, "d", false}, {:shorthand, "d", true}])}

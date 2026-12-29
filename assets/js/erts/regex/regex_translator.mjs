@@ -6,7 +6,10 @@ import {patternCaseless} from "./regex_analyzer.mjs";
 import {casedCodePoints, caseVariants} from "./regex_case_folding.mjs";
 import {posixSet, SHORTHAND_SETS} from "./regex_char_sets.mjs";
 import {applyOptionSetting, startOptionSettings} from "./regex_options.mjs";
-import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
+import {
+  unicodePropertyClassContent,
+  unicodePropertySource,
+} from "./regex_unicode_properties.mjs";
 
 // Chars that must be escaped inside a character class.
 const CLASS_METACHARS = new Set([..."\\]^-"]);
@@ -189,6 +192,12 @@ export default class RegexTranslator {
     return $.#escapeCharCommon(codePoint, char);
   }
 
+  // The browser can lack a letter the server takes in names, so a name with
+  // letters past ASCII isn't given to it.
+  static #isJsGroupName(name) {
+    return /^\w+$/.test(name);
+  }
+
   static #quantifierBounds({min, max}) {
     if (min === 0 && max === null) return "*";
     if (min === 1 && max === null) return "+";
@@ -332,7 +341,11 @@ export default class RegexTranslator {
   static #translateBackreference(node, context) {
     const {groupMapping, groupNumbers, splitGroups} = context.state;
 
-    if (node.number === null && !context.isSafe) {
+    if (
+      node.number === null &&
+      !context.isSafe &&
+      $.#isJsGroupName(node.name)
+    ) {
       return `(?:\\k<${node.name}>)`;
     }
 
@@ -345,7 +358,10 @@ export default class RegexTranslator {
     return `(?:\\${groupMapping.get(number)})`;
   }
 
+  // A property that isn't class content is matched by a source of its own, next to
+  // the class of the other members.
   static #translateClass(node, context) {
+    const alternatives = [];
     let members = "";
 
     for (const item of node.items) {
@@ -378,9 +394,19 @@ export default class RegexTranslator {
           );
           break;
 
-        case "unicodeProperty":
-          members += $.#translateUnicodePropertyMember(item);
+        // Native routing guarantees the u flag and no caseless scope
+        case "unicodeProperty": {
+          const content = unicodePropertyClassContent(item.name, item.negated);
+
+          if (content === null) {
+            alternatives.push(
+              unicodePropertySource(item.name, item.negated, false),
+            );
+          } else {
+            members += content;
+          }
           break;
+        }
 
         default:
           // TODO: shrink as remaining translator rewrites are implemented
@@ -390,7 +416,18 @@ export default class RegexTranslator {
       }
     }
 
-    return `[${node.negated ? "^" : ""}${members}]`;
+    if (alternatives.length === 0) {
+      return `[${node.negated ? "^" : ""}${members}]`;
+    }
+
+    if (members !== "") alternatives.unshift(`[${members}]`);
+
+    if (alternatives.length === 1 && !node.negated) return alternatives[0];
+
+    // A character can be in more than one alternative. A repeat must not try each of
+    // them, which takes exponential time, so they're in a lookahead, where JS doesn't
+    // go back to the others.
+    return `(?:(?${node.negated ? "!" : "="}${alternatives.join("|")})[^])`;
   }
 
   static #translateClassRange(from, to, context) {
@@ -451,7 +488,7 @@ export default class RegexTranslator {
     );
 
     // A copied group can't have a name, since JS allows a name only once
-    return node.name !== null && !context.isSafe
+    return node.name !== null && !context.isSafe && $.#isJsGroupName(node.name)
       ? `(?<${node.name}>${content})`
       : `(${content})`;
   }
@@ -562,7 +599,8 @@ export default class RegexTranslator {
         return "";
 
       case "unicodeProperty":
-        return $.#translateUnicodeProperty(node);
+        // Native routing guarantees the u flag and no caseless scope
+        return unicodePropertySource(node.name, node.negated, false);
 
       default:
         // TODO: shrink as remaining translator rewrites are implemented
@@ -719,22 +757,6 @@ export default class RegexTranslator {
     const content = $.#rangesToClassContent(SHORTHAND_SETS[node.letter]);
 
     return node.negated ? `[^${content}]` : `[${content}]`;
-  }
-
-  // Native routing guarantees the u flag and no caseless scope, so the
-  // property atoms need no case handling.
-  static #translateUnicodeProperty(node) {
-    const content = unicodePropertyAtoms(node.name, false).join("");
-
-    return `[${node.negated ? "^" : ""}${content}]`;
-  }
-
-  // Native routing guarantees a negated member is a single escape, which
-  // negates by its letter case.
-  static #translateUnicodePropertyMember(item) {
-    const atoms = unicodePropertyAtoms(item.name, false);
-
-    return item.negated ? atoms[0].replace("\\p", "\\P") : atoms.join("");
   }
 
   // Returns the context for a place where a ^ is risky in Safari only when the
