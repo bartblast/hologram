@@ -1,15 +1,10 @@
 defmodule HologramFeatureTests.WriteRulesTest do
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Note
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.WriteRulesPage
-
-  # Other tables reference the user table, so every table truncates with it.
-  setup do
-    truncate_every_entity_table()
-  end
 
   defp log_in(session) do
     session

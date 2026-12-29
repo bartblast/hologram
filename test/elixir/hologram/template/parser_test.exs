@@ -36,6 +36,14 @@ defmodule Hologram.Template.ParserTest do
     "?"
   ]
 
+  # Right before the closing curly bracket, "#" would start a comment and "?" a character literal
+  # that take the bracket in.
+  defp expression_content("#"), do: "#\n"
+
+  defp expression_content("?"), do: "? "
+
+  defp expression_content(char), do: char
+
   defp parse_with_lines(markup) do
     {tags, lines} =
       markup
@@ -301,6 +309,23 @@ defmodule Hologram.Template.ParserTest do
                {{:text, "\n"}, 5},
                {{:start_tag, {"p", []}}, 6},
                {{:end_tag, "p"}, 6}
+             ]
+    end
+
+    test "heredoc with a lone quote" do
+      expression = ~s({"""\na " b\n"""})
+      markup = "<div>\n#{expression}\n<p>{@x}</p>\n</div>"
+
+      assert parse_with_lines(markup) == [
+               {{:start_tag, {"div", []}}, 1},
+               {{:text, "\n"}, 1},
+               {{:expression, expression}, 2},
+               {{:text, "\n"}, 4},
+               {{:start_tag, {"p", []}}, 5},
+               {{:expression, "{@x}"}, 5},
+               {{:end_tag, "p"}, 5},
+               {{:text, "\n"}, 5},
+               {{:end_tag, "div"}, 6}
              ]
     end
   end
@@ -962,7 +987,7 @@ defmodule Hologram.Template.ParserTest do
     end
 
     test "with symbols" do
-      markup = "{#$%}"
+      markup = "{$%#\n}"
       assert parse_markup(markup) == [expression: markup]
     end
 
@@ -1836,7 +1861,7 @@ defmodule Hologram.Template.ParserTest do
       end
 
       test "'#{char}' character in text interpolated expression" do
-        markup = "{#{unquote(char)}}"
+        markup = "{#{expression_content(unquote(char))}}"
         assert parse_markup(markup) == [expression: markup]
       end
 
@@ -1849,18 +1874,19 @@ defmodule Hologram.Template.ParserTest do
       end
 
       test "'#{char}' character in attribute value expression part" do
-        markup = "<div my_attr={#{unquote(char)}}>"
+        markup = "<div my_attr={#{expression_content(unquote(char))}}>"
 
         assert parse_markup(markup) == [
-                 start_tag: {"div", [{"my_attr", [expression: "{#{unquote(char)}}"]}]}
+                 start_tag:
+                   {"div", [{"my_attr", [expression: "{#{expression_content(unquote(char))}}"]}]}
                ]
       end
 
       test "'#{char}' character in for block expression" do
-        markup = "{%for #{unquote(char)}}{/for}"
+        markup = "{%for #{expression_content(unquote(char))}}{/for}"
 
         assert parse_markup(markup) == [
-                 block_start: {"for", "{ #{unquote(char)}}"},
+                 block_start: {"for", "{ #{expression_content(unquote(char))}}"},
                  block_end: "for"
                ]
       end
@@ -1886,10 +1912,10 @@ defmodule Hologram.Template.ParserTest do
       end
 
       test "'#{char}' character in if block expression" do
-        markup = "{%if #{unquote(char)}}{/if}"
+        markup = "{%if #{expression_content(unquote(char))}}{/if}"
 
         assert parse_markup(markup) == [
-                 block_start: {"if", "{ #{unquote(char)}}"},
+                 block_start: {"if", "{ #{expression_content(unquote(char))}}"},
                  block_end: "if"
                ]
       end
@@ -2480,6 +2506,115 @@ defmodule Hologram.Template.ParserTest do
       markup = ~S({~r/\\}/})
       assert parse_markup(markup) == [expression: markup]
     end
+  end
+
+  describe "literals, sigils, heredocs and comments in expression" do
+    expressions = [
+      {"double quote character literal", ~S({?"})},
+      {"single quote character literal", ~S({?'})},
+      {"opening curly bracket character literal", ~S({?{})},
+      {"closing curly bracket character literal", ~S({?}})},
+      {"backslash character literal", ~S({?\\})},
+      {"double quote in regex", ~S|{Regex.match?(~r/"/, @text)}|},
+      {"escaped double quote in regex", ~S'{~r/"(\\"|x)*"/}'},
+      {"opening curly bracket in regex", ~S({~r/{/})},
+      {"single quote in sigil", ~S|{~s(it's)}|},
+      {"closing curly bracket in sigil", ~S|{~w(a } b)}|},
+      {"interpolation in sigil", ~S|{~s(a #{"}"} ' b)}|},
+      {"heredoc with a lone double quote", ~s({"""\na " b\n"""})},
+      {"heredoc with a closing curly bracket", ~s({"""\na\\\\"}b\n"""})},
+      {"comment with an apostrophe", "{@a # it's\n}"},
+      {"comment with a closing curly bracket", "{@a # }\n}"}
+    ]
+
+    Enum.each(expressions, fn {name, expression} ->
+      test "#{name} in text" do
+        assert parse_markup("abc#{unquote(expression)}xyz") == [
+                 text: "abc",
+                 expression: unquote(expression),
+                 text: "xyz"
+               ]
+      end
+    end)
+
+    placed_expressions = [
+      {"literal with a quote", ~S({?"})},
+      {"literal with a curly bracket", ~S({?}})}
+    ]
+
+    Enum.each(placed_expressions, fn {name, expression} ->
+      test "#{name} in attribute value" do
+        assert parse_markup("<div my_attr=#{unquote(expression)}>") == [
+                 start_tag: {"div", [{"my_attr", [expression: unquote(expression)]}]}
+               ]
+      end
+
+      test "#{name} in expression part of quoted attribute value" do
+        assert parse_markup(~s(<div my_attr="abc#{unquote(expression)}xyz">)) == [
+                 start_tag:
+                   {"div",
+                    [{"my_attr", [text: "abc", expression: unquote(expression), text: "xyz"]}]}
+               ]
+      end
+
+      test "#{name} in spread" do
+        assert parse_markup("<div ...#{unquote(expression)}>") == [
+                 start_tag: {"div", [spread: unquote(expression)]}
+               ]
+      end
+
+      test "#{name} in for block start" do
+        "{" <> content = unquote(expression)
+
+        assert parse_markup("{%for #{content}abc{/for}") == [
+                 block_start: {"for", "{ #{content}"},
+                 text: "abc",
+                 block_end: "for"
+               ]
+      end
+
+      test "#{name} in if block start" do
+        "{" <> content = unquote(expression)
+
+        assert parse_markup("{%if #{content}abc{/if}") == [
+                 block_start: {"if", "{ #{content}"},
+                 text: "abc",
+                 block_end: "if"
+               ]
+      end
+
+      test "#{name} in dynamic tag name" do
+        assert parse_markup("<#{unquote(expression)}>x</#{unquote(expression)}>") == [
+                 start_tag: {{:expression, unquote(expression)}, []},
+                 text: "x",
+                 end_tag: {:expression, unquote(expression)}
+               ]
+      end
+
+      test "#{name} in public comment" do
+        assert parse_markup("<!--#{unquote(expression)}-->") == [
+                 :public_comment_start,
+                 {:expression, unquote(expression)},
+                 :public_comment_end
+               ]
+      end
+
+      test "#{name} in script content" do
+        assert parse_markup("<script>#{unquote(expression)}</script>") == [
+                 start_tag: {"script", []},
+                 expression: unquote(expression),
+                 end_tag: "script"
+               ]
+      end
+
+      test "#{name} in style content" do
+        assert parse_markup("<style>#{unquote(expression)}</style>") == [
+                 start_tag: {"style", []},
+                 expression: unquote(expression),
+                 end_tag: "style"
+               ]
+      end
+    end)
   end
 
   describe "single quotes in script" do
@@ -3845,6 +3980,22 @@ defmodule Hologram.Template.ParserTest do
         """)
 
       test_syntax_error_msg("{@my_value", expected_msg)
+    end
+
+    test "expression closed only inside a comment" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Unclosed expression.
+
+        Hint:
+        Close the expression with '}' character.
+
+        {@my_value # note}
+                          ^
+        """)
+
+      test_syntax_error_msg("{@my_value # note}", expected_msg)
     end
 
     test "unclosed block start tag expression" do

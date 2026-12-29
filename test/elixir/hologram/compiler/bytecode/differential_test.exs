@@ -1326,17 +1326,22 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":unicode_util", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:unicode_util, tmp_dir,
       groups?: true,
-      other_modules: [:lists]
+      other_modules: [:lists],
+      ported: [{:unicode_util, :gc, 1}]
     )
   end
 
   test ":unicode", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_modes(:unicode, tmp_dir, other_modules: [:lists, :unicode_util])
+    assert_runs_like_beam_in_both_modes(:unicode, tmp_dir,
+      other_modules: [:lists, :unicode_util],
+      ported: [{:unicode_util, :gc, 1}]
+    )
   end
 
   test ":string", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:string, tmp_dir,
-      other_modules: [:erlang, :lists, :unicode, :unicode_util]
+      other_modules: [:erlang, :lists, :unicode, :unicode_util],
+      ported: [{:unicode_util, :gc, 1}]
     )
   end
 
@@ -1494,6 +1499,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
       other_modules: other_modules,
+      ported: [{:unicode_util, :gc, 1}],
       timeout: 120_000
     )
   end
@@ -1668,7 +1674,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         end
       )
 
-    ported =
+    string_unicode_mfas =
       for {String.Unicode, _fun, _arity} = mfa <- CallGraph.manually_ported_elixir_mfas(), do: mfa
 
     port_url = BytecodeRunner.import_url("assets/js/elixir/string/unicode.mjs")
@@ -1681,7 +1687,12 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     }
     """
 
-    opts = [other_modules: other_modules, ported: ported, setup_js: setup_js, timeout: 120_000]
+    opts = [
+      other_modules: other_modules,
+      ported: [{:unicode_util, :gc, 1} | string_unicode_mfas],
+      setup_js: setup_js,
+      timeout: 120_000
+    ]
 
     BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, opts)
 

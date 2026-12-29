@@ -2,7 +2,13 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
   use Hologram.Test.BasicCase, async: true
 
   import Hologram.Test.BytecodeRunner,
-    only: [assert_runs_like_beam: 4, compile_erlang: 1, import_url: 1, load_beam: 1, run_js: 4]
+    only: [
+      assert_runs_like_beam: 4,
+      compile_erlang: 1,
+      load_beam: 1,
+      ported_functions_js: 0,
+      run_js: 4
+    ]
 
   import Hologram.Test.Differential
 
@@ -207,14 +213,6 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
       {^module, binary, _file} = :code.get_object_code(module)
       binary
     end
-  end
-
-  # The runner has only the Erlang ports.
-  defp ported_functions_js do
-    """
-    const {default: PortedFunctions} = await import("#{import_url("assets/js/ported_functions.mjs")}");
-    PortedFunctions.define();
-    """
   end
 
   defp replace_fun_arg(args, fun) do

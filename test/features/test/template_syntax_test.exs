@@ -184,6 +184,42 @@ defmodule HologramFeatureTests.TemplateSyntaxTest do
       |> assert_has(css("#backslash_block", text: "xyz"))
     end
 
+    feature "character literal of a quote", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#quote_char_literal", text: "true"))
+    end
+
+    feature "character literal of a brace", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#brace_char_literal", text: "true"))
+    end
+
+    feature "sigil with an apostrophe", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#apostrophe_sigil", text: "C isn't D"))
+    end
+
+    feature "sigil with a brace", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#brace_sigil", text: "a-}-b-C"))
+    end
+
+    feature "regex with a quote", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#quote_regex", text: "true"))
+    end
+
+    feature "comment at the end of block start", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#block_comment", text: "xyz"))
+    end
+
     # The value is the page's, repeated here rather than read from it. Each run of the page's
     # script appends the value as read through double quotes, single quotes and backticks, so one
     # entry of three equal strings means the value arrived intact through each kind of literal and

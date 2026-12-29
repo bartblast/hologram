@@ -238,6 +238,44 @@ defmodule Hologram.Compiler.JsCode do
   end
 
   @doc """
+  Generates the ERTS registration statement carrying the field names of the struct types the given
+  modules define, in the order of their `defstruct`, `:__exception__` included.
+
+  Each bundle registers the types whose `__struct__/0` it defines, and the runtime script also the
+  ones the hand-written runtime builds itself, since a struct is a map, which doesn't keep the
+  order. Leaves out a module that defines no struct with `defstruct`, like one with a hand-written
+  `__struct__/0`. Returns an empty string when no module is left.
+
+  A type is keyed by its name without the `Elixir.` prefix, or with a leading colon when it has no
+  such prefix. A type without the prefix gets no chunk of its own, so its names are on the client
+  only when a script's code calls its `__struct__/0`. A struct literal alone, which is compiled to a
+  finished map, doesn't bring them.
+
+  ## Examples
+
+      iex> encode_struct_fields_registration([Range])
+      ~S|ERTS.registerStructFields({"Range": ["first", "last", "step"]});|
+  """
+  @spec encode_struct_fields_registration(list(module)) :: String.t()
+  def encode_struct_fields_registration(modules) do
+    entries =
+      modules
+      |> Enum.sort()
+      |> Enum.map(fn module -> {module, struct_field_names(module)} end)
+      |> Enum.reject(fn {_module, names} -> is_nil(names) end)
+      |> Enum.map_join(", ", fn {module, names} ->
+        names_js = Enum.map_join(names, ", ", &encode_as_string/1)
+        "#{encode_as_string(struct_type_key(module), true)}: [#{names_js}]"
+      end)
+
+    if entries == "" do
+      ""
+    else
+      "ERTS.registerStructFields({#{entries}});"
+    end
+  end
+
+  @doc """
   Encodes a remote call made from waiting code, given the JavaScript of the callee's module ref,
   the callee's MFA, the JavaScript of the args and the build's async set:
 
@@ -364,6 +402,28 @@ defmodule Hologram.Compiler.JsCode do
   defp simple_erlang_segment?(segment) do
     for(<<char <- segment>>, do: char in ?a..?z or char in ?0..?9)
     |> Enum.all?()
+  end
+
+  # Asks the loaded module, since its IR doesn't keep the order. nil for a module that can't be loaded
+  # and for one that defines no struct with defstruct.
+  defp struct_field_names(module) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :__info__, 1) do
+      case module.__info__(:struct) do
+        nil -> nil
+        fields -> Enum.map(fields, & &1.field)
+      end
+    end
+  end
+
+  # IMPORTANT!
+  # The twin of Type.capturedModuleName() in assets/js/type.mjs, which makes the key a type is looked
+  # up by. The colon keeps :Range apart from Range. Always update both together.
+  defp struct_type_key(module) do
+    case Atom.to_string(module) do
+      "Elixir.:" <> _rest = name -> ":" <> name
+      "Elixir." <> name -> name
+      name -> ":" <> name
+    end
   end
 
   # Whether waiting code calls the given function through its waiting version, keyed

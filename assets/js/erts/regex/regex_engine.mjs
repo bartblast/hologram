@@ -22,6 +22,7 @@ import {
   neededCharacterPosition,
   startOptionSettings,
 } from "./regex_options.mjs";
+import {runSteps} from "./regex_steps.mjs";
 import {byteAt, isTorn, nextBytePosition} from "./regex_torn_positions.mjs";
 import RegexTranslator from "./regex_translator.mjs";
 import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
@@ -61,6 +62,9 @@ export default class RegexEngine {
   // The compiler's parser reads the newline rules here, for the same reason.
   static newlineLengthAt = newlineLengthAt;
   static newlineVerbs = NEWLINE_VERBS;
+
+  // The compiler's walks over nested groups run here, for the same reason.
+  static runSteps = runSteps;
 
   // The compiler's auto-possessifier reads the character sets, the property names,
   // the option letters and the version conditions here, for the same reason.
@@ -169,8 +173,10 @@ export default class RegexEngine {
 
   // Compiles a parsed PCRE2 pattern into a matchable entry, routed to the
   // native JS RegExp engine when every construct translates with identical
-  // semantics, and to the interpreter otherwise. In UTF mode opts.unicode has
-  // to be set, also when a start option verb in the pattern enables it.
+  // semantics, and to the interpreter otherwise. Safari's engine gets a source
+  // that avoids its bugs, see RegexTranslator.translate(). In UTF mode
+  // opts.unicode has to be set, also when a start option verb in the pattern
+  // enables it.
   static compileAst(ast, opts = {}) {
     const groupMap = RegexAnalyzer.buildGroupMap(ast);
     const settings = startOptionSettings(ast);
@@ -178,6 +184,7 @@ export default class RegexEngine {
 
     const compiled = {
       ast: ast,
+      earlierCopies: null,
       groupMap: groupMap,
       groupMapping: null,
       newlineType: settings.newline ?? opts.newline ?? "lf",
@@ -192,10 +199,16 @@ export default class RegexEngine {
     };
 
     if (strategy === "native") {
-      const translated = RegexTranslator.translate(ast, opts);
+      const translated = RegexTranslator.translate(ast, opts, $.#isSafari());
+
+      if (translated === null) {
+        compiled.strategy = "interpreted";
+        return compiled;
+      }
 
       // The d flag provides match indices, the g flag makes lastIndex control
       // the match start position
+      compiled.earlierCopies = translated.earlierCopies;
       compiled.groupMapping = translated.groupMapping;
       compiled.regexp = new RegExp(translated.source, `${translated.flags}dg`);
     }
@@ -207,7 +220,8 @@ export default class RegexEngine {
   // value RegexAstFormat reads, and its boxed :re compile options, where
   // :export is ignored. The entry keeps the JSON value, for the serializer.
   // Returns null when the options are not a proper list of valid compile
-  // options, or when the value is not a parsed pattern.
+  // options, when they hold never_utf for a pattern in UTF mode, or when the
+  // value is not a parsed pattern.
   static entryFromParsed(options, parsed) {
     const parsedOptions = $.parseCompileOptions(options);
 
@@ -225,10 +239,10 @@ export default class RegexEngine {
 
     const opts = parsedOptions.engineOpts;
 
-    if (
-      opts.never_utf !== true &&
-      (parsedOptions.unicodeOption || startOptionSettings(ast).unicode)
-    ) {
+    if (parsedOptions.unicodeOption || startOptionSettings(ast).unicode) {
+      // :re.compile/2 refuses never_utf with either of them
+      if (opts.never_utf) return null;
+
       opts.unicode = true;
     }
 
@@ -682,10 +696,11 @@ export default class RegexEngine {
   // the end of the text and the last group takes part. So null can only mean that
   // the engine gave up. The group comes last to keep the numbers of the others.
   // It isn't used for every search, since it turns off the fast search for
-  // a match start in JS engines.
+  // a match start in JS engines. The outer group is there because a ^ is risky in
+  // Safari next to a top-level alternation, see RegexTranslator.translate().
   static #checkRegexp(compiled) {
     compiled.regexpCheck ??= new RegExp(
-      `${compiled.regexp.source}|(?![^])()`,
+      `(?:${compiled.regexp.source}|(?![^])())`,
       compiled.regexp.flags,
     );
 
@@ -773,6 +788,12 @@ export default class RegexEngine {
       anchored,
       compiled.opts.unicode === true,
     );
+  }
+
+  // Returns true in the browsers that run on Safari's engine, by the vendor name
+  // it reports.
+  static #isSafari() {
+    return globalThis.navigator?.vendor === "Apple Computer, Inc.";
   }
 
   // Returns true when PCRE2 doesn't try the position in a search from the start
@@ -890,12 +911,7 @@ export default class RegexEngine {
   // An anchored search needs no check here: it has a single start, where
   // #matchByStart() tells the two apart.
   static #mayHaveGivenUp(compiled, subject, position, anchored) {
-    if (
-      globalThis.navigator?.vendor !== "Apple Computer, Inc." ||
-      !/\)[*+{]/.test(compiled.regexp.source)
-    ) {
-      return false;
-    }
+    if (!$.#isSafari() || !/\)[*+{]/.test(compiled.regexp.source)) return false;
 
     if (anchored) return true;
 
@@ -907,13 +923,18 @@ export default class RegexEngine {
     return !jsMatch || jsMatch.at(-1) === undefined;
   }
 
-  // Builds the match result, with PCRE2 group numbering, from a JS match.
+  // Builds the match result, with PCRE2 group numbering, from a JS match. The
+  // capture of a group with several copies is the one of the latest copy that
+  // took part, see RegexTranslator.translate().
   static #nativeResult(compiled, jsMatch) {
     const captures = [null];
 
     for (let number = 1; number <= compiled.groupMap.count; number++) {
-      const jsNumber = compiled.groupMapping.get(number);
-      const indices = jsMatch.indices[jsNumber];
+      let indices = jsMatch.indices[compiled.groupMapping.get(number)];
+
+      for (const jsNumber of compiled.earlierCopies.get(number) ?? []) {
+        indices ??= jsMatch.indices[jsNumber];
+      }
 
       captures.push(
         indices === undefined ? null : {start: indices[0], end: indices[1]},

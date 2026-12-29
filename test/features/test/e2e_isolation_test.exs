@@ -1,7 +1,6 @@
 defmodule HologramFeatureTests.E2EIsolationTest do
   # Tests that lease two databases stay in this one module: it runs one test at a time, and two such
   # tests at once could each hold a database and wait for the other's.
-  use Hologram.Test.E2ECase, async: true
   use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB.Instance
@@ -17,9 +16,6 @@ defmodule HologramFeatureTests.E2EIsolationTest do
   alias HologramFeatureTests.WriteQueuePage
   alias HologramFeatureTests.WritesPage
   alias Wallaby.SessionStore
-
-  # A session start that gets no answer is retried, as in the other feature tests.
-  @moduletag create_session_fn: &BrowserSession.create_session/2
 
   # Writes as well, so that the next test has something to find.
   defp assert_starts_empty(session) do

@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.ServerTimeTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   require Hologram.Query
 
@@ -8,12 +7,6 @@ defmodule HologramFeatureTests.ServerTimeTest do
   alias Hologram.Query
   alias HologramFeatureTests.Entities.Notice
   alias HologramFeatureTests.ServerTimePage
-
-  setup do
-    truncate_every_entity_table()
-
-    :ok
-  end
 
   # Mine is written while its batch is held, then theirs reaches the server, then mine does - the
   # order of an offline write and a message someone else sent meanwhile. The writer's time puts mine

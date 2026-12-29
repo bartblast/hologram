@@ -35,6 +35,8 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="long texts" $click="long texts"> long texts </button>
       <button id="match operator" $click="match operator"> match operator </button>
       <button id="named captures" $click="named captures"> named captures </button>
+      <button id="nested groups far over limit" $click="nested groups far over limit"> nested groups far over limit </button>
+      <button id="nested groups just over limit" $click="nested groups just over limit"> nested groups just over limit </button>
       <button id="option scope and quantifier mode" $click="option scope and quantifier mode"> option scope and quantifier mode </button>
       <button id="pcre2 version" $click="pcre2 version"> pcre2 version </button>
       <button id="regex match?" $click="regex match?"> regex match? </button>
@@ -85,6 +87,8 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
     split_character_subject = wrap_term([<<195>>, <<169>>])
     newline_verb_pattern = wrap_term("(*CR)a")
     match_limit_subject = wrap_term("eb")
+    character_bytes_subject = wrap_term([0xC3, 0xA9])
+    {:ok, compiled_utf_verb_pattern} = :re.compile("(*UTF)^.$")
 
     changed_newline_result =
       try do
@@ -97,7 +101,9 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       :re.run(capture_type_subject, "a", [:global, {:capture, :all, :list}, {:capture, :all}]),
       :re.run(split_character_subject, "é", [:unicode]),
       changed_newline_result,
-      :re.run(match_limit_subject, "a", [:report_errors, {:match_limit, 0}])
+      :re.run(match_limit_subject, "a", [:report_errors, {:match_limit, 0}]),
+      :re.run(character_bytes_subject, "(*UTF)^.$", [{:capture, :all, :binary}]),
+      :re.run(character_bytes_subject, compiled_utf_verb_pattern, [{:capture, :all, :binary}])
     ]
 
     put_state(component, :result, result)
@@ -226,6 +232,14 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
     put_state(component, :result, Regex.named_captures(~r/(?<number>\d+)/, "no 42"))
   end
 
+  def action(:"nested groups far over limit", _params, component) do
+    put_state(component, :result, compile_nested_groups(2_000))
+  end
+
+  def action(:"nested groups just over limit", _params, component) do
+    put_state(component, :result, compile_nested_groups(376))
+  end
+
   # The page's compiler parses the literals, the client parses the patterns made at runtime.
   def action(:"option scope and quantifier mode", _params, component) do
     runtime_option_scope =
@@ -289,6 +303,13 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
 
   def command(:"server-sent regex", _params, server) do
     put_action(server, :"server-sent regex result", regex: ~r/e+f/)
+  end
+
+  defp compile_nested_groups(count) do
+    opening = String.duplicate("(?:", count)
+    closing = String.duplicate(")", count)
+
+    Regex.compile(opening <> "a" <> closing)
   end
 
   # The major and minor version, like "10.48" for "10.48 2026-08-31".

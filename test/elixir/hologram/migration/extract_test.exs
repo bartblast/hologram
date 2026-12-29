@@ -2585,6 +2585,201 @@ defmodule Hologram.Migration.ExtractTest do
     end
   end
 
+  # The lines a draft writes when the create leaves out a member its target requires above it.
+  describe "run/3, a member lifted above a create leaving it out and required again below" do
+    # Runs the file creating the target, then the one lifting the given member, with a trip and a
+    # row of the target there already.
+    defp apply_lifted(context, kind, member, zone_values, changes) do
+      zone = """
+      create_entity_type MyApp.Zone do
+        add_attribute :city, :string
+        add_#{kind} #{member}
+      end
+      """
+
+      [name | _rest] = String.split(member, ",")
+
+      lifted = """
+      update_entity_type MyApp.Zone do
+        update_#{kind} #{name}, optional: true
+      end
+
+      update_entity_type MyApp.Trip do
+        add_relationship :zone, MyApp.Zone, optional: true, backfill: create(city: street)
+        delete_attribute :street
+      end
+
+      update_entity_type MyApp.Zone do
+        #{changes}
+      end
+      """
+
+      {standing_files, standing_model} = compiled(context, [zone])
+      {files, model} = compiled(context, [zone, lifted])
+
+      assert run(standing_files, standing_model, @context) == :ok
+
+      insert_trip("a", street: "Main")
+      insert_row("my_app_zone", [{:city, "Oslo"} | zone_values.()])
+
+      assert run(files, model, @context) == :ok
+    end
+
+    test "gives the rows made the default of an attribute changing its type",
+         %{scratch: scratch} = context do
+      route(scratch, fn ->
+        apply_lifted(context, "attribute", ":kind, :integer", fn -> [kind: 7] end, """
+        update_attribute :kind, default: 1.5, type: :float
+        update_attribute :kind, optional: false, backfill: 1.5
+        """)
+
+        assert rows("my_app_zone", ["city", "kind"], "city") == [["Main", 1.5], ["Oslo", 7.0]]
+        assert not_null?("my_app_zone", "kind")
+      end)
+    end
+
+    test "gives the rows made the default an enum gains in the file",
+         %{scratch: scratch} = context do
+      route(scratch, fn ->
+        apply_lifted(
+          context,
+          "attribute",
+          ":kind, :enum, values: [:a]",
+          fn -> [kind: "a"] end,
+          """
+          update_attribute :kind, default: :b, optional: false
+          add_enum_value :kind, :b, after: :a
+          """
+        )
+
+        assert rows("my_app_zone", ["city", "kind"], "city") == [["Main", "b"], ["Oslo", "a"]]
+        assert not_null?("my_app_zone", "kind")
+      end)
+    end
+
+    test "leaves the rows made without links when a to-one turns into a to-many",
+         %{scratch: scratch} = context do
+      route(scratch, fn ->
+        boss_id = insert_row("my_app_user", [])
+        boss = fn -> [boss_id: boss_id] end
+
+        apply_lifted(context, "relationship", ":boss, MyApp.User", boss, """
+        update_relationship :boss, optional: false, type: [MyApp.User]
+        """)
+
+        assert rows("my_app_zone", ["city"], "city") == [["Main"], ["Oslo"]]
+
+        assert [[_oslo_id, ^boss_id]] =
+                 rows("my_app_zone_boss_$join", ["source_id", "target_id"], "source_id")
+      end)
+    end
+  end
+
+  # The lines a draft writes when the create gives a value that can be nil to a member that turns
+  # optional and gets a value rule.
+  test "run/3, gives the rows made values breaking a rule their attribute gets below the create",
+       %{scratch: scratch} = context do
+    zone = """
+    create_entity_type MyApp.Zone do
+      add_attribute :city, :string
+    end
+    """
+
+    extract = """
+    update_entity_type MyApp.Zone do
+      update_attribute :city, optional: true
+    end
+
+    update_entity_type MyApp.Trip do
+      add_relationship :zone, MyApp.Zone, optional: true, backfill: create(city: street)
+      delete_attribute :street
+    end
+
+    update_entity_type MyApp.Zone do
+      update_attribute :city, max_length: 9
+    end
+    """
+
+    route(scratch, fn ->
+      {files, model} = compiled(context, [zone, extract])
+
+      insert_trip("a", street: "A long street name")
+
+      assert run(files, model, @context) == :ok
+      assert rows("my_app_zone", ["city"], "city") == [["A long street name"]]
+    end)
+  end
+
+  # The lines a draft writes when the target loses an attribute in a unique key.
+  test "run/3, makes rows repeating a key deleted above the create",
+       %{scratch: scratch} = context do
+    zone = """
+    create_entity_type MyApp.Zone do
+      add_attribute :city, :string
+      add_attribute :kind, :string
+      add_unique [:city, :kind]
+    end
+    """
+
+    extract = """
+    update_entity_type MyApp.Zone do
+      delete_unique [:city, :kind]
+      update_attribute :kind, optional: true
+    end
+
+    update_entity_type MyApp.Trip do
+      add_relationship :zone, MyApp.Zone, optional: true, backfill: create(city: street)
+      delete_attribute :street
+    end
+
+    update_entity_type MyApp.Zone do
+      delete_attribute :kind
+    end
+    """
+
+    route(scratch, fn ->
+      {files, model} = compiled(context, [zone, extract])
+
+      insert_trip("a", street: "Main")
+      insert_trip("b", street: "Main")
+
+      assert run(files, model, @context) == :ok
+      assert rows("my_app_zone", ["city"], "city") == [["Main"], ["Main"]]
+    end)
+  end
+
+  # The line a draft writes when the create links each row back through a to-one that gets its
+  # target in the same file.
+  test "run/3, links the rows made through a to-one retargeted to the source above the create",
+       %{scratch: scratch} = context do
+    zone = """
+    create_entity_type MyApp.Zone do
+      add_attribute :city, :string
+      add_relationship :boss, MyApp.User
+    end
+    """
+
+    extract = """
+    update_entity_type MyApp.Zone do
+      update_relationship :boss, optional: true, type: MyApp.Trip
+    end
+
+    update_entity_type MyApp.Trip do
+      add_relationship :zone, MyApp.Zone, optional: true, backfill: create(city: street, boss_id: id)
+      delete_attribute :street
+    end
+    """
+
+    route(scratch, fn ->
+      {files, model} = compiled(context, [zone, extract])
+
+      trip_id = insert_trip("a", street: "Main")
+
+      assert run(files, model, @context) == :ok
+      assert rows("my_app_zone", ["city", "boss_id"], "city") == [["Main", trip_id]]
+    end)
+  end
+
   # Past what PostgreSQL's compression could bring under an index entry's size.
   defp random_text(size) do
     size

@@ -1,14 +1,9 @@
 defmodule HologramFeatureTests.SealedWritesTest do
-  # async: false - each test truncates the shared table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias HologramFeatureTests.EmptyPage
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.SealedWritesPage
-
-  setup do
-    truncate_entity_tables([Todo])
-  end
 
   # The sync stream renders the page again on its frames, and each render raises once more, so the
   # test doesn't touch the browser after the first error: assert_client_error/4 would read the page

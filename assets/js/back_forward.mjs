@@ -348,8 +348,8 @@ export default class BackForward {
     // The epoch of the navigation this popstate opened. What follows waits, for the snapshot's
     // chunks and for the server, and a later navigation may supersede this one before either
     // answers - neither the answer nor the failure of a superseded wait says anything about the
-    // navigation now in flight. That includes a Link clicked meanwhile, which moves no epoch
-    // until its page arrives.
+    // navigation now in flight. That includes a Link clicked meanwhile, which moves no epoch: the
+    // browser loads its page (see PagePrefetch.load).
     const epoch = PageEpochs.registryEpoch;
     const isSuperseded = () => PageEpochs.latest() !== epoch || isOvertaken();
 
@@ -381,12 +381,28 @@ export default class BackForward {
     MountGate.cancel();
     MountGate.require([]);
 
+    // The page's bundle failed to load, so the snapshot can't be restored in this document, and the
+    // page being left can't stay on screen: it runs no actions any more. The entry is loaded again
+    // rather than its page asked for, since the snapshot is still good and the next document can
+    // restore it (see #reloadEntry).
+    const reloadAfterBundleFailure = async () => {
+      // The mount that would have closed this transition is never going to run.
+      PageEpochs.markDead(epoch);
+
+      if (await Navigation.waitToRecover(navigation)) {
+        $.#reloadEntry(event.isFoundByAddress);
+      }
+    };
+
     // Goes on with the restore after a wait, unless what happened meanwhile is against it.
     const proceedUnlessRefused = (pageBundleDigests, proceed) => {
-      // A later navigation took over meanwhile, or the page's bundle failed to load, which ended
-      // this navigation already.
-      if (isSuperseded() || ScriptRegistry.hasFailed(pageBundleDigests)) {
+      // A later navigation took over meanwhile.
+      if (isSuperseded()) {
         return;
+      }
+
+      if (ScriptRegistry.hasFailed(pageBundleDigests)) {
+        return reloadAfterBundleFailure();
       }
 
       // The server can have stopped serving the tab (see the check before the snapshot was read).
@@ -418,10 +434,10 @@ export default class BackForward {
     ) => {
       const loaded = await snapshotChunksLoaded;
 
-      // Checked before the bundle is waited for too: a bundle that fails ends the navigation, and a
-      // URL changed by then would be left over the page the tab keeps.
+      // Checked before the bundle is waited for too, so that a snapshot that is refused by now
+      // gives way at once, whatever the bundle does.
       return proceedUnlessRefused(pageBundleDigests, async () => {
-        // Without its chunks the snapshot gives way at once, whatever the bundle does.
+        // Without its chunks the snapshot gives way at once too.
         if (!loaded) {
           return giveWay("chunks");
         }
@@ -508,9 +524,7 @@ export default class BackForward {
         () => {
           // When superseded, the scripts required and the mount waiting are the later navigation's.
           if (!isSuperseded()) {
-            // The mount that would have closed this transition is never going to run.
-            PageEpochs.markDead(epoch);
-            Navigation.loadAfresh(navigation, null);
+            Navigation.recoverEntry(navigation);
           }
 
           // Last, so that a throw from this callback itself still surfaces: with the socket down,
@@ -742,9 +756,8 @@ export default class BackForward {
         {isTakenOver: isSuperseded, previousClaim},
       );
     } catch (error) {
-      // The mount that would have closed this transition is never going to run.
       if (!isSuperseded()) {
-        PageEpochs.markDead(epoch);
+        Navigation.recoverEntry(navigation);
       }
 
       throw error;

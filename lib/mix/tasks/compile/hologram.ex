@@ -1103,7 +1103,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           # theirs.
           runtime_mfas
           |> Compiler.list_ir_modules(new_module_info_plt)
-          |> then(&Compiler.build_missing_ir!(ir_plt, &1))
+          |> then(&Compiler.build_missing_module_defs!(ir_plt, &1, new_module_info_plt))
 
           runtime_entry_file_path =
             Compiler.create_runtime_entry_file(
@@ -1769,7 +1769,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     chunks
     |> chunk_mfas()
     |> Compiler.list_ir_modules(module_info_plt)
-    |> then(&Compiler.build_missing_ir!(ir_plt, &1))
+    |> then(&Compiler.build_missing_module_defs!(ir_plt, &1, module_info_plt))
   end
 
   defp chunk_built_modules(nil), do: []
@@ -3251,7 +3251,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       |> Enum.flat_map(fn {_page_module, reach} -> reach.mfas end)
       |> Compiler.list_ir_modules(context.module_info_plt)
 
-    Compiler.build_missing_ir!(context.ir_plt, ir_modules)
+    Compiler.build_missing_module_defs!(context.ir_plt, ir_modules, context.module_info_plt)
 
     reach_by_page
   end

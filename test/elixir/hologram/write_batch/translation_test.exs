@@ -157,7 +157,6 @@ defmodule Hologram.WriteBatch.TranslationTest do
     assert info == %{
              filled: %{},
              holds: %{},
-             isolated?: false,
              late_edits: [],
              leads: %{},
              logs_elsewhere?: false,
@@ -165,12 +164,14 @@ defmodule Hologram.WriteBatch.TranslationTest do
              made_for: %{},
              moved: %{},
              names: %{"0" => %{"phase" => "stage"}},
+             next_ways: %{},
              positions: [0],
              settled: %{},
              superseded: %{},
              unchanged: %{},
              untranslated_values: %{},
-             unwritten: %{}
+             unwritten: %{},
+             ways: nil
            }
   end
 
@@ -2802,7 +2803,6 @@ defmodule Hologram.WriteBatch.TranslationTest do
     assert info == %{
              filled: %{},
              holds: %{},
-             isolated?: false,
              late_edits: [],
              leads: %{},
              logs_elsewhere?: false,
@@ -2813,12 +2813,14 @@ defmodule Hologram.WriteBatch.TranslationTest do
                "0" => %{"board" => "board_id"},
                "1" => %{"board" => "board_id"}
              },
+             next_ways: %{},
              positions: [0, 0, 1],
              settled: %{},
              superseded: %{},
              unchanged: %{},
              untranslated_values: %{},
-             unwritten: %{}
+             unwritten: %{},
+             ways: nil
            }
   end
 
@@ -3020,7 +3022,6 @@ defmodule Hologram.WriteBatch.TranslationTest do
     assert info == %{
              filled: %{},
              holds: %{},
-             isolated?: false,
              late_edits: [],
              leads: %{},
              logs_elsewhere?: false,
@@ -3028,12 +3029,14 @@ defmodule Hologram.WriteBatch.TranslationTest do
              made_for: %{},
              moved: %{},
              names: %{"0" => %{"board" => "board_id"}, "1" => %{"board" => "board_id"}},
+             next_ways: %{},
              positions: [0, 0, 0, 1],
              settled: %{},
              superseded: %{},
              unchanged: %{},
              untranslated_values: %{},
-             unwritten: %{}
+             unwritten: %{},
+             ways: nil
            }
   end
 
@@ -5614,7 +5617,6 @@ defmodule Hologram.WriteBatch.TranslationTest do
               %{
                 filled: %{},
                 holds: %{},
-                isolated?: false,
                 late_edits: [],
                 leads: %{},
                 logs_elsewhere?: false,
@@ -5622,12 +5624,14 @@ defmodule Hologram.WriteBatch.TranslationTest do
                 made_for: %{},
                 moved: %{},
                 names: %{},
+                next_ways: %{},
                 positions: [],
                 settled: %{},
                 superseded: %{},
                 unchanged: %{},
                 untranslated_values: %{},
-                unwritten: %{}
+                unwritten: %{},
+                ways: nil
               }}
 
     malformed = batch([1, %{"entity_type" => 2}])

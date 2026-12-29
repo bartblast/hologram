@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.ForeignSessionTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   require Hologram.Query
 
@@ -9,12 +8,6 @@ defmodule HologramFeatureTests.ForeignSessionTest do
   alias Hologram.Query
   alias HologramFeatureTests.Entities.GuestEntry
   alias HologramFeatureTests.ForeignSessionPage
-
-  setup do
-    truncate_every_entity_table()
-
-    :ok
-  end
 
   # The browser learns who is signed in when a page mounts, so the page is reloaded after the
   # sign-in command. Wallaby treats visiting the URL the browser already holds as a no-op. The old
