@@ -46,8 +46,9 @@ const MAX_LENGTH = 500_000;
 const MAX_WAYS = 1_000_000;
 
 // When the branches of an alternation can start with more items than this in all, each branch
-// counts as one that can start like an earlier one, since comparing them would take too long. A
-// length that comes out too short because of it only makes a match slower.
+// counts as one that can start like an earlier one, since comparing them would take too long. An
+// empty branch counts as one item. A length that comes out too short because of it only makes a
+// match slower.
 const MAX_BRANCH_STARTS = 2_000;
 
 // The types of items that match no characters past the samples, or only a few.
@@ -421,7 +422,7 @@ function costInRow(cost1, cost2) {
 // Returns the number of branches that can start like an earlier one.
 function countClashingBranches(branches, next) {
   const startCount = branches.reduce(
-    (sum, {starts}) => sum + countItems(starts),
+    (sum, {starts}) => sum + Math.max(1, countItems(starts)),
     0,
   );
 

@@ -40,8 +40,8 @@ defmodule Hologram.Regex.RiskyLength do
   @low_code_points Enum.to_list(0..0xFF)
 
   # When the branches of an alternation can start with more items than this in all, each branch counts as
-  # one that can start like an earlier one, since comparing them would take too long. A length that comes
-  # out too short because of it only makes a match slower.
+  # one that can start like an earlier one, since comparing them would take too long. An empty branch
+  # counts as one item. A length that comes out too short because of it only makes a match slower.
   @max_branch_starts 2_000
 
   # A length above this one is left out. A single unlimited repeat has about as many ways as the text
@@ -507,7 +507,7 @@ defmodule Hologram.Regex.RiskyLength do
 
   # Returns the number of branches that can start like an earlier one.
   defp count_clashing_branches(branches, next) do
-    start_count = Enum.sum_by(branches, &length(&1.starts))
+    start_count = Enum.sum_by(branches, &max(1, length(&1.starts)))
 
     if start_count > @max_branch_starts,
       do: length(branches) - 1,

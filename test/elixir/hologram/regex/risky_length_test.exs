@@ -181,6 +181,10 @@ defmodule Hologram.Regex.RiskyLengthTest do
       assert risky_length("(?:#{branches.(2_000)})*x", [:unicode]) == nil
       assert risky_length("(?:#{branches.(2_001)})*x", [:unicode]) == 2
 
+      # Empty branches count too
+      assert risky_length("(?:(?:#{String.duplicate("|", 1_999)})\\z)*x") == nil
+      assert risky_length("(?:(?:#{String.duplicate("|", 2_000)})\\z)*x") == 2
+
       # The branches of a group count too
       assert risky_length("(?:(?:#{branches.(2_000)})|x)*y", [:unicode]) == 20
     end

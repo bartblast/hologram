@@ -196,6 +196,10 @@ describe("RegexRiskyLength", () => {
       assert.isNull(riskyLength(`(?:${branches(2_000)})*x`, opts));
       assert.equal(riskyLength(`(?:${branches(2_001)})*x`, opts), 2);
 
+      // Empty branches count too
+      assert.isNull(riskyLength(`(?:(?:${"|".repeat(1_999)})\\z)*x`));
+      assert.equal(riskyLength(`(?:(?:${"|".repeat(2_000)})\\z)*x`), 2);
+
       // The branches of a group count too
       assert.equal(riskyLength(`(?:(?:${branches(2_000)})|x)*y`, opts), 20);
     });
