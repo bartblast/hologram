@@ -4916,6 +4916,39 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert get_graph(call_graph) == get_graph(cold_call_graph)
     end
 
+    test "a reached module named as a value that becomes a time zone database is built" do
+      modules =
+        Map.put(
+          reach_modules(),
+          ReachTest.Plain,
+          {%{time_zone_database?: true},
+           [
+             {:time_zone_period_from_utc_iso_days, 2, [{ReachTest.Late, :fun, 0}]},
+             {:time_zone_periods_from_wall_datetime, 2, []}
+           ]}
+        )
+
+      {call_graph, built_modules} =
+        reach_cold(reach_modules(), [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.Plain in built_modules
+
+      PLT.put(call_graph.module_info_plt, ReachTest.Plain, elem(modules[ReachTest.Plain], 0))
+
+      diff = narrow_diff(call_graph, narrow_diff_fixture([], [ReachTest.Plain], []))
+      assert diff.edited_modules == [ReachTest.Plain]
+
+      reach_patch(call_graph, modules, diff)
+
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) ==
+               [ReachTest.Late]
+
+      {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
+      assert get_graph(call_graph) == get_graph(cold_call_graph)
+    end
+
     test "a reached module named as a value that stays a plain module is not built" do
       modules =
         Map.put(reach_modules(), ReachTest.Plain, {%{}, [{:fun, 0, [{ReachTest.Late, :fun, 0}]}]})
@@ -10404,6 +10437,16 @@ defmodule Hologram.Compiler.CallGraphTest do
       PLT.put(call_graph.module_info_plt, NarrowDiff.Component, %{component?: true})
       add_edge(call_graph, {NarrowDiff.Held, :fun, 0}, NarrowDiff.Component)
       diff = narrow_diff_fixture([NarrowDiff.Component], [], [])
+
+      assert narrow_diff(call_graph, diff) == diff
+    end
+
+    test "keeps an added time zone database the graph names as a value", %{
+      call_graph: call_graph
+    } do
+      PLT.put(call_graph.module_info_plt, NarrowDiff.TimeZones, %{time_zone_database?: true})
+      add_edge(call_graph, {NarrowDiff.Held, :fun, 0}, NarrowDiff.TimeZones)
+      diff = narrow_diff_fixture([NarrowDiff.TimeZones], [], [])
 
       assert narrow_diff(call_graph, diff) == diff
     end

@@ -2755,15 +2755,15 @@ defmodule Hologram.Compiler.CallGraph do
   implementation of a protocol the graph holds, so that patch/2 refreshes the protocol's dispatch
   edges with it whether or not its type is reached yet, since implementation candidates are read
   from those edges; and an added module the graph already holds a vertex of that needs the module
-  built (a function, or the module's own vertex when it is a component, a page, an Ecto schema or,
-  with pausable execution on, a module with OTP callbacks), since code that is not added calls it: a
-  module that was removed and is restored, or one written after the code that calls it. That takes
-  one pass over the graph's vertices when the diff has added modules. Also kept: an edited module
-  the graph doesn't hold that needs to be built now for a vertex the walk of build_reach/2 reached:
-  its own vertex, its OTP vertex (see otp_vertex/1) or its server vertex (see server_vertex/1) when
-  client code reached it, like a module named as a value that becomes a component or a GenServer; and
-  when server code did, its own vertex, unless only its OTP callbacks need it, or a function that is no
-  protocol's any more.
+  built (a function, or the module's own vertex when it is a component, a page, an Ecto schema, a
+  time zone database or, with pausable execution on, a module with OTP callbacks), since code that is
+  not added calls it: a module that was removed and is restored, or one written after the code that
+  calls it. That takes one pass over the graph's vertices when the diff has added modules. Also
+  kept: an edited module the graph doesn't hold that needs to be built now for a vertex the walk of
+  build_reach/2 reached: its own vertex, its OTP vertex (see otp_vertex/1) or its server vertex (see
+  server_vertex/1) when client code reached it, like a module named as a value that becomes a
+  component or a GenServer; and when server code did, its own vertex, unless only its OTP callbacks
+  need it, or a function that is no protocol's any more.
   """
   @spec narrow_diff(t, %{
           added_modules: [module],
