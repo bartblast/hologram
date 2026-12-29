@@ -871,7 +871,8 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
   defp format_ms(ms), do: "#{Report.cell(ms / 1)} ms"
 
   defp write_section!(pairs, long_saves, hidden, round_cpu_ms, count, run_line, opts) do
-    {kept, median_loads} = Paired.steady(pairs)
+    kept = Paired.steady(pairs)
+    median_loads = Paired.median_loads(pairs)
     dropped = length(pairs) - length(kept)
     plain = Enum.map(pairs, & &1.plain)
 

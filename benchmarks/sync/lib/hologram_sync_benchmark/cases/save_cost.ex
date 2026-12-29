@@ -156,6 +156,7 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
 
     # Started before the seeding, so a machine it can't run on fails at once.
     process_cost = ProcessCost.start!()
+    :ok = ProcessCost.check_instructions!(process_cost)
     :ok = Lock.check_connections!(conn, writers * length(@variants))
     :ok = Report.check_readme!()
     run_line = Report.run_line(conn)
@@ -863,33 +864,30 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
   defp summarize(kind, cycles, writers) do
     comparisons =
       for name <- [:shipped, :shipped_on_all] do
-        {name, Paired.compare(cycles, name, :base, :base_again)}
+        {label(name), Paired.compare(cycles, name, :base, :base_again)}
       end
 
-    # Which cycles are dropped and the null variant's figures are the same in both.
-    [{_name, comparison} | _more] = comparisons
-
     lines =
-      Enum.map(comparisons, fn {name, variant_comparison} ->
-        {_verdict, line} = Paired.verdict(variant_comparison, @target)
+      Enum.map(comparisons, fn {label, comparison} ->
+        {_verdict, line} = Paired.verdict(comparison, @target)
 
-        "#{kind_title(kind)} with the numbers (#{label(name)}), against one without: #{line}."
+        "#{kind_title(kind)} with the numbers (#{label}), against one without: #{line}."
       end)
 
-    dropped = "#{comparison.dropped} of #{comparison.cycles} #{kind} cycles dropped"
-    labelled = Enum.map(comparisons, fn {name, compared} -> {label(name), compared} end)
+    dropped = Paired.dropped_text(comparisons)
+    median_loads = Paired.median_loads(cycles)
 
     Enum.each(lines, &IO.puts/1)
-    IO.puts("  #{dropped}")
+    IO.puts("  #{kind} cycles dropped: #{dropped}")
 
     %{
-      dropped: dropped,
+      dropped: "#{kind} #{dropped}",
       figure: Enum.join(lines, " "),
       tables: [
         {"#{kind_title(kind)} against base", Paired.ratio_columns(),
-         Paired.ratio_rows(labelled, label(:base_again))},
+         Paired.ratio_rows(comparisons, label(:base_again))},
         {"#{kind_title(kind)} by variant", variant_columns(),
-         Enum.map(@variants, &variant_row(&1, cycles, comparison, writers))}
+         Enum.map(@variants, &variant_row(&1, cycles, median_loads, writers))}
       ]
     }
   end
@@ -903,9 +901,9 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
       "#{writers} #{if writers == 1, do: "writer", else: "writers"} at once, replaying the " <>
         "statements of one `DB.update!`, each on #{@cards_per_writer} cards of its own, then " <>
         "those of one `DB.create!`",
-      "#{opts[:save_cycles]} cycles of one #{opts[:save_slice]} s slice per variant for each, " <>
-        "#{Enum.map_join(summaries, " and ", & &1.dropped)} because the wait for a core " <>
-        "differed between their slices",
+      "#{opts[:save_cycles]} cycles of one #{opts[:save_slice]} s slice per variant for each",
+      "cycles dropped from a comparison because the wait for a core differed between the slices " <>
+        "it compares: #{Enum.map_join(summaries, ", ", & &1.dropped)}",
       ~s("base" saves without the numbers, "base again" is the same on connections and a table of ) <>
         ~s(its own, and "shipped" is what the library runs, with 1 or #{@nodes} readers working ) <>
         "the final limit out as that many nodes do",
@@ -950,7 +948,7 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
     ]
   end
 
-  defp variant_row(name, cycles, comparison, writers) do
+  defp variant_row(name, cycles, median_loads, writers) do
     slices = Enum.map(cycles, & &1[name])
     latencies = Enum.flat_map(slices, & &1.latencies)
 
@@ -966,7 +964,7 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
       Measure.percentile(latencies, 99),
       cpu,
       mean(slices, & &1.instructions) / 1_000,
-      comparison.median_loads[name] - 1,
+      median_loads[name] - 1,
       percent(mean(slices, & &1.lock.held)),
       percent(mean(slices, & &1.lock.queued) / writers),
       mean(slices, & &1.rounds_per_second),

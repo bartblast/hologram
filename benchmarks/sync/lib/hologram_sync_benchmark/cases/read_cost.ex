@@ -132,6 +132,7 @@ defmodule HologramSyncBenchmark.Cases.ReadCost do
   def run(conn, opts) do
     # Started before the seeding, so a machine it can't run on fails at once.
     process_cost = ProcessCost.start!()
+    :ok = ProcessCost.check_instructions!(process_cost)
     :ok = Report.check_readme!()
     run_line = Report.run_line(conn)
 
@@ -631,10 +632,11 @@ defmodule HologramSyncBenchmark.Cases.ReadCost do
     {_verdict, verdict} = Paired.verdict(comparison, @target)
     title = "A page with #{count} cards"
     line = "#{title}, against one without the numbers: #{verdict}."
-    dropped = dropped(comparison)
+    dropped = "#{comparison.dropped} of #{comparison.cycles} with #{count} cards"
+    median_loads = Paired.median_loads(cycles)
 
     IO.puts(line)
-    IO.puts("  #{dropped}")
+    IO.puts("  cycles dropped: #{dropped}")
 
     columns =
       "Variant"
@@ -645,7 +647,7 @@ defmodule HologramSyncBenchmark.Cases.ReadCost do
       Enum.map(@page_variants, fn name ->
         bytes = mean(Enum.map(cycles, & &1[name]), & &1.bytes)
 
-        Enum.concat(variant_row(name, cycles, comparison), [round(bytes)])
+        Enum.concat(variant_row(name, cycles, median_loads), [round(bytes)])
       end)
 
     %{
@@ -665,18 +667,16 @@ defmodule HologramSyncBenchmark.Cases.ReadCost do
         {label(name), Paired.compare(cycles, name, :position, :position_again)}
       end
 
-    # Which cycles are dropped and the second base's figures are the same in both.
-    [{_label, comparison} | _more] = comparisons
-
     lines =
-      Enum.map(comparisons, fn {label, number_comparison} ->
-        "Sorted by `#{label}`, against by `position`: #{Paired.difference(number_comparison)}."
+      Enum.map(comparisons, fn {label, comparison} ->
+        "Sorted by `#{label}`, against by `position`: #{Paired.difference(comparison)}."
       end)
 
-    dropped = dropped(comparison)
+    dropped = Paired.dropped_text(comparisons)
+    median_loads = Paired.median_loads(cycles)
 
     Enum.each(lines, &IO.puts/1)
-    IO.puts("  #{dropped}")
+    IO.puts("  cycles dropped: #{dropped}")
 
     %{
       dropped: dropped,
@@ -685,13 +685,9 @@ defmodule HologramSyncBenchmark.Cases.ReadCost do
         {"Against the sort by position", Paired.ratio_columns(),
          Paired.ratio_rows(comparisons, label(:position_again))},
         {"By sort key", variant_columns("Sorted by", "Reads", "read"),
-         Enum.map(@sort_variants, &variant_row(&1, cycles, comparison))}
+         Enum.map(@sort_variants, &variant_row(&1, cycles, median_loads))}
       ]
     }
-  end
-
-  defp dropped(comparison) do
-    "#{comparison.dropped} of #{comparison.cycles} cycles dropped"
   end
 
   defp write_section!(sorted, pages, run_line, opts) do
@@ -714,14 +710,15 @@ defmodule HologramSyncBenchmark.Cases.ReadCost do
     [
       "sorted queries: #{opts[:entries]} rows, each query taking the first #{@page_size} by its " <>
         "sort key, from an index on it, read with `DB.read` by one process on the server node",
-      "#{opts[:read_cycles]} cycles of one #{opts[:read_slice]} s slice per sort key, " <>
-        "#{sorted.dropped} because the wait for a core differed between their slices",
+      "#{opts[:read_cycles]} cycles of one #{opts[:read_slice]} s slice per sort key",
+      "cycles dropped from a comparison because the wait for a core differed between the slices " <>
+        "it compares: #{sorted.dropped}",
       ~s("position again" is a second run of the sort by position in every cycle),
       "there's no target for the sorted queries, so no verdict",
       "page loads: `#{@board_path}` with #{page_counts} cards, loaded one after another on a " <>
         "kept-alive connection",
       "#{opts[:page_cycles]} cycles of one #{opts[:read_slice]} s slice per variant for each, " <>
-        "#{Enum.map_join(pages, " and ", & &1.dropped)} for the same reason",
+        "dropped for the same reason: #{Enum.map_join(pages, " and ", & &1.dropped)}",
       ~s("base" is the page without the numbers read, "base again" a second run of it in every ) <>
         ~s(cycle, and "shipped" what the library runs),
       "the target for a page load is at most #{round(@target * 100)}% more, for wall time and " <>
@@ -743,7 +740,7 @@ defmodule HologramSyncBenchmark.Cases.ReadCost do
     ]
   end
 
-  defp variant_row(name, cycles, comparison) do
+  defp variant_row(name, cycles, median_loads) do
     slices = Enum.map(cycles, & &1[name])
     latencies = Enum.flat_map(slices, & &1.latencies)
 
@@ -765,7 +762,7 @@ defmodule HologramSyncBenchmark.Cases.ReadCost do
       cpu,
       backends_cpu,
       mean(slices, & &1.instructions) / 1_000,
-      comparison.median_loads[name] - 1
+      median_loads[name] - 1
     ]
   end
 

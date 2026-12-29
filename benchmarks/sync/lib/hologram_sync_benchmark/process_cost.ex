@@ -49,6 +49,24 @@ defmodule HologramSyncBenchmark.ProcessCost do
   end
 
   @doc """
+  Raises when this machine doesn't count the instructions processes run, else returns :ok.
+
+  For the cases that compare instructions, before they seed: a count of 0 has no ratio, so it would
+  end the run only when the results are worked out.
+  """
+  @spec check_instructions!(port) :: :ok
+  def check_instructions!(reader) do
+    # The benchmark's own process has run some by now, so a 0 means they aren't counted.
+    pid = String.to_integer(System.pid())
+
+    if read!(reader, [pid])[pid].instructions == 0 do
+      raise "this machine doesn't count the instructions a process runs"
+    end
+
+    :ok
+  end
+
+  @doc """
   Stops the given reader and returns :ok.
   """
   @spec stop(port) :: :ok
