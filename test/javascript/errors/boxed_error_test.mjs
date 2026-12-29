@@ -907,7 +907,7 @@ describe("HologramBoxedError", () => {
         });
       }
 
-      it("carries out the JS error with a custom default inspect_fun", () => {
+      describe("custom default inspect_fun", () => {
         const key = Type.tuple([
           Type.alias("Inspect.Opts"),
           Type.atom("inspect_fun"),
@@ -923,19 +923,48 @@ describe("HologramBoxedError", () => {
           (term, opts) => globalThis.Elixir_Inspect["inspect/2"](term, opts),
         );
 
-        let thrown;
+        beforeEach(() => {
+          Erlang_Persistent_Term["put/2"](key, defaultFun);
+        });
 
-        Erlang_Persistent_Term["put/2"](key, defaultFun);
-
-        try {
-          new HologramBoxedError(struct, Type.atom("throw"));
-        } catch (error) {
-          thrown = error;
-        } finally {
+        afterEach(() => {
           Erlang_Persistent_Term["erase/1"](key);
-        }
+        });
 
-        assert.strictEqual(thrown, fault);
+        const thrownBy = (fun) => {
+          try {
+            fun();
+          } catch (error) {
+            return error;
+          }
+
+          return null;
+        };
+
+        it("carries out the JS error", () => {
+          const thrown = thrownBy(
+            () => new HologramBoxedError(struct, Type.atom("throw")),
+          );
+
+          assert.strictEqual(thrown, fault);
+        });
+
+        for (const kind of ["throw", "exit"]) {
+          it(`carries out the JS error at each read for the ${kind} kind`, () => {
+            const error = HologramBoxedError.underived(struct, Type.atom(kind));
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            const readText = () => error.text;
+
+            for (let i = 0; i < 2; ++i) {
+              assert.strictEqual(thrownBy(readText), fault);
+              assert.strictEqual(
+                thrownBy(() => error.message),
+                fault,
+              );
+            }
+          });
+        }
       });
     });
 

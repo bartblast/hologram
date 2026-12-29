@@ -215,7 +215,9 @@ export default class HologramBoxedError extends Error {
   }
 
   // Runs a step of the derivation, and when it throws, leaves the error in its raw form before
-  // throwing on. A struct already worked out stays, since rescue may have given it to the code.
+  // throwing on. A struct already worked out stays, since rescue may have given it to the code. A
+  // throw or an exit keeps its form, as its raw form would only drop a custom default inspect_fun,
+  // and the next read could show data that the function hides.
   #guardDerivation(step) {
     const wasDeriving = $.#isDeriving;
     const wasRawForm = $.isRawForm;
@@ -227,7 +229,7 @@ export default class HologramBoxedError extends Error {
     } catch (error) {
       const {struct} = this.#parts;
       this.#parts = struct === undefined ? {} : {struct};
-      this.#isRaw = true;
+      this.#isRaw ||= HologramBoxedError.isError(this);
 
       throw error;
     } finally {
