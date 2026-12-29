@@ -84,9 +84,9 @@ import Type from "../type.mjs";
 // 10. erlang:yield/0 and erlang:hibernate/3 are implemented in C on the BEAM, and can pause the
 //    process. Their entry blocks are Scheduler.yield and Scheduler.hibernate, which compiled code
 //    returns like the entry block of a compiled function. As on the BEAM, a tail call of one leaves
-//    the caller's frame: the function doesn't call dropFrame(). Code that can't pause calls the
-//    ports instead. Scheduler.hibernate never returns to its caller: it empties the stack down to
-//    the exit block.
+//    the caller's frame: the function doesn't call dropFrame(). Plain code calls the ports instead,
+//    and the entry blocks call them where blocks run but can't pause. In code that can pause,
+//    Scheduler.hibernate never returns to its caller: it empties the stack down to the exit block.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like a JS error, and anything thrown by a block that has
@@ -919,7 +919,7 @@ function nocatchReason(value) {
 }
 
 // Raises for code that canPause() is false for. The action is what it can't do.
-// TODO: in #2304, add an entry that starts a process and gives its result later, for actions and
+// TODO: in #2995, add an entry that starts a process and gives its result later, for actions and
 // other callbacks the page starts, so they can wait.
 function raiseCantPause(action) {
   const subject =
@@ -1399,16 +1399,18 @@ export default class Scheduler {
   // The entry block of erlang:hibernate/3: drops all the running process's calls, the ones that catch
   // errors included, and calls the given function once a message is in the mailbox, which can be at
   // once. The message stays there. The process ends when the function returns. Bad args raise in the
-  // caller.
+  // caller. In code that can't pause it throws like the port, also when a message is waiting, before
+  // anything touches the stack.
   static hibernate(stack) {
     const [module, name, argsList] = state.x;
 
     if (
+      !canPause() ||
       !Type.isAtom(module) ||
       !Type.isAtom(name) ||
       !Type.isProperList(argsList)
     ) {
-      // The port raises the badarg.
+      // The port raises the badarg, or throws that the process can't sleep here.
       return finishPlainCall(Erlang["hibernate/3"](module, name, argsList));
     }
 
@@ -1427,6 +1429,12 @@ export default class Scheduler {
   // Whether the PID is of this page load, so of a process that lives, ended or never existed here.
   static isLocalPid(pid) {
     return NodeTable.isLocal(pid.node, pid.segments[2]);
+  }
+
+  // Whether the running code is a spawned process's, also in a call from JS made inside it. False for
+  // the root process.
+  static isSpawnedProcessRunning() {
+    return state.process !== null;
   }
 
   // Links process1, the one that makes the link, to process2, both live. isPriority is the priority
@@ -2000,8 +2008,13 @@ export default class Scheduler {
   }
 
   // The entry block of erlang:yield/0: puts the running process behind the ones that are ready to
-  // run, and returns true to the continuation on the stack when its turn comes again.
+  // run, and returns true to the continuation on the stack when its turn comes again. In code that
+  // can't pause it returns true at once, like the port.
   static yield(stack) {
+    if (!canPause()) {
+      return finishPlainCall(Erlang["yield/0"]());
+    }
+
     Scheduler.pause(stack.pop());
     Scheduler.resume(state.process, [Type.boolean(true)]);
 

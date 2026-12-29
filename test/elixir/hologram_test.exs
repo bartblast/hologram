@@ -430,10 +430,10 @@ defmodule HologramTest do
       :ok
     end
 
-    test "defaults to false when the config key is not set" do
+    test "defaults to true when the config key is not set" do
       Application.delete_env(:hologram, :pausable_execution)
 
-      refute pausable_execution?()
+      assert pausable_execution?()
     end
 
     test "is true when the config key is set to true" do

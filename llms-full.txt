@@ -6863,7 +6863,7 @@ A write in an action changes the browser's entities at once. Live reads show it 
 
 The browser validates the values before it writes them, with the same code as the server, and returns the same errors. Reasons that depend on other entities, like `:unique`, only the server can give, so the browser lets those writes through and the server decides. The browser can only change entities it holds, and updating or deleting one it doesn't hold returns `{:error, :entity_not_found}`. It can't set server-only attributes or claim `trust` either, since it acts for the logged-in user.
 
-Browser code writes only in actions. A write anywhere else in the browser, like a derived field or a template, raises a `Hologram.MisuseError`.
+Browser code writes only in actions. A write anywhere else in the browser, like a derived field or a template, raises a `Hologram.MisuseError`. Only the action's own code can write, so code shared with the server that writes from a process it spawned raises the same error in the browser.
 
 ##### One Action, One Batch
 
@@ -10319,7 +10319,7 @@ The Client Runtime reference page on the website shows live statistics for the n
 
 A call graph of the Elixir standard library shows which Erlang functions each Elixir function depends on. A function's progress is the percentage of those Erlang functions that are done. A module's progress is the average of its functions' progress. Overall Elixir progress is the average across all Elixir functions, and overall Erlang progress is the percentage of Erlang functions that are done.
 
-An Elixir function the compiler can't compile yet, like `Process.sleep/1`, doesn't run in the browser. A function that calls it, directly or through other functions, isn't done either. In the progress of that function, the missing one counts like an Erlang function that isn't done.
+A function that waits for a message, like `Process.sleep/1`, counts as done, but it works only in a process your browser code spawned. Anywhere else, like in an action, it raises when it has to wait. An action can still await a JavaScript promise with `Task.await/1`.
 
 Each Elixir and OTP pair has its own statuses and numbers, because the standard library and its bytecode change between versions.
 
@@ -10331,7 +10331,7 @@ Each Elixir and OTP pair has its own statuses and numbers, because the standard 
 
 #### Implementation Scope
 
-The goal is to run the whole Elixir standard library in the browser, so the numbers count every function in it. Processes, ports and nodes have the most left to do: most functions in the Process, Port and Node modules are still todo.
+The goal is to run the whole Elixir standard library in the browser, so the numbers count every function in it.
 
 Many "in progress" functions with a high percentage already work fine for web development. The percentage counts dependencies, though, not how often your code needs them. If a function needs a missing one for its main job, like reading a file, it won't work even at a high percentage.
 

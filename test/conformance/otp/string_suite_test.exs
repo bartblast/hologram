@@ -6,8 +6,9 @@ defmodule Hologram.Conformance.OTP.StringSuiteTest do
       called: [:string],
       failing:
         [
-          {"spawns a process, which the client can't do yet (#2304), and past that reads a file, " <>
-             "which the client can't do yet either (#1532)", [:meas]}
+          {"waits for a message, which a case can't do until it runs in its own process " <>
+             "(#2996), and past that reads a file, which the client can't do yet (#1532)",
+           [:meas]}
         ] ++
           from_otp(29, [
             {"asks the code server, which the client doesn't have (#2318), for the module's docs, " <>

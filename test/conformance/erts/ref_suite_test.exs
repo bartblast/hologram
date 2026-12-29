@@ -4,9 +4,11 @@ defmodule Hologram.Conformance.ERTS.RefSuiteTest do
   test "ref_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "ref_SUITE"}, tmp_dir,
       failing: [
-        {"makes a process alias, which the client can't do yet (#2304)", [:internal_size]},
-        {"spawns a process, which the client can't do yet (#2304)", [:wrap_1]},
         {"starts another node, which the client can't do", [:external_size]}
+      ],
+      not_run: [
+        {"spawns a process that runs without end, which blocks the page until the client " <>
+           "can preempt it (#2311)", [:wrap_1]}
       ]
     )
   end
