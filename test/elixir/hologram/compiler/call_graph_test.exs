@@ -5341,7 +5341,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {13, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {15, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -5357,7 +5357,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build_module(Module9)
       |> dump(dump_path)
 
-      {13, %{modules: modules}} =
+      {15, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -5372,7 +5372,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {13, %{erlang_infos: erlang_infos}} =
+      {15, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -5392,7 +5392,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {13, _state} =
+      assert {15, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
