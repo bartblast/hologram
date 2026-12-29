@@ -109,6 +109,11 @@ function liveMessages(process) {
   return process.mailbox.slice(process.mailboxHead);
 }
 
+// Returns a function that can pause, with the given entry block, as start() takes it.
+function pausable(entry) {
+  return {entry};
+}
+
 // Returns a block that receives the first message the predicate accepts and returns it, waiting for
 // a new message when none matches. Each message it looks at is pushed to seen.
 function receiver(predicate, seen = []) {
@@ -132,6 +137,17 @@ function receiver(predicate, seen = []) {
   }
 
   return loop;
+}
+
+// Calls the function, which has to throw, and returns the error.
+function thrownBy(fun) {
+  try {
+    fun();
+  } catch (error) {
+    return error;
+  }
+
+  return assert.fail("nothing was thrown");
 }
 
 describe("Scheduler", () => {
@@ -5754,16 +5770,6 @@ describe("Scheduler", () => {
       return rethrower;
     }
 
-    function thrownBy(fun) {
-      try {
-        fun();
-      } catch (error) {
-        return error;
-      }
-
-      return assert.fail("nothing was thrown");
-    }
-
     beforeEach(() => {
       globalThis.Hologram.config.stacktraces = true;
     });
@@ -7856,6 +7862,25 @@ describe("Scheduler", () => {
 
       assert.deepStrictEqual(log, ["spawned"]);
     });
+
+    it("runs the processes still queued on a microtask when the loop throws", async () => {
+      const broken = Scheduler.spawn(identity, []);
+      const queued = Scheduler.spawn(identity, [123]);
+
+      // Reading the values to load into the registers throws.
+      broken.x = {
+        get length() {
+          throw new Error("boom");
+        },
+      };
+
+      assert.throws(() => Scheduler.run(), "boom");
+      assert.strictEqual(queued.status, "runnable");
+
+      await nextMacrotask();
+
+      assert.strictEqual(queued.status, "done");
+    });
   });
 
   describe("callEntry()", () => {
@@ -8605,6 +8630,547 @@ describe("Scheduler", () => {
             ERTS.scheduler = null;
           }
         });
+      });
+    });
+  });
+
+  describe("isBusy()", () => {
+    // Returns what isBusy() gives in the block.
+    function busyReader(stack) {
+      x[0] = Scheduler.isBusy();
+      return stack.pop();
+    }
+
+    it("is false outside the loop", () => {
+      assert.isFalse(Scheduler.isBusy());
+    });
+
+    it("is true while the loop runs, and false after it", () => {
+      const process = Scheduler.spawn(busyReader, []);
+
+      Scheduler.run();
+
+      assert.isTrue(process.result);
+      assert.isFalse(Scheduler.isBusy());
+    });
+
+    it("is true during a call from JS, and false after it", () => {
+      assert.isTrue(Scheduler.callEntry(busyReader, []));
+      assert.isFalse(Scheduler.isBusy());
+    });
+
+    it("is true while start() runs its process, and false after it", () => {
+      assert.isTrue(Scheduler.start(pausable(busyReader), []));
+      assert.isFalse(Scheduler.isBusy());
+    });
+  });
+
+  describe("start()", () => {
+    const kill = Type.atom("kill");
+    const normal = Type.atom("normal");
+    const reason = Type.atom("my_reason");
+
+    // Awaits the promise, which has to be rejected, and returns the error.
+    async function rejectionOf(promise) {
+      assert.instanceOf(promise, Promise);
+
+      try {
+        await promise;
+      } catch (error) {
+        return error;
+      }
+
+      assert.fail("the promise wasn't rejected");
+    }
+
+    function assertExit(error, expectedReason) {
+      assert.instanceOf(error, HologramBoxedError);
+      assert.deepStrictEqual(error.kind, Type.atom("exit"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(error.value, expectedReason);
+      assert.isTrue(Object.hasOwn(error, "message"));
+    }
+
+    // Starts a function that pauses, and returns its process with what start() returned.
+    function startPausing(entry = pauser, opts = {}) {
+      let process = null;
+
+      const promise = Scheduler.start(
+        pausable(() => {
+          process = Scheduler.current();
+          return entry;
+        }),
+        [],
+        opts,
+      );
+
+      return {process, promise};
+    }
+
+    describe("a process that ends at once", () => {
+      it("returns the result of a function that can pause", () => {
+        const add = pausable((stack) => {
+          x[0] = x[0] + x[1];
+          return stack.pop();
+        });
+
+        assert.strictEqual(Scheduler.start(add, [4, 7]), 11);
+      });
+
+      it("returns the result of a plain function", () => {
+        assert.strictEqual(
+          Scheduler.start((a, b) => a + b, [4, 7]),
+          11,
+        );
+      });
+
+      it("throws the error of a function that can pause", () => {
+        const error = new HologramBoxedError(reason);
+
+        assert.strictEqual(
+          thrownBy(() => Scheduler.start(pausable(buildThrower(error)), [])),
+          error,
+        );
+      });
+
+      it("throws the error of a plain function", () => {
+        const error = new Error("my error");
+
+        assert.strictEqual(
+          thrownBy(() => Scheduler.start(buildThrower(error), [])),
+          error,
+        );
+      });
+
+      it("throws an error with its report built", () => {
+        const error = thrownBy(() =>
+          Scheduler.start(() => {
+            throw new HologramBoxedError(reason, Type.atom("throw"));
+          }, []),
+        );
+
+        assert.isTrue(Object.hasOwn(error, "message"));
+      });
+
+      it("throws the exit of the process, also a normal one", () => {
+        for (const exitReason of [reason, normal]) {
+          const error = thrownBy(() =>
+            Scheduler.start(() => {
+              throw new HologramBoxedError(exitReason, Type.atom("exit"));
+            }, []),
+          );
+
+          assertExit(error, exitReason);
+        }
+      });
+
+      it("throws an exit when the process kills itself through a link", () => {
+        const linked = Scheduler.spawn(pauser, []);
+        Scheduler.run();
+
+        const error = thrownBy(() =>
+          Scheduler.start(() => {
+            const self = Scheduler.current();
+            Scheduler.link(self, linked);
+            Scheduler.exitSignal(self.pid, linked, reason, "exit");
+          }, []),
+        );
+
+        assertExit(error, reason);
+        assert.strictEqual(linked.status, "exited");
+      });
+
+      it("logs no crash", () => {
+        assert.throws(() =>
+          Scheduler.start(buildThrower(new Error("my error")), []),
+        );
+
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      it("closes the process", () => {
+        let process = null;
+
+        Scheduler.start(
+          () => {
+            process = Scheduler.current();
+          },
+          [],
+          {switchIn: () => {}, switchOut: () => {}},
+        );
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(process.exitReason, normal);
+        assert.isNull(process.stack);
+        assert.isNull(process.switchIn);
+        assert.isNull(process.switchOut);
+        assert.isNull(Scheduler.lookup(process.pid));
+      });
+    });
+
+    describe("a process that pauses", () => {
+      it("resolves the promise with the result", async () => {
+        const {process, promise} = startPausing();
+
+        assert.instanceOf(promise, Promise);
+        assert.strictEqual(process.status, "waiting");
+
+        Scheduler.resume(process, [123]);
+
+        assert.strictEqual(await promise, 123);
+        assert.strictEqual(process.status, "done");
+      });
+
+      it("rejects the promise with the error, and logs no crash", async () => {
+        const error = new Error("my error");
+
+        const {process, promise} = startPausing(() =>
+          Scheduler.pause(buildThrower(error)),
+        );
+
+        Scheduler.resume(process);
+
+        assert.strictEqual(await rejectionOf(promise), error);
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      it("rejects the promise with the exit of the process, also a normal one", async () => {
+        for (const exitReason of [reason, normal]) {
+          const {process, promise} = startPausing(() =>
+            Scheduler.pause(() => {
+              throw new HologramBoxedError(exitReason, Type.atom("exit"));
+            }),
+          );
+
+          Scheduler.resume(process);
+
+          assertExit(await rejectionOf(promise), exitReason);
+        }
+      });
+
+      it("rejects the promise when another process kills it", async () => {
+        const {process, promise} = startPausing();
+
+        // The frame is of the killer, so the error mustn't have it.
+        Scheduler.spawn((stack) => {
+          CallStack.push(buildFrame("killer"));
+          Scheduler.exitSignal(state.process.pid, process, kill, "exit");
+          CallStack.pop();
+          return stack.pop();
+        }, []);
+
+        const error = await rejectionOf(promise);
+
+        assertExit(error, Type.atom("killed"));
+        assert.deepStrictEqual(error.stacktrace, []);
+        assert.strictEqual(process.status, "exited");
+      });
+
+      it("returns a promise when the process has resumed itself already", async () => {
+        const promise = Scheduler.start(pausable(Scheduler.yield), []);
+
+        assert.instanceOf(promise, Promise);
+        assert.deepStrictEqual(await promise, Type.boolean(true));
+      });
+
+      it("settles the promise after the loop", async () => {
+        const log = [];
+        const {process, promise} = startPausing();
+
+        Scheduler.resume(process);
+        Scheduler.spawn(() => {
+          log.push("other process");
+          return state.stack.pop();
+        }, []);
+
+        await promise.then(() => log.push("settled"));
+
+        assert.deepStrictEqual(log, ["other process", "settled"]);
+      });
+
+      it("never settles the promise once reset() dropped the process", async () => {
+        const settled = sinon.spy();
+        const {promise} = startPausing();
+        promise.then(settled, settled);
+
+        Scheduler.reset();
+        await nextMacrotask();
+
+        sinon.assert.notCalled(settled);
+      });
+    });
+
+    describe("the running process", () => {
+      it("runs as a process of its own, with its own call stack and dictionary", () => {
+        const key = Type.atom("my_key");
+        const outsideFrame = buildFrame("outside");
+        const root = Scheduler.current();
+
+        CallStack.push(outsideFrame);
+        ProcessDictionary.put(key, 1);
+
+        const seen = Scheduler.start(() => {
+          const result = {
+            frames: CallStack.snapshot(),
+            pid: Scheduler.current().pid,
+            stored: ProcessDictionary.get(key),
+          };
+
+          ProcessDictionary.put(key, 2);
+
+          return result;
+        }, []);
+
+        assert.deepStrictEqual(seen, {
+          frames: [],
+          pid: clientPid(3),
+          stored: undefined,
+        });
+
+        assert.strictEqual(Scheduler.current(), root);
+        assert.deepStrictEqual(CallStack.snapshot(), [outsideFrame]);
+        assert.strictEqual(ProcessDictionary.get(key), 1);
+        assert.isNull(state.process);
+        assert.isNull(state.stack);
+        assert.strictEqual(x.length, 0);
+      });
+
+      it("takes the group leader of the root process", () => {
+        const groupLeader = clientPid(99);
+        Scheduler.current().groupLeader = groupLeader;
+
+        const seen = Scheduler.start(() => Scheduler.current().groupLeader, []);
+
+        assert.strictEqual(seen, groupLeader);
+      });
+    });
+
+    describe("other processes", () => {
+      it("runs a process it spawned after the call, not in it", async () => {
+        const spawned = Scheduler.start(() => {
+          const process = Scheduler.spawn(identity, [123]);
+          Scheduler.run();
+          return process;
+        }, []);
+
+        assert.strictEqual(spawned.status, "runnable");
+
+        await nextMacrotask();
+
+        assert.strictEqual(spawned.status, "done");
+      });
+
+      it("runs a process it spawned also when the function throws", async () => {
+        let spawned = null;
+
+        assert.throws(() =>
+          Scheduler.start(() => {
+            spawned = Scheduler.spawn(identity, [123]);
+            throw new Error("my error");
+          }, []),
+        );
+
+        await nextMacrotask();
+
+        assert.strictEqual(spawned.status, "done");
+      });
+
+      it("leaves the processes that are queued already to their own microtask", async () => {
+        const queued = Scheduler.spawn(identity, [123]);
+        const queueMicrotaskSpy = sinon.spy(globalThis, "queueMicrotask");
+
+        Scheduler.start(() => null, []);
+
+        assert.strictEqual(queued.status, "runnable");
+        sinon.assert.notCalled(queueMicrotaskSpy);
+
+        await nextMacrotask();
+
+        assert.strictEqual(queued.status, "done");
+      });
+    });
+
+    it("throws what the loop throws, and lets the scheduler run again", async () => {
+      const queued = Scheduler.spawn(identity, [123]);
+
+      // Loading the args into the registers throws.
+      const args = {
+        slice: () => ({
+          get length() {
+            throw new Error("boom");
+          },
+        }),
+      };
+
+      assert.throws(() => Scheduler.start(pausable(identity), args), "boom");
+      assert.isFalse(Scheduler.isBusy());
+
+      await nextMacrotask();
+
+      assert.strictEqual(queued.status, "done");
+    });
+
+    describe("called when busy", () => {
+      const message =
+        "can't start a process while other code of the scheduler runs";
+
+      function assertRaises() {
+        const fun = sinon.spy();
+        const error = thrownBy(() => Scheduler.start(fun, []));
+
+        assert.instanceOf(error, HologramInterpreterError);
+        assert.strictEqual(error.message, message);
+        sinon.assert.notCalled(fun);
+      }
+
+      it("raises in a spawned process, which goes on", () => {
+        const process = Scheduler.spawn((stack) => {
+          assertRaises();
+          assert.strictEqual(state.process, process);
+          return stack.pop();
+        }, []);
+
+        Scheduler.run();
+
+        assert.isNull(process.error);
+        assert.strictEqual(process.status, "done");
+      });
+
+      it("raises in a call from JS", () => {
+        Scheduler.callEntry((stack) => {
+          assertRaises();
+          return stack.pop();
+        }, []);
+      });
+
+      it("raises in a started process", () => {
+        Scheduler.start(assertRaises, []);
+      });
+    });
+
+    describe("switchIn and switchOut", () => {
+      let log;
+      let opts;
+
+      beforeEach(() => {
+        log = [];
+
+        opts = {
+          switchIn: () => log.push("in"),
+          switchOut: () => log.push("out"),
+        };
+      });
+
+      it("are called around the run of a process that ends at once", () => {
+        Scheduler.start(() => log.push("run"), [], opts);
+
+        assert.deepStrictEqual(log, ["in", "run", "out"]);
+      });
+
+      it("are called around the run of a process that fails", () => {
+        assert.throws(() =>
+          Scheduler.start(buildThrower(new Error("my error")), [], opts),
+        );
+
+        assert.deepStrictEqual(log, ["in", "out"]);
+      });
+
+      it("are called around each turn", async () => {
+        const {process, promise} = startPausing(() => {
+          log.push("turn 1");
+
+          return Scheduler.pause((stack) => {
+            log.push("turn 2");
+            return stack.pop();
+          });
+        }, opts);
+
+        assert.deepStrictEqual(log, ["in", "turn 1", "out"]);
+
+        Scheduler.spawn((stack) => {
+          log.push("other process");
+          return stack.pop();
+        }, []);
+        Scheduler.resume(process);
+        await promise;
+
+        assert.deepStrictEqual(log, [
+          "in",
+          "turn 1",
+          "out",
+          "other process",
+          "in",
+          "turn 2",
+          "out",
+        ]);
+      });
+
+      it("aren't called when a signal ends the process while it waits", async () => {
+        const {process, promise} = startPausing(pauser, opts);
+        log.length = 0;
+
+        Scheduler.exitSignal(ERTS.INIT_PID, process, kill, "exit");
+        await rejectionOf(promise);
+
+        assert.deepStrictEqual(log, []);
+      });
+
+      it("aren't given to a process it spawns", async () => {
+        const spawned = Scheduler.start(
+          () => Scheduler.spawn(identity, []),
+          [],
+          opts,
+        );
+
+        await nextMacrotask();
+
+        assert.strictEqual(spawned.status, "done");
+        assert.deepStrictEqual(log, ["in", "out"]);
+      });
+
+      it("calls switchOut when the loop throws with the process switched in", () => {
+        const {process} = startPausing(pauser, opts);
+        log.length = 0;
+
+        Scheduler.resume(process);
+
+        // Reading the values to load into the registers throws.
+        process.x = {
+          get length() {
+            throw new Error("boom");
+          },
+        };
+
+        const seen = [];
+        process.switchOut = () => seen.push(Scheduler.current());
+
+        assert.throws(() => Scheduler.run(), "boom");
+        assert.deepStrictEqual(log, ["in"]);
+        assert.deepStrictEqual(seen, [Scheduler.current()]);
+      });
+
+      it("run as the process and as the root process", () => {
+        let process = null;
+        let switchedIn = null;
+        let switchedOut = null;
+
+        Scheduler.start(
+          () => {
+            process = Scheduler.current();
+          },
+          [],
+          {
+            switchIn: () => {
+              switchedIn = Scheduler.current();
+            },
+            switchOut: () => {
+              switchedOut = Scheduler.current();
+            },
+          },
+        );
+
+        assert.strictEqual(switchedIn, process);
+        assert.strictEqual(switchedOut, Scheduler.current());
       });
     });
   });

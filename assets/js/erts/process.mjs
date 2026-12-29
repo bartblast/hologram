@@ -59,6 +59,11 @@
 // - handler: null, or for a native process, which has no Erlang code, the JS function that is called
 //   at once with each message sent to it. Such a process never runs or ends, and its mailbox stays
 //   empty.
+// - onEnd: null, or for a process made by Scheduler.start(), the function that is called once it has
+//   ended. Its caller gets the error the process failed with, so the error isn't logged.
+// - switchIn: null, or for a process made by Scheduler.start(), the function its caller gave to be
+//   called each time the process is switched in. Null once it has ended.
+// - switchOut: the same for each time the process is switched out, also when it ends.
 export default class Process {
   constructor(pid, id, entry, args) {
     this.pid = pid;
@@ -89,5 +94,8 @@ export default class Process {
     this.frames = [];
     this.dictionary = null;
     this.handler = null;
+    this.onEnd = null;
+    this.switchIn = null;
+    this.switchOut = null;
   }
 }

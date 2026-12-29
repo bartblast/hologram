@@ -96,7 +96,8 @@ import Type from "../type.mjs";
 // closeProcess() is the only place a process ends. It keeps why the process ended, as the exit reason
 // the BEAM gives, and drops everything that holds the process. A process that failed with an error,
 // a throw or a JS error logs a crash report (see logCrash()). One that returned, failed with an exit
-// or was ended by an exit signal logs nothing.
+// or was ended by an exit signal logs nothing. Neither does one made by start(), whose caller gets
+// the error.
 //
 // link() links two processes, and a process that ends sends each process it's linked to an exit
 // signal with its exit reason. exitSignal() sends one directly. What a signal does, as on the BEAM:
@@ -231,6 +232,21 @@ import Type from "../type.mjs";
 // spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
 // running loop they only queue, and the running loop takes the process. A call from JS outside the
 // loop isn't a running loop, so the microtask runs the process after the call.
+//
+// start() is for JS code outside the loop that needs the result of a function that may wait. It makes
+// a process for the function and runs it at once, until it ends or first pauses, and no other process
+// runs in that call. When the process ended, start() returns its result or throws its error.
+// Otherwise it returns a promise, which settles once the process has ended. An exit of any kind, also
+// a normal one or one by an exit signal, is an error here. The promise's handlers run in a microtask,
+// so after the loop that ended the process. The promise never settles when reset() drops the process,
+// and may never settle when the loop itself throws while it runs the process.
+// The processes that got queued during the call run on a microtask after it. start() raises while the
+// loop runs and during a call from JS (see isBusy()).
+//
+// The caller of start() can give two functions to keep something of its own in step with the process:
+// switchIn, called each time the process is switched in, and switchOut, called each time it's
+// switched out, also when it ends or the loop throws. Scheduler.current() is the process in switchIn
+// and the root process in switchOut. They mustn't throw. The processes it spawns don't get them.
 //
 // Hot state lives in module-level constants and lets rather than static private fields, which
 // esbuild's target turns into WeakMap lookups.
@@ -415,6 +431,8 @@ function closeProcess(process, status, reason, signals) {
   process.frames = null;
   process.dictionary = null;
   process.flags = null;
+  process.switchIn = null;
+  process.switchOut = null;
   process.mailbox = null;
   processTable.delete(process.id);
   ERTS.etsTables.releaseOwnedBy(process.pid);
@@ -473,6 +491,8 @@ function closeProcess(process, status, reason, signals) {
 
     process.monitoredBy = null;
   }
+
+  process.onEnd?.();
 }
 
 // Delivers the exit signals in the list, along with the ones sent by the processes they end, which
@@ -549,12 +569,37 @@ function canPause() {
   return state.process !== null && !calling;
 }
 
+// Makes a runnable process that runs entry with args in x[0..], without queueing it. Its parent is
+// the current process.
+function createProcess(entry, args) {
+  const number = nextProcessNumber++;
+  const process = new Process(Scheduler.pidFor(number), number, entry, args);
+  process.groupLeader = Scheduler.current().groupLeader;
+  processTable.set(number, process);
+  process.stack.push(exitBlock);
+
+  return process;
+}
+
+// Ends the loop, for the finally block of what ran it. Processes are still queued when only one was
+// run, as start() does, or when the loop threw. enqueue() left them to this loop, or run() took over
+// their microtask, so they get one here.
+function endLoop() {
+  running = false;
+  state.process = null;
+  state.stack = null;
+  state.x.length = 0;
+
+  if (queueHead < queue.length) {
+    scheduleDrain();
+  }
+}
+
 function enqueue(process) {
   queue.push(process);
 
-  if (!running && !drainScheduled) {
-    drainScheduled = true;
-    queueMicrotask(drain);
+  if (!running) {
+    scheduleDrain();
   }
 }
 
@@ -918,9 +963,25 @@ function nocatchReason(value) {
   return Type.tuple([Type.atom("nocatch"), value]);
 }
 
+// The result of a process made by Scheduler.start() that has ended. Throws the error it ended with. An
+// exit signal gives an exit error with its reason, since a ProcessExit isn't reported when nothing
+// catches it.
+function processOutcome(process) {
+  switch (process.status) {
+    case "done":
+      return process.result;
+
+    case "failed":
+      throw process.error;
+
+    default:
+      throw new HologramBoxedError(process.exitReason, Type.atom("exit"));
+  }
+}
+
 // Raises for code that canPause() is false for. The action is what it can't do.
-// TODO: in #2995, add an entry that starts a process and gives its result later, for actions and
-// other callbacks the page starts, so they can wait.
+// TODO: in #2995, run actions with Scheduler.start(), so they can wait, and name the place that can't
+// wait in the error.
 function raiseCantPause(action) {
   const subject =
     state.process === null ? "the root process" : "a function JS code calls";
@@ -996,6 +1057,105 @@ function runBlocks(process, block, base) {
     }
   } finally {
     HologramBoxedError.deferring = previousDeferring;
+  }
+}
+
+// Runs a runnable process that isn't in the queue until it pauses or ends, and ends it then. The loop
+// is running: the caller has set the flag, and calls endLoop() afterwards.
+function runProcess(process) {
+  // It holds its call stack and dictionary only while a process is switched in. The dictionary is null
+  // also when it's empty, so only root.frames tells whether a process is switched in.
+  const root = getRootProcess();
+
+  try {
+    // Switching the process in. Anything else that has to follow the running process goes here
+    // and in the switch out below.
+    state.process = process;
+    state.stack = process.stack;
+    root.frames = CallStack.swap(process.frames);
+    process.frames = null;
+    root.dictionary = ProcessDictionary.swap(process.dictionary);
+    process.dictionary = null;
+    process.switchIn?.();
+
+    const values = process.x;
+
+    if (values !== null) {
+      const x = state.x;
+
+      for (let i = 0; i < values.length; ++i) {
+        x[i] = values[i];
+      }
+
+      // Drops the higher registers an earlier process left behind.
+      x.length = values.length;
+      process.x = null;
+    }
+
+    const block = process.next;
+    process.next = null;
+    process.status = "running";
+
+    // The loop runs with the deferring flag off, so an error thrown here has its report built, and
+    // the crash log can read it. An error whose report can't be built is already replaced by what
+    // building it raised. Only start() can be called with the flag on, and then the code that turned it
+    // on builds the report.
+    try {
+      const returned = runBlocks(process, block, 0);
+
+      if (process.status === "running") {
+        failProcess(
+          process,
+          new HologramInterpreterError(
+            `a block returned ${returned} without pausing or ending its process`,
+          ),
+        );
+      }
+    } catch (error) {
+      failProcess(process, error);
+    }
+
+    // Switching the process out.
+    process.frames = CallStack.swap(root.frames);
+    process.dictionary = ProcessDictionary.swap(root.dictionary);
+    root.frames = null;
+    root.dictionary = null;
+    state.process = null;
+    state.stack = null;
+    process.switchOut?.();
+  } finally {
+    // Puts the root process's call stack and dictionary back when something threw with the process
+    // switched in.
+    if (root.frames !== null) {
+      CallStack.swap(root.frames);
+      ProcessDictionary.swap(root.dictionary);
+      root.frames = null;
+      root.dictionary = null;
+      state.process = null;
+      state.stack = null;
+      process.switchOut?.();
+    }
+  }
+
+  if (process.status === "done") {
+    endProcess(process, "done", Type.atom("normal"));
+  } else if (process.status === "exited") {
+    endProcess(process, "exited", process.exitReason);
+  } else if (process.status === "failed") {
+    endProcess(process, "failed", failureReason(process.error));
+
+    // The caller of start() reports the error itself.
+    if (process.onEnd === null) {
+      logCrash(process, process.error);
+    }
+  }
+}
+
+// Schedules a run() on a microtask, unless there is one already.
+function scheduleDrain() {
+  if (!drainScheduled) {
+    drainScheduled = true;
+    queueMicrotask(drain);
   }
 }
 
@@ -1426,6 +1586,12 @@ export default class Scheduler {
       : next();
   }
 
+  // Whether the loop runs or a call from JS is in progress, so start() can't be called. It's always
+  // false again in a microtask.
+  static isBusy() {
+    return running || calling;
+  }
+
   // Whether the PID is of this page load, so of a process that lives, ended or never existed here.
   static isLocalPid(pid) {
     return NodeTable.isLocal(pid.node, pid.segments[2]);
@@ -1703,16 +1869,12 @@ export default class Scheduler {
   // that a block calls, returns at once: the running loop takes whatever got queued. So does one made
   // during a callEntry() outside the loop: a run() on a microtask takes whatever got queued.
   static run() {
-    if (running || calling) {
+    if (Scheduler.isBusy()) {
       return;
     }
 
     running = true;
     drainScheduled = false;
-
-    // It holds its call stack and dictionary only while a process is switched in. The dictionary is null
-    // also when it's empty, so only root.frames tells whether a process is switched in.
-    const root = getRootProcess();
 
     try {
       while (queueHead < queue.length) {
@@ -1724,82 +1886,10 @@ export default class Scheduler {
           continue;
         }
 
-        // Switching the process in. Anything else that has to follow the running process goes here
-        // and in the switch out below.
-        state.process = process;
-        state.stack = process.stack;
-        root.frames = CallStack.swap(process.frames);
-        process.frames = null;
-        root.dictionary = ProcessDictionary.swap(process.dictionary);
-        process.dictionary = null;
-
-        const values = process.x;
-
-        if (values !== null) {
-          const x = state.x;
-
-          for (let i = 0; i < values.length; ++i) {
-            x[i] = values[i];
-          }
-
-          // Drops the higher registers an earlier process left behind.
-          x.length = values.length;
-          process.x = null;
-        }
-
-        const block = process.next;
-        process.next = null;
-        process.status = "running";
-
-        // The loop runs with the deferring flag off, so an error thrown here has its report built, and
-        // the crash log can read it. An error whose report can't be built is already replaced by what
-        // building it raised.
-        try {
-          const returned = runBlocks(process, block, 0);
-
-          if (process.status === "running") {
-            failProcess(
-              process,
-              new HologramInterpreterError(
-                `a block returned ${returned} without pausing or ending its process`,
-              ),
-            );
-          }
-        } catch (error) {
-          failProcess(process, error);
-        }
-
-        // Switching the process out.
-        process.frames = CallStack.swap(root.frames);
-        process.dictionary = ProcessDictionary.swap(root.dictionary);
-        root.frames = null;
-        root.dictionary = null;
-        state.process = null;
-        state.stack = null;
-
-        if (process.status === "done") {
-          endProcess(process, "done", Type.atom("normal"));
-        } else if (process.status === "exited") {
-          endProcess(process, "exited", process.exitReason);
-        } else if (process.status === "failed") {
-          endProcess(process, "failed", failureReason(process.error));
-          logCrash(process, process.error);
-        }
+        runProcess(process);
       }
     } finally {
-      // Puts the root process's call stack and dictionary back when something threw with a process
-      // switched in.
-      if (root.frames !== null) {
-        CallStack.swap(root.frames);
-        ProcessDictionary.swap(root.dictionary);
-        root.frames = null;
-        root.dictionary = null;
-      }
-
-      running = false;
-      state.process = null;
-      state.stack = null;
-      state.x.length = 0;
+      endLoop();
     }
   }
 
@@ -1854,14 +1944,51 @@ export default class Scheduler {
   // Starts a process that runs entry with args in x[0..], and returns it. Its parent is the current
   // process.
   static spawn(entry, args) {
-    const number = nextProcessNumber++;
-    const process = new Process(Scheduler.pidFor(number), number, entry, args);
-    process.groupLeader = Scheduler.current().groupLeader;
-    processTable.set(number, process);
-    process.stack.push(exitBlock);
+    const process = createProcess(entry, args);
     enqueue(process);
 
     return process;
+  }
+
+  // For JS code outside the loop: runs the JS function with the args (a JS array of terms) in a
+  // process of its own. Returns its result or throws its error when the process ends before it first
+  // pauses, and otherwise returns a promise of them. A function that can't pause has no entry block,
+  // and runs as the process's only block. It mustn't be an async one, since the promise it returns
+  // would count as its result, which ends the process. See the header for the rest, and for switchIn and
+  // switchOut. Raises when isBusy().
+  static start(fun, args, {switchIn = null, switchOut = null} = {}) {
+    if (Scheduler.isBusy()) {
+      throw new HologramInterpreterError(
+        "can't start a process while other code of the scheduler runs",
+      );
+    }
+
+    const process =
+      fun.entry === undefined
+        ? createProcess(() => finishPlainCall(fun(...args)), [])
+        : createProcess(fun.entry, args);
+
+    const ended = new Promise((resolve) => {
+      process.onEnd = resolve;
+    });
+
+    process.switchIn = switchIn;
+    process.switchOut = switchOut;
+
+    running = true;
+
+    try {
+      runProcess(process);
+    } finally {
+      endLoop();
+    }
+
+    // An exit signal can end the process while other code runs, so the outcome is worked out only in
+    // the promise's microtask. The error of an exit then has its report built, and no frames of the
+    // other code.
+    return process.exitReason === null
+      ? ended.then(() => processOutcome(process))
+      : processOutcome(process);
   }
 
   // Sets a message timer: sends the message to dest, a local PID or an atom (a name), once the

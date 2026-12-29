@@ -46,5 +46,9 @@ describe("Process", () => {
     assert.isNull(process.registeredName);
     assert.deepStrictEqual(process.frames, []);
     assert.isNull(process.dictionary);
+    assert.isNull(process.handler);
+    assert.isNull(process.onEnd);
+    assert.isNull(process.switchIn);
+    assert.isNull(process.switchOut);
   });
 });
