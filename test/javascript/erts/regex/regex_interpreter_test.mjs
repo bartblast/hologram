@@ -1210,6 +1210,78 @@ describe("RegexInterpreter", () => {
           );
         });
       }
+
+      // A repeat passes over the positions without the character that has to follow it,
+      // and still counts the steps that PCRE2 takes there. Each row has the lowest limits
+      // that PCRE2 ends without an error with, then the match.
+      for (const [
+        description,
+        source,
+        subject,
+        opts,
+        matchLimit,
+        matchLimitRecursion,
+        end,
+        captures = [null],
+      ] of [
+        ["a greedy repeat", "\\w*b", "abaa", {}, 6, 3, 2],
+        ["a lazy repeat", "\\w*?b", "aaab", {}, 6, 3, 4],
+        ["an ungreedy repeat", "\\w*b", "aaab", {ungreedy: true}, 6, 3, 4],
+        ["a limited greedy repeat", "\\w{1,3}b|aa", "aaaab", {}, 5, 3, 2],
+        ["a limited lazy repeat", "\\w{1,3}?b|aa", "aaaab", {}, 6, 3, 2],
+        ["a greedy repeat to the end", "\\w*b|a", "aaa", {}, 6, 3, 1],
+        ["a lazy repeat to the end", "\\w*?b|a", "aaa", {}, 7, 3, 1],
+        ["surrogate pairs", ".*b", "a😀ba", {unicode: true}, 5, 3, 4],
+        ["lazy surrogate pairs", ".*?b", "é😀b", {unicode: true}, 5, 3, 4],
+        ["a greedy \\C", "\\C*b", "é😀ba", {unicode: true}, 5, 3, 4],
+        ["a lazy \\C", "\\C*?b", "é😀b", {unicode: true}, 5, 3, 4],
+        ["a \\C in a character", "\\C\\C*?b", "é😀b", {unicode: true}, 5, 3, 4],
+        ["a dot in a character", "\\C.*?b", "é😀b", {unicode: true}, 5, 3, 4],
+        ["firstline", "\\w*b|a", "aa\nb", {firstline: true}, 5, 3, 1],
+        [
+          "a capture before a repeat that fails",
+          "(a)\\w*?b|(a)",
+          "aaa",
+          {},
+          8,
+          4,
+          1,
+          [null, null, {start: 0, end: 1}],
+        ],
+        [
+          "a capture of an earlier round",
+          "(?:(a)\\w*b)+",
+          "abaaba",
+          {},
+          8,
+          6,
+          5,
+          [null, {start: 0, end: 1}],
+        ],
+      ]) {
+        it(`counts the steps of passed over positions for ${description}`, () => {
+          const run = (limits) =>
+            matchFull(source, subject, {
+              ...opts,
+              ...limits,
+              reportErrors: true,
+            });
+
+          const expected = {start: 0, end, captures};
+
+          assert.deepEqual(run({}), expected);
+          assert.deepEqual(run({matchLimit, matchLimitRecursion}), expected);
+
+          assert.deepEqual(run({matchLimit: matchLimit - 1}), {
+            limitError: "match_limit",
+          });
+
+          assert.deepEqual(
+            run({matchLimitRecursion: matchLimitRecursion - 1}),
+            {limitError: "match_limit_recursion"},
+          );
+        });
+      }
     });
 
     describe("long texts", () => {
@@ -2197,6 +2269,7 @@ describe("RegexInterpreter", () => {
         // looked in the text
         for (const [source, subject, opts] of [
           ["(|.|(?1)\\na)(?1)$", "\na"],
+          ["([ab]*b|(?1)a)$", "baaa"],
           ["^((?=.*)|(?1)a)b", "aab"],
           ["((?<=b?a?)|(?1)b)$", "bb"],
           ["^(|b\\1|(?1)(b)?\\1?)$", "bb"],

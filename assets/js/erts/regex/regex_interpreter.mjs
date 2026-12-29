@@ -951,6 +951,16 @@ export default class RegexInterpreter {
     return !node.negated && $.#hasOneCharacter(node);
   }
 
+  // Returns true when a repeat can't stop at the position, because the literal that has to
+  // follow it isn't there. The literal is always below U+0080, so reading one code unit is
+  // enough, also inside a character, where it's the unit that the character starts with.
+  static #isPassedOver(nextLiteral, {subject}, position) {
+    return (
+      nextLiteral !== null &&
+      subject.charCodeAt(position) !== nextLiteral.codePoint
+    );
+  }
+
   // Returns true for an anchor that makes PCRE2 try only the first start when the pattern
   // begins with it.
   static #isStartAnchor({kind, type}, state) {
@@ -1185,7 +1195,17 @@ export default class RegexInterpreter {
   // give back what it took: a greedy repeat gives back whole characters, also the
   // one that it started inside of, and a lazy one takes one byte at a time, except
   // for a lazy \C at the start of a character, which takes all of it.
-  static #matchCharacterRepeat(node, state, position, continuation) {
+  //
+  // The next literal is the one that has to follow the repeat, caseful and below U+0080,
+  // or null when there's none. The repeat passes over the positions without it in a loop,
+  // which counts the same steps as trying to go on from each of them, but is faster.
+  static #matchCharacterRepeat(
+    node,
+    state,
+    position,
+    continuation,
+    nextLiteral = null,
+  ) {
     const {item, max, min, mode} = node;
     const isPossessive = mode === "possessive";
 
@@ -1222,6 +1242,22 @@ export default class RegexInterpreter {
       };
 
       const stopAt = (end) => {
+        while (
+          (max === null || count < max) &&
+          $.#isPassedOver(nextLiteral, state, end)
+        ) {
+          $.#passOver(state, end);
+
+          const nextEnd = $.#repeatEnd(item, state, end, "lazy");
+
+          if (nextEnd === null) {
+            return $.#failAtCharacter(item, state, end, "lazy");
+          }
+
+          count++;
+          end = nextEnd;
+        }
+
         if (max === null || count < max) $.#pushChoice(state, end, takeOne);
 
         return $.#continueInFrame(state, end, continuation);
@@ -1246,6 +1282,11 @@ export default class RegexInterpreter {
       stopAt($.#previousPosition(item, state, from, start));
 
     const stopAt = (end) => {
+      while (end > start && $.#isPassedOver(nextLiteral, state, end)) {
+        $.#passOver(state, end);
+        end = $.#previousPosition(item, state, end, start);
+      }
+
       if (end > start) {
         $.#pushChoice(state, end, giveBack);
 
@@ -1881,15 +1922,36 @@ export default class RegexInterpreter {
       } else if (itemIndex === items.length - 1) {
         return $.#matchNode(item, state, position, continuation);
       } else {
-        return $.#matchNode(item, state, position, (nextPosition) =>
+        const matchRest = (nextPosition) =>
           $.#matchSequence(
             items,
             itemIndex + 1,
             state,
             nextPosition,
             continuation,
-          ),
-        );
+          );
+
+        if (
+          item.type === "quantifier" &&
+          SINGLE_CHARACTER_TYPES.has(item.item.type)
+        ) {
+          const nextItem = items[itemIndex + 1];
+
+          const isKnownNext =
+            nextItem.type === "literal" &&
+            nextItem.codePoint < 0x80 &&
+            !state.caseless;
+
+          return $.#matchCharacterRepeat(
+            item,
+            state,
+            position,
+            matchRest,
+            isKnownNext ? nextItem : null,
+          );
+        }
+
+        return $.#matchNode(item, state, position, matchRest);
       }
     }
 
@@ -2130,6 +2192,28 @@ export default class RegexInterpreter {
     return isTorn(position)
       ? nextBytePosition(state.subject, position)
       : characterEnd(state.subject, position);
+  }
+
+  // Counts what trying the next literal of a repeat counts at a position without it: one
+  // step and what was looked at. The depth doesn't change, since the frame ends.
+  static #passOver(state, position) {
+    const {shared, subject, unicode} = state;
+
+    $.#enterFrame(state);
+    shared.depth--;
+
+    // Most positions of a greedy repeat were looked at already
+    if (position < shared.furthestPosition) return;
+
+    // The same as #mismatchPosition() gives for a caseful literal of one byte, but faster
+    if (position === subject.length) {
+      $.#lookAt(state, position);
+    } else {
+      $.#lookAt(
+        state,
+        unicode ? nextBytePosition(subject, position) : position + 1,
+      );
+    }
   }
 
   // Returns the position that a greedy repeat of the item goes back to from the
