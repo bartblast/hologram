@@ -87,6 +87,13 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     )
   end
 
+  feature "extended character classes", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='extended character classes']"))
+    |> assert_text(css("#result"), inspect([["a"], nil, ["a"], nil]))
+  end
+
   feature "import of another version", %{session: session} do
     session
     |> visit(RegularExpressionsPage)
