@@ -38,6 +38,14 @@ export default class ClickHold {
     }
   }
 
+  // Whether a $click_outside binding, named by its element and its slot there, already ran in the
+  // current hold. It dispatches once in a hold: a click on a label makes the browser click the
+  // label's input too, and the binding would see both clicks, since its first action hasn't run in
+  // between.
+  static hasDispatched(element, slotKey) {
+    return $.current?.slotsByElement.get(element)?.has(slotKey) ?? false;
+  }
+
   // Holds the dispatches of a click until the click is over. Called when the click runs a
   // $click_outside binding, whose listener comes first, in the document's capture phase: were its
   // action to render there, an element the render removes would lose its listeners and its
@@ -55,22 +63,15 @@ export default class ClickHold {
   // file input, is the exception: its change event comes once the user has picked, long after the
   // hold.
   //
-  // Returns whether the $click_outside binding, named by its element and its slot there, is to
-  // dispatch. It dispatches once in a hold: a click on a label makes the browser click the label's
-  // input too, and the binding would see both clicks, since its first action hasn't run in between.
+  // Records the $click_outside binding, named by its element and its slot there, as one that ran in
+  // the hold (see hasDispatched).
   static hold(event, element, slotKey) {
     $.current ??= $.#start(event);
 
     const {slotsByElement} = $.current;
     const slots = slotsByElement.get(element) ?? new Set();
 
-    if (slots.has(slotKey)) {
-      return false;
-    }
-
     slotsByElement.set(element, slots.add(slotKey));
-
-    return true;
   }
 
   // Whether what is dispatched now has to wait for the release.

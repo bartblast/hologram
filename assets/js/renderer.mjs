@@ -1568,16 +1568,19 @@ export default class Renderer {
           return;
         }
 
+        // A click on a label comes with a second click on its input.
+        if (ClickHold.hasDispatched(elementVnode.elm, attrIndex)) {
+          return;
+        }
+
         if (once) {
           Once.markFired(elementVnode.elm, attrIndex);
         }
 
         // The click hasn't reached its target yet, and the action's render can remove the target, so
-        // the dispatch waits until the click is over, and is made once by then (see
-        // ClickHold.hold).
-        if (ClickHold.hold(event, elementVnode.elm, attrIndex)) {
-          dispatch();
-        }
+        // the dispatch waits until the click is over (see ClickHold.hold).
+        ClickHold.hold(event, elementVnode.elm, attrIndex);
+        dispatch();
       };
 
       // Capture phase: Hologram renders synchronously inside the click handler, so a bubble-phase

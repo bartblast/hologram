@@ -101,6 +101,56 @@ describe("ClickHold", () => {
     });
   });
 
+  describe("hasDispatched()", () => {
+    const menu = {};
+
+    afterEach(() => {
+      ClickHold.release();
+    });
+
+    it("is false without a hold", () => {
+      assert.isFalse(ClickHold.hasDispatched(menu, 0));
+    });
+
+    it("is true for a binding that ran in the hold", () => {
+      ClickHold.hold(new window.MouseEvent("click"), menu, 0);
+
+      assert.isTrue(ClickHold.hasDispatched(menu, 0));
+    });
+
+    it("is true for every binding that ran in the hold", () => {
+      const click = new window.MouseEvent("click");
+      const otherMenu = {};
+
+      ClickHold.hold(click, menu, 0);
+      ClickHold.hold(click, menu, 1);
+      ClickHold.hold(click, otherMenu, 0);
+
+      assert.isTrue(ClickHold.hasDispatched(menu, 0));
+      assert.isTrue(ClickHold.hasDispatched(menu, 1));
+      assert.isTrue(ClickHold.hasDispatched(otherMenu, 0));
+    });
+
+    it("is false for another slot of the element", () => {
+      ClickHold.hold(new window.MouseEvent("click"), menu, 0);
+
+      assert.isFalse(ClickHold.hasDispatched(menu, 1));
+    });
+
+    it("is false for the same slot of another element", () => {
+      ClickHold.hold(new window.MouseEvent("click"), menu, 0);
+
+      assert.isFalse(ClickHold.hasDispatched({}, 0));
+    });
+
+    it("is false after the release", () => {
+      ClickHold.hold(new window.MouseEvent("click"), menu, 0);
+      ClickHold.release();
+
+      assert.isFalse(ClickHold.hasDispatched(menu, 0));
+    });
+  });
+
   describe("hold() and release()", () => {
     let clock, container, executeActionStub;
 
@@ -122,7 +172,8 @@ describe("ClickHold", () => {
 
     // Stands in for a $click_outside binding.
     const holdAndClose = (event) => {
-      if (ClickHold.hold(event, menu, 0)) {
+      if (!ClickHold.hasDispatched(menu, 0)) {
+        ClickHold.hold(event, menu, 0);
         dispatch("close", event);
       }
     };
@@ -305,20 +356,6 @@ describe("ClickHold", () => {
       assert.isNull(ClickHold.current);
       assert.equal(clock.countTimers(), 0);
       sinon.assert.calledOnceWithMatch(removeEventListenerSpy, "click");
-    });
-
-    it("lets each binding dispatch once in a hold", () => {
-      const click = new window.MouseEvent("click");
-
-      assert.isTrue(ClickHold.hold(click, menu, 0));
-      assert.isFalse(ClickHold.hold(click, menu, 0));
-
-      // Another binding on the same element, and the same slot of another element.
-      assert.isTrue(ClickHold.hold(click, menu, 1));
-      assert.isTrue(ClickHold.hold(click, {}, 0));
-
-      ClickHold.release();
-      assert.isTrue(ClickHold.hold(click, menu, 0));
     });
 
     it("lets a held dispatch start a hold of its own", () => {

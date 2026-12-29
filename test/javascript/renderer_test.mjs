@@ -9804,7 +9804,7 @@ describe("Renderer", () => {
 
       const dispatch = sinon.spy();
       sinon.stub(UiEvents, "handle").returns(dispatch);
-      const holdStub = sinon.stub(ClickHold, "hold").returns(true);
+      const holdStub = sinon.stub(ClickHold, "hold");
 
       const handler = Renderer.listenerBindings[0].handler;
 
@@ -9842,7 +9842,7 @@ describe("Renderer", () => {
 
         handleStub = sinon.stub(UiEvents, "handle").returns(dispatch);
 
-        holdStub = sinon.stub(ClickHold, "hold").returns(true);
+        holdStub = sinon.stub(ClickHold, "hold");
         handler = Renderer.listenerBindings[0].handler;
       });
 
@@ -9856,9 +9856,14 @@ describe("Renderer", () => {
       });
 
       it("keeps a binding that dispatched in it from dispatching again", () => {
-        holdStub.returns(false);
+        const hasDispatchedStub = sinon
+          .stub(ClickHold, "hasDispatched")
+          .returns(true);
+
         handler({target: {}});
 
+        sinon.assert.calledOnceWithExactly(hasDispatchedStub, vdom.elm, 0);
+        sinon.assert.notCalled(holdStub);
         sinon.assert.notCalled(dispatch);
       });
 
