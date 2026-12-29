@@ -1267,6 +1267,13 @@ describe("RegexInterpreter", () => {
         }
       });
 
+      // It takes several seconds when each lookahead searches the rest of the row
+      it("checks each start quickly when many lookaheads are in a row", () => {
+        const source = "(?=)".repeat(800) + "[ab]";
+
+        assert.isNull(match(source, "c".repeat(1_000), {matchLimit: 2_000}));
+      });
+
       // The lowest limits that PCRE2 matches with, and the matched text when it isn't the
       // whole subject
       for (const [

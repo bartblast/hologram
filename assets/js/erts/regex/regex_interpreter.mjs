@@ -2767,11 +2767,13 @@ export default class RegexInterpreter {
   }
 
   // Returns the next item of a sequence from the index on that matters to where a match can
-  // start, with the state there, or null when there's none. It passes over option settings,
-  // word boundaries, negative lookaheads and lookbehinds. It passes over positive lookaheads too
-  // when passesLookaheads is true, and otherwise over what first_significant_code() does.
+  // start, with its index and the state there, or null when there's none. It passes over option
+  // settings, word boundaries, negative lookaheads and lookbehinds. It passes over positive
+  // lookaheads too when passesLookaheads is true, and otherwise over what
+  // first_significant_code() does.
   static #nextItem(items, index, state, passesLookaheads) {
-    for (const item of items.slice(index)) {
+    for (; index < items.length; index++) {
+      const item = items[index];
       const node =
         item.type === "quantifier" && item.min === item.max ? item.item : item;
 
@@ -2791,7 +2793,7 @@ export default class RegexInterpreter {
           continue;
         }
 
-        if (passesLookaheads) return {item, state};
+        if (passesLookaheads) return {index, item, state};
 
         continue;
       }
@@ -2807,7 +2809,7 @@ export default class RegexInterpreter {
               node.name !== null &&
               !["accept", "fail"].includes(node.verb))));
 
-      if (!isPassedOver) return {item, state};
+      if (!isPassedOver) return {index, item, state};
     }
 
     return null;
@@ -2996,10 +2998,22 @@ export default class RegexInterpreter {
           : "can";
 
       case "concatenation": {
+        // The item after a lookahead, kept for the lookaheads up to it, since searching for it
+        // again for each one would make the time quadratic
+        let next;
+
         for (const [index, item] of node.items.entries()) {
-          const result = isPositiveLookahead(item)
-            ? $.#startStateOfLookahead(node.items, index, state, position)
-            : $.#startState(item, state, position);
+          let result;
+
+          if (isPositiveLookahead(item)) {
+            if (next === undefined || next?.index <= index) {
+              next = $.#nextItem(node.items, index + 1, state, true);
+            }
+
+            result = $.#startStateOfLookahead(item, next, state, position);
+          } else {
+            result = $.#startState(item, state, position);
+          }
 
           if (result !== "empty") return result;
 
@@ -3052,13 +3066,11 @@ export default class RegexInterpreter {
     }
   }
 
-  // Returns the start state of the positive lookahead at the index. PCRE2 doesn't look into one
-  // before an item that it knows takes a character. It doesn't know that of a class or of a
-  // repeat like \s+, so (?=a)\s can start with a space, but (?=a)\s+ only with an "a".
-  static #startStateOfLookahead(items, index, state, position) {
-    const {content} = items[index];
-    const next = $.#nextItem(items, index + 1, state, true);
-
+  // Returns the start state of a positive lookahead, where next is what #nextItem() gives for the
+  // items after it. PCRE2 doesn't look into one before an item that it knows takes a character.
+  // It doesn't know that of a class or of a repeat like \s+, so (?=a)\s can start with a space,
+  // but (?=a)\s+ only with an "a".
+  static #startStateOfLookahead({content}, next, state, position) {
     const isPassedOver =
       next === null ? false : $.#takesCharacter(next.item, next.state);
 
