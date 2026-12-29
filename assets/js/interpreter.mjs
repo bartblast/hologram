@@ -1781,9 +1781,9 @@ export default class Interpreter {
     Erlang["error/1"](errorStruct);
   }
 
-  // Raises a throw or an exit from throw/1 or exit/1, whose kind is also the
-  // function's name. The BEAM shows no frame of theirs, so the trace starts at
-  // their caller.
+  // Raises a throw or an exit. When it comes from throw/1 or exit/1, whose name
+  // is also the kind, the trace starts at their caller, since the BEAM shows no
+  // frame of theirs.
   static raiseFromCaller(kind, value) {
     const error = new HologramBoxedError(value, Type.atom(kind));
     const frames = error.stacktrace;

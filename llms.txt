@@ -53,7 +53,7 @@
 
 ## Reference
 
-- [Client Runtime](https://hologram.page/reference/client-runtime): Which Elixir standard library functions and Erlang functions run in the browser, per Elixir and OTP version, which functions run only on the server, and which atoms exist there
+- [Client Runtime](https://hologram.page/reference/client-runtime): Which Elixir standard library functions and Erlang functions run in the browser, per Elixir and OTP version, which functions run only on the server, which atoms exist there, time zones and the application environment in the browser
 - [Features](https://hologram.page/reference/features): Feature implementation status and progress tracking
 - [Roadmap](https://hologram.page/docs/roadmap): Short-term, medium-term, and long-term development goals
 - [Contributing](https://hologram.page/reference/contributing): How to contribute, why contributions go through issues rather than pull requests, where security vulnerabilities go instead

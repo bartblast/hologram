@@ -90,6 +90,8 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module82
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module83
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module84
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module85
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module86
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
@@ -1988,7 +1990,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     # The callers of a function without an edge to an option vertex have to be checked instead.
-    test "only edges from :io's functions that take a format and the logger lead to guarded functions",
+    # The config check of the application controller calls :io_lib.write/2 with no chars_limit.
+    test "only edges from :io's functions that take a format, the config check and the logger lead to guarded functions",
          %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)
 
@@ -2003,7 +2006,10 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       io_functions = for name <- [:format, :fwrite], arity <- 1..3, do: {:io, name, arity}
 
-      assert Enum.sort(from_vertices) == Enum.sort([logger_formatting | io_functions])
+      config_check = {:application_controller, :check_conf_data, 1}
+
+      assert Enum.sort(from_vertices) ==
+               Enum.sort([config_check, logger_formatting | io_functions])
 
       assert has_edge?(call_graph, logger_formatting, option_vertex(:pretty_print))
     end
@@ -3530,6 +3536,33 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
+    test "adds the edges of a time zone database's module vertex", %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, Module85)
+
+      assert module_targets(call_graph, Module85) == [
+               {Module85, :time_zone_period_from_utc_iso_days, 2},
+               {Module85, :time_zone_periods_from_wall_datetime, 2}
+             ]
+    end
+
+    test "adds one edge for a module that exports one of a time zone database's functions", %{
+      empty_call_graph: call_graph
+    } do
+      build_compiled_module(call_graph, Module86)
+
+      assert module_targets(call_graph, Module86) == [
+               {Module86, :time_zone_period_from_utc_iso_days, 2}
+             ]
+    end
+
+    test "adds no module vertex edges for a module of no special kind", %{
+      empty_call_graph: call_graph
+    } do
+      build_compiled_module(call_graph, Module84)
+
+      assert module_targets(call_graph, Module84) == []
+    end
+
     test "adds the edges of a protocol's function to its implementations",
          %{empty_call_graph: call_graph} do
       build_compiled_module(call_graph, String.Chars)
@@ -4152,6 +4185,34 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute ReachTest.Plain in modules(call_graph)
       refute ReachTest.Unreached in modules(call_graph)
+    end
+
+    test "builds a time zone database named only as a value" do
+      modules =
+        Map.merge(reach_modules(), %{
+          ReachTest.Page =>
+            {%{page?: true, layout_module: ReachTest.Layout},
+             [{:template, 0, [ReachTest.TimeZones]}]},
+          ReachTest.TimeZones =>
+            {%{time_zone_database?: true},
+             [
+               {:other, 0, [{ReachTest.Unreached, :fun, 0}]},
+               {:time_zone_period_from_utc_iso_days, 2, [{ReachTest.Late, :fun, 0}]},
+               {:time_zone_periods_from_wall_datetime, 2, []}
+             ]}
+        })
+
+      {call_graph, built_modules} = reach_cold(modules, [ReachTest.Page])
+
+      assert ReachTest.TimeZones in built_modules
+      assert ReachTest.Late in built_modules
+      refute ReachTest.Unreached in built_modules
+
+      reached_vertices = reach_state(call_graph).reached_vertices
+
+      assert {ReachTest.TimeZones, :time_zone_period_from_utc_iso_days, 2} in reached_vertices
+      assert {ReachTest.TimeZones, :time_zone_periods_from_wall_datetime, 2} in reached_vertices
+      refute {ReachTest.TimeZones, :other, 0} in reached_vertices
     end
 
     test "builds a module with OTP callbacks named only as a value, with pausable execution on" do
@@ -4968,6 +5029,39 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) == []
       assert ReachTest.Plain in modules(call_graph)
+
+      {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
+      assert get_graph(call_graph) == get_graph(cold_call_graph)
+    end
+
+    test "a reached module named as a value that becomes a time zone database is built" do
+      modules =
+        Map.put(
+          reach_modules(),
+          ReachTest.Plain,
+          {%{time_zone_database?: true},
+           [
+             {:time_zone_period_from_utc_iso_days, 2, [{ReachTest.Late, :fun, 0}]},
+             {:time_zone_periods_from_wall_datetime, 2, []}
+           ]}
+        )
+
+      {call_graph, built_modules} =
+        reach_cold(reach_modules(), [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.Plain in built_modules
+
+      PLT.put(call_graph.module_info_plt, ReachTest.Plain, elem(modules[ReachTest.Plain], 0))
+
+      diff = narrow_diff(call_graph, narrow_diff_fixture([], [ReachTest.Plain], []))
+      assert diff.edited_modules == [ReachTest.Plain]
+
+      reach_patch(call_graph, modules, diff)
+
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) ==
+               [ReachTest.Late]
 
       {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
 
@@ -10710,6 +10804,16 @@ defmodule Hologram.Compiler.CallGraphTest do
       PLT.put(call_graph.module_info_plt, NarrowDiff.Component, %{component?: true})
       add_edge(call_graph, {NarrowDiff.Held, :fun, 0}, NarrowDiff.Component)
       diff = narrow_diff_fixture([NarrowDiff.Component], [], [])
+
+      assert narrow_diff(call_graph, diff) == diff
+    end
+
+    test "keeps an added time zone database the graph names as a value", %{
+      call_graph: call_graph
+    } do
+      PLT.put(call_graph.module_info_plt, NarrowDiff.TimeZones, %{time_zone_database?: true})
+      add_edge(call_graph, {NarrowDiff.Held, :fun, 0}, NarrowDiff.TimeZones)
+      diff = narrow_diff_fixture([NarrowDiff.TimeZones], [], [])
 
       assert narrow_diff(call_graph, diff) == diff
     end
