@@ -19,7 +19,12 @@ import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
-import {callRaw, encodeOutcome, resultJson} from "./bytecode_runner.mjs";
+import {
+  callRaw,
+  encodeOutcome,
+  finishedResult,
+  resultJson,
+} from "./bytecode_runner.mjs";
 
 // The classes a script's define function takes, the ones PageCode hands to it (see PageCode.#deps).
 export const deps = {
@@ -236,6 +241,33 @@ function defineTraceSessions() {
   );
 }
 
+// Calls the function as callRaw does, but in a new process, which can wait for a message, and returns
+// once that process has ended. One that waits forever never returns, so the runner's time limit ends it.
+// A function that can't pause has no entry, so it runs in the root process.
+async function callInOwnProcess(proxy, name, args) {
+  const key = `${name}/${args.length}`;
+
+  // Asked first, since the proxy gives a stub with an entry for a function it doesn't have.
+  const entry = key in proxy ? proxy[key].entry : undefined;
+
+  if (entry === undefined) {
+    return callRaw(proxy, name, args, true);
+  }
+
+  const process = Scheduler.spawn(entry, args);
+  Scheduler.run();
+
+  while (["runnable", "running", "waiting"].includes(process.status)) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+
+  try {
+    return {returned: finishedResult(process)};
+  } catch (error) {
+    return {thrown: error};
+  }
+}
+
 // Calls the function and returns its result, or throws what it throws.
 async function callOrThrow(module, name, args) {
   const outcome = await callRaw(moduleProxy(module), name, args, true);
@@ -430,6 +462,7 @@ async function runExUnitCase({configs}, module, name) {
 //   scope is the suite itself or one of its groups. For an ExUnit suite a scope is a module, which
 //   gives a context, and there's nothing before it.
 // - kind: "elixir" for an ExUnit suite, "otp" for a Common Test one.
+// - ownProcess: whether each case of a Common Test suite runs in a process of its own.
 //
 // They return a JSON object with a key for each step that has something to tell, with the step's
 // result as JSON in the format of Hologram.Test.BytecodeRunner:
@@ -437,8 +470,9 @@ async function runExUnitCase({configs}, module, name) {
 // - case: whenever the case ran.
 // - end: only when the end callback raised, or returned a failure or a value that isn't a term.
 //
-// The steps are awaited, since they can be compiled as async. They all run in the root process, so a
-// step that has to wait for a message fails until each case has a process of its own (#2996).
+// The steps are awaited, since they can be compiled as async. They run in the root process, where a
+// step that has to wait for a message fails. Only a case runs in a process of its own, and only with
+// ownProcess, until #2996 makes that the default.
 
 // Calls end_per_group with the config of the innermost open scope, or end_per_suite when the group
 // is null, and closes the scope. An ExUnit module has no end callback.
@@ -510,9 +544,13 @@ export async function runCase(run, module, name) {
     return JSON.stringify({init: result});
   }
 
-  const caseResult = resultJson(
-    encodeOutcome(await callRaw(moduleProxy(module), name, [config], true)),
-  );
+  const proxy = moduleProxy(module);
+
+  const outcome = run.ownProcess
+    ? await callInOwnProcess(proxy, name, [config])
+    : await callRaw(proxy, name, [config], true);
+
+  const caseResult = resultJson(encodeOutcome(outcome));
 
   const end = await runEnd(
     callbacks,
