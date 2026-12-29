@@ -2509,7 +2509,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # What every page's walk of the implementations starts with (see
-  # Hologram.Compiler.CallGraph.page_impl_seeds/2). A walk of the graph, so a compile that left the
+  # Hologram.Compiler.CallGraph.page_impl_seeds/1). A walk of the graph, so a compile that left the
   # graph as it was finds the ones the kept data layer was derived with.
   defp impl_seeds(%{impl_seeds: impl_seeds}, _call_graph, true), do: impl_seeds
 
@@ -3246,7 +3246,8 @@ defmodule Mix.Tasks.Compile.Hologram do
         context.read_graph,
         context.analyses,
         context.module_info_plt,
-        gate: context.gate
+        gate: context.gate,
+        server_only_functions: context.call_graph.server_only_functions
       )
       |> Enum.concat(listed_reach_by_page)
 

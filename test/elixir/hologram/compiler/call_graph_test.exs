@@ -747,7 +747,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     |> erlang_info()
   end
 
-  # What list_page_impl_mfas/5 lists for reach_modules/0's page on the graph of the given modules.
+  # What list_page_impl_mfas/6 lists for reach_modules/0's page on the graph of the given modules.
   defp reach_impl_mfas(modules) do
     call_graph = reach_full(modules)
     graph = CallGraph.get_graph(call_graph)
@@ -1089,6 +1089,29 @@ defmodule Hologram.Compiler.CallGraphTest do
       DBConnection => {%{}, [{:execute, 4, []}]},
       impl => reach_impl(type, [{Hologram.DB, :sql, 1}])
     })
+  end
+
+  # Adds calls from the given function to :gen_tcp.connect/3 and EctoRepo.all/1, which call a function of
+  # Module5 and one of Module9 that nothing else the tests walk from calls.
+  defp add_server_only_calls(call_graph, caller) do
+    call_graph
+    |> add_edge(caller, {:gen_tcp, :connect, 3})
+    |> add_edge(caller, {EctoRepo, :all, 1})
+    |> add_edge({:gen_tcp, :connect, 3}, {Module5, :my_fun, 0})
+    |> add_edge({EctoRepo, :all, 1}, {Module9, :my_fun_1, 0})
+  end
+
+  # The functions add_server_only_calls/2 adds that are among the given MFAs.
+  defp server_only_call_mfas(mfas) do
+    Enum.filter(
+      [
+        {:gen_tcp, :connect, 3},
+        {EctoRepo, :all, 1},
+        {Module5, :my_fun, 0},
+        {Module9, :my_fun_1, 0}
+      ],
+      &(&1 in mfas)
+    )
   end
 
   # The pretty printer's functions that the given function of Module58 reaches, in the given graph.
@@ -2346,6 +2369,31 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert Hologram.DB in result.built_modules
       refute ReachTest.SqlHelper in modules(call_graph)
+    end
+
+    test "doesn't build what only a function of ServerOnlyFunctions an implementation calls does" do
+      modules =
+        Map.merge(reach_modules(), %{
+          Postgrex =>
+            {%{server_only_functions: [query: 4]},
+             [{:query, 4, [{ReachTest.SqlHelper, :fun, 0}]}]},
+          ReachTest.Proto.TypeB => reach_impl(ReachTest.TypeB, [{Postgrex, :query, 4}]),
+          ReachTest.SqlHelper => {%{}, [{:fun, 0, []}]}
+        })
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      assert ReachTest.Proto.TypeB in result.built_modules
+      refute ReachTest.SqlHelper in modules(call_graph)
+      refute is_map_key(result.reach, :server_only_functions)
     end
 
     # Kernel.inspect/1 runs as hand-written JavaScript on the client, so the protocol its Elixir
@@ -4424,6 +4472,33 @@ defmodule Hologram.Compiler.CallGraphTest do
         [server_only_mfa]
         |> reach_modules_with_server_calls()
         |> Map.merge(sql_modules)
+        |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+      assert ReachTest.SqlHelper in modules(server_call_graph)
+    end
+
+    test "builds what only a function of ServerOnlyFunctions calls when server code calls it, not when client code does" do
+      server_only_mfa = {Postgrex, :query, 4}
+
+      driver_modules = %{
+        Postgrex =>
+          {%{server_only_functions: [query: 4]}, [{:query, 4, [{ReachTest.SqlHelper, :fun, 0}]}]},
+        ReachTest.SqlHelper => {%{}, [{:fun, 0, []}]}
+      }
+
+      {client_call_graph, _built_modules} =
+        []
+        |> reach_modules_with_server_calls([server_only_mfa])
+        |> Map.merge(driver_modules)
+        |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+      assert server_only_mfa in reach_state(client_call_graph).reached_vertices
+      refute ReachTest.SqlHelper in modules(client_call_graph)
+
+      {server_call_graph, _built_modules} =
+        [server_only_mfa]
+        |> reach_modules_with_server_calls()
+        |> Map.merge(driver_modules)
         |> reach_cold([ReachTest.Page, ReachTest.Caller])
 
       assert ReachTest.SqlHelper in modules(server_call_graph)
@@ -6908,6 +6983,26 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert driver_mfas(mfas) == []
     end
 
+    test "leaves out the functions of ServerOnlyFunctions and what only they call", %{
+      full_call_graph: call_graph
+    } do
+      server_only_call_graph =
+        call_graph
+        |> CallGraph.clone()
+        |> add_server_only_calls({StringCharsModule12, :to_string, 1})
+
+      entries_by_type = %{Module12 => [{StringCharsModule12, :to_string, 1}]}
+      client_protocols = MapSet.new([String.Chars])
+
+      mfas =
+        list_chunk_mfas_by_type(server_only_call_graph, entries_by_type, client_protocols, [])[
+          Module12
+        ]
+
+      assert {StringCharsModule12, :to_string, 1} in mfas
+      assert server_only_call_mfas(mfas) == []
+    end
+
     test "lists the struct functions of a type with no implementation of a client protocol", %{
       client_protocols: client_protocols
     } do
@@ -7230,7 +7325,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  describe "list_client_protocols/4" do
+  describe "list_client_protocols/5" do
     test "excludes a protocol called only by a function of another protocol" do
       graph =
         Digraph.new()
@@ -7252,6 +7347,18 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> Digraph.add_edge(Module15, {Module15, :action, 3})
         |> Digraph.add_edge({Module15, :action, 3}, server_only_mfa)
         |> Digraph.add_edge(server_only_mfa, {Protocol1, :my_fun, 1})
+
+      result = list_client_protocols(graph, [], [Module15], module_info_plt_fixture())
+
+      refute Protocol1 in result
+    end
+
+    test "excludes a protocol called only by a function of ServerOnlyFunctions" do
+      graph =
+        Digraph.new()
+        |> Digraph.add_edge(Module15, {Module15, :action, 3})
+        |> Digraph.add_edge({Module15, :action, 3}, {EctoRepo, :all, 1})
+        |> Digraph.add_edge({EctoRepo, :all, 1}, {Protocol1, :my_fun, 1})
 
       result = list_client_protocols(graph, [], [Module15], module_info_plt_fixture())
 
@@ -7453,7 +7560,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  describe "list_page_impl_mfas/5" do
+  describe "list_page_impl_mfas/6" do
     test "lists what the implementation for a type the page's client code names reaches" do
       assert reach_impl_mfas(reach_modules()) == [
                {ReachTest.ImplHelper, :fun, 0},
@@ -7471,6 +7578,25 @@ defmodule Hologram.Compiler.CallGraphTest do
         )
 
       assert {ReachTest.Proto.TypeB, :fun, 1} in reach_impl_mfas(modules)
+    end
+
+    test "lists the implementation for a type named only behind a repo call in a command" do
+      modules =
+        Map.merge(reach_modules(), %{
+          ReachTest.Page =>
+            {%{page?: true, layout_module: ReachTest.Layout},
+             [
+               {:command, 3, [{ReachTest.Repo, :all, 1}]},
+               {:template, 0, [{ReachTest.Proto, :fun, 1}]}
+             ]},
+          ReachTest.Repo =>
+            {%{ecto_repo?: true, server_only_functions: [all: 1]}, [{:all, 1, [ReachTest.TypeB]}]}
+        })
+
+      result = reach_impl_mfas(modules)
+
+      assert {ReachTest.Proto.TypeB, :fun, 1} in result
+      refute {ReachTest.Repo, :all, 1} in result
     end
 
     test "lists the implementation for a type broadcast callers' code names" do
@@ -7604,6 +7730,24 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {DBConnection, :execute, 4} in result
     end
 
+    test "leaves out the functions of ServerOnlyFunctions and what only they call" do
+      modules =
+        Map.merge(reach_modules(), %{
+          Postgrex =>
+            {%{server_only_functions: [query: 4]},
+             [{:query, 4, [{ReachTest.SqlHelper, :fun, 0}]}]},
+          ReachTest.Proto.TypeA => reach_impl(ReachTest.TypeA, [{Postgrex, :query, 4}]),
+          ReachTest.SqlHelper => {%{}, [{:fun, 0, []}]}
+        })
+
+      result = reach_impl_mfas(modules)
+
+      assert {ReachTest.Proto.TypeA, :fun, 1} in result
+
+      refute {Postgrex, :query, 4} in result
+      refute {ReachTest.SqlHelper, :fun, 0} in result
+    end
+
     test "takes in what the server callbacks of a component an implementation reaches name" do
       modules =
         Map.merge(reach_modules(), %{
@@ -7704,6 +7848,45 @@ defmodule Hologram.Compiler.CallGraphTest do
                {Kernel, :inspect, 1},
                {:erlang, :hd, 1}
              ]
+    end
+
+    test "leaves out the functions of ServerOnlyFunctions and what only they call", %{
+      full_call_graph: full_call_graph
+    } do
+      result =
+        full_call_graph
+        |> CallGraph.clone()
+        |> add_server_only_calls({Module14, :template, 0})
+        |> list_page_mfas_with_analysis(Module14)
+
+      assert {Module14, :template, 0} in result
+      assert server_only_call_mfas(result) == []
+    end
+
+    test "keeps what other client code calls besides a function of ServerOnlyFunctions", %{
+      full_call_graph: full_call_graph
+    } do
+      result =
+        full_call_graph
+        |> CallGraph.clone()
+        |> add_server_only_calls({Module14, :template, 0})
+        |> add_edge({Module14, :action, 3}, {Module5, :my_fun, 0})
+        |> list_page_mfas_with_analysis(Module14)
+
+      assert server_only_call_mfas(result) == [{Module5, :my_fun, 0}]
+    end
+
+    test "lists a SQL function the page reaches, and what it calls", %{
+      full_call_graph: full_call_graph
+    } do
+      result =
+        full_call_graph
+        |> CallGraph.clone()
+        |> add_edge({Module14, :template, 0}, {Hologram.DB, :sql, 1})
+        |> list_page_mfas_with_analysis(Module14)
+
+      assert {Hologram.DB, :sql, 1} in result
+      assert {Hologram.DB, :sql, 3} in result
     end
 
     test "includes the function Protocol.UndefinedError's message calls, without the implementations it names",
@@ -8779,7 +8962,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert ReachTest.Proto.TypeA in reach.impl_modules
     end
 
-    test "lists the MFAs list_page_impl_mfas/5 lists with seeds", %{
+    test "lists the MFAs list_page_impl_mfas/6 lists with seeds", %{
       graph: graph,
       module_info_plt: module_info_plt
     } do
@@ -10406,7 +10589,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  describe "page_impl_seeds/2" do
+  describe "page_impl_seeds/3" do
     test "lists the struct types broadcast callers' code names" do
       modules =
         Map.put(reach_modules(), ReachTest.CallerHelper, {%{}, [{:fun, 0, [ReachTest.TypeB]}]})
@@ -10443,6 +10626,19 @@ defmodule Hologram.Compiler.CallGraphTest do
       seeds = page_impl_seeds(CallGraph.get_graph(call_graph), module_info_plt)
 
       refute ReachTest.TypeB in seeds.types
+    end
+
+    test "leaves out what only a function of ServerOnlyFunctions names" do
+      graph =
+        Digraph.new()
+        |> Digraph.add_edge({Exception, :message, 1}, {EctoRepo, :all, 1})
+        |> Digraph.add_edge({EctoRepo, :all, 1}, Module12)
+        |> Digraph.add_edge({EctoRepo, :all, 1}, {Protocol1, :my_fun, 1})
+
+      seeds = page_impl_seeds(graph, module_info_plt_fixture())
+
+      refute Module12 in seeds.types
+      assert seeds.runtime_protocol_vertices == []
     end
 
     test "lists the protocol functions the runtime's entries reach" do
@@ -10949,7 +11145,21 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  describe "protocol_dispatch_dependency_vertices/3" do
+  describe "protocol_dispatch_dependency_vertices/4" do
+    test "doesn't go past a function of ServerOnlyFunctions", %{full_call_graph: call_graph} do
+      result =
+        call_graph
+        |> CallGraph.clone()
+        |> add_server_only_calls({String.Chars, :impl_for!, 1})
+        |> get_graph()
+        |> protocol_dispatch_dependency_vertices(
+          [{String.Chars, :to_string, 1}],
+          module_info_plt_fixture()
+        )
+
+      assert server_only_call_mfas(result) == [{:gen_tcp, :connect, 3}, {EctoRepo, :all, 1}]
+    end
+
     test "retains dispatch helpers of reached protocol functions", %{
       full_call_graph: call_graph
     } do
@@ -11285,6 +11495,41 @@ defmodule Hologram.Compiler.CallGraphTest do
                module_info_plt_fixture()
              ) ==
                [{Module5, :my_fun, 0}]
+    end
+
+    test "leaves out the functions of the server_only_functions opt and what only they call" do
+      graph =
+        Digraph.new()
+        |> Digraph.add_edge({Module5, :my_fun, 0}, {Module9, :my_fun_1, 0})
+        |> Digraph.add_edge({Module9, :my_fun_1, 0}, {Module13, :my_fun, 0})
+        |> Digraph.add_edge({Module5, :my_fun, 0}, {:gen_tcp, :connect, 3})
+
+      opts = [server_only_functions: MapSet.new([{Module9, :my_fun_1, 0}])]
+
+      result =
+        reachable_mfas(
+          graph,
+          [{Module5, :my_fun, 0}],
+          MapSet.new(),
+          module_info_plt_fixture(),
+          opts
+        )
+
+      assert Enum.sort(result) == [{Module5, :my_fun, 0}, {:gen_tcp, :connect, 3}]
+    end
+
+    test "leaves out the functions of ServerOnlyFunctions by default" do
+      graph =
+        Digraph.new()
+        |> Digraph.add_edge({Module5, :my_fun, 0}, {EctoRepo, :all, 1})
+        |> Digraph.add_edge({EctoRepo, :all, 1}, {Module13, :my_fun, 0})
+
+      assert reachable_mfas(
+               graph,
+               [{Module5, :my_fun, 0}],
+               MapSet.new(),
+               module_info_plt_fixture()
+             ) == [{Module5, :my_fun, 0}]
     end
 
     test "drops the callback call vertex" do
@@ -12192,6 +12437,19 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {Hologram.DB, :sql, 1} in result.mfas
       refute {Hologram.DB, :sql, 3} in result.mfas
       assert driver_mfas(result.mfas) == []
+    end
+
+    test "mfas hold no function of ServerOnlyFunctions and nothing only one calls", %{
+      full_call_graph: call_graph
+    } do
+      result =
+        call_graph
+        |> CallGraph.clone()
+        |> add_server_only_calls({Enum, :to_list, 1})
+        |> runtime_analysis()
+
+      assert {Enum, :to_list, 1} in result.mfas
+      assert server_only_call_mfas(result.mfas) == []
     end
 
     # A broadcast-referenced component's client code is runtime code, so a struct it names is one

@@ -73,5 +73,17 @@ defmodule Mix.Tasks.Holo.Compiler.PageToMfaPathsTest do
 
       assert output =~ "{:gated_call, "
     end
+
+    test "prints no path through a function that only the server can run" do
+      page_module_arg = "Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module7"
+
+      output =
+        capture_io(fn ->
+          assert Task.run([page_module_arg, "{:inet, :tcp_close, 1}"]) == :ok
+        end)
+
+      assert output =~ ":fun_7c, 1}, {:inet, :tcp_close, 1}]"
+      refute output =~ ":gen_tcp"
+    end
   end
 end

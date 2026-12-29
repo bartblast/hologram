@@ -44,7 +44,8 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
     mfas =
       graph
       |> CallGraph.list_page_mfas(page_module, analyses, CallGraph.module_info_plt(call_graph),
-        gate: gate
+        gate: gate,
+        server_only_functions: call_graph.server_only_functions
       )
       |> filter_elixir_mfas()
 

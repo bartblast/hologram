@@ -6,8 +6,8 @@ alias Hologram.Reflection
 
 Benchee.run(
   %{
-    "list_page_mfas/4" => fn {graph, analyses, module_info_plt} ->
-      CallGraph.list_page_mfas(graph, Page1, analyses, module_info_plt)
+    "list_page_mfas/4" => fn {graph, analyses, module_info_plt, opts} ->
+      CallGraph.list_page_mfas(graph, Page1, analyses, module_info_plt, opts)
     end
   },
   before_scenario: fn _input ->
@@ -24,7 +24,10 @@ Benchee.run(
       |> CallGraph.server_callback_analysis_by_templatable(templatables, module_info_plt)
       |> Map.to_list()
 
-    {graph, PLT.start(items: analyses_items), module_info_plt}
+    # The compile task gives the set its call graph holds, so building it isn't measured.
+    opts = [server_only_functions: call_graph.server_only_functions]
+
+    {graph, PLT.start(items: analyses_items), module_info_plt, opts}
   end,
   formatters: [
     Benchee.Formatters.Console,

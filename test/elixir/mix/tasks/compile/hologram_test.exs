@@ -662,7 +662,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   # How many times a page's code is walked while the given function runs, whatever the walk lists. The
-  # walks of what a page holds through rows are left out (see CallGraph.list_page_impl_mfas/5).
+  # walks of what a page holds through rows are left out (see CallGraph.list_page_impl_mfas/6).
   defp count_page_walks(fun) do
     count_calls(
       [

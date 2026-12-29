@@ -1078,7 +1078,7 @@ defmodule Hologram.Compiler do
 
   @doc """
   Returns what the data layer reads of each given list of MFAs a walk of protocol implementations
-  listed (see `CallGraph.list_page_impl_mfas/5`), by the rules `build_kept_page_reach/4` reads a
+  listed (see `CallGraph.list_page_impl_mfas/6`), by the rules `build_kept_page_reach/4` reads a
   page's implementations with: the modules they name are the ones they spell, minus an
   implementation's own type, plus the roots of the queries they write in one piece.
 
@@ -1133,7 +1133,7 @@ defmodule Hologram.Compiler do
   count that code like the page's own. Returns the folded reach and the walks it took.
 
   A page holds the types its code reaches by name, a relationship's target included, which the
-  page's own walk of the implementations doesn't count (see `CallGraph.list_page_impl_mfas/5`). So
+  page's own walk of the implementations doesn't count (see `CallGraph.list_page_impl_mfas/6`). So
   the page is walked again with them as extra types, by the same rules: an implementation is
   entered per protocol function the code reaches, and only for a type the page can hold. A type
   only rules read isn't held: no code reads its rows by a name the build sees, and rules run with no
@@ -1147,7 +1147,7 @@ defmodule Hologram.Compiler do
 
   A walk among the given kept ones, by page and held types, is reused.
 
-  Give it the graph without the manually ported functions, as `CallGraph.list_page_impl_mfas/5`
+  Give it the graph without the manually ported functions, as `CallGraph.list_page_impl_mfas/6`
   asks, and the call graph before they are removed (see `read_impl_mfas/3`).
   """
   @spec fold_held_impls(
@@ -1171,7 +1171,10 @@ defmodule Hologram.Compiler do
           kept_walks: kept_walks,
           module_info_plt: module_info_plt,
           read_graph: read_graph,
-          seeds: CallGraph.page_impl_seeds(read_graph.(), module_info_plt)
+          seeds:
+            CallGraph.page_impl_seeds(read_graph.(), module_info_plt,
+              server_only_functions: call_graph.server_only_functions
+            )
         }
 
         fold_held_impl_rounds(reach_by_page, reach_by_page, %{}, context)
@@ -2554,10 +2557,11 @@ defmodule Hologram.Compiler do
 
   def list_bundle_reach_by_page(page_modules, call_graph, opts) do
     module_info_plt = CallGraph.module_info_plt(call_graph)
+    reach_opts = Keyword.put(opts, :server_only_functions, call_graph.server_only_functions)
 
     with_shared_page_walks(
       call_graph,
-      &list_bundle_reach_by_page(page_modules, &1, &2, module_info_plt, opts)
+      &list_bundle_reach_by_page(page_modules, &1, &2, module_info_plt, reach_opts)
     )
   end
 
@@ -2566,7 +2570,8 @@ defmodule Hologram.Compiler do
   `CallGraph.list_page_reach/5`), in concurrent tasks, through the reader of a shared graph (see
   `CallGraph.with_shared_graph/2`) and the PLT of server callback analyses, which the pages fill as
   they go: a caller listing pages in rounds, as the compile task does with its batches, computes each
-  templatable's analysis once for all of them. The opts are passed on to `CallGraph.list_page_reach/5`.
+  templatable's analysis once for all of them. The opts are passed on to `CallGraph.list_page_reach/5`:
+  give it the call graph's `:server_only_functions`, or each page's walk lists them again.
   """
   @spec list_bundle_reach_by_page(
           [module],
@@ -2695,7 +2700,7 @@ defmodule Hologram.Compiler do
   ## Options
 
     * `:impls?` - whether to list the MFAs the page reaches through the protocol implementations for
-      struct types too (see `CallGraph.list_page_impl_mfas/5`), as `:impl_mfas`. Pass it only with
+      struct types too (see `CallGraph.list_page_impl_mfas/6`), as `:impl_mfas`. Pass it only with
       the graph without the manually ported functions. Defaults to `false`.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/list_reach_by_page_2/README.md
@@ -2707,12 +2712,16 @@ defmodule Hologram.Compiler do
 
   def list_reach_by_page(page_modules, call_graph, opts) do
     module_info_plt = CallGraph.module_info_plt(call_graph)
+    walk_opts = [server_only_functions: call_graph.server_only_functions]
 
     with_shared_page_walks(call_graph, fn read_graph, analyses ->
       reach_opts =
-        if opts[:impls?],
-          do: [impl_seeds: CallGraph.page_impl_seeds(read_graph.(), module_info_plt)],
-          else: []
+        if opts[:impls?] do
+          impl_seeds = CallGraph.page_impl_seeds(read_graph.(), module_info_plt, walk_opts)
+          Keyword.put(walk_opts, :impl_seeds, impl_seeds)
+        else
+          walk_opts
+        end
 
       TaskUtils.map_concurrently(page_modules, fn page_module ->
         reach =
@@ -4335,7 +4344,8 @@ defmodule Hologram.Compiler do
             page_module,
             context.analyses,
             context.module_info_plt,
-            seeds
+            seeds,
+            server_only_functions: context.call_graph.server_only_functions
           )
 
         {key, mfas}

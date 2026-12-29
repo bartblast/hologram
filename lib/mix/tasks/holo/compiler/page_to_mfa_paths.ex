@@ -35,10 +35,21 @@ defmodule Mix.Tasks.Holo.Compiler.PageToMfaPaths do
     graph = CallGraph.get_graph(call_graph)
     module_info_plt = CallGraph.module_info_plt(call_graph)
 
-    if dest_mfa in CallGraph.list_page_mfas(graph, page_module, PLT.start(), module_info_plt) do
+    server_only_functions = call_graph.server_only_functions
+
+    page_mfas =
+      CallGraph.list_page_mfas(graph, page_module, PLT.start(), module_info_plt,
+        server_only_functions: server_only_functions
+      )
+
+    if dest_mfa in page_mfas do
+      # The page's bundle has nothing because of a function that only the server can run, so no path goes
+      # through one.
+      client_graph = Digraph.remove_vertices(graph, MapSet.to_list(server_only_functions))
+
       page_module
       |> CallGraph.list_page_entry_mfas(module_info_plt)
-      |> Enum.each(&print_shortest_path(graph, &1, dest_mfa))
+      |> Enum.each(&print_shortest_path(client_graph, &1, dest_mfa))
     end
 
     :ok

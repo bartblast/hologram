@@ -2298,6 +2298,22 @@ defmodule Hologram.CompilerTest do
       assert validate_server_only_mfas!(page_reach(call_graph)) == :ok
     end
 
+    test "passes a page whose client code opens a socket", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {:gen_tcp, :connect, 3})
+
+      assert validate_server_only_mfas!(page_reach(graph)) == :ok
+    end
+
+    # What a listed function calls runs only on the server too, so it isn't the page's.
+    test "passes a page that reaches SQL only through a repo", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {EctoRepo, :all, 1})
+      CallGraph.add_edge(graph, {EctoRepo, :all, 1}, {Hologram.DB, :sql, 3})
+
+      assert validate_server_only_mfas!(page_reach(graph)) == :ok
+    end
+
     test "raises for a page whose client code reads with SQL", %{call_graph: call_graph} do
       graph = CallGraph.clone(call_graph)
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.DB, :sql, 3})
