@@ -10396,7 +10396,7 @@ To avoid this, write the regex so that it can match a text in only one way:
 - Make the separator between the rounds required: `~r/^\w+(\s\w+)*\s?$/`
 - Or add a `+` after the inner quantifier, so that it never gives back what it took: `~r/^(\w++\s?)+$/`
 
-Both match the same texts as the regex above, and reject the long sentence at once.
+Both match the same texts as the regex above, and reject the long sentence at once. Only the group's capture differs in the first one: in `hello world` it holds the last word with the space before it, and in `hello` it holds nothing.
 
 #### Time Zones
 
