@@ -5047,6 +5047,19 @@ describe("Erlang_Re", () => {
         ["e1", "^\\d+$", [limit(0)]],
         ["éb", "a", [Type.atom("unicode"), limit(0)]],
         ["e", "ab", [limit(0)]],
+        ["e", "[^\\D1]", [limit(0)]],
+        ["e", "[^\\w\\s]", [limit(0)]],
+        ["é", "[^\\S\\n]", [Type.atom("unicode"), limit(0)]],
+        ["é", "\\d", [Type.atom("unicode"), limit(0)]],
+        ["é", "\\R", [Type.atom("unicode"), limit(0)]],
+        ["é", "[a-c]", [Type.atom("unicode"), Type.atom("caseless"), limit(0)]],
+        ["ey", "(?:(?=x)x|z)y", [limit(0)]],
+        ["ey", "(?=x)(?i:X)y", [limit(0)]],
+        ["e", "(?=[ab])(?:\\d|x)", [limit(0)]],
+        ["e1", "(?=.)\\s\\d", [limit(0)]],
+        ["e", "(?=a)\\s+", [limit(0)]],
+        ["1", "(?=ab)\\d{2}", [limit(0)]],
+        ["e", "\\b(?=a)\\s+", [limit(0)]],
       ]) {
         assert.deepEqual(
           run(Type.bitstring(subject), Type.bitstring(pattern), [
@@ -5065,6 +5078,40 @@ describe("Erlang_Re", () => {
         ]),
         Type.atom("nomatch"),
       );
+    });
+
+    it("a start where no match can begin doesn't reach the default match limit", () => {
+      const words = "hello wonderful world and more";
+      const unicode = Type.atom("unicode");
+
+      for (const [subject, pattern, expected, ...opts] of [
+        ["a".repeat(30) + "cb", "(?!(a+)+$)b", [31, 1]],
+        [`${words} $`, "(?!(?:\\w+\\s?)+$)[^\\w\\s]+", [31, 1]],
+        [`${words} xy`, "(?!(?:\\w+\\s?)+!)(?:(?=x)x|z)y", [31, 2]],
+        [`${words} xy`, "(?=(?:\\w+\\s?)+;|x)(?i:X)y", [31, 2]],
+        [`${words} $5`, "(?=(?:\\w+\\s?)+;|\\$)(?<n>\\$\\d)", [31, 2]],
+        [`${words} 5`, "(?=(?:\\w+\\s?)+;|\\s)\\s\\d", [30, 2]],
+        [`${words} $`, "(?!(?:\\w+\\s?)+$)[^\\w\\s]+", [31, 1], unicode],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("report_errors"),
+          Type.tuple([
+            Type.atom("capture"),
+            Type.atom("first"),
+            Type.atom("index"),
+          ]),
+          ...opts,
+        ]);
+
+        assert.deepEqual(
+          result,
+          Type.tuple([
+            Type.atom("match"),
+            Type.list([Type.tuple(expected.map((n) => Type.integer(n)))]),
+          ]),
+          pattern,
+        );
+      }
     });
 
     it("a start where a match may begin counts towards a match limit", () => {
@@ -5089,6 +5136,38 @@ describe("Erlang_Re", () => {
         ["eb", "(?i)k?[xy]", Type.atom("unicode")],
         ["", ".(*ACCEPT)"],
         ["", "\\C", Type.atom("unicode")],
+        ["a", "(?=a)\\s+"],
+        ["a", "(?=[ab])(?:\\d|x)"],
+        ["a", "(?=a)(?:b){0}\\s"],
+        ["ab", "(?=a)\\d{2}"],
+        ["e", "(?!)(?=a)\\S+"],
+        ["e", "(?=\\S)[^e]"],
+        ["ł", "[a-z]", Type.atom("unicode"), Type.atom("caseless")],
+        ["‰", "\\R", Type.atom("unicode")],
+        ["é", "[^\\s]", Type.atom("unicode")],
+        ["é1", "\\S1", Type.atom("unicode")],
+        ["a", "(?:(?=a)\\d)+"],
+        ["a", "(?=a|(?i)a)\\d"],
+        ["a", "(?=(*MARK:x)a)\\d"],
+        ["a", "(?m)(?=(?i)^)\\d"],
+        ["a", "(?=[ab])(?=x){0}\\d"],
+        ["b", "(?=(a|b){0}c)\\s"],
+        ["1", "(?=[ab])(?!(?i))\\d"],
+        ["1hello world", "(?=\\x00)\\d(?!(?:\\w+\\s?)+$)"],
+        ["", "(?=[\\s\\S])"],
+        ["\f", "\\R", Type.atom("bsr_anycrlf")],
+        ["a", "(?=b)[a-aA]"],
+        ["x", "()\\Ka(?!)\\1?"],
+        ["c", "(?=(?<n>a)|(?<n>b))\\k<n>?c", Type.atom("dupnames")],
+        ["d", "(?:a|b)|".repeat(1100) + "c"],
+        ["c", "(?:a?|){1200}[bd]"],
+        ["1z!", "(?!(?:\\w+\\s?)+$){2}+(?=a)\\dz"],
+        ["a", "(?=(?(DEFINE)x)?a)\\d"],
+        ["a", "(?=(?(VERSION>=99)x)a)\\d"],
+        ["A", "(?=(?i:x|a){0}b)\\d"],
+        ["b", "(?=(?(?=x)c|b){0}a)\\d"],
+        ["az", "(?=b)()a(?!(?i))\\1?z"],
+        ["1z!", "(?=(?<!x|y){0}a)\\d(*MARK:x)(?!(?:\\w+\\s?)+$)z"],
       ]) {
         assert.deepEqual(
           run(Type.bitstring(subject), Type.bitstring(pattern), [

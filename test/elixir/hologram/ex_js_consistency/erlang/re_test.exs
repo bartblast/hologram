@@ -2205,7 +2205,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
             {"eb", "(*LIMIT_MATCH=0)a", []},
             {"e1", "^\\d+$", [{:match_limit, 0}]},
             {"éb", "a", [:unicode, {:match_limit, 0}]},
-            {"e", "ab", [{:match_limit, 0}]}
+            {"e", "ab", [{:match_limit, 0}]},
+            {"e", "[^\\D1]", [{:match_limit, 0}]},
+            {"e", "[^\\w\\s]", [{:match_limit, 0}]},
+            {"é", "[^\\S\\n]", [:unicode, {:match_limit, 0}]},
+            {"é", "\\d", [:unicode, {:match_limit, 0}]},
+            {"é", "\\R", [:unicode, {:match_limit, 0}]},
+            {"é", "[a-c]", [:unicode, :caseless, {:match_limit, 0}]},
+            {"ey", "(?:(?=x)x|z)y", [{:match_limit, 0}]},
+            {"ey", "(?=x)(?i:X)y", [{:match_limit, 0}]},
+            {"e", "(?=[ab])(?:\\d|x)", [{:match_limit, 0}]},
+            {"e1", "(?=.)\\s\\d", [{:match_limit, 0}]},
+            {"e", "(?=a)\\s+", [{:match_limit, 0}]},
+            {"1", "(?=ab)\\d{2}", [{:match_limit, 0}]},
+            {"e", "\\b(?=a)\\s+", [{:match_limit, 0}]}
           ] do
         assert {pattern, :re.run(subject, pattern, [:report_errors | opts])} ==
                  {pattern, :nomatch}
@@ -2214,6 +2227,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       {:ok, compiled} = :re.compile("a")
 
       assert :re.run("eb", compiled, [:report_errors, {:match_limit, 0}]) == :nomatch
+    end
+
+    test "a start where no match can begin doesn't reach the default match limit" do
+      words = "hello wonderful world and more"
+
+      for {subject, pattern, expected, opts} <- [
+            {String.duplicate("a", 30) <> "cb", "(?!(a+)+$)b", {31, 1}, []},
+            {words <> " $", "(?!(?:\\w+\\s?)+$)[^\\w\\s]+", {31, 1}, []},
+            {words <> " xy", "(?!(?:\\w+\\s?)+!)(?:(?=x)x|z)y", {31, 2}, []},
+            {words <> " xy", "(?=(?:\\w+\\s?)+;|x)(?i:X)y", {31, 2}, []},
+            {words <> " $5", "(?=(?:\\w+\\s?)+;|\\$)(?<n>\\$\\d)", {31, 2}, []},
+            {words <> " 5", "(?=(?:\\w+\\s?)+;|\\s)\\s\\d", {30, 2}, []},
+            {words <> " $", "(?!(?:\\w+\\s?)+$)[^\\w\\s]+", {31, 1}, [:unicode]}
+          ] do
+        result = :re.run(subject, pattern, [:report_errors, {:capture, :first, :index} | opts])
+
+        assert {pattern, result} ==
+                 {pattern, {:match, [expected]}}
+      end
     end
 
     test "a start where a match may begin counts towards a match limit" do
@@ -2237,7 +2269,39 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
             {"ae", "(?=a)\\d", []},
             {"eb", "(?i)k?[xy]", [:unicode]},
             {"", ".(*ACCEPT)", []},
-            {"", "\\C", [:unicode]}
+            {"", "\\C", [:unicode]},
+            {"a", "(?=a)\\s+", []},
+            {"a", "(?=[ab])(?:\\d|x)", []},
+            {"a", "(?=a)(?:b){0}\\s", []},
+            {"ab", "(?=a)\\d{2}", []},
+            {"e", "(?!)(?=a)\\S+", []},
+            {"e", "(?=\\S)[^e]", []},
+            {"ł", "[a-z]", [:unicode, :caseless]},
+            {"‰", "\\R", [:unicode]},
+            {"é", "[^\\s]", [:unicode]},
+            {"é1", "\\S1", [:unicode]},
+            {"a", "(?:(?=a)\\d)+", []},
+            {"a", "(?=a|(?i)a)\\d", []},
+            {"a", "(?=(*MARK:x)a)\\d", []},
+            {"a", "(?m)(?=(?i)^)\\d", []},
+            {"a", "(?=[ab])(?=x){0}\\d", []},
+            {"b", "(?=(a|b){0}c)\\s", []},
+            {"1", "(?=[ab])(?!(?i))\\d", []},
+            {"1hello world", "(?=\\x00)\\d(?!(?:\\w+\\s?)+$)", []},
+            {"", "(?=[\\s\\S])", []},
+            {"\f", "\\R", [:bsr_anycrlf]},
+            {"a", "(?=b)[a-aA]", []},
+            {"x", "()\\Ka(?!)\\1?", []},
+            {"c", "(?=(?<n>a)|(?<n>b))\\k<n>?c", [:dupnames]},
+            {"d", String.duplicate("(?:a|b)|", 1_100) <> "c", []},
+            {"c", "(?:a?|){1200}[bd]", []},
+            {"1z!", "(?!(?:\\w+\\s?)+$){2}+(?=a)\\dz", []},
+            {"a", "(?=(?(DEFINE)x)?a)\\d", []},
+            {"a", "(?=(?(VERSION>=99)x)a)\\d", []},
+            {"A", "(?=(?i:x|a){0}b)\\d", []},
+            {"b", "(?=(?(?=x)c|b){0}a)\\d", []},
+            {"az", "(?=b)()a(?!(?i))\\1?z", []},
+            {"1z!", "(?=(?<!x|y){0}a)\\d(*MARK:x)(?!(?:\\w+\\s?)+$)z", []}
           ] do
         assert {pattern, :re.run(subject, pattern, [:report_errors, {:match_limit, 0} | opts])} ==
                  {pattern, {:error, :match_limit}}

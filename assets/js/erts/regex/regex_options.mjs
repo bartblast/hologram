@@ -8,9 +8,11 @@ import {NEWLINE_VERBS} from "./regex_newlines.mjs";
 
 // Returns a copy of the flags updated by an option setting's letters.
 // The x, J, n and ASCII option letters only affect parsing and are already
-// handled by the parser.
+// handled by the parser. The ASCII ones are only marked, for the interpreter.
 export function applyOptionSetting(flags, node) {
   const next = {...flags};
+
+  if (node.set.includes("a")) next.hasAsciiOption = true;
 
   // (?^ resets i, m, n, s and x to their defaults
   if (node.reset) {

@@ -1097,6 +1097,8 @@ describe("RegexInterpreter", () => {
           ["\\bfoo", "xfoo foo", {}, 5, 8],
           ["\\Gb", "ab", {startPosition: 1}, 1, 2],
           ["(?m)^b", "a\nb", {}, 2, 3],
+          ["[ß\\D]a", "1-a", {}, 1, 3],
+          ["(?=a|(?i)a)[aA]b", "eab", {}, 1, 3],
         ]) {
           assert.deepEqual(
             match(source, subject, {...opts, matchLimit: 100}),

@@ -1280,6 +1280,28 @@ describe("RegexEngine", () => {
         sinon.assert.calledOnce(compiled.regexp.exec);
       });
 
+      it("skips the starts where no match can begin from the risky length on", () => {
+        const text = "hello wonderful world and more";
+
+        for (const [source, subject, expected] of [
+          ["(?!(a+)+$)b", "a".repeat(30) + "cb", [31, 32]],
+          ["(?!(?:\\w+\\s?)+$)[^\\w\\s]+", `${text} $`, [31, 32]],
+          ["(?=(?:\\w+\\s?)+;|x)(?i:X)y", `${text} xy`, [31, 33]],
+          ["(?=(?:\\w+\\s?)+;|\\s)\\s\\d", `${text} 5`, [30, 32]],
+        ]) {
+          const compiled = compileNative(source);
+          const {riskyLength} = compiled.startOptionSettings;
+
+          assert.isAtLeast(subject.length, riskyLength);
+
+          const result = RegexEngine.match(compiled, subject, {
+            reportErrors: true,
+          });
+
+          assert.deepEqual([result.start, result.end], expected);
+        }
+      });
+
       it("looks for the needed character in a long text when the pattern isn't risky", () => {
         const compiled = RegexCompiler.compile("\\w+é", {
           caseless: true,
