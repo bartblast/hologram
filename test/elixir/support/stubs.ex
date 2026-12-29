@@ -463,6 +463,7 @@ defmodule Hologram.Test.Stubs do
     |> PLT.put({:page, :module_b}, [])
     |> PLT.put({:type, Date}, ["BBBBBBBB", "CCCCCCCC"])
     |> PLT.put({:type, KeyError}, ["GGGGGGGG"])
+    |> PLT.put({:type, Regex}, ["IIIIIIII"])
     |> PLT.put({:type, Time}, ["AAAAAAAA", "CCCCCCCC"])
     |> PLT.dump(dump_path)
 

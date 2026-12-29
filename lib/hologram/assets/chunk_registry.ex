@@ -67,9 +67,9 @@ defmodule Hologram.Assets.ChunkRegistry do
   Returns the digests of the chunks the given page module preloads, sorted: the ones the types its
   client code and the runtime's name need, the one with the implementations of the types synced
   rows can hold (see `Hologram.Compiler.merge_held_chunks/2`), and the regex engine's, the regex
-  compiler's and the one with the runtime's atoms when the page needs them (see
-  `Hologram.Compiler.build_chunk_registry_plt/4`). A chunk's digest names its file (see
-  `Hologram.Router.Helpers.chunk_bundle_path/1`).
+  compiler's, the one with the regex Unicode data and the one with the runtime's atoms when the page
+  needs them (see `Hologram.Compiler.build_chunk_registry_plt/4`). A chunk's digest names its file
+  (see `Hologram.Router.Helpers.chunk_bundle_path/1`).
   """
   @spec lookup_page(module) :: [String.t()]
   def lookup_page(page_module) do
@@ -123,7 +123,8 @@ defmodule Hologram.Assets.ChunkRegistry do
   module's name (see `Hologram.Reflection.alias?/1`), among the keys and values of maps and of
   structs' fields, the elements of lists (improper ones included) and tuples, and the values of
   native records, whose defining module counts as one more atom. The module of a struct the term
-  holds is one of them, and so is a module the term holds as a value. What an anonymous function
+  holds is one of them, and so is a module the term holds as a value. An exported regex, the tuple
+  that `:re.compile/2` returns with the `:export` option, names `Regex`. What an anonymous function
   captures is not looked at. An atom among them that is no struct type has no chunk to look up
   (see `lookup_type/1`).
   """
@@ -174,6 +175,11 @@ defmodule Hologram.Assets.ChunkRegistry do
   defp collect_modules([head | tail], acc) do
     head_acc = collect_modules(head, acc)
     collect_modules(tail, head_acc)
+  end
+
+  # Client code can import and run an exported regex, for which it needs what a Regex struct does.
+  defp collect_modules({:re_exported_pattern, _header, _source, _opts, _code}, acc) do
+    put_named_module(acc, Regex)
   end
 
   defp collect_modules(term, acc) when is_tuple(term) do

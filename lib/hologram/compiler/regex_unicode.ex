@@ -253,6 +253,32 @@ defmodule Hologram.Compiler.RegexUnicode do
   end
 
   @doc """
+  Returns the names of the properties whose data the client needs to match the given one, itself
+  included when it has data of its own (see `property_names/0` and `bidi_class_names/0`). A caseless
+  regex matches `Ll`, `Lt` and `Lu` as `LC`.
+
+  ## Examples
+
+      iex> data_names("Xan")
+      ["L", "N"]
+
+      iex> data_names("Lu")
+      ["LC", "Lu"]
+  """
+  @spec data_names(String.t()) :: [String.t()]
+  def data_names(name) when name in ["Any", "Xuc"], do: []
+
+  def data_names("Xan"), do: ["L", "N"]
+
+  def data_names(name) when name in ["Xps", "Xsp"], do: ["space"]
+
+  def data_names("Xwd"), do: ["L", "Mn", "N", "Pc"]
+
+  def data_names(name) when name in ["Ll", "Lt", "Lu"], do: ["LC", name]
+
+  def data_names(name), do: [name]
+
+  @doc """
   Builds the JS literal with the names the running PCRE2 takes, which the client resolves the
   spellings in patterns with:
 

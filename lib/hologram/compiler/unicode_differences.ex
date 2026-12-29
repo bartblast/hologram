@@ -246,13 +246,22 @@ defmodule Hologram.Compiler.UnicodeDifferences do
 
   @doc """
   Builds the literal of `regex_literal/0` from the characters of the unassigned literal and the
-  listed characters.
+  listed characters. Given names, it has only the properties and bidi classes among them, and a script
+  in both of its forms when either is there.
   """
-  @spec regex_literal(ranges, ranges) :: String.t()
-  def regex_literal(unassigned, listed) do
+  @spec regex_literal(ranges, ranges, [String.t()]) :: String.t()
+  def regex_literal(
+        unassigned,
+        listed,
+        names \\ RegexUnicode.property_names() ++ RegexUnicode.bidi_class_names()
+      ) do
+    given_names = given_names(names)
+
     {listed_script_sets, listed_property_sets} =
       listed
-      |> RegexUnicode.property_sets(RegexUnicode.property_names() -- @whole_properties)
+      |> RegexUnicode.property_sets(
+        Enum.filter(RegexUnicode.property_names() -- @whole_properties, &(&1 in given_names))
+      )
       |> Enum.split_with(fn {name, _set} -> String.contains?(name, "=") end)
 
     # The names have all the sc= ones first and then the scx= ones, in the same order.
@@ -260,7 +269,9 @@ defmodule Hologram.Compiler.UnicodeDifferences do
 
     {bidi_sets, whole_sets} =
       [{0, @max_code_point}]
-      |> RegexUnicode.property_sets(RegexUnicode.bidi_class_names() ++ @whole_properties)
+      |> RegexUnicode.property_sets(
+        Enum.filter(RegexUnicode.bidi_class_names() ++ @whole_properties, &(&1 in given_names))
+      )
       |> Enum.split_with(fn {name, _set} -> String.starts_with?(name, "bidi") end)
 
     whole_fields =
@@ -271,6 +282,7 @@ defmodule Hologram.Compiler.UnicodeDifferences do
     unassigned_properties =
       regex_unassigned
       |> unassigned_properties(listed)
+      |> Enum.filter(&(&1 in given_names))
       |> Enum.join(" ")
 
     groups = [
@@ -406,6 +418,18 @@ defmodule Hologram.Compiler.UnicodeDifferences do
     |> UnicodeRuns.literal()
   end
 
+  @doc """
+  Returns the JS literals of the unassigned characters and of the regex answers, like
+  `unassigned_literal/0` and `regex_literal/0`, for the given properties only. The unassigned
+  characters are the ones of PCRE2, so the regex literal has none of its own.
+  """
+  @spec used_regex_literals([String.t()]) :: {String.t(), String.t()}
+  def used_regex_literals(names) do
+    unassigned = RegexUnicode.unassigned()
+
+    {unassigned_literal(unassigned), regex_literal(unassigned, list().regex, names)}
+  end
+
   # Code points are written relative to the character, which gzips smaller than absolute ones for
   # every question, and keeps a run in one piece.
   defp answer_text(offsets, code_point) when is_list(offsets) do
@@ -416,14 +440,24 @@ defmodule Hologram.Compiler.UnicodeDifferences do
 
   defp answer_text(word, _code_point), do: word
 
-  # Every character has exactly one bidi class.
+  # Every character has exactly one bidi class. The characters of the classes that aren't given have
+  # an empty text, since the runs must cover all characters.
   defp bidi_literal(sets) do
     runs =
       for {"bidi" <> class, set} <- sets,
           {first, last} <- set,
           do: {first, last, class}
 
-    runs
+    sorted_runs = Enum.sort(runs)
+
+    other_runs =
+      sorted_runs
+      |> Enum.map(fn {first, last, _class} -> {first, last} end)
+      |> complement()
+      |> with_value("")
+
+    sorted_runs
+    |> Enum.concat(other_runs)
     |> Enum.sort()
     |> UnicodeRuns.covering_literal()
   end
@@ -494,6 +528,17 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   defp format_version(version) do
     {major, minor} = major_minor(version)
     "#{major}.#{minor}"
+  end
+
+  # A group has the name of a script once, for both of its forms.
+  defp given_names(names) do
+    names
+    |> Enum.flat_map(fn
+      "sc=" <> script = name -> [name, "scx=" <> script]
+      "scx=" <> script = name -> ["sc=" <> script, name]
+      name -> [name]
+    end)
+    |> MapSet.new()
   end
 
   defp group_literal(names, sets, listed) do

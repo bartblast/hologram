@@ -301,6 +301,11 @@ describe("ERTS", () => {
     });
   });
 
+  it("regexUnicode and usedRegexUnicode are null until their scripts set them", () => {
+    assert.isNull(ERTS.regexUnicode);
+    assert.isNull(ERTS.usedRegexUnicode);
+  });
+
   describe("registerModuleMetadata()", () => {
     afterEach(() => {
       ERTS.moduleMetadata = {};

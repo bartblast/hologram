@@ -149,9 +149,11 @@ defmodule Hologram.Test.StdlibPage do
     app_versions = Compiler.build_app_versions(call_graph)
     %{mfas: mfas} = CallGraph.runtime_analysis(call_graph)
 
+    # With the whole Unicode data, which covers whatever the suite's regexes use.
     regex_scripts =
       mfas
       |> Compiler.list_regex_scripts(pattern_makers)
+      |> then(&if(&1 == [], do: [], else: Enum.concat(&1, [:regex_unicode])))
       |> Enum.map(&{to_string(&1), regex_script_js(&1)})
 
     ir_modules = Compiler.list_ir_modules(mfas, module_info_plt)
@@ -193,6 +195,7 @@ defmodule Hologram.Test.StdlibPage do
 
   defp regex_script_js(:regex_compiler), do: Compiler.build_regex_compiler_js(@js_dir)
   defp regex_script_js(:regex_engine), do: Compiler.build_regex_engine_js(@js_dir)
+  defp regex_script_js(:regex_unicode), do: Compiler.build_regex_unicode_js(@js_dir)
 
   # The config has stacktraces on, since the BEAM always has them and OTP suites match on them.
   defp runner_js(suite, definitions_js, app_versions) do

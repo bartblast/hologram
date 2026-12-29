@@ -378,6 +378,36 @@ defmodule Hologram.Compiler.RegexUnicodeTest do
     assert keys == MapSet.new(data.groups.bidi_classes.names, fn {key, _index} -> key end)
   end
 
+  describe "data_names/1" do
+    test "gives a property with data of its own as it is" do
+      assert data_names("Nd") == ["Nd"]
+      assert data_names("scx=Grek") == ["scx=Grek"]
+      assert data_names("bidiL") == ["bidiL"]
+    end
+
+    test "gives the caseless class with each class it replaces" do
+      assert data_names("Ll") == ["LC", "Ll"]
+      assert data_names("Lt") == ["LC", "Lt"]
+      assert data_names("Lu") == ["LC", "Lu"]
+    end
+
+    test "gives the properties PCRE2's own ones are made of" do
+      assert data_names("Any") == []
+      assert data_names("Xan") == ["L", "N"]
+      assert data_names("Xps") == ["space"]
+      assert data_names("Xsp") == ["space"]
+      assert data_names("Xuc") == []
+      assert data_names("Xwd") == ["L", "Mn", "N", "Pc"]
+    end
+
+    test "gives only names with data" do
+      names = property_names() ++ bidi_class_names()
+
+      for name <- names ++ ~w(Any Xan Xps Xsp Xuc Xwd),
+          do: assert(data_names(name) -- names == [])
+    end
+  end
+
   describe "names_literal/0" do
     test "has the names by their first spellings and the prefixes" do
       literal = names_literal()

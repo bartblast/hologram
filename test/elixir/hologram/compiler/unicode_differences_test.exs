@@ -555,7 +555,41 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     end
   end
 
-  describe "regex_literal/2" do
+  describe "regex_literal/3" do
+    test "has only the given properties, a script in both forms" do
+      unassigned = RegexUnicode.unassigned()
+      literal = regex_literal(unassigned, [{?A, ?C}], ["IDSU", "Lu", "scx=Grek"])
+
+      assert [{["Lu"], _property_runs}, {["Grek"], _script_runs}] = regex_groups(literal)
+      assert literal =~ "whole:{IDSU:"
+      refute literal =~ "InCB:"
+      assert literal =~ ~s'unassignedProperties:""'
+    end
+
+    test "has the properties of an unassigned character that are among the given ones" do
+      literal = regex_literal(RegexUnicode.unassigned(), [], ["Cn", "Lu"])
+
+      assert literal =~ ~s'unassignedProperties:"Cn"'
+    end
+
+    test "has an empty text for the characters of the bidi classes that aren't given" do
+      literal = regex_literal(RegexUnicode.unassigned(), [], ["bidiAN"])
+      [_match, bidi] = Regex.run(~r/^\{bidi:("[^"]*"),/, literal)
+
+      [{"bidiAN", set}] =
+        RegexUnicode.property_sets([{0, @max_code_point}], ["bidiAN"])
+
+      given_runs = for {first, last} <- set, do: {first, last, "AN"}
+
+      {other_runs, next} =
+        Enum.map_reduce(set, 0, fn {first, last}, next -> {{next, first - 1, ""}, last + 1} end)
+
+      assert bidi ==
+               [{next, @max_code_point, ""} | given_runs ++ other_runs]
+               |> Enum.sort()
+               |> UnicodeRuns.covering_literal()
+    end
+
     test "has every property a supported browser has in groups, and the others whole" do
       literal = regex_literal(RegexUnicode.unassigned(), [])
       [{property_names, _property_runs}, {script_names, _script_runs}] = regex_groups(literal)
@@ -809,6 +843,15 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     test "has the ranges as runs" do
       assert unassigned_literal([{10, 19}, {30, 30}]) ==
                UnicodeRuns.literal([{10, 19, ""}, {30, 30, ""}])
+    end
+  end
+
+  describe "used_regex_literals/1" do
+    test "has PCRE2's unassigned characters and the answers for the given properties" do
+      unassigned = RegexUnicode.unassigned()
+
+      assert used_regex_literals(["Lu"]) ==
+               {unassigned_literal(unassigned), regex_literal(unassigned, list().regex, ["Lu"])}
     end
   end
 end

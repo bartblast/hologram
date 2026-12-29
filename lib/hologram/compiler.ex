@@ -1,6 +1,8 @@
 defmodule Hologram.Compiler do
   @moduledoc false
 
+  require Hologram.NativeRecord
+
   alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.CryptographicUtils
   alias Hologram.Commons.FileUtils
@@ -12,6 +14,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Compiler.AST
   alias Hologram.Compiler.BodyAtoms
   alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.BeamFile, as: BytecodeFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.Bytecode.SharedNames
@@ -30,6 +33,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Compiler.QueryExtractor
   alias Hologram.Compiler.RegexUnicode
   alias Hologram.Compiler.Transformer
+  alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.DB.Codec
   alias Hologram.DB.IndexPlan
@@ -40,6 +44,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Entity.Validator
   alias Hologram.Job
   alias Hologram.Migration.History
+  alias Hologram.NativeRecord
   alias Hologram.Policy
   alias Hologram.Policy.Edges
   alias Hologram.Query.Ordering
@@ -67,6 +72,9 @@ defmodule Hologram.Compiler do
     {Hologram.Auth, :revoke_role, 3},
     {Hologram.Auth, :revoke_role, 4}
   ]
+
+  # The names the regex chunks have in place of struct types (see put_regex_chunks/2).
+  @regex_scripts [:regex_compiler, :regex_engine, :regex_unicode, :regex_used_unicode]
 
   # The position of the operation among the arguments of the calls an app spells one at (see
   # Hologram.Reflection.operation_ask_mfas/0).
@@ -728,7 +736,8 @@ defmodule Hologram.Compiler do
 
   Takes the options `build_page_js/4` takes, but for `:list_atoms?`.
 
-  The regex chunks are built by `build_regex_engine_js/1` and `build_regex_compiler_js/1` instead.
+  The regex chunks are built by `build_regex_engine_js/1`, `build_regex_compiler_js/1`,
+  `build_regex_unicode_js/1` and `build_regex_used_unicode_js/2` instead.
   """
   @spec build_chunk_js([mfa], PLT.t(), mfa_sets, T.opts()) :: String.t()
   def build_chunk_js(mfas, ir_plt, mfa_sets, opts) do
@@ -774,7 +783,8 @@ defmodule Hologram.Compiler do
       signature holds the type, and the regex chunks and the chunk of the runtime's atoms when those
       need them. A type no chunk's signature holds has no entry. `Regex` needs the regex engine's
       too, since the client runs the regexes the server sends it. They come parsed, so it doesn't
-      need the regex compiler's.
+      need the regex compiler's. But they can use any Unicode property, so it needs the regex Unicode
+      data's.
 
     * `{:exception, type}` and `{:blame, type}` - the digests of the chunks the `exception/1` or the
       `blame/2` of an exception type needs besides the type's own, sorted, with the regex chunks and
@@ -793,6 +803,10 @@ defmodule Hologram.Compiler do
       their digests, sorted and joined with commas, as lowercase hex. It changes when any chunk's
       code does, and a build with no chunks has one too. The document sends it to the client,
       which stamps page snapshots with it.
+
+  Whatever needs the regex compiler's chunk also gets the `:regex_unicode` one, since a string can
+  name any Unicode property. Whatever needs only the regex engine's gets the `:regex_used_unicode`
+  one, when there is one: the regexes that the app's code holds use no other properties.
 
   A chunk's digest names its file (see `Hologram.Router.Helpers.chunk_bundle_path/1`).
 
@@ -838,7 +852,7 @@ defmodule Hologram.Compiler do
           |> Enum.uniq()
           |> Enum.sort()
 
-        {{:page, page}, digests}
+        {{:page, page}, put_regex_unicode_digests(digests, digests_by_key)}
       end)
 
     # After the page items, which Regex must not bring the engine to: the runtime's code names it,
@@ -847,8 +861,14 @@ defmodule Hologram.Compiler do
       digests_by_key
       |> put_regex_digests()
       |> Enum.map(fn
-        {{_callback, _type} = key, digests} -> {key, digests}
-        {type, digests} -> {{:type, type}, digests}
+        {script, digests} when script in @regex_scripts ->
+          {{:type, script}, digests}
+
+        {{_callback, _type} = key, digests} ->
+          {key, put_regex_unicode_digests(digests, digests_by_key)}
+
+        {type, digests} ->
+          {{:type, type}, put_regex_unicode_digests(digests, digests_by_key)}
       end)
 
     chunks_digest =
@@ -1467,7 +1487,7 @@ defmodule Hologram.Compiler do
 
   @doc """
   Builds the JavaScript source of the regex engine's script, a chunk of its own (see
-  `put_regex_chunks/1`). Like `build_chunk_js/4`, it leaves its code for the runtime to define. The
+  `put_regex_chunks/2`). Like `build_chunk_js/4`, it leaves its code for the runtime to define. The
   engine gets the runtime's classes then, since a script that imported them would carry a second
   copy of the runtime's state.
   """
@@ -1486,6 +1506,33 @@ defmodule Hologram.Compiler do
 
     #{render_script_announcement(defs)}\
     """
+  end
+
+  @doc """
+  Builds the JavaScript source of the script with the Unicode data of every regex property, a chunk
+  of its own, built like the regex engine's (see `build_regex_engine_js/1`). The regexes compiled from
+  strings and the ones the server sends can use any property.
+  """
+  @spec build_regex_unicode_js(T.file_path()) :: String.t()
+  def build_regex_unicode_js(js_dir) do
+    render_regex_unicode_script(
+      "regexUnicode",
+      UnicodeLiterals.unassigned(),
+      UnicodeLiterals.regex(),
+      js_dir
+    )
+  end
+
+  @doc """
+  Builds the JavaScript source of the script with the Unicode data of the given regex properties, the
+  ones the app's fixed regexes use (see `list_used_regex_properties/2`). It's for the pages that need
+  no other property, which load it in place of the script `build_regex_unicode_js/1` builds.
+  """
+  @spec build_regex_used_unicode_js([String.t()], T.file_path()) :: String.t()
+  def build_regex_used_unicode_js(properties, js_dir) do
+    {unassigned, regex} = UnicodeDifferences.used_regex_literals(properties)
+
+    render_regex_unicode_script("usedRegexUnicode", unassigned, regex, js_dir)
   end
 
   @doc """
@@ -1946,11 +1993,13 @@ defmodule Hologram.Compiler do
   Creates the chunk bundle entry files, one per signature of the given folded chunks (see
   `fold_chunks/4`), and returns each signature with its digest (see `chunk_signature_digest/1`) and
   its entry file's path, sorted by digest. The chunks with no functions are rendered by
-  `build_regex_engine_js/1`, `build_regex_compiler_js/1` and `build_runtime_atoms_js/1`. Takes the
-  options `create_page_entry_files/5` takes, with the modules whose JS bindings the runtime script
-  registers as the `runtime_js_binding_modules:` opt, and the names of the runtime's atoms (see
-  `list_runtime_body_atoms/2`) as the `runtime_body_atoms:` opt, which is required when the chunk of
-  those is among the given ones.
+  `build_regex_engine_js/1`, `build_regex_compiler_js/1`, `build_regex_unicode_js/1`,
+  `build_regex_used_unicode_js/2` and `build_runtime_atoms_js/1`. Takes the options
+  `create_page_entry_files/5` takes, with the modules whose JS bindings the runtime script registers
+  as the `runtime_js_binding_modules:` opt. The names of the runtime's atoms (see
+  `list_runtime_body_atoms/2`) are the `runtime_body_atoms:` opt, and the used regex properties (see
+  `list_used_regex_properties/2`) the `used_regex_properties:` opt. Each is required when the chunk
+  made from it is among the given ones.
   """
   @spec create_chunk_entry_files(
           %{CallGraph.chunk_signature() => [mfa]},
@@ -1967,10 +2016,25 @@ defmodule Hologram.Compiler do
     |> TaskUtils.map_concurrently(fn {signature, signature_digest, mfas} ->
       js =
         case MapSet.to_list(signature) do
-          [:regex_compiler] -> build_regex_compiler_js(opts[:js_dir])
-          [:regex_engine] -> build_regex_engine_js(opts[:js_dir])
-          [:runtime_atoms] -> build_runtime_atoms_js(Keyword.fetch!(opts, :runtime_body_atoms))
-          _types -> build_chunk_js(mfas, ir_plt, mfa_sets, script_opts)
+          [:regex_compiler] ->
+            build_regex_compiler_js(opts[:js_dir])
+
+          [:regex_engine] ->
+            build_regex_engine_js(opts[:js_dir])
+
+          [:regex_unicode] ->
+            build_regex_unicode_js(opts[:js_dir])
+
+          [:runtime_atoms] ->
+            build_runtime_atoms_js(Keyword.fetch!(opts, :runtime_body_atoms))
+
+          [:regex_used_unicode] ->
+            opts
+            |> Keyword.fetch!(:used_regex_properties)
+            |> build_regex_used_unicode_js(opts[:js_dir])
+
+          _types ->
+            build_chunk_js(mfas, ir_plt, mfa_sets, script_opts)
         end
 
       entry_file_path = create_entry_file(js, "chunk-" <> signature_digest, opts[:tmp_dir])
@@ -2975,7 +3039,8 @@ defmodule Hologram.Compiler do
   def list_shared_regex_scripts(runtime_mfas, pattern_makers, entity_types) do
     runtime_scripts = list_regex_scripts(runtime_mfas, pattern_makers)
 
-    if :regex_engine not in runtime_scripts and Enum.any?(entity_types, &client_format?/1) do
+    if :regex_engine not in runtime_scripts and
+         Enum.any?(entity_types, &(client_formats(&1) != [])) do
       [:regex_engine | runtime_scripts]
     else
       runtime_scripts
@@ -3040,6 +3105,45 @@ defmodule Hologram.Compiler do
       MapSet.member?(changed_modules, module) or
         not MapSet.disjoint?(template_modules[module], changed_modules)
     end)
+  end
+
+  @doc """
+  Returns the sorted names of the Unicode properties whose data the app's fixed regexes need on the
+  client (see `Hologram.Compiler.RegexUnicode.data_names/1`), given the pattern makers
+  `CallGraph.list_pattern_makers/1` returns and the entity types. The fixed regexes are:
+
+    * the regex literals of each module with a function that makes patterns, read from its BEAM code.
+      They can be in functions that no client code reaches.
+
+    * the ones in the persisted attributes of such a module, when `module_info/0` or `module_info/1`
+      of the module is among the pattern makers
+
+    * the `format:` ones that the client's data model holds (see `list_shared_regex_scripts/3`)
+
+  A regex the parser doesn't handle is left out, since only the regex compiler can run it.
+  """
+  @spec list_used_regex_properties(CallGraph.pattern_makers(), [module]) :: [String.t()]
+  def list_used_regex_properties(%{regex_engine: pattern_makers}, entity_types) do
+    module_regexes =
+      pattern_makers
+      |> Enum.map(fn {module, _function, _arity} -> module end)
+      |> Enum.uniq()
+      |> TaskUtils.map_concurrently(&list_module_regexes(&1, pattern_makers))
+      |> Enum.concat()
+
+    format_regexes =
+      for entity_type <- entity_types,
+          format <- client_formats(entity_type),
+          do: {Regex.source(format), Regex.opts(format)}
+
+    module_regexes
+    |> Enum.concat(format_regexes)
+    |> Enum.uniq()
+    |> Enum.flat_map(&regex_property_names/1)
+    |> Enum.uniq()
+    |> Enum.flat_map(&RegexUnicode.data_names/1)
+    |> Enum.uniq()
+    |> Enum.sort()
   end
 
   @doc """
@@ -3644,19 +3748,28 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Puts the regex engine's chunk and the regex compiler's among the given folded chunks (see
-  `fold_chunks/4`). Their signatures hold `:regex_engine` and `:regex_compiler` in place of struct
-  types, and they have no MFAs: their code is JavaScript (see `build_regex_engine_js/1` and
-  `build_regex_compiler_js/1`). They are put in after the folding, so they are never folded with
+  Puts the regex chunks among the given folded chunks (see `fold_chunks/4`): the regex engine's, the
+  regex compiler's, the one with the Unicode data of every property and, unless the given list of used
+  properties is empty, the one with the data of only those (see `list_used_regex_properties/2`).
+  Their signatures hold `:regex_engine`, `:regex_compiler`, `:regex_unicode` and `:regex_used_unicode`
+  in place of struct types, and they have no MFAs: their code is JavaScript (see
+  `build_regex_engine_js/1`, `build_regex_compiler_js/1`, `build_regex_unicode_js/1` and
+  `build_regex_used_unicode_js/2`). They are put in after the folding, so they are never folded with
   another.
   """
-  @spec put_regex_chunks(%{CallGraph.chunk_signature() => [mfa]}) :: %{
+  @spec put_regex_chunks(%{CallGraph.chunk_signature() => [mfa]}, [String.t()]) :: %{
           CallGraph.chunk_signature() => [mfa]
         }
-  def put_regex_chunks(mfas_by_signature) do
-    mfas_by_signature
-    |> Map.put_new(MapSet.new([:regex_compiler]), [])
-    |> Map.put_new(MapSet.new([:regex_engine]), [])
+  def put_regex_chunks(mfas_by_signature, used_properties) do
+    mfas_with_scripts =
+      mfas_by_signature
+      |> Map.put_new(MapSet.new([:regex_compiler]), [])
+      |> Map.put_new(MapSet.new([:regex_engine]), [])
+      |> Map.put_new(MapSet.new([:regex_unicode]), [])
+
+    if used_properties == [],
+      do: mfas_with_scripts,
+      else: Map.put_new(mfas_with_scripts, MapSet.new([:regex_used_unicode]), [])
   end
 
   @doc """
@@ -4600,6 +4713,49 @@ defmodule Hologram.Compiler do
     Enum.map(entries, fn {_entry_name, entry_file_path} -> "chunk=#{entry_file_path}" end)
   end
 
+  # The source and the options of each exported regex in the given term, at any depth. A regex literal
+  # is compiled into one.
+  defp collect_exported_regexes({:re_exported_pattern, _header, source, opts, _code}, acc),
+    do: [{source, opts} | acc]
+
+  defp collect_exported_regexes([head | tail], acc),
+    do: collect_exported_regexes(tail, collect_exported_regexes(head, acc))
+
+  defp collect_exported_regexes(term, acc) when is_tuple(term) do
+    term
+    |> Tuple.to_list()
+    |> collect_exported_regexes(acc)
+  end
+
+  defp collect_exported_regexes(term, acc) when is_map(term) do
+    term
+    |> :maps.to_list()
+    |> collect_exported_regexes(acc)
+  end
+
+  if NativeRecord.supported?() do
+    defp collect_exported_regexes(term, acc) when :erlang.is_record(term) do
+      {_module, _name, _exported?, pairs} = NativeRecord.to_parts(term)
+
+      collect_exported_regexes(pairs, acc)
+    end
+  end
+
+  defp collect_exported_regexes(_term, acc), do: acc
+
+  defp collect_property_names({:unicode_property, name, _negated?}, acc), do: [name | acc]
+
+  defp collect_property_names(node, acc) when is_tuple(node) do
+    node
+    |> Tuple.to_list()
+    |> collect_property_names(acc)
+  end
+
+  defp collect_property_names(nodes, acc) when is_list(nodes),
+    do: Enum.reduce(nodes, acc, &collect_property_names/2)
+
+  defp collect_property_names(_value, acc), do: acc
+
   # Takes what the given kept pages reach from the given reach by page, or lists it with the gate for a
   # page not there, and returns by page the impl modules of now (see CallGraph.list_page_reach/5), or
   # :moved when the page's reflection functions aren't the ones its state recorded. With no page to
@@ -4621,14 +4777,15 @@ defmodule Hologram.Compiler do
     end)
   end
 
-  # Whether the client's model holds a format of the given entity type's attributes (see
+  # The formats of the given entity type's attributes that the client's model holds (see
   # render_constraints/2).
-  defp client_format?(entity_type) do
+  defp client_formats(entity_type) do
     server_only_names = Entity.server_only_attribute_names(entity_type)
 
-    Enum.any?(entity_type.__attributes__(), fn {name, _type, opts} ->
-      name not in server_only_names and Keyword.has_key?(opts, :format)
-    end)
+    for {name, _type, opts} <- entity_type.__attributes__(),
+        name not in server_only_names,
+        {:ok, format} <- [Keyword.fetch(opts, :format)],
+        do: format
   end
 
   # The options a chunk's script is rendered with, from the options the chunk functions take.
@@ -6134,6 +6291,22 @@ defmodule Hologram.Compiler do
     end
   end
 
+  # The source and the options of each regex literal in the BEAM code of the given module, and in its
+  # persisted attributes when one of the given pattern makers returns them.
+  defp list_module_regexes(module, pattern_makers) do
+    if beam_source = Reflection.beam_source(module) do
+      literals = BytecodeFile.literals_with(beam_source, "re_exported_pattern")
+
+      returns_attributes? = Enum.any?([0, 1], &({module, :module_info, &1} in pattern_makers))
+
+      attributes = if returns_attributes?, do: read_attributes(beam_source), else: []
+
+      collect_exported_regexes([literals, attributes], [])
+    else
+      []
+    end
+  end
+
   defp merge_digests(digests_1, digests_2) do
     digests_1
     |> Enum.concat(digests_2)
@@ -6558,6 +6731,14 @@ defmodule Hologram.Compiler do
     "in the template of #{inspect(module)} (rendered from #{Enum.map_join(through, " > ", &inspect/1)})"
   end
 
+  # The names of the Unicode properties the given regex uses. None when the parser doesn't handle it.
+  defp regex_property_names({source, opts}) do
+    case HologramRegex.parse(source, opts) do
+      {:ok, ast} -> collect_property_names(ast, [])
+      :error -> []
+    end
+  end
+
   # The call that puts the literal refs a page renders in the runtime's element ref registry, with
   # the names written as JSON, since a ref's name can be any atom. A page without refs puts none.
   defp render_page_ref_names(nil), do: ""
@@ -6805,6 +6986,12 @@ defmodule Hologram.Compiler do
       end
 
     put_module_info(new_plt, module, info)
+  end
+
+  defp read_attributes(beam_source) do
+    {:ok, {_module, [attributes: attributes]}} = :beam_lib.chunks(beam_source, [:attributes])
+
+    attributes
   end
 
   # What esbuild read (`"inputs"`) and wrote (`"outputs"`) in a run, from the metafile it left.
@@ -8224,14 +8411,41 @@ defmodule Hologram.Compiler do
     end)
   end
 
-  # A regex the server sends is run by the engine, whatever else its type needs.
+  # A regex the server sends is run by the engine, whatever else its type needs, and can use any
+  # Unicode property.
   defp put_regex_digests(digests_by_key) do
-    case digests_by_key[:regex_engine] do
-      nil ->
+    case Enum.flat_map([:regex_engine, :regex_unicode], &Map.get(digests_by_key, &1, [])) do
+      [] ->
         digests_by_key
 
-      engine_digests ->
-        Map.update(digests_by_key, Regex, engine_digests, &merge_digests(&1, engine_digests))
+      script_digests ->
+        Map.update(
+          digests_by_key,
+          Regex,
+          Enum.sort(script_digests),
+          &merge_digests(&1, script_digests)
+        )
+    end
+  end
+
+  # Adds the digest of the chunk with the regex Unicode data that the regex scripts among the given
+  # digests need: all of the data for the compiler, else the used properties' for the engine.
+  defp put_regex_unicode_digests(digests, digests_by_key) do
+    has_script? = fn script ->
+      digests_by_key
+      |> Map.get(script, [])
+      |> Enum.any?(&(&1 in digests))
+    end
+
+    cond do
+      has_script?.(:regex_compiler) or has_script?.(:regex_unicode) ->
+        merge_digests(digests, Map.get(digests_by_key, :regex_unicode, []))
+
+      has_script?.(:regex_engine) ->
+        merge_digests(digests, Map.get(digests_by_key, :regex_used_unicode, []))
+
+      true ->
+        digests
     end
   end
 
@@ -8244,6 +8458,22 @@ defmodule Hologram.Compiler do
       script_digests = Enum.flat_map(scripts, &Map.get(digests_by_key, &1, []))
       Map.update!(acc, key, &merge_digests(&1, script_digests))
     end)
+  end
+
+  # The script sets the given field of the runtime's ERTS class.
+  defp render_regex_unicode_script(erts_field, unassigned_literal, regex_literal, js_dir) do
+    defs =
+      render_block("""
+      ERTS.#{erts_field} = new RegexUnicode({unassigned:#{unassigned_literal},regex:#{regex_literal}});
+      """)
+
+    """
+    "use strict";
+
+    import RegexUnicode from "#{js_dir}/erts/unicode/regex_unicode.mjs";
+
+    #{render_script_announcement(defs)}\
+    """
   end
 
   # The part of a page or chunk script that leaves the script's definitions for the runtime to

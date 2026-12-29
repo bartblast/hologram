@@ -520,6 +520,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   # The signature of the chunk with the runtime's atoms.
   @runtime_atoms_signature MapSet.new([:runtime_atoms])
+  @used_unicode_signature MapSet.new([:regex_used_unicode])
 
   # An implementation of String.Chars for a struct of the test build that no page and no runtime
   # function names, so that only the chunks reach it, and the struct.
@@ -8416,6 +8417,68 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute compiler_digest in items[{:page, Module1}]
       refute compiler_digest in items[{:page, Module17}]
       assert compiler_digest in items[{:page, Module19}]
+    end
+
+    test "the chunk registry names the regex Unicode data's chunks for who needs them", %{
+      opts: opts
+    } do
+      run(opts)
+
+      items = load_chunk_registry_items(opts)
+
+      assert [unicode_digest] = items[{:type, :regex_unicode}]
+      assert [used_unicode_digest] = items[{:type, :regex_used_unicode}]
+
+      assert unicode_digest in items[{:type, Regex}]
+      assert unicode_digest in items[{:page, Module19}]
+      refute unicode_digest in items[{:page, Module17}]
+
+      assert used_unicode_digest in items[{:page, Module17}]
+      refute used_unicode_digest in items[{:type, Regex}]
+      refute used_unicode_digest in items[{:page, Module19}]
+    end
+
+    # Module17's regex uses Lu, which needs LC too.
+    test "rebuilds the used regex Unicode data's chunk when an edit changed the used properties",
+         %{
+           opts: opts
+         } do
+      run(opts)
+
+      %{chunks: chunks} = cache_state()
+      bundle_info = chunks.bundle_infos[@used_unicode_signature]
+      used_properties = chunks.used_regex_properties
+
+      assert "LC" in used_properties
+      assert "Lu" in used_properties
+
+      # As if Module17's regex had not used Lu before the edit.
+      old_bundle_path = Path.join(opts[:static_dir], "chunk-OLDCHUNK.js")
+      old_bundle_info = move_bundle_files(bundle_info, "OLDCHUNK", old_bundle_path)
+
+      Cache.put_chunks(%{
+        chunks
+        | bundle_infos: Map.put(chunks.bundle_infos, @used_unicode_signature, old_bundle_info),
+          used_regex_properties: used_properties -- ["LC", "Lu"]
+      })
+
+      fake_edit(Module17)
+      assert :chunks in run_recording_built(opts)
+
+      assert cache_state().chunks == chunks
+      refute File.exists?(old_bundle_path)
+    end
+
+    test "keeps the used regex Unicode data's chunk when an edit leaves the used properties", %{
+      opts: opts
+    } do
+      run(opts)
+
+      %{chunks: chunks} = cache_state()
+      fake_edit(Module17)
+
+      refute :chunks in run_recording_built(opts)
+      assert cache_state().chunks == chunks
     end
 
     # Every page preloads the chunks of the types the runtime's code names, so one of them needing the

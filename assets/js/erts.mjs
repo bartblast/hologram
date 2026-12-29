@@ -133,6 +133,11 @@ export default class ERTS {
   // Entries are released once no ref for them is in memory (see RefTable).
   static regexPatternRegistry = RegexPatternRegistry;
 
+  // The RegexUnicode with the data of every property, set by a script of its own (see
+  // Hologram.Compiler.build_regex_unicode_js/1), which loads wherever the regex compiler does. Null
+  // without it.
+  static regexUnicode = null;
+
   static graphemeSegmenter = new Intl.Segmenter(undefined, {
     granularity: "grapheme",
   });
@@ -203,6 +208,11 @@ export default class ERTS {
   static unicodeLiterals = null;
 
   static uniqueIntegerSequence = new Sequence();
+
+  // The RegexUnicode with the data of only the properties the app's fixed regexes use, set by a script
+  // of its own (see Hologram.Compiler.build_regex_used_unicode_js/2), which loads with the regex engine
+  // where the regex compiler doesn't. Null without it.
+  static usedRegexUnicode = null;
 
   // Keeps a leading byte order mark, which is data in a binary.
   static utf8Decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
