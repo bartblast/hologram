@@ -40,12 +40,6 @@ defmodule Hologram.Regex.LookbehindCaptures do
 
   defp add_max(max_1, max_2), do: max_1 + max_2
 
-  defp atomic?({:atomic_group, _content}), do: true
-
-  defp atomic?({:quantifier, _min, _max, "possessive", _item}), do: true
-
-  defp atomic?(_node), do: false
-
   # Returns true when RegExp can try two branches of an alternation in the other order. V8 sorts
   # literal branches by their first character when there are more than two branches, as if only one of
   # them could match. That's wrong in a lookbehind, where (?<=(x|ba|a))c on "bac" captures "a" instead
@@ -74,12 +68,7 @@ defmodule Hologram.Regex.LookbehindCaptures do
         # With a fixed length from the first group on, what comes before it can't move the groups
         tail = join_measures(tail_measures)
 
-        # RegExp reads the translation of an atomic group or a possessive quantifier in the wrong
-        # direction here. In a lookahead it reads them right, but those are rare enough to not tell
-        # apart
-        # TODO: remove when they work in a native lookbehind
-        not has_node?(branch, &atomic?/1) and
-          ((tail.min == tail.max and tail.ordered?) or join_measures(measures).ordered?)
+        (tail.min == tail.max and tail.ordered?) or join_measures(measures).ordered?
     end
   end
 

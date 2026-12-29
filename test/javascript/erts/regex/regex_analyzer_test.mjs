@@ -516,17 +516,16 @@ describe("RegexAnalyzer", () => {
     });
 
     it("routes several rounds with captures that every round sets to native", () => {
-      assertRoutes("native", [
-        "((a)b)*",
-        "(?:(a)|(?:b))",
-        "(?:(?=(a))a)*",
-        "(?:(a){2}b)+",
-        "(?:(?:(a)|b)c){1}",
-      ]);
+      assertRoutes("native", ["((a)b)*", "(?:(?=(a))a)*", "(?:(a){2}b)+"]);
     });
 
     it("routes a single round with a capture that isn't always set to native", () => {
-      assertRoutes("native", ["(?:(a)|b)?", "(?:(a)|b){1}", "(?:(a)|b){0}"]);
+      assertRoutes("native", [
+        "(?:(a)|b)?",
+        "(?:(a)|b){1}",
+        "(?:(a)|b){0}",
+        "(?:(?:(a)|b)c){1}",
+      ]);
     });
 
     it("routes a repeat with a capture in a negated lookaround to native", () => {

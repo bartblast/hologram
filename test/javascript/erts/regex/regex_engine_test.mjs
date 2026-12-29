@@ -919,6 +919,20 @@ describe("RegexEngine", () => {
       assert.isNull(match("(?<!(?>a))b", "ab"));
     });
 
+    it("matches an atomic group in a lookahead in a lookbehind", () => {
+      const source = "(?<=(?=(a)(?>b))a)";
+
+      const compiled = RegexCompiler.compile(source, {});
+
+      assert.equal(compiled.strategy, "native");
+
+      assert.deepEqual(RegexEngine.match(compiled, "cab"), {
+        start: 2,
+        end: 2,
+        captures: [null, {start: 1, end: 2}],
+      });
+    });
+
     it("keeps the captures of earlier rounds of a repeat", () => {
       assert.deepEqual(match("^(?:(\\d+)|(\\w+)|\\s)*$", "12 ab"), {
         start: 0,

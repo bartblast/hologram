@@ -1115,6 +1115,27 @@ describe("RegexInterpreter", () => {
         );
       });
 
+      it("counts no step at the starts before the first newline where no match can begin", () => {
+        const limitOpts = {
+          matchLimit: 0,
+          maxStartPosition: 1,
+          reportErrors: true,
+        };
+
+        const run = (source, subject, opts = {}) =>
+          RegexInterpreter.match(RegexParser.parse(source), subject, {
+            ...limitOpts,
+            ...opts,
+          });
+
+        assert.isNull(run("b+a", "aa\nc", {maxStartPosition: 2}));
+
+        // The first newline is always tried, except in anchored matching
+        assert.deepEqual(run("a", "b\na"), {limitError: "match_limit"});
+
+        assert.isNull(run("a", "\na", {anchored: true, maxStartPosition: 0}));
+      });
+
       it("caps the limit with the LIMIT_MATCH start verb", () => {
         assert.isNull(match("(*LIMIT_MATCH=2)a+b", "aaab"));
       });
@@ -2298,6 +2319,22 @@ describe("RegexInterpreter", () => {
           assert.deepEqual(match(source, "ba"), {start: 1, end: 2});
           assert.isNull(match(source, "ba", {no_start_optimize: true}));
           assert.isNull(match(`(*NO_START_OPT)${source}`, "ba"));
+        });
+
+        it("runs no call at the starts before the first newline where no match can begin", () => {
+          // The engine passes the first newline as maxStartPosition with firstline
+          for (const [source, subject, maxStartPosition, expected] of [
+            ["(?=(a|(?1)c))a", "ba\n", 2, {start: 1, end: 2}],
+            ["(?=(a|(?1)c))a", "ba\nx", 2, {start: 1, end: 2}],
+            ["(?=(a|(?1)c))a", "b\na", 1, null],
+            ["(?=(\n|(?1)c))\n", "ba\n", 2, {start: 2, end: 3}],
+          ]) {
+            assert.deepEqual(
+              match(source, subject, {maxStartPosition: maxStartPosition}),
+              expected,
+              JSON.stringify([source, subject]),
+            );
+          }
         });
 
         it("counts an empty round of an optional call as looked at", () => {

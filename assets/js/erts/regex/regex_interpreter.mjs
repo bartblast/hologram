@@ -366,8 +366,7 @@ export default class RegexInterpreter {
     // PCRE2 passes over the starts where no match can begin before it counts any step or
     // runs any call. That shows only when a limit is given, or when a call at such a start
     // would end the search with a recursion loop, like the one of (?=(a|(?1)c))a on "ba".
-    // With firstline it does that only in a text without a newline, where maxStartPosition
-    // is infinite.
+    // With firstline it does that only up to the first newline, which is always tried.
     const skipsStarts =
       (patternData.hasSubroutine ||
         (opts.matchLimit ??
@@ -375,8 +374,11 @@ export default class RegexInterpreter {
           settings.matchLimit ??
           settings.matchLimitRecursion) !== undefined) &&
       opts.no_start_optimize !== true &&
-      settings.noStartOptimize !== true &&
-      (opts.maxStartPosition ?? Infinity) === Infinity;
+      settings.noStartOptimize !== true;
+
+    // maxStartPosition is the first newline with firstline, which anchored matching ignores
+    const skippedStartsEnd =
+      opts.anchored === true ? Infinity : (opts.maxStartPosition ?? Infinity);
 
     const noCaptures = new Array(groupCount + 1).fill(null);
 
@@ -428,7 +430,10 @@ export default class RegexInterpreter {
       // PCRE2 applies match_limit to each start position on its own
       shared.steps = 0;
 
-      const isSkipped = skipsStarts && !$.#canStart(ast, state, start);
+      const isSkipped =
+        skipsStarts &&
+        start < skippedStartsEnd &&
+        !$.#canStart(ast, state, start);
 
       try {
         if (!isSkipped) {
@@ -561,8 +566,9 @@ export default class RegexInterpreter {
   // Returns false when PCRE2 passes over the start at the position, because no match of the
   // whole pattern can begin there. A start that it tries is never passed over here, but
   // some that it passes over are tried, like the ones of (^b) or (*COMMIT)a. That shows
-  // only with a very low limit, or when such a start runs into a recursion loop, like
-  // the first one of b|(?=(?R))b on "ab".
+  // only with a very low limit, or when such a start ends the search, by a recursion loop
+  // like the first one of b|(?=(?R))b on "ab", or by a verb like the first one of
+  // (*COMMIT)a on "ba".
   static #canStart(ast, state, position) {
     const items = ast.type === "concatenation" ? ast.items : [ast];
     let isFirst = true;
