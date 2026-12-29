@@ -44,6 +44,18 @@ const ALPHA_ASSERTIONS = {
   },
   nla: {type: "lookaround", direction: "ahead", negated: true, atomic: true},
   nlb: {type: "lookaround", direction: "behind", negated: true, atomic: true},
+  non_atomic_positive_lookahead: {
+    type: "lookaround",
+    direction: "ahead",
+    negated: false,
+    atomic: false,
+  },
+  non_atomic_positive_lookbehind: {
+    type: "lookaround",
+    direction: "behind",
+    negated: false,
+    atomic: false,
+  },
   pla: {type: "lookaround", direction: "ahead", negated: false, atomic: true},
   plb: {type: "lookaround", direction: "behind", negated: false, atomic: true},
   positive_lookahead: {
@@ -217,6 +229,9 @@ const POSIX_CLASS_NAMES = new Set([
   "word",
   "xdigit",
 ]);
+
+// Names of the (*scs:...) groups, which the client doesn't have.
+const SCAN_SUBSTRING_NAMES = new Set(["scan_substring", "scs"]);
 
 // Shorthand character class escape letters, in both cases
 // (uppercase means negated).
@@ -777,6 +792,18 @@ export default class RegexParser {
     }
   }
 
+  // Raises when a name has more than 128 code units. PCRE2 counts them in its own
+  // encoding, which is UTF-8 bytes on the BEAM. Non-unicode names are ASCII-only,
+  // so their UTF-8 byte count equals their char count.
+  #checkNameLength(name) {
+    if (ERTS.utf8Encoder.encode(name).length > 128) {
+      throw new RegexParseError(
+        "subpattern name is too long (maximum 128 code units)",
+        this.#position,
+      );
+    }
+  }
+
   // Raises when the groups in the given node, which stands in groups that take the
   // given number of bytes, need more than PCRE2 has in its workspace. A group takes
   // its bytes while it's open. Other items take some too, which aren't counted, so
@@ -1057,18 +1084,44 @@ export default class RegexParser {
     this.#hasOptionBlock = true;
   }
 
-  // Parses the content of a (*name:...) alpha assertion, with the position
-  // at the colon.
-  *#parseAlphaAssertion(word) {
+  // Parses the rest of a (*name:...) alpha assertion, with the position just past
+  // the name. It can be the assertion that is the condition of a conditional group.
+  *#parseAlphaAssertion(word, isCondition) {
+    if (this.#atEnd()) {
+      throw new RegexParseError("missing closing parenthesis", this.#position);
+    }
+
+    if (this.#peek() !== ":") {
+      // The error is reported after the offending char
+      this.#takeCodePoint();
+      this.#raiseUnknownAlphaAssertion();
+    }
+
+    const isKnown = Object.hasOwn(ALPHA_ASSERTIONS, word);
+
+    // The client doesn't have scan substring groups, but PCRE2 knows their names
+    if (!isKnown && !(isCondition && SCAN_SUBSTRING_NAMES.has(word))) {
+      this.#raiseUnknownAlphaAssertion();
+    }
+
+    const assertion = isKnown ? ALPHA_ASSERTIONS[word] : null;
+
+    if (
+      isCondition &&
+      !(assertion?.type === "lookaround" && assertion.atomic)
+    ) {
+      this.#raiseAssertionExpected();
+    }
+
     // Where PCRE2 reports a lookbehind, which is the start of the word only when
     // the word has three letters
     const lookbehindStart = this.#position - 3;
 
     this.#position++;
 
-    const assertion = ALPHA_ASSERTIONS[word];
-
     if (assertion.type === "lookaround") {
+      if (isCondition) this.#openOptionBlock();
+
       return yield this.#parseLookaround(
         assertion.direction,
         assertion.negated,
@@ -1552,28 +1605,12 @@ export default class RegexParser {
     const char = this.#peek();
 
     // Assertion condition: the condition parentheses are the assertion's own
-    if (char === "?") {
+    if (char === "?" || char === "*") {
       // PCRE2 goes on at the condition's parenthesis
       this.#position = conditionOpenPosition;
       this.#openGroup();
-      this.#position++;
 
-      // PCRE2 checks what the condition is before it parses it. The client doesn't
-      // have the callouts and comments that can stand here.
-      if (
-        !/^\?(?:[=!].|<[=!]|[#C])/s.test(
-          this.#source.slice(this.#position, this.#position + 3),
-        )
-      ) {
-        throw new RegexParseError(
-          "atomic assertion expected after (?( or (?(?C)",
-          this.#position,
-        );
-      }
-
-      const assertion = yield this.#parseInOptionScope(
-        this.#parseGroupExtension(true),
-      );
+      const assertion = yield this.#parseConditionAssertion();
 
       this.#nestingDepth--;
 
@@ -1720,6 +1757,35 @@ export default class RegexParser {
     }
 
     return {type: "conditional", condition: condition, yes: yes, no: no};
+  }
+
+  // Parses the assertion that is the condition of a conditional group, with the
+  // position at the condition's opening parenthesis. When that starts a comment, the
+  // assertion comes later, after everything PCRE2 ignores between items.
+  *#parseConditionAssertion() {
+    this.#skipIgnored();
+
+    if (this.#atEnd()) {
+      throw new RegexParseError("missing closing parenthesis", this.#position);
+    }
+
+    // PCRE2 checks what the condition is before it parses it, and wants at least
+    // three chars after the parenthesis. It takes a callout too, which the client
+    // doesn't have.
+    if (
+      !/^\((?:\*[a-z].|\?(?:[=!C].|<[=!]))/s.test(
+        this.#source.slice(this.#position, this.#position + 4),
+      )
+    ) {
+      // The error is reported after the offending char, but before a \Q
+      if (!this.#source.startsWith("\\Q", this.#position)) {
+        this.#takeCodePoint();
+      }
+
+      this.#raiseAssertionExpected();
+    }
+
+    return yield this.#parseGroup(true);
   }
 
   // Parses a \cx control escape, with the position just past the c.
@@ -1907,14 +1973,16 @@ export default class RegexParser {
     return this.#buildGBackreference(number);
   }
 
-  *#parseGroup() {
+  // Parses a parenthesized item, with the position at its opening parenthesis. It can
+  // be the assertion that is the condition of a conditional group.
+  *#parseGroup(isCondition = false) {
     this.#position++;
 
     const char = this.#peek();
     let parsing;
 
-    if (char === "*") parsing = this.#parseVerb();
-    else if (char === "?") parsing = this.#parseGroupExtension();
+    if (char === "*") parsing = this.#parseVerb(isCondition);
+    else if (char === "?") parsing = this.#parseGroupExtension(isCondition);
     else if (this.#noAutoCapture) parsing = this.#parseNonCapturingGroup();
     else parsing = this.#parseCapturingGroup(null);
 
@@ -1923,7 +1991,7 @@ export default class RegexParser {
 
   // Parses a group form starting with (?, with the position at the ?. It can be the
   // assertion that is the condition of a conditional group.
-  *#parseGroupExtension(isCondition = false) {
+  *#parseGroupExtension(isCondition) {
     this.#position++;
 
     const char = this.#peek();
@@ -2476,15 +2544,7 @@ export default class RegexParser {
       throw new RegexParseError("subpattern name expected", this.#position);
     }
 
-    // PCRE2 counts the limit in code units of its own encoding, which is
-    // UTF-8 bytes on the BEAM. Non-unicode names are ASCII-only, so their
-    // UTF-8 byte count equals their char count.
-    if (ERTS.utf8Encoder.encode(name).length > 128) {
-      throw new RegexParseError(
-        "subpattern name is too long (maximum 128 code units)",
-        this.#position,
-      );
-    }
+    this.#checkNameLength(name);
 
     if (isBraced) this.#skipSpacesAndTabs();
 
@@ -2590,9 +2650,9 @@ export default class RegexParser {
     return {type: "unicodeProperty", name: name, negated: negated};
   }
 
-  // Parses a (*VERB) or (*VERB:name) backtracking control verb,
-  // with the position at the *.
-  *#parseVerb() {
+  // Parses a (*VERB) or (*VERB:name) backtracking control verb or a (*name:...)
+  // alpha assertion, with the position at the *.
+  *#parseVerb(isCondition) {
     const asteriskPosition = this.#position;
 
     this.#position++;
@@ -2611,20 +2671,20 @@ export default class RegexParser {
       );
     }
 
-    const kind = word === "" ? "mark" : VERB_KINDS[word];
+    this.#checkNameLength(word);
 
-    if (kind === undefined) {
-      if (Object.hasOwn(ALPHA_ASSERTIONS, word) && this.#peek() === ":") {
-        return yield this.#parseAlphaAssertion(word);
-      }
+    // PCRE2 tells the two apart by the first char
+    if (/^[a-z]/.test(word)) {
+      return yield this.#parseAlphaAssertion(word, isCondition);
+    }
 
-      if (/[a-z]/.test(word)) {
-        throw new RegexParseError(
-          "(*alpha_assertion) not recognized",
-          this.#peek() === ":" ? this.#position : this.#position + 1,
-        );
-      }
+    let kind;
 
+    if (word === "") {
+      kind = "mark";
+    } else if (Object.hasOwn(VERB_KINDS, word)) {
+      kind = VERB_KINDS[word];
+    } else {
       throw new RegexParseError(
         "(*VERB) not recognized or malformed",
         this.#position,
@@ -2717,6 +2777,13 @@ export default class RegexParser {
     return this.#source[this.#position];
   }
 
+  #raiseAssertionExpected() {
+    throw new RegexParseError(
+      "atomic assertion expected after (?( or (?(?C)",
+      this.#position,
+    );
+  }
+
   // Raises the error PCRE2 produces for an escape with no valid meaning,
   // with the position at the escape char.
   #raiseEscapeError() {
@@ -2790,6 +2857,13 @@ export default class RegexParser {
     if (missingPosition !== null) {
       this.#raiseMissingGroup(missingPosition);
     }
+  }
+
+  #raiseUnknownAlphaAssertion() {
+    throw new RegexParseError(
+      "(*alpha_assertion) not recognized",
+      this.#position,
+    );
   }
 
   #raiseUnlimitedLookbehind(position) {

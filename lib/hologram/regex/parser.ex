@@ -63,6 +63,8 @@ defmodule Hologram.Regex.Parser do
     "negative_lookbehind" => {:lookaround, "behind", true, true},
     "nla" => {:lookaround, "ahead", true, true},
     "nlb" => {:lookaround, "behind", true, true},
+    "non_atomic_positive_lookahead" => {:lookaround, "ahead", false, false},
+    "non_atomic_positive_lookbehind" => {:lookaround, "behind", false, false},
     "pla" => {:lookaround, "ahead", false, true},
     "plb" => {:lookaround, "behind", false, true},
     "positive_lookahead" => {:lookaround, "ahead", false, true},
@@ -437,14 +439,15 @@ defmodule Hologram.Regex.Parser do
   end
 
   # Parses the condition of a conditional group, with the chars past the condition's (.
-  defp parse_condition([?? | rest], state) do
-    case parse_in_option_scope(state, &parse_group_extension(rest, &1)) do
-      {{:lookaround, _direction, _negated?, _atomic?, _content, _lengths} = assertion, rest,
-       state} ->
-        {{:assertion_condition, assertion}, rest, state}
-
-      _other ->
-        unsupported()
+  # An assertion's parentheses are the condition's own. When they start a comment, the assertion
+  # comes later, after everything PCRE2 ignores between items.
+  defp parse_condition([char | _rest] = chars, state) when char in [??, ?*] do
+    with [?( | rest] <- skip_ignored([?( | chars], state),
+         {{:lookaround, _direction, _negated?, _atomic?, _content, _lengths} = assertion, rest,
+          state} <- parse_group(rest, state) do
+      {{:assertion_condition, assertion}, rest, state}
+    else
+      _other -> unsupported()
     end
   end
 

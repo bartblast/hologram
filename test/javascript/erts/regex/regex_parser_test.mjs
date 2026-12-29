@@ -135,6 +135,18 @@ describe("RegexParser", () => {
         });
       });
 
+      it("parses the long names of the non-atomic lookarounds", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*non_atomic_positive_lookahead:a)"),
+          RegexParser.parse("(*napla:a)"),
+        );
+
+        assert.deepEqual(
+          RegexParser.parse("(*non_atomic_positive_lookbehind:a)"),
+          RegexParser.parse("(*naplb:a)"),
+        );
+      });
+
       it("parses (?* as non-atomic positive lookahead", () => {
         assert.deepEqual(RegexParser.parse("(?*a)"), {
           type: "lookaround",
@@ -182,18 +194,60 @@ describe("RegexParser", () => {
       });
 
       it("raises on unknown alpha assertion name", () => {
-        assertRegexParseError(
-          "(*foo:a)",
-          "(*alpha_assertion) not recognized",
-          5,
-        );
+        for (const [source, position] of [
+          ["(*foo:a)", 5],
+          ["(*pL:a)", 4],
+          ["(*constructor:a)", 13],
+        ]) {
+          assertRegexParseError(
+            source,
+            "(*alpha_assertion) not recognized",
+            position,
+          );
+        }
       });
 
       it("raises on alpha assertion without colon", () => {
+        for (const [source, position] of [
+          ["(*atomic)", 9],
+          ["(*pla :a)", 6],
+          ["(*pla😀:a)", 7],
+        ]) {
+          assertRegexParseError(
+            source,
+            "(*alpha_assertion) not recognized",
+            position,
+            {unicode: true},
+          );
+        }
+      });
+
+      it("raises on alpha assertion name at the end of the pattern", () => {
+        assertRegexParseError("(*pl", "missing closing parenthesis", 4);
+      });
+
+      it("raises on alpha assertion name longer than 128 chars", () => {
+        const name = "a".repeat(129);
+
+        for (const [source, position] of [
+          [`(*${name}:a)`, 131],
+          [`(*${name})`, 131],
+          [`(*${name}`, 131],
+          [`(?(*${name}:a)b)`, 133],
+        ]) {
+          assertRegexParseError(
+            source,
+            "subpattern name is too long (maximum 128 code units)",
+            position,
+          );
+        }
+      });
+
+      it("raises on unknown alpha assertion name of 128 chars", () => {
         assertRegexParseError(
-          "(*atomic)",
+          `(*${"a".repeat(128)}:a)`,
           "(*alpha_assertion) not recognized",
-          9,
+          130,
         );
       });
     });
@@ -2129,6 +2183,44 @@ describe("RegexParser", () => {
         });
       });
 
+      it("parses alpha assertion condition", () => {
+        const equivalents = [
+          ["(*pla:a)", "(?=a)"],
+          ["(*positive_lookahead:a)", "(?=a)"],
+          ["(*nla:a)", "(?!a)"],
+          ["(*plb:a)", "(?<=a)"],
+          ["(*negative_lookbehind:a)", "(?<!a)"],
+        ];
+
+        for (const [alpha, symbolic] of equivalents) {
+          assert.deepEqual(
+            RegexParser.parse(`(?(${alpha.slice(1)}b|c)`),
+            RegexParser.parse(`(?(${symbolic.slice(1)}b|c)`),
+          );
+        }
+      });
+
+      it("parses assertion condition after what PCRE2 ignores", () => {
+        const expected = RegexParser.parse("(?(?=a)a|b)");
+
+        for (const ignored of [
+          "(?#x)",
+          "(?#x)(?#y)",
+          "(?#x)\\E",
+          "(?#x)\\Q\\E",
+        ]) {
+          assert.deepEqual(
+            RegexParser.parse(`(?(${ignored.slice(1)}(?=a)a|b)`),
+            expected,
+          );
+        }
+
+        assert.deepEqual(
+          RegexParser.parse("(?(?#x) #y\n(?=a)a|b)", {extended: true}),
+          expected,
+        );
+      });
+
       it("parses VERSION condition with >=", () => {
         assert.deepEqual(RegexParser.parse("(?(VERSION>=10.4)a|b)"), {
           type: "conditional",
@@ -2243,6 +2335,93 @@ describe("RegexParser", () => {
             `(?(${condition}`,
             "atomic assertion expected after (?( or (?(?C)",
             3,
+          );
+        }
+      });
+
+      it("raises on what can't be a condition after a comment", () => {
+        const items = [
+          ["\\Qa\\E", 7],
+          ["\\Q", 7],
+          ["\\", 8],
+          [" (?=a)", 8],
+          ["(1)", 8],
+          ["(?:a)", 8],
+          ["(?=", 8],
+          ["😀", 9],
+        ];
+
+        for (const [item, position] of items) {
+          assertRegexParseError(
+            `(?(?#x)${item}`,
+            "atomic assertion expected after (?( or (?(?C)",
+            position,
+            {unicode: true},
+          );
+        }
+
+        assertRegexParseError("(?(?#x)", "missing closing parenthesis", 7);
+        assertRegexParseError("(?(?#x", "missing ) after (?# comment", 6);
+      });
+
+      it("raises on an alpha condition that isn't an atomic lookaround", () => {
+        const conditions = [
+          ["*napla:a", 9],
+          ["*naplb:a", 9],
+          ["*atomic:a", 10],
+          ["*sr:a", 6],
+          ["*asr:a", 7],
+          ["*scs:(1)a", 7],
+          ["*scan_substring:(1)a", 18],
+          ["*non_atomic_positive_lookahead:a", 33],
+          ["*ACCEPT:a", 3],
+          ["*F", 3],
+          ["*:a", 3],
+          ["*p", 3],
+        ];
+
+        for (const [condition, position] of conditions) {
+          assertRegexParseError(
+            // Without the closing parentheses there are too few chars after (*p
+            condition === "*p" ? "(?(*p" : `(?(${condition})a)`,
+            "atomic assertion expected after (?( or (?(?C)",
+            position,
+          );
+        }
+      });
+
+      it("raises on a malformed alpha condition", () => {
+        for (const [source, position] of [
+          ["(?(*p:a)a)", 5],
+          ["(?(*foo:a)a)", 7],
+          ["(?(*pla)a)", 8],
+        ]) {
+          assertRegexParseError(
+            source,
+            "(*alpha_assertion) not recognized",
+            position,
+          );
+        }
+
+        assertRegexParseError("(?(*pla", "missing closing parenthesis", 7);
+
+        assertRegexParseError(
+          "(?(*plb:a+)b)",
+          "length of lookbehind assertion is not limited",
+          4,
+        );
+      });
+
+      it("raises on a quantifier after an assertion condition", () => {
+        for (const [source, position] of [
+          ["(?(?=a)+b|c)", 8],
+          ["(?(*pla:a)+b|c)", 11],
+          ["(?(?#x)(?=a){2}b)", 15],
+        ]) {
+          assertRegexParseError(
+            source,
+            "quantifier does not follow a repeatable item",
+            position,
           );
         }
       });
@@ -2463,6 +2642,8 @@ describe("RegexParser", () => {
           ["negative lookahead condition", "(?(?!", 5],
           ["lookbehind condition", "(?(?<=", 6],
           ["negative lookbehind condition", "(?(?<!", 6],
+          ["alpha lookahead condition", "(?(*pla:", 8],
+          ["alpha lookbehind condition", "(?(*nlb:", 8],
         ];
 
         for (const [name, opener, length] of openers) {
@@ -5593,6 +5774,30 @@ describe("RegexParser", () => {
           "a(*XYZ)",
           "(*VERB) not recognized or malformed",
           6,
+        );
+      });
+
+      it("raises on unrecognized verb with lowercase letters", () => {
+        assertRegexParseError(
+          "a(*Fail)",
+          "(*VERB) not recognized or malformed",
+          7,
+        );
+      });
+
+      it("raises on verb named like a built-in object property", () => {
+        assertRegexParseError(
+          "(*__proto__)",
+          "(*VERB) not recognized or malformed",
+          11,
+        );
+      });
+
+      it("raises on verb name longer than 128 chars", () => {
+        assertRegexParseError(
+          `(*${"A".repeat(129)})`,
+          "subpattern name is too long (maximum 128 code units)",
+          131,
         );
       });
 

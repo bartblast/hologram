@@ -972,6 +972,11 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("(*naplb:a)", []) == {:ok, {:lookaround, "behind", false, false, lit(?a), [1]}}
     end
 
+    test "the long names of the non-atomic lookarounds" do
+      assert parse("(*non_atomic_positive_lookahead:a)", []) == parse("(*napla:a)", [])
+      assert parse("(*non_atomic_positive_lookbehind:a)", []) == parse("(*naplb:a)", [])
+    end
+
     test "an atomic group" do
       assert parse("(*atomic:a)", []) == {:ok, {:atomic_group, lit(?a)}}
     end
@@ -1220,6 +1225,19 @@ defmodule Hologram.Regex.ParserTest do
                 {:conditional,
                  {:assertion_condition, {:lookaround, "ahead", false, true, lit(?a), nil}},
                  concat([lit(?a), lit(?b)]), lit(?c)}}
+    end
+
+    test "on an alpha assertion" do
+      assert parse("(?(*pla:a)ab|c)", []) == parse("(?(?=a)ab|c)", [])
+      assert parse("(?(*negative_lookbehind:a)b)", []) == parse("(?(?<!a)b)", [])
+    end
+
+    test "on an assertion after what PCRE2 ignores" do
+      expected = parse("(?(?=a)a|b)", [])
+
+      assert parse("(?(?#x)(?#y)(?=a)a|b)", []) == expected
+      assert parse("(?(?#x)\\E\\Q\\E(?=a)a|b)", []) == expected
+      assert parse("(?(?#x) #y\n(?=a)a|b)", [:extended]) == expected
     end
 
     test "an empty no branch" do

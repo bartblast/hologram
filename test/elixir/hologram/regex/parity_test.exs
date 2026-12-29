@@ -119,6 +119,7 @@ defmodule Hologram.Regex.ParityTest do
       {"too many branch reset groups", nest("(?|", 376, "a")},
       {"too many atomic script runs", nest("(*asr:", 376, "a")},
       {"too many assertion conditions", nest("(?(?=", 376, "a")},
+      {"too many alpha assertion conditions", nest("(?(*pla:", 376, "a")},
       {"too many option settings", nest("((?i)", 376, "a")},
       {"an option setting past the last block", nest("(?:", 375, "(?i)a")},
       {"too deep capturing groups", nest("(", 10_001, "a")},
