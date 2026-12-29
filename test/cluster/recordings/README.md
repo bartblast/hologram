@@ -33,6 +33,8 @@ Never edit or delete a committed file. The digests, the tokens and the shapes in
 
 A new migration of this app needs a later version than every existing one, or the recorded histories are no longer the start of the app's own.
 
+A merge can break that too, like when `master` ships a recording with a migration later than one that is only on `dev`. A migration that no recording holds yet can still get a later version, so renumber that one, never the recording.
+
 ## When a replay fails
 
 Fix the change, so that the old shape is still read.

@@ -104,8 +104,8 @@ defmodule HologramClusterTests.ReplayHelpers do
 
     if Enum.map(history, & &1["version"]) != Enum.take(current_versions, count) do
       raise "the recorded migrations aren't the first ones of app/migrations: a migration was " <>
-              "added before the last recorded one, or one of them was removed. Give a new " <>
-              "migration a later version than every existing one"
+              "added before the last recorded one, or one of them was removed. Give the " <>
+              "migration that no recording holds a later version than every existing one"
     end
 
     plant_applied_prefix!(count)

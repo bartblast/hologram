@@ -24,9 +24,18 @@ if [ $# -gt 0 ]; then
 else
   tags=()
 
+  # Assignments of their own, so that a failure stops the script.
+  all_tags="$(git -C "$repo" tag --list "v*" --sort=v:refname)"
+  releases="$(sed -n "/^$first_tag\$/,\$p" <<< "$all_tags")"
+
+  if [ -z "$releases" ]; then
+    echo "The repo has no $first_tag tag, run git fetch --tags first" >&2
+    exit 1
+  fi
+
   while read -r tag; do
     [ -e "$cluster/recordings/$tag.json" ] || tags+=("$tag")
-  done < <(git -C "$repo" tag --list "v*" --sort=v:refname | sed -n "/^$first_tag\$/,\$p")
+  done <<< "$releases"
 fi
 
 if [ ${#tags[@]} -eq 0 ]; then
@@ -38,9 +47,13 @@ fi
 # the second would sign the recorded tokens with a key the replays don't have.
 unset HOLOGRAM_GIT SECRET_KEY_BASE
 
-# The folder's real path, since the default one is behind a symlink on macOS.
-work="$(cd "$(mktemp -d)" && pwd -P)"
+# An assignment of its own, so that a failed mktemp stops the script. Inside the cd below it would
+# leave the caller's folder as the one the trap deletes.
+work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+
+# The folder's real path, since the default one is behind a symlink on macOS.
+work="$(cd "$work" && pwd -P)"
 
 record() {
   local tag="$1"
@@ -53,6 +66,10 @@ record() {
   # Always the current ones, so that a fix to the recorder reaches every release.
   cp "$cluster/test/recorder_test.exs" test/
   cp "$cluster/test/support/recording_helpers.ex" test/support/
+
+  # The release's own calls the recording helpers replaced above, so it may not compile with them.
+  # The recorder doesn't need it.
+  rm -f test/support/replay_helpers.ex
 
   # Only where the release has none, since its own model is part of what is recorded.
   local file

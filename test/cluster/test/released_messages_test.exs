@@ -95,7 +95,15 @@ defmodule HologramClusterTests.ReleasedMessagesTest do
     |> Jason.decode!()
   end
 
-  for path <- Path.wildcard("#{__DIR__}/../recordings/*.json") do
+  recordings_dir = Path.expand("../recordings", __DIR__)
+  recording_paths = Path.wildcard("#{recordings_dir}/*.json")
+
+  # Without a recording there would be no tests, and the module would pass.
+  if recording_paths == [] do
+    raise "no recordings in #{recordings_dir}"
+  end
+
+  for path <- recording_paths do
     @external_resource path
 
     # Attributes, since feature/3 also puts the name in the test's body, where a variable of the
