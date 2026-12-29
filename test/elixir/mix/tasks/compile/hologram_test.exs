@@ -1130,15 +1130,19 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   # A module the kept runtime carries whose beam a save can rewrite, since only such a beam is
-  # rechecked, so that a fake edit of it is seen.
+  # rechecked, so that a fake edit of it is seen. No page and no chunk is built from this one, so the
+  # edit rebuilds the runtime alone.
   defp find_editable_runtime_module do
     %{editable_modules: editable_modules, module_infos: module_infos, runtime: runtime} =
       cache_state()
 
-    Enum.find_value(runtime.mfas, fn {module, _function, _arity} ->
-      if MapSet.member?(editable_modules, module) and Map.has_key?(module_infos, module),
-        do: module
-    end)
+    module = String.Chars.Function
+
+    assert Enum.any?(runtime.mfas, &match?({^module, _function, _arity}, &1))
+    assert MapSet.member?(editable_modules, module)
+    assert Map.has_key?(module_infos, module)
+
+    module
   end
 
   defp generate_old_bundle(name, opts) do
@@ -9971,7 +9975,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "lists what an edited module calls among the runtime's functions", %{opts: opts} do
-      call_missing_erlang_module({Collectable.List, :into, 1})
+      call_missing_erlang_module({Enum, :to_list, 1})
 
       write_erlang_beam("run(X) -> helper(X).\nhelper(X) -> {X, node()}.")
       run(opts)

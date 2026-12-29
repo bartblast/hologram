@@ -1929,7 +1929,7 @@ defmodule Hologram.CompilerTest do
 
     # A manually ported function and one of the runtime's.
     refute CallGraph.has_vertex?(call_graph, {Kernel, :inspect, 1})
-    refute CallGraph.has_vertex?(call_graph, {Enum, :into, 2})
+    refute CallGraph.has_vertex?(call_graph, {Enum, :to_list, 1})
 
     assert %{held_types: %MapSet{}, ir_plt: ^ir_plt, pausable_execution?: false} = gate
 
@@ -6880,6 +6880,10 @@ defmodule Hologram.CompilerTest do
     pages = Reflection.list_pages()
     call_graph = build_bundle_call_graph!(ir_plt, pages)
 
+    # Their Collectable implementations do the writing, and the chunks hold those only when a page
+    # calls the protocol.
+    CallGraph.add_edge(call_graph, {hd(pages), :template, 0}, {Enum, :into, 2})
+
     %{client_protocols: client_protocols, entries_by_type: entries_by_type} =
       build_chunk_reach!(call_graph, ir_plt, pages, Reflection.list_components())
 
@@ -8721,17 +8725,17 @@ defmodule Hologram.CompilerTest do
         )
 
       enum_functions = defined_erlang_functions(js, Enum)
-      assert "into/2" in enum_functions
-      assert "into_protocol/2" in enum_functions
+      assert "reduce/3" in enum_functions
+      assert "reduce_range/5" in enum_functions
 
       assert String.contains?(
                js,
-               ~s/Interpreter.defineFunctionClauseHeads("Enum", "into", 2, "public"/
+               ~s/Interpreter.defineFunctionClauseHeads("Enum", "reduce", 3, "public"/
              )
 
       assert String.contains?(
                js,
-               ~s/Interpreter.defineFunctionClauseHeads("Enum", "into_protocol", 2, "private"/
+               ~s/Interpreter.defineFunctionClauseHeads("Enum", "reduce_range", 5, "private"/
              )
 
       string_chars_functions = defined_erlang_functions(js, String.Chars)
@@ -8770,12 +8774,12 @@ defmodule Hologram.CompilerTest do
 
       enum_js = compiled_module_js(js, Enum)
 
-      {into_pos, _length} = :binary.match(enum_js, ~s/defineErlangFunction(m, "into", 2/)
+      {reduce_pos, _length} = :binary.match(enum_js, ~s/defineErlangFunction(m, "reduce", 3/)
 
-      {into_protocol_pos, _length} =
-        :binary.match(enum_js, ~s/defineErlangFunction(m, "into_protocol", 2/)
+      {reduce_range_pos, _length} =
+        :binary.match(enum_js, ~s/defineErlangFunction(m, "reduce_range", 5/)
 
-      assert into_pos < into_protocol_pos
+      assert reduce_pos < reduce_range_pos
     end
 
     test "starts the runtime without waiting for a page script", %{
@@ -11176,7 +11180,7 @@ defmodule Hologram.CompilerTest do
     assert entry_file_path == Path.join(opts[:tmp_dir], "runtime.entry.js")
 
     js = File.read!(entry_file_path)
-    assert "into/2" in defined_erlang_functions(js, Enum)
+    assert "to_list/1" in defined_erlang_functions(js, Enum)
   end
 
   describe "data_model_bundle/3" do
