@@ -1281,83 +1281,27 @@ defmodule Hologram.Realtime.SSE do
   @spec stream(Plug.Conn.t(), keyword) :: Plug.Conn.t()
   def stream(conn, opts \\ []) do
     conn = Plug.Conn.fetch_query_params(conn)
-    handshake_id = conn.query_params["handshake_id"]
 
-    server_wait_ms =
-      Keyword.get(opts, :server_wait_ms, Handshake.server_wait_ms())
+    # Before anything else, so that the end of the lease waits for this stream from here on.
+    leased_instance = leased_instance()
+    subscribe_to_lease_end(leased_instance)
 
-    claimed = claimed_identity(conn)
+    opened =
+      unless_lease_over(
+        leased_instance,
+        fn -> {:rejected, refuse_ended(conn)} end,
+        fn -> open(conn, opts) end
+      )
 
-    case Handshake.redeem(handshake_id, server_wait_ms) do
-      {:ok, validated_bindings, ^claimed, checked_at} ->
-        configure_backpressure_safety_net()
+    case opened do
+      {:ok, attached_conn, removed_keys, message_pump_opts} ->
+        run(attached_conn, removed_keys, leased_instance, message_pump_opts)
 
-        heartbeat_interval_ms =
-          Keyword.get(opts, :heartbeat_interval_ms, heartbeat_interval_ms(conn))
+      # The process can outlive the stream, when a test calls the endpoint itself.
+      {:rejected, rejected_conn} ->
+        unsubscribe_from_lease_end(leased_instance)
 
-        receipts_refresh_interval_ms =
-          Keyword.get(opts, :receipts_refresh_interval_ms, @receipts_refresh_interval_ms)
-
-        schedule_heartbeat(heartbeat_interval_ms)
-        schedule_receipts_refresh(receipts_refresh_interval_ms)
-
-        adapter = adapter_for(conn)
-
-        message_pump_opts = [
-          adapter: adapter,
-          heartbeat_interval_ms: heartbeat_interval_ms,
-          receipts_refresh_interval_ms: receipts_refresh_interval_ms,
-          superseded_drain_ms: Keyword.get(opts, :superseded_drain_ms, @superseded_drain_ms)
-        ]
-
-        {_instance_id, session_id, user_id} = claimed
-
-        # Announce topics are joined before the registry attach, so the window between
-        # the connection becoming discoverable and this process listening does not
-        # exist. Anything published in the meantime waits in the mailbox and is applied
-        # once the pump starts, by which point the attach has folded in the handshake's
-        # own bindings.
-        listening_conn =
-          conn
-          |> maybe_subscribe_to_live_reload()
-          |> maybe_delay_subscribe()
-          |> subscribe_to_announce_topics()
-          |> maybe_delay_attach()
-
-        # A removal published before the topics were joined is in no mailbox, so it's looked up,
-        # which has to come after the joining.
-        {kept_bindings, removed_keys} =
-          split_removed_bindings(validated_bindings, claimed, checked_at)
-
-        attach_opts = Keyword.put(opts, :checked_at, checked_at)
-
-        case attach_validated_subscriptions(listening_conn, kept_bindings, attach_opts) do
-          # The client does a new handshake then, with the receipts of the page it shows now. The
-          # process has joined topics by now, so it doesn't serve the connection's next request.
-          :stale ->
-            listening_conn
-            |> close_after_stream()
-            |> reject_4xx("Handshake older than the last page switch")
-
-          attached_conn ->
-            {conn, sync_session} =
-              attached_conn
-              |> prepare()
-              |> watch_client(adapter)
-              |> start_syncing(user_id)
-
-            maybe_send_removed_while_opening(removed_keys)
-
-            message_pump(conn, session_id, user_id, [
-              {:sync_session, sync_session} | message_pump_opts
-            ])
-        end
-
-      :error ->
-        reject_4xx(conn, "Handshake redemption failed")
-
-      {:ok, _bindings, _stashed, _checked_at} ->
-        reject_4xx(conn, "Handshake identity mismatch")
+        rejected_conn
     end
   end
 
@@ -1548,8 +1492,6 @@ defmodule Hologram.Realtime.SSE do
       user_topic = Realtime.user_announce_topic(user_id)
       Phoenix.PubSub.subscribe(Hologram.PubSub, user_topic)
     end
-
-    subscribe_to_lease_end(Instance.current())
 
     conn
   end
@@ -1953,6 +1895,20 @@ defmodule Hologram.Realtime.SSE do
 
   defp known_switch_number(_instance_id, handed_over), do: handed_over.switch_number
 
+  # Returns the instance the stream uses when it's leased to a test, also once the lease has ended, else
+  # nil. It's always nil anywhere but in a test run.
+  defp leased_instance do
+    if Store.running?() do
+      case Instance.peek() do
+        %Instance{id: nil} -> nil
+        instance -> instance
+      end
+    end
+  end
+
+  # A store that has stopped, as it does at the end of a test run, has no leases any more.
+  defp lease_over?(instance), do: not Store.running?() or Store.ending?(instance.id)
+
   # A stream of another session took the entry over, and the message that tells this stream of it is
   # further back in the mailbox, or about to come. It's acted on now, and the message at hand is the
   # first one of the drain, so a removal that came before a broadcast still counts for it.
@@ -2106,6 +2062,78 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  # Redeems the handshake and attaches the stream. Returns the conn to stream on, the keys of the
+  # bindings removed meanwhile and the pump's options, or the conn of a stream that was rejected.
+  defp open(conn, opts) do
+    handshake_id = conn.query_params["handshake_id"]
+
+    server_wait_ms =
+      Keyword.get(opts, :server_wait_ms, Handshake.server_wait_ms())
+
+    claimed = claimed_identity(conn)
+
+    case Handshake.redeem(handshake_id, server_wait_ms) do
+      {:ok, validated_bindings, ^claimed, checked_at} ->
+        configure_backpressure_safety_net()
+
+        heartbeat_interval_ms =
+          Keyword.get(opts, :heartbeat_interval_ms, heartbeat_interval_ms(conn))
+
+        receipts_refresh_interval_ms =
+          Keyword.get(opts, :receipts_refresh_interval_ms, @receipts_refresh_interval_ms)
+
+        schedule_heartbeat(heartbeat_interval_ms)
+        schedule_receipts_refresh(receipts_refresh_interval_ms)
+
+        message_pump_opts = [
+          adapter: adapter_for(conn),
+          heartbeat_interval_ms: heartbeat_interval_ms,
+          receipts_refresh_interval_ms: receipts_refresh_interval_ms,
+          superseded_drain_ms: Keyword.get(opts, :superseded_drain_ms, @superseded_drain_ms)
+        ]
+
+        # Announce topics are joined before the registry attach, so the window between
+        # the connection becoming discoverable and this process listening does not
+        # exist. Anything published in the meantime waits in the mailbox and is applied
+        # once the pump starts, by which point the attach has folded in the handshake's
+        # own bindings.
+        listening_conn =
+          conn
+          |> maybe_subscribe_to_live_reload()
+          |> maybe_delay_subscribe()
+          |> subscribe_to_announce_topics()
+          |> maybe_delay_attach()
+
+        # A removal published before the topics were joined is in no mailbox, so it's looked up,
+        # which has to come after the joining.
+        {kept_bindings, removed_keys} =
+          split_removed_bindings(validated_bindings, claimed, checked_at)
+
+        attach_opts = Keyword.put(opts, :checked_at, checked_at)
+
+        case attach_validated_subscriptions(listening_conn, kept_bindings, attach_opts) do
+          # The client does a new handshake then, with the receipts of the page it shows now. The
+          # process has joined topics by now, so it doesn't serve the connection's next request.
+          :stale ->
+            rejected_conn =
+              listening_conn
+              |> close_after_stream()
+              |> reject_4xx("Handshake older than the last page switch")
+
+            {:rejected, rejected_conn}
+
+          attached_conn ->
+            {:ok, attached_conn, removed_keys, message_pump_opts}
+        end
+
+      :error ->
+        {:rejected, reject_4xx(conn, "Handshake redemption failed")}
+
+      {:ok, _bindings, _stashed, _checked_at} ->
+        {:rejected, reject_4xx(conn, "Handshake identity mismatch")}
+    end
+  end
+
   # What the client says about its own sync arrives on the stream's own request rather than
   # through the handshake stash: the page is its claim either way (what it names decides which
   # types fill first, never what it may see of them), and the stash is a flat tuple gossiped
@@ -2216,6 +2244,15 @@ defmodule Hologram.Realtime.SSE do
     :ok
   end
 
+  # Answers a stream whose test ended while it was opening, as the router answers a request of such a
+  # test. The process may have joined topics by now, so it doesn't serve the connection's next request.
+  defp refuse_ended(conn) do
+    conn
+    |> close_after_stream()
+    |> Plug.Conn.send_resp(503, "The test this request was made for has ended")
+    |> Plug.Conn.halt()
+  end
+
   # sobelow_skip ["XSS.SendResp"]
   defp reject_4xx(conn, message) do
     conn
@@ -2282,6 +2319,34 @@ defmodule Hologram.Realtime.SSE do
     maybe_reconcile_session_announce_sub(session_id, new_session_id)
     maybe_reconcile_identity_subs(:user, user_id, new_user_id)
     maybe_reconcile_user_announce_sub(user_id, new_user_id)
+  end
+
+  # Runs an attached stream until it ends.
+  defp run(attached_conn, removed_keys, leased_instance, opts) do
+    {_instance_id, session_id, user_id} = claimed_identity(attached_conn)
+
+    streaming_conn =
+      attached_conn
+      |> prepare()
+      |> watch_client(opts[:adapter])
+
+    synced =
+      unless_lease_over(
+        leased_instance,
+        fn -> :lease_over end,
+        fn -> start_syncing(streaming_conn, user_id) end
+      )
+
+    case synced do
+      # Ended quietly, as the pump answers a close.
+      :lease_over ->
+        streaming_conn
+
+      {conn, sync_session} ->
+        maybe_send_removed_while_opening(removed_keys)
+
+        message_pump(conn, session_id, user_id, [{:sync_session, sync_session} | opts])
+    end
   end
 
   defp schedule_heartbeat(heartbeat_interval_ms) do
@@ -2445,13 +2510,40 @@ defmodule Hologram.Realtime.SSE do
 
   # A stream of a database leased to a test ends with the lease, whether or not it syncs. Nothing is
   # subscribed to anywhere but in a test run.
-  defp subscribe_to_lease_end(%Instance{id: nil}), do: :ok
+  defp subscribe_to_lease_end(nil), do: :ok
 
-  # Looked at after the subscribing, as the lease may have ended before it.
   defp subscribe_to_lease_end(instance) do
     Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.streams_topic(instance))
+  end
 
-    if Store.ended?(instance.id), do: send(self(), {:close, :lease_ended})
+  # Runs a part of the opening of a stream of the given leased instance, nil when it has none. Once the
+  # lease is ending the on_over function's result is returned instead, also when the part failed then,
+  # as its database can be gone. An error of a stream whose test goes on is raised as it came.
+  #
+  # A lease released after the look tells the stream to close, as it's subscribed by now.
+  defp unless_lease_over(nil, _on_over, fun), do: fun.()
+
+  defp unless_lease_over(instance, on_over, fun) do
+    if lease_over?(instance) do
+      on_over.()
+    else
+      try do
+        fun.()
+      catch
+        kind, reason ->
+          if lease_over?(instance) do
+            on_over.()
+          else
+            :erlang.raise(kind, reason, __STACKTRACE__)
+          end
+      end
+    end
+  end
+
+  defp unsubscribe_from_lease_end(nil), do: :ok
+
+  defp unsubscribe_from_lease_end(instance) do
+    Phoenix.PubSub.unsubscribe(Hologram.PubSub, Realtime.streams_topic(instance))
   end
 
   # The client drops its rows at once only for `:identity`, since those were somebody else's. A new

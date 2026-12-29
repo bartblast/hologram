@@ -12,6 +12,8 @@ defmodule Hologram.Realtime.SSETest do
   alias Hologram.DB.Instance.Store
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
+  alias Hologram.Migration.History
+  alias Hologram.Policy
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
   alias Hologram.Realtime.Receipt
@@ -28,6 +30,7 @@ defmodule Hologram.Realtime.SSETest do
 
   use_module_stub :asset_path_registry
   use_module_stub :chunk_registry
+  use_module_stub :query_cache
 
   @server_only_token ~s'["atoken",{"t":"m","d":[["a__struct__","aElixir.Hologram.Entity.ServerOnly"],["a__meta__",{"t":"m","d":[["afield","atoken"]]}]]}]'
 
@@ -115,6 +118,12 @@ defmodule Hologram.Realtime.SSETest do
       {:ok, user_id} -> Map.put(session, :hologram_user_id, user_id)
       :error -> session
     end
+  end
+
+  defp assert_refused_ended(ended) do
+    assert %{log: "", reason: :normal, result: %{halted: true, status: 503}} = ended
+    assert ended.result.resp_body == "The test this request was made for has ended"
+    assert Plug.Conn.get_resp_header(ended.result, "connection") == ["close"]
   end
 
   # Attaches a stream of the given user, in a process of its own unless one is given.
@@ -349,6 +358,23 @@ defmodule Hologram.Realtime.SSETest do
     Tombstone.insert(binding_key, removed_at)
   end
 
+  # Has a client of this build's model synced, up to the first read of its data.
+  defp put_synced_model do
+    on_exit(&Policy.reset_model_facts_cache/0)
+
+    digest = "0123456789abcdef0123456789abcdef"
+    :persistent_term.put({Policy, :digest}, digest)
+    :persistent_term.put({Policy, :cursor_digest}, digest)
+
+    setup_query_cache(QueryCacheStub, false)
+
+    :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+      lazy_types: [],
+      permission_checking?: false,
+      synced_types: [Module15]
+    })
+  end
+
   defp replaced_at_of(instance_id) do
     [{^instance_id, entry}] = :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
     entry.replaced_at
@@ -434,6 +460,40 @@ defmodule Hologram.Realtime.SSETest do
     end)
   end
 
+  # Opens a stream on an instance leased to a test, in a process of its own, and calls the given function
+  # with the instance and that process. Returns the reason the process ended with, the conn the stream
+  # returned, nil when it returned none, and what was logged.
+  defp open_leased_stream(conn, fun) do
+    start_supervised!(Store)
+    instance = Instance.new("my_db")
+    test_pid = self()
+
+    {{reason, result}, log} =
+      with_log(fn ->
+        {pid, ref} =
+          spawn_monitor(fn ->
+            Instance.put_current(instance)
+
+            receive do
+              :go -> send(test_pid, {:streamed, self(), stream(conn, server_wait_ms: 5_000)})
+            end
+          end)
+
+        on_exit(fn -> Process.exit(pid, :kill) end)
+        fun.(instance, pid)
+
+        assert_receive {:DOWN, ^ref, :process, ^pid, reason}, 5_000
+
+        receive do
+          {:streamed, ^pid, result} -> {reason, result}
+        after
+          0 -> {reason, nil}
+        end
+      end)
+
+    %{log: log, reason: reason, result: result}
+  end
+
   # Opens a stream whose handshake checked its receipts at the given time, lets it handle what is in
   # its mailbox and closes it. Returns the bindings it had by then, and what it wrote. The given function
   # runs before the close.
@@ -499,6 +559,30 @@ defmodule Hologram.Realtime.SSETest do
     |> Plug.Test.conn("/?instance_id=#{instance_id}&handshake_id=#{handshake_id}")
     |> Plug.Test.init_test_session(session)
     |> stream(server_wait_ms: 50)
+  end
+
+  # A conn of a logged-in client whose handshake isn't stashed yet, and the function that stashes it.
+  defp unstashed_conn do
+    handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
+    expires_at = System.system_time(:millisecond) + Handshake.stash_ttl_ms()
+
+    conn =
+      :get
+      |> Plug.Test.conn("/?instance_id=my-instance&handshake_id=#{handshake_id}")
+      |> Plug.Test.init_test_session(%{
+        hologram_session_id: "my-session",
+        hologram_user_id: "my-user"
+      })
+
+    stash = fn ->
+      Handshake.insert(handshake_id, [], {"my-instance", "my-session", "my-user"}, expires_at)
+    end
+
+    {conn, stash}
+  end
+
+  defp wait_until_handshake_awaited do
+    wait_until(fn -> :sys.get_state(Handshake).waiters != %{} end)
   end
 
   # Waits until the stream has handled everything in its mailbox and waits for more.
@@ -6139,6 +6223,135 @@ defmodule Hologram.Realtime.SSETest do
       assert_receive {:"$gen_cast", {:replay_asset_change, ^pid, ^instance_id}}
       assert live_reload_subscriber?(pid)
     end
+
+    test "ends without an error when its test ended before it started" do
+      ended =
+        open_leased_stream(conn_with_instance_id(), fn instance, pid ->
+          Store.end_lease(instance)
+          send(pid, :go)
+        end)
+
+      assert_refused_ended(ended)
+    end
+
+    test "ends without an error when its test ends while it waits for its handshake" do
+      {conn, stash} = unstashed_conn()
+
+      ended =
+        open_leased_stream(conn, fn instance, pid ->
+          send(pid, :go)
+          wait_until_handshake_awaited()
+          Store.end_lease(instance)
+          stash.()
+        end)
+
+      assert_refused_ended(ended)
+    end
+
+    test "ends without an error when its test ends before it joins the announce topics" do
+      Application.put_env(:hologram, :__sse_test_seams_enabled__, true)
+      on_exit(fn -> Application.delete_env(:hologram, :__sse_test_seams_enabled__) end)
+
+      # Logged in, as the topic of a user is the one that names the database instance.
+      conn =
+        %{hologram_user_id: "my-user"}
+        |> conn_with_instance_id()
+        |> Plug.Test.put_req_cookie(subscribe_delay_cookie(), "2000")
+
+      ended =
+        open_leased_stream(conn, fn instance, pid ->
+          send(pid, :go)
+
+          # Listened to right before the delay.
+          wait_until(fn -> live_reload_subscriber?(pid) end)
+          Store.end_lease(instance)
+        end)
+
+      assert_refused_ended(ended)
+    end
+
+    test "ends without an error when its test ends before its sync starts" do
+      put_synced_model()
+
+      query =
+        "&data_model_digest=#{History.client_digest()}&page=MyApp.BoardPage" <>
+          "&protocol_version=#{Frame.protocol_version()}"
+
+      conn = conn_with_instance_id(%{}, query)
+      registry_pid = Process.whereis(SubscriptionRegistry)
+      :sys.suspend(registry_pid)
+
+      ended =
+        open_leased_stream(conn, fn instance, pid ->
+          send(pid, :go)
+          wait_until_asked(registry_pid)
+          Store.end_lease(instance)
+          :sys.resume(registry_pid)
+        end)
+
+      assert %{log: "", reason: :normal, result: %{halted: false, status: 200}} = ended
+
+      # A sync session would have started with the rules or a resync.
+      assert ended.result.resp_body == ""
+    end
+
+    test "ends without an error when its opening fails while its test's lease is ending" do
+      registry_pid = Process.whereis(SubscriptionRegistry)
+      :sys.suspend(registry_pid)
+
+      ended =
+        open_leased_stream(conn_with_instance_id(), fn instance, pid ->
+          send(pid, :go)
+          wait_until_asked(registry_pid)
+          Store.put_ending(instance)
+          Process.exit(registry_pid, :kill)
+        end)
+
+      assert_refused_ended(ended)
+    end
+
+    test "fails when its opening fails while its test goes on" do
+      registry_pid = Process.whereis(SubscriptionRegistry)
+      :sys.suspend(registry_pid)
+
+      ended =
+        open_leased_stream(conn_with_instance_id(), fn _instance, pid ->
+          send(pid, :go)
+          wait_until_asked(registry_pid)
+          Process.exit(registry_pid, :kill)
+        end)
+
+      assert {:killed, {GenServer, :call, [SubscriptionRegistry | _args]}} = ended.reason
+      assert ended.result == nil
+    end
+
+    test "is told when the lease of its database ends while it still waits for its handshake" do
+      {conn, stash} = unstashed_conn()
+
+      ended =
+        open_leased_stream(conn, fn instance, pid ->
+          send(pid, :go)
+          wait_until_handshake_awaited()
+
+          assert subscriber?(Realtime.streams_topic(instance), pid)
+
+          Realtime.close_streams(instance)
+          stash.()
+        end)
+
+      assert %{log: "", reason: :normal, result: %{status: 200}} = ended
+    end
+
+    test "isn't told when the lease of its database ends once it was rejected" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      {conn, _stash} = unstashed_conn()
+
+      assert %{status: 400} = stream(conn, server_wait_ms: 10)
+      refute subscriber?(Realtime.streams_topic(instance), self())
+    end
   end
 
   describe "subscribe_to_announce_topics/1" do
@@ -6226,23 +6439,6 @@ defmodule Hologram.Realtime.SSETest do
       refute_receive :hi_instance
       refute_receive :hi_session
       refute_receive :hi_user
-    end
-
-    test "has the connection told when the lease of its database ends" do
-      start_supervised!(Store)
-      own = Instance.new("my_db_1")
-      other = Instance.new("my_db_2")
-      Instance.put_current(own)
-
-      %{hologram_session_id: "test-session-#{:erlang.unique_integer([:positive])}"}
-      |> conn_with_instance_id()
-      |> subscribe_to_announce_topics()
-
-      Phoenix.PubSub.broadcast(Hologram.PubSub, Realtime.streams_topic(own), :hi_own)
-      Phoenix.PubSub.broadcast(Hologram.PubSub, Realtime.streams_topic(other), :hi_other)
-
-      assert_receive :hi_own
-      refute_receive :hi_other
     end
   end
 end
