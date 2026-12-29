@@ -1307,7 +1307,11 @@ export default class RegexParser {
     return {type: "branchResetGroup", content: content};
   }
 
+  // Parses a capturing group, with the position just past its opening.
   *#parseCapturingGroup(name) {
+    // PCRE2 looks for the end of the pattern before it numbers an unnamed group
+    if (name === null && !this.#atEnd()) this.#raiseIfTooManyGroups();
+
     // Groups are numbered by opening parenthesis order
     const number = ++this.#groupCount;
     const start = this.#position;
@@ -2267,6 +2271,8 @@ export default class RegexParser {
   *#parseNamedGroup(terminator) {
     const {name} = this.#parseSubpatternName(terminator);
 
+    this.#raiseIfTooManyGroups();
+
     // PCRE2 checks this before it looks the name up, so also for a repeated name
     if (this.#namedGroupCount >= MAX_NAMED_GROUPS) {
       throw new RegexParseError(
@@ -2798,6 +2804,15 @@ export default class RegexParser {
         : "POSIX collating elements are not supported",
       end,
     );
+  }
+
+  #raiseIfTooManyGroups() {
+    if (this.#groupCount >= MAX_GROUP_NUMBER) {
+      throw new RegexParseError(
+        `too many capturing groups (maximum ${MAX_GROUP_NUMBER})`,
+        this.#position,
+      );
+    }
   }
 
   #raiseMissingGroup(position) {

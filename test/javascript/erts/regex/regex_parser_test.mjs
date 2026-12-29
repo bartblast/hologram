@@ -3976,6 +3976,71 @@ describe("RegexParser", () => {
         );
       });
 
+      describe("too many capturing groups", () => {
+        const message = "too many capturing groups (maximum 65535)";
+        const groups = "()".repeat(65_535);
+
+        it("allows 65,535 groups", () => {
+          const {items} = RegexParser.parse(groups);
+
+          assert.equal(items.at(-1).number, 65_535);
+        });
+
+        it("raises on the opening of the 65,536th group", () => {
+          const reset = `(?|${groups}`;
+
+          const cases = [
+            [`${groups}()`, 131_071],
+            [`${groups}()[`, 131_071],
+            [`${groups}(?<n>a)`, 131_075],
+            [`${groups}(?<n>`, 131_075],
+            [`${groups}(?P<n>a)`, 131_076],
+            [`${groups}(?'n'a)`, 131_075],
+            [`${reset}()|a)`, 131_074],
+            [`${reset}|a)()`, 131_077],
+          ];
+
+          for (const [source, position] of cases) {
+            assertRegexParseError(source, message, position);
+          }
+        });
+
+        it("raises before the errors for named groups", () => {
+          const names = Array.from(
+            {length: 10_000},
+            (_item, index) => `(?<n${index + 1}>)`,
+          ).join("");
+
+          assertRegexParseError(
+            `(?<n>a)${"()".repeat(65_534)}(?<n>a)`,
+            message,
+            131_080,
+          );
+
+          assertRegexParseError(
+            `${names}${"()".repeat(55_535)}(?<x>)`,
+            message,
+            209_969,
+          );
+        });
+
+        it("raises after the errors in the opening", () => {
+          const cases = [
+            ["(", "missing closing parenthesis", 131_071],
+            ["(?<", "subpattern name expected", 131_073],
+            [
+              "(?<n",
+              "syntax error in subpattern name (missing terminator?)",
+              131_074,
+            ],
+          ];
+
+          for (const [opening, openingMessage, position] of cases) {
+            assertRegexParseError(groups + opening, openingMessage, position);
+          }
+        });
+      });
+
       describe("too many named groups", () => {
         const message = "too many named subpatterns (maximum 10000)";
 
