@@ -136,6 +136,11 @@ defmodule Hologram.Compiler do
   # The key of a struct's type in the pairs of a map literal's IR.
   @struct_key_ir %IR.AtomType{value: :__struct__}
 
+  # The POSIX classes with the same characters as the shorthands that ucp changes.
+  #
+  # WARNING: must equal the client's UCP_SHORTHAND_CLASSES (regex_ucp_sets.mjs).
+  @ucp_shorthand_classes %{"d" => "digit", "s" => "space", "w" => "word"}
+
   # The hand-written runtime modules a build ships only when it needs them, each with its file under
   # the js dir, its class, the handle the runtime reads it through, the class that owns the handle,
   # the Elixir modules whose manually ported functions it defines and the struct types it builds
@@ -3154,6 +3159,9 @@ defmodule Hologram.Compiler do
 
     * the `format:` ones that the client's data model holds (see `list_shared_regex_scripts/3`)
 
+  With ucp, which the `u` modifier sets, a regex also needs the data of the properties that its
+  shorthands, POSIX classes and word boundaries are read by.
+
   A regex the parser doesn't handle is left out, since only the regex compiler can run it.
   """
   @spec list_used_regex_properties(CallGraph.pattern_makers(), [module]) :: [String.t()]
@@ -4798,18 +4806,29 @@ defmodule Hologram.Compiler do
 
   defp collect_exported_regexes(_term, acc), do: acc
 
-  defp collect_property_names({:unicode_property, name, _negated?}, acc), do: [name | acc]
+  defp collect_property_names({:unicode_property, name, _negated?}, _ucp?, acc), do: [name | acc]
 
-  defp collect_property_names(node, acc) when is_tuple(node) do
+  defp collect_property_names({:posix_class, name, _negated?}, true, acc),
+    do: RegexUnicode.ucp_class_names(name) ++ acc
+
+  defp collect_property_names({:shorthand, letter, _negated?}, true, acc)
+       when is_map_key(@ucp_shorthand_classes, letter),
+       do: RegexUnicode.ucp_class_names(@ucp_shorthand_classes[letter]) ++ acc
+
+  defp collect_property_names({:anchor, kind}, true, acc)
+       when kind in ["wordBoundary", "nonWordBoundary"],
+       do: RegexUnicode.ucp_class_names("word") ++ acc
+
+  defp collect_property_names(node, ucp?, acc) when is_tuple(node) do
     node
     |> Tuple.to_list()
-    |> collect_property_names(acc)
+    |> collect_property_names(ucp?, acc)
   end
 
-  defp collect_property_names(nodes, acc) when is_list(nodes),
-    do: Enum.reduce(nodes, acc, &collect_property_names/2)
+  defp collect_property_names(nodes, ucp?, acc) when is_list(nodes),
+    do: Enum.reduce(nodes, acc, &collect_property_names(&1, ucp?, &2))
 
-  defp collect_property_names(_value, acc), do: acc
+  defp collect_property_names(_value, _ucp?, acc), do: acc
 
   # Takes what the given kept pages reach from the given reach by page, or lists it with the gate for a
   # page not there, and returns by page the impl modules of now (see CallGraph.list_page_reach/5), or
@@ -6787,10 +6806,12 @@ defmodule Hologram.Compiler do
     "in the template of #{inspect(module)} (rendered from #{Enum.map_join(through, " > ", &inspect/1)})"
   end
 
-  # The names of the Unicode properties the given regex uses. None when the parser doesn't handle it.
+  # The names of the Unicode properties the given regex uses, the ones ucp reads its shorthands, POSIX
+  # classes and word boundaries by included. It ignores the option letters that keep those ASCII, like
+  # (?aW), so it can give names the regex doesn't need. None when the parser doesn't handle the regex.
   defp regex_property_names({source, opts}) do
     case HologramRegex.parse(source, opts) do
-      {:ok, ast} -> collect_property_names(ast, [])
+      {:ok, ast} -> collect_property_names(ast, :ucp in opts or ucp_start_option?(ast), [])
       :error -> []
     end
   end
@@ -9046,6 +9067,12 @@ defmodule Hologram.Compiler do
 
   defp template_ref_components({_kind, parts}),
     do: Enum.flat_map(parts, &template_ref_components/1)
+
+  # Tells whether the parsed regex starts with (*UCP), also after other start options.
+  defp ucp_start_option?({:concatenation, items}),
+    do: Enum.any?(items, &match?({:start_option, "UCP", _value}, &1))
+
+  defp ucp_start_option?(_ast), do: false
 
   defp validate_atom_ref(name, occurrences, root_label) do
     # A loop in a branch that doesn't count still repeats the ref whenever that branch renders.

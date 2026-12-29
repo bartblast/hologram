@@ -543,4 +543,24 @@ defmodule Hologram.Compiler.RegexUnicodeTest do
   test "unassigned/0", %{data: data} do
     assert unassigned() == set(data, :core, "cn")
   end
+
+  describe "ucp_class_names/1" do
+    test "gives the properties a POSIX class is made of" do
+      assert ucp_class_names("digit") == ["Nd"]
+      assert ucp_class_names("word") == ["L", "N", "Mn", "Pc"]
+    end
+
+    test "gives none for a class that needs no property" do
+      for class <- ["ascii", "blank", "xdigit"], do: assert(ucp_class_names(class) == [])
+    end
+
+    test "gives only names with data" do
+      for class <- ~w(alnum alpha cntrl digit graph lower print punct space upper word) do
+        names = ucp_class_names(class)
+
+        assert names != []
+        assert names -- property_names() == []
+      end
+    end
+  end
 end

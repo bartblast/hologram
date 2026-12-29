@@ -3,7 +3,6 @@
 "use strict";
 
 import {
-  applyOptionSetting,
   describeItem,
   isNeverEntered,
   mustConsume,
@@ -24,7 +23,7 @@ const OPTIONS_OF_LETTERS = {
 // Returns a copy of the flags updated by an option setting, see startFlags().
 export function applyAllOptions(flags, node) {
   return {
-    ...applyOptionSetting(flags, node),
+    ...ERTS.regex.applyOptionSetting(flags, node),
     letters: applyOptionLetters(flags.letters, node),
   };
 }

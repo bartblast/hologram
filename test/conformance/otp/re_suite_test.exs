@@ -13,8 +13,6 @@ defmodule Hologram.Conformance.OTP.ReSuiteTest do
          [:replace_autogen, :split_autogen]},
         {"expects a match that depends on PCRE2's start optimizations, which the client doesn't " <>
            "have (#2761)", [:opt_no_start_optimize]},
-        {"\\w matches only ASCII characters on the client, even with the ucp option (#1825)",
-         [:opt_ucp]},
         {"expects a binary built by a comprehension to have no spare room in memory, and the " <>
            "client keeps some", [:sub_binaries]},
         {"traces calls, which the client can't do yet (#2329)", [:yield_on_subject_validation]}
