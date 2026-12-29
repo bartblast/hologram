@@ -58,7 +58,7 @@ export default class HologramBoxedError extends Error {
   // the shadow call stack rests on.
   static #isDeriving = false;
 
-  // The JS error that stopped the derivation, which the raw form names.
+  // The text of the JS error that stopped the derivation, which the raw form names.
   #fault = null;
 
   // Whether the parts that aren't worked out yet take their raw form.
@@ -267,7 +267,7 @@ export default class HologramBoxedError extends Error {
           throw error;
         }
 
-        this.#fault = error;
+        this.#fault = $.#faultText(error);
       }
     }
 
@@ -344,7 +344,7 @@ export default class HologramBoxedError extends Error {
 
     return this.#fault === null
       ? text
-      : `${text} (message derivation failed: ${this.#fault.message})`;
+      : `${text} (message derivation failed: ${this.#fault})`;
   }
 
   // An Inspect implementation that throws a JS error would replace this error with its own, so the
@@ -362,7 +362,9 @@ export default class HologramBoxedError extends Error {
         throw error;
       }
 
-      if (!HologramBoxedError.isError(this)) this.#fault = error;
+      if (!HologramBoxedError.isError(this)) {
+        this.#fault = $.#faultText(error);
+      }
 
       return Interpreter.inspect(
         this.value,
@@ -449,6 +451,16 @@ export default class HologramBoxedError extends Error {
     return (
       Type.isAtom(tag) && ["badarg", "badkey"].includes(Type.atomToString(tag))
     );
+  }
+
+  // The text that names a JS error. JS code can throw anything, also a value that can't be turned into
+  // a string.
+  static #faultText(fault) {
+    try {
+      return String(fault instanceof Error ? fault.message : fault);
+    } catch {
+      return "unprintable JavaScript value";
+    }
   }
 
   // The exception struct Exception.normalize/3 gives the raw reasons the runtime raises in place

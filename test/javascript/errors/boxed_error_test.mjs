@@ -529,6 +529,36 @@ describe("HologramBoxedError", () => {
       );
     });
 
+    it("names a fault that isn't a JS error", () => {
+      for (const [fault, text] of [
+        ["my fault", "my fault"],
+        [null, "null"],
+        [undefined, "undefined"],
+        [Object.create(null), "unprintable JavaScript value"],
+      ]) {
+        const normalizeError = Interpreter.normalizeError;
+
+        // Not a sinon stub, which returns instead of throwing undefined
+        Interpreter.normalizeError = () => {
+          throw fault;
+        };
+
+        try {
+          const error = new HologramBoxedError(
+            Type.errorStruct("MyType", "my message"),
+          );
+
+          assert.equal(
+            boxedErrorMessage(error),
+            '(MyType) %{__struct__: MyType, __exception__: true, message: "my message"} ' +
+              `(message derivation failed: ${text})`,
+          );
+        } finally {
+          Interpreter.normalizeError = normalizeError;
+        }
+      }
+    });
+
     it("carries the raw form parts, the fault among them", () => {
       deriveByFaulting();
 
