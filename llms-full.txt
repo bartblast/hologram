@@ -10152,6 +10152,8 @@ It's a separate file so that a change to an entity type leaves the runtime bundl
 
 An app with no entity types gets neither. It has no data model bundle, and the data layer's code is left out of its runtime bundle.
 
+Outside `dev` and `test`, the compiler also leaves the code of live reload and the error overlay out of the runtime bundle, unless `client_error_overlay` is on (see Configuration).
+
 #### Struct Types
 
 Client code that works with a struct needs the struct's code: its protocol implementations, like `String.Chars` to interpolate it in a template, and its `__struct__` functions, which build it. Neither the runtime bundle nor a page bundle holds them. The compiler writes them to chunks, which are separate files, and the browser loads a type's chunks when a struct of that type reaches it: in the state `init/3` sets, in an action a command returns, or in an action the server broadcasts. An exception type's chunks also hold its `message/1`, so `Exception.message/1` works on an exception the server sent.
@@ -10396,7 +10398,37 @@ To avoid this, write the regex so that it can match a text in only one way:
 
 Both match the same texts as the regex above, and reject the long sentence at once.
 
-`DateTime` functions that look up a time zone only support `Etc/UTC` in the browser, even when your app configures another time zone database on the server. For any other zone, `DateTime.now/1` returns `{:error, :utc_only_time_zone_database}`, and so does `DateTime.shift_zone/2`, unless the datetime is already in that zone. `DateTime.add/2` raises on a datetime in another zone, like one that came from the server. Functions that don't look up a zone, like `DateTime.diff/2`, aren't affected. Convert to other zones on the server, in `init/3` or a command.
+#### Time Zones
+
+In the browser, `DateTime` starts with a time zone database that only knows `Etc/UTC`, whatever database your app configures on the server. For any other zone, `DateTime.now/1` returns `{:error, :utc_only_time_zone_database}`, and so does `DateTime.shift_zone/2`, unless the datetime is already in that zone. `DateTime.add/2` raises on a datetime in another zone, like one that came from the server. Functions that don't look up a zone, like `DateTime.diff/2`, aren't affected.
+
+If a few conversions are all you need, do them on the server, in `init/3` or a command. To look up other zones in the browser, set a database there with `Calendar.put_time_zone_database/1`:
+
+```elixir
+def init(_params, component, _server) do
+  put_action(component, :set_time_zone_database)
+end
+
+def action(:set_time_zone_database, _params, component) do
+  Calendar.put_time_zone_database(MyApp.TimeZoneDatabase)
+
+  component
+end
+```
+
+The database stays set when the user navigates to another page of the app, and is gone after a full page load. So every page a visitor can enter the app on has to set it. A layout or component those pages share can do it for all of them.
+
+The page's first render in the browser comes before the action, so a template can't count on the database yet. Convert in an action that runs after it, or pass the database to the call, as in `DateTime.shift_zone(datetime, "Europe/Warsaw", MyApp.TimeZoneDatabase)`. A call that gets the database this way doesn't need it set.
+
+The database has to be plain Elixir code that works in the browser. One that reads files or needs a process running on the server doesn't work there.
+
+Name the module in browser code, like an action or a template. Hologram then puts it in the page's bundle with all its data, so a database with every zone compiled into its functions can make the page much larger. A module that only arrives from the server, for example in the state `init/3` sets, comes without its functions, and lookups with it raise an `UndefinedFunctionError`.
+
+#### Application Environment
+
+The browser doesn't get your app's configuration from the server. For a key you set in `config/runtime.exs`, `Application.get_env/2` returns `nil` there. To use a server value in the browser, put it in the state in `init/3`, unless it's a secret.
+
+Browser code can keep values of its own with `Application.put_env/3`, and read, delete and list them with `Application.get_env/2`, `Application.delete_env/2` and `Application.get_all_env/1`. They stay when the user navigates to another page of the app, and are gone after a full page load. The server never sees them.
 
 ### Features
 

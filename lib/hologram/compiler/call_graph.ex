@@ -214,9 +214,11 @@ defmodule Hologram.Compiler.CallGraph do
   # (e.g. the exception module elixir_errors:raise/3 is given, or the time zone
   # database), so static IR analysis can't see the target. Each edge points at
   # the known implementation. For the time zone database that is the default
-  # one, the only one the client's application env holds. The printing
-  # functions of :io name the function that builds the text only as data in the
-  # request they send, and the device calls it.
+  # one, which the client's application env starts with. A database the app
+  # sets or passes in itself brings its own functions, through its module vertex
+  # (see list_time_zone_database_edges/3). The printing functions of :io name
+  # the function that builds the text only as data in the request they send, and
+  # the device calls it.
   # :io.request/1,2 and :io.requests/1,2 have no edges, since the app gives the
   # whole request, and edges would put :io_lib in the bundles of all their
   # callers.
@@ -432,6 +434,11 @@ defmodule Hologram.Compiler.CallGraph do
 
   # TODO: Determine automatically based on deps annotations next to function implementations
   @erlang_mfa_edges [
+    {{:application_controller, :call, 1}, {:application_controller, :_call, 2}},
+    {{:application_controller, :call, 2}, {:application_controller, :_call, 2}},
+    {{:application_controller, :check_conf_data, 1}, {:io_lib, :write, 2}},
+    {{:application_controller, :check_conf_data, 1}, {:lists, :flatten, 1}},
+    {{:application_controller, :check_conf_data, 1}, {:lists, :keymember, 3}},
     {{:atomics, :_get_atomic, 3}, {:atomics, :_get_array, 2}},
     {{:atomics, :add, 3}, {:atomics, :_get_atomic, 3}},
     {{:atomics, :add, 3}, {:atomics, :_get_increment, 1}},
@@ -1171,7 +1178,6 @@ defmodule Hologram.Compiler.CallGraph do
       # Interpreter.raiseMisuseError raises this by name, for the reason given at
       # manually_ported_auth_module.
       {Hologram.MisuseError, :message, 1},
-      {Enum, :into, 2},
       {Enum, :to_list, 1},
       {Exception, :blame, 3},
       {Exception, :message, 1},
@@ -1303,7 +1309,14 @@ defmodule Hologram.Compiler.CallGraph do
   # from its vertex. A module named only as a value, whose vertex the walk of build_reach/2 reaches,
   # is built when it has one of them, or OTP callbacks (see otp_vertex/1): otherwise building it
   # would add no edge to that vertex.
-  @module_vertex_edge_flags [:component?, :ecto_schema?, :exception?, :page?, :struct?]
+  @module_vertex_edge_flags [
+    :component?,
+    :ecto_schema?,
+    :exception?,
+    :page?,
+    :struct?,
+    :time_zone_database?
+  ]
 
   # The functions of :re that compile a pattern given as a string. :re.import/1 makes a pattern too,
   # but from one that is parsed already.
@@ -1477,9 +1490,10 @@ defmodule Hologram.Compiler.CallGraph do
 
   An edge to a function `Hologram.Compiler.FixedOptions` guards gives its caller no
   edge to an option vertex. The only such edges are those from the functions of :io
-  that take a format, whose own callers are checked for it, and the one from the
-  logger's formatting, which has an edge to the option vertex of its own, since the
-  format it gets is only known at runtime.
+  that take a format, whose own callers are checked for it, the one from the
+  config check of the application controller, which calls :io_lib.write/2 with no
+  chars_limit, and the one from the logger's formatting, which has an edge to the
+  option vertex of its own, since the format it gets is only known at runtime.
 
   Also adds the runtime's entry functions (see `list_runtime_entry_mfas/0`) as vertices. The client's
   hand-written code calls them, which no edge shows, and a walk skips an entry the graph has no vertex
@@ -2731,15 +2745,15 @@ defmodule Hologram.Compiler.CallGraph do
   implementation of a protocol the graph holds, so that patch/2 refreshes the protocol's dispatch
   edges with it whether or not its type is reached yet, since implementation candidates are read
   from those edges; and an added module the graph already holds a vertex of that needs the module
-  built (a function, or the module's own vertex when it is a component, a page, an Ecto schema or,
-  with pausable execution on, a module with OTP callbacks), since code that is not added calls it: a
-  module that was removed and is restored, or one written after the code that calls it. That takes
-  one pass over the graph's vertices when the diff has added modules. Also kept: an edited module
-  the graph doesn't hold that needs to be built now for a vertex the walk of build_reach/2 reached:
-  its own vertex, its OTP vertex (see otp_vertex/1) or its server vertex (see server_vertex/1) when
-  client code reached it, like a module named as a value that becomes a component or a GenServer; and
-  when server code did, its own vertex, unless only its OTP callbacks need it, or a function that is no
-  protocol's any more.
+  built (a function, or the module's own vertex when it is a component, a page, an Ecto schema, a
+  time zone database or, with pausable execution on, a module with OTP callbacks), since code that is
+  not added calls it: a module that was removed and is restored, or one written after the code that
+  calls it. That takes one pass over the graph's vertices when the diff has added modules. Also
+  kept: an edited module the graph doesn't hold that needs to be built now for a vertex the walk of
+  build_reach/2 reached: its own vertex, its OTP vertex (see otp_vertex/1) or its server vertex (see
+  server_vertex/1) when client code reached it, like a module named as a value that becomes a
+  component or a GenServer; and when server code did, its own vertex, unless only its OTP callbacks
+  need it, or a function that is no protocol's any more.
   """
   @spec narrow_diff(t, %{
           added_modules: [module],
@@ -3730,7 +3744,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     built? = info.digest != :missing
 
-    kind_edges = if built?, do: list_module_kind_edges(call_graph, module), else: []
+    kind_edges = if built?, do: list_module_kind_edges(call_graph, module, info), else: []
 
     function_vertices =
       for {function, arity} <- Map.keys(info.compiled), do: {module, function, arity}
@@ -5025,7 +5039,7 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The edges a module gets for what it is, like a page or a struct, whatever its functions call.
-  defp list_module_kind_edges(call_graph, module) do
+  defp list_module_kind_edges(call_graph, module, info) do
     protocol_edges =
       if module_flag?(call_graph, module, :protocol?),
         do: list_protocol_edges(call_graph, module),
@@ -5038,6 +5052,7 @@ defmodule Hologram.Compiler.CallGraph do
       list_struct_edges(call_graph, module),
       list_ecto_schema_edges(call_graph, module),
       list_exception_edges(call_graph, module),
+      list_time_zone_database_edges(call_graph, module, info),
       list_otp_edges(call_graph, module)
     ])
   end
@@ -5213,6 +5228,23 @@ defmodule Hologram.Compiler.CallGraph do
         {module, {module, :__struct__, 0}},
         {module, {module, :__struct__, 1}}
       ]
+    else
+      []
+    end
+  end
+
+  # DateTime reads the time zone database from its argument or the application env, so no call site names
+  # the functions it calls on it - a reached database brings its own. A module can export only one of
+  # them, so an edge is added only to a function the module has.
+  defp list_time_zone_database_edges(call_graph, module, info) do
+    if module_flag?(call_graph, module, :time_zone_database?) do
+      for {function, arity} <- [
+            time_zone_period_from_utc_iso_days: 2,
+            time_zone_periods_from_wall_datetime: 2
+          ],
+          beam_function?(info, {function, arity}) do
+        {module, {module, function, arity}}
+      end
     else
       []
     end

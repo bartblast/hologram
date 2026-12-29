@@ -1703,8 +1703,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
              BytecodeRunner.run_beam(binary, ascii_character_calls)
   end
 
-  # The functions of Elixir that replaced hand-written ports. An app env with a value isn't tested, since
-  # the client can't set one.
+  # The functions of Elixir that replaced hand-written ports. An app env with a value is tested in
+  # "application env".
   test "Application.get_env/3, Code.ensure_loaded/1 and URI.encode/2", %{tmp_dir: tmp_dir} do
     source = """
     -module(former_elixir_ports).
@@ -1765,6 +1765,258 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       end)
 
     BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, other_modules: other_modules)
+  end
+
+  # The env is global on the BEAM and the file is async, so the calls use apps no other test does, and
+  # clean up after themselves. What get_all_env/1 gives is sorted, since its order is unspecified on the
+  # BEAM. A timeout of 0 and invalid ones aren't tested, since the BEAM exits with them and the client
+  # ignores them. A non-atom key isn't given to Application, since it prints a deprecation warning then.
+  test "application env", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(application_env_calls).
+    -export([
+      application/2, application_config/1, delete_env/3, erlang/4, erlang_config/1, get_all_env/1,
+      no_application/0, put_all_env/1, put_all_env/2, put_env/4, set_config/2, set_env/1, set_env/2
+    ]).
+
+    application(Value, Opts) ->
+      try
+        [
+          'Elixir.Application':get_all_env(env_calls),
+          'Elixir.Application':delete_env(env_calls, a),
+          'Elixir.Application':put_env(env_calls, a, old),
+          'Elixir.Application':put_env(env_calls, a, Value),
+          'Elixir.Application':put_env(env_calls, b, Value, Opts),
+          'Elixir.Application':get_env(env_calls, a, default),
+          'Elixir.Application':get_env(env_calls, c, default),
+          'Elixir.Application':fetch_env(env_calls, b),
+          'Elixir.Application':fetch_env(env_calls, c),
+          lists:sort('Elixir.Application':get_all_env(env_calls)),
+          'Elixir.Application':get_all_env(env_calls_empty),
+          'Elixir.Application':delete_env(env_calls, a),
+          'Elixir.Application':get_all_env(env_calls),
+          'Elixir.Application':delete_env(env_calls, b, Opts),
+          'Elixir.Application':fetch_env(env_calls, b),
+          'Elixir.Application':get_all_env(env_calls)
+        ]
+      after
+        clean_up(env_calls)
+      end.
+
+    application_config(no_opts) ->
+      with_config(fun() -> 'Elixir.Application':put_all_env(config()) end);
+    application_config(Opts) ->
+      with_config(fun() -> 'Elixir.Application':put_all_env(config(), Opts) end).
+
+    clean_up(App) ->
+      [application:unset_env(App, Key, [{persistent, true}])
+        || {Key, _Value} <- application:get_all_env(App)].
+
+    config() ->
+      [{env_calls, [{a, 1}, {b, [{c, 2}]}]}, {env_calls_other, [{a, 3}]}, {env_calls_empty, []}].
+
+    delete_env(App, Key, Opts) -> 'Elixir.Application':delete_env(App, Key, Opts).
+
+    erlang(App, Key, Value, Opts) ->
+      try
+        [
+          application:unset_env(App, Key),
+          application:set_env(App, Key, old),
+          application:set_env(App, Key, Value),
+          application:get_env(App, Key),
+          application:get_all_env(App),
+          application:unset_env(App, Key),
+          application:get_env(App, Key),
+          application:set_env(App, Key, Value, Opts),
+          application:get_env(App, Key, default),
+          application:unset_env(App, Key, Opts),
+          application:get_env(App, Key, default),
+          application:get_all_env(App)
+        ]
+      after
+        clean_up(App)
+      end.
+
+    erlang_config(no_opts) -> with_config(fun() -> application:set_env(config()) end);
+    erlang_config(Opts) -> with_config(fun() -> application:set_env(config(), Opts) end).
+
+    get_all_env(App) -> 'Elixir.Application':get_all_env(App).
+
+    no_application() ->
+      [
+        application:get_env(a),
+        application:get_all_env(),
+        application:get_application(),
+        application:get_key(vsn),
+        application:get_all_key()
+      ].
+
+    put_all_env(Config) -> 'Elixir.Application':put_all_env(Config).
+
+    put_all_env(Config, Opts) -> 'Elixir.Application':put_all_env(Config, Opts).
+
+    put_env(App, Key, Value, Opts) -> 'Elixir.Application':put_env(App, Key, Value, Opts).
+
+    set_config(Config, Opts) -> application_controller:set_env(Config, Opts).
+
+    set_env(Config) -> application:set_env(Config).
+
+    set_env(Config, Opts) -> application:set_env(Config, Opts).
+
+    with_config(SetConfig) ->
+      Apps = [env_calls, env_calls_other, env_calls_empty],
+      try
+        application:set_env(env_calls, a, old),
+        application:set_env(env_calls, kept, 0),
+        [SetConfig() | [lists:sort(application:get_all_env(App)) || App <- Apps]]
+      after
+        [clean_up(App) || App <- Apps]
+      end.
+    """
+
+    opts_values = [
+      [],
+      [persistent: true],
+      [timeout: 1000],
+      [timeout: :infinity],
+      [persistent: true, timeout: 1000]
+    ]
+
+    app = :env_calls
+
+    # Configs the checks refuse. With the :abc one of set_config below, they cover every message of
+    # theirs. The ones with several mistakes show the order of the checks.
+    bad_configs = [
+      [{app, a: 1}, {app, b: 2}],
+      [{app, [:a]}, {app, b: 2}],
+      [{app, [:a]}, {:env_calls_other, 1}],
+      [{app, a: 1}, {:env_calls_other, 1}],
+      [{app, a: 1} | :abc],
+      [{1.5, a: 1}],
+      [{{:a, 1}, a: 1}],
+      [{1.5, 1}],
+      [{app, 1}],
+      [{app, 1} | :abc],
+      [{:"a b", 1}],
+      [{:"é ż", [{:"a b", 1}, {:"a b", 2}]}],
+      [{app, [{:a, 1}, {:b, 2}, {:a, 3}]}],
+      [{app, [{:a, 1}, {:a, 2} | :abc]}],
+      [{app, [{:a, 1} | :abc]}],
+      [{app, [{:a, 1}, {1.5, 1}]}],
+      [{app, [{%{a: [1, -2]}, 1}]}],
+      [{app, [:a]}],
+      [{app, [:a | :abc]}],
+      [{app, [{:a, 1, 2}]}],
+      [{app, [[]]}],
+      [:abc],
+      [:"é ż"],
+      [{:a, 1}],
+      [{app, [], 1}],
+      [kernel: [distributed: :abc]],
+      [kernel: [distributed: [:abc]]],
+      [kernel: [distributed: [{:a, 1}]]],
+      [kernel: [distributed: [{"a", []}]]],
+      [kernel: [distributed: [{:a, 1.5, []}]]],
+      [kernel: [distributed: [{:a, :abc, []}]]],
+      [kernel: [distributed: [{:a, 1, :b}]]],
+      [kernel: [distributed: [{:a, 1, [], 2}]]],
+      [kernel: [distributed: [{:a, []} | :abc]]],
+      [kernel: [{:distributed, [{:a, []}, {:b, 1, [:c]}, {:d, :infinity, []}]}, :abc]]
+    ]
+
+    # Configs whose wrong term the client prints in another way than the BEAM, with the client's text.
+    other_text_configs = [
+      {[{"app", a: 1}], "application: <<97,112,112>>; application name must be an atom"},
+      {[{~c"app", a: 1}], "application: [97,112,112]; application name must be an atom"},
+      {[{"app", 1}], "application: <<97,112,112>>; parameters must be a list"},
+      {[{app, [{"a", 1}]}], "application: env_calls; invalid parameter name: <<97>>"},
+      {[{app, [~c"a"]}], "application: env_calls; invalid parameter: [97]"},
+      {["app"], "invalid application config: <<97,112,112>>"},
+      {[Enum.to_list(1..40)], "invalid application config: [#{Enum.join(1..40, ",")}]"}
+    ]
+
+    put_calls =
+      for opts <- opts_values, value <- [1, nil, %{a: [~c"b", "c"]}] do
+        {:application, [value, opts]}
+      end
+
+    erlang_calls =
+      for {app, key} <- [{app, :a}, {"env_calls", "a"}, {{app, 1}, [1.5]}],
+          opts <- opts_values ++ [1000, :infinity] do
+        {:erlang, [app, key, "value", opts]}
+      end
+
+    config_calls =
+      for name <- [:application_config, :erlang_config], opts <- [:no_opts | opts_values] do
+        {name, [opts]}
+      end
+
+    bad_config_calls =
+      Enum.flat_map(bad_configs, fn config ->
+        [
+          put_all_env: [config],
+          put_all_env: [config, []],
+          set_env: [config],
+          set_env: [config, []]
+        ]
+      end)
+
+    other_text_calls = for {config, _text} <- other_text_configs, do: {:set_config, [config, []]}
+
+    beam_results =
+      for {config, text} <- other_text_configs, into: %{} do
+        {{:set_config, [config, []]}, {:ok, {:error, String.to_charlist(text)}}}
+      end
+
+    calls =
+      put_calls ++
+        erlang_calls ++
+        config_calls ++
+        bad_config_calls ++
+        other_text_calls ++
+        [
+          no_application: [],
+          delete_env: ["app", :a, []],
+          delete_env: [app, :a, :abc],
+          get_all_env: ["app"],
+          put_all_env: [[]],
+          put_all_env: [:abc],
+          put_all_env: [[], :abc],
+          put_env: ["app", :a, 1, []],
+          put_env: [app, :a, 1, :abc],
+          set_config: [:abc, []],
+          set_config: [[{app, :abc}], []],
+          set_env: [:abc],
+          set_env: [[], :abc]
+        ]
+
+    otp_opts =
+      BytecodeRunner.otp_module_opts([
+        :application,
+        :application_controller,
+        :epp,
+        :erl_features,
+        :erl_scan,
+        :erlang,
+        :io_lib,
+        :io_lib_format,
+        :io_lib_pretty,
+        :lists,
+        :maps,
+        :proplists,
+        :string,
+        :unicode,
+        :unicode_util
+      ])
+
+    {Application, binary, _path} = :code.get_object_code(Application)
+
+    opts =
+      otp_opts
+      |> Keyword.update!(:other_modules, &[binary | &1])
+      |> Keyword.put(:beam_results, beam_results)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, opts)
   end
 
   test ":elixir_aliases", %{tmp_dir: tmp_dir} do

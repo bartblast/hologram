@@ -30,8 +30,8 @@ const COLOR_BUTTON_ACTIVE = "#8b5cf6";
 
 const COLOR_TEXT = "#c2bbd3";
 
-// The overlay live reload shows a compilation error in (see LiveReload), which stays above the
-// notice, since the dev database can't be brought in step before the code compiles.
+// The overlay live reload shows a compilation error in (see DevTools.showErrorOverlay()), which
+// stays above the notice, since the dev database can't be brought in step before the code compiles.
 const COMPILATION_ERROR_OVERLAY_ID = "hologram-live-reload-error-overlay";
 
 const DONE_TEXT = "Done. The draft is updated and applied to the dev database.";

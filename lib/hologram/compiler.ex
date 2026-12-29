@@ -139,10 +139,10 @@ defmodule Hologram.Compiler do
   # the js dir, its class, the handle the runtime reads it through, the class that owns the handle,
   # the Elixir modules whose manually ported functions it defines and the struct types it builds
   # itself (see @runtime_struct_modules). The handle is a public static of its owner, null when the
-  # module is not shipped: the runtime calls the data layer's through `?.` and gets the scheduler's
-  # from Interpreter.scheduler(), which throws when it is null. The bundler only follows imports, so
-  # a module no other runtime module imports is left out of a bundle whose entry file does not import
-  # it either.
+  # module is not shipped: the runtime calls the data layer's and the dev tools' through `?.` and gets
+  # the scheduler's from Interpreter.scheduler(), which throws when it is null. The bundler only
+  # follows imports, so a module no other runtime module imports is left out of a bundle whose entry
+  # file does not import it either.
   @optional_runtime_subsystems [
     data_layer: %{
       class: "DataLayer",
@@ -168,6 +168,14 @@ defmodule Hologram.Compiler do
         Hologram.WriteError,
         Time
       ]
+    },
+    dev_tools: %{
+      class: "DevTools",
+      file: "dev_tools.mjs",
+      handle: "devTools",
+      owner: "Hologram",
+      ported_modules: [],
+      struct_modules: []
     },
     scheduler: %{
       class: "Scheduler",
@@ -1975,19 +1983,16 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the client config the runtime bundle sets as `globalThis.Hologram.config`: whether the
   error overlay is on, the default of inspect's `:limit` option, which depends on the Elixir
-  version, whether live reload is on (it runs in dev only, and in test, so that the feature tests can
-  drive it, as the SSE stream's live reload subscription does), the most bytes the JSON of an
-  action's writes may take (see `Hologram.max_write_batch_size/0`), and whether client stack traces
-  are on. `liveReload` lets the client load a page afresh when it holds that page's code in an older
-  version (see live_reload.mjs). The runtime bundle carries it as written here, so the compile task
-  keeps a runtime bundle only while this is what it was built with.
+  version, whether live reload is on (see `live_reload?/0`), the most bytes the JSON of an action's
+  writes may take (see `Hologram.max_write_batch_size/0`), and whether client stack traces are on.
+  `liveReload` lets the client load a page afresh when it holds that page's code in an older version
+  (see live_reload.mjs). The runtime bundle carries it as written here, so the compile task keeps a
+  runtime bundle only while this is what it was built with.
   """
   @spec client_config() :: String.t()
   def client_config do
-    live_reload? = Hologram.env() in [:dev, :test]
-
     "{errorOverlay: #{Hologram.client_error_overlay?()}, " <>
-      "inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: #{live_reload?}, " <>
+      "inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: #{live_reload?()}, " <>
       "maxBatchSize: #{Hologram.max_write_batch_size()}, " <>
       "stacktraces: #{Hologram.client_stacktraces?()}}"
   end
@@ -3155,6 +3160,13 @@ defmodule Hologram.Compiler do
     |> Enum.uniq()
     |> Enum.sort()
   end
+
+  @doc """
+  Tells whether live reload is on in the bundles this build makes. It runs in dev only, and in test,
+  so that the feature tests can drive it, as the SSE stream's live reload subscription does.
+  """
+  @spec live_reload?() :: boolean
+  def live_reload?, do: Hologram.env() in [:dev, :test]
 
   @doc """
   Tells whether the given MFAs look up atoms by name, as `String.to_existing_atom/1` does. All such

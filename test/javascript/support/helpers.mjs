@@ -12,6 +12,7 @@ import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import ComponentRegistry from "../../../assets/js/component_registry.mjs";
 import Config from "../../../assets/js/config.mjs";
 import DataLayer from "../../../assets/js/data_layer.mjs";
+import DevTools from "../../../assets/js/dev_tools.mjs";
 import Elixir_Hologram_Query_Stage from "../../../assets/js/elixir/hologram/query/stage.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -1055,6 +1056,11 @@ export function runInProcess(callable) {
 // Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.
 export function setDataLayer() {
   Hologram.dataLayer = DataLayer;
+}
+
+// Hands the dev tools to the runtime, as the runtime entry file of a build that ships them does.
+export function setDevTools() {
+  Hologram.devTools = DevTools;
 }
 
 // What the snapshot of the given entry is kept under when its page is under the address bar's URL.

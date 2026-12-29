@@ -37,7 +37,7 @@ Benchee.run(
       js_dir: Path.join([Reflection.root_dir(), "assets", "js"]),
       module_info_plt: module_info_plt,
       module_metadata: Compiler.build_module_metadata(module_info_plt),
-      subsystems: [:data_layer],
+      subsystems: [:data_layer, :dev_tools],
       tmp_dir:
         Path.join([Reflection.tmp_dir(), "benchmarks", "compiler", "create_runtime_entry_file_5"])
     ]

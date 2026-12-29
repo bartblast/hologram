@@ -555,7 +555,8 @@ defmodule Hologram.Component do
   def put_state(component, entries)
 
   def put_state(component, entries) when is_list(entries) do
-    put_state(component, Enum.into(entries, %{}))
+    # Not Enum.into/2, which would add its code and the Collectable code to the pages.
+    put_state(component, :maps.from_list(entries))
   end
 
   def put_state(%{state: state} = component, entries) when is_map(entries) do

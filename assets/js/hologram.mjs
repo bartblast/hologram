@@ -31,6 +31,10 @@ export default class Hologram {
   // model and null for an app without one. Public because the entry file sets it.
   static dataLayer = null;
 
+  // The dev tools' class (see dev_tools.mjs), set by the runtime entry file of a build that ships
+  // them and null for one that doesn't. Public because the entry file sets it.
+  static devTools = null;
+
   // The snapshot of the history entry this document was loaded for, found while the runtime was
   // starting and handed by #setUp to the restore, which can still pass it over (see
   // BackForward.restoreStartSnapshot). Null when there is none, and once it is handed over.
