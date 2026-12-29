@@ -335,7 +335,6 @@ export default class RegexParser {
   #extended;
   #extendedMore = false;
   #groupCount = 0;
-  #groupNames = new Set();
   #groups = new Map();
   // Also true with a possessive repeat of a group, which PCRE2 makes atomic
   #hasAtomicGroup = false;
@@ -352,13 +351,18 @@ export default class RegexParser {
   #lookbehindPositions = new Map();
   // A name counts once for each number it has
   #namedGroupCount = 0;
-  #namedGroupNumbers = new Map();
+  // Each name's numbers in definition order, with the index of its first named group
+  #namedGroups = new Map();
   #nestingDepth = 0;
   #neverUtf;
   #newlineType;
   #noAutoCapture;
+  // The index of the first named group with each number
+  #numberIndexes = new Map();
   #optionBlockCount = 0;
   #position = 0;
+  // The [condition, word] pairs of the bare R and R<digits> conditions
+  #recursionWords = [];
   #references = new Map();
   #smallBackreferencePositions = new Map();
   #source;
@@ -368,6 +372,7 @@ export default class RegexParser {
   static parse(source, opts = {}) {
     const parser = new RegexParser(source, opts);
     const parsedAst = ERTS.regex.runSteps(parser.#parsePattern());
+    parser.#resolveRecursionWords();
     parser.#reportDeferredErrors(parsedAst);
 
     const settings = {
@@ -525,6 +530,34 @@ export default class RegexParser {
     }
 
     return {type: "posixClass", name: name, negated: negated};
+  }
+
+  // Builds the condition for the bare word R or R<digits>, which starts at the given
+  // position. It's a recursion test, unless the pattern has a group with that name
+  // (see #resolveRecursionWords()).
+  #buildRecursionWord(word, wordStart) {
+    const number = Number(word.slice(1));
+
+    // Like in PCRE2, zero stands for any recursion
+    const condition = {kind: "recursion", number: number || null, name: null};
+
+    this.#recursionWords.push([condition, word]);
+
+    if (number === 0) return condition;
+
+    let errorPosition = wordStart;
+
+    // PCRE2 reports a too big number at the digit that makes it too big
+    if (number > MAX_GROUP_NUMBER) {
+      let value = 0;
+
+      while (value <= MAX_GROUP_NUMBER) {
+        errorPosition++;
+        value = value * 10 + Number(this.#source[errorPosition]);
+      }
+    }
+
+    return this.#recordReference(condition, errorPosition);
   }
 
   #buildShorthand(letter) {
@@ -918,7 +951,7 @@ export default class RegexParser {
         if (kind === "define" || kind === "version") return 4;
 
         // A duplicated name takes two numbers instead of one
-        return this.#namedGroupNumbers.get(name)?.length > 1 ? 8 : 6;
+        return this.#namedGroups.get(name)?.numbers.length > 1 ? 8 : 6;
       }
 
       case "group":
@@ -975,7 +1008,7 @@ export default class RegexParser {
 
     return node.name === null
       ? node.number > this.#groupCount
-      : !this.#groupNames.has(node.name);
+      : !this.#namedGroups.has(node.name);
   }
 
   // In UTF mode PCRE2 extends subpattern name syntax beyond ASCII word chars
@@ -1235,8 +1268,8 @@ export default class RegexParser {
   }
 
   // Parses a (?|...) branch reset group, with the position at the |.
-  // Each top-level branch restarts group numbering from the same base, and
-  // duplicate names are allowed across branches, matching PCRE2 behavior.
+  // Each top-level branch restarts group numbering from the same base, matching
+  // PCRE2 behavior.
   *#parseBranchReset() {
     this.#position++;
     this.#openGroup();
@@ -1244,20 +1277,15 @@ export default class RegexParser {
     this.#hasBranchReset = true;
 
     const baseGroupCount = this.#groupCount;
-    const outerNames = this.#groupNames;
-    const collectedNames = new Set(outerNames);
     const branches = [];
     let maxGroupCount = baseGroupCount;
 
     while (true) {
       this.#groupCount = baseGroupCount;
-      this.#groupNames = new Set(outerNames);
 
       branches.push(yield this.#parseConcatenation());
 
       if (this.#groupCount > maxGroupCount) maxGroupCount = this.#groupCount;
-
-      for (const name of this.#groupNames) collectedNames.add(name);
 
       if (this.#peek() !== "|") break;
 
@@ -1265,7 +1293,6 @@ export default class RegexParser {
     }
 
     this.#groupCount = maxGroupCount;
-    this.#groupNames = collectedNames;
     this.#requireGroupClose();
     this.#nestingDepth--;
 
@@ -1281,8 +1308,6 @@ export default class RegexParser {
     // Groups are numbered by opening parenthesis order
     const number = ++this.#groupCount;
     const start = this.#position;
-
-    if (name !== null) this.#recordNamedGroup(name, number);
 
     const content = yield this.#parseDelimitedContent();
 
@@ -1668,19 +1693,7 @@ export default class RegexParser {
 
     if (word === "DEFINE") return {kind: "define"};
 
-    if (/^R\d*$/.test(word)) {
-      const recursionNumber = Number(word.slice(1));
-
-      // Like in PCRE2, zero stands for any recursion
-      if (recursionNumber === 0) {
-        return {kind: "recursion", number: null, name: null};
-      }
-
-      return this.#recordReference(
-        {kind: "recursion", number: recursionNumber, name: null},
-        wordStart,
-      );
-    }
+    if (/^R\d*$/.test(word)) return this.#buildRecursionWord(word, wordStart);
 
     return this.#recordReference(
       {kind: "group", number: null, name: word},
@@ -2246,14 +2259,7 @@ export default class RegexParser {
       );
     }
 
-    if (!this.#dupnames && this.#groupNames.has(name)) {
-      throw new RegexParseError(
-        "two named subpatterns have the same name (PCRE2_DUPNAMES not set)",
-        this.#position,
-      );
-    }
-
-    this.#groupNames.add(name);
+    this.#recordNamedGroup(name, this.#groupCount + 1);
 
     return yield this.#parseCapturingGroup(name);
   }
@@ -2790,14 +2796,18 @@ export default class RegexParser {
     );
   }
 
-  // Raises the first \K-in-lookaround or missing-reference error in source order,
-  // if there's one. PCRE2 reports the \K error at the end of the pattern.
+  // Raises the first \K-in-lookaround, missing-reference or too big recursion number
+  // error in source order, if there's one. PCRE2 reports the \K error at the end of
+  // the pattern.
   #raiseReferenceErrors() {
     let missingPosition = null;
+    let isTooBig = false;
 
     for (const [reference, {errorPosition}] of this.#references) {
       if (this.#isMissingReference(reference)) {
         missingPosition = errorPosition;
+        // The other too big numbers are refused as soon as they're read
+        isTooBig = reference.number > MAX_GROUP_NUMBER;
         break;
       }
     }
@@ -2809,6 +2819,13 @@ export default class RegexParser {
       throw new RegexParseError(
         "\\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)",
         this.#source.length,
+      );
+    }
+
+    if (isTooBig) {
+      throw new RegexParseError(
+        "subpattern number is too big",
+        missingPosition,
       );
     }
 
@@ -2831,14 +2848,45 @@ export default class RegexParser {
     );
   }
 
-  // Records the number of a named group. In a (?|...) a name can repeat with the
-  // number it already has, which PCRE2 doesn't count as another named group.
+  // Records a named group, with the position past the terminator of its name. In
+  // a (?|...) a name can repeat with the number it already has, which PCRE2 doesn't
+  // count as another named group. Like PCRE2, which looks for the first named group
+  // with the same name or number, it takes another name for a number when the name
+  // was there before the number.
   #recordNamedGroup(name, number) {
-    const numbers = this.#namedGroupNumbers.get(name);
+    const group = this.#namedGroups.get(name);
+    const numberIndex = this.#numberIndexes.get(number);
 
-    if (numbers === undefined) this.#namedGroupNumbers.set(name, [number]);
-    else if (numbers.includes(number)) return;
-    else numbers.push(number);
+    if (numberIndex < (group?.index ?? Infinity)) {
+      throw new RegexParseError(
+        "different names for subpatterns of the same number are not allowed",
+        this.#position,
+      );
+    }
+
+    if (group === undefined) {
+      this.#namedGroups.set(name, {
+        index: this.#namedGroupCount,
+        numbers: [number],
+      });
+    } else {
+      if (group.numbers[0] === number) return;
+
+      if (!this.#dupnames) {
+        throw new RegexParseError(
+          "two named subpatterns have the same name (PCRE2_DUPNAMES not set)",
+          this.#position,
+        );
+      }
+
+      if (group.numbers.includes(number)) return;
+
+      group.numbers.push(number);
+    }
+
+    if (numberIndex === undefined) {
+      this.#numberIndexes.set(number, this.#namedGroupCount);
+    }
 
     this.#namedGroupCount++;
   }
@@ -2869,8 +2917,8 @@ export default class RegexParser {
 
   // Raises the checks PCRE2 runs only after the whole pattern has been
   // parsed: lookbehind length checks first, then the too complicated,
-  // \K-in-lookaround and missing-reference errors in source order, then too many
-  // branches in a conditional group.
+  // \K-in-lookaround, missing-reference and too big recursion number errors in
+  // source order, then too many branches in a conditional group.
   #reportDeferredErrors(ast) {
     if (this.#lookbehindPositions.size > 0) {
       ERTS.regex.runSteps(this.#checkLookbehinds(ast));
@@ -2936,16 +2984,16 @@ export default class RegexParser {
     let number = node.number;
 
     if (number === null) {
-      const numbers = this.#namedGroupNumbers.get(node.name);
+      const namedGroup = this.#namedGroups.get(node.name);
 
       // A missing name wins over the unlimited length
-      if (numbers === undefined) this.#raiseMissingGroup(errorPosition);
+      if (namedGroup === undefined) this.#raiseMissingGroup(errorPosition);
 
-      if (isBackreference && numbers.length > 1) {
+      if (isBackreference && namedGroup.numbers.length > 1) {
         this.#raiseUnlimitedLookbehind(position);
       }
 
-      number = numbers[0];
+      number = namedGroup.numbers[0];
     }
 
     if (number === 0 || (isBackreference && this.#hasBranchReset)) {
@@ -2964,6 +3012,19 @@ export default class RegexParser {
     }
 
     return group;
+  }
+
+  // Turns each R or R<digits> condition into a test of the group with that name, when
+  // the pattern has one. The group can come later, so that's known only after the
+  // whole pattern has been parsed.
+  #resolveRecursionWords() {
+    for (const [condition, word] of this.#recursionWords) {
+      if (this.#namedGroups.has(word)) {
+        condition.kind = "group";
+        condition.number = null;
+        condition.name = word;
+      }
+    }
   }
 
   #scanOptionLetters() {

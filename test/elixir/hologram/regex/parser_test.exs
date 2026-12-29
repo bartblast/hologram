@@ -1224,6 +1224,26 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("(?(R00)a|b)", []) == expected
     end
 
+    test "on a group named like a recursion" do
+      for word <- ["R", "R0", "R1", "R99999"] do
+        for {named, quoted} <- [
+              {"(?<#{word}>a)(?(#{word})b|c)", "(?<#{word}>a)(?(<#{word}>)b|c)"},
+              # The group can come later, and the condition can be nested
+              {"(?=(?(#{word})b|c)*)(?<#{word}>a)", "(?=(?(<#{word}>)b|c)*)(?<#{word}>a)"}
+            ] do
+          assert {:ok, _ast} = parse(named, [])
+          assert parse(named, []) == parse(quoted, [])
+        end
+      end
+    end
+
+    test "on a recursion when a group has another recursion's name" do
+      assert {:ok,
+              {:concatenation,
+               [_group_1, _group_2, {:conditional, {:recursion_condition, 1, nil}, _yes, nil}]}} =
+               parse("(?<R>a)(?<R01>b)(?(R1)c)", [])
+    end
+
     test "on a named recursion" do
       assert parse("(?<n>a(?(R&n)b))", []) ==
                {:ok,

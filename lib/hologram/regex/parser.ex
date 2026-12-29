@@ -33,6 +33,8 @@ defmodule Hologram.Regex.Parser do
               lookbehind_count: 0,
               newline: :lf,
               no_auto_capture: false,
+              recursion_names: [],
+              recursion_word?: false,
               ucp: false,
               unicode: false
 
@@ -46,6 +48,8 @@ defmodule Hologram.Regex.Parser do
             lookbehind_count: non_neg_integer,
             newline: :any | :anycrlf | :cr | :crlf | :lf | :nul,
             no_auto_capture: boolean,
+            recursion_names: [String.t()],
+            recursion_word?: boolean,
             ucp: boolean,
             unicode: boolean
           }
@@ -200,7 +204,10 @@ defmodule Hologram.Regex.Parser do
         unicode: unicode?
       }
 
-      {parsed_ast, end_state} = parse_pattern(chars, state)
+      {pattern_ast, end_state} = parse_pattern(chars, state)
+
+      # Comes before every pass, since none of them knows the {:recursion_word, word} condition
+      parsed_ast = put_recursion_conditions(pattern_ast, end_state)
 
       ast =
         if end_state.lookbehind_count > 0,
@@ -254,6 +261,12 @@ defmodule Hologram.Regex.Parser do
   defp put_minimum_length(ast, opts, torn_starts?, state) do
     if torn_starts? or state.has_reference,
       do: MinimumLength.put(ast, opts, %{torn_starts?: torn_starts?, unicode: state.unicode}),
+      else: ast
+  end
+
+  defp put_recursion_conditions(ast, state) do
+    if state.recursion_word?,
+      do: resolve_recursion_words(ast, state.recursion_names),
       else: ast
   end
 
@@ -472,7 +485,7 @@ defmodule Hologram.Regex.Parser do
     case try_parse_group_number(chars, state) do
       nil ->
         {word, rest} = parse_subpattern_name(chars, state, ?))
-        {build_word_condition(word), rest, state}
+        parse_word_condition(word, rest, state)
 
       {number, rest} ->
         {{:group_condition, number, nil}, require_group_close(rest), state}
@@ -920,7 +933,12 @@ defmodule Hologram.Regex.Parser do
   # Parses a named capturing group, with the chars at the name start.
   defp parse_named_group(chars, state, terminator) do
     {name, rest} = parse_subpattern_name(chars, state, terminator)
-    parse_capturing_group(rest, state, name)
+
+    # Only these can be the name that an R or R<digits> condition tests
+    names =
+      if recursion_word?(name), do: [name | state.recursion_names], else: state.recursion_names
+
+    parse_capturing_group(rest, %{state | recursion_names: names}, name)
   end
 
   defp parse_numbered_subroutine(chars, state) do
@@ -1082,6 +1100,17 @@ defmodule Hologram.Regex.Parser do
     do: finish_version_condition(rest, state, false)
 
   defp parse_version_condition(_chars, _state), do: unsupported()
+
+  # Parses the bare word of a condition: DEFINE, R with an optional number, or a group name, with the
+  # chars past it. R and R<digits> are a recursion test, unless the pattern has a group with that name,
+  # which can come later, so resolve_recursion_words/2 settles them.
+  defp parse_word_condition("DEFINE", chars, state), do: {{:define_condition}, chars, state}
+
+  defp parse_word_condition(word, chars, state) do
+    if recursion_word?(word),
+      do: {{:recursion_word, word}, chars, %{state | recursion_word?: true}},
+      else: {{:group_condition, nil, word}, chars, state}
+  end
 
   # Applies the parse-affecting inline option letters to the state. The i, m, s and U options only
   # affect matching and are handled by the engines from the tree.
@@ -1431,23 +1460,6 @@ defmodule Hologram.Regex.Parser do
     {:shorthand, String.downcase(<<letter>>), letter in ?A..?Z}
   end
 
-  # Builds the condition for a bare word: DEFINE, R with an optional number, or a group name. Like in
-  # PCRE2, a zero after the R stands for any recursion.
-  defp build_word_condition("DEFINE"), do: {:define_condition}
-
-  defp build_word_condition("R"), do: {:recursion_condition, nil, nil}
-
-  defp build_word_condition("R" <> digits = word) do
-    if digits =~ ~r/\A[0-9]+\z/ do
-      number = String.to_integer(digits)
-      {:recursion_condition, if(number > 0, do: number), nil}
-    else
-      {:group_condition, nil, word}
-    end
-  end
-
-  defp build_word_condition(word), do: {:group_condition, nil, word}
-
   # Builds a concatenation from items in reverse order, or the item itself when there's one.
   defp concatenation([item]), do: item
 
@@ -1477,10 +1489,37 @@ defmodule Hologram.Regex.Parser do
 
   defp octal_digit?(char), do: char in ?0..?7
 
+  defp recursion_word?(word), do: word =~ ~r/\AR[0-9]*\z/
+
   # Resolves a relative group number against the groups opened so far.
   defp relative_group_number(?-, offset, state), do: state.group_count + 1 - offset
 
   defp relative_group_number(?+, offset, state), do: state.group_count + offset
+
+  # Turns each {:recursion_word, word} condition in the given tree into a test of the group with that
+  # name, when the pattern has one, or into a recursion test.
+  defp resolve_recursion_words({:recursion_word, "R" <> digits = word}, names) do
+    if word in names do
+      {:group_condition, nil, word}
+    else
+      # Like in PCRE2, zero stands for any recursion
+      number = String.to_integer("0" <> digits)
+      {:recursion_condition, if(number > 0, do: number), nil}
+    end
+  end
+
+  defp resolve_recursion_words(node, names) when is_tuple(node) do
+    node
+    |> Tuple.to_list()
+    |> resolve_recursion_words(names)
+    |> List.to_tuple()
+  end
+
+  defp resolve_recursion_words(nodes, names) when is_list(nodes) do
+    Enum.map(nodes, &resolve_recursion_words(&1, names))
+  end
+
+  defp resolve_recursion_words(value, _names), do: value
 
   defp skip_spaces_and_tabs([char | rest]) when char in [?\s, ?\t], do: skip_spaces_and_tabs(rest)
 

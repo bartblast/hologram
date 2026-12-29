@@ -1028,6 +1028,39 @@ describe("RegexParser", () => {
           15,
         );
       });
+
+      it("raises on a name repeated or a number named twice, whichever PCRE2 finds first", () => {
+        const sameName =
+          "two named subpatterns have the same name (PCRE2_DUPNAMES not set)";
+
+        const sameNumber =
+          "different names for subpatterns of the same number are not allowed";
+
+        for (const [source, message, position, opts] of [
+          ["(?|(?<n>a)|(?<m>b))", sameNumber, 16],
+          ["(?|(?<n>a)|(?<m>b))", sameNumber, 16, {dupnames: true}],
+          ["(?|(?<n>a)|(b)(?<n>c))", sameName, 19],
+          ["(?|(?<n>a)(?<m>b)|(?<m>c)(?<n>d))", sameNumber, 23],
+          ["(?<n>a)(?|(?<m>b)|(?<n>c))", sameName, 23],
+          // The first number of the name counts, also when the pair is there already
+          ["(?J)(?|(?<n>a)(?<n>b)|(?-J)(x)(?<n>c))", sameName, 35],
+        ]) {
+          assertRegexParseError(source, message, position, opts);
+        }
+      });
+
+      it("allows another name for a number when the name comes first", () => {
+        for (const source of [
+          "(?<n>a)(?|(?<m>b)|(?<n>c))",
+          "(?<n>a)(?<m>b)(?|(?<n>c)|(?<m>d))",
+          "(?|(?<n>a)(?<m>b)|(?<n>x)(?<n>c))",
+          "(?|(?<n>a)(?<m>b)|(x)(?<n>c))",
+        ]) {
+          assert.doesNotThrow(() =>
+            RegexParser.parse(source, {dupnames: true}),
+          );
+        }
+      });
     });
 
     describe("character classes", () => {
@@ -2165,6 +2198,31 @@ describe("RegexParser", () => {
         assert.deepEqual(RegexParser.parse("(?(R00)a|b)"), expected);
       });
 
+      it("parses condition on a group named like a recursion", () => {
+        for (const word of ["R", "R0", "R1", "R99999"]) {
+          for (const [start, end] of [
+            [`(?<${word}>a)(?(`, ")b|c)"],
+            // The group can come later
+            ["(?=(?(", `)b|c)*)(?<${word}>a)`],
+          ]) {
+            assert.deepEqual(
+              RegexParser.parse(`${start}${word}${end}`),
+              RegexParser.parse(`${start}<${word}>${end}`),
+            );
+          }
+        }
+      });
+
+      it("parses recursion condition when a group has another recursion's name", () => {
+        const ast = RegexParser.parse("(?<R>a)(?<R01>b)(?(R1)c)");
+
+        assert.deepEqual(ast.items[2].condition, {
+          kind: "recursion",
+          number: 1,
+          name: null,
+        });
+      });
+
       it("parses named recursion condition", () => {
         assert.deepEqual(
           RegexParser.parse("(?<x>a)(?(R&x)b|c)"),
@@ -2511,6 +2569,28 @@ describe("RegexParser", () => {
           "reference to non-existent subpattern",
           3,
         );
+      });
+
+      it("raises on a too big recursion number in source order with other errors", () => {
+        const tooBig = "subpattern number is too big";
+
+        for (const [source, message, position] of [
+          ["(?(R65536)a)", tooBig, 8],
+          ["(?(R0065536)a)", tooBig, 10],
+          ["(?(R99999999999)a)", tooBig, 8],
+          ["(?(R65535)a)", "reference to non-existent subpattern", 3],
+          ["(?(R65536)a)(?=\\K)", tooBig, 8],
+          [
+            "(?=\\K)(?(R65536)a)",
+            "\\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)",
+            18,
+          ],
+          ["(?(2)b)(?(R65536)a)", "reference to non-existent subpattern", 2],
+          ["(?(R65536)a)(?(2)b)", tooBig, 8],
+          ["(?(R)a|b|c)(?(R65536)a)", tooBig, 19],
+        ]) {
+          assertRegexParseError(source, message, position);
+        }
       });
 
       it("raises on junk after condition number", () => {
@@ -2893,6 +2973,7 @@ describe("RegexParser", () => {
           ["capturing group", "", "(", 1179],
           ["conditional", "()", "(?(1)", 982],
           ["conditional on a duplicated name", "(?<n>)(?<n>)", "(?(<n>)", 737],
+          ["conditional on a duplicated name R", "(?<R>)(?<R>)", "(?(R)", 737],
           ["DEFINE conditional", "", "(?(DEFINE)", 1473],
           ["lookahead", "", "(?=", 1964],
           ["lookbehind", "", "(?<=", 1964],
