@@ -831,6 +831,19 @@ defmodule Hologram.WriteBatch.Translation do
     for {member, name} <- set_members(entry), member in logged, do: name
   end
 
+  # The fields the given rows of a batch have from the log, each with the label of its type. They're collected once
+  # a step, as going through the rows for each fill would take the square of the batch's size.
+  defp logged_types(_batch_rows, logged) when logged == %{}, do: MapSet.new()
+
+  defp logged_types(batch_rows, logged) do
+    for {{label, _id}, lives} <- batch_rows,
+        %{changes: changes} <- lives,
+        {_entry, key, _unreadable} <- changes,
+        field <- Map.get(logged, key, []),
+        into: MapSet.new(),
+        do: {label, field}
+  end
+
   defp sets_logged?(walked, write), do: logged_fields(walked, write) != []
 
   # What the write sets, as the walk keeps what it knows of each and by its name. The removal of a link sets
@@ -1872,6 +1885,7 @@ defmodule Hologram.WriteBatch.Translation do
       later: walked.later,
       log: walked.log,
       logged: before.logged,
+      logged_types: logged_types(batch_rows, before.logged),
       logs_elsewhere?: walked.logs_elsewhere?,
       mark?: true,
       model: pre_model,

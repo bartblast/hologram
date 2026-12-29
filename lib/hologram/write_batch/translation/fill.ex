@@ -129,11 +129,12 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # the key of the write holding them, those a fill made from what the log says, as the batch right before
   # the op spells them, and the kept_out ones, given the same way, are those the fills of the write may not
   # read: those of the batch's other writes when it goes without copies, and its own too when a value is
-  # checked for being made from the log. The mark? flag says whether one made is checked so. The write settles when
-  # it's an update of the batch's own whose own field is filled. The fields given as as_filled are those an
-  # earlier translation of the batch settled in its row, under their current names. The settled fields are,
-  # by the key of the write a fill gave them, those winning over the revision the row holds, and the
-  # unsettled ones those any other fill gave a value.
+  # checked for being made from the log. The logged_types are the logged fields again, each with the label
+  # of its type. The mark? flag says whether one made is checked so. The write settles when it's an update
+  # of the batch's own whose own field is filled. The fields given as as_filled are those an earlier
+  # translation of the batch settled in its row, under their current names. The settled fields are, by the
+  # key of the write a fill gave them, those winning over the revision the row holds, and the unsettled ones
+  # those any other fill gave a value.
   @type context :: %{
           actor_id: Entity.id() | nil,
           as_filled: list(String.t()),
@@ -146,6 +147,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
           later: list(History.step()),
           log: Past.log() | nil,
           logged: %{BatchRows.key() => MapSet.t(field)},
+          logged_types: MapSet.t({String.t(), field}),
           logs_elsewhere?: boolean,
           mark?: boolean,
           model: %{atom => any},
@@ -632,19 +634,13 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # Whether a write of the batch gives a row of the type the field with a value from the log.
   defp holds_logged?(%{logged: logged}, _entity_type, _field) when logged == %{}, do: false
 
-  defp holds_logged?(context, entity_type, field) do
+  defp holds_logged?(%{logged_types: logged_types}, entity_type, field) do
     label = Codec.encode_enum_value(entity_type)
-    fields = [field, {:links, field}, {:unchanged, field}]
 
-    Enum.any?(context.batch, fn {{type_label, _id}, lives} ->
-      type_label == label and Enum.any?(lives, &life_holds_logged?(&1, fields, context))
-    end)
-  end
-
-  defp life_holds_logged?(life, fields, context) do
-    Enum.any?(life.changes, fn {_entry, index, _unreadable} ->
-      Enum.any?(fields, &marked?(context.logged, index, &1))
-    end)
+    Enum.any?(
+      [field, {:links, field}, {:unchanged, field}],
+      &MapSet.member?(logged_types, {label, &1})
+    )
   end
 
   defp refilled({:ok, value, _read, _hidden?} = made, fill, %{settled: settled}, context)
