@@ -65,6 +65,16 @@ defmodule HologramCowboyTests.RegexEngineTest do
     |> refute_regex_compiler()
   end
 
+  feature "a regex from a command brings the data of its Unicode property", %{session: session} do
+    session
+    |> visit(PushedRegexPage)
+    |> refute_regex_engine()
+    |> click(css("#send_property"))
+    |> assert_text(css("#result"), "found 42")
+    |> assert_regex_engine()
+    |> refute_regex_compiler()
+  end
+
   @sessions 2
   feature "a regex from a broadcast runs on a page that makes none",
           %{sessions: [session_1, session_2]} do

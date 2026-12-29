@@ -25,8 +25,8 @@ defmodule Hologram.Conformance.Elixir.EnumTest do
 
   test "enum_test.exs", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:elixir, "enum_test"}, tmp_dir,
-      # Tests that sort by a module, like Enum.sort(dates, Date), call Date.compare/2 by a name known
-      # only at run time, which a page doesn't bundle on its own yet (#1288).
+      # Tests that sort by a module, like Enum.sort(dates, Date), call Date.compare/2, and a page
+      # doesn't bundle the compare/2 of a module that's only sorted by on its own yet (#3047).
       called: [Date],
       failing: @failing ++ from_elixir("1.20.0", @failing_since_1_20)
     )

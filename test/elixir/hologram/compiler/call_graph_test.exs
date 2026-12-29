@@ -529,7 +529,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   # pages and the broadcast callers) first, then the walk. Returns the call graph and the modules
   # the walk built.
   defp reach_cold(modules, roots, pausable_execution? \\ false) do
-    call_graph = %{reach_start(modules) | pausable_execution?: pausable_execution?}
+    call_graph = reach_start(modules, pausable_execution?)
     reach_build(call_graph, modules, roots)
 
     built_modules = build_reach(call_graph, &reach_build(call_graph, modules, &1))
@@ -624,7 +624,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   # The graph every module of the given ones builds, which the walk's graph must answer every
   # listing the same as.
   defp reach_full(modules, pausable_execution? \\ false) do
-    call_graph = %{reach_start(modules) | pausable_execution?: pausable_execution?}
+    call_graph = reach_start(modules, pausable_execution?)
     reach_build(call_graph, modules, Map.keys(modules))
     call_graph
   end
@@ -823,14 +823,19 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  # Starts an empty call graph for the given modules. It has an Erlang info PLT only when some of them
+  # Starts a call graph for the given modules that holds only the hand-kept edges and vertices, which the
+  # compile task adds before it walks the graph. It has an Erlang info PLT only when some of the modules
   # are Erlang modules, since with one the walks ask for every Erlang module they reach.
-  defp reach_start(modules) do
+  defp reach_start(modules, pausable_execution? \\ false) do
     module_info_plt = reach_module_info_plt(modules)
 
-    if Enum.all?(modules, fn {module, _definition} -> Reflection.alias?(module) end),
-      do: start(module_info_plt: module_info_plt),
-      else: start(erlang_info_plt: PLT.start(), module_info_plt: module_info_plt)
+    call_graph =
+      if Enum.all?(modules, fn {module, _definition} -> Reflection.alias?(module) end),
+        do: start(module_info_plt: module_info_plt),
+        else: start(erlang_info_plt: PLT.start(), module_info_plt: module_info_plt)
+
+    # Set before the edges are added, since some of them are only added with the setting on.
+    add_non_discoverable_edges(%{call_graph | pausable_execution?: pausable_execution?})
   end
 
   # A small app for the walk: a page whose template calls a protocol function and creates a TypeA
@@ -1918,6 +1923,23 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
+    test "adds edges from the DateTime functions that call the time zone database to the default one",
+         %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      assert has_edge?(
+               call_graph,
+               {DateTime, :from_naive, 3},
+               {Calendar.UTCOnlyTimeZoneDatabase, :time_zone_periods_from_wall_datetime, 2}
+             )
+
+      assert has_edge?(
+               call_graph,
+               {DateTime, :shift_zone_for_iso_days_utc, 5},
+               {Calendar.UTCOnlyTimeZoneDatabase, :time_zone_period_from_utc_iso_days, 2}
+             )
+    end
+
     test "adds an edge from each async ported Erlang function to the callback call vertex", %{
       empty_call_graph: call_graph
     } do
@@ -1992,6 +2014,50 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     graph = get_graph(call_graph)
     assert Digraph.vertices(graph) == [:vertex_3]
+  end
+
+  describe "beam_module_def/2" do
+    setup do
+      [ir_plt: PLT.start()]
+    end
+
+    test "gives the full IR", %{ir_plt: ir_plt} do
+      PLT.put(ir_plt, Module1, :full_ir)
+
+      assert beam_module_def(ir_plt, Module1) == :full_ir
+    end
+
+    test "gives the library IR built with the current client stacktraces setting", %{
+      ir_plt: ir_plt
+    } do
+      entry = {Hologram.client_stacktraces?(), :library_ir}
+      PLT.put(ir_plt, {:library_ir, Module1}, entry)
+
+      assert beam_module_def(ir_plt, Module1) == :library_ir
+    end
+
+    test "gives the full IR when there's library IR too", %{ir_plt: ir_plt} do
+      entry = {Hologram.client_stacktraces?(), :library_ir}
+
+      ir_plt
+      |> PLT.put(Module1, :full_ir)
+      |> PLT.put({:library_ir, Module1}, entry)
+
+      assert beam_module_def(ir_plt, Module1) == :full_ir
+    end
+
+    test "gives nil for library IR built with another client stacktraces setting", %{
+      ir_plt: ir_plt
+    } do
+      entry = {not Hologram.client_stacktraces?(), :library_ir}
+      PLT.put(ir_plt, {:library_ir, Module1}, entry)
+
+      assert beam_module_def(ir_plt, Module1) == nil
+    end
+
+    test "gives nil for a module with no IR", %{ir_plt: ir_plt} do
+      assert beam_module_def(ir_plt, Module1) == nil
+    end
   end
 
   describe "broadcast_caller_analysis/2" do
@@ -9631,10 +9697,15 @@ defmodule Hologram.Compiler.CallGraphTest do
     test "includes every entry except the manually ported Elixir functions", %{
       bundle_runtime_mfas: result
     } do
-      assert list_runtime_entry_mfas() -- result == [{IO, :warn, 1}, {Kernel, :inspect, 2}]
+      ported_mfas = [
+        {FunctionClauseError, :message, 1},
+        {IO, :warn, 1},
+        {Kernel, :inspect, 2},
+        {Macro, :inspect_atom, 3}
+      ]
 
-      assert {IO, :warn, 1} in manually_ported_elixir_mfas()
-      assert {Kernel, :inspect, 2} in manually_ported_elixir_mfas()
+      assert Enum.sort(list_runtime_entry_mfas() -- result) == ported_mfas
+      assert ported_mfas -- manually_ported_elixir_mfas() == []
     end
 
     # A port or the interpreter raises these by name, so no edge reaches the error modules and the
@@ -9647,6 +9718,67 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {Hologram.WriteBatchTooLargeError, :message, 1} in result
       assert {Hologram.MisuseError, :message, 1} in result
       assert {Hologram.WriteError, :message, 1} in result
+    end
+
+    # The port of ErlangError.normalize/2 builds the exceptions by name and reads the formatters from
+    # data, so no edge reaches them.
+    test "includes what the port of ErlangError.normalize/2 needs", %{
+      bundle_runtime_mfas: result
+    } do
+      error_modules = [
+        ArgumentError,
+        ArithmeticError,
+        BadArityError,
+        BadBooleanError,
+        BadFunctionError,
+        BadMapError,
+        CaseClauseError,
+        CondClauseError,
+        ErlangError,
+        FunctionClauseError,
+        KeyError,
+        MatchError,
+        SystemLimitError,
+        TryClauseError,
+        UndefinedFunctionError,
+        WithClauseError
+      ]
+
+      # Elixir 1.20 doesn't have it.
+      optional_error_modules = Enum.filter([BadStructError], &Code.ensure_loaded?/1)
+
+      error_mfas =
+        for module <- error_modules ++ optional_error_modules,
+            {function, arity} <- [__struct__: 0, __struct__: 1, exception: 1, message: 1] do
+          {module, function, arity}
+        end
+
+      # The one that is a port itself.
+      assert error_mfas -- result == [{FunctionClauseError, :message, 1}]
+
+      assert {:erl_erts_errors, :format_bs_fail, 2} in result
+      assert {:erl_erts_errors, :format_error, 2} in result
+      assert {:erl_kernel_errors, :format_error, 2} in result
+      assert {:erl_stdlib_errors, :format_error, 2} in result
+
+      assert {:lists, :keydelete, 3} in result
+      assert {:lists, :keyfind, 3} in result
+      assert {IO, :chardata_to_string, 1} in result
+      assert {String.Chars, :to_string, 1} in result
+
+      refute {ErlangError, :normalize, 2} in result
+    end
+
+    test "includes only what the port of Macro.inspect_atom/3 calls", %{
+      bundle_runtime_mfas: result
+    } do
+      assert {:erlang, :iolist_to_binary, 1} in result
+      assert {:lists, :keyfind, 3} in result
+
+      refute {Code.Identifier, :escape, 2} in result
+
+      # The compiled function of arity 2 only calls the port.
+      assert Enum.filter(result, &(elem(&1, 0) == Macro)) == [{Macro, :inspect_atom, 2}]
     end
 
     # The runtime names other exceptions too, so a blame/2 that a later Elixir adds to one of them
@@ -10120,6 +10252,23 @@ defmodule Hologram.Compiler.CallGraphTest do
                Enum.sort([Module10, Module11])
     end
 
+    test "leaves out a module with only library IR, whatever setting it was built with", %{
+      empty_call_graph: call_graph
+    } do
+      ir_plt =
+        PLT.start()
+        |> PLT.put({:library_ir, Module9}, {true, :library_ir})
+        |> PLT.put({:library_ir, Module10}, {false, :library_ir})
+
+      for module <- [Module9, Module10, Module11] do
+        build_module(call_graph, module)
+        add_edge(call_graph, {module, :fun_1, 0}, ReadersReport)
+      end
+
+      assert list_struct_dependents(call_graph, ir_plt, [ReadersReport], [ReadersReport]).callers ==
+               [Module11]
+    end
+
     test "returns a module whose IR calls an entity type's __struct__/1 and whose only edge is to the type",
          %{empty_call_graph: call_graph} do
       call_ir = fn type ->
@@ -10402,10 +10551,13 @@ defmodule Hologram.Compiler.CallGraphTest do
     result = manually_ported_elixir_mfas()
 
     assert is_list(result)
+    assert {ErlangError, :normalize, 2} in result
     assert {Kernel, :inspect, 1} in result
+    assert {Macro, :inspect_atom, 3} in result
     assert {String, :trim, 1} in result
 
     assert {FunctionClauseError, :blame, 2} in result
+    assert {Inspect.Algebra, :format, 2} in result
 
     assert {Hologram.Auth, :has_role?, 2} in result
     assert {Hologram.Auth, :has_role?, 3} in result
@@ -13835,6 +13987,45 @@ defmodule Hologram.Compiler.CallGraphTest do
              } = fun_def
     end
 
+    # Dynamic dispatch assumption: DateTime.from_naive/3 receives time_zone_database as a
+    # parameter (default Calendar.get_time_zone_database()) and its Calendar.ISO clause calls
+    # `time_zone_database.time_zone_periods_from_wall_datetime(naive_datetime, time_zone)`.
+    #
+    # Original source (Calendar.ISO clause):
+    #   def from_naive(%{calendar: Calendar.ISO} = naive_datetime, time_zone, time_zone_database) do
+    #     case time_zone_database.time_zone_periods_from_wall_datetime(naive_datetime, time_zone) do
+    #       {:ok, period} ->
+    #         {:ok, from_naive_with_period(naive_datetime, time_zone, period)}
+    #       ...
+    #     end
+    #   end
+    test "DateTime.from_naive/3 dynamically dispatches time_zone_database.time_zone_periods_from_wall_datetime/2",
+         %{ir_plt: ir_plt} do
+      assert [_utc_clause, iso_clause, _non_iso_clause] =
+               find_fun_defs(ir_plt, DateTime, :from_naive, 3)
+
+      assert %IR.FunctionDefinition{
+               clause: %IR.FunctionClause{
+                 params: [
+                   _naive_datetime,
+                   _time_zone,
+                   %IR.Variable{name: :time_zone_database}
+                 ],
+                 body: %IR.Block{
+                   expressions: [
+                     %IR.Case{
+                       condition: %IR.RemoteFunctionCall{
+                         module: %IR.Variable{name: :time_zone_database},
+                         function: :time_zone_periods_from_wall_datetime,
+                         args: [_naive_datetime_arg, _time_zone_arg]
+                       }
+                     }
+                   ]
+                 }
+               }
+             } = iso_clause
+    end
+
     # Dynamic dispatch assumption: DateTime.shift/3 extracts calendar from the struct and
     # calls `calendar.shift_naive_datetime(...)` (both clauses) and
     # `calendar.naive_datetime_to_iso_days(...)` (non-UTC clause).
@@ -14037,6 +14228,44 @@ defmodule Hologram.Compiler.CallGraphTest do
                          }
                          | _other_clauses
                        ]
+                     }
+                   ]
+                 }
+               }
+             } = fun_def
+    end
+
+    # Dynamic dispatch assumption: DateTime.shift_zone_for_iso_days_utc/5 (private) receives
+    # time_zone_db as a parameter and calls
+    # `time_zone_db.time_zone_period_from_utc_iso_days(iso_days_utc, time_zone)`.
+    #
+    # Original source:
+    #   defp shift_zone_for_iso_days_utc(iso_days_utc, calendar, precision, time_zone, time_zone_db) do
+    #     case time_zone_db.time_zone_period_from_utc_iso_days(iso_days_utc, time_zone) do
+    #       ...
+    #     end
+    #   end
+    test "DateTime.shift_zone_for_iso_days_utc/5 dynamically dispatches time_zone_db.time_zone_period_from_utc_iso_days/2",
+         %{ir_plt: ir_plt} do
+      assert [fun_def] = find_fun_defs(ir_plt, DateTime, :shift_zone_for_iso_days_utc, 5)
+
+      assert %IR.FunctionDefinition{
+               clause: %IR.FunctionClause{
+                 params: [
+                   _iso_days_utc,
+                   _calendar,
+                   _precision,
+                   _time_zone,
+                   %IR.Variable{name: :time_zone_db}
+                 ],
+                 body: %IR.Block{
+                   expressions: [
+                     %IR.Case{
+                       condition: %IR.RemoteFunctionCall{
+                         module: %IR.Variable{name: :time_zone_db},
+                         function: :time_zone_period_from_utc_iso_days,
+                         args: [_iso_days_utc_arg, _time_zone_arg]
+                       }
                      }
                    ]
                  }

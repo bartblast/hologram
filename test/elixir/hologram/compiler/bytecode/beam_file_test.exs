@@ -74,6 +74,61 @@ defmodule Hologram.Compiler.Bytecode.BeamFileTest do
       length(Y).
   """
 
+  describe "literals_with/2" do
+    @module_text """
+    -module(literals_with_fixture).
+    -export([f/0, g/0]).
+    f() -> {my_marker, [1, 2]}.
+    g() -> {other, "abc"}.
+    """
+
+    test "gives only the literals that hold the bytes" do
+      binary = compile_erlang(@module_text)
+
+      assert literals_with(binary, "my_marker") == [{:my_marker, [1, 2]}]
+      assert literals_with(binary, "no_such_marker") == []
+    end
+
+    test "takes a file path" do
+      path = :code.which(:re)
+
+      assert is_list(path)
+      assert literals_with(path, "no_such_marker") == []
+    end
+
+    test "reads compressed literals, and uncompressed ones" do
+      binary = compile_erlang(@module_text)
+      {:ok, {_module, [{~c"LitT", chunk}]}} = :beam_lib.chunks(binary, [~c"LitT"])
+
+      # Newer OTP versions write the table as it is, after a size of zero.
+      table =
+        case chunk do
+          <<0::32, table::binary>> -> table
+          <<_size::32, compressed::binary>> -> :zlib.uncompress(compressed)
+        end
+
+      for new_chunk <- [
+            <<0::32, table::binary>>,
+            <<byte_size(table)::32, :zlib.compress(table)::binary>>
+          ] do
+        {:ok, _module, chunks} = :beam_lib.all_chunks(binary)
+
+        {:ok, rebuilt} =
+          chunks
+          |> List.keyreplace(~c"LitT", 0, {~c"LitT", new_chunk})
+          |> :beam_lib.build_module()
+
+        assert literals_with(rebuilt, "my_marker") == [{:my_marker, [1, 2]}]
+      end
+    end
+
+    test "gives none for a module without literals" do
+      binary = compile_erlang("-module(no_literals_fixture). -export([f/0]). f() -> ok.")
+
+      assert literals_with(binary, "ok") == []
+    end
+  end
+
   describe "read/1" do
     setup do
       [beam_file: read(compile_erlang(@fixture))]

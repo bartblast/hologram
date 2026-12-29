@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.RelatedRulesTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.Auth
   alias Hologram.DB
@@ -16,11 +15,6 @@ defmodule HologramFeatureTests.RelatedRulesTest do
   # the browser answers can? from the server's verdict on each tool it was sent: through a
   # condition on the workshop, a delegation to its update rule, a role held on the bench's
   # workshop, or an any over the tool's permits.
-  #
-  # Other tables reference the user table, so every table truncates with it.
-  setup do
-    truncate_every_entity_table()
-  end
 
   # A second visit waits for the mount, so the assertion reads what the browser answered, not the
   # server's render. The tools it holds are asserted too, so a tool left out of the answer is one

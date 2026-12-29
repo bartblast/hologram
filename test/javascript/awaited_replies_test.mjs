@@ -132,6 +132,35 @@ describe("AwaitedReplies", () => {
     });
   });
 
+  describe("hasRecentBeforeunload()", () => {
+    let clock;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({toFake: ["performance"]});
+    });
+
+    afterEach(() => {
+      clock.restore();
+    });
+
+    it("is false when beforeunload never fired", () => {
+      assert.isFalse(AwaitedReplies.hasRecentBeforeunload());
+    });
+
+    it("is true up to 5 seconds after the last beforeunload", () => {
+      AwaitedReplies.noteBeforeunload();
+      clock.tick(3_000);
+      AwaitedReplies.noteBeforeunload();
+      clock.tick(5_000);
+
+      assert.isTrue(AwaitedReplies.hasRecentBeforeunload());
+
+      clock.tick(1);
+
+      assert.isFalse(AwaitedReplies.hasRecentBeforeunload());
+    });
+  });
+
   describe("isLive()", () => {
     it("is true for the list of an epoch", () => {
       assert.isTrue(AwaitedReplies.isLive(AwaitedReplies.list(3)));

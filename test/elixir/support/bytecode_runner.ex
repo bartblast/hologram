@@ -20,6 +20,7 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.JsCode
   alias Hologram.Compiler.PausableFunctions
+  alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.NativeRecord
   alias Hologram.Test.Differential
   alias Hologram.Test.MadeFun
@@ -70,13 +71,14 @@ defmodule Hologram.Test.BytecodeRunner do
   @type call :: {atom, [term | {:js, String.t()}]}
 
   # Compiled other modules: each one's JS with short names for what it uses from the runtime, those
-  # names, the atoms that only its function bodies name, and the functions the modules import or call
-  # without defining them.
+  # names, the atoms that only its function bodies name, the functions the modules import or call
+  # without defining them, and the JS that registers the field names of their struct types.
   @type prepared_other_modules :: %{
           body_atoms: [String.t()],
           imports: [mfa],
           js: [String.t()],
-          names: MapSet.t(SharedNames.name())
+          names: MapSet.t(SharedNames.name()),
+          struct_fields_js: String.t()
         }
 
   @type result :: {:ok, term} | {:error, atom, term}
@@ -238,8 +240,9 @@ defmodule Hologram.Test.BytecodeRunner do
     * `:prepared_other_modules` - what `prepare_other_modules/2` gives for the other modules and the
       run's `:families`, in place of `:other_modules`. Raises together with `:copy_mfas`,
       `:other_modules`, `:pausable`, `:ported` or `:stacktraces?` (default: none)
-    * `:ported` - `{module, function, arity}` functions of the other modules to leave out of their
-      compiled JS, so the runtime's hand ports of them run, as in a build (default: none)
+    * `:ported` - `{module, function, arity}` functions of the main module and the other modules to
+      leave out of their compiled JS, so the runtime's hand ports of them run, as in a build. The
+      ones of the main module count as given in `:skip` too (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:stacktraces` - whether client stacktraces are on, from before the modules' JS, as an app
       sets them (default: `false`)
@@ -373,6 +376,11 @@ defmodule Hologram.Test.BytecodeRunner do
   # It's in braces with the modules, since a run can hold the code of more than one pass.
   defp modules_js(beam_file, other_beam_files, made_fun?, opts, pausable) do
     families = Keyword.get(opts, :families, @families)
+    ported = Keyword.get(opts, :ported, [])
+
+    skip = MapSet.union(opts[:skip] || MapSet.new(), ported_functions(ported, beam_file))
+    opts = Keyword.put(opts, :skip, skip)
+
     made_fun_beam_files = if made_fun?, do: [made_fun_beam_file()], else: []
     beam_files = [beam_file | Enum.concat(made_fun_beam_files, other_beam_files)]
     pausable_mfas = pausable_mfas(pausable, beam_files, opts)
@@ -399,23 +407,33 @@ defmodule Hologram.Test.BytecodeRunner do
       |> Enum.concat([main_js])
       |> extract_shared_names()
 
-    {other_js, other_names, other_body_atoms} =
+    {other_js, other_names, other_body_atoms, other_struct_fields_js} =
       case opts[:prepared_other_modules] do
         nil ->
           {js, names} =
             other_beam_files
-            |> compile_other_modules(families, Keyword.get(opts, :ported, []), other_opts)
+            |> compile_other_modules(families, ported, other_opts)
             |> extract_shared_names()
 
-          {js, names, body_atoms(js, names)}
+          {js, names, body_atoms(js, names), struct_fields_js(other_beam_files)}
 
         prepared ->
-          {prepared.js, prepared.names, prepared.body_atoms}
+          {prepared.js, prepared.names, prepared.body_atoms, prepared.struct_fields_js}
       end
 
     js = declare_shared_names(own_js ++ other_js, MapSet.union(own_names, other_names))
 
-    "{\n#{register_atoms_js(body_atoms(own_js, own_names) ++ other_body_atoms)}\n#{js}\n}"
+    Enum.join(
+      [
+        "{",
+        register_atoms_js(body_atoms(own_js, own_names) ++ other_body_atoms),
+        struct_fields_js([beam_file]),
+        other_struct_fields_js,
+        js,
+        "}"
+      ],
+      "\n"
+    )
   end
 
   # The atoms that the function bodies of the modules name (see Hologram.Compiler.BodyAtoms). The
@@ -431,12 +449,25 @@ defmodule Hologram.Test.BytecodeRunner do
     "Type.registerAtoms([#{Enum.map_join(names, ", ", &JsCode.encode_as_string/1)}]);"
   end
 
+  # As a bundle registers them. A module that is only a binary, not loaded in the VM or on its code
+  # path, registers nothing, since the names are read from the loaded module.
+  defp struct_fields_js(beam_files) do
+    modules =
+      for beam_file <- beam_files,
+          Enum.any?(beam_file.functions, &(&1.name == :__struct__ and &1.arity == 0)),
+          do: beam_file.module
+
+    JsCode.encode_struct_fields_registration(modules)
+  end
+
   defp compile_other_modules(beam_files, families, ported, opts) do
     Enum.map(beam_files, fn beam_file ->
-      skip = for {module, name, arity} <- ported, module == beam_file.module, do: {name, arity}
-
-      Bytecode.compile(beam_file, families, [{:skip, MapSet.new(skip)} | opts])
+      Bytecode.compile(beam_file, families, [{:skip, ported_functions(ported, beam_file)} | opts])
     end)
+  end
+
+  defp ported_functions(ported, %BeamFile{module: module}) do
+    for {^module, name, arity} <- ported, into: MapSet.new(), do: {name, arity}
   end
 
   @doc """
@@ -453,7 +484,13 @@ defmodule Hologram.Test.BytecodeRunner do
       |> compile_other_modules(families, [], pausable_mfas: MapSet.new())
       |> extract_shared_names()
 
-    %{body_atoms: body_atoms(js, names), imports: imports(own_beam_files), js: js, names: names}
+    %{
+      body_atoms: body_atoms(js, names),
+      imports: imports(own_beam_files),
+      js: js,
+      names: names,
+      struct_fields_js: struct_fields_js(own_beam_files)
+    }
   end
 
   defp pausable_mfas(nil, _beam_files, _opts), do: MapSet.new()
@@ -548,6 +585,19 @@ defmodule Hologram.Test.BytecodeRunner do
           .map((frame) => Type.tuple([Type.atom(frame.function), Type.integer(frame.line)])),
       );
     });
+    """
+  end
+
+  @doc """
+  Returns the JS that registers the hand ports of Elixir functions, as the runtime does, for the
+  `:setup_js` option. Without it the runner has only the Erlang ports. The functions have to be left
+  out of the compiled modules with `:ported`.
+  """
+  @spec ported_functions_js() :: String.t()
+  def ported_functions_js do
+    """
+    const {default: PortedFunctions} = await import("#{import_url("assets/js/ported_functions.mjs")}");
+    PortedFunctions.define();
     """
   end
 
@@ -1071,6 +1121,7 @@ defmodule Hologram.Test.BytecodeRunner do
     defineRuntimeGlobals();
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
     ERTS.scheduler = Scheduler;
+    ERTS.unicodeLiterals = #{UnicodeLiterals.js()};
     globalThis.Hologram.config.stacktraces = #{stacktraces?};
 
     #{first_modules_js}

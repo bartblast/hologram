@@ -787,10 +787,52 @@ const Erlang_Re = {
       // character, which gives the position a fraction
       const isTorn = (index) => index % 1 !== 0;
 
+      // The text can't give a part of a character, or the bytes of a stand-in
+      const needsBytes = (capture) =>
+        hasStandIns || isTorn(capture.start) || isTorn(capture.end);
+
       const binaryBetween = (start, end) =>
         Bitstring.fromBytes(
-          subjectUtf8Bytes().slice(toByteOffset(start), toByteOffset(end)),
+          Bitstring.toBytes(subjectUtf8Binary()).slice(
+            toByteOffset(start),
+            toByteOffset(end),
+          ),
         );
+
+      const charsFromText = (text) =>
+        Type.list([...text].map((char) => Type.integer(char.codePointAt(0))));
+
+      // The server gives a list capture through :unicode.characters_to_list/1,
+      // which returns a tuple with the rest when the bytes aren't valid UTF-8:
+      // {:incomplete, chars, rest} when they only end too early, and
+      // {:error, chars, rest} otherwise.
+      const charsFromBinary = (binary) => {
+        const [firstRun] = Bitstring.toUtf8Runs(binary);
+        const validText = typeof firstRun === "string" ? firstRun : "";
+        const chars = charsFromText(validText);
+
+        const rest = Bitstring.toBytes(binary).slice(
+          Bitstring.calculateTextByteCount(validText),
+        );
+
+        if (rest.length === 0) return chars;
+
+        // The number of 1 bits a byte starts with is the length of the sequence it
+        // leads. This function of the server takes C0, C1 and F5 to F7 as lead bytes
+        // too, which Bitstring.getUtf8SequenceLength() doesn't.
+        const sequenceLength = Math.clz32(~(rest[0] << 24));
+
+        const isIncomplete =
+          sequenceLength <= 4 &&
+          rest.length < sequenceLength &&
+          rest.subarray(1).every((byte) => (byte & 0xc0) === 0x80);
+
+        return Type.tuple([
+          Type.atom(isIncomplete ? "incomplete" : "error"),
+          chars,
+          Bitstring.fromBytes(rest),
+        ]);
+      };
 
       const buildValue = (capture) => {
         // After \C a group can end before its own start, like in PCRE2. The server
@@ -806,14 +848,14 @@ const Erlang_Re = {
             raiseArgumentError();
           }
 
-          Interpreter.raiseMatchError(Type.bitstring(subjectText));
+          Interpreter.raiseMatchError(subjectUtf8Binary());
         }
 
         switch (captureType) {
           case "binary": {
             if (capture === null) return Type.bitstring("");
 
-            if (isTorn(capture.start) || isTorn(capture.end)) {
+            if (needsBytes(capture)) {
               return binaryBetween(capture.start, capture.end);
             }
 
@@ -863,7 +905,7 @@ const Erlang_Re = {
             // The server gives characters only with the unicode option, not
             // when a UTF verb alone turns unicode mode on
             if (entry.unicode && !entry.unicodeOption) {
-              const bytes = subjectUtf8Bytes().slice(
+              const bytes = Bitstring.toBytes(subjectUtf8Binary()).slice(
                 toByteOffset(capture.start),
                 toByteOffset(capture.end),
               );
@@ -871,31 +913,9 @@ const Erlang_Re = {
               return Type.list(Array.from(bytes, (byte) => Type.integer(byte)));
             }
 
-            // The server gives the list through
-            // :unicode.characters_to_list/1, which returns a tuple for a part
-            // of a character
-            if (isTorn(capture.start)) {
-              return Type.tuple([
-                Type.atom("error"),
-                Type.list(),
-                binaryBetween(capture.start, capture.end),
-              ]);
-            }
-
-            const end = Math.floor(capture.end);
-            const slice = subjectText.slice(capture.start, end);
-
-            const chars = Type.list(
-              [...slice].map((char) => Type.integer(char.codePointAt(0))),
-            );
-
-            return isTorn(capture.end)
-              ? Type.tuple([
-                  Type.atom("incomplete"),
-                  chars,
-                  binaryBetween(end, capture.end),
-                ])
-              : chars;
+            return needsBytes(capture)
+              ? charsFromBinary(binaryBetween(capture.start, capture.end))
+              : charsFromText(subjectText.slice(capture.start, capture.end));
           }
         }
       };
@@ -956,15 +976,17 @@ const Erlang_Re = {
       return offsetMapOfSubject;
     };
 
-    // The UTF-8 bytes of the subject in unicode mode, made on first use
-    let utf8BytesOfSubject = null;
+    // The binary that the server matches, made on first use when the subject is char data.
+    // It's not made from the text when there's a binary already, since a text with
+    // stand-ins doesn't give the bytes back.
+    let utf8BinaryOfSubject = null;
 
-    const subjectUtf8Bytes = () => {
-      utf8BytesOfSubject ??= Bitstring.toBytes(
-        Type.isBinary(subject) ? subject : Type.bitstring(subjectText),
-      );
+    const subjectUtf8Binary = () => {
+      utf8BinaryOfSubject ??=
+        subjectBinary ??
+        (Type.isBinary(subject) ? subject : Type.bitstring(subjectText));
 
-      return utf8BytesOfSubject;
+      return utf8BinaryOfSubject;
     };
 
     // --- Options ---
@@ -1040,10 +1062,13 @@ const Erlang_Re = {
 
     // --- Subject (validation phase) ---
 
-    // The subject is validated as iodata unless it is consumed as char data,
-    // which happens with the unicode option or a unicode compiled pattern
+    // The subject is iodata unless it is consumed as char data, which happens
+    // with the unicode option, given here or when the pattern was compiled.
+    // A UTF verb in the pattern doesn't count: the subject's bytes are then
+    // decoded as UTF-8.
     const byteModeSubject =
-      !acc.unicodeOption && !(registryEntry !== null && registryEntry.unicode);
+      !acc.unicodeOption &&
+      !(registryEntry !== null && registryEntry.unicodeOption);
 
     let subjectBinary = null;
     let subjectInvalid = false;
@@ -1135,13 +1160,36 @@ const Erlang_Re = {
 
     // --- Subject resolution ---
 
-    if (subjectText === null) {
-      if (entry.unicode) {
-        subjectText = subjectCharDataToText();
+    // Whether the text has stand-ins for bytes that aren't valid UTF-8
+    let hasStandIns = false;
 
-        if (subjectText === null) raiseArgumentError();
-      } else {
-        subjectText = ERTS.regex.textFromBinary(subjectBinary, false);
+    if (subjectText === null) {
+      const binary = byteModeSubject ? subjectBinary : subject;
+
+      // A global run doesn't look at the text of a subject that the offset is
+      // beyond, so the text doesn't have to be valid UTF-8
+      if (
+        isGlobal &&
+        offsetOption !== null &&
+        Type.isBinary(binary) &&
+        offsetOption > Bitstring.byteCount(binary)
+      ) {
+        return Type.atom("nomatch");
+      }
+
+      subjectText = byteModeSubject
+        ? ERTS.regex.textFromBinary(subjectBinary, entry.unicode)
+        : subjectCharDataToText();
+
+      if (subjectText === null) {
+        // With an offset the server doesn't check the whole subject, so bad bytes
+        // before the part it checks are fine. The wrapper checks all of it.
+        if (!offsetOption || !Type.isBinary(binary) || usesUnicodeWrapper()) {
+          raiseArgumentError();
+        }
+
+        subjectText = ERTS.regex.textWithStandIns(binary);
+        hasStandIns = true;
       }
     }
 
@@ -1150,6 +1198,18 @@ const Erlang_Re = {
     const startPosition = resolveStartPosition();
 
     if (startPosition === null) return Type.atom("nomatch");
+
+    // The server checks the subject only from where the first attempt can look back
+    // to, see RegexEngine.checkStart()
+    if (
+      hasStandIns &&
+      ERTS.regex.hasStandIn(
+        subjectText,
+        ERTS.regex.checkStart(entry.compiled, subjectText, startPosition),
+      )
+    ) {
+      raiseArgumentError();
+    }
 
     // The server looks at the elements of a capture list only when it runs the
     // match, which a global run doesn't do for an offset beyond the subject

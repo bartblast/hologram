@@ -7,12 +7,17 @@ import {
   resetNodeTable,
 } from "./support/helpers.mjs";
 
+import {buildRegexUnicode} from "./support/regex_unicode.mjs";
+import {UNICODE_LITERALS} from "./support/unicode_runs.mjs";
+
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
+
+ERTS.unicodeLiterals = UNICODE_LITERALS;
 
 describe("ERTS", () => {
   describe("INIT_PID", () => {
@@ -209,22 +214,37 @@ describe("ERTS", () => {
     });
   });
 
+  describe("graphemes", () => {
+    it("answers from the server's literals", () => {
+      assert.equal(ERTS.graphemes.start(0x2764), "x");
+      assert.equal(ERTS.graphemes.next("x", 0x200d), "y");
+      assert.isNull(ERTS.graphemes.next("x", 0x61));
+    });
+
+    it("is built once", () => {
+      assert.strictEqual(ERTS.graphemes, ERTS.graphemes);
+    });
+  });
+
   describe("isRegexCompilerLoaded()", () => {
-    let originalCompiler, originalEngine;
+    let originalCompiler, originalData, originalEngine;
 
     beforeEach(() => {
       originalCompiler = ERTS.regexCompiler;
+      originalData = ERTS.regexUnicode;
       originalEngine = ERTS.regex;
     });
 
     afterEach(() => {
       ERTS.regexCompiler = originalCompiler;
+      ERTS.regexUnicode = originalData;
       ERTS.regex = originalEngine;
     });
 
-    it("is true when a compiler and an engine were set", () => {
+    it("is true when a compiler, an engine and the Unicode data were set", () => {
       ERTS.regexCompiler = {};
       ERTS.regex = {};
+      ERTS.regexUnicode = {};
 
       assert.isTrue(ERTS.isRegexCompilerLoaded());
     });
@@ -238,6 +258,13 @@ describe("ERTS", () => {
     // The compiler's script can come before the engine's.
     it("is false when a compiler was set and no engine", () => {
       ERTS.regex = null;
+
+      assert.isFalse(ERTS.isRegexCompilerLoaded());
+    });
+
+    // The compiler's script can come before the one with the data.
+    it("is false when a compiler and an engine were set and no Unicode data", () => {
+      ERTS.regexUnicode = null;
 
       assert.isFalse(ERTS.isRegexCompilerLoaded());
     });
@@ -301,6 +328,68 @@ describe("ERTS", () => {
     });
   });
 
+  describe("regex Unicode data", () => {
+    const allData = ERTS.regexUnicode;
+
+    afterEach(() => {
+      ERTS.regexUnicode = allData;
+      ERTS.usedRegexUnicode = null;
+    });
+
+    describe("loadedRegexUnicode", () => {
+      it("gives the data of every property when both are loaded", () => {
+        ERTS.usedRegexUnicode = buildRegexUnicode();
+
+        assert.strictEqual(ERTS.loadedRegexUnicode, allData);
+      });
+
+      it("gives the data of the used properties when it's the only one", () => {
+        ERTS.regexUnicode = null;
+        ERTS.usedRegexUnicode = buildRegexUnicode();
+
+        assert.strictEqual(ERTS.loadedRegexUnicode, ERTS.usedRegexUnicode);
+      });
+
+      it("is null without any data", () => {
+        ERTS.regexUnicode = null;
+
+        assert.isNull(ERTS.loadedRegexUnicode);
+      });
+    });
+
+    describe("regexCharSet()", () => {
+      it("returns the characters from the loaded data", () => {
+        ERTS.regexUnicode = buildRegexUnicode([
+          [0x31, 0x31, ["L"]],
+          [0x62, 0x62, []],
+        ]);
+
+        assert.deepStrictEqual(ERTS.regexCharSet(["L"]), {
+          content: "\\p{L}\\u{31}",
+          removed: "\\u{62}",
+        });
+      });
+
+      it("raises without any data", () => {
+        ERTS.regexUnicode = null;
+
+        assert.throws(
+          () => ERTS.regexCharSet(["L", "Nd"]),
+          HologramRuntimeError,
+          "The Unicode data of \\p{L} is not loaded",
+        );
+      });
+
+      it("raises for the property the data doesn't have", () => {
+        assert.throws(
+          () => ERTS.regexCharSet(["L", "scx=Arab"]),
+          HologramRuntimeError,
+          "The Unicode data of \\p{scx=Arab} is not loaded",
+        );
+      });
+    });
+  });
+
   describe("registerModuleMetadata()", () => {
     afterEach(() => {
       ERTS.moduleMetadata = {};
@@ -331,6 +420,92 @@ describe("ERTS", () => {
         "Aaa.Bbb": {app: "my_app"},
         "Ccc.Ddd": {app: "my_app"},
       });
+    });
+  });
+
+  describe("registerStructFields()", () => {
+    afterEach(() => {
+      ERTS.structFields = {};
+    });
+
+    it("takes in the entries of a bundle", () => {
+      ERTS.registerStructFields({"Aaa.Bbb": ["b", "a"]});
+
+      assert.deepStrictEqual(ERTS.structFields, {"Aaa.Bbb": ["b", "a"]});
+    });
+
+    it("keeps the entries of the bundles registered before it", () => {
+      ERTS.registerStructFields({"Aaa.Bbb": ["b", "a"]});
+      ERTS.registerStructFields({"Ccc.Ddd": ["c"]});
+
+      assert.deepStrictEqual(ERTS.structFields, {
+        "Aaa.Bbb": ["b", "a"],
+        "Ccc.Ddd": ["c"],
+      });
+    });
+
+    it("replaces the entry of a type registered before", () => {
+      ERTS.registerStructFields({"Aaa.Bbb": ["b", "a"]});
+      ERTS.registerStructFields({"Aaa.Bbb": ["a", "b"]});
+
+      assert.deepStrictEqual(ERTS.structFields, {"Aaa.Bbb": ["a", "b"]});
+    });
+  });
+
+  describe("structFieldNames()", () => {
+    let originalEntityFieldNames;
+
+    beforeEach(() => {
+      originalEntityFieldNames = ERTS.entityFieldNames;
+      ERTS.entityFieldNames = null;
+    });
+
+    afterEach(() => {
+      ERTS.entityFieldNames = originalEntityFieldNames;
+      ERTS.structFields = {};
+    });
+
+    it("returns the registered names in their order", () => {
+      ERTS.registerStructFields({"Aaa.Bbb": ["b", "a"]});
+
+      assert.deepStrictEqual(ERTS.structFieldNames(Type.alias("Aaa.Bbb")), [
+        "b",
+        "a",
+      ]);
+    });
+
+    it("tells apart types that differ only in the Elixir prefix", () => {
+      ERTS.registerStructFields({":Aaa": ["b"], Aaa: ["a"]});
+
+      assert.deepStrictEqual(ERTS.structFieldNames(Type.atom("Aaa")), ["b"]);
+      assert.deepStrictEqual(ERTS.structFieldNames(Type.alias("Aaa")), ["a"]);
+    });
+
+    it("returns null for a type with no entry", () => {
+      assert.isNull(ERTS.structFieldNames(Type.alias("Aaa.Bbb")));
+    });
+
+    it("returns null for a type named like a property of every JS object", () => {
+      assert.isNull(ERTS.structFieldNames(Type.alias("toString")));
+    });
+
+    it("asks the data layer first", () => {
+      ERTS.registerStructFields({"Aaa.Bbb": ["b", "a"]});
+      ERTS.entityFieldNames = (name) => (name === "Aaa.Bbb" ? ["c"] : null);
+
+      assert.deepStrictEqual(ERTS.structFieldNames(Type.alias("Aaa.Bbb")), [
+        "c",
+      ]);
+    });
+
+    it("falls back to the registered names for a type the data layer doesn't know", () => {
+      ERTS.registerStructFields({"Aaa.Bbb": ["b", "a"]});
+      ERTS.entityFieldNames = () => null;
+
+      assert.deepStrictEqual(ERTS.structFieldNames(Type.alias("Aaa.Bbb")), [
+        "b",
+        "a",
+      ]);
     });
   });
 

@@ -3,12 +3,15 @@
 import Interpreter from "./interpreter.mjs";
 
 import ManuallyPortedElixirCode from "./elixir/code.mjs";
+import ManuallyPortedElixirErlangError from "./elixir/erlang_error.mjs";
 import ManuallyPortedElixirException from "./elixir/exception.mjs";
 import ManuallyPortedElixirFunctionClauseError from "./elixir/function_clause_error.mjs";
 import ManuallyPortedElixirHologramJS from "./elixir/hologram/js.mjs";
 import ManuallyPortedElixirHologramRouterHelpers from "./elixir/hologram/router/helpers.mjs";
 import ManuallyPortedElixirIO from "./elixir/io.mjs";
+import ManuallyPortedElixirInspectAlgebra from "./elixir/inspect/algebra.mjs";
 import ManuallyPortedElixirKernel from "./elixir/kernel.mjs";
+import ManuallyPortedElixirMacro from "./elixir/macro.mjs";
 import ManuallyPortedElixirProtocolUndefinedError from "./elixir/protocol/undefined_error.mjs";
 import ManuallyPortedElixirString from "./elixir/string.mjs";
 import ManuallyPortedElixirStringTokenizer from "./elixir/string/tokenizer.mjs";
@@ -24,6 +27,13 @@ export default class PortedFunctions {
       "ensure_compiled/1",
       "public",
       ManuallyPortedElixirCode["ensure_compiled/1"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "ErlangError",
+      "normalize/2",
+      "public",
+      ManuallyPortedElixirErlangError["normalize/2"],
     );
 
     Interpreter.defineManuallyPortedFunction(
@@ -174,6 +184,13 @@ export default class PortedFunctions {
     );
 
     Interpreter.defineManuallyPortedFunction(
+      "Inspect.Algebra",
+      "format/2",
+      "public",
+      ManuallyPortedElixirInspectAlgebra["format/2"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
       "Kernel",
       "inspect/1",
       "public",
@@ -185,6 +202,13 @@ export default class PortedFunctions {
       "inspect/2",
       "public",
       ManuallyPortedElixirKernel["inspect/2"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "Macro",
+      "inspect_atom/3",
+      "public",
+      ManuallyPortedElixirMacro["inspect_atom/3"],
     );
 
     Interpreter.defineManuallyPortedFunction(

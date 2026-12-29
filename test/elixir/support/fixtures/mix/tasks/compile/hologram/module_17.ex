@@ -1,4 +1,4 @@
-# A page whose action makes a regex pattern.
+# A page whose action makes a regex pattern with a Unicode property.
 defmodule Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module17 do
   use Hologram.Page
 
@@ -10,7 +10,7 @@ defmodule Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module17 do
 
   @impl Page
   def action(:my_action, params, component) do
-    put_state(component, :value, Regex.match?(~r/abc/, params.text))
+    put_state(component, :value, Regex.match?(~r/\p{Lu}/u, params.text))
   end
 
   @impl Page

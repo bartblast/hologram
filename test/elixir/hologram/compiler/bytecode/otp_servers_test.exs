@@ -294,7 +294,7 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
       assert crash_report ==
                "[error] GenServer :otp_servers_test_crash terminating\n" <>
                  "** (ArithmeticError) bad argument in arithmetic expression\n" <>
-                 "    :erlang.\"+\"(:my_state, 1)\n" <>
+                 "    :erlang.+(:my_state, 1)\n" <>
                  "Last message: {:\"$gen_cast\", :crash}\nState: :my_state"
 
       assert stop_report ==

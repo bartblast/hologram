@@ -525,8 +525,8 @@ defmodule Hologram.Reflection do
   def elixir_module?(_term), do: false
 
   @doc """
-  Like elixir_module?/1, but answered from the given IR PLT when it can be: the IR PLT holds IR
-  for exactly the Elixir modules the compiler knows, so a module it holds is an Elixir module and
+  Like elixir_module?/1, but answered from the given IR PLT when it can be: the IR PLT holds IR,
+  full or library IR, only for Elixir modules, so a module it holds is an Elixir module and
   its code path is not consulted. A term it does not hold (an Erlang module, an Elixir-named Erlang
   module, Kernel.SpecialForms, a name with no BEAM) is decided the elixir_module?/1 way. A nil PLT
   is the same as elixir_module?/1.
@@ -534,7 +534,9 @@ defmodule Hologram.Reflection do
   @spec elixir_module?(term, PLT.t() | nil) :: boolean
   def elixir_module?(term, nil), do: elixir_module?(term)
 
-  def elixir_module?(term, ir_plt), do: PLT.member?(ir_plt, term) or elixir_module?(term)
+  def elixir_module?(term, ir_plt) do
+    PLT.member?(ir_plt, term) or PLT.member?(ir_plt, {:library_ir, term}) or elixir_module?(term)
+  end
 
   @doc """
   Returns true if the given term is an entity type module (a module that has a "use Hologram.Entity" directive).

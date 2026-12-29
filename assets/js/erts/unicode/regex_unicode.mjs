@@ -2,131 +2,98 @@
 
 import UnicodeRuns from "./runs.mjs";
 
-// Answers which characters have a regex property (\p{...}) the way the server's PCRE2 does, from what
-// the browser knows and the literals Hologram.Compiler.UnicodeDifferences builds:
+// The last code point of plane 3. The planes after it have no characters that only some Unicode
+// versions assign.
+const PLANE_3_LAST = 0x3ffff;
+
+// Gives the characters that have a regex property (\p{...}) the way the server's PCRE2 does, from
+// what the browser knows and the literals Hologram.Compiler.UnicodeDifferences builds:
 //   - unassigned: the runs of the characters unassigned on the server (see UnicodeRuns).
 //   - regex:
-//     - names: the properties, separated by spaces.
-//     - runs: the characters a browser can get wrong, each with the indexes in names of all its
-//       properties on the server.
-//     - unassignedProperties: the properties of an unassigned character that isn't in runs, separated
+//     - listed: the runs of the characters a browser can get wrong.
+//     - groups: the properties, in two groups. The first one has the categories and the binary
+//       properties, the second one the scripts. Each has:
+//       - names: the properties, separated by spaces. A script stands for two properties: with n
+//         scripts, the one at index i is sc=... at index i and scx=... at index i + n.
+//       - runs: which of the properties each listed character has on the server. The runs cover the
+//         positions of the listed characters, counted from 0. The text of a run is a number text
+//         with the gap before each index, which is how many indexes it skips after the previous one.
+//     - bidi: the runs of all characters with their bidi class, like "AL". No browser knows the
+//       bidi classes.
+//     - unassignedProperties: the properties of an unassigned character that isn't listed, separated
 //       by spaces.
-//     - whole: by name, the runs of all the characters of each property no browser has. These
-//       properties aren't in names.
+//     - whole: by name, the runs of all the characters of each other property no browser has. These
+//       properties aren't in groups.
 //     - unassigned: when PCRE2 lacks more characters than the first literal has, the runs of those.
 //
-// An answer comes from the first of these that has one: the property's whole runs, the character's
-// run, the answer every unassigned character gets, the browser. A property the browser doesn't know
-// has no characters there.
-//
-// A property is named as in Hologram.Compiler.RegexUnicode.property_names/0, like "Lu", "sc=Grek" or
-// "scx=Grek". Any other name, or one the server doesn't know, raises an error.
+// A property is named as in parsed regexes, like "Lu", "sc=Grek", "scx=Grek" or "bidiAL". Any other
+// name, or one the server doesn't know, raises an error. Of the special properties only "Any" has data,
+// the others, like "Xan", don't.
 export default class RegexUnicode {
-  #browserRegexes = new Map();
-  #indexes;
-  // The runs of regex.runs, each with the Set of its properties' indexes.
-  #runs;
+  #charSets = new Map();
+  // The index of each property in its group, and the runs of the group with the Sets of indexes.
+  #entries = new Map();
+  #listed;
+  #newlyAssigned;
+  #regex;
   #unassigned;
   #unassignedProperties;
-  #whole = new Map();
 
   constructor({unassigned, regex}) {
-    this.#indexes = new Map(
-      $.#split(regex.names).map((name, index) => [name, index]),
+    const [properties, scripts] = regex.groups;
+    const scriptNames = $.#split(scripts.names);
+
+    this.#addEntries($.#split(properties.names), properties.runs);
+
+    this.#addEntries(
+      ["sc", "scx"].flatMap((prefix) =>
+        scriptNames.map((name) => `${prefix}=${name}`),
+      ),
+      scripts.runs,
     );
 
-    this.#runs = UnicodeRuns.decode(
-      regex.runs,
-      (text) => new Set(UnicodeRuns.codePoints(text, 0)),
-    );
+    this.#listed = $.#ranges(regex.listed);
+    this.#regex = regex;
 
     this.#unassigned = [unassigned, regex.unassigned]
       .filter((literal) => literal !== undefined)
-      .map((literal) => UnicodeRuns.decode(literal));
+      .flatMap((literal) => $.#ranges(literal))
+      .sort(([first1], [first2]) => first1 - first2);
 
     this.#unassignedProperties = new Set($.#split(regex.unassignedProperties));
-
-    for (const [property, literal] of Object.entries(regex.whole)) {
-      this.#whole.set(property, UnicodeRuns.decode(literal));
-    }
   }
 
-  // Returns how the property's characters on the server differ from the browser's:
-  //   - isInBrowser: whether to start from the browser's characters. If not, because the browser
-  //     doesn't know the property or it's a whole one, start from none.
-  //   - added, removed: the sorted ranges of the characters to add and to leave out, each as its
-  //     first and last code point.
-  //   - unassigned: whether to add the characters of unassignedRanges() or to leave them out.
-  // A character in added is added even when it's in unassignedRanges().
-  differences(property) {
-    this.#validate(property);
+  // Returns the characters that have any of the given properties, as two texts for the inside of a
+  // JS character class in a regex with the u flag:
+  //   - content: the properties the browser knows, and the characters it lacks.
+  //   - removed: the characters in content that have none of the properties on the server.
+  // Characters are there only when this browser gets them wrong.
+  charSet(properties) {
+    const key = properties.join(" ");
+    let charSet = this.#charSets.get(key);
 
-    const added = [];
-    const removed = [];
-    const whole = this.#whole.get(property);
-
-    if (whole) {
-      UnicodeRuns.each(whole, (first, last) => added.push([first, last]));
-    } else {
-      const index = this.#indexes.get(property);
-
-      UnicodeRuns.each(this.#runs, (first, last, indexes) => {
-        $.#addRange(indexes.has(index) ? added : removed, first, last);
-      });
+    if (charSet === undefined) {
+      charSet = this.#buildCharSet(properties);
+      this.#charSets.set(key, charSet);
     }
 
-    return {
-      isInBrowser: !whole && this.#browserRegex(property) !== null,
-      added,
-      removed,
-      unassigned: this.#unassignedProperties.has(property),
-    };
+    return charSet;
   }
 
-  // Tells whether the character has the property. Takes a code point in 0..0x10FFFF.
-  matches(property, codePoint) {
-    this.#validate(property);
-
-    const whole = this.#whole.get(property);
-
-    if (whole) {
-      return UnicodeRuns.find(whole, codePoint) !== undefined;
-    }
-
-    const indexes = UnicodeRuns.find(this.#runs, codePoint);
-
-    if (indexes !== undefined) {
-      return indexes.has(this.#indexes.get(property));
-    }
-
-    if (
-      this.#unassigned.some(
-        (runs) => UnicodeRuns.find(runs, codePoint) !== undefined,
-      )
-    ) {
-      return this.#unassignedProperties.has(property);
-    }
-
-    const regex = this.#browserRegex(property);
-
-    return regex !== null && regex.test(String.fromCodePoint(codePoint));
+  // Tells whether charSet() can take the property.
+  hasProperty(property) {
+    // The first check saves reading the runs again
+    return (
+      this.#charSets.has(property) ||
+      this.#entries.has(property) ||
+      this.#wholeRanges(property) !== null
+    );
   }
 
-  // Returns the sorted ranges of the unassigned characters that have no run of their own, which are
-  // the same for every property.
+  // Returns the sorted ranges of the unassigned characters that aren't listed, each as its first and
+  // last code point. All of them have the same properties.
   unassignedRanges() {
-    const ranges = [];
-
-    for (const runs of this.#unassigned) {
-      UnicodeRuns.each(runs, (first, last) => ranges.push([first, last]));
-    }
-
-    ranges.sort(([first1], [first2]) => first1 - first2);
-
-    const listed = [];
-    UnicodeRuns.each(this.#runs, (first, last) => listed.push([first, last]));
-
-    return $.#subtract(ranges, listed);
+    return $.#subtract(this.#unassigned, this.#listed);
   }
 
   // Adds a range after the others, joined with the last one when they touch.
@@ -138,6 +105,49 @@ export default class RegexUnicode {
     } else {
       ranges.push([first, last]);
     }
+  }
+
+  static #classContent(ranges) {
+    const escape = (codePoint) => `\\u{${codePoint.toString(16)}}`;
+
+    return ranges
+      .map(([first, last]) =>
+        first === last ? escape(first) : `${escape(first)}-${escape(last)}`,
+      )
+      .join("");
+  }
+
+  // Returns the Set of the indexes a text of a group's runs stands for.
+  static #indexes(text) {
+    let nextIndex = 0;
+
+    return new Set(
+      UnicodeRuns.numbers(text).map((gap) => {
+        const index = nextIndex + gap;
+        nextIndex = index + 1;
+
+        return index;
+      }),
+    );
+  }
+
+  static #isInBrowser(property) {
+    try {
+      RegExp(`\\p{${property}}`, "u");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  static #ranges(literal) {
+    const ranges = [];
+
+    UnicodeRuns.each(UnicodeRuns.decode(literal), (first, last) =>
+      ranges.push([first, last]),
+    );
+
+    return ranges;
   }
 
   static #split(text) {
@@ -173,28 +183,146 @@ export default class RegexUnicode {
     return result;
   }
 
-  // Returns the regex that matches a character with the property, or null when the browser doesn't
-  // know the property.
-  #browserRegex(property) {
-    let regex = this.#browserRegexes.get(property);
+  #addEntries(names, literal) {
+    const runs = UnicodeRuns.decodeCovering(literal, $.#indexes);
 
-    if (regex === undefined) {
-      try {
-        regex = new RegExp(`^\\p{${property}}`, "u");
-      } catch {
-        regex = null;
-      }
-
-      this.#browserRegexes.set(property, regex);
-    }
-
-    return regex;
+    names.forEach((name, index) => this.#entries.set(name, {index, runs}));
   }
 
-  #validate(property) {
-    if (!this.#indexes.has(property) && !this.#whole.has(property)) {
+  #buildCharSet(properties) {
+    const added = [];
+    const removed = [];
+
+    const whole = [];
+    const inBrowser = [];
+
+    // Which listed characters have any of the properties, by position.
+    const listedAnswers = [];
+
+    let isUnassignedInBrowser = false;
+    let isUnassignedOnServer = false;
+
+    for (const property of properties) {
+      const wholeRanges = this.#wholeRanges(property);
+
+      if (wholeRanges) {
+        whole.push(...wholeRanges);
+        continue;
+      }
+
+      const {index, runs} = this.#entry(property);
+      const isKnown = $.#isInBrowser(property);
+
+      UnicodeRuns.each(runs, (first, last, indexes) => {
+        if (indexes.has(index)) {
+          for (let position = first; position <= last; position++) {
+            listedAnswers[position] = true;
+          }
+        }
+      });
+
+      if (isKnown) {
+        inBrowser.push(`\\p{${property}}`);
+      }
+
+      if (this.#unassignedProperties.has(property)) {
+        isUnassignedOnServer = true;
+        isUnassignedInBrowser ||= isKnown;
+      }
+    }
+
+    const browserContent = inBrowser.join("");
+    const browserRegex = new RegExp(`[${browserContent}]`, "u");
+
+    const compare = (codePoint, isOnServer) => {
+      if (browserRegex.test(String.fromCodePoint(codePoint)) !== isOnServer) {
+        if (isOnServer) {
+          $.#addRange(added, codePoint, codePoint);
+        } else if (
+          !whole.some(
+            ([first, last]) => first <= codePoint && codePoint <= last,
+          )
+        ) {
+          $.#addRange(removed, codePoint, codePoint);
+        }
+      }
+    };
+
+    let position = 0;
+
+    for (const [first, last] of this.#listed) {
+      for (let codePoint = first; codePoint <= last; codePoint++) {
+        compare(codePoint, listedAnswers[position++] === true);
+      }
+    }
+
+    // A character unassigned in the browser too needs no comparison: when its properties differ, it's
+    // among the listed ones, at least for the browsers the list was built with.
+    if (isUnassignedOnServer && !isUnassignedInBrowser) {
+      added.push(...this.unassignedRanges());
+    } else {
+      for (const codePoint of this.#newlyAssignedCodePoints()) {
+        compare(codePoint, isUnassignedOnServer);
+      }
+    }
+
+    return {
+      content: browserContent + $.#classContent([...added, ...whole]),
+      removed: $.#classContent(removed),
+    };
+  }
+
+  #entry(property) {
+    const entry = this.#entries.get(property);
+
+    if (entry === undefined) {
       throw new Error(`unknown regex property: ${property}`);
     }
+
+    return entry;
+  }
+
+  // Returns the code points of unassignedRanges() that are assigned in the browser.
+  #newlyAssignedCodePoints() {
+    if (this.#newlyAssigned === undefined) {
+      this.#newlyAssigned = [];
+
+      for (const [first, last] of this.unassignedRanges()) {
+        for (
+          let codePoint = first;
+          codePoint <= Math.min(last, PLANE_3_LAST);
+          codePoint++
+        ) {
+          if (/\P{Cn}/u.test(String.fromCodePoint(codePoint))) {
+            this.#newlyAssigned.push(codePoint);
+          }
+        }
+      }
+    }
+
+    return this.#newlyAssigned;
+  }
+
+  // Returns the ranges of a property whose characters are all in the data, or null for another one.
+  #wholeRanges(property) {
+    if (Object.hasOwn(this.#regex.whole, property)) {
+      return $.#ranges(this.#regex.whole[property]);
+    }
+
+    const ranges = [];
+
+    if (property.startsWith("bidi")) {
+      UnicodeRuns.each(
+        UnicodeRuns.decodeCovering(this.#regex.bidi),
+        (first, last, bidiClass) => {
+          if (property === `bidi${bidiClass}`) {
+            ranges.push([first, last]);
+          }
+        },
+      );
+    }
+
+    return ranges.length === 0 ? null : ranges;
   }
 }
 

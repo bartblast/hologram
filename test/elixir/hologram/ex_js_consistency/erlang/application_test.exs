@@ -59,11 +59,41 @@ defmodule Hologram.ExJsConsistency.Erlang.ApplicationTest do
       assert :application.get_env(:hologram, :ex_js_consistency_get_env_2) == {:ok, nil}
     end
 
-    test "arguments that are not atoms" do
-      app = wrap_term("my_app")
-      key = wrap_term(1)
+    test "app is not an atom" do
+      app = wrap_term("elixir")
 
-      assert :application.get_env(app, key) == :undefined
+      assert :application.get_env(app, :time_zone_database) == :undefined
+    end
+
+    test "key is not an atom" do
+      key = wrap_term("time_zone_database")
+
+      assert :application.get_env(:elixir, key) == :undefined
+    end
+
+    test "default :ansi_syntax_colors of :elixir" do
+      assert :application.get_env(:elixir, :ansi_syntax_colors) ==
+               {:ok,
+                [
+                  atom: :cyan,
+                  binary: :default_color,
+                  boolean: :magenta,
+                  charlist: :yellow,
+                  list: :default_color,
+                  map: :default_color,
+                  nil: :magenta,
+                  number: :yellow,
+                  string: :green,
+                  tuple: :default_color,
+                  variable: :light_cyan,
+                  call: :default_color,
+                  operator: :default_color
+                ]}
+    end
+
+    test "default :time_zone_database of :elixir" do
+      assert :application.get_env(:elixir, :time_zone_database) ==
+               {:ok, Calendar.UTCOnlyTimeZoneDatabase}
     end
   end
 
@@ -97,6 +127,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ApplicationTest do
       key = wrap_term(1)
 
       assert :application.get_env(app, key, :my_default) == :my_default
+    end
+
+    test "default :time_zone_database of :elixir" do
+      assert :application.get_env(:elixir, :time_zone_database, :my_default) ==
+               Calendar.UTCOnlyTimeZoneDatabase
     end
   end
 

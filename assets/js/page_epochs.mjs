@@ -42,6 +42,13 @@ export default class PageEpochs {
     return epoch < $.latest() || $.deadEpochs.has(epoch);
   }
 
+  // Whether the page on screen is one a Back or Forward has left, while the page it goes to isn't
+  // there yet. A page that has just arrived and waits for its mount isn't one: the screen is ahead
+  // then.
+  static isPageOnScreenLeft() {
+    return $.registryEpoch > $.domEpoch;
+  }
+
   // Whether the page on screen is the one the registry answers for. It isn't from the moment a new
   // page arrives, or a history restore is decided on, until the two are level again. A navigation
   // still waiting for its page, as after a click on a link, leaves them level.

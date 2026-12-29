@@ -1,14 +1,11 @@
 defmodule HologramFeatureTests.UpdatedAtTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Journal
   alias HologramFeatureTests.UpdatedAtPage
 
   setup do
-    truncate_every_entity_table()
-
     journal_a = create_journal("a")
 
     # A coarse clock can give both rows the same created_at, and the order before any edit would then

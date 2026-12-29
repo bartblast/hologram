@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.SplitUpdateTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   require Hologram.Query
 
@@ -11,8 +10,6 @@ defmodule HologramFeatureTests.SplitUpdateTest do
   alias HologramFeatureTests.SplitUpdatePage
 
   setup do
-    truncate_every_entity_table()
-
     %{status: "open"}
     |> Docket.new()
     |> DB.create!()

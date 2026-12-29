@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.CatchupTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   import Hologram.DB.EntityOperations, only: [update: 3]
 
@@ -19,11 +18,6 @@ defmodule HologramFeatureTests.CatchupTest do
   # meanwhile reaches nothing this browser can hear, and the attach after it starts a returning
   # client's session, so what the browser holds afterwards can only have come through the
   # catch-up.
-  setup do
-    truncate_every_entity_table()
-
-    :ok
-  end
 
   defp away_while(session, change) do
     hold_attach(session, 2_000)

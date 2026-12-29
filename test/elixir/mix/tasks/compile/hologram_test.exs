@@ -19,8 +19,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Compiler.Digraph
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.LibraryIR
   alias Hologram.Compiler.Tracer
   alias Hologram.Compiler.UnicodeDifferences
+  alias Hologram.Component.Action
   alias Hologram.Entity
   alias Hologram.Entity.Derived.Validator, as: DerivedValidator
   alias Hologram.Entity.Metadata
@@ -519,6 +521,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   # The signature of the chunk with the runtime's atoms.
   @runtime_atoms_signature MapSet.new([:runtime_atoms])
+  @used_unicode_signature MapSet.new([:regex_used_unicode])
 
   # An implementation of String.Chars for a struct of the test build that no page and no runtime
   # function names, so that only the chunks reach it, and the struct.
@@ -583,6 +586,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
     receive do
       {:trace, _pid, :call, {IR, :for_module, [_module, _beam_source]}, module} ->
         collect_ir_builds([module | modules])
+
+      {:trace, _pid, :call, {LibraryIR, :build, [_module, _debug_info, _heads?]}, module} ->
+        collect_ir_builds([{:library_ir, module} | modules])
 
       {:list, from} ->
         send(from, {:ir_builds, Enum.reverse(modules)})
@@ -751,14 +757,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert_data_layer_pages_match_cold(opts)
   end
 
-  # The bytecode of the implementation the given source defines, with debug info, which code compiled
+  # The bytecode of the module the given source defines, with debug info, which code compiled
   # inside the test run carries only when asked for. The compiler warns about the redefinition.
-  defp compile_impl(source) do
+  defp compile_module(source) do
     debug_info? = Code.get_compiler_option(:debug_info)
     Code.put_compiler_option(:debug_info, true)
 
     try do
-      {[{_impl, bytecode}], _diagnostics} =
+      {[{_module, bytecode}], _diagnostics} =
         Code.with_diagnostics(fn -> Code.compile_string(source) end)
 
       bytecode
@@ -971,6 +977,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
     :code.delete(@erlang_module)
 
     File.write!(erlang_beam_path(), binary)
+  end
+
+  # Writes the BEAM file of the given struct type with the given fields and nothing else, loads it and
+  # reports it as compiled. Its own BEAM file has to be removed with remove_beam/1 before, which puts
+  # it back after the test.
+  defp write_struct_beam(type, beam_path, fields) do
+    source = "defmodule #{inspect(type)} do defstruct #{inspect(fields)} end"
+    File.write!(beam_path, compile_module(source))
+    reload_beam(type)
+    report_compiled(type)
   end
 
   # Recompiles Module12 in memory with another default of its server-only token, with the BEAM files
@@ -1187,13 +1203,22 @@ defmodule Mix.Tasks.Compile.HologramTest do
   #
   # The spec says the app depends on Hologram, as a real one that holds a model does: the entity
   # and role listings read only the applications that reach it.
-  # The modules whose IR was built while the given function ran, one entry per build, in call order.
+  # The modules whose IR was built while the given function ran, one entry per build, in call order. A
+  # build of library IR is listed as {:library_ir, module}, its key in the IR PLT, since a library
+  # component gets both: library IR for the call graph and full IR for the template checks.
   # The compile builds IR in tasks, so every process is traced, and the trace messages go to a
   # collector, since a process cannot trace itself to itself.
   defp list_ir_builds(fun) do
     collector = spawn_link(fn -> collect_ir_builds([]) end)
 
     :erlang.trace_pattern({IR, :for_module, 2}, [{[:"$1", :_], [], [{:message, :"$1"}]}], [])
+
+    :erlang.trace_pattern(
+      {LibraryIR, :build, 3},
+      [{[:"$1", :_, :_], [], [{:message, :"$1"}]}],
+      []
+    )
+
     :erlang.trace(:all, true, [:call, {:tracer, collector}])
 
     try do
@@ -1201,6 +1226,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     after
       :erlang.trace(:all, false, [:call])
       :erlang.trace_pattern({IR, :for_module, 2}, false, [])
+      :erlang.trace_pattern({LibraryIR, :build, 3}, false, [])
     end
 
     send(collector, {:list, self()})
@@ -2345,7 +2371,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     ir_modules =
       ir_plt
-      |> PLT.keys()
+      |> list_ir_modules()
       |> MapSet.new()
 
     reached_modules =
@@ -5681,7 +5707,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       start_cold(opts)
       run(opts)
 
-      ir_modules = PLT.keys(cache_state().ir_plt)
+      ir_modules = list_ir_modules(cache_state().ir_plt)
 
       assert Module1 in ir_modules
       assert Module2 in ir_modules
@@ -5719,7 +5745,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "a run with no changes builds no IR and loads no call graph", %{opts: opts} do
       run(opts)
 
-      counted_mfas = [{IR, :for_module, 2}, {CallGraph, :load, 2}]
+      Code.ensure_loaded!(IR)
+      Code.ensure_loaded!(LibraryIR)
+
+      counted_mfas = [{IR, :for_module, 2}, {LibraryIR, :build, 3}, {CallGraph, :load, 2}]
 
       # Call counts are kept per function for every process, so the run's tasks are counted too.
       Enum.each(counted_mfas, &:erlang.trace_pattern(&1, true, [:call_count]))
@@ -6139,8 +6168,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_edit(@unreached_module)
 
       Code.ensure_loaded!(IR)
+      Code.ensure_loaded!(LibraryIR)
 
-      count = count_calls({IR, :for_module, 2}, fn -> run(opts) end)
+      count = count_calls([{IR, :for_module, 2}, {LibraryIR, :build, 3}], fn -> run(opts) end)
 
       # The edit was seen: the digest read from the beam replaced the faked one.
       assert cache_state().module_infos[@unreached_module].digest != "edited"
@@ -6158,6 +6188,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_edit(ComponentModule54)
 
       Code.ensure_loaded!(IR)
+      Code.ensure_loaded!(LibraryIR)
       built_modules = list_ir_builds(fn -> run(opts) end)
 
       assert ComponentModule54 in built_modules
@@ -6171,6 +6202,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_edit(Entity2)
 
       Code.ensure_loaded!(IR)
+      Code.ensure_loaded!(LibraryIR)
       built_modules = list_ir_builds(fn -> run(opts) end)
 
       assert built_modules != []
@@ -6967,6 +6999,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fresh_build_dir_opts = Keyword.put(opts, :build_dir, setup_empty_build_dir())
 
       Code.ensure_loaded!(IR)
+      Code.ensure_loaded!(LibraryIR)
       built_modules = list_ir_builds(fn -> run(fresh_build_dir_opts) end)
 
       assert built_modules == Enum.uniq(built_modules)
@@ -7236,7 +7269,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "dumps the compile state with the bundles it built", %{opts: opts} do
       run(opts)
 
-      {6, compile_state} = load_compile_state_dump(opts)
+      {7, compile_state} = load_compile_state_dump(opts)
       state = cache_state()
 
       assert compile_state.pages == PLT.get_all(state.pages_plt)
@@ -7259,7 +7292,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
 
-      {6, compile_state} = load_compile_state_dump(opts)
+      {7, compile_state} = load_compile_state_dump(opts)
       assert compile_state.pending_pages == pending_pages
     end
 
@@ -7317,8 +7350,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_recompile()
 
       Code.ensure_loaded!(IR)
+      Code.ensure_loaded!(LibraryIR)
 
-      assert count_calls({IR, :for_module, 2}, fn -> run(opts) end) == 0
+      assert count_calls([{IR, :for_module, 2}, {LibraryIR, :build, 3}], fn -> run(opts) end) == 0
     end
 
     test "a new VM after a recompile that changed no module writes no dump", %{opts: opts} do
@@ -7477,7 +7511,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) ==
                @num_pages + 1 + num_chunk_bundles()
 
-      assert {6, _compile_state} = load_compile_state_dump(opts)
+      assert {7, _compile_state} = load_compile_state_dump(opts)
     end
 
     # Stands for a compile killed between the call graph dump and the module info dump: the graph
@@ -7585,7 +7619,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       %{js_input_paths: js_input_paths, pages_plt: pages_plt, runtime: runtime} = cache_state()
       {:ok, page_state} = PLT.get(pages_plt, Module3)
-      {6, compile_state} = load_compile_state_dump(opts)
+      {7, compile_state} = load_compile_state_dump(opts)
 
       fixture_paths =
         Enum.map(
@@ -8102,6 +8136,52 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_chunk_bundles(opts)
     end
 
+    test "rebundles the chunk of a struct type whose field order alone changed", %{opts: opts} do
+      type = @unnamed_struct_type
+      beam_path = :code.which(type)
+      remove_beam(type)
+
+      run_with_fields = fn fields ->
+        write_struct_beam(type, beam_path, fields)
+        run(opts)
+
+        assert [digest] = load_chunk_registry_items(opts)[{:type, type}]
+
+        opts[:static_dir]
+        |> Path.join("chunk-#{digest}.js")
+        |> File.read!()
+      end
+
+      registration = &~s/registerStructFields({"#{Reflection.module_name(type)}":#{&1}})/
+
+      assert run_with_fields.([:my_field, :a]) =~ registration.(~s/["my_field","a"]/)
+      assert run_with_fields.([:a, :my_field]) =~ registration.(~s/["a","my_field"]/)
+    end
+
+    test "rebundles the runtime when the field order alone of a struct type it defines changed",
+         %{opts: opts} do
+      run(opts)
+      assert {Action, :__struct__, 0} in cache_state().runtime.mfas
+
+      beam_path = :code.which(Action)
+      remove_beam(Action)
+
+      run_with_fields = fn fields ->
+        write_struct_beam(Action, beam_path, fields)
+        run(opts)
+
+        File.read!(cache_state().runtime.bundle_info.static_bundle_path)
+      end
+
+      registration = &~s/"Hologram.Component.Action":#{&1}/
+
+      assert run_with_fields.(target: nil, params: %{}, name: nil, delay: 0) =~
+               registration.(~s/["target","params","name","delay"]/)
+
+      assert run_with_fields.(name: nil, target: nil, delay: 0, params: %{}) =~
+               registration.(~s/["name","target","delay","params"]/)
+    end
+
     # A new VM has no compiled JS. Every chunk's size is kept, so the chunks are folded
     # again with none of them rendered, and a kept chunk is not rendered either.
     test "a page edit in a new VM renders no chunk", %{opts: opts} do
@@ -8437,6 +8517,68 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute compiler_digest in items[{:page, Module1}]
       refute compiler_digest in items[{:page, Module17}]
       assert compiler_digest in items[{:page, Module19}]
+    end
+
+    test "the chunk registry names the regex Unicode data's chunks for who needs them", %{
+      opts: opts
+    } do
+      run(opts)
+
+      items = load_chunk_registry_items(opts)
+
+      assert [unicode_digest] = items[{:type, :regex_unicode}]
+      assert [used_unicode_digest] = items[{:type, :regex_used_unicode}]
+
+      assert unicode_digest in items[{:type, Regex}]
+      assert unicode_digest in items[{:page, Module19}]
+      refute unicode_digest in items[{:page, Module17}]
+
+      assert used_unicode_digest in items[{:page, Module17}]
+      refute used_unicode_digest in items[{:type, Regex}]
+      refute used_unicode_digest in items[{:page, Module19}]
+    end
+
+    # Module17's regex uses Lu, which needs LC too.
+    test "rebuilds the used regex Unicode data's chunk when an edit changed the used properties",
+         %{
+           opts: opts
+         } do
+      run(opts)
+
+      %{chunks: chunks} = cache_state()
+      bundle_info = chunks.bundle_infos[@used_unicode_signature]
+      used_properties = chunks.used_regex_properties
+
+      assert "LC" in used_properties
+      assert "Lu" in used_properties
+
+      # As if Module17's regex had not used Lu before the edit.
+      old_bundle_path = Path.join(opts[:static_dir], "chunk-OLDCHUNK.js")
+      old_bundle_info = move_bundle_files(bundle_info, "OLDCHUNK", old_bundle_path)
+
+      Cache.put_chunks(%{
+        chunks
+        | bundle_infos: Map.put(chunks.bundle_infos, @used_unicode_signature, old_bundle_info),
+          used_regex_properties: used_properties -- ["LC", "Lu"]
+      })
+
+      fake_edit(Module17)
+      assert :chunks in run_recording_built(opts)
+
+      assert cache_state().chunks == chunks
+      refute File.exists?(old_bundle_path)
+    end
+
+    test "keeps the used regex Unicode data's chunk when an edit leaves the used properties", %{
+      opts: opts
+    } do
+      run(opts)
+
+      %{chunks: chunks} = cache_state()
+      fake_edit(Module17)
+
+      refute :chunks in run_recording_built(opts)
+      assert cache_state().chunks == chunks
     end
 
     # Every page preloads the chunks of the types the runtime's code names, so one of them needing the
@@ -9767,6 +9909,42 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert CallGraph.has_edge?(cache_state().call_graph, {Module1, :template, 0}, vertex)
     end
 
+    # Only a struct type named without the Elixir prefix has its __struct__/0 in a page's bundle. Any
+    # other one has it in a chunk or the runtime.
+    test "rebuilds a page when the field order alone of a struct type it defines changed", %{
+      opts: opts
+    } do
+      call_missing_erlang_module({Module1, :template, 0})
+
+      run_with_fields = fn fields ->
+        source = """
+        defmodule #{inspect(@erlang_module)} do
+          defstruct #{inspect(fields)}
+
+          def run(_arg), do: __struct__()
+        end
+        """
+
+        binary = compile_module(source)
+
+        # Compiling loads the module, which the compile finds by its BEAM file instead.
+        :code.purge(@erlang_module)
+        :code.delete(@erlang_module)
+
+        File.write!(erlang_beam_path(), binary)
+        run(opts)
+
+        assert {@erlang_module, :__struct__, 0} in PLT.get!(cache_state().page_mfas_plt, Module1)
+
+        page_bundle_js(Module1)
+      end
+
+      registration = &~s/registerStructFields({":#{@erlang_module}":#{&1}})/
+
+      assert run_with_fields.([:my_field, :a]) =~ registration.(~s/["my_field","a"]/)
+      assert run_with_fields.([:a, :my_field]) =~ registration.(~s/["a","my_field"]/)
+    end
+
     test "rebuilds the pages reaching a module when an entity type it names gets another default",
          %{opts: opts} do
       call_missing_erlang_module({Module1, :template, 0})
@@ -10567,7 +10745,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       File.write!(
         beam_path,
-        compile_impl("""
+        compile_module("""
         defimpl String.Chars, for: #{inspect(type)} do
           def to_string(_wrapper), do: "edited"
         end

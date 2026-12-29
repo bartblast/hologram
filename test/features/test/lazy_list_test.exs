@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.LazyListTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   import Hologram.DB.EntityOperations, only: [delete: 2, update: 3]
 
@@ -9,11 +8,6 @@ defmodule HologramFeatureTests.LazyListTest do
   alias HologramFeatureTests.Entities.Shoe
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.LazyListPage
-
-  # Other tables reference the user table, so every table truncates with it.
-  setup do
-    truncate_every_entity_table()
-  end
 
   defp create_shoe(category, name, opts \\ []) do
     %{category: category, name: name, public: Keyword.get(opts, :public, true)}

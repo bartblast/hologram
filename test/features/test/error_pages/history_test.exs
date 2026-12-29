@@ -21,6 +21,32 @@ defmodule HologramFeatureTests.ErrorPages.HistoryTest do
     execute_script(session, "globalThis.Hologram.config.liveReload = false;")
   end
 
+  # Makes each page this document fetches from here on fail, as with the connection gone. A page the
+  # browser loads itself still comes, and the document it loads fetches pages again.
+  defp fail_page_fetches(session) do
+    execute_script(session, """
+    const send = window.fetch;
+
+    window.fetch = (resource, ...rest) => {
+      if (String(resource).startsWith("/hologram/page/")) {
+        return Promise.reject(new TypeError("Failed to fetch"));
+      }
+
+      return send(resource, ...rest);
+    };
+    """)
+  end
+
+  # The driver raises on an error the page logs, whichever step it happens to come up in. The page
+  # doesn't log the uncaught ones past this.
+  defp keep_js_errors_from_the_driver(session) do
+    execute_script(session, """
+    for (const type of ["error", "unhandledrejection"]) {
+      addEventListener(type, (event) => event.preventDefault());
+    }
+    """)
+  end
+
   defp log_in(session) do
     session
     |> click(button("Log in"))
@@ -205,6 +231,28 @@ defmodule HologramFeatureTests.ErrorPages.HistoryTest do
       |> assert_page(Page6)
       |> assert_text(css("#user"), "alice")
       |> assert_script_result(@marked_document_script, true)
+    end
+
+    # The login makes the browser ask for the page again rather than restore it. The action makes
+    # sure that the page shown works, since the one being left runs no actions any more.
+    feature "loads the page afresh when its request fails on Back after a login", %{
+      session: session
+    } do
+      session
+      |> visit(Page1)
+      |> click(link("Login required link"))
+      |> assert_error_page(ErrorPage1, Page6)
+      |> click(link("Origin link"))
+      |> assert_page(Page1)
+      |> log_in()
+      |> mark_document()
+      |> keep_js_errors_from_the_driver()
+      |> fail_page_fetches()
+      |> execute_script("history.go(-2);")
+      |> wait_for_unmarked_document()
+      |> assert_page(Page1)
+      |> click(button("Run action"))
+      |> assert_text(css("#result"), "action ran on page 1")
     end
   end
 

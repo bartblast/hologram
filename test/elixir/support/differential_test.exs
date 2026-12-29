@@ -335,6 +335,16 @@ defmodule Hologram.Test.DifferentialTest do
 
   defp run_binary, do: compile_erlang(@run_source, [:debug_info])
 
+  # Defines a port of pair/1, returning a list of the given JS items, only when the compiled JS lacks
+  # the function, so a run gives the port's result only when the function is left out of it.
+  defp ported_setup_js(items_js) do
+    """
+    if (!("pair/1" in Erlang_Differential_Test_Run)) {
+      Interpreter.defineErlangFunction("differential_test_run", "pair", 1, (x) => Type.list(#{items_js}));
+    }
+    """
+  end
+
   # A module whose f/1 returns its arg on the BEAM, through a function that pausable_setup_js/2
   # replaces on JS.
   defp pausable_binary do
@@ -422,6 +432,26 @@ defmodule Hologram.Test.DifferentialTest do
 
     assert Map.keys(skipped) == [{:f, 1}]
     assert Enum.map(kept.functions, & &1.name) == [:r]
+  end
+
+  test "compilable/3 keeps a ported function it can't compile and its callers" do
+    module = :differential_test_handcrafted
+
+    beam_file = %BeamFile{
+      module: module,
+      exports: MapSet.new([{:f, 1}, {:g, 1}, {:h, 1}]),
+      functions: [
+        handcrafted_function(:f, [{:call_only, 1, {module, :h, 1}}, :made_up]),
+        handcrafted_function(:g, [{:call_only, 1, {module, :f, 1}}]),
+        handcrafted_function(:h, [:made_up, :return])
+      ]
+    }
+
+    ported = [{module, :f, 1}, {:differential_test_other, :h, 1}]
+    {kept, skipped} = compilable(beam_file, [Instructions.Calls], ported)
+
+    assert Map.keys(skipped) == [{:h, 1}]
+    assert kept.exports == MapSet.new([{:f, 1}, {:g, 1}])
   end
 
   test "compilable/2 skips C functions and keeps their callers" do
@@ -747,6 +777,66 @@ defmodule Hologram.Test.DifferentialTest do
              run.different
   end
 
+  describe "a module run with ported functions" do
+    test "runs the ports in place of the compiled functions", %{tmp_dir: tmp_dir} do
+      run =
+        run_module(run_binary(), tmp_dir,
+          only: [id: 1, pair: 1],
+          # So pair/1 can't compile.
+          families: families() -- [Instructions.Collections],
+          ported: [{:differential_test_run, :pair, 1}],
+          setup_js: ported_setup_js("[x, x]")
+        )
+
+      assert run.different == []
+      assert run.skipped_functions == %{}
+      assert run.passed > 0
+    end
+
+    test "reports a wrong port, and not the compiled function beside it", %{tmp_dir: tmp_dir} do
+      opts = [
+        only: [id: 1, pair: 1],
+        args: %{{:id, 1} => [[1]], {:pair, 1} => [[1]]},
+        calls: 0,
+        setup_js: ported_setup_js("[x]")
+      ]
+
+      compiled_run = run_module(run_binary(), tmp_dir, opts)
+
+      assert compiled_run.different == []
+      assert compiled_run.passed == 2
+
+      ported_run =
+        run_module(run_binary(), tmp_dir, [{:ported, [{:differential_test_run, :pair, 1}]} | opts])
+
+      assert ported_run.different == [{{:pair, [1]}, {:ok, [1, 1]}, {:ok, [1]}}]
+      assert ported_run.passed == 1
+    end
+
+    test "runs the ports of the other modules' functions", %{tmp_dir: tmp_dir} do
+      main_binary =
+        compile_erlang(
+          """
+          -module(differential_test_ported_main).
+          -export([run/1]).
+          run(X) -> {differential_test_run:id(X), differential_test_run:pair(X)}.
+          """,
+          [:debug_info]
+        )
+
+      run =
+        run_module(main_binary, tmp_dir,
+          args: %{{:run, 1} => [[1]]},
+          calls: 0,
+          other_modules: [run_binary()],
+          ported: [{:differential_test_run, :pair, 1}],
+          setup_js: ported_setup_js("[x]")
+        )
+
+      assert run.different == [{{:run, [1]}, {:ok, {1, [1, 1]}}, {:ok, {1, [1]}}}]
+    end
+  end
+
   test "a module run takes the functions to compile as pausable", %{tmp_dir: tmp_dir} do
     binary = pausable_binary()
 
@@ -894,15 +984,18 @@ defmodule Hologram.Test.DifferentialTest do
     assert prepared_run.skipped_calls == %{}
   end
 
-  test "a run raises on :other_modules together with :prepared_other_modules", %{
+  test "a run raises on :other_modules or :ported together with :prepared_other_modules", %{
     tmp_dir: tmp_dir
   } do
-    opts = [other_modules: [Range], prepared_other_modules: prepare_other_modules([])]
+    prepared = prepare_other_modules([])
 
-    for run <- [&run_module/3, &assert_module_runs_like_beam/3] do
+    for {name, value} <- [other_modules: [Range], ported: [{Enum, :map, 2}]],
+        run <- [&run_module/3, &assert_module_runs_like_beam/3] do
       assert_raise ArgumentError,
-                   ":prepared_other_modules can't be given together with :other_modules",
-                   fn -> run.(Enum, tmp_dir, opts) end
+                   ":prepared_other_modules can't be given together with #{inspect(name)}",
+                   fn ->
+                     run.(Enum, tmp_dir, [{:prepared_other_modules, prepared}, {name, value}])
+                   end
     end
   end
 

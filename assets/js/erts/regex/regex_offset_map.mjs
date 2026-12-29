@@ -1,5 +1,7 @@
 "use strict";
 
+import {isStandIn} from "./regex_torn_positions.mjs";
+
 // How many UTF-16 units apart, at least, the checkpoints of a map are.
 const CHECKPOINT_GAP = 64;
 
@@ -10,8 +12,9 @@ const CHECKPOINT_GAP = 64;
 // most one checkpoint gap, conversions in increasing order walk the text
 // once in total, and a conversion at or after the previous one's start walks
 // only from there.
-// Checkpoints are laid down as the walks reach them. ASCII text with a known
-// byte length maps positions as they are.
+// Checkpoints are laid down as the walks reach them. Text with a known byte
+// length and one byte per UTF-16 unit maps positions as they are.
+// A stand-in for a bad byte, from RegexEngine.textWithStandIns(), takes one byte.
 export default class RegexOffsetMap {
   // Byte offset and JS string index of checkpoint k, the first code point
   // boundary at or after index k * CHECKPOINT_GAP
@@ -27,13 +30,13 @@ export default class RegexOffsetMap {
   #walkStartIndex = 0;
 
   #byteLength;
-  #isAscii;
+  #isOneBytePerUnit;
   #text;
 
   // The byte length is null when unknown.
   constructor(text, byteLength) {
     this.#byteLength = byteLength;
-    this.#isAscii = byteLength === text.length;
+    this.#isOneBytePerUnit = byteLength === text.length;
     this.#text = text;
   }
 
@@ -50,7 +53,7 @@ export default class RegexOffsetMap {
   // index inside a surrogate pair maps to the offset after the pair, and one
   // with a fraction, from regex_torn_positions.mjs, to a byte in the character.
   toByteOffset(index) {
-    if (this.#isAscii) return index;
+    if (this.#isOneBytePerUnit) return index;
 
     const fraction = index % 1;
 
@@ -90,7 +93,7 @@ export default class RegexOffsetMap {
   // maps to the index after it, and an offset past the end to the text
   // length.
   toIndex(byteOffset) {
-    if (this.#isAscii) return Math.min(byteOffset, this.#text.length);
+    if (this.#isOneBytePerUnit) return Math.min(byteOffset, this.#text.length);
 
     const checkpoint = this.#lastCheckpointAtOrBefore(byteOffset);
     let startIndex = this.#checkpointIndices[checkpoint];
@@ -159,7 +162,7 @@ export default class RegexOffsetMap {
         byteOffset += 2;
         index += 1;
       } else if (codePoint <= 0xffff) {
-        byteOffset += 3;
+        byteOffset += isStandIn(codePoint) ? 1 : 3;
         index += 1;
       } else {
         byteOffset += 4;

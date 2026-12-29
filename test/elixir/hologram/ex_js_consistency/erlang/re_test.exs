@@ -682,6 +682,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
         build_exported("ab", [:bad]),
         build_exported("ab", [:global]),
         build_exported("ab", [:unicode, :never_utf]),
+        build_exported("(*UTF)ab", [:never_utf]),
         build_exported(~c"ab", [:export]),
         build_exported("ab", :bad)
       ]
@@ -1043,6 +1044,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       for {subject, pattern, opts} <- calls do
         assert :re.run(subject, pattern, opts) == {:match, [{0, 2}]}
       end
+    end
+
+    test "reads a list subject as UTF-8 bytes when only a UTF verb turns unicode mode on" do
+      {:ok, compiled} = :re.compile("(*UTF)^.$")
+
+      for subject <- [[0xC3, 0xA9], [0xC3, <<0xA9>>], [0xC3 | <<0xA9>>]],
+          pattern <- ["(*UTF)^.$", "(*UTF8)^.$", compiled] do
+        assert :re.run(subject, pattern, []) == {:match, [{0, 2}]}
+        assert :re.run(subject, pattern, [{:capture, :all, :binary}]) == {:match, ["é"]}
+      end
+
+      assert :re.run([0xEF, 0xBB, 0xBF, ?a], "(*UTF)a", []) == {:match, [{3, 1}]}
+      assert :re.run([0xC3, 0xA9, ?a], "(*UTF)a", [{:offset, 2}]) == {:match, [{2, 1}]}
+    end
+
+    test "reads a list subject as code points when a UTF verb is given with the unicode option" do
+      {:ok, compiled} = :re.compile("(*UTF)^.$", [:unicode])
+
+      assert :re.run([0xE9], "(*UTF)^.$", [:unicode]) == {:match, [{0, 2}]}
+      assert :re.run([0xE9], compiled, []) == {:match, [{0, 2}]}
     end
 
     test "caseless unicode matches a literal across a folding class" do
@@ -1511,6 +1532,187 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("ab", "(?<=a)b", [{:offset, 1}]) == {:match, [{1, 1}]}
     end
 
+    test "a lookbehind in another one sees only as far before the offset as the longest one goes back in unicode mode" do
+      for {subject, pattern, offset, opts, expected} <- [
+            {"abcd", "(?<=(?<=ab)c)d", 3, [], :nomatch},
+            {"abcd", "(?<=(?<=ab)c)d", 3, [:anchored], :nomatch},
+            {"écd", "(?<=(?<=é)c)d", 3, [], :nomatch},
+            {"acd", "(?<=\\bc)d", 2, [], {:match, [{2, 1}]}},
+            {"acd", "(?<=\\Bc)d", 2, [], :nomatch},
+            {"acd", "(?<=(?<!a)c)d", 2, [], {:match, [{2, 1}]}},
+            {"abcdabcd", "(?<=(?<=ab)c)d", 3, [], {:match, [{7, 1}]}}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:unicode, {:offset, offset} | opts])} ==
+                 {pattern, expected}
+      end
+
+      {:ok, compiled} = :re.compile("(?<=(?<=ab)c)d", [:unicode])
+
+      assert :re.run("abcd", compiled, [{:offset, 3}]) == :nomatch
+      assert :re.run("abcd", "(*UTF)(?<=(?<=ab)c)d", [{:offset, 3}]) == :nomatch
+
+      # Without unicode mode it sees the whole text
+      assert :re.run("abcd", "(?<=(?<=ab)c)d", [{:offset, 3}]) == {:match, [{3, 1}]}
+      assert :re.run("acd", "(?<=\\bc)d", [{:offset, 2}]) == :nomatch
+    end
+
+    test "a lookbehind that never runs counts as the longest one in unicode mode" do
+      for {subject, pattern, offset, opts, expected} <- [
+            {"abcd", "(?<=(?<=\\bb)c)d", 3, [], :nomatch},
+            {"abcd", "(?<=(?<=\\bb)c)d|(*F)(?<=xy)", 3, [], {:match, [{3, 1}]}},
+            {"abcd", "(?<=(?<=\\bb)c)d(?:(?<=xy)){0}", 3, [], {:match, [{3, 1}]}},
+            {"abcd", "(?<=(?<=\\bb)c)d(?(DEFINE)(?<=xy))", 3, [], {:match, [{3, 1}]}}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:unicode, {:offset, offset} | opts])} ==
+                 {pattern, expected}
+      end
+    end
+
+    test "\\X counts flag halves only as far before the offset as the longest lookbehind goes back in unicode mode" do
+      for {subject, pattern, offset, expected} <- [
+            {"🇦🇧🇨🇩", "\\X", 4, [{4, 8}]},
+            {"🇦🇧🇨🇩", "\\X", 8, [{8, 8}]},
+            {"🇦🇧🇨🇩", "\\X|\\b", 4, [{4, 4}]},
+            {"🇦🇧🇨🇩", "(?<=..)\\X", 8, [{8, 8}]},
+            {"🇦🇧🇨🇩", "..\\X", 4, [{4, 12}]}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:unicode, {:offset, offset}])} ==
+                 {pattern, {:match, expected}}
+      end
+
+      for {subject, pattern, offset, expected} <- [
+            {"🇦🇧🇨🇩", "\\X", 4, [[{4, 8}], [{12, 4}]]},
+            {"🇦🇧🇨🇩", "\\X|\\bz", 8, [[{8, 4}], [{12, 4}]]},
+            {"🇦🇧🇨🇩", "\\X", 0, [[{0, 8}], [{8, 8}]]}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:global, :unicode, {:offset, offset}])} ==
+                 {pattern, {:match, expected}}
+      end
+    end
+
+    test "\\X reads on from a position inside a cluster" do
+      for {subject, pattern, offset, expected} <- [
+            {"👩\u200D🔬", "\\X", 4, [{4, 3}]},
+            {"👩\u200D🔬", "^\\X", 0, [{0, 11}]},
+            {"👩\u200D🔬", "^.\\X", 0, [{0, 7}]},
+            {"👩\u200D🔬", "^..\\X", 0, [{0, 11}]},
+            {"👩\u200D🔬", "(?<=.)\\X", 4, [{4, 3}]},
+            {"👩\u200D🔬", "\\X|\\bz", 4, [{4, 3}]},
+            {"👩🏽\u200D🔬", "^.\\X", 0, [{0, 11}]}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:unicode, {:offset, offset}])} ==
+                 {pattern, {:match, expected}}
+      end
+
+      assert :re.run("👩\u200D🔬", ".\\X", [:global, :unicode]) == {:match, [[{0, 7}]]}
+    end
+
+    test "accepts invalid UTF-8 that a run with an offset doesn't look back to in unicode mode" do
+      for {subject, pattern, offset, opts, expected} <- [
+            {<<255, ?b>>, "b", 1, [], {:match, [{1, 1}]}},
+            {<<255, ?b>>, "^b|\\Zq|\\zq|\\Gb|$q", 1, [], {:match, [{1, 1}]}},
+            {<<255, ?b>>, "^b", 1, [:multiline], :nomatch},
+            {<<255>>, "", 1, [], {:match, [{1, 0}]}},
+            {<<255, "ab">>, "(?<=a)b", 2, [], {:match, [{2, 1}]}},
+            {<<255, "éb">>, "(?<=é)b", 3, [], {:match, [{3, 1}]}}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:unicode, {:offset, offset} | opts])} ==
+                 {pattern, expected}
+      end
+
+      {:ok, compiled} = :re.compile("b", [:unicode])
+
+      assert :re.run(<<255, ?b>>, compiled, [{:offset, 1}]) == {:match, [{1, 1}]}
+    end
+
+    test "captures text after invalid UTF-8 that a run with an offset doesn't look back to in unicode mode" do
+      subject = <<255, ?b>>
+
+      assert :re.run(subject, "b", [:unicode, {:offset, 1}, {:capture, :all, :binary}]) ==
+               {:match, ["b"]}
+
+      list_opts = [:global, {:offset, 1}, {:capture, :all, :list}]
+      {:ok, compiled} = :re.compile("b", [:unicode])
+
+      assert :re.run(subject, "b", [:unicode | list_opts]) == {:match, [[~c"b"]]}
+      assert :re.run(subject, compiled, list_opts) == {:match, [[~c"b"]]}
+    end
+
+    test "global accepts invalid UTF-8 that the first attempt doesn't look back to in unicode mode" do
+      for {offset, expected} <- [
+            {1, {:match, [[{1, 1}]]}},
+            {2, :nomatch},
+            {3, :nomatch}
+          ] do
+        assert {offset, :re.run(<<255, ?b>>, "b", [:global, :unicode, {:offset, offset}])} ==
+                 {offset, expected}
+      end
+    end
+
+    test "accepts invalid UTF-8 that a run with an offset doesn't look back to with a UTF verb pattern" do
+      for {subject, pattern, offset, expected} <- [
+            {[0xC0, 0x80], "(*UTF)x*", 2, [{2, 0}]},
+            {<<0xC0, 0x80>>, "(*UTF)x*", 2, [{2, 0}]},
+            {[255, ?b], "(*UTF)b", 1, [{1, 1}]}
+          ] do
+        {:ok, compiled} = :re.compile(pattern)
+
+        assert :re.run(subject, pattern, [{:offset, offset}]) == {:match, expected}
+        assert :re.run(subject, compiled, [{:offset, offset}]) == {:match, expected}
+      end
+    end
+
+    test "global looks back at invalid UTF-8 before the offset after the first attempt in unicode mode" do
+      for {subject, pattern, offset, expected} <- [
+            {<<255, "abcd">>, "(?<=(?<=ab)c)d|", 4, [[{4, 0}], [{4, 1}], [{5, 0}]]},
+            {<<255, "abcd">>, "(?<=(?<=ab)c)d|$", 4, [[{5, 0}], [{4, 1}]]},
+            {<<255, "ab">>, "(?<=(?<=(.))a)b|", 2, [[{2, 0}], [{2, 1}, {0, 1}], [{3, 0}]]}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:global, :unicode, {:offset, offset}])} ==
+                 {pattern, {:match, expected}}
+      end
+    end
+
+    test "global captures invalid UTF-8 before the offset in unicode mode" do
+      one_character = "(?<=(?<=(.))a)b|"
+      two_characters = "(?<=(?<=(..))a)b|"
+
+      # The subject, the offset, the pattern, the capture type, and what the group in the
+      # lookbehind captures
+      for {subject, offset, pattern, type, captured} <- [
+            {<<255, "ab">>, 2, one_character, :binary, <<255>>},
+            {<<255, "ab">>, 2, one_character, :list, {:error, [], <<255>>}},
+            {<<0xC3, "ab">>, 2, one_character, :list, {:incomplete, [], <<0xC3>>}},
+            {<<0xC0, "ab">>, 2, one_character, :list, {:incomplete, [], <<0xC0>>}},
+            {<<255, "éab">>, 4, two_characters, :binary, <<255, "é">>},
+            {<<255, "éab">>, 4, two_characters, :list, {:error, [], <<255, "é">>}}
+          ] do
+        result =
+          :re.run(subject, pattern, [
+            :global,
+            :unicode,
+            {:offset, offset},
+            {:capture, :all, type}
+          ])
+
+        {empty, b} = if type == :binary, do: {"", "b"}, else: {~c"", ~c"b"}
+
+        assert result == {:match, [[empty], [b, captured], [empty]]}
+      end
+    end
+
+    test "global captures invalid UTF-8 before the offset with a UTF verb pattern" do
+      pattern = "(*UTF)(?<=(?<=(.))a)b|"
+
+      for subject <- [[255, ?a, ?b], <<255, "ab">>] do
+        assert :re.run(subject, pattern, [:global, {:offset, 2}, {:capture, :all, :binary}]) ==
+                 {:match, [[""], ["b", <<255>>], [""]]}
+
+        assert :re.run(subject, pattern, [:global, {:offset, 2}, {:capture, :all, :list}]) ==
+                 {:match, [[~c""], [~c"b", [255]], [~c""]]}
+      end
+    end
+
     test "offset counts bytes in unicode mode" do
       assert :re.run("éb", "b", [:unicode, {:offset, 2}]) == {:match, [{2, 1}]}
     end
@@ -1832,6 +2034,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:match, [[{0, 0}], [{1, 0}], [{2, 1}], [{3, 0}]]}
     end
 
+    test "global reads a list subject as UTF-8 bytes when only a UTF verb turns unicode mode on" do
+      bytes = [0xC3, 0xA9]
+      {:ok, compiled} = :re.compile("(*UTF).")
+
+      for pattern <- ["(*UTF).", compiled] do
+        assert :re.run(bytes, pattern, [:global, {:capture, :all, :list}]) == {:match, [[bytes]]}
+      end
+
+      assert :re.run(bytes, "(*UTF)x*", [:global]) == {:match, [[{0, 0}], [{1, 0}], [{2, 0}]]}
+    end
+
     test "global advances over a whole character with a UTF verb and the unicode option" do
       assert :re.run("é", "(*UTF)x*", [:global, :unicode]) == {:match, [[{0, 0}], [{2, 0}]]}
     end
@@ -1940,12 +2153,63 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("abab", "a", [:global, {:offset, 1}]) == {:match, [[{2, 1}]]}
     end
 
+    test "global looks back to the subject start after the first match in unicode mode" do
+      for {subject, pattern, offset, opts, expected} <- [
+            {"abcd", "(?<=(?<=ab)c)d|", 3, [], {:match, [[{3, 0}], [{3, 1}], [{4, 0}]]}},
+            {"acdacd cd", "(?<=\\bc)d", 2, [:ucp], {:match, [[{2, 1}], [{8, 1}]]}},
+            {"abcd", "(?<=(?<=ab)c)d|abc", 0, [], {:match, [[{0, 3}], [{3, 1}]]}}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:global, :unicode, {:offset, offset} | opts])} ==
+                 {pattern, expected}
+      end
+    end
+
+    test "global retries at the offset after an empty match past it in unicode mode" do
+      for {subject, pattern, offset, opts, expected} <- [
+            {"abcd", "(?<=(?<=ab)c)d|$", 3, [], {:match, [[{4, 0}], [{3, 1}]]}},
+            {"abcdxabcd", "(?<=(?<=ab)c)d|(?=x)", 3, [],
+             {:match, [[{4, 0}], [{3, 1}], [{8, 1}]]}},
+            {"acd", "(?<=\\Bc)d|$", 2, [:ucp], {:match, [[{3, 0}], [{2, 1}]]}},
+            {"abcd", "(?<=(?<=(?<=a)b)c)()|(?=d)", 2, [], {:match, [[{3, 0}], [{3, 0}, {3, 0}]]}},
+            {"abcdé", "(?<=(?<=ab)c)dé|$", 3, [], {:match, [[{6, 0}], [{3, 3}]]}},
+            {"abcdefgh", "(?<=(?<=ab)c)de|(?=f)", 3, [], {:match, [[{5, 0}], [{3, 2}]]}},
+            {"xab", "(?<=a)b\\K", 2, [], {:match, [[{3, 0}]]}},
+            {"abcdy", "(?<=(?<=ab)c)d\\K|$", 3, [], {:match, [[{5, 0}], [{4, 0}]]}},
+            {"abcdyx", "(?<=(?<=ab)c)d\\K|(?=x)", 3, [], {:match, [[{5, 0}], [{4, 0}], [{5, 0}]]}}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:global, :unicode, {:offset, offset} | opts])} ==
+                 {pattern, expected}
+      end
+    end
+
     test "global returns nomatch on offset beyond the subject" do
       assert :re.run("ab", "a", [:global, {:offset, 5}]) == :nomatch
     end
 
     test "global returns nomatch on unicode offset beyond the subject" do
       assert :re.run("éb", "b", [:global, :unicode, {:offset, 9}]) == :nomatch
+    end
+
+    test "global returns nomatch on offset beyond a subject that isn't valid UTF-8" do
+      {:ok, compiled_utf_verb} = :re.compile("(*UTF).")
+      {:ok, compiled_unicode} = :re.compile(".", [:unicode])
+
+      calls = [
+        {[0xE9], "(*UTF).", []},
+        {[0xE9], compiled_utf_verb, []},
+        {<<0xE9>>, "(*UTF).", []},
+        {<<0xE9>>, compiled_utf_verb, []},
+        {<<0xE9>>, ".", [:unicode]},
+        {<<0xE9>>, compiled_unicode, []}
+      ]
+
+      for {subject, pattern, opts} <- calls do
+        assert :re.run(subject, pattern, [:global, {:offset, 5} | opts]) == :nomatch
+      end
+    end
+
+    test "global matches at the end of a list subject with a UTF verb" do
+      assert :re.run([0xC3, 0xA9], "(*UTF)x*", [:global, {:offset, 2}]) == {:match, [[{2, 0}]]}
     end
 
     test "global returns nomatch on offset beyond the subject with an invalid capture list" do
@@ -2886,6 +3150,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                    fn -> :re.run(:abc, compiled, []) end
     end
 
+    test "raises ArgumentError on an integer above 255 in a list subject with a compiled UTF verb pattern" do
+      {:ok, compiled} = :re.compile("(*UTF).")
+      subject = wrap_term([300])
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   fn -> :re.run(subject, compiled, []) end
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(subject, compiled, [:global])
+      end
+    end
+
     test "raises ArgumentError on parse error with an invalid UTF-8 subject in a global run with the unicode option" do
       expected_msg =
         build_argument_error_msg(
@@ -2932,6 +3209,68 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     test "raises plain ArgumentError on invalid UTF-8 subject with a UTF verb pattern" do
       assert_error ArgumentError, "argument error", fn ->
         :re.run(<<255>>, "(*UTF)é", [])
+      end
+    end
+
+    test "raises plain ArgumentError on invalid UTF-8 that a run with an offset looks at in unicode mode" do
+      list_capture = {:capture, :all, :list}
+
+      for {subject, pattern, opts} <- [
+            {<<255, ?b>>, "\\bb", [{:offset, 1}]},
+            {<<255, ?b>>, "\\Ab|b", [{:offset, 1}]},
+            {<<255, ?b>>, "b(?:\\b){0}", [{:offset, 1}]},
+            {<<255, ?b>>, "b", [{:offset, 1}, list_capture]},
+            {<<255, ?b>>, "b", [:global]},
+            {<<255, ?b>>, "b", [{:offset, 0}]},
+            {<<255, ?b>>, "b", [{:offset, 5}]},
+            {<<?b, 255>>, "b", [{:offset, 1}]},
+            {<<255, 0xA9, ?b>>, "b", [{:offset, 1}]},
+            {<<255, "ab">>, "(?<=..)b", [{:offset, 2}]},
+            {<<255, "éb">>, "b", [{:offset, 2}]}
+          ] do
+        assert_error ArgumentError, "argument error", fn ->
+          :re.run(subject, pattern, [:unicode | opts])
+        end
+      end
+
+      subject = <<255, ?b>>
+      {:ok, compiled} = :re.compile("b", [:unicode])
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(subject, compiled, [{:offset, 1}, list_capture])
+      end
+
+      # The server converts these before it runs them
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(subject, ~c"b", [:unicode, {:offset, 1}])
+      end
+
+      for {pattern, opts} <- [{"b", [:unicode]}, {compiled, []}] do
+        assert_error ArgumentError, "argument error", fn ->
+          :re.run([<<255>>, ?b], pattern, [{:offset, 1} | opts])
+        end
+      end
+    end
+
+    test "raises plain ArgumentError on a list subject that isn't valid UTF-8 with a UTF verb pattern" do
+      {:ok, compiled} = :re.compile("(*UTF).")
+
+      for pattern <- ["(*UTF).", compiled], opts <- [[], [:global]] do
+        assert_error ArgumentError, "argument error", fn ->
+          :re.run([0xE9], pattern, opts)
+        end
+      end
+    end
+
+    test "raises plain ArgumentError on invalid UTF-8 in a list subject in a global run with an offset beyond the subject and the unicode option" do
+      {:ok, compiled} = :re.compile(".", [:unicode])
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run([<<0xE9>>], ".", [:unicode, :global, {:offset, 5}])
+      end
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run([<<0xE9>>], compiled, [:global, {:offset, 5}])
       end
     end
 

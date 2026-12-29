@@ -1323,8 +1323,8 @@ export default class Interpreter {
   // literal (:foo), as a key (foo:) or as the name of a remote call (foo).
   // A name that is a plain ASCII identifier renders as it stands, which is what
   // most atoms are - a map key, a struct field, a function name. Every other
-  // name is rendered by Macro.inspect_atom/3, the code the server renders atoms
-  // with, so what needs quoting is decided there rather than guessed at here.
+  // name is rendered by the port of Macro.inspect_atom/3, which decides what
+  // needs quoting the way the server does.
   // The fast path is verified against the server for every 1-to-3-character
   // name, the words Elixir gives meaning to, and the identifiers real
   // applications use: scripts/inspect_atom/verify_fast_path.exs.

@@ -40,6 +40,15 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> assert_text(css("#result"), expected)
   end
 
+  feature "String functions split a text into the server's graphemes", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.graphemes_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run graphemes"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "compiled elixir_aliases functions run in the browser", %{session: session} do
     session
     |> visit(CompiledErlangPage)
@@ -65,7 +74,7 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> assert_text(css("#result"), expected)
   end
 
-  feature "inspect/1 quotes the same Unicode atoms as on the server", %{session: session} do
+  feature "inspect/1 prints atoms as on the server", %{session: session} do
     expected = KernelUtils.inspect(CompiledErlangPage.inspect_atoms_result())
 
     session
@@ -206,6 +215,15 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> visit(CompiledErlangPage)
     |> execute_script("globalThis.Hologram.config.stacktraces = false;")
     |> click(button("Run error details"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "exceptions made from Erlang errors have the server's messages", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.derived_errors_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run derived errors"))
     |> assert_text(css("#result"), expected)
   end
 

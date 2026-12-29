@@ -1,5 +1,4 @@
 defmodule HologramFeatureTests.EntityTest do
-  # async: true - nothing here writes, and no test touches a shared table.
   use HologramFeatureTests.TestCase, async: true
 
   alias HologramFeatureTests.EntityPage
@@ -43,6 +42,16 @@ defmodule HologramFeatureTests.EntityTest do
     |> visit(EntityPage)
     |> click(button("Check a pattern"))
     |> assert_text(css("#result"), "format_@")
+    |> refute_regex_compiler()
+  end
+
+  # The page has no regex compiler, so the property's data comes from the script with only the
+  # properties of the app's fixed regexes.
+  feature "judges changes against a declared pattern with a Unicode property", %{session: session} do
+    session
+    |> visit(EntityPage)
+    |> click(button("Check a property"))
+    |> assert_text(css("#result"), "property_:ok")
     |> refute_regex_compiler()
   end
 

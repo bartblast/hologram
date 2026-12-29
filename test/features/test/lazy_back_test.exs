@@ -1,15 +1,10 @@
 defmodule HologramFeatureTests.LazyBackTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Shoe
   alias HologramFeatureTests.LazyLoadMorePage
   alias HologramFeatureTests.LazyShoePage
-
-  setup do
-    truncate_entity_tables([Shoe])
-  end
 
   defp create_shoe(name) do
     %{category: "any", name: name}

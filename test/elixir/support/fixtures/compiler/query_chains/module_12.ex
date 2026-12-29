@@ -6,9 +6,6 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryChains.Module12 do
 
   alias Hologram.Test.Fixtures.Entity.Module2
 
-  # The private macro below builds its query while this module compiles.
-  Code.ensure_compiled!(Module2)
-
   defmacro escaped do
     Module2
     |> sort(b)
