@@ -21,6 +21,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.Tracer
   alias Hologram.Compiler.UnicodeDifferences
+  alias Hologram.Component.Action
   alias Hologram.Entity
   alias Hologram.Entity.Derived.Validator, as: DerivedValidator
   alias Hologram.Entity.Metadata
@@ -751,14 +752,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert_data_layer_pages_match_cold(opts)
   end
 
-  # The bytecode of the implementation the given source defines, with debug info, which code compiled
+  # The bytecode of the module the given source defines, with debug info, which code compiled
   # inside the test run carries only when asked for. The compiler warns about the redefinition.
-  defp compile_impl(source) do
+  defp compile_module(source) do
     debug_info? = Code.get_compiler_option(:debug_info)
     Code.put_compiler_option(:debug_info, true)
 
     try do
-      {[{_impl, bytecode}], _diagnostics} =
+      {[{_module, bytecode}], _diagnostics} =
         Code.with_diagnostics(fn -> Code.compile_string(source) end)
 
       bytecode
@@ -973,6 +974,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
     File.write!(erlang_beam_path(), binary)
   end
 
+  # Writes the BEAM file of the given struct type with the given fields and nothing else, loads it and
+  # reports it as compiled. Its own BEAM file has to be removed with remove_beam/1 before, which puts
+  # it back after the test.
+  defp write_struct_beam(type, beam_path, fields) do
+    source = "defmodule #{inspect(type)} do defstruct #{inspect(fields)} end"
+    File.write!(beam_path, compile_module(source))
+    reload_beam(type)
+    report_compiled(type)
+  end
+
   # Recompiles Module12 in memory with another default of its server-only token, with the BEAM files
   # left as they are, and loads the modules from those files again after the test. The source also
   # defines Module12's Inspect implementation. The compiler warns about the redefinitions.
@@ -1049,6 +1060,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       :erlang.trace_pattern(mfa, false, [:local, :call_count])
     end
   end
+
+  # Whether the signature is one of a chunk of exception callbacks. No signature mixes them with types.
+  defp callback_signature?(signature), do: Enum.all?(signature, &is_tuple/1)
 
   # Whether the bundle at the given path holds the implementation only the chunks reach.
   defp defines_chunk_only_impl?(bundle_path) do
@@ -1958,8 +1972,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     page_modules = for {{:page, page_module}, _digests} <- items, do: page_module
 
-    type_digests =
-      for {{:type, _type}, digests} <- items, digest <- digests, uniq: true, do: digest
+    chunk_digests =
+      for {{kind, _type}, digests} <- items,
+          kind in [:blame, :exception, :type],
+          digest <- digests,
+          uniq: true,
+          do: digest
 
     page_digests =
       for {{:page, _page_module}, digests} <- items, digest <- digests, uniq: true, do: digest
@@ -1972,7 +1990,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       |> Enum.map(&String.replace_prefix(&1, "chunk-", ""))
 
     assert Enum.sort(page_modules) == Enum.sort(list_test_pages())
-    assert Enum.sort(type_digests) == Enum.sort(served_digests)
+    assert Enum.sort(chunk_digests) == Enum.sort(served_digests)
     assert page_digests -- served_digests == []
   end
 
@@ -4507,15 +4525,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert DateTime in cache_state().chunks.held_types
     end
 
-    test "puts each function in one chunk when the held types' chunks merge", %{opts: opts} do
+    test "puts each function in one chunk of its kind when the held types' chunks merge", %{
+      opts: opts
+    } do
       run(opts)
 
-      mfas =
-        cache_state().chunks.mfas_by_signature
-        |> Map.values()
-        |> Enum.concat()
+      # The chunks of the exception callbacks can hold a function a type's chunk holds.
+      {callback_chunks, type_chunks} =
+        Map.split_with(cache_state().chunks.mfas_by_signature, fn {signature, _mfas} ->
+          callback_signature?(signature)
+        end)
 
-      assert mfas == Enum.uniq(mfas)
+      for chunks <- [callback_chunks, type_chunks] do
+        mfas = Enum.flat_map(chunks, fn {_signature, chunk_mfas} -> chunk_mfas end)
+
+        assert mfas != []
+        assert mfas == Enum.uniq(mfas)
+      end
     end
 
     test "a synced type with no implementation of a client protocol isn't held", %{opts: opts} do
@@ -7143,7 +7169,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "dumps the compile state with the bundles it built", %{opts: opts} do
       run(opts)
 
-      {5, compile_state} = load_compile_state_dump(opts)
+      {6, compile_state} = load_compile_state_dump(opts)
       state = cache_state()
 
       assert compile_state.pages == PLT.get_all(state.pages_plt)
@@ -7166,7 +7192,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
 
-      {5, compile_state} = load_compile_state_dump(opts)
+      {6, compile_state} = load_compile_state_dump(opts)
       assert compile_state.pending_pages == pending_pages
     end
 
@@ -7384,7 +7410,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) ==
                @num_pages + 1 + num_chunk_bundles()
 
-      assert {5, _compile_state} = load_compile_state_dump(opts)
+      assert {6, _compile_state} = load_compile_state_dump(opts)
     end
 
     # Stands for a compile killed between the call graph dump and the module info dump: the graph
@@ -7492,7 +7518,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       %{js_input_paths: js_input_paths, pages_plt: pages_plt, runtime: runtime} = cache_state()
       {:ok, page_state} = PLT.get(pages_plt, Module3)
-      {5, compile_state} = load_compile_state_dump(opts)
+      {6, compile_state} = load_compile_state_dump(opts)
 
       fixture_paths =
         Enum.map(
@@ -8009,6 +8035,52 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_chunk_bundles(opts)
     end
 
+    test "rebundles the chunk of a struct type whose field order alone changed", %{opts: opts} do
+      type = @unnamed_struct_type
+      beam_path = :code.which(type)
+      remove_beam(type)
+
+      run_with_fields = fn fields ->
+        write_struct_beam(type, beam_path, fields)
+        run(opts)
+
+        assert [digest] = load_chunk_registry_items(opts)[{:type, type}]
+
+        opts[:static_dir]
+        |> Path.join("chunk-#{digest}.js")
+        |> File.read!()
+      end
+
+      registration = &~s/registerStructFields({"#{Reflection.module_name(type)}":#{&1}})/
+
+      assert run_with_fields.([:my_field, :a]) =~ registration.(~s/["my_field","a"]/)
+      assert run_with_fields.([:a, :my_field]) =~ registration.(~s/["a","my_field"]/)
+    end
+
+    test "rebundles the runtime when the field order alone of a struct type it defines changed",
+         %{opts: opts} do
+      run(opts)
+      assert {Action, :__struct__, 0} in cache_state().runtime.mfas
+
+      beam_path = :code.which(Action)
+      remove_beam(Action)
+
+      run_with_fields = fn fields ->
+        write_struct_beam(Action, beam_path, fields)
+        run(opts)
+
+        File.read!(cache_state().runtime.bundle_info.static_bundle_path)
+      end
+
+      registration = &~s/"Hologram.Component.Action":#{&1}/
+
+      assert run_with_fields.(target: nil, params: %{}, name: nil, delay: 0) =~
+               registration.(~s/["target","params","name","delay"]/)
+
+      assert run_with_fields.(name: nil, target: nil, delay: 0, params: %{}) =~
+               registration.(~s/["name","target","delay","params"]/)
+    end
+
     # A new VM has no compiled JS. Every chunk's size is kept, so the chunks are folded
     # again with none of them rendered, and a kept chunk is not rendered either.
     test "a page edit in a new VM renders no chunk", %{opts: opts} do
@@ -8119,6 +8191,88 @@ defmodule Mix.Tasks.Compile.HologramTest do
              |> defines_chunk_only_impl?()
 
       test_chunk_registry_plt(opts)
+    end
+
+    test "the chunk registry names the chunks of an exception's callbacks apart from its type's",
+         %{
+           opts: opts
+         } do
+      run(opts)
+
+      items = load_chunk_registry_items(opts)
+
+      for {callback, type, arity} <- [{:blame, KeyError, 2}, {:exception, URI.Error, 1}] do
+        assert Enum.any?(items[{callback, type}], fn digest ->
+                 opts[:static_dir]
+                 |> Path.join("chunk-#{digest}.js")
+                 |> File.read!()
+                 |> defined_in_minified?(
+                   "defineErlangFunction",
+                   type,
+                   Atom.to_string(callback),
+                   arity
+                 )
+               end)
+      end
+
+      test_chunk_registry_plt(opts)
+    end
+
+    test "the chunk registry names no chunk for an exception's callback the runtime holds", %{
+      opts: opts
+    } do
+      run(opts)
+
+      assert {KeyError, :exception, 1} in cache_state().runtime.mfas
+
+      items = load_chunk_registry_items(opts)
+      refute Map.has_key?(items, {:exception, KeyError})
+    end
+
+    test "no chunk mixes struct types with exception callbacks", %{opts: opts} do
+      run(opts)
+
+      signatures = Map.keys(cache_state().chunks.mfas_by_signature)
+
+      assert Enum.any?(signatures, &callback_signature?/1)
+
+      for signature <- signatures do
+        assert callback_signature?(signature) or Enum.all?(signature, &is_atom/1)
+      end
+    end
+
+    test "no page preloads a chunk of exception callbacks", %{opts: opts} do
+      run(opts)
+
+      callback_digests =
+        for {signature, bundle_info} <- cache_state().chunks.bundle_infos,
+            callback_signature?(signature),
+            do: bundle_info.digest
+
+      assert callback_digests != []
+
+      for {{:page, _page_module}, digests} <- load_chunk_registry_items(opts) do
+        assert digests -- callback_digests == digests
+      end
+    end
+
+    test "a second compile keeps the chunks of the exception callbacks", %{opts: opts} do
+      run(opts)
+
+      chunks = cache_state().chunks
+      items = load_chunk_registry_items(opts)
+
+      assert Enum.any?(chunks.bundle_infos, fn {signature, _bundle_info} ->
+               callback_signature?(signature)
+             end)
+
+      Cache.reset()
+      fake_recompile()
+
+      assert count_built_bundles(fn -> run(opts) end) == 0
+      assert cache_state().chunks == chunks
+      assert load_chunk_registry_items(opts) == items
+      test_chunk_bundles(opts)
     end
 
     # The page declares one ref, its layout another, and a component it renders a keyed one.
@@ -9108,15 +9262,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
       items = load_chunk_registry_items(opts)
       assert [digest] = items[{:type, :runtime_atoms}]
 
-      types_needing_it =
-        for {{:type, type}, digests} <- items,
+      keys_needing_it =
+        for {{kind, type} = key, digests} <- items,
+            kind != :page,
             type != :runtime_atoms,
             digest in digests,
-            do: type
+            do: if(kind == :type, do: type, else: key)
 
-      assert @chunk_only_type in types_needing_it
+      assert @chunk_only_type in keys_needing_it
 
-      assert Enum.sort(types_needing_it) ==
+      assert Enum.sort(keys_needing_it) ==
                Compiler.list_atom_lookup_types(cache_state().chunks.mfas_by_signature)
     end
 
@@ -9589,6 +9744,42 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) == num_pages
       assert erlang_module_callees() == [{:lists, :reverse, 1}]
       assert CallGraph.has_edge?(cache_state().call_graph, {Module1, :template, 0}, vertex)
+    end
+
+    # Only a struct type named without the Elixir prefix has its __struct__/0 in a page's bundle. Any
+    # other one has it in a chunk or the runtime.
+    test "rebuilds a page when the field order alone of a struct type it defines changed", %{
+      opts: opts
+    } do
+      call_missing_erlang_module({Module1, :template, 0})
+
+      run_with_fields = fn fields ->
+        source = """
+        defmodule #{inspect(@erlang_module)} do
+          defstruct #{inspect(fields)}
+
+          def run(_arg), do: __struct__()
+        end
+        """
+
+        binary = compile_module(source)
+
+        # Compiling loads the module, which the compile finds by its BEAM file instead.
+        :code.purge(@erlang_module)
+        :code.delete(@erlang_module)
+
+        File.write!(erlang_beam_path(), binary)
+        run(opts)
+
+        assert {@erlang_module, :__struct__, 0} in PLT.get!(cache_state().page_mfas_plt, Module1)
+
+        page_bundle_js(Module1)
+      end
+
+      registration = &~s/registerStructFields({":#{@erlang_module}":#{&1}})/
+
+      assert run_with_fields.([:my_field, :a]) =~ registration.(~s/["my_field","a"]/)
+      assert run_with_fields.([:a, :my_field]) =~ registration.(~s/["a","my_field"]/)
     end
 
     test "rebuilds the pages reaching a module when an entity type it names gets another default",
@@ -10391,7 +10582,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       File.write!(
         beam_path,
-        compile_impl("""
+        compile_module("""
         defimpl String.Chars, for: #{inspect(type)} do
           def to_string(_wrapper), do: "edited"
         end
@@ -10872,7 +11063,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
                call_init_code_from_template: [{:page, IncrementalBuild.Page2}],
                add_struct_types: [
                  {:chunk, [IncrementalBuild.Plain]},
-                 {:chunk, [IncrementalBuild.QuotaError]}
+                 {:chunk, [IncrementalBuild.QuotaError]},
+                 {:chunk, [{:exception, IncrementalBuild.QuotaError}]}
                ],
                drop_init_code_from_template: [{:page, IncrementalBuild.Page2}]
              ]
@@ -11494,6 +11686,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
       edit_page.("OtherPage", "params.value")
       opts = put_incremental_pages(opts)
 
+      # Nothing names the exception, and only its exception/1 gets the given code.
+      edit_exception = fn message_code ->
+        edit_incremental_source(IncrementalBuild.QuotaError, """
+        defmodule Hologram.Test.IncrementalBuild.QuotaError do
+          defexception [:message]
+
+          def exception(_arg), do: %__MODULE__{message: #{message_code}}
+        end
+        """)
+      end
+
+      edit_exception.("nil")
       edit_struct_impl(write_term)
 
       initial_record = build_from_scratch(opts)
@@ -11504,6 +11708,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       steps = [
         {fn -> edit_struct_impl(call_by_name <> " <> " <> write_term) end,
          fn -> edit_struct_impl(write_term) end, %{chunk?: true, page?: true}},
+        {fn -> edit_exception.(call_by_name) end, fn -> edit_exception.("nil") end,
+         %{chunk?: true, page?: true}},
         {fn -> edit_page.("OtherPage", "{params.value, #{call_by_name}}") end,
          fn -> edit_page.("OtherPage", "params.value") end, %{chunk?: true, page?: false}}
       ]

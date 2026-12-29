@@ -37,17 +37,11 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   ]
 
   # The questions whose tables are in the literal whole, each with the answers that are left
-  # out. No browser can answer them, except is_control and is_spacing_mark, whose whole tables take
-  # fewer bytes than the listed characters with the unassigned ones. A compat_tag without an entry is
-  # "compat" when the character has a compatibility decomposition, and there's none otherwise.
+  # out. No browser can answer them. A compat_tag without an entry is "compat" when the character has
+  # a compatibility decomposition, and there's none otherwise.
   @whole_questions %{
     ccc: ["0"],
     compat_tag: ["", "compat"],
-    is_control: ["false"],
-    is_ext_pict: ["false"],
-    is_extend: ["false"],
-    is_indic_consonant: ["false"],
-    is_spacing_mark: ["false"],
     is_wide_cp: ["false"]
   }
 

@@ -588,7 +588,7 @@ describe("Elixir_IO", () => {
       afterEach(() => {
         globalThis.Hologram.config.stacktraces = false;
         ERTS.callStack.reset();
-        delete globalThis.Elixir_IO;
+        delete globalThis.Elixir_IO["warn/1"];
       });
 
       it("callers, innermost first", () => {
@@ -1397,7 +1397,7 @@ describe("Elixir_IO", () => {
     afterEach(() => {
       globalThis.Hologram.config.stacktraces = false;
       ERTS.callStack.reset();
-      delete globalThis.Elixir_IO;
+      delete globalThis.Elixir_IO["warn_once/3"];
       console.warn.restore();
     });
 

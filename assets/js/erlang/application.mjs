@@ -40,6 +40,7 @@ const Erlang_Application = {
   // nor the key is checked, as on the BEAM, where a non-atom just isn't found.
   // Start get_env/2
   "get_env/2": (app, key) => {
+    // null is no boxed term, so it can't be mistaken for a stored value, like a stored nil.
     const value = ERTS.applicationEnv.get(app, key, null);
 
     return value === null

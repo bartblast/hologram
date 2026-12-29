@@ -1,10 +1,7 @@
 defmodule HologramFeatureTests.StoppedTabTest do
-  # async: false - each test truncates the shared table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.StoppedTabPage
   alias HologramFeatureTests.WriteQueuePage
@@ -19,13 +16,6 @@ defmodule HologramFeatureTests.StoppedTabTest do
   # page opened it under, so a reload here finds the held writes and sends them; after a real deploy
   # the new bundle opens another model's database and sends them from the old one (see
   # OldDatabaseTest).
-  setup do
-    table = ~s("hologram_data"."#{Mapper.table_name(Todo)}")
-
-    {:ok, _result} = Connection.query("TRUNCATE #{table}", [])
-
-    :ok
-  end
 
   @notice_text "This page was updated and needs a reload to keep your data in sync."
 

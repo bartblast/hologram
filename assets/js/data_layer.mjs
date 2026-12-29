@@ -5,6 +5,7 @@ import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Deltas from "./deltas.mjs";
 import Durability from "./durability.mjs";
+import ERTS from "./erts.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import Inspector from "./inspector.mjs";
 import Interpreter from "./interpreter.mjs";
@@ -14,6 +15,7 @@ import ManuallyPortedElixirHologramAuth from "./elixir/hologram/auth.mjs";
 import ManuallyPortedElixirHologramDB from "./elixir/hologram/db.mjs";
 import ManuallyPortedElixirHologramEntity, {
   defineStructFunctions,
+  entityFieldNames,
 } from "./elixir/hologram/entity.mjs";
 import ManuallyPortedElixirHologramJob from "./elixir/hologram/job.mjs";
 import ManuallyPortedElixirHologramQueryStage, {
@@ -100,11 +102,11 @@ export default class DataLayer {
   static isRenderedForPreviousUser = false;
 
   // Whether the last handshake put its pair in use, which wakes the sender once the handshake is
-  // taken (see takeReplica).
+  // taken (see wakeSender).
   static #tookHandshakePair = false;
 
   // Whether the last handshake ended a hold over a cookie that lagged, which wakes the sender the
-  // same way: the writes held meanwhile have nothing else to wake them (see takeReplica).
+  // same way: the writes held meanwhile have nothing else to wake them (see wakeSender).
   static #endedCookieHold = false;
 
   // The pairs of the users whose batches wait in this tab with no store to hold them, by user, each
@@ -365,10 +367,12 @@ export default class DataLayer {
   // Hologram.Job and Hologram.Query.Stage functions as the functions of their modules. No bundle
   // carries their Elixir originals. With them, the struct functions of the model's entity types,
   // before any chunk's definitions run, so that a chunk's own functions replace them.
-  // It also gives the inspector what it needs to print the query terms the stages build.
+  // It also gives the inspector what it needs to print the query terms the stages build, and ERTS the
+  // field names of the entity types.
   static defineManuallyPortedFunctions() {
     defineStructFunctions();
 
+    ERTS.entityFieldNames = entityFieldNames;
     Inspector.structFromQueryTerm = structFromTerm;
 
     Interpreter.defineManuallyPortedFunction(
@@ -799,15 +803,13 @@ export default class DataLayer {
   }
 
   // Whether this tab holds writes only in its memory that it can still send, which a reload would
-  // lose. A tab refused a batch over its model, or refused an identity, is left out: only a reload
-  // moves it on.
+  // lose. A tab refused a batch over its model is left out: only a reload moves it on.
   static holdsUnsentWrites() {
     return (
       Durability.mode === "memory" &&
       Batches.pendingCount() > 0 &&
       Tabs.sends() &&
-      !SyncStream.holdsWrites() &&
-      !Replica.mintRefused
+      !SyncStream.holdsWrites()
     );
   }
 
@@ -1051,15 +1053,22 @@ export default class DataLayer {
       // The pair goes with the user. The previous user's would be written into the new user's
       // slot, or sent under the new user's session: the tab holds none until the store, its group
       // or a handshake gives it the new user's (see SyncStream.awaitingPair). The page's offer was
-      // minted for the previous user too. So does any pair this tab asked the server for: it was
-      // minted for the previous user, or refused them.
+      // minted for the previous user too, and so was any pair of its own this tab took.
       //
       // Except where the tab holds batches of a user that no store has: those wait here, and go out
       // under that user's pair once the user is signed in again. The server may have applied one
       // whose answer never came, and only under that pair do frames name it. A pair its group
       // shared comes back as shared: a number this tab spent under it would be recorded nowhere, so
       // a batch with none still waits for a pair minted for this tab (see Batches.#numbered).
-      if (Batches.heldFor(previous) && Replica.id !== null) {
+      //
+      // Nor is a pair kept that the tab was waiting to replace (see Replica.requestOwn): coming
+      // back, it would end that wait. With none, the batches wait for the next handshake's pair, as
+      // they did before the user changed. One the server already applied is found by its own id.
+      if (
+        Batches.heldFor(previous) &&
+        Replica.id !== null &&
+        !Replica.awaitingOwn
+      ) {
         $.#heldPairs.set(previous, {
           minted: Replica.minted,
           pair: Replica.current(),
@@ -1138,10 +1147,11 @@ export default class DataLayer {
   //
   // The handshake also hands the tab a pair for the session as it stands, which the tab keeps as
   // the fresh one, so a refusal of the pair in use has a pair to switch to (see Batches.flush). A
-  // tab holding none takes it up when it sends for itself: one leading its group, which writes it
-  // down and hands it to the group, or one in no group. A tab following its group takes the group's
-  // pair, and a lead taken up while it settles reads the store's, which is why it's left alone then
-  // too: its next handshake comes once it has settled.
+  // tab that waits for a pair of its own takes it up instead (see Replica.requestOwn). So does a tab
+  // holding none, when it sends for itself: one leading its group, which writes it down and hands it
+  // to the group, or one in no group. A tab following its group takes the group's pair, and a lead
+  // taken up while it settles reads the store's, which is why it's left alone then too: its next
+  // handshake comes once it has settled.
   static takeHandshake({actorEntityId, actorKey, identityTag, replica}) {
     const named = identityTag !== null && identityTag !== undefined;
 
@@ -1186,9 +1196,9 @@ export default class DataLayer {
         !Tabs.takingLead &&
         Replica.owner === (LocalDatabase.actorKey ?? null);
 
-      // The server minted it for this tab alone, so a tab in no group counts its batches under it
-      // as under a pair it asked for (see Replica.requestMint).
-      if (Replica.id === null && Tabs.name === null) {
+      // The server minted it for this tab alone, so a tab that asked for one counts its batches
+      // under it (see Replica.requestOwn), and so does one in no group that holds none.
+      if (Replica.awaitingOwn || (Replica.id === null && Tabs.name === null)) {
         Replica.adoptOwn(Replica.fresh);
         $.#tookHandshakePair = true;
       } else if (Replica.id === null && leadsForItself) {
@@ -1350,18 +1360,9 @@ export default class DataLayer {
     LocalDatabase.dropAnswers();
   }
 
-  // The sync kinds the stream delivers (see SyncStream.listen). A tab the server refused an
-  // identity shows its pair only on a handshake, so when the signed-in user changes it asks again,
-  // since its owner may be back.
+  // The sync kinds the stream delivers (see SyncStream.listen).
   static listenToStream(eventSource) {
     SyncStream.listen(eventSource);
-
-    eventSource.addEventListener("sync_resync", (event) => {
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      if (JSON.parse(event.data).reason === "identity" && Replica.mintRefused) {
-        Sse.askForReplica();
-      }
-    });
   }
 
   // Called by the mount of a page restored from its snapshot, which no mount data comes with. The
@@ -1559,18 +1560,9 @@ export default class DataLayer {
   }
 
   // Whether this tab followed a change of user and waits for a handshake to bring the new user's
-  // pair: it dropped the previous user's, so it has none to show (see replicaToReplace).
+  // pair, since it dropped the previous user's (see followIdentity).
   static awaitsPair() {
     return SyncStream.awaitingPair && Replica.id === null;
-  }
-
-  // The pair a stream handshake shows the server when this tab needs a new one, which it mints for
-  // the same owner (see Replica.requestMint). A tab that followed a change of user holds none to
-  // show, and takes the handshake's pair for the session as it stands (see takeHandshake).
-  static replicaToReplace() {
-    return Replica.withoutIdentity() && Replica.id !== null
-      ? Replica.current()
-      : null;
   }
 
   // Takes up what a previous page load left - the place to resume the stream from, the number to
@@ -1791,31 +1783,21 @@ export default class DataLayer {
     Batches.suspend();
   }
 
-  // Takes up the identity a stream handshake brought, if this tab asked for one, and wakes the
-  // sender that was holding for it. Answers the sender's promise, so a page about to reload can let
-  // it finish. A handshake that refused the pair it showed ends the asking, so the stream can open.
-  //
-  // The sender is woken too when the handshake put its own pair in use: the writes it held for a
-  // pair have one now, and nothing else tells it.
-  static takeReplica(replica, refused = false, presentedId = undefined) {
-    const tookHandshakePair = $.#tookHandshakePair;
-    const endedCookieHold = $.#endedCookieHold;
+  // Wakes the sender when the handshake just taken (see takeHandshake) put its pair in use or ended
+  // a hold over a cookie that lagged: the writes held meanwhile can go now, and nothing else tells
+  // it. Answers the sender's promise, so a page about to reload can let it finish, or null when
+  // there was nothing to wake it for.
+  static wakeSender() {
+    const isDue = $.#tookHandshakePair || $.#endedCookieHold;
     $.#tookHandshakePair = false;
     $.#endedCookieHold = false;
 
-    if (refused) {
-      Replica.refuseMint(presentedId);
-    } else if (Replica.takeMinted(replica)) {
-      return Batches.flush();
-    }
-
-    return tookHandshakePair || endedCookieHold ? Batches.flush() : null;
+    return isDue ? Batches.flush() : null;
   }
 
-  // Whether the next stream handshake should ask the server for an identity (see
-  // Replica.requestMint).
+  // Whether this tab waits for a handshake to bring it a pair of its own (see Replica.requestOwn).
   static wantsReplica() {
-    return Replica.awaitingMint;
+    return Replica.awaitingOwn;
   }
 
   // The slot the last ready answer of the given derived field is kept under, for the component

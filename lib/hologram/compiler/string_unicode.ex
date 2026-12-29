@@ -8,16 +8,6 @@ defmodule Hologram.Compiler.StringUnicode do
 
   @max_code_point 0x10FFFF
 
-  # The questions answered by a lookup of their own, whose values are plain words.
-  @word_lookups [
-    :is_control,
-    :is_ext_pict,
-    :is_extend,
-    :is_indic_consonant,
-    :is_spacing_mark,
-    :is_wide_cp
-  ]
-
   # The two-letter code of each category. OTP 29 spells a category as a tuple, OTP 28 as the
   # lowercase code.
   @categories [
@@ -105,13 +95,12 @@ defmodule Hologram.Compiler.StringUnicode do
   """
   @spec answers(UnicodeTables.tables()) :: %{atom => [run] | compose}
   def answers(tables) do
-    @word_lookups
-    |> Enum.filter(&Map.has_key?(tables, {&1, 1}))
-    |> Map.new(&{&1, table_runs(tables, &1, fn value -> Atom.to_string(value) end)})
-    |> Map.merge(case_answers(tables))
+    tables
+    |> case_answers()
     |> Map.merge(category_answers(tables))
     |> Map.merge(character_answers(tables))
     |> Map.merge(compose_answers(tables))
+    |> Map.merge(width_answers(tables))
   end
 
   @doc """
@@ -308,4 +297,10 @@ defmodule Hologram.Compiler.StringUnicode do
 
     :ok
   end
+
+  defp width_answers(%{{:is_wide_cp, 1} => _table} = tables) do
+    %{is_wide_cp: table_runs(tables, :is_wide_cp, &Atom.to_string/1)}
+  end
+
+  defp width_answers(_tables), do: %{}
 end

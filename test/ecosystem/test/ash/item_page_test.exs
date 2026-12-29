@@ -28,12 +28,15 @@ defmodule HologramEcosystemTests.Ash.ItemPageTest do
     end
   end
 
-  test "the money type's implementation and the localization library are in chunks the money type needs, and in no other bundle" do
+  # The code of exception callbacks is in chunks of its own, which can hold copies of functions the
+  # types' chunks hold.
+  test "the money type's implementation and the localization library are in chunks the money type needs, and in no other bundle but the chunks of exception callbacks" do
     money_digests = ChunkRegistry.lookup_type(Money)
+    other_digests = Bundles.chunk_digests() -- Bundles.callback_chunk_digests()
 
     for function <- [@money_to_string, @number_to_string] do
       defining_digests =
-        Enum.filter(Bundles.chunk_digests(), &Bundles.chunk_defines?(&1, function))
+        Enum.filter(other_digests, &Bundles.chunk_defines?(&1, function))
 
       assert [defining_digest] = defining_digests
       assert defining_digest in money_digests

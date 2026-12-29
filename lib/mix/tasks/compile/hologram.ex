@@ -85,8 +85,9 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     * the page digest dump - the digest of each page's bundle, which the router serves.
 
-    * the chunk registry dump - the chunks each struct type needs and the chunks each page
-      preloads, which the server reads when it renders a page or encodes a value.
+    * the chunk registry dump - the chunks each struct type and each exception callback needs and
+      the chunks each page preloads, which the server reads when it renders a page or encodes a
+      value.
 
     * the compile inputs dump - what a compile with nothing to do is decided by, as the last compile
       that built every page saw it (see `Hologram.Compiler.CompileInputs`).
@@ -643,9 +644,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       chunk_analysis_kept? = graph_unchanged? and cache.chunks != nil
 
       # Grows it further by what the chunks hold and no page reaches: the struct functions and
-      # exception message functions of the struct types no page's code names, which the graph holds
-      # from the first compile on, their implementations, and what only those call. Before the async
-      # MFAs and the app versions are taken, which read the whole graph.
+      # exception callbacks of the struct types no page's code names, which the graph holds from the
+      # first compile on, their implementations, and what only those call. Before the async MFAs and
+      # the app versions are taken, which read the whole graph.
       chunk_reach =
         build_chunk_reach(
           call_graph,
@@ -1570,8 +1571,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # Grows the graph to hold the chunks' code (see Hologram.Compiler.build_chunk_reach!/4) and returns
-  # the chunks' entry vertices by type with the modules built. None on a compile that keeps the
-  # chunk analysis: the graph holds the chunks' code since the compile that last changed it.
+  # the chunks' entry vertices by type and by exception callback with the modules built. None on a
+  # compile that keeps the chunk analysis: the graph holds the chunks' code since the compile that
+  # last changed it.
   defp build_chunk_reach(_call_graph, _ir_plt, _page_modules, _component_modules, true), do: nil
 
   defp build_chunk_reach(call_graph, ir_plt, page_modules, component_modules, false) do
@@ -1923,11 +1925,11 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The chunk registry PLT is dumped with the page digest PLT (see dump_page_digest_plt/2): the
-  # chunks each struct type needs, and the chunks each page a compile has built preloads, the ones
-  # the types its client code names need, the ones the types the runtime's code names need, the one
-  # with the implementations of the types synced rows can hold, the regex engine's and the regex
-  # compiler's when the page or every page needs them, and the one with the runtime's atoms when the
-  # page looks up atoms.
+  # chunks each struct type and each exception callback needs, and the chunks each page a compile has
+  # built preloads, the ones the types its client code names need, the ones the types the runtime's
+  # code names need, the one with the implementations of the types synced rows can hold, the regex
+  # engine's and the regex compiler's when the page or every page needs them, and the one with the
+  # runtime's atoms when the page looks up atoms.
   defp dump_chunk_registry_plt(bundles, context) do
     {chunk_registry_plt, chunk_registry_plt_dump_path} =
       Compiler.build_chunk_registry_plt(
@@ -2389,8 +2391,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   # Hologram.Compiler.usable_bundle?/2), unless the JS imports the runtime registers changed: a
   # chunk leaves those out, as a page does. The chunk with the runtime's atoms has no functions and
   # reads no files, so it's rebuilt when the names of those atoms changed. Every struct type has a
-  # chunk, so an edit of a struct module that changes no waiting rebuilds the chunks that carry it
-  # and no other. None without a state.
+  # chunk, and an exception's callbacks have their own, so an edit of a struct module that changes no
+  # waiting rebuilds the chunks that carry it and no other. None without a state.
   defp keep_chunk_bundles(nil, _chunks, _reaching_modules, _inputs), do: %{}
 
   defp keep_chunk_bundles(kept_chunks, chunks, reaching_modules, inputs) do
@@ -3267,19 +3269,20 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # The MFAs of each chunk by its signature (see Hologram.Compiler.group_mfas_by_signature/1): each
   # chunked type's MFAs without the runtime's, with the reflection functions of the Ecto schemas client
-  # code can call, regrouped, with the option rules that are off. A compile that did not grow the graph
-  # for the chunks (see build_chunk_reach/5) finds the ones the chunk bundles on disk were built from,
-  # as folded, and the rules that were off then.
+  # code can call, regrouped, and the MFAs of the exception callbacks, grouped on their own, with the
+  # option rules that are off. A compile that did not grow the graph for the chunks (see
+  # build_chunk_reach/5) finds the ones the chunk bundles on disk were built from, as folded, and the
+  # rules that were off then.
   defp list_chunk_mfas_by_signature(kept_chunks, nil, _call_graph_for_runtime, _context) do
     {kept_chunks.mfas_by_signature, kept_chunks.off_rules}
   end
 
   defp list_chunk_mfas_by_signature(_kept_chunks, chunk_reach, call_graph_for_runtime, context) do
-    {mfas_by_type, off_rules} =
+    {mfas_by_key, off_rules} =
       CallGraph.list_chunk_mfas_with_off_rules(
         call_graph_for_runtime,
         context.page_modules,
-        chunk_reach.entries_by_type,
+        Map.merge(chunk_reach.entries_by_type, chunk_reach.entries_by_callback),
         chunk_reach.client_protocols,
         context.runtime_mfas
       )
@@ -3292,7 +3295,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       |> MapSet.union(context.gate_held_types)
       |> MapSet.union(context.own_types)
 
-    mfas_by_signature =
+    {mfas_by_type, mfas_by_callback} =
+      Map.split_with(mfas_by_key, fn {key, _mfas} -> is_atom(key) end)
+
+    type_mfas_by_signature =
       mfas_by_type
       |> CallGraph.add_chunk_reflection_mfas(
         call_graph_for_runtime,
@@ -3304,7 +3310,14 @@ defmodule Mix.Tasks.Compile.Hologram do
       |> Compiler.group_mfas_by_signature()
       |> Compiler.merge_held_chunks(context.held_types)
 
-    {mfas_by_signature, off_rules}
+    # Grouped apart from the types, so that the types' chunks, which the pages preload, are the ones
+    # they would be without the callbacks, with one exception: a callback that calls a guarded function
+    # by its name turns that function's option rule off for the pages and the types' chunks too, so they
+    # can grow. With the rule on, the callback could run a copy of the function without the code it
+    # needs. A function can be in a chunk of each kind.
+    callback_mfas_by_signature = Compiler.group_mfas_by_signature(mfas_by_callback)
+
+    {Map.merge(type_mfas_by_signature, callback_mfas_by_signature), off_rules}
   end
 
   # Whether the option rules that are off for the pages differ from the ones the kept pages were listed

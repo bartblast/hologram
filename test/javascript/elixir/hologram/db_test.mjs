@@ -773,7 +773,7 @@ describe("Elixir_Hologram_DB", () => {
       assertBoxedError(
         () => create(term),
         "Hologram.MisuseError",
-        'create takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :"==", true}]}',
+        "create takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :==, true}]}",
       );
     });
 
@@ -1686,7 +1686,7 @@ describe("Elixir_Hologram_DB", () => {
       assertBoxedError(
         () => update(term),
         "Hologram.MisuseError",
-        'update takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :"==", true}]}',
+        "update takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :==, true}]}",
       );
     });
 
@@ -3443,7 +3443,7 @@ describe("Elixir_Hologram_DB", () => {
       assertBoxedError(
         () => deleteEntity(term),
         "Hologram.MisuseError",
-        'delete takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :"==", true}]}',
+        "delete takes an entity struct, got: %Hologram.Query{entity: MyApp.Task, filter: [{:done, :==, true}]}",
       );
     });
 
@@ -4773,7 +4773,7 @@ describe("Elixir_Hologram_DB", () => {
       assertBoxedError(
         () => readById(term, Type.bitstring(ID_1)),
         "Hologram.MisuseError",
-        '%Hologram.Query{entity: MyApp.Task, filter: [{:done, :"==", true}]} is not an entity type module - a by-id read takes the entity type, a query term is read with read/1',
+        "%Hologram.Query{entity: MyApp.Task, filter: [{:done, :==, true}]} is not an entity type module - a by-id read takes the entity type, a query term is read with read/1",
       );
     });
 

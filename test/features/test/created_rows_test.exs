@@ -1,10 +1,7 @@
 defmodule HologramFeatureTests.CreatedRowsTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.Entities.Locker
   alias HologramFeatureTests.Entities.Slip
   alias HologramFeatureTests.Policies.Page13
@@ -15,15 +12,6 @@ defmodule HologramFeatureTests.CreatedRowsTest do
   # the browser writes a confirmed batch's row its user may not read to disk only when a tab taking
   # the lead finds the store out of step with it, so a reload almost always drops the row even
   # before the fix.
-  setup do
-    {:ok, _result} =
-      Connection.query(
-        ~s(TRUNCATE "hologram_data"."#{Mapper.table_name(Locker)}", "hologram_data"."#{Mapper.table_name(Slip)}"),
-        []
-      )
-
-    :ok
-  end
 
   # The browser shows the locker before its batch reaches the server, so the test waits for the
   # server to hold it.

@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.RoleChecksTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.Auth
   alias Hologram.Auth.RoleGrant
@@ -14,11 +13,6 @@ defmodule HologramFeatureTests.RoleChecksTest do
   # Each feature changes a grant only once the page is loaded and the browser holds its rows, and
   # asserts on the same page load - so what is on screen is the browser's answer, not the server's
   # render.
-  #
-  # Other tables reference the user table, so every table truncates with it.
-  setup do
-    truncate_every_entity_table()
-  end
 
   defp create_document(title) do
     %{public: true, title: title}
@@ -165,7 +159,7 @@ defmodule HologramFeatureTests.RoleChecksTest do
   feature "shows no role to a session with no user at all", %{session: session} do
     create_document("ephemeris")
 
-    %HTTPoison.Response{body: html} = HTTPoison.get!(http_url() <> "/policies/4")
+    html = fetch_html("/policies/4")
 
     assert html =~ ~r{<strong id="documents"><code>ephemeris</code></strong>}
     assert html =~ ~r{<strong id="admin"><code>false</code></strong>}

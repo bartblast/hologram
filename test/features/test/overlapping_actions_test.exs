@@ -1,13 +1,7 @@
 defmodule HologramFeatureTests.OverlappingActionsTest do
-  # async: false - each test truncates the shared table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
-  alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.OverlappingActionsPage
-
-  setup do
-    truncate_entity_tables([Todo])
-  end
 
   # Both clicks run in one script, so no microtask runs between them, and the second component's
   # action is queued while the first one is still paused inside Enum.map.

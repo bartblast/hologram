@@ -122,10 +122,64 @@ describe("Erlang_Application", () => {
       assert.deepStrictEqual(result, expected);
     });
 
-    it("arguments that are not atoms", () => {
-      const result = get_env(Type.bitstring("my_app"), Type.integer(1));
+    it("app is not an atom", () => {
+      const result = get_env(
+        Type.bitstring("elixir"),
+        Type.atom("time_zone_database"),
+      );
 
       assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("key is not an atom", () => {
+      const result = get_env(
+        Type.atom("elixir"),
+        Type.bitstring("time_zone_database"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("default :ansi_syntax_colors of :elixir", () => {
+      const result = get_env(
+        Type.atom("elixir"),
+        Type.atom("ansi_syntax_colors"),
+      );
+
+      const expected = Type.tuple([
+        Type.atom("ok"),
+        Type.keywordList([
+          [Type.atom("atom"), Type.atom("cyan")],
+          [Type.atom("binary"), Type.atom("default_color")],
+          [Type.atom("boolean"), Type.atom("magenta")],
+          [Type.atom("charlist"), Type.atom("yellow")],
+          [Type.atom("list"), Type.atom("default_color")],
+          [Type.atom("map"), Type.atom("default_color")],
+          [Type.atom("nil"), Type.atom("magenta")],
+          [Type.atom("number"), Type.atom("yellow")],
+          [Type.atom("string"), Type.atom("green")],
+          [Type.atom("tuple"), Type.atom("default_color")],
+          [Type.atom("variable"), Type.atom("light_cyan")],
+          [Type.atom("call"), Type.atom("default_color")],
+          [Type.atom("operator"), Type.atom("default_color")],
+        ]),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("default :time_zone_database of :elixir", () => {
+      const result = get_env(
+        Type.atom("elixir"),
+        Type.atom("time_zone_database"),
+      );
+
+      const expected = Type.tuple([
+        Type.atom("ok"),
+        Type.alias("Calendar.UTCOnlyTimeZoneDatabase"),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
     });
   });
 
@@ -202,6 +256,19 @@ describe("Erlang_Application", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("my_default"));
+    });
+
+    it("default :time_zone_database of :elixir", () => {
+      const result = get_env(
+        Type.atom("elixir"),
+        Type.atom("time_zone_database"),
+        Type.atom("my_default"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.alias("Calendar.UTCOnlyTimeZoneDatabase"),
+      );
     });
   });
 

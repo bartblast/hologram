@@ -1,16 +1,11 @@
 defmodule HologramFeatureTests.LazyTotalsTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   import Hologram.DB.EntityOperations, only: [delete: 2, update: 3]
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Shoe
   alias HologramFeatureTests.LazyTotalsPage
-
-  setup do
-    truncate_entity_tables([Shoe])
-  end
 
   defp create_shoe(category, name, opts \\ []) do
     %{category: category, name: name, public: Keyword.get(opts, :public, true)}
