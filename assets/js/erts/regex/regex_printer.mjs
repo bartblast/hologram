@@ -52,13 +52,13 @@ export function inspectImplResult(term, opts) {
     return Type.bitstring(`~r/${literalText(source)}/${modifiers}`);
   }
 
-  return [
+  return Inspector.concatDocs([
     Type.bitstring("Regex.compile!("),
     Inspector.toDocWithOpts(source, opts).doc,
     Type.bitstring(", "),
     Inspector.toDocWithOpts(regexOpts, opts).doc,
     Type.bitstring(")"),
-  ].reduceRight((right, left) => Type.cons(left, right));
+  ]);
 }
 
 // Whether the term is {:newline, :anycrlf}.

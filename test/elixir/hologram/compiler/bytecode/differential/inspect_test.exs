@@ -77,6 +77,8 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
           custom_doc(mark, Term, Opts) when is_integer(Term); is_atom(Term) ->
             [<<"<">>, 'Elixir.Inspect.Algebra':to_doc(Term, Opts\#{inspect_fun := fun 'Elixir.Inspect':inspect/2}) | <<">">>];
           custom_doc(no_doc, 255, _Opts) -> {no_doc};
+          custom_doc(no_doc_for_binaries, Term, _Opts) when is_binary(Term) -> {no_doc};
+          custom_doc(no_doc_for_lists, Term, _Opts) when is_list(Term) -> {no_doc};
           custom_doc(raise_for_structs, \#{'__struct__' := _}, _Opts) -> erlang:error(badarith);
           custom_doc(raise, 255, _Opts) -> erlang:error(badarith);
           custom_doc(replace_structs, \#{'__struct__' := Module}, _Opts) when is_atom(Module) ->
@@ -728,6 +730,17 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
       for name <- names, term <- terms, opts <- opts_list do
         [:inspect, name, term, opts ++ @sorted_maps]
       end
+
+    assert_calls_run_like_beam(%{{:custom, 4} => calls}, context)
+  end
+
+  test "inspect_fun that gives no document for a part of a regex", context do
+    regex = struct!(Regex, opts: [:anchored], source: "a")
+
+    calls =
+      for name <- [:no_doc_for_binaries, :no_doc_for_lists],
+          opts <- [[], [safe: false]],
+          do: [:inspect, name, regex, opts ++ @sorted_maps]
 
     assert_calls_run_like_beam(%{{:custom, 4} => calls}, context)
   end

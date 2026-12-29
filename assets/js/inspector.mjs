@@ -137,6 +137,19 @@ export default class Inspector {
     );
   }
 
+  // Joins the documents, and raises the error of the server when one of them isn't a document. The last
+  // one isn't checked.
+  // Based on Inspect.Algebra.concat/1
+  static concatDocs(docs) {
+    return docs.reduceRight((right, left) => {
+      if (!InspectAlgebra.isDoc(left)) {
+        Inspector.#raiseInvalidDoc("concat", [left, right]);
+      }
+
+      return InspectAlgebra.concat(left, right);
+    });
+  }
+
   // Spells text the way a string or charlist literal does: the characters that
   // stand for themselves as they are, the rest as escapes.
   static escapeText(text) {
