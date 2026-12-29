@@ -31,12 +31,14 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
     Enum,
     Keyword,
     Regex,
-    String,
-    String.Chars.BitString
+    String
   ]
 
   setup_all do
-    [prepared_other_modules: prepare_other_modules(elixir_modules(String))]
+    [
+      call_graph: start_call_graph(elixir_modules(:string_test_waiting_ports)),
+      prepared_other_modules: prepare_other_modules(elixir_modules(String))
+    ]
   end
 
   test "String", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do
@@ -171,7 +173,10 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
 
   # A fun that waits has no counterpart on the BEAM, where the same calls get a fun that returns the
   # same value at once.
-  test "port of String.replace/3 waits for a replacement fun", %{tmp_dir: tmp_dir} do
+  test "port of String.replace/3 waits for a replacement fun", %{
+    call_graph: call_graph,
+    tmp_dir: tmp_dir
+  } do
     source = """
     -module(string_test_waiting_ports).
     -export([replace/3, replace_regex/3]).
@@ -219,7 +224,8 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
       end
 
     assert run_js(binary, js_calls, tmp_dir,
-             copy_mfas: waiting_copies(binary, :string_test_waiting_ports, calls, tmp_dir),
+             copy_mfas:
+               waiting_copies(call_graph, binary, :string_test_waiting_ports, calls, tmp_dir),
              other_modules: object_codes(@ports_modules),
              ported: CallGraph.manually_ported_elixir_mfas(),
              setup_js: ported_functions_js()
@@ -240,20 +246,9 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
     end)
   end
 
-  # The copies a build makes when waiting code makes the given calls of the module.
-  defp waiting_copies(binary, module, calls, tmp_dir) do
-    beam_path = Path.join(tmp_dir, "#{module}.beam")
-    File.write!(beam_path, binary)
-
-    infos =
-      for listed_module <- [module | @ports_modules],
-          into: %{},
-          do:
-            {listed_module,
-             CompiledErlang.info(listed_module, @erlang_js_dir, %{
-               module => to_charlist(beam_path)
-             })}
-
+  # Building the graph is slow on CI, so it's done outside the tests, which have a timeout.
+  defp start_call_graph(modules) do
+    infos = Map.new(modules, &{&1, CompiledErlang.info(&1, @erlang_js_dir)})
     erlang_infos = Enum.reject(infos, fn {module, _info} -> Reflection.alias?(module) end)
 
     call_graph =
@@ -263,6 +258,19 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
       )
 
     for {module, info} <- infos, do: CallGraph.build_beam_module(call_graph, module, info, nil)
+
+    call_graph
+  end
+
+  # The copies a build makes when waiting code makes the given calls of the module. Adds the module
+  # and the calls to the graph.
+  defp waiting_copies(call_graph, binary, module, calls, tmp_dir) do
+    beam_path = Path.join(tmp_dir, "#{module}.beam")
+    File.write!(beam_path, binary)
+
+    info = CompiledErlang.info(module, @erlang_js_dir, %{module => to_charlist(beam_path)})
+    PLT.put(call_graph.erlang_info_plt, module, info)
+    CallGraph.build_beam_module(call_graph, module, info, nil)
 
     waiting_mfa = {WaitingModule, :action, 3}
 

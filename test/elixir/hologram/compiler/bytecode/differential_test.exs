@@ -1368,8 +1368,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     # BEAM raises on one above 0xFFFF.
     platform_known = %{{:getenv, 2} => "by design"}
 
-    # Each call looks up every PATH folder with four extensions through the VM's one file server,
-    # which other tests wait on too. No result is compared, since the function is skipped.
+    # Each call looks up every folder of PATH, or of the path it's given, with four extensions
+    # through the VM's one file server, which other tests wait on too. No result is compared, since
+    # both functions are skipped.
     left_out = [find_executable: 1, find_executable: 2]
 
     run = assert_os_runs_like_beam(tmp_dir, platform_known, left_out)
