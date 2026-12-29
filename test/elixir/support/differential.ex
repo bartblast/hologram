@@ -396,17 +396,19 @@ defmodule Hologram.Test.Differential do
 
     compiled = Enum.reject(others, &({module, &1.name, &1.arity} in ported))
 
-    cant_compile =
-      for function <- compiled,
-          reason = compile_error(beam_file, function, families),
-          into: %{},
-          do: {{function.name, function.arity}, reason}
+    skipped =
+      case cant_compile(beam_file, compiled, families) do
+        none when none == %{} ->
+          none
 
-    own = MapSet.new(others, &{&1.name, &1.arity})
-    # An external call reaches only an exported function, since the BEAM raises undef otherwise.
-    targets = {own, MapSet.intersection(own, beam_file.exports)}
-    deps = Map.new(compiled, &{{&1.name, &1.arity}, local_refs(&1.body, module, targets)})
-    skipped = close_skipped(cant_compile, deps)
+        cant_compile ->
+          own = MapSet.new(others, &{&1.name, &1.arity})
+
+          # An external call reaches only an exported function, since the BEAM raises undef otherwise.
+          targets = {own, MapSet.intersection(own, beam_file.exports)}
+          deps = Map.new(compiled, &{{&1.name, &1.arity}, local_refs(&1.body, module, targets)})
+          close_skipped(cant_compile, deps)
+      end
 
     kept = Enum.reject(others, &Map.has_key?(skipped, {&1.name, &1.arity}))
     kept_keys = MapSet.new(kept, &{&1.name, &1.arity})
@@ -928,11 +930,23 @@ defmodule Hologram.Test.Differential do
     end
   end
 
-  # The returned message when compiling the function alone raises UnsupportedError, else nil.
-  # A local call to an absent function goes through the module global, so the function compiles
-  # alone.
-  defp compile_error(beam_file, function, families) do
-    Bytecode.compile(%{beam_file | functions: [function]}, families)
+  # Compiles the functions together first, which takes less work than one by one. Only when that
+  # raises UnsupportedError is each compiled alone, to find the ones that can't compile.
+  defp cant_compile(beam_file, functions, families) do
+    if compile_error(beam_file, functions, families) do
+      for function <- functions,
+          reason = compile_error(beam_file, [function], families),
+          into: %{},
+          do: {{function.name, function.arity}, reason}
+    else
+      %{}
+    end
+  end
+
+  # The returned message when compiling the functions raises UnsupportedError, else nil. A local call
+  # to an absent function goes through the module global, so a function compiles alone.
+  defp compile_error(beam_file, functions, families) do
+    Bytecode.compile(%{beam_file | functions: functions}, families)
     nil
   rescue
     error in UnsupportedError -> {:cant_compile, Exception.message(error)}

@@ -416,6 +416,22 @@ defmodule Hologram.Test.DifferentialTest do
     assert kept.exports == MapSet.new([{:k, 1}, {:q, 1}])
   end
 
+  test "compilable/2 keeps every function of a module that compiles whole" do
+    module = :differential_test_handcrafted
+
+    beam_file = %BeamFile{
+      module: module,
+      exports: MapSet.new([{:f, 1}, {:g, 1}]),
+      functions: [
+        handcrafted_function(:f, [{:call_only, 1, {module, :p, 1}}]),
+        handcrafted_function(:g, [{:call_ext_only, 1, {:extfunc, module, :f, 1}}]),
+        handcrafted_function(:p, [:return])
+      ]
+    }
+
+    assert compilable(beam_file, [Instructions.Calls]) == {beam_file, %{}}
+  end
+
   test "compilable/2 keeps a function holding a literal that looks like a skipped function" do
     module = :differential_test_handcrafted
 
