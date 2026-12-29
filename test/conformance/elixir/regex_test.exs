@@ -11,16 +11,12 @@ defmodule Hologram.Conformance.Elixir.RegexTest do
        "which it can't do yet either (#2318)", [:"test module attribute in match context"]}
   ]
 
-  # The test file of Elixir 1.19 doesn't have this test.
-  @not_run_since_1_20 [
-    {"the browser's RegExp has no match limit, so the matches run for longer than a case may, " <>
-       "and raise nothing (#2991)", [:"test raises when the match limit is reached"]}
-  ]
-
   test "regex_test.exs", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:elixir, "regex_test"}, tmp_dir,
-      failing: @failing,
-      not_run: from_elixir("1.20.0", @not_run_since_1_20)
+      # "test raises when the match limit is reached" reaches it six times, which takes longer than
+      # the default limit of a case.
+      case_timeout: 50_000,
+      failing: @failing
     )
   end
 end
