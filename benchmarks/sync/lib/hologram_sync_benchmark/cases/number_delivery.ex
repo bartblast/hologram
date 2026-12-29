@@ -33,6 +33,7 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
   alias Hologram.DB.Instance
   alias Hologram.DB.Mapper
   alias Hologram.Sync.FinalLimit
+  alias HologramSyncBenchmark.CaseProcess
   alias HologramSyncBenchmark.Cases.ReadCost
   alias HologramSyncBenchmark.Client
   alias HologramSyncBenchmark.Clients
@@ -143,40 +144,9 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
   """
   @spec run(pid, keyword) :: :ok
   def run(conn, opts) do
-    # Started before the seeding, so a machine it can't run on fails at once.
-    process_cost = ProcessCost.start!()
-    count = Clients.single_count!(opts[:clients], @default_clients)
-
-    :ok = check_options!(opts)
-    :ok = Clients.check_limits!(count, Step.connect_concurrency())
-    :ok = Report.check_readme!()
-    run_line = Report.run_line(conn)
-
-    # The log is kept, since the clients read the cards' numbers, which come from it.
-    table =
-      Seeding.seed_keeping_log!(conn, fn peer ->
-        :ok = Peer.rpc(peer, Seed, :cards, [Card, opts[:cards]])
-
-        # A doc for each write no client may read. Only the project's one member reads them, and the
-        # clients aren't signed in.
-        {[_user_id], _project_id} =
-          Peer.rpc(peer, Seed, :project, [1, opts[:delivery_rate] * @hidden_seconds])
-
-        Seeding.table_name(peer, Card)
-      end)
-
-    :ok = Seeding.check_rows!(conn, table, opts[:cards])
-    create_schema!(conn)
-
-    {pairs, long_saves, hidden, round_cpu_ms} =
-      try do
-        Peer.with_peer(&measure(conn, &1, process_cost, count, opts))
-      after
-        drop_schema!(conn)
-      end
-
-    write_section!(pairs, long_saves, hidden, round_cpu_ms, count, run_line, opts)
-    ProcessCost.stop(process_cost)
+    CaseProcess.run(fn -> measure(conn, opts) end, [
+      {"dropping the schema #{@schema}", fn -> drop_schema!(conn) end}
+    ])
   end
 
   @doc """
@@ -269,6 +239,39 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
     end
   end
 
+  defp measure(conn, opts) do
+    # Started before the seeding, so a machine it can't run on fails at once.
+    process_cost = ProcessCost.start!()
+    count = Clients.single_count!(opts[:clients], @default_clients)
+
+    :ok = check_options!(opts)
+    :ok = Clients.check_limits!(count, Step.connect_concurrency())
+    :ok = Report.check_readme!()
+    run_line = Report.run_line(conn)
+
+    # The log is kept, since the clients read the cards' numbers, which come from it.
+    table =
+      Seeding.seed_keeping_log!(conn, fn peer ->
+        :ok = Peer.rpc(peer, Seed, :cards, [Card, opts[:cards]])
+
+        # A doc for each write no client may read. Only the project's one member reads them, and the
+        # clients aren't signed in.
+        {[_user_id], _project_id} =
+          Peer.rpc(peer, Seed, :project, [1, opts[:delivery_rate] * @hidden_seconds])
+
+        Seeding.table_name(peer, Card)
+      end)
+
+    :ok = Seeding.check_rows!(conn, table, opts[:cards])
+    create_schema!(conn)
+
+    {pairs, long_saves, hidden, round_cpu_ms} =
+      Peer.with_peer(&run_loads(conn, &1, process_cost, count, opts))
+
+    write_section!(pairs, long_saves, hidden, round_cpu_ms, count, run_line, opts)
+    ProcessCost.stop(process_cost)
+  end
+
   defp check_options!(opts) do
     # The dispatcher reads a row as it is by then, so a card written twice in a short time can reach
     # the clients with the second write only, and the first would never arrive.
@@ -310,7 +313,7 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
     Postgrex.query!(conn, "DROP SCHEMA IF EXISTS #{@schema} CASCADE", [])
   end
 
-  defp measure(conn, peer, process_cost, count, opts) do
+  defp run_loads(conn, peer, process_cost, count, opts) do
     :ok = Peer.rpc(peer, ReadCost, :load_modules!, [])
     :ok = Peer.rpc(peer, ReadCost, :settle!, [Card])
 
@@ -663,26 +666,11 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
     end
   end
 
-  # The OS processes of the server node: its own and those of the connections it holds, which are
-  # all there are in the benchmark's database besides the driver's.
+  # The OS processes of the server node, without the connection of an outside write.
   defp server_pids(conn, peer) do
-    %{rows: rows} =
-      Postgrex.query!(
-        conn,
-        """
-        SELECT pid FROM pg_stat_activity
-        WHERE datname = current_database() AND backend_type = 'client backend'
-          AND pid <> pg_backend_pid() AND application_name <> $1
-        """,
-        [@outside_application_name]
-      )
+    processes = Peer.os_processes(peer, conn, [@outside_application_name])
 
-    node =
-      peer
-      |> Peer.rpc(:os, :getpid, [])
-      |> List.to_integer()
-
-    [node | List.flatten(rows)]
+    [processes.node | processes.backends]
   end
 
   defp summarize_phase(context, load, seqs, outside_ended_at, bytes_before) do

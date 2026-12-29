@@ -38,6 +38,7 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
   alias Hologram.DB.Oplog
   alias Hologram.Entity
   alias Hologram.Sync.FinalLimit
+  alias HologramSyncBenchmark.CaseProcess
   alias HologramSyncBenchmark.Cases.Lock
   alias HologramSyncBenchmark.Clients
   alias HologramSyncBenchmark.DB
@@ -90,20 +91,10 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
   """
   @spec run(pid, keyword) :: :ok
   def run(conn, opts) do
-    # In a process of its own, since the writers and the reader are linked to it: one that fails
-    # takes it down without running an `after`.
-    {pid, ref} = spawn_monitor(fn -> measure(conn, opts) end)
-
-    reason =
-      receive do
-        {:DOWN, ^ref, :process, ^pid, reason} -> reason
-      end
-
-    clean_up(conn)
-
-    if reason != :normal, do: exit(reason)
-
-    :ok
+    CaseProcess.run(fn -> measure(conn, opts) end, [
+      {"dropping the schema #{@schema}", fn -> drop_schema!(conn) end},
+      {"turning autovacuum back on", fn -> DB.reset_autovacuum!(conn) end}
+    ])
   end
 
   @doc """
@@ -507,19 +498,6 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
 
   defp drop_schema!(conn) do
     Postgrex.query!(conn, "DROP SCHEMA IF EXISTS #{@schema} CASCADE", [])
-  end
-
-  defp clean_up(conn) do
-    attempt("dropping the schema #{@schema}", fn -> drop_schema!(conn) end)
-    attempt("turning autovacuum back on", fn -> DB.reset_autovacuum!(conn) end)
-  end
-
-  # Never raises: a cleanup that fails, like one on a connection that's gone, mustn't hide the error
-  # that ended the run, or keep the next step from running.
-  defp attempt(title, fun) do
-    fun.()
-  catch
-    kind, reason -> IO.puts("#{title} failed: #{Report.short_reason(kind, reason)}")
   end
 
   defp start_writer(card_ids) do

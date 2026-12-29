@@ -528,10 +528,10 @@ defmodule HologramSyncBenchmark.Cases.ReadCost do
   # One cycle more than asked for: the first one warms the node and its connections up and isn't
   # counted.
   defp run_cycles(conn, peer, variants, count, run_slice) do
-    _warm_up = run_cycle(variants, 0, run_slice, processes(conn, peer))
+    _warm_up = run_cycle(variants, 0, run_slice, Peer.os_processes(peer, conn))
 
     # Read after the warm-up, so a connection the node opened meanwhile is in.
-    processes = processes(conn, peer)
+    processes = Peer.os_processes(peer, conn)
 
     Enum.map(1..count, fn number ->
       cycle = run_cycle(variants, number, run_slice, processes)
@@ -545,28 +545,6 @@ defmodule HologramSyncBenchmark.Cases.ReadCost do
     variants
     |> Paired.order(number)
     |> Map.new(&{&1, run_slice.(&1, processes)})
-  end
-
-  # The OS processes of the server node: its own and those of every connection it holds, which are
-  # all there are in the benchmark's database besides the driver's.
-  defp processes(conn, peer) do
-    %{rows: rows} =
-      Postgrex.query!(
-        conn,
-        """
-        SELECT pid FROM pg_stat_activity
-        WHERE datname = current_database() AND backend_type = 'client backend'
-          AND pid <> pg_backend_pid()
-        """,
-        []
-      )
-
-    node =
-      peer
-      |> Peer.rpc(:os, :getpid, [])
-      |> List.to_integer()
-
-    %{backends: List.flatten(rows), node: node}
   end
 
   # Runs the given function and returns what each operation it did cost. It returns how long each took
