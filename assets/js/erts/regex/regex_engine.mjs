@@ -770,13 +770,19 @@ export default class RegexEngine {
   // U+DC00 plus the byte, which no valid UTF-8 decodes to. A stand-in is a character of
   // its own that ., [^x] and \W match and no literal equals.
   //
-  // Some results stay different from the server's, in the later attempts of a global run
-  // that look back at the bad bytes. The server decodes those without a check: it steps
-  // back over stray continuation bytes as a part of the character before them, and trusts
-  // the length that a lead byte gives, sometimes past the subject's end. So in a global
-  // run of (?<=(?<=(.))a)b| on <<?x, 0x80, "ab">> from 3, group 1 is {0, 2} on the server
-  // and {1, 1} here. A capture past the subject's end can't be copied, and the rest
-  // depends on what the group matches: with (\w) it's {0, 1} there.
+  // Some results stay different from the server's, where a match looks back at the bad
+  // bytes. The server decodes those without a check: it steps back over stray
+  // continuation bytes as a part of the character before them, and trusts the length that
+  // a lead byte gives, so it can read on into the valid text or past the subject's end:
+  //
+  // - In any attempt, the first one included, a multiline ^ with the any or anycrlf newline
+  //   type can take the bad bytes before it for a newline. From 1, ^J on <<0xC0, ?J>>
+  //   matches on the server and not here, and so does ^b on <<?\n, 0x80, ?b>> from 2.
+  //
+  // - In the later attempts of a global run, a lookbehind can see other characters. For
+  //   (?<=(?<=(.))a)b| on <<?x, 0x80, "ab">> from 3, group 1 is {0, 2} on the server and
+  //   {1, 1} here. A capture past the subject's end can't be copied, and the rest depends
+  //   on what the group matches: with (\w) it's {0, 1} there.
   static textWithStandIns(binary) {
     return Bitstring.toJoinableText(binary);
   }
