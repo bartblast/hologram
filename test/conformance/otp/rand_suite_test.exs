@@ -1,5 +1,5 @@
 defmodule Hologram.Conformance.OTP.RandSuiteTest do
-  use Hologram.Test.StdlibCase, async: false
+  use Hologram.Test.StdlibCase, async: false, ci_job: :slow
 
   test "rand_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "rand_SUITE"}, tmp_dir,

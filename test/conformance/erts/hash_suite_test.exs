@@ -1,5 +1,5 @@
 defmodule Hologram.Conformance.ERTS.HashSuiteTest do
-  use Hologram.Test.StdlibCase, async: false
+  use Hologram.Test.StdlibCase, async: false, ci_job: :slow
 
   test "hash_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "hash_SUITE"}, tmp_dir,

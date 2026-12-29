@@ -1,5 +1,5 @@
 defmodule Hologram.Conformance.ERTS.BsUtfSuiteTest do
-  use Hologram.Test.StdlibCase, async: false
+  use Hologram.Test.StdlibCase, async: false, ci_job: :bs_utf
 
   test "bs_utf_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "bs_utf_SUITE"}, tmp_dir,
