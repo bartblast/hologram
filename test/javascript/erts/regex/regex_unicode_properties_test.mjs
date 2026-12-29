@@ -2,191 +2,162 @@
 
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
+import {buildRegexUnicode} from "../../support/regex_unicode.mjs";
+
+import ERTS from "../../../../assets/js/erts.mjs";
+
 import {
-  isCompoundUnicodeProperty,
-  unicodePropertyAtoms,
+  unicodePropertyClassContent,
+  unicodePropertySource,
+  unicodeSetSource,
 } from "../../../../assets/js/erts/regex/regex_unicode_properties.mjs";
 
 defineRuntimeGlobals();
 
-describe("isCompoundUnicodeProperty()", () => {
-  it("returns true for a special name with more than one atom", () => {
-    assert.isTrue(isCompoundUnicodeProperty("Xan"));
+const defaultData = ERTS.regexUnicode;
+
+// The server takes 1 for a letter here, and b not.
+const setDifferentLetters = () => {
+  ERTS.regexUnicode = buildRegexUnicode([
+    [0x31, 0x31, ["L", "Lu", "LC"]],
+    [0x62, 0x62, []],
+  ]);
+};
+
+afterEach(() => {
+  ERTS.regexUnicode = defaultData;
+});
+
+describe("unicodePropertyClassContent()", () => {
+  it("returns a property without anything different as its escape", () => {
+    assert.equal(unicodePropertyClassContent("L", false), "\\p{L}");
+    assert.equal(unicodePropertyClassContent("L", true), "\\P{L}");
+    assert.equal(unicodePropertyClassContent("sc=Grek", true), "\\P{sc=Grek}");
+    assert.equal(unicodePropertyClassContent("Any", true), "\\P{Any}");
   });
 
-  it("returns true for every other compound special name", () => {
-    assert.isTrue(isCompoundUnicodeProperty("Xps"));
-    assert.isTrue(isCompoundUnicodeProperty("Xsp"));
-    assert.isTrue(isCompoundUnicodeProperty("Xuc"));
-    assert.isTrue(isCompoundUnicodeProperty("Xwd"));
+  it("returns the content of a compound property", () => {
+    assert.equal(unicodePropertyClassContent("Xan", false), "\\p{L}\\p{N}");
+    assert.equal(
+      unicodePropertyClassContent("Xps", false),
+      "\\p{space}\\u180e",
+    );
   });
 
-  it("returns false for a category", () => {
-    assert.isFalse(isCompoundUnicodeProperty("L"));
+  it("returns null for a negated compound property", () => {
+    assert.isNull(unicodePropertyClassContent("Xan", true));
+    assert.isNull(unicodePropertyClassContent("Xps", true));
+    assert.isNull(unicodePropertyClassContent("Xuc", true));
   });
 
-  it("returns false for an unknown name", () => {
-    assert.isFalse(isCompoundUnicodeProperty("Foo"));
+  it("returns the added characters, but null for the property negated", () => {
+    ERTS.regexUnicode = buildRegexUnicode([[0x31, 0x31, ["L"]]]);
+
+    assert.equal(unicodePropertyClassContent("L", false), "\\p{L}\\u{31}");
+    assert.isNull(unicodePropertyClassContent("L", true));
+  });
+
+  it("returns null for a property with removed characters", () => {
+    setDifferentLetters();
+
+    assert.isNull(unicodePropertyClassContent("L", false));
+    assert.isNull(unicodePropertyClassContent("L", true));
   });
 });
 
-describe("unicodePropertyAtoms()", () => {
-  it("returns a category escape", () => {
-    assert.deepEqual(unicodePropertyAtoms("L", false), ["\\p{L}"]);
+describe("unicodePropertySource()", () => {
+  it("returns a class for a property without removed characters", () => {
+    assert.equal(unicodePropertySource("L", false, false), "[\\p{L}]");
+    assert.equal(unicodePropertySource("L", true, false), "[^\\p{L}]");
+    assert.equal(unicodePropertySource("Any", false, false), "[\\p{Any}]");
   });
 
-  it("returns a binary property escape", () => {
-    assert.deepEqual(unicodePropertyAtoms("Alphabetic", false), [
-      "\\p{Alphabetic}",
-    ]);
+  it("returns the classes of the special names", () => {
+    const cases = {
+      Xan: "[\\p{L}\\p{N}]",
+      Xps: "[\\p{space}\\u180e]",
+      Xsp: "[\\p{space}\\u180e]",
+      Xuc: "[$@`\\u{a0}-\\u{d7ff}\\u{e000}-\\u{10ffff}]",
+      Xwd: "[\\p{L}\\p{N}\\p{Mn}\\p{Pc}]",
+    };
+
+    for (const [name, source] of Object.entries(cases)) {
+      assert.equal(unicodePropertySource(name, false, false), source);
+    }
   });
 
-  it("returns the Any escape", () => {
-    assert.deepEqual(unicodePropertyAtoms("Any", false), ["\\p{Any}"]);
+  it("leaves out the removed characters", () => {
+    setDifferentLetters();
+
+    assert.equal(
+      unicodePropertySource("L", false, false),
+      "(?:(?![\\u{62}])[\\p{L}\\u{31}])",
+    );
+
+    assert.equal(
+      unicodePropertySource("L", true, false),
+      "(?:(?!(?![\\u{62}])[\\p{L}\\u{31}])[^])",
+    );
   });
 
-  it("matches a bare script name as a script extension", () => {
-    assert.deepEqual(unicodePropertyAtoms("Greek", false), [
-      "\\p{Script_Extensions=Greek}",
-    ]);
-  });
-
-  it("keeps a name=value property", () => {
-    assert.deepEqual(unicodePropertyAtoms("sc=Greek", false), [
-      "\\p{sc=Greek}",
-    ]);
-  });
-
-  it("keeps a name:value property in the name=value form", () => {
-    assert.deepEqual(unicodePropertyAtoms("sc:Greek", false), [
-      "\\p{sc=Greek}",
-    ]);
-  });
-
-  it("matches a bare Inherited name by script", () => {
-    assert.deepEqual(unicodePropertyAtoms("Inherited", false), [
-      "\\p{Script=Inherited}",
-    ]);
-  });
-
-  it("matches a Common script alias by script", () => {
-    assert.deepEqual(unicodePropertyAtoms("Zyyy", false), ["\\p{Script=Zyyy}"]);
-  });
-
-  it("matches an Inherited script alias by script", () => {
-    assert.deepEqual(unicodePropertyAtoms("Zinh", false), ["\\p{Script=Zinh}"]);
-  });
-
-  it("matches the Qaai Inherited script alias by script", () => {
-    assert.deepEqual(unicodePropertyAtoms("Qaai", false), ["\\p{Script=Qaai}"]);
-  });
-
-  it("matches a Common script by script under the sc key", () => {
-    assert.deepEqual(unicodePropertyAtoms("sc=Common", false), [
-      "\\p{Script=Common}",
-    ]);
-  });
-
-  it("matches a Common script by script under the Script key", () => {
-    assert.deepEqual(unicodePropertyAtoms("Script=Common", false), [
-      "\\p{Script=Common}",
-    ]);
-  });
-
-  it("matches a Common script by script under the Script_Extensions key", () => {
-    assert.deepEqual(unicodePropertyAtoms("Script_Extensions=Common", false), [
-      "\\p{Script=Common}",
-    ]);
-  });
-
-  it("matches a bare Common name by script", () => {
-    assert.deepEqual(unicodePropertyAtoms("Common", false), [
-      "\\p{Script=Common}",
-    ]);
-  });
-
-  it("matches a Common script extension by script", () => {
-    assert.deepEqual(unicodePropertyAtoms("scx=Common", false), [
-      "\\p{Script=Common}",
-    ]);
-  });
-
-  it("matches a Common script by script under a colon separator", () => {
-    assert.deepEqual(unicodePropertyAtoms("scx:Common", false), [
-      "\\p{Script=Common}",
-    ]);
-  });
-
-  it("returns the Lu escape without caseless", () => {
-    assert.deepEqual(unicodePropertyAtoms("Lu", false), ["\\p{Lu}"]);
-  });
-
-  it("widens Lu to cased letters under caseless", () => {
-    assert.deepEqual(unicodePropertyAtoms("Lu", true), ["\\p{LC}"]);
-  });
-
-  it("widens Ll to cased letters under caseless", () => {
-    assert.deepEqual(unicodePropertyAtoms("Ll", true), ["\\p{LC}"]);
-  });
-
-  it("widens Lt to cased letters under caseless", () => {
-    assert.deepEqual(unicodePropertyAtoms("Lt", true), ["\\p{LC}"]);
+  it("widens the categories of cased letters under caseless", () => {
+    for (const name of ["Ll", "Lt", "Lu"]) {
+      assert.equal(unicodePropertySource(name, false, true), "[\\p{LC}]");
+      assert.equal(unicodePropertySource(name, true, true), "[^\\p{LC}]");
+    }
   });
 
   it("keeps other categories under caseless", () => {
-    assert.deepEqual(unicodePropertyAtoms("Mn", true), ["\\p{Mn}"]);
+    assert.equal(unicodePropertySource("Mn", false, true), "[\\p{Mn}]");
   });
 
-  it("returns the Xan atoms", () => {
-    assert.deepEqual(unicodePropertyAtoms("Xan", false), ["\\p{L}", "\\p{N}"]);
-  });
-
-  it("returns the Xps atoms", () => {
-    assert.deepEqual(unicodePropertyAtoms("Xps", false), [
-      "\\p{White_Space}",
-      "\\u180e",
-    ]);
-  });
-
-  it("returns the Xsp atoms", () => {
-    assert.deepEqual(unicodePropertyAtoms("Xsp", false), [
-      "\\p{White_Space}",
-      "\\u180e",
-    ]);
-  });
-
-  it("returns the Xuc atoms", () => {
-    assert.deepEqual(unicodePropertyAtoms("Xuc", false), [
-      "$",
-      "@",
-      "`",
-      "\\u{a0}-\\u{d7ff}",
-      "\\u{e000}-\\u{10ffff}",
-    ]);
-  });
-
-  it("returns the Xwd atoms", () => {
-    assert.deepEqual(unicodePropertyAtoms("Xwd", false), [
-      "\\p{L}",
-      "\\p{N}",
-      "\\p{Mn}",
-      "\\p{Pc}",
-    ]);
-  });
-
-  it("raises on a script-only name followed by another value", () => {
-    assert.throws(
-      () => unicodePropertyAtoms("sc=Common=x", false),
-      Error,
-      "unsupported Unicode property: sc=Common=x",
+  it("returns the characters of a bidi class", () => {
+    assert.equal(
+      unicodePropertySource("bidiAL", false, false),
+      "[\\u{600}-\\u{6ff}]",
     );
   });
 
-  it("raises on an unknown name", () => {
+  it("raises without the data of the property", () => {
+    ERTS.regexUnicode = null;
+
     assert.throws(
-      () => unicodePropertyAtoms("Foo", false),
-      Error,
-      "unsupported Unicode property: Foo",
+      () => unicodePropertySource("Xan", false, false),
+      "The Unicode data of \\p{L} is not loaded",
     );
+  });
+
+  it("needs no data for the special names without properties", () => {
+    ERTS.regexUnicode = null;
+
+    assert.equal(unicodePropertySource("Any", true, false), "[^\\p{Any}]");
+  });
+});
+
+describe("unicodeSetSource()", () => {
+  it("joins the properties and the extra content", () => {
+    assert.equal(unicodeSetSource(["L", "N"], "_", false), "[\\p{L}\\p{N}_]");
+    assert.equal(unicodeSetSource(["L", "N"], "_", true), "[^\\p{L}\\p{N}_]");
+  });
+
+  it("keeps an extra character that the server's properties don't have", () => {
+    setDifferentLetters();
+
+    const regex = new RegExp(`^${unicodeSetSource(["L"], "b", false)}$`, "u");
+    const negatedRegex = new RegExp(
+      `^${unicodeSetSource(["L"], "b", true)}$`,
+      "u",
+    );
+
+    for (const [char, isMatched] of [
+      ["1", true],
+      ["a", true],
+      ["b", true],
+      ["2", false],
+      ["😀", false],
+    ]) {
+      assert.equal(regex.test(char), isMatched, char);
+      assert.equal(negatedRegex.test(char), !isMatched, char);
+    }
   });
 });

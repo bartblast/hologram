@@ -92,46 +92,55 @@ function compareIdentifiers({runs, normalizations}, literals) {
 // Takes the server's ranges of characters by regex property, and the client literals
 // {unassigned, regex}. Returns, by property, the sorted ranges of the characters that have the
 // property for only one of the two. A property without any isn't there.
+//
+// The characters unassigned on the server that aren't in the list must also have the properties the
+// literal gives them on the server, whatever this browser says. A newer browser can assign them, and
+// the client relies on the literal then.
 function compareRegex(answers, literals) {
   const client = new RegexUnicode(literals);
   const texts = TEXT_RANGES.map(([first, last]) => textOf(first, last));
-  const unassignedRanges = client.unassignedRanges();
+  const isUnassigned = new Uint8Array(MAX_CODE_POINT + 1);
+
+  const unassignedProperties = new Set(
+    literals.regex.unassignedProperties.split(" "),
+  );
+
   const differences = {};
 
+  fill(isUnassigned, client.unassignedRanges(), 1);
+
+  // No text of the server has surrogates.
+  isUnassigned.fill(0, SURROGATES_FIRST, SURROGATES_LAST + 1);
+
   for (const [property, ranges] of Object.entries(answers)) {
-    const {isInBrowser, added, removed, unassigned} =
-      client.differences(property);
+    const {content, removed} = client.charSet([property]);
 
     const actual = new Uint8Array(MAX_CODE_POINT + 1);
     const expected = new Uint8Array(MAX_CODE_POINT + 1);
 
-    if (isInBrowser) {
-      const regex = new RegExp(`\\p{${property}}+`, "gu");
+    fillMatches(actual, texts, content, 1);
 
-      TEXT_RANGES.forEach(([textFirst], index) => {
-        const unitsPerCharacter = textFirst > 0xffff ? 2 : 1;
-
-        for (const match of texts[index].matchAll(regex)) {
-          const first = textFirst + match.index / unitsPerCharacter;
-
-          actual.fill(1, first, first + match[0].length / unitsPerCharacter);
-        }
-      });
+    if (removed !== "") {
+      fillMatches(actual, texts, removed, 0);
     }
 
-    fill(actual, removed, 0);
-    fill(actual, unassignedRanges, unassigned ? 1 : 0);
-    fill(actual, added, 1);
     fill(expected, ranges, 1);
-
-    // No text of the server has surrogates.
-    actual.fill(0, SURROGATES_FIRST, SURROGATES_LAST + 1);
     expected.fill(0, SURROGATES_FIRST, SURROGATES_LAST + 1);
 
+    // The data has all the characters of these, so it says nothing else about the unassigned ones.
+    const isWhole =
+      property in literals.regex.whole || property.startsWith("bidi");
+
+    const unassignedAnswer = unassignedProperties.has(property) ? 1 : 0;
     const differing = [];
 
     for (let codePoint = 0; codePoint <= MAX_CODE_POINT; codePoint++) {
-      if (actual[codePoint] !== expected[codePoint]) {
+      if (
+        actual[codePoint] !== expected[codePoint] ||
+        (!isWhole &&
+          isUnassigned[codePoint] === 1 &&
+          expected[codePoint] !== unassignedAnswer)
+      ) {
         addToRanges(differing, codePoint);
       }
     }
@@ -350,6 +359,25 @@ function fill(characters, ranges, value) {
   for (const [first, last] of ranges) {
     characters.fill(value, first, last + 1);
   }
+}
+
+// Gives the value to the characters of the texts of TEXT_RANGES that match the class content.
+function fillMatches(characters, texts, content, value) {
+  const regex = new RegExp(`[${content}]+`, "gu");
+
+  TEXT_RANGES.forEach(([textFirst], index) => {
+    const unitsPerCharacter = textFirst > 0xffff ? 2 : 1;
+
+    for (const match of texts[index].matchAll(regex)) {
+      const first = textFirst + match.index / unitsPerCharacter;
+
+      characters.fill(
+        value,
+        first,
+        first + match[0].length / unitsPerCharacter,
+      );
+    }
+  });
 }
 
 // The server's answer is a word, or a list of code points given as distances from the character.

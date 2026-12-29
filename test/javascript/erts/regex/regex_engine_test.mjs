@@ -10,6 +10,8 @@ import {
   sinon,
 } from "../../support/helpers.mjs";
 
+import {buildRegexUnicode, NEW_LETTER} from "../../support/regex_unicode.mjs";
+
 import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Erlang_Re from "../../../../assets/js/erlang/re.mjs";
 import ERTS from "../../../../assets/js/erts.mjs";
@@ -227,6 +229,51 @@ describe("RegexEngine", () => {
 
     it("returns null on a term that is not char data", () => {
       assert.isNull(RegexEngine.charDataToText(Type.atom("abc")));
+    });
+  });
+
+  describe("checkStart()", () => {
+    const checkStart = (source, subject, startPosition) =>
+      RegexEngine.checkStart(
+        RegexCompiler.compile(source, {unicode: true}),
+        subject,
+        startPosition,
+      );
+
+    it("goes back by the longest lookbehind", () => {
+      assert.equal(checkStart("(?<=a)b|(?<=abc|a{1,2})d", "abcdefg", 6), 3);
+    });
+
+    it("doesn't add up lookbehinds inside each other", () => {
+      assert.equal(checkStart("(?<=(?<=ab)c)d", "abcdefg", 6), 4);
+    });
+
+    it("counts a lookbehind that never runs", () => {
+      assert.equal(checkStart("a(?:(?<=xyz)){0}", "abcdefg", 6), 3);
+    });
+
+    it("counts a lookbehind in a condition", () => {
+      assert.equal(checkStart("(?(?<=xyz)a|b)", "abcdefg", 6), 3);
+    });
+
+    it("goes back by one character for \\b, \\B and \\A", () => {
+      for (const source of ["\\ba", "\\Ba", "\\Aa"]) {
+        assert.equal(checkStart(source, "abcdefg", 6), 5);
+      }
+    });
+
+    it("doesn't go back without anything that looks behind", () => {
+      for (const source of ["a", "^a", "(?=a)a"]) {
+        assert.equal(checkStart(source, "abcdefg", 6), 6);
+      }
+    });
+
+    it("stops at the subject start", () => {
+      assert.equal(checkStart("(?<=abc)d", "abcdefg", 2), 0);
+    });
+
+    it("counts a surrogate pair as one character", () => {
+      assert.equal(checkStart("(?<=ab)c", "a😀😀b", 5), 1);
     });
   });
 
@@ -643,6 +690,42 @@ describe("RegexEngine", () => {
     );
   });
 
+  describe("hasStandIn()", () => {
+    // Stand-ins at 1 and 3
+    const text = "a\udcffb\udc80c";
+
+    it("finds a stand-in at the position", () => {
+      assert.isTrue(RegexEngine.hasStandIn(text, 3));
+    });
+
+    it("finds a stand-in after the position", () => {
+      assert.isTrue(RegexEngine.hasStandIn(text, 2));
+    });
+
+    it("ignores a stand-in before the position", () => {
+      assert.isFalse(RegexEngine.hasStandIn(text, 4));
+    });
+
+    it("returns false at the end of the text", () => {
+      assert.isFalse(RegexEngine.hasStandIn("a\udcff", 2));
+    });
+
+    it("finds the first and the last stand-in", () => {
+      assert.isTrue(RegexEngine.hasStandIn("a\udc80", 0));
+      assert.isTrue(RegexEngine.hasStandIn("a\udcff", 0));
+    });
+
+    it("doesn't take the low half of a surrogate pair for one", () => {
+      // D83D DC80
+      const skull = "\u{1F480}";
+
+      assert.isFalse(RegexEngine.hasStandIn(`a${skull}b`, 0));
+      assert.isFalse(RegexEngine.hasStandIn(`a${skull}b`, 1));
+      assert.isTrue(RegexEngine.hasStandIn(`${skull}\udc80`, 0));
+      assert.isTrue(RegexEngine.hasStandIn(`${skull}\udc80`, 2));
+    });
+  });
+
   describe("match()", () => {
     it("matches on the native engine", () => {
       assert.deepEqual(match("b+c", "abbc"), {
@@ -695,6 +778,39 @@ describe("RegexEngine", () => {
       );
 
       sinon.assert.notCalled(exec);
+    });
+
+    it("doesn't run the native engine only when a match could look back past the check start", () => {
+      const nested = "(?<=(?<=ab)c)d";
+
+      for (const [source, opts, runOpts, isNative] of [
+        [nested, {unicode: true}, {startPosition: 3}, false],
+        ["(?<=\\bc)d", {unicode: true}, {startPosition: 3}, false],
+        ["(?<=(?=\\B)c)d", {unicode: true}, {startPosition: 3}, false],
+        // The check start is the subject start
+        [nested, {unicode: true}, {startPosition: 2}, true],
+        [nested, {unicode: true}, {}, true],
+        [
+          nested,
+          {unicode: true},
+          {skipsUtfCheck: true, startPosition: 3},
+          true,
+        ],
+        [nested, {}, {startPosition: 3}, true],
+        ["(?<=bc)d", {unicode: true}, {startPosition: 3}, true],
+        ["(?<=b)(?<=c)d", {unicode: true}, {startPosition: 3}, true],
+        ["\\Bd", {unicode: true}, {startPosition: 3}, true],
+      ]) {
+        const compiled = RegexCompiler.compile(source, opts);
+
+        assert.equal(compiled.strategy, "native");
+
+        const exec = sinon.spy(compiled.regexp, "exec");
+
+        RegexEngine.match(compiled, "abcd", runOpts);
+
+        assert.equal(exec.called, isNative, source);
+      }
     });
 
     it("doesn't look for a needed character in a long text of an anchored run", () => {
@@ -1146,6 +1262,107 @@ describe("RegexEngine", () => {
         match("\\p{Lu}", "1a", {caseless: true, unicode: true}),
         {start: 1, end: 2, captures: [null]},
       );
+    });
+
+    describe("with characters the browser gets wrong", () => {
+      const defaultData = ERTS.regexUnicode;
+
+      beforeEach(() => {
+        ERTS.regexUnicode = buildRegexUnicode([
+          // The server takes b for no letter here
+          [0x62, 0x62, []],
+          NEW_LETTER,
+        ]);
+      });
+
+      afterEach(() => {
+        ERTS.regexUnicode = defaultData;
+      });
+
+      // Each case has the span of the match, or null for no match
+      const assertSpans = (cases) => {
+        // A match limit forces the interpreter
+        for (const runOpts of [{}, {matchLimit: 1000}]) {
+          for (const [source, subject, span] of cases) {
+            const result = match(source, subject, {unicode: true}, runOpts);
+
+            assert.deepEqual(
+              result && [result.start, result.end],
+              span,
+              `${source} on ${subject}`,
+            );
+          }
+        }
+      };
+
+      it("matches a letter new in Unicode 17 on both routes", () => {
+        assertSpans([
+          ["\\p{L}", "\u088f", [0, 1]],
+          ["\\P{L}", "\u088f1", [1, 2]],
+          ["[\\p{L}]", "\u088f", [0, 1]],
+          ["[^\\p{L}]", "\u088f1", [1, 2]],
+          ["[\\P{L}x]", "\u088fx", [1, 2]],
+          ["[^\\P{L}x]", "x\u088f", [1, 2]],
+          ["(?<=\\p{L})1", "1\u088f1", [2, 3]],
+          ["(?<=\\P{L})1", "\u088f1", null],
+          ["(?<=[\\P{L}x])1", "\u088f1x1", [3, 4]],
+          ["\\p{L}+", "1a\u088fc1", [1, 4]],
+          ["\\P{L}+a", "1\u088f12a", [2, 5]],
+          ["\\p{Cn}", "\u088f", null],
+        ]);
+      });
+
+      it("matches groups with such a letter in the name on both routes", () => {
+        assertSpans([
+          ["(?<\u088f>a)\\k<\u088f>", "baa", [1, 3]],
+          ["(?<a\u088f1>a)b", "aab", [1, 3]],
+        ]);
+      });
+
+      it("rejects a character without the property on the server on both routes", () => {
+        assertSpans([
+          ["\\p{L}", "ba", [1, 2]],
+          ["\\P{L}", "ab", [1, 2]],
+          ["[\\p{L}]", "ba", [1, 2]],
+          ["[\\p{L}b]", "ba", [0, 1]],
+          ["[^\\p{L}]", "ab", [1, 2]],
+          ["[\\P{L}x]", "abx", [1, 2]],
+          ["[^\\P{L}x]", "bxa", [2, 3]],
+          ["(?<=\\p{L})1", "b1a1", [3, 4]],
+          ["(?<=\\P{L})1", "a1b1", [3, 4]],
+          ["\\p{L}{2}", "abacd", [2, 4]],
+          ["\\P{L}+", "a😀b1a", [1, 5]],
+          ["[^\\p{L}1]+", "a😀b1a", [1, 4]],
+        ]);
+      });
+    });
+
+    it("matches a bidi class on both routes", () => {
+      // A match limit forces the interpreter
+      for (const runOpts of [{}, {matchLimit: 1000}]) {
+        assert.deepEqual(
+          match("\\p{bc=AL}+", "a\u0628\u0629", {unicode: true}, runOpts),
+          {start: 1, end: 3, captures: [null]},
+        );
+      }
+    });
+
+    it("matches negated special properties in a class on both routes", () => {
+      // A match limit forces the interpreter
+      for (const runOpts of [{}, {matchLimit: 1000}]) {
+        for (const [source, subject, start] of [
+          ["[\\P{Xan}]", "a1_", 2],
+          ["[\\P{Xan}a]", "b1a", 2],
+          ["[^\\P{Xwd}a]", "a_", 1],
+          ["[\\P{Xsp}]", " a", 1],
+        ]) {
+          assert.equal(
+            match(source, subject, {unicode: true}, runOpts)?.start,
+            start,
+            source,
+          );
+        }
+      }
     });
 
     it("matches upper and lower POSIX classes caselessly on both routes", () => {
@@ -2117,6 +2334,18 @@ describe("RegexEngine", () => {
       );
     });
 
+    it("returns the limit error of a retry at the first attempt's position when errors are reported", () => {
+      assert.deepEqual(
+        matchGlobal(
+          "(?<=(?<=ab)c)(a+)+$|(?=x)",
+          "abc" + "a".repeat(20) + "x",
+          {unicode: true},
+          {matchLimit: 50, reportErrors: true, startPosition: 3},
+        ),
+        {limitError: "match_limit"},
+      );
+    });
+
     it("continues at the previous match end", () => {
       assert.deepEqual(matchGlobal("a\\Kb", "abab"), [
         {start: 1, end: 2, captures: [null]},
@@ -2858,6 +3087,60 @@ describe("RegexEngine", () => {
 
       assert.equal(offsetMap.toByteOffset(2), 3);
       assert.equal(offsetMap.byteLength(), 4);
+    });
+  });
+
+  describe("textWithStandIns()", () => {
+    const decode = (bytes) =>
+      RegexEngine.textWithStandIns(Bitstring.fromBytes(bytes));
+
+    it("keeps ASCII around a bad byte", () => {
+      assert.equal(decode([0x61, 0xff, 0x62]), "a\udcffb");
+    });
+
+    it("keeps valid characters of 2 to 4 bytes around bad bytes", () => {
+      const bytes = [
+        0xff, 0xc3, 0xa9, 0xfe, 0xe2, 0x82, 0xac, 0xff, 0xf0, 0x9f, 0x98, 0x80,
+        0xfe,
+      ];
+
+      assert.equal(decode(bytes), "\udcffé\udcfe€\udcff😀\udcfe");
+    });
+
+    it("gives each byte of a cut-off sequence a stand-in", () => {
+      assert.equal(decode([0xe2, 0x82, 0x61]), "\udce2\udc82a");
+      assert.equal(decode([0x61, 0xf0, 0x9f, 0x98]), "a\udcf0\udc9f\udc98");
+    });
+
+    it("gives a stray continuation byte a stand-in", () => {
+      assert.equal(decode([0x80, 0xc3, 0xa9, 0xbf]), "\udc80é\udcbf");
+    });
+
+    it("gives each byte of an overlong encoding a stand-in", () => {
+      assert.equal(decode([0xc0, 0x80]), "\udcc0\udc80");
+      assert.equal(decode([0xe0, 0x80, 0x80]), "\udce0\udc80\udc80");
+    });
+
+    it("gives each byte of an encoded surrogate a stand-in", () => {
+      assert.equal(decode([0xed, 0xa0, 0x80]), "\udced\udca0\udc80");
+    });
+
+    it("gives each byte of a code point above U+10FFFF a stand-in", () => {
+      assert.equal(
+        decode([0xf4, 0x90, 0x80, 0x80]),
+        "\udcf4\udc90\udc80\udc80",
+      );
+    });
+
+    it("keeps a byte order mark", () => {
+      assert.equal(decode([0xef, 0xbb, 0xbf, 0xff]), "\ufeff\udcff");
+    });
+
+    it("leaves textFromBinary() returning null for the binary", () => {
+      const binary = Bitstring.fromBytes(new Array(64).fill(0xff));
+
+      assert.equal(RegexEngine.textWithStandIns(binary), "\udcff".repeat(64));
+      assert.isNull(RegexEngine.textFromBinary(binary, true));
     });
   });
 });

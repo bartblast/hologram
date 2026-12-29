@@ -335,6 +335,10 @@ defmodule Hologram.Regex.AutoPossessifierTest do
         {"\\C\\p{Xwd}*\\p{P}", ["greedy"]},
         {"\\C\\p{Greek}*\\p{Latin}", ["possessive"]},
         {"\\C\\p{Greek}*\\p{Grek}", ["greedy"]},
+        {"\\C\\p{sc=Greek}*\\P{scx=Grek}", ["possessive"]},
+        {"\\C\\p{Common}*\\P{Zyyy}", ["possessive"]},
+        {"\\C\\p{L&}*\\P{LC}", ["possessive"]},
+        {"\\C\\p{bc=AL}*\\p{bc=L}", ["greedy"]},
         {"\\C\\p{Any}*a", ["greedy"]},
         {"\\C\\p{L}*1", ["possessive"]}
       ])

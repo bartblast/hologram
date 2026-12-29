@@ -16,6 +16,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.MFARunners
   alias Hologram.Compiler.OtpBehaviours
+  alias Hologram.Compiler.RegexUnicode
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
@@ -907,6 +908,8 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                Hologram.Regex.TornStarts,
                OtpBehaviours,
                Policy,
+               RegexUnicode,
+               RegexUnicode.Names,
                StringUnicode,
                UnicodeDifferences,
                UnicodeRuns
