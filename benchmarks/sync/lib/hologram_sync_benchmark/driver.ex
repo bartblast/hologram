@@ -15,6 +15,7 @@ defmodule HologramSyncBenchmark.Driver do
   alias HologramSyncBenchmark.Cases.Deploy
   alias HologramSyncBenchmark.Cases.Lock
   alias HologramSyncBenchmark.Cases.Reconnect
+  alias HologramSyncBenchmark.Cases.SaveCost
   alias HologramSyncBenchmark.Cases.SessionMemory
   alias HologramSyncBenchmark.Cases.Tenants
   alias HologramSyncBenchmark.Client
@@ -32,7 +33,7 @@ defmodule HologramSyncBenchmark.Driver do
   @board_page "HologramSyncBenchmark.BoardPage"
 
   @cases ~w(boot seed smoke board board_roles tenants access deploy deploy_tenants reconnect
-            reconnect_tenants catchups session_memory backlog big_set lock)
+            reconnect_tenants catchups session_memory backlog big_set lock save_cost)
 
   # The options and their defaults: the board's size; the tenants, members per tenant and tasks
   # per tenant of the tenants case; the access case's docs and the seconds a change of access may
@@ -43,7 +44,8 @@ defmodule HologramSyncBenchmark.Driver do
   # their clients are away, how long in milliseconds those clients take to come back and in seconds
   # how long they may take to be caught up, and how many writes per second land while they do; how
   # many replicas write in the backlog case; how long in seconds the lock case runs each number of
-  # writers; and the server node's memory in GB past which a step is stopped, fixed rather than a
+  # writers; how many cycles the save cost case runs and how long in seconds each variant's slice of
+  # one takes; and the server node's memory in GB past which a step is stopped, fixed rather than a
   # share of the machine's, so a figure means the same on any machine.
   @defaults [
     access_limit: 10,
@@ -59,6 +61,8 @@ defmodule HologramSyncBenchmark.Driver do
     rate: 2,
     refill_limit: 60,
     replicas: 1_000,
+    save_cycles: 30,
+    save_slice: 2,
     tasks: 100,
     tenants: 20,
     wave_limit: 120,
@@ -97,6 +101,8 @@ defmodule HologramSyncBenchmark.Driver do
     refill_limit: :integer,
     replicas: :integer,
     rows: :string,
+    save_cycles: :integer,
+    save_slice: :integer,
     set_sizes: :string,
     tasks: :integer,
     tenants: :integer,
@@ -268,6 +274,9 @@ defmodule HologramSyncBenchmark.Driver do
 
   # Writers rather than clients: --clients gives how many write at once.
   defp run_case("lock", opts), do: Lock.run(DB.connect!(), opts)
+
+  # The same here.
+  defp run_case("save_cost", opts), do: SaveCost.run(DB.connect!(), opts)
 
   # A case with clients and writes: seeds what it needs, sweeps the client counts, and writes the
   # figures into the README.

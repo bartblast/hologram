@@ -71,11 +71,15 @@ defmodule HologramSyncBenchmark.Paired do
 
   @doc """
   Returns the given variants in the order to run them in the given cycle, counted from 0: each
-  cycle starts one variant further, so none always runs first.
+  cycle starts one variant further, so none always runs first, and every other round of cycles goes
+  through them backwards, so none always runs after the same one.
   """
   @spec order([atom], non_neg_integer) :: [atom]
   def order(variants, cycle) do
-    {later, first} = Enum.split(variants, rem(cycle, length(variants)))
+    count = length(variants)
+    backwards? = rem(div(cycle, count), 2) == 1
+    variants = if backwards?, do: Enum.reverse(variants), else: variants
+    {later, first} = Enum.split(variants, rem(cycle, count))
 
     first ++ later
   end
