@@ -442,6 +442,7 @@ export default class RegexAnalyzer {
         return $.#requiresInterpreter(node.content, unicode, backward);
 
       case "branchResetGroup":
+      case "classOperation":
       case "conditional":
       case "graphemeCluster":
       case "matchStartReset":
