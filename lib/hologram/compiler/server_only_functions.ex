@@ -53,6 +53,9 @@ defmodule Hologram.Compiler.ServerOnlyFunctions do
     to_sql: 3
   ]
 
+  # The functions that every version of ecto_sql defines in a repo with a SQL adapter.
+  @ecto_sql_markers [query: 3, query!: 3, to_sql: 2]
+
   # Postgrex's and DBConnection's struct and error modules are left out, since they reach the browser as
   # data.
   @elixir_modules [
@@ -184,10 +187,10 @@ defmodule Hologram.Compiler.ServerOnlyFunctions do
     end
   end
 
-  # An app can define functions with the names of ecto_sql's in a repo without a SQL adapter. to_sql/2 tells
-  # that the adapter is a SQL one.
+  # An app can define functions with the names of ecto_sql's in a repo without a SQL adapter. Only a repo with
+  # all of the markers has a SQL one.
   defp ecto_repo_database_functions(exports) do
-    if {:to_sql, 2} in exports,
+    if @ecto_sql_markers -- exports == [],
       do: ecto_repo_callbacks(exports) ++ @ecto_sql_functions,
       else: ecto_repo_callbacks(exports)
   end

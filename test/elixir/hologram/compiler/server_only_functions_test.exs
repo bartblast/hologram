@@ -243,7 +243,7 @@ defmodule Hologram.Compiler.ServerOnlyFunctionsTest do
     end
 
     test "Ecto repo without a SQL adapter" do
-      exports = [__adapter__: 0, all: 2, explain: 2, query: 1]
+      exports = [__adapter__: 0, all: 2, explain: 2, query: 1, to_sql: 2]
 
       assert list_module_functions(MyRepo, exports, @repo_attributes) == [all: 2]
     end
