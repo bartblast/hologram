@@ -22,16 +22,10 @@ defmodule Hologram.Regex.ParityTest do
     {"a(?C1)b", []}
   ]
 
-  setup_all do
-    {output, status} =
-      NodeRunner.run(
-        [@script_path, @patterns_path],
-        Path.dirname(@script_path),
-        "parsing the patterns",
-        60_000
-      )
+  @stack_check_message "parentheses are too deeply nested (stack check)"
 
-    assert status == 0, output
+  setup_all do
+    output = run_client(@patterns_path)
 
     # An entry is [source, options] or [source, options, subjects], see parse.mjs
     {patterns, subjects} =
@@ -43,10 +37,7 @@ defmodule Hologram.Regex.ParityTest do
       end)
       |> Enum.unzip()
 
-    client_results =
-      output
-      |> String.split("\n", trim: true)
-      |> Enum.map(&Jason.decode!/1)
+    client_results = decode_client_results(output)
 
     assert length(client_results) == length(patterns), output
 
@@ -86,6 +77,67 @@ defmodule Hologram.Regex.ParityTest do
     end)
   end
 
+  defp decode_client_results(output) do
+    output
+    |> String.split("\n", trim: true)
+    |> Enum.map(&Jason.decode!/1)
+  end
+
+  # How deep the server's stack check lets groups nest depends on the system, and it's lower on
+  # Windows. The client has no such check, so it only has to reject the pattern too.
+  defp deep_results_agree?({:error, [@stack_check_message, 0]}, client_result, _pattern) do
+    match?(%{"error" => _error}, client_result)
+  end
+
+  defp deep_results_agree?(server_result, client_result, pattern) do
+    client_result == expected_client_result(server_result, pattern)
+  end
+
+  # Deeply nested patterns by name. The ones that compile stay below the depth that the client's
+  # passes after the parser take and the server's own stack limit.
+  defp deep_patterns do
+    accepted = [
+      {"capturing groups", nest("(", 800, "a")},
+      {"capturing groups in alternations", nest("(b|", 700, "a")},
+      {"lookaheads", nest("(?=", 600, "a")},
+      {"lookbehinds", nest("(?<=", 600, "a")},
+      {"atomic groups", nest("(?>", 600, "a")},
+      {"conditionals", "()" <> nest("(?(1)", 600, "a")},
+      {"DEFINE conditionals", nest("(?(DEFINE)", 600, "a")},
+      {"non-capturing groups", nest("(?:", 375, "a")},
+      {"option groups", nest("(?i:", 375, "a")},
+      {"branch reset groups", nest("(?|", 375, "a")},
+      {"option settings", nest("((?i)", 375, "a")},
+      {"blocks in capturing groups", nest("(", 400, nest("(?:", 375, "a"))}
+    ]
+
+    deep = nest("(", 1_180, "a")
+
+    rejected = [
+      {"too many non-capturing groups", nest("(?:", 376, "a")},
+      {"too many option groups", nest("(?i:", 376, "a")},
+      {"too many branch reset groups", nest("(?|", 376, "a")},
+      {"too many atomic script runs", nest("(*asr:", 376, "a")},
+      {"too many assertion conditions", nest("(?(?=", 376, "a")},
+      {"too many option settings", nest("((?i)", 376, "a")},
+      {"an option setting past the last block", nest("(?:", 375, "(?i)a")},
+      {"too deep capturing groups", nest("(", 10_001, "a")},
+      {"too deep unclosed groups", String.duplicate("(?>", 10_001) <> "a"},
+      {"too deep groups at the end", String.duplicate("(", 10_001)},
+      {"too complicated capturing groups", deep},
+      {"too complicated conditionals", "()" <> nest("(?(1)", 983, "a")},
+      {"too complicated DEFINE conditionals", nest("(?(DEFINE)", 1_474, "a")},
+      {"too complicated mix", nest("(", 1_000, nest("(?>", 299, "a"))},
+      {"a missing group before", "(?5000)" <> deep},
+      {"a missing group after", deep <> "(?5000)"},
+      {"an unlimited lookbehind after", deep <> "(?<=a*)"},
+      {"a missing parenthesis after", deep <> "("},
+      {"too many branches before", "()(?(1)a|b|c)" <> deep}
+    ]
+
+    {accepted, rejected}
+  end
+
   # :re leaves out the unset groups after the last set one
   defp drop_trailing_unset_groups(spans) when is_list(spans) do
     spans
@@ -95,6 +147,14 @@ defmodule Hologram.Regex.ParityTest do
   end
 
   defp drop_trailing_unset_groups(no_spans), do: no_spans
+
+  defp expected_client_result(:ok, pattern), do: %{"ast" => parser_text(pattern)}
+
+  defp expected_client_result({:error, error}, _pattern), do: %{"error" => error}
+
+  defp nest(opener, count, content) do
+    String.duplicate(opener, count) <> content <> String.duplicate(")", count)
+  end
 
   defp parser_text({source, options}) do
     result =
@@ -106,6 +166,20 @@ defmodule Hologram.Regex.ParityTest do
       {:ok, ast} -> AstFormat.encode(ast)
       :error -> :error
     end
+  end
+
+  defp run_client(patterns_path) do
+    {output, status} =
+      NodeRunner.run(
+        [@script_path, patterns_path],
+        Path.dirname(@script_path),
+        "parsing the patterns",
+        60_000
+      )
+
+    assert status == 0, output
+
+    output
   end
 
   defp server_compile({source, options}) do
@@ -191,5 +265,41 @@ defmodule Hologram.Regex.ParityTest do
           do: {pattern, subject, server_match, client_match}
 
     assert differences == []
+  end
+
+  unless @pcre2_10_48?, do: @tag(skip: "the client's nesting limits follow PCRE2 10.48")
+  @tag :tmp_dir
+
+  test "the server, the Elixir parser and the client agree on deeply nested patterns", %{
+    tmp_dir: tmp_dir
+  } do
+    {accepted, rejected} = deep_patterns()
+    patterns = accepted ++ rejected
+
+    patterns_path = Path.join(tmp_dir, "deep_patterns.json")
+    entries = Enum.map(patterns, fn {_name, source} -> [source, []] end)
+    File.write!(patterns_path, Jason.encode!(entries))
+
+    client_results =
+      patterns_path
+      |> run_client()
+      |> decode_client_results()
+
+    assert length(client_results) == length(patterns)
+
+    # The patterns and trees are too long to print, so only the names are reported
+    differences =
+      for {{name, source}, client_result} <- Enum.zip(patterns, client_results),
+          pattern = {source, []},
+          client_result = Map.delete(client_result, "matches"),
+          not deep_results_agree?(server_result(pattern), client_result, pattern),
+          do: name
+
+    assert differences == []
+
+    rejected_by_server =
+      for {name, source} <- patterns, server_result({source, []}) != :ok, do: name
+
+    assert rejected_by_server == Enum.map(rejected, fn {name, _source} -> name end)
   end
 end

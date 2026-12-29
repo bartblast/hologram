@@ -22,6 +22,7 @@ import {
   neededCharacterPosition,
   startOptionSettings,
 } from "./regex_options.mjs";
+import {runSteps} from "./regex_steps.mjs";
 import {
   byteAt,
   isTorn,
@@ -66,6 +67,9 @@ export default class RegexEngine {
   // The compiler's parser reads the newline rules here, for the same reason.
   static newlineLengthAt = newlineLengthAt;
   static newlineVerbs = NEWLINE_VERBS;
+
+  // The compiler's walks over nested groups run here, for the same reason.
+  static runSteps = runSteps;
 
   // The compiler's auto-possessifier reads the character sets, the property names,
   // the option letters and the version conditions here, for the same reason.

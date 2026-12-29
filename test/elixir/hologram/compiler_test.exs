@@ -22,6 +22,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.JsCode
+  alias Hologram.Compiler.LibraryIR
   alias Hologram.Compiler.PausableFunctions
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.DB.Mapper
@@ -6575,6 +6576,33 @@ defmodule Hologram.CompilerTest do
       assert js =~ ~s/Erlang["is_number\/1"]/
     end
 
+    test "are the same from library IR as from full IR", %{
+      module_info_plt: module_info_plt,
+      render: render
+    } do
+      mfas = [{URI, :encode, 2}, {URI, :merge, 2}, {URI, :parse, 1}, {URI, :unpercent, 3}]
+      js = render.(mfas, [URI], true)
+
+      assert clause_head_functions(js, URI) == [
+               {"encode/2", "public"},
+               {"merge/2", "public"},
+               {"parse/1", "public"},
+               {"unpercent/3", "private"}
+             ]
+
+      library_ir_plt = build_missing_module_defs!(PLT.start(), [URI], module_info_plt)
+      assert PLT.keys(library_ir_plt) == [{:library_ir, URI}]
+
+      library_ir_js =
+        build_page_js(mfas, library_ir_plt, @mfa_sets,
+          erlang_info_plt: erlang_info_plt([URI]),
+          js_dir: @js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      assert library_ir_js == js
+    end
+
     test "aren't registered with client stacktraces off", %{render: render} do
       mfas = [{CallGraphModule50, :my_fun_1, 1}, {CallGraphModule50, :my_fun_2, 1}]
       js = render.(mfas, [CallGraphModule50], false)
@@ -6798,13 +6826,8 @@ defmodule Hologram.CompilerTest do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
       protocol = Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
 
-      ir_modules =
-        ir_plt
-        |> PLT.keys()
-        |> Enum.sort()
-
       elixir_modules = Enum.filter(result.built_modules, &Reflection.alias?/1)
-      assert ir_modules == Enum.sort([page, protocol | elixir_modules])
+      assert list_ir_modules(ir_plt) == Enum.sort([page, protocol | elixir_modules])
     end
 
     test "returns the client protocols", %{result: result} do
@@ -7451,7 +7474,7 @@ defmodule Hologram.CompilerTest do
 
       assert CallGraph.has_edge?(call_graph, {Enum, :into, 2}, {Enum, :into_protocol, 2})
       assert PLT.member?(call_graph.erlang_info_plt, Enum)
-      assert PLT.member?(ir_plt, Enum)
+      assert PLT.keys(ir_plt) == [{:library_ir, Enum}]
     end
 
     test "builds Erlang modules from their BEAM files", %{call_graph: call_graph} do
@@ -7482,6 +7505,39 @@ defmodule Hologram.CompilerTest do
       assert CallGraph.modules(call_graph) == MapSet.new(modules)
       assert CallGraph.has_vertex?(call_graph, {CallGraphModule45, :my_fun_3, 0})
       assert CallGraph.has_vertex?(call_graph, {CallGraphModule46, :my_fun, 1})
+    end
+
+    for client_stacktraces? <- [false, true] do
+      test "builds the same graph from library IR as from full IR with client stacktraces set to #{client_stacktraces?}",
+           %{call_graph: call_graph} do
+        on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+        Application.put_env(:hologram, :client_stacktraces, unquote(client_stacktraces?))
+
+        modules = [Code, Date, Enum, Enumerable, Hologram.Reflection, Kernel, Module1]
+        full_ir_plt = build_missing_ir!(PLT.start(), modules)
+        ir_plt = PLT.start()
+
+        full_ir_call_graph =
+          CallGraph.start(
+            erlang_info_plt: PLT.start(),
+            erlang_js_dir: @erlang_js_dir,
+            module_info_plt: call_graph.module_info_plt
+          )
+
+        build_graph_modules!(full_ir_call_graph, full_ir_plt, modules)
+        build_graph_modules!(call_graph, ir_plt, modules)
+
+        assert PLT.member?(ir_plt, {:library_ir, Kernel})
+        refute PLT.member?(ir_plt, Kernel)
+
+        edges = CallGraph.edges(call_graph)
+        full_ir_edges = CallGraph.edges(full_ir_call_graph)
+
+        # The IR gives this edge, not the compiled code.
+        assert Enum.any?(edges, &match?({{Kernel, _, _}, {:indirect_call, _, _, _}}, &1))
+
+        assert Enum.sort(edges) == Enum.sort(full_ir_edges)
+      end
     end
   end
 
@@ -7892,6 +7948,260 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "build_missing_module_defs!/3" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, false)
+    end
+
+    test "builds library IR of Elixir's and Hologram's modules, and full IR of the rest", %{
+      module_info_plt: module_info_plt
+    } do
+      library_modules = [Hologram.Reflection, Inspect.Hologram.Query, URI]
+
+      # Enumerable has a consolidated beam.
+      full_ir_modules = [Enumerable, Module1]
+
+      ir_plt =
+        build_missing_module_defs!(
+          PLT.start(),
+          library_modules ++ full_ir_modules,
+          module_info_plt
+        )
+
+      keys = PLT.keys(ir_plt)
+      library_keys = Enum.map(library_modules, &{:library_ir, &1})
+
+      assert Enum.sort(keys) == Enum.sort(library_keys ++ full_ir_modules)
+
+      for module <- library_modules do
+        {:ok, debug_info} =
+          module
+          |> :code.which()
+          |> BeamFile.debug_info()
+
+        assert PLT.get!(ir_plt, {:library_ir, module}) ==
+                 {false, LibraryIR.build(module, debug_info, false)}
+      end
+
+      for module <- full_ir_modules do
+        assert PLT.get!(ir_plt, module) == IR.for_module(module)
+      end
+    end
+
+    # A protocol of Elixir's the VM loaded from Elixir's own beam. URI stands in for one, since the VM
+    # can't do without the real ones while a test loads them again.
+    @tag :tmp_dir
+    test "builds full IR of a module of Elixir's with a consolidated beam", %{
+      module_info_plt: module_info_plt,
+      tmp_dir: tmp_dir
+    } do
+      consolidated_dir = Path.join(tmp_dir, "consolidated")
+      File.mkdir!(consolidated_dir)
+
+      URI
+      |> :code.which()
+      |> File.cp!(Path.join(consolidated_dir, "#{URI}.beam"))
+
+      on_exit(fn -> Code.delete_path(consolidated_dir) end)
+      Code.append_path(consolidated_dir)
+
+      ir_plt = build_missing_module_defs!(PLT.start(), [URI], module_info_plt)
+
+      assert PLT.keys(ir_plt) == [URI]
+    end
+
+    test "builds full IR of a module the module info PLT doesn't hold" do
+      ir_plt = build_missing_module_defs!(PLT.start(), [URI], PLT.start())
+
+      assert PLT.keys(ir_plt) == [URI]
+    end
+
+    test "builds full IR of every module without a module info PLT" do
+      ir_plt = build_missing_module_defs!(PLT.start(), [URI], nil)
+
+      assert PLT.keys(ir_plt) == [URI]
+    end
+
+    test "builds library IR with clause heads with client stacktraces on", %{
+      module_info_plt: module_info_plt
+    } do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      ir_plt = build_missing_module_defs!(PLT.start(), [Module1, URI], module_info_plt)
+
+      {:ok, debug_info} =
+        URI
+        |> :code.which()
+        |> BeamFile.debug_info()
+
+      assert PLT.get_all(ir_plt) == %{
+               {:library_ir, URI} => {true, LibraryIR.build(URI, debug_info, true)},
+               Module1 => IR.for_module(Module1)
+             }
+    end
+
+    test "reads a protocol's consolidated beam when the VM loaded it from its own beam", %{
+      module_info_plt: module_info_plt
+    } do
+      load_protocol_from_own_beam(FallbackProtocol)
+
+      protocol_info_plt =
+        module_info_plt
+        |> PLT.clone()
+        |> PLT.put(FallbackProtocol, %{})
+
+      ir_plt = build_missing_module_defs!(PLT.start(), [FallbackProtocol], protocol_info_plt)
+
+      consolidated_beam = Reflection.list_consolidated_beams()[FallbackProtocol]
+
+      assert PLT.get_all(ir_plt) == %{
+               FallbackProtocol => IR.for_module(FallbackProtocol, consolidated_beam)
+             }
+    end
+
+    test "leaves the entries it holds alone, without listing the consolidated beams", %{
+      module_info_plt: module_info_plt
+    } do
+      items = [
+        {Module1, :full_ir_1},
+        {URI, :full_ir_2},
+        {{:library_ir, Enum}, {false, :library_ir}}
+      ]
+
+      ir_plt = PLT.start(items: items)
+
+      count =
+        count_calls({Reflection, :list_consolidated_beams, 0}, fn ->
+          assert build_missing_module_defs!(ir_plt, [Enum, Module1, URI], module_info_plt) ==
+                   ir_plt
+        end)
+
+      assert count == 0
+      assert PLT.get_all(ir_plt) == Map.new(items)
+    end
+
+    test "rebuilds library IR built with another client stacktraces setting", %{
+      module_info_plt: module_info_plt
+    } do
+      ir_plt = PLT.put(PLT.start(), {:library_ir, URI}, {true, :library_ir})
+
+      build_missing_module_defs!(ir_plt, [URI], module_info_plt)
+
+      assert {false, %IR.ModuleDefinition{}} = PLT.get!(ir_plt, {:library_ir, URI})
+    end
+
+    @tag :tmp_dir
+    test "builds full IR of a module in the Hologram namespace that isn't Hologram's own", %{
+      tmp_dir: tmp_dir
+    } do
+      module = Hologram.CompilerTestAppModule
+
+      write_elixir_module(
+        "defmodule #{inspect(module)}, do: def(run, do: :ok)",
+        module,
+        tmp_dir
+      )
+
+      module_info_plt = PLT.start(items: [{module, %{}}])
+      ir_plt = build_missing_module_defs!(PLT.start(), [module], module_info_plt)
+
+      assert PLT.get_all(ir_plt) == %{module => IR.for_module(module)}
+    end
+
+    @tag :tmp_dir
+    test "hides a default that becomes server-only between two builds in the clause heads of an app's module in the Hologram namespace",
+         %{tmp_dir: tmp_dir} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      entity = Hologram.CompilerTestAppEntity
+      holder = Hologram.CompilerTestAppEntityHolder
+
+      write_entity = fn opts ->
+        write_elixir_module(
+          """
+          defmodule #{inspect(entity)} do
+            use Hologram.Entity
+
+            attribute :token, :string, #{opts}
+          end
+          """,
+          entity,
+          tmp_dir
+        )
+      end
+
+      write_entity.(~s/default: "token-default"/)
+
+      write_elixir_module(
+        """
+        defmodule #{inspect(holder)} do
+          @blank %#{inspect(entity)}{}
+
+          def blank?(@blank), do: true
+        end
+        """,
+        holder,
+        tmp_dir
+      )
+
+      holder_info =
+        holder
+        |> :code.which()
+        |> Reflection.beam_info()
+
+      module_info_plt = PLT.start(items: [{holder, holder_info}])
+      ir_plt = PLT.start()
+
+      call_graph =
+        CallGraph.start(
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      # The part of the holder's script that registers its clause heads.
+      clause_heads_js = fn ->
+        js =
+          build_page_js([{holder, :blank?, 1}], ir_plt, @mfa_sets,
+            erlang_info_plt: call_graph.erlang_info_plt,
+            js_dir: @js_dir,
+            module_info_plt: module_info_plt
+          )
+
+        [clause_heads_js] =
+          Regex.run(
+            ~r/Interpreter\.defineFunctionClauseHeads\("#{inspect(holder)}", .*/,
+            js
+          )
+
+        clause_heads_js
+      end
+
+      build_graph_modules!(call_graph, ir_plt, [holder])
+      assert clause_heads_js.() =~ "token-default"
+
+      # Compiling a module that is loaded or on the code path warns that it's redefined.
+      tmp_dir
+      |> Path.join("#{entity}.beam")
+      |> File.rm!()
+
+      :code.delete(entity)
+      :code.purge(entity)
+
+      # The holder's BEAM file stays the same.
+      write_entity.(~s/default: "token-default", server_only: true/)
+
+      # What the compile task does for a changed entity type.
+      dependents = CallGraph.list_struct_dependents(call_graph, ir_plt, [entity], [entity])
+      delete_module_ir(ir_plt, dependents.callers)
+      build_graph_modules!(call_graph, ir_plt, [holder])
+
+      assert dependents.callers == [holder]
+      refute clause_heads_js.() =~ "token-default"
+    end
+  end
+
   describe "build_module_info_plt!/3" do
     test "adds an entry for every Elixir module that has a BEAM, none for the rest" do
       assert %PLT{} = plt = build_module_info_plt!(PLT.start(), nil)
@@ -8122,13 +8432,8 @@ defmodule Hologram.CompilerTest do
     } do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
 
-      ir_modules =
-        ir_plt
-        |> PLT.keys()
-        |> Enum.sort()
-
       elixir_modules = Enum.filter(built_modules, &Reflection.alias?/1)
-      assert ir_modules == Enum.sort([page | elixir_modules])
+      assert list_ir_modules(ir_plt) == Enum.sort([page | elixir_modules])
     end
 
     # has_role?/2 is ported to JavaScript. Its Elixir body calls Hologram.DB, whose callbacks, which a
@@ -8613,6 +8918,31 @@ defmodule Hologram.CompilerTest do
       assert checks_with_plt == 0
     end
 
+    test "gives the same script from library IR as from full IR with client stacktraces on", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      runtime_mfas: runtime_mfas
+    } do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      opts = [
+        erlang_info_plt: erlang_info_plt,
+        js_dir: @js_dir,
+        module_info_plt: module_info_plt,
+        subsystems: [:data_layer]
+      ]
+
+      modules = list_ir_modules(runtime_mfas, module_info_plt)
+      library_ir_plt = build_missing_module_defs!(PLT.start(), modules, module_info_plt)
+      assert PLT.member?(library_ir_plt, {:library_ir, Enum})
+
+      js = build_runtime_js(runtime_mfas, ir_plt, @mfa_sets, [], opts)
+
+      assert js =~ "defineFunctionClauseHeads"
+      assert build_runtime_js(runtime_mfas, library_ir_plt, @mfa_sets, [], opts) == js
+    end
+
     @tag :tmp_dir
     test "registers its atoms only when it looks up atoms", %{
       erlang_info_plt: erlang_info_plt,
@@ -8889,6 +9219,27 @@ defmodule Hologram.CompilerTest do
                js,
                ~s/Interpreter.defineFunctionClauseHeads("Task", "await", 2, "public"/
              )
+    end
+
+    test "renders no clause heads when client stacktraces are disabled", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt,
+      runtime_mfas: runtime_mfas
+    } do
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      js =
+        build_runtime_js(
+          runtime_mfas,
+          ir_plt,
+          @mfa_sets,
+          [],
+          erlang_info_plt: erlang_info_plt,
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
+
+      refute String.contains?(js, "defineFunctionClauseHeads")
     end
 
     test "injects the client config when the presentation settings are enabled", %{
@@ -11242,6 +11593,21 @@ defmodule Hologram.CompilerTest do
       assert PLT.get(ir_plt, Module1) == :error
       assert PLT.get(ir_plt, Module2) == {:ok, :ir_2}
       assert PLT.get(ir_plt, Module3) == :error
+    end
+
+    test "deletes the library IR of the given modules and keeps the rest", %{ir_plt: ir_plt} do
+      ir_plt
+      |> PLT.put({:library_ir, Module1}, {true, :library_ir_1})
+      |> PLT.put({:library_ir, Module2}, {true, :library_ir_2})
+      |> PLT.put({:library_ir, Module4}, {false, :library_ir_4})
+
+      delete_module_ir(ir_plt, [Module1, Module4])
+
+      assert PLT.get_all(ir_plt) == %{
+               Module2 => :ir_2,
+               Module3 => :ir_3,
+               {:library_ir, Module2} => {true, :library_ir_2}
+             }
     end
 
     test "a module with no entry is fine", %{ir_plt: ir_plt} do
@@ -16521,6 +16887,21 @@ defmodule Hologram.CompilerTest do
       assert PLT.get(ir_plt, Module3) == {:ok, :ir_3}
       assert PLT.get(ir_plt, Module4) == :error
     end
+
+    test "keeps the library IR of the listed modules only", %{ir_plt: ir_plt} do
+      ir_plt
+      |> PLT.put({:library_ir, Module1}, {true, :library_ir_1})
+      |> PLT.put({:library_ir, Module2}, {true, :library_ir_2})
+      |> PLT.put({:library_ir, Module4}, {false, :library_ir_4})
+
+      prune_ir_plt(ir_plt, [Module1, Module4])
+
+      assert PLT.get_all(ir_plt) == %{
+               Module1 => :ir_1,
+               {:library_ir, Module1} => {true, :library_ir_1},
+               {:library_ir, Module4} => {false, :library_ir_4}
+             }
+    end
   end
 
   describe "put_regex_chunks/1" do
@@ -16623,7 +17004,40 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "render_manually_ported_clause_heads/2" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+    end
+
+    test "renders the clause heads when client stacktraces are enabled", %{ir_plt: ir_plt} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      assert render_manually_ported_clause_heads(ir_plt, []) =~
+               ~s/Interpreter.defineFunctionClauseHeads("Code", "ensure_compiled", 1, "public"/
+    end
+
+    test "renders the same from library IR as from full IR", %{
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt
+    } do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      modules = list_ir_modules([], module_info_plt)
+      library_ir_plt = build_missing_module_defs!(PLT.start(), modules, module_info_plt)
+      assert PLT.member?(library_ir_plt, {:library_ir, Code})
+
+      assert render_manually_ported_clause_heads(library_ir_plt, []) ==
+               render_manually_ported_clause_heads(ir_plt, [])
+    end
+
+    test "renders nothing when client stacktraces are disabled", %{ir_plt: ir_plt} do
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      assert render_manually_ported_clause_heads(ir_plt, []) == ""
+    end
+
     test "leaves out a private function with the name of a port", %{ir_plt: ir_plt} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
       js = render_manually_ported_clause_heads(ir_plt, [])
 
       assert String.contains?(

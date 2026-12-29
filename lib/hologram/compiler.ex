@@ -25,6 +25,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.JsCode
+  alias Hologram.Compiler.LibraryIR
   alias Hologram.Compiler.Normalizer
   alias Hologram.Compiler.QueryChains
   alias Hologram.Compiler.QueryExtractor
@@ -908,14 +909,14 @@ defmodule Hologram.Compiler do
   them, not the modules they reach (see `build_reach!/2`), and needs an Erlang info PLT on the call
   graph, where their infos go.
 
-  The IR of every given Elixir module is built into the IR PLT when it doesn't hold it, since the
-  module's dynamic calls are taken from it. Raises `Hologram.CompileError` naming the
-  module when a module has no debug info.
+  The IR of every given Elixir module, full or library IR (see `build_missing_module_defs!/3`), is
+  built into the IR PLT when it doesn't hold it, since the module's dynamic calls are taken from it.
+  Raises `Hologram.CompileError` naming the module when a module has no debug info.
   """
   @spec build_graph_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
   # The BEAM files are read before the IR is built, so that a module without debug info fails with
   # the error that says how to compile it (see ServerOnlyDefaults.hide/1), not with the one of
-  # build_missing_ir!/2.
+  # build_missing_module_defs!/3.
   def build_graph_modules!(call_graph, ir_plt, modules) do
     consolidated_beams = CompiledErlang.consolidated_beams(modules)
 
@@ -925,7 +926,8 @@ defmodule Hologram.Compiler do
         &{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir, consolidated_beams)}
       )
 
-    build_missing_ir!(ir_plt, Enum.filter(modules, &Reflection.alias?/1))
+    elixir_modules = Enum.filter(modules, &Reflection.alias?/1)
+    build_missing_module_defs!(ir_plt, elixir_modules, call_graph.module_info_plt)
 
     TaskUtils.map_concurrently(infos, fn {module, info} ->
       build_erlang_graph_module!(call_graph, ir_plt, module, info)
@@ -1007,48 +1009,13 @@ defmodule Hologram.Compiler do
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_ir_plt_0/README.md
   """
   @spec build_ir_plt(T.opts()) :: PLT.t()
-  # credo:disable-for-lines:40 Credo.Check.Refactor.Nesting
-  # The above Credo check is disabled because the function is optimised this way
   def build_ir_plt(opts \\ []) do
     ir_plt = opts[:plt] || PLT.start(opts)
-
     modules = opts[:modules] || Reflection.list_elixir_modules()
-
-    # Processing modules in chunks of 2 improves performance by ~7%
-    # (determined experimentally)
-    chunk_size = 2
 
     consolidated_beams = Reflection.list_consolidated_beams()
 
-    # TODO: Remove this flag and the argument it feeds to resolve_beam_source/3
-    # when resolve_beam_source/2 goes (see the removal note there).
-    umbrella? = Reflection.umbrella?()
-
-    # An entity type is asked about once per build, however many struct literals of it there are.
-    hidden_values_plt = PLT.start()
-
-    try do
-      modules
-      |> Enum.chunk_every(chunk_size)
-      |> TaskUtils.map_concurrently(fn module_chunk ->
-        Enum.each(module_chunk, fn module ->
-          beam_source = resolve_beam_source(module, consolidated_beams, umbrella?)
-
-          if beam_source do
-            ir =
-              module
-              |> read_module_ir!(beam_source)
-              |> hide_server_only_defaults(hidden_values_plt)
-
-            PLT.put(ir_plt, module, ir)
-          end
-        end)
-      end)
-    after
-      PLT.stop(hidden_values_plt)
-    end
-
-    ir_plt
+    put_module_defs!(ir_plt, modules, consolidated_beams, fn _module -> false end)
   end
 
   @doc """
@@ -1260,6 +1227,37 @@ defmodule Hologram.Compiler do
     case Enum.reject(modules, &PLT.member?(ir_plt, &1)) do
       [] -> ir_plt
       missing_modules -> build_ir_plt(plt: ir_plt, modules: missing_modules)
+    end
+  end
+
+  @doc """
+  Builds what `CallGraph.beam_module_def/2` reads of the given Elixir modules and the IR PLT does not hold
+  yet, and returns the PLT. It's for the readers that need only what the call graph and the clause heads
+  take from the IR. The ones that read whole function bodies call `build_missing_ir!/2`.
+
+  Elixir's and Hologram's own modules get library IR (see `Hologram.Compiler.LibraryIR`), with the clause
+  heads of all their functions when client stacktraces are on, and the rest, protocols with a consolidated
+  beam among them, get full IR. So does a module the given module info PLT doesn't hold, and every module
+  without that PLT. A module the IR PLT holds full IR of gets nothing.
+
+  Raises `Hologram.CompileError` naming the module when a module has no debug info.
+  """
+  @spec build_missing_module_defs!(PLT.t(), [module], PLT.t() | nil) :: PLT.t()
+  def build_missing_module_defs!(ir_plt, modules, module_info_plt) do
+    # Asked before building, for the reason build_missing_ir!/2 gives.
+    case Enum.reject(modules, &module_def?(ir_plt, &1)) do
+      [] ->
+        ir_plt
+
+      missing_modules ->
+        consolidated_beams = Reflection.list_consolidated_beams()
+
+        put_module_defs!(
+          ir_plt,
+          missing_modules,
+          consolidated_beams,
+          library_module_checker(module_info_plt, consolidated_beams)
+        )
     end
   end
 
@@ -2088,14 +2086,20 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Deletes the IR of the given modules from the IR PLT and returns the PLT. The compile task calls it
-  with the removed and edited modules of a compile, and the modules that depend on a changed entity
-  type's struct: a removed module's IR is not read again, and another module's is built again from its
-  beam, with `build_missing_ir!/2`, by whatever reads it in this compile or a later one.
+  Deletes the IR of the given modules, full and library IR, from the IR PLT and returns the PLT. The
+  compile task calls it with the removed and edited modules of a compile, and the modules that depend on
+  a changed entity type's struct: a removed module's IR is not read again, and another module's is built
+  again from its beam, with `build_missing_ir!/2` or `build_missing_module_defs!/3`, by whatever reads it
+  in this compile or a later one.
   """
   @spec delete_module_ir(PLT.t(), [module]) :: PLT.t()
   def delete_module_ir(ir_plt, modules) do
-    TaskUtils.map_concurrently(modules, &PLT.delete(ir_plt, &1))
+    TaskUtils.map_concurrently(modules, fn module ->
+      ir_plt
+      |> PLT.delete(module)
+      |> PLT.delete({:library_ir, module})
+    end)
+
     ir_plt
   end
 
@@ -2225,7 +2229,7 @@ defmodule Hologram.Compiler do
     chunks_to_size
     |> Enum.flat_map(fn {_signature, mfas} -> mfas end)
     |> list_ir_modules(opts[:module_info_plt])
-    |> then(&build_missing_ir!(ir_plt, &1))
+    |> then(&build_missing_module_defs!(ir_plt, &1, opts[:module_info_plt]))
 
     sizes =
       chunks_to_size
@@ -2691,9 +2695,10 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Lists the modules whose IR the entry files rendered from the given MFAs read: the modules of those MFAs and
-  of the manually ported MFAs whose clause heads the runtime entry file renders, each once. Only the modules
-  the module info PLT holds are listed, since the IR PLT is built for those alone (an Erlang module has no IR).
+  Lists the modules whose IR, full or library IR (see `build_missing_module_defs!/3`), the entry files
+  rendered from the given MFAs read: the modules of those MFAs and of the manually ported MFAs whose clause
+  heads the runtime entry file renders, each once. Only the modules the module info PLT holds are listed,
+  since the IR PLT is built for those alone (an Erlang module has no IR).
   """
   @spec list_ir_modules([mfa], PLT.t()) :: [module]
   def list_ir_modules(mfas, module_info_plt) do
@@ -3528,8 +3533,8 @@ defmodule Hologram.Compiler do
   @doc """
   Brings the given modules of the call graph, the ones `check_erlang_modules/1` found and the
   edited and added Elixir modules, in line with their BEAM files as they are now, the Elixir modules
-  among them with their definition IR, built into the given IR PLT first when it doesn't hold it (see
-  `CallGraph.patch_erlang_modules/3`).
+  among them with their definition IR, full or library IR, built into the given IR PLT first when it
+  doesn't hold it (see `build_missing_module_defs!/3` and `CallGraph.patch_erlang_modules/3`).
   """
   @spec patch_erlang_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
   def patch_erlang_modules!(call_graph, ir_plt, modules) do
@@ -3550,7 +3555,7 @@ defmodule Hologram.Compiler do
           Reflection.alias?(module),
           do: module
 
-    build_missing_ir!(ir_plt, ir_modules)
+    build_missing_module_defs!(ir_plt, ir_modules, call_graph.module_info_plt)
 
     CallGraph.patch_erlang_modules(call_graph, ir_plt, infos)
   end
@@ -3633,8 +3638,8 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Deletes from the IR PLT the entries of modules not in the given list. Reads the keys only, never
-  the values: the table can hold gigabytes.
+  Deletes from the IR PLT the entries of modules not in the given list, full and library IR. Reads the
+  keys only, never the values: the table can hold gigabytes.
   """
   @spec prune_ir_plt(PLT.t(), [module]) :: :ok
   def prune_ir_plt(ir_plt, modules) do
@@ -3642,7 +3647,10 @@ defmodule Hologram.Compiler do
 
     ir_plt
     |> PLT.keys()
-    |> Enum.reject(&MapSet.member?(kept_modules, &1))
+    |> Enum.reject(fn
+      {:library_ir, module} -> MapSet.member?(kept_modules, module)
+      module -> MapSet.member?(kept_modules, module)
+    end)
     |> Enum.each(&PLT.delete(ir_plt, &1))
   end
 
@@ -3710,32 +3718,37 @@ defmodule Hologram.Compiler do
   rendered for the same reason. The heads of the ports an optional subsystem defines are rendered only
   when it's among the given ones, since without it those ports are never defined. The heads of
   `String.Unicode` are left out, because they are big and its callers never give it a wrong argument.
+  With client stacktraces off the errors report no attempted clauses, so nothing is rendered.
   """
   @spec render_manually_ported_clause_heads(PLT.t(), [map]) :: String.t()
   def render_manually_ported_clause_heads(ir_plt, subsystems) do
-    shipped_modules = Enum.flat_map(subsystems, & &1.ported_modules)
+    if Hologram.client_stacktraces?() do
+      shipped_modules = Enum.flat_map(subsystems, & &1.ported_modules)
 
-    optional_modules =
-      Enum.flat_map(@optional_runtime_subsystems, fn {_key, subsystem} ->
-        subsystem.ported_modules
-      end)
+      optional_modules =
+        Enum.flat_map(@optional_runtime_subsystems, fn {_key, subsystem} ->
+          subsystem.ported_modules
+        end)
 
-    manually_ported_mfas_with_clause_heads()
-    |> Enum.reject(fn {module, _function, _arity} ->
-      module in optional_modules and module not in shipped_modules
-    end)
-    |> Enum.map(fn {module, function, _arity} -> {module, function, :public} end)
-    |> Enum.concat(
-      Enum.map(@clause_error_private_functions, fn {module, function} ->
-        {module, function, :private}
+      manually_ported_mfas_with_clause_heads()
+      |> Enum.reject(fn {module, _function, _arity} ->
+        module in optional_modules and module not in shipped_modules
       end)
-    )
-    |> Enum.uniq()
-    |> Enum.sort()
-    |> Enum.flat_map(fn {module, function, visibility} ->
-      render_manually_ported_clause_heads(ir_plt, module, function, visibility)
-    end)
-    |> Enum.join("\n")
+      |> Enum.map(fn {module, function, _arity} -> {module, function, :public} end)
+      |> Enum.concat(
+        Enum.map(@clause_error_private_functions, fn {module, function} ->
+          {module, function, :private}
+        end)
+      )
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.flat_map(fn {module, function, visibility} ->
+        render_manually_ported_clause_heads(ir_plt, module, function, visibility)
+      end)
+      |> Enum.join("\n")
+    else
+      ""
+    end
   end
 
   @doc """
@@ -4138,6 +4151,11 @@ defmodule Hologram.Compiler do
       }
     end)
   end
+
+  # Whether the IR PLT holds what CallGraph.beam_module_def/2 reads of the given module. Full IR is only
+  # looked up, since reading it copies it.
+  defp module_def?(ir_plt, module),
+    do: PLT.member?(ir_plt, module) or CallGraph.beam_module_def(ir_plt, module) != nil
 
   # The function definitions of the module the IR PLT holds, or none for a module it doesn't hold.
   defp module_function_defs(ir_plt, module) do
@@ -6787,6 +6805,57 @@ defmodule Hologram.Compiler do
     end
   end
 
+  # Builds the IR of each given module from its BEAM file into the IR PLT and returns the PLT: library IR
+  # for a module the given function is true for, full IR for the rest. A module with no BEAM file gets none.
+  # credo:disable-for-lines:46 Credo.Check.Refactor.Nesting
+  # The above Credo check is disabled because the function is optimised this way
+  defp put_module_defs!(ir_plt, modules, consolidated_beams, library_module?) do
+    # Processing modules in chunks of 2 improves performance by ~7%
+    # (determined experimentally)
+    chunk_size = 2
+
+    # TODO: Remove this flag and the argument it feeds to resolve_beam_source/3
+    # when resolve_beam_source/2 goes (see the removal note there).
+    umbrella? = Reflection.umbrella?()
+
+    client_stacktraces? = Hologram.client_stacktraces?()
+
+    # An entity type is asked about once per build, however many struct literals of it there are.
+    hidden_values_plt = PLT.start()
+
+    try do
+      modules
+      |> Enum.chunk_every(chunk_size)
+      |> TaskUtils.map_concurrently(fn module_chunk ->
+        Enum.each(module_chunk, fn module ->
+          beam_source = resolve_beam_source(module, consolidated_beams, umbrella?)
+
+          if beam_source do
+            library? = library_module?.(module)
+
+            # Library IR can lack the function that marks an entity type and the bodies that hold its
+            # struct's defaults, so those defaults can't be hidden in it. The only entity type Hologram
+            # ships is the grant type, which has nothing to hide.
+            module_def =
+              module
+              |> read_module_ir!(beam_source, library?, client_stacktraces?)
+              |> hide_server_only_defaults(hidden_values_plt)
+
+            if library? do
+              PLT.put(ir_plt, {:library_ir, module}, {client_stacktraces?, module_def})
+            else
+              PLT.put(ir_plt, module, module_def)
+            end
+          end
+        end)
+      end)
+    after
+      PLT.stop(hidden_values_plt)
+    end
+
+    ir_plt
+  end
+
   defp put_module_info(new_plt, module, info) do
     if info, do: PLT.put(new_plt, module, info)
   end
@@ -6830,8 +6899,12 @@ defmodule Hologram.Compiler do
   # Without this, a module with no debug info would fail with BeamFile's error, which holds the BEAM
   # path or binary and doesn't say what to change. Checked only after a failure, since a check up front
   # would decode the debug info of every module twice.
-  defp read_module_ir!(module, beam_source) do
-    IR.for_module(module, beam_source)
+  defp read_module_ir!(module, beam_source, library?, heads?) do
+    if library? do
+      LibraryIR.build(module, BeamFile.debug_info!(beam_source), heads?)
+    else
+      IR.for_module(module, beam_source)
+    end
   rescue
     error in BeamFile.Error ->
       case BeamFile.debug_info(beam_source) do
@@ -7966,6 +8039,35 @@ defmodule Hologram.Compiler do
       loaded_from?(module, hologram_lib_dir)
   end
 
+  # The function that tells which modules get library IR (see build_missing_module_defs!/3), of the ones
+  # with these consolidated beams. A protocol is told by its consolidated beam, not by :code.which/1, since
+  # after the code reloader's purge it stays loaded from its own beam (see resolve_beam_source/3).
+  #
+  # Elixir's and Hologram's own modules are told by where their code is, not by their name: an app or an
+  # extension can name a module Hologram.Foo, and only a module compiled before the app can't hold a struct
+  # of the app's entity types (see CallGraph.list_struct_dependents/4).
+  defp library_module_checker(module_info_plt, consolidated_beams) do
+    if module_info_plt == nil do
+      fn _module -> false end
+    else
+      lib_dirs = lib_dirs()
+
+      fn module ->
+        PLT.member?(module_info_plt, module) and not is_map_key(consolidated_beams, module) and
+          not test_fixture?(module) and
+          (loaded_from?(module, lib_dirs.elixir) or loaded_from?(module, lib_dirs.hologram))
+      end
+    end
+  end
+
+  # Whether the module is one of Hologram's test fixtures, which stand in for an app's modules but live in
+  # Hologram's build dir, or an implementation for one, whose name starts with the protocol's.
+  defp test_fixture?(module) do
+    module
+    |> Atom.to_string()
+    |> String.contains?(".Hologram.Test.")
+  end
+
   defp lib_dirs do
     hologram_lib_dir =
       :hologram
@@ -8113,7 +8215,7 @@ defmodule Hologram.Compiler do
   # none of the given dropped implementations, like its compiled code.
   defp render_compiled_clause_heads(module, functions, dropped_impls, ir_plt) do
     with true <- Reflection.alias?(module) and Hologram.client_stacktraces?(),
-         {:ok, module_def} <- PLT.get(ir_plt, module) do
+         %IR.ModuleDefinition{} = module_def <- CallGraph.beam_module_def(ir_plt, module) do
       functions = MapSet.new(functions)
 
       function_defs =
@@ -8185,8 +8287,8 @@ defmodule Hologram.Compiler do
   # of the given visibility are, since a private function can share the name of
   # a ported one and have many clauses, like Inspect.Algebra.format/4.
   defp render_manually_ported_clause_heads(ir_plt, module, function, visibility) do
-    case PLT.get(ir_plt, module) do
-      {:ok, module_def} ->
+    case CallGraph.beam_module_def(ir_plt, module) do
+      %IR.ModuleDefinition{} = module_def ->
         function_defs =
           Enum.filter(
             module_def.body.expressions,
@@ -8195,7 +8297,7 @@ defmodule Hologram.Compiler do
 
         render_clause_heads(module, %{module_def | body: %IR.Block{expressions: function_defs}})
 
-      :error ->
+      nil ->
         []
     end
   end
@@ -8477,7 +8579,7 @@ defmodule Hologram.Compiler do
   # pointing at purged consolidated beams. That means this function,
   # Reflection.beam_source/1 and Reflection.umbrella?/0 (if nothing else uses
   # them by then), plus unwinding the umbrella? flag threaded through
-  # build_ir_plt/1, build_module_info_plt!/3, query_shapes_by_module/2 and
+  # put_module_defs!/4, build_module_info_plt!/3, query_shapes_by_module/2 and
   # rebuild_module_info_plt_entry!/6 - resolve_beam_source/3 stays, with
   # the lookup of the single-app clause below as its fallback, the cases for a
   # cover-compiled module and one recompiled in memory included.

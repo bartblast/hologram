@@ -138,6 +138,26 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> assert_text(css("#result"), inspect(%{"number" => "42"}))
   end
 
+  feature "nested groups far over limit", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='nested groups far over limit']"))
+    |> assert_text(
+      css("#result"),
+      inspect({:error, {~c"(?| and/or (?J: or (?x: parentheses are too deeply nested", 1127}})
+    )
+  end
+
+  feature "nested groups just over limit", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='nested groups just over limit']"))
+    |> assert_text(
+      css("#result"),
+      inspect({:error, {~c"(?| and/or (?J: or (?x: parentheses are too deeply nested", 1127}})
+    )
+  end
+
   feature "option scope and quantifier mode", %{session: session} do
     session
     |> visit(RegularExpressionsPage)
