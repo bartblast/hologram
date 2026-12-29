@@ -1,6 +1,9 @@
 defmodule Hologram.Conformance.OTP.RandSuiteTest do
   use Hologram.Test.StdlibCase, async: false, ci_job: :slow
 
+  # A case that hangs runs again in a new browser, so it takes twice its case_timeout. Without room
+  # for that, the test would time out before it can name the case.
+  @tag timeout: 1_200_000
   test "rand_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "rand_SUITE"}, tmp_dir,
       # reference, and on OTP 29 interval_int too, draw numbers for about 20 seconds, and longer

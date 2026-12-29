@@ -1,6 +1,10 @@
 defmodule Hologram.Conformance.ERTS.BsUtfSuiteTest do
   use Hologram.Test.StdlibCase, async: false, ci_job: :bs_utf
 
+  # A case that hangs runs again in a new browser, so it takes twice its case_timeout. Without room
+  # for that, the test would time out before it can name the case. The limit stays under the
+  # 60 minutes the CI step has.
+  @tag timeout: 3_300_000
   test "bs_utf_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "bs_utf_SUITE"}, tmp_dir,
       # utf16_illegal_sequences takes over half the default limit, so it can take longer than that
