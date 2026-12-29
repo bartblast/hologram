@@ -39,7 +39,7 @@ import {
   previousCharacterStart,
 } from "./regex_torn_positions.mjs";
 
-import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
+import {unicodePropertySource} from "./regex_unicode_properties.mjs";
 
 // The AST nodes of the groups whose content a possessive repeat matches directly. An
 // atomic group is one of them, since the repeat drops the choices of each round anyway.
@@ -68,6 +68,9 @@ const SINGLE_CHARACTER_TYPES = new Set([
 // Caches of Unicode property name → predicate over a char, one per caseless
 // flag value.
 const propertyMatchers = {caseless: new Map(), caseSensitive: new Map()};
+
+// The Unicode data the cached predicates were built from.
+let propertyMatchersData = null;
 
 // The signals of the backtracking control verbs that make a match fail. The call and the
 // assertion are the innermost ones open at the verb, or null.
@@ -2534,13 +2537,24 @@ export default class RegexInterpreter {
   }
 
   static #unicodePropertyMatches(name, codePoint, caseless) {
+    const data = ERTS.loadedRegexUnicode;
+
+    // Another script with data can load after the first match
+    if (data !== propertyMatchersData) {
+      propertyMatchers.caseless.clear();
+      propertyMatchers.caseSensitive.clear();
+      propertyMatchersData = data;
+    }
+
     const matchers = caseless
       ? propertyMatchers.caseless
       : propertyMatchers.caseSensitive;
 
     if (!matchers.has(name)) {
-      const content = unicodePropertyAtoms(name, caseless).join("");
-      const regex = new RegExp(`[${content}]`, "u");
+      const regex = new RegExp(
+        unicodePropertySource(name, false, caseless),
+        "u",
+      );
 
       matchers.set(name, (char) => regex.test(char));
     }

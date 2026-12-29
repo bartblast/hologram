@@ -47,6 +47,8 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="regex split" $click="regex split"> regex split </button>
       <button id="server-sent regex" $click={command: :"server-sent regex"}> server-sent regex </button>
       <button id="unicode property escape" $click="unicode property escape"> unicode property escape </button>
+      <button id="unicode property in a fixed regex" $click="unicode property in a fixed regex"> unicode property in a fixed regex </button>
+      <button id="unicode property in a regex from a string" $click="unicode property in a regex from a string"> unicode property in a regex from a string </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -316,6 +318,21 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
   def action(:"unicode property escape", _params, component) do
     regex = Regex.compile!("\\p{L}+", [:unicode])
     put_state(component, :result, Regex.run(regex, "1zażółć2"))
+  end
+
+  # No browser knows bidi classes.
+  def action(:"unicode property in a fixed regex", _params, component) do
+    put_state(component, :result, Regex.run(~r/\p{bc=EN}+/u, "ab12cd"))
+  end
+
+  # No browser knows bidi classes, or a script by its name in lowercase.
+  def action(:"unicode property in a regex from a string", _params, component) do
+    regex =
+      "\\p{greek}+\\p{bc=EN}"
+      |> wrap_term()
+      |> Regex.compile!([:unicode])
+
+    put_state(component, :result, Regex.run(regex, "abαβ1"))
   end
 
   def command(:"client-sent regex echo", params, server) do

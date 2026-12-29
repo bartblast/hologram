@@ -10,6 +10,8 @@ import {
   sinon,
 } from "../../support/helpers.mjs";
 
+import {buildRegexUnicode, NEW_LETTER} from "../../support/regex_unicode.mjs";
+
 import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Erlang_Re from "../../../../assets/js/erlang/re.mjs";
 import ERTS from "../../../../assets/js/erts.mjs";
@@ -1260,6 +1262,107 @@ describe("RegexEngine", () => {
         match("\\p{Lu}", "1a", {caseless: true, unicode: true}),
         {start: 1, end: 2, captures: [null]},
       );
+    });
+
+    describe("with characters the browser gets wrong", () => {
+      const defaultData = ERTS.regexUnicode;
+
+      beforeEach(() => {
+        ERTS.regexUnicode = buildRegexUnicode([
+          // The server takes b for no letter here
+          [0x62, 0x62, []],
+          NEW_LETTER,
+        ]);
+      });
+
+      afterEach(() => {
+        ERTS.regexUnicode = defaultData;
+      });
+
+      // Each case has the span of the match, or null for no match
+      const assertSpans = (cases) => {
+        // A match limit forces the interpreter
+        for (const runOpts of [{}, {matchLimit: 1000}]) {
+          for (const [source, subject, span] of cases) {
+            const result = match(source, subject, {unicode: true}, runOpts);
+
+            assert.deepEqual(
+              result && [result.start, result.end],
+              span,
+              `${source} on ${subject}`,
+            );
+          }
+        }
+      };
+
+      it("matches a letter new in Unicode 17 on both routes", () => {
+        assertSpans([
+          ["\\p{L}", "\u088f", [0, 1]],
+          ["\\P{L}", "\u088f1", [1, 2]],
+          ["[\\p{L}]", "\u088f", [0, 1]],
+          ["[^\\p{L}]", "\u088f1", [1, 2]],
+          ["[\\P{L}x]", "\u088fx", [1, 2]],
+          ["[^\\P{L}x]", "x\u088f", [1, 2]],
+          ["(?<=\\p{L})1", "1\u088f1", [2, 3]],
+          ["(?<=\\P{L})1", "\u088f1", null],
+          ["(?<=[\\P{L}x])1", "\u088f1x1", [3, 4]],
+          ["\\p{L}+", "1a\u088fc1", [1, 4]],
+          ["\\P{L}+a", "1\u088f12a", [2, 5]],
+          ["\\p{Cn}", "\u088f", null],
+        ]);
+      });
+
+      it("matches groups with such a letter in the name on both routes", () => {
+        assertSpans([
+          ["(?<\u088f>a)\\k<\u088f>", "baa", [1, 3]],
+          ["(?<a\u088f1>a)b", "aab", [1, 3]],
+        ]);
+      });
+
+      it("rejects a character without the property on the server on both routes", () => {
+        assertSpans([
+          ["\\p{L}", "ba", [1, 2]],
+          ["\\P{L}", "ab", [1, 2]],
+          ["[\\p{L}]", "ba", [1, 2]],
+          ["[\\p{L}b]", "ba", [0, 1]],
+          ["[^\\p{L}]", "ab", [1, 2]],
+          ["[\\P{L}x]", "abx", [1, 2]],
+          ["[^\\P{L}x]", "bxa", [2, 3]],
+          ["(?<=\\p{L})1", "b1a1", [3, 4]],
+          ["(?<=\\P{L})1", "a1b1", [3, 4]],
+          ["\\p{L}{2}", "abacd", [2, 4]],
+          ["\\P{L}+", "a😀b1a", [1, 5]],
+          ["[^\\p{L}1]+", "a😀b1a", [1, 4]],
+        ]);
+      });
+    });
+
+    it("matches a bidi class on both routes", () => {
+      // A match limit forces the interpreter
+      for (const runOpts of [{}, {matchLimit: 1000}]) {
+        assert.deepEqual(
+          match("\\p{bc=AL}+", "a\u0628\u0629", {unicode: true}, runOpts),
+          {start: 1, end: 3, captures: [null]},
+        );
+      }
+    });
+
+    it("matches negated special properties in a class on both routes", () => {
+      // A match limit forces the interpreter
+      for (const runOpts of [{}, {matchLimit: 1000}]) {
+        for (const [source, subject, start] of [
+          ["[\\P{Xan}]", "a1_", 2],
+          ["[\\P{Xan}a]", "b1a", 2],
+          ["[^\\P{Xwd}a]", "a_", 1],
+          ["[\\P{Xsp}]", " a", 1],
+        ]) {
+          assert.equal(
+            match(source, subject, {unicode: true}, runOpts)?.start,
+            start,
+            source,
+          );
+        }
+      }
     });
 
     it("matches upper and lower POSIX classes caselessly on both routes", () => {

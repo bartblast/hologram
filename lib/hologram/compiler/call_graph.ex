@@ -120,7 +120,8 @@ defmodule Hologram.Compiler.CallGraph do
   @type exception_callback :: {:blame, module} | {:exception, module}
 
   # The scripts that run regexes on the client, and the names their chunks have in place of struct
-  # types (see Hologram.Compiler.put_regex_chunks/1).
+  # types (see Hologram.Compiler.put_regex_chunks/2). The scripts with their Unicode data aren't among
+  # them, since which one is needed follows from these.
   @type regex_script :: :regex_compiler | :regex_engine
 
   # What the runtime's own dynamic calls open for every page, what page code can still open through

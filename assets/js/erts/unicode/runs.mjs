@@ -17,6 +17,9 @@ const LETTER_COUNT = 52;
 //     - the indexes of the runs' texts.
 // Without runs the string is a space.
 //
+// When the runs cover everything from 0 to the end of the last one, the number text can leave the
+// gaps out. decodeCovering() reads such a string.
+//
 // A number text has no separators. A number below 52 is one letter, a-z and then A-Z. A bigger
 // number n is the text of div(n - 52, 10) followed by the digit rem(n - 52, 10). So a letter starts
 // a number, and each digit after it extends it: n = n * 10 + digit + 52.
@@ -33,24 +36,13 @@ export default class UnicodeRuns {
   // Turns a literal into the runs find() and each() take, which give what toValue() returns for a
   // run's text. It's called once for each different text, so runs with equal texts share the value.
   // Without runs it's called with an empty text.
-  static decode(literal, toValue = (text) => text) {
-    const [textsPart, numbersPart] = literal.split(" ");
-    const textValues = textsPart.split(";").map((text) => toValue(text));
-    const numbers = $.numbers(numbersPart);
-    const count = numbers.length / 3;
-    const firsts = new Int32Array(count);
-    const lasts = new Int32Array(count);
-    const values = [];
-    let last = 0;
+  static decode(literal, toValue) {
+    return $.#decode(literal, true, toValue);
+  }
 
-    for (let i = 0; i < count; i++) {
-      firsts[i] = last + numbers[i];
-      last = firsts[i] + numbers[count + i];
-      lasts[i] = last;
-      values.push(textValues[numbers[2 * count + i]]);
-    }
-
-    return {firsts, lasts, values};
+  // Does what decode() does, for a literal without gaps.
+  static decodeCovering(literal, toValue) {
+    return $.#decode(literal, false, toValue);
   }
 
   // Calls the function with the first code point, the last one and the value of each run, in order.
@@ -93,6 +85,27 @@ export default class UnicodeRuns {
     }
 
     return numbers;
+  }
+
+  static #decode(literal, hasGaps, toValue = (text) => text) {
+    const [textsPart, numbersPart] = literal.split(" ");
+    const textValues = textsPart.split(";").map((text) => toValue(text));
+    const numbers = $.numbers(numbersPart);
+    const count = numbers.length / (hasGaps ? 3 : 2);
+    const lengthsStart = hasGaps ? count : 0;
+    const firsts = new Int32Array(count);
+    const lasts = new Int32Array(count);
+    const values = [];
+    let last = hasGaps ? 0 : -1;
+
+    for (let i = 0; i < count; i++) {
+      firsts[i] = last + (hasGaps ? numbers[i] : 1);
+      last = firsts[i] + numbers[lengthsStart + i];
+      lasts[i] = last;
+      values.push(textValues[numbers[lengthsStart + count + i]]);
+    }
+
+    return {firsts, lasts, values};
   }
 }
 

@@ -6105,6 +6105,30 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    // The compiler's script can come before the one with the Unicode data.
+    it("re compile/2: says nothing of the pattern with no regex Unicode data loaded", () => {
+      const originalData = ERTS.regexUnicode;
+      ERTS.regexUnicode = null;
+
+      try {
+        const stacktrace = reStacktrace(
+          "compile",
+          Type.list([
+            Type.bitstring("\\p{L}+1"),
+            Type.list([Type.atom("bad")]),
+          ]),
+          badoptErrorInfo,
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(2), Type.bitstring("invalid options")]]),
+        );
+      } finally {
+        ERTS.regexUnicode = originalData;
+      }
+    });
+
     describe("with a compiled pattern that can't be built", () => {
       const ref = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,

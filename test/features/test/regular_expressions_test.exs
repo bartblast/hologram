@@ -220,4 +220,18 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> click(css("button[id='unicode property escape']"))
     |> assert_text(css("#result"), inspect(["zażółć"]))
   end
+
+  feature "unicode property in a fixed regex", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='unicode property in a fixed regex']"))
+    |> assert_text(css("#result"), inspect(["12"]))
+  end
+
+  feature "unicode property in a regex from a string", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='unicode property in a regex from a string']"))
+    |> assert_text(css("#result"), inspect(["αβ1"]))
+  end
 end

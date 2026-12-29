@@ -2,6 +2,9 @@
 
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
+import {buildRegexUnicode, NEW_LETTER} from "../../support/regex_unicode.mjs";
+
+import ERTS from "../../../../assets/js/erts.mjs";
 import {autoPossessify} from "../../../../assets/js/erts/regex/regex_auto_possessifier.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
@@ -45,6 +48,40 @@ const assertModes = (cases) => {
 
 describe("RegexAutoPossessifier", () => {
   describe("autoPossessify()", () => {
+    describe("Unicode data", () => {
+      const defaultData = ERTS.regexUnicode;
+
+      afterEach(() => {
+        ERTS.regexUnicode = defaultData;
+      });
+
+      it("reads the characters of properties from the data", () => {
+        ERTS.regexUnicode = buildRegexUnicode([[0x62, 0x62, []], NEW_LETTER]);
+
+        assertModes([
+          ["\\C\\p{L}*\\x{88f}", ["greedy"]],
+          ["\\C\\p{L}*b", ["possessive"]],
+          ["\\C\\p{Xwd}*\\x{88f}", ["greedy"]],
+          ["\\C\\w*\\x{88f}", ["greedy"], {ucp: true}],
+          ["\\C[[:alpha:]]*\\x{88f}", ["greedy"], {ucp: true}],
+          ["\\C[[:alpha:]]*b", ["possessive"], {ucp: true}],
+          ["\\C[[:^alpha:]]*b", ["greedy"], {ucp: true}],
+          ["\\C[[:^alpha:]]*\\x{88f}", ["possessive"], {ucp: true}],
+        ]);
+      });
+
+      it("raises without the data", () => {
+        ERTS.regexUnicode = null;
+
+        for (const source of ["\\C\\p{L}*a", "\\C[\\p{L}1]*a"]) {
+          assert.throws(
+            () => modesOf(source),
+            "The Unicode data of \\p{L} is not loaded",
+          );
+        }
+      });
+    });
+
     it("leaves a repeat alone when giving characters back never finds another match", () => {
       assertModes([
         ["a*b", ["greedy"]],
@@ -350,6 +387,10 @@ describe("RegexAutoPossessifier", () => {
         ["\\C\\p{Xwd}*\\p{P}", ["greedy"]],
         ["\\C\\p{Greek}*\\p{Latin}", ["possessive"]],
         ["\\C\\p{Greek}*\\p{Grek}", ["greedy"]],
+        ["\\C\\p{sc=Greek}*\\P{scx=Grek}", ["possessive"]],
+        ["\\C\\p{Common}*\\P{Zyyy}", ["possessive"]],
+        ["\\C\\p{L&}*\\P{LC}", ["possessive"]],
+        ["\\C\\p{bc=AL}*\\p{bc=L}", ["greedy"]],
         ["\\C\\p{Any}*a", ["greedy"]],
         ["\\C\\p{L}*1", ["possessive"]],
       ]);
