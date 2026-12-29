@@ -117,6 +117,13 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     )
   end
 
+  feature "lookbehind with an offset", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='lookbehind with an offset']"))
+    |> assert_text(css("#result"), inspect([nil, nil, [{2, 1}], [{1, 1}]]))
+  end
+
   feature "match operator", %{session: session} do
     session
     |> visit(RegularExpressionsPage)
