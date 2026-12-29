@@ -840,8 +840,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       # rebuilt reads mostly what its old state names, and the IR it reads for the first time is
       # built with its batch. The IR of a page with no state is kept too: on a build into an empty
       # build dir the diff has just built the IR of every module, which pruning it would only have
-      # the pages build again. A kept page renders no entry file this time, but its IR stays, so
-      # that a later compile that does rebuild it finds the IR it reads.
+      # the pages build again. A kept page renders no entry file this time, but this prune leaves its
+      # IR, so that a later compile that does rebuild it finds the IR it reads. Only the IR deleted
+      # above can be missing, like that of a module the derived definitions were resolved from after
+      # an entity type changed, and it's built again when something reads it.
       # The chunks' modules are kept like the runtime's: their bundles are rendered from the same
       # IR and encodings. So are the modules the derived definitions were resolved from, which the
       # next compile resolves them from again (see check_derived/2).

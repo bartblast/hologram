@@ -1828,9 +1828,11 @@ defmodule Hologram.Compiler do
 
   @doc """
   Deletes the IR of the given modules from the IR PLT and returns the PLT. The compile task calls it
-  with the removed and edited modules of a compile, and the modules that depend on a changed entity
-  type's struct: a removed module's IR is not read again, and another module's is built again from its
-  beam, with `build_missing_ir!/2`, by whatever reads it in this compile or a later one.
+  with the removed and edited modules of a compile, the modules that depend on a changed entity type's
+  struct among them, and, when an entity type changed, with the modules the kept derived definitions
+  were resolved from (the `read_modules` of `t:derived_definitions/0`). A removed module's IR is not
+  read again, and another module's is built again from its beam, with `build_missing_ir!/2`, by
+  whatever reads it in this compile or a later one.
   """
   @spec delete_module_ir(PLT.t(), [module]) :: PLT.t()
   def delete_module_ir(ir_plt, modules) do
@@ -2360,11 +2362,13 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Lists the modules whose IR and function encodings a compile keeps: the modules the runtime entry file
-  reads (see `list_ir_modules/2`) and the modules each page reaches, each once. A page's modules are
-  given as the `MapSet` of the modules of its reachable MFAs, as a page state keeps it, so they include
-  the page itself: every page is kept, and a component no page reaches is not. Only the modules the
-  module info PLT holds are listed, since the IR PLT is built for those alone.
+  Lists the modules whose IR and function encodings a compile keeps for its bundles: the modules the
+  runtime entry file reads (see `list_ir_modules/2`) and the modules each page reaches, each once. A
+  page's modules are given as the `MapSet` of the modules of its reachable MFAs, as a page state keeps
+  it, so they include the page itself: every page is kept, and a component no page reaches is not.
+  Only the modules the module info PLT holds are listed, since the IR PLT is built for those alone.
+  The compile task also keeps the modules the derived definitions were resolved from (the
+  `read_modules` of `t:derived_definitions/0`), which it adds to this list itself.
   """
   @spec list_kept_modules([mfa], [{module, MapSet.t(module)}], PLT.t()) :: [module]
   def list_kept_modules(runtime_mfas, modules_by_page, module_info_plt) do
