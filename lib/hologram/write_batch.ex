@@ -907,15 +907,15 @@ defmodule Hologram.WriteBatch do
     end
   end
 
-  # The index of the nearest write before the one with the given index that is of its type and has the same values
-  # in one of the keys the given function gives for it.
+  # The index of the nearest write before the one with the given index that is of another row of its type and has the
+  # same values in one of the keys the given function gives for it. A row can't clash with itself.
   defp earlier_clashing(rewritten, index, keys_of) do
     refused = elem(rewritten, index)
 
     Enum.find((index - 1)..0//-1, fn earlier_index ->
       earlier = elem(rewritten, earlier_index)
 
-      earlier.entity_type == refused.entity_type and
+      earlier.entity_type == refused.entity_type and earlier.entity_id != refused.entity_id and
         Enum.any?(keys_of.(earlier_index), &same_values?(earlier, refused, &1))
     end)
   end

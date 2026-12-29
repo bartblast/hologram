@@ -9632,6 +9632,41 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert recorded_ways(batch) == %{"1" => "copies"}
   end
 
+  # The first update has the same code from the oplog, but a newer edit replaced it.
+  test "keeps a deleted value filled in the row an old batch then sends a code another row before it has" do
+    optional = &visit_member(Project, &1, :string, optional: true)
+
+    stand_logged_sent_clash(
+      Project,
+      [optional.(:code), optional.(:name)],
+      Enum.flat_map([:code, :name], &fill_missing(:update_attribute, Project, &1, [:spot, :code]))
+    )
+
+    project =
+      %{code: "OLD"}
+      |> Project.new()
+      |> DB.create!()
+
+    set_revisions(Project, project.id, %{"code" => stamp_ago(20), "name" => stamp_ago(60)})
+
+    stop = create_removed_stop(%{"code" => "N1"})
+    logged = Entity.generate_id()
+    update = &typed_write("update", Project, project.id, &1, stamp: stamp_ago(&2))
+
+    batch =
+      land_twice([
+        typed_write("create", Project, logged, %{"code" => nil, "spot_id" => stop.id},
+          stamp: stamp_ago(31)
+        ),
+        update.(%{"code" => nil, "name" => nil, "spot_id" => stop.id}, 30),
+        update.(%{"code" => "N1"}, 15)
+      ])
+
+    assert EntityOperations.get(Project, logged).code == nil
+    assert %{code: "N1", name: "N1"} = EntityOperations.get(Project, project.id)
+    assert recorded_ways(batch) == %{"0" => "log"}
+  end
+
   # The last create before the refused one has another number, so it isn't the one it clashes with.
   test "lands values an old batch sent in a key without the same one deleted from another row before them" do
     number = visit_member(Module68, :number, :string, optional: true)
