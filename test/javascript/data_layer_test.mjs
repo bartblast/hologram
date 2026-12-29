@@ -7454,7 +7454,27 @@ describe("DataLayer", () => {
       }
     };
 
+    // Only for what must not happen, after a wait for what does: a busy machine can need longer.
     const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+    // Waits until the given assertions pass, and fails with their error if they don't in time.
+    const eventually = async (check) => {
+      const deadline = Date.now() + 1_000;
+
+      for (;;) {
+        try {
+          await check();
+
+          return;
+        } catch (error) {
+          if (Date.now() >= deadline) {
+            throw error;
+          }
+        }
+
+        await waitForEventLoop();
+      }
+    };
 
     const write = (id) => {
       Batches.open("page");
@@ -7479,7 +7499,15 @@ describe("DataLayer", () => {
         DataLayer.followIdentity(user);
       };
 
-      // Another tab stores a batch under the next number, then tells this one.
+      // Each send is answered and its batch dropped by then, so nothing is left to go out again.
+      const allSent = (expected) =>
+        eventually(async () => {
+          assert.deepStrictEqual(sent, expected);
+          assert.deepStrictEqual(Batches.pending, []);
+          assert.deepStrictEqual(await Durability.queuedBatches(), []);
+        });
+
+      // Another tab stores a batch under the next number, then tells this one, which sends it.
       const writeElsewhere = async (id) => {
         const batch = new Batch(null);
 
@@ -7502,7 +7530,13 @@ describe("DataLayer", () => {
         });
 
         Tabs.receive({kind: "sealed", record: batch.record()});
-        await settled();
+
+        await eventually(() =>
+          assert.include(
+            sent.map(([, , sentId]) => sentId),
+            id,
+          ),
+        );
       };
 
       beforeEach(async () => {
@@ -7543,57 +7577,83 @@ describe("DataLayer", () => {
       it("goes out ahead of another tab's later writes once the user is back", async () => {
         const starting = sinon.spy(FDBDatabase.prototype, "transaction");
 
-        write("own");
+        const own = write("own");
         const saving = starting.lastCall.returnValue;
 
         follow("u2", "2.tag-2");
         saving.abort();
+
+        await eventually(() => {
+          assert.isTrue(own.filed);
+          assert.equal(Tabs.name, Durability.groupName("u2"));
+        });
+
         await settled();
 
         assert.deepStrictEqual(sent, []);
 
         follow("u1", "3.tag-3");
-        await settled();
+        await allSent([[page.id, 1, "own"]]);
 
         await writeElsewhere("created");
         await writeElsewhere("edited");
 
-        assert.deepStrictEqual(sent, [
+        await allSent([
           [page.id, 1, "own"],
           [page.id, 2, "created"],
           [page.id, 3, "edited"],
         ]);
 
-        assert.deepStrictEqual(await Durability.queuedBatches(), []);
         sinon.assert.notCalled(Replica.requestOwn);
       });
 
-      it("goes out ahead of newer writes when the user is back before the save fails", async () => {
-        const starting = sinon.spy(FDBDatabase.prototype, "transaction");
+      // Either way an error event tells of the failure before the abort event does, so the save is
+      // made again before the abort is known.
+      for (const [how, errorName, fail] of [
+        ["is aborted", undefined, (saving) => saving.abort()],
+        [
+          "fails on a request",
+          "ConstraintError",
+          (saving) => {
+            const queue = saving.objectStore("queue");
 
-        write("own");
-        const saving = starting.lastCall.returnValue;
+            queue.add({seq: 1});
+            queue.add({seq: 1});
+          },
+        ],
+      ]) {
+        it(`goes out ahead of newer writes when the user is back before the save ${how}`, async () => {
+          const starting = sinon.spy(FDBDatabase.prototype, "transaction");
 
-        follow("u2", "2.tag-2");
-        follow("u1", "3.tag-3");
-        write("second");
-        saving.abort();
-        write("third");
-        await settled();
+          write("own");
+          const saving = starting.lastCall.returnValue;
 
-        await writeElsewhere("created");
+          follow("u2", "2.tag-2");
+          follow("u1", "3.tag-3");
+          write("second");
+          fail(saving);
+          write("third");
 
-        assert.equal(Durability.mode, "indexeddb");
+          await allSent([
+            [page.id, 1, "own"],
+            [page.id, 2, "second"],
+            [page.id, 3, "third"],
+          ]);
 
-        assert.deepStrictEqual(sent, [
-          [page.id, 1, "own"],
-          [page.id, 2, "second"],
-          [page.id, 3, "third"],
-          [page.id, 4, "created"],
-        ]);
+          await writeElsewhere("created");
 
-        sinon.assert.notCalled(Replica.requestOwn);
-      });
+          await allSent([
+            [page.id, 1, "own"],
+            [page.id, 2, "second"],
+            [page.id, 3, "third"],
+            [page.id, 4, "created"],
+          ]);
+
+          assert.equal(saving.error?.name, errorName);
+          assert.equal(Durability.mode, "indexeddb");
+          sinon.assert.notCalled(Replica.requestOwn);
+        });
+      }
     });
 
     describe("a pair for the tab's writes", () => {
@@ -7649,10 +7709,13 @@ describe("DataLayer", () => {
         write("t1");
         starting.lastCall.returnValue.abort();
 
+        await eventually(() => {
+          assert.isTrue(Replica.awaitingOwn);
+          assert.isNull(Tabs.name);
+        });
+
         await settled();
 
-        assert.isTrue(Replica.awaitingOwn);
-        assert.isNull(Tabs.name);
         assert.equal(Batches.pending.length, 1);
         assert.deepStrictEqual(sent, []);
       });
@@ -7664,11 +7727,12 @@ describe("DataLayer", () => {
         assert.deepStrictEqual(Replica.current(), page);
 
         write("t1");
-        await settled();
 
-        assert.deepStrictEqual(sent, [page.id, next.id]);
-        assert.deepStrictEqual(Batches.pending, []);
-        assert.isTrue(Durability.holdsIdentity());
+        await eventually(() => {
+          assert.deepStrictEqual(sent, [page.id, next.id]);
+          assert.deepStrictEqual(Batches.pending, []);
+          assert.isTrue(Durability.holdsIdentity());
+        });
       });
 
       it("is the new session's once a visitor's session was replaced, with no store", async () => {
@@ -7683,6 +7747,7 @@ describe("DataLayer", () => {
         }
 
         write("t1");
+        await eventually(() => assert.isTrue(Replica.awaitingOwn));
         await settled();
 
         assert.deepStrictEqual(sent, []);
