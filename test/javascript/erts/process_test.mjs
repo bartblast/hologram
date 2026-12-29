@@ -40,6 +40,7 @@ describe("Process", () => {
     assert.strictEqual(process.priorityCount, 0);
     assert.strictEqual(process.receiveIndex, 0);
     assert.isFalse(process.waitingForMessage);
+    assert.isNull(process.awaiting);
     assert.isNull(process.receiveTimer);
     assert.isNull(process.timeoutNext);
     assert.isNull(process.timers);

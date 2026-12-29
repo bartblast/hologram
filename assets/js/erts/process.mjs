@@ -41,6 +41,8 @@
 // - receiveIndex: the receive cursor, the message a receive looks at next, relative to
 //   mailboxHead.
 // - waitingForMessage: whether it waits in a receive for a new message.
+// - awaiting: while it waits for a JS promise, an object made for that wait, which tells it from a later
+//   one. Null when it doesn't.
 // - receiveTimer: the timer (erts/timer.mjs) of the receive it's in. Null when it's in no receive,
 //   and when the receive has no timeout or hasn't waited yet.
 // - timeoutNext: the block to run, or a label like in next, when the receive it waits in times out.
@@ -86,6 +88,7 @@ export default class Process {
     this.priorityCount = 0;
     this.receiveIndex = 0;
     this.waitingForMessage = false;
+    this.awaiting = null;
     this.receiveTimer = null;
     this.timeoutNext = null;
     this.timers = null;

@@ -6,6 +6,7 @@ import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
+import JsInterop from "../js_interop.mjs";
 import NodeTable from "./node_table.mjs";
 import Process from "./process.mjs";
 import ProcessDictionary from "./process_dictionary.mjs";
@@ -229,6 +230,14 @@ import Type from "../type.mjs";
 // cancelTimer() find it by its reference. A timer to a process is dropped when the process ends. A
 // timer to a name belongs to no process, since the name is looked up only when the timer expires.
 //
+// A process waits for a JS promise with Scheduler.awaitPromise(promise, next), while the other processes
+// go on. When the promise settles, the process goes on at next with the boxed value in x[0], or the
+// error is thrown where the process waits, with the stacktrace it has already. Both happen once the
+// process runs again, so its continuations can catch the error, and one that boxing the value raises.
+// An error that isn't a boxed one fails the process, like any JS error. A message doesn't end the wait
+// and stays in the mailbox. A promise that settles once the wait is over, because the process has ended
+// or reset() dropped it, does nothing.
+//
 // spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
 // running loop they only queue, and the running loop takes the process. A call from JS outside the
 // loop isn't a running loop, so the microtask runs the process after the call.
@@ -422,6 +431,7 @@ function closeProcess(process, status, reason, signals) {
   process.next = null;
   process.x = null;
   process.waitingForMessage = false;
+  process.awaiting = null;
 
   dropTimers(process);
   dropName(process);
@@ -1375,6 +1385,49 @@ export default class Scheduler {
     return finishPlainCall(Interpreter.applySync(module, name, argsList));
   }
 
+  // For blocks: makes the running process wait for the native JS promise, with next as the block (or
+  // label) to run with the boxed value in x[0] once it resolves. When it's rejected, the error is
+  // thrown to the continuations on the stack. The block returns what this returns. Raises in the root
+  // process and in a call from JS, which can't wait.
+  static awaitPromise(promise, next) {
+    if (!canPause()) {
+      raiseCantPause("wait for a promise");
+    }
+
+    const process = state.process;
+
+    // Tells this wait from a later one of the same process.
+    const token = {};
+
+    const wake = (takeValue) => {
+      if (process.awaiting !== token) {
+        return;
+      }
+
+      process.next = (stack) => {
+        // On the stack while something can throw, so that a continuation that catches errors has its
+        // label, and a frame marker pops its frame.
+        stack.push(next);
+        return finishPlainCall(takeValue());
+      };
+
+      Scheduler.resume(process);
+    };
+
+    // Before the process is marked, so something that isn't a promise throws while it still runs.
+    promise.then(
+      (value) => wake(() => JsInterop.box(value)),
+      (error) =>
+        wake(() => {
+          throw error;
+        }),
+    );
+
+    process.awaiting = token;
+
+    return Scheduler.pause(next);
+  }
+
   // For JS code: calls the function with the given entry block with the args (a JS array of terms, for
   // a fun followed by its env values) in the current process. Runs it to its end, and returns its
   // result or throws its error.
@@ -1798,6 +1851,7 @@ export default class Scheduler {
   static reset() {
     for (const process of processTable.values()) {
       dropTimers(process);
+      process.awaiting = null;
     }
 
     // The ones left are to the root process and to names.
@@ -1849,7 +1903,7 @@ export default class Scheduler {
   }
 
   // Makes a waiting process runnable again, with values to load into x[0..] when it runs. Ends a
-  // wait for a message too, so a later send doesn't wake the process a second time. The timer of a
+  // wait for a message or a promise too, so neither wakes the process a second time. The timer of a
   // receive with a timeout stays, since the receive isn't over.
   static resume(process, values = []) {
     if (process.status !== "waiting") {
@@ -1860,6 +1914,7 @@ export default class Scheduler {
 
     process.status = "runnable";
     process.waitingForMessage = false;
+    process.awaiting = null;
     process.timeoutNext = null;
     process.x = values.slice();
     enqueue(process);

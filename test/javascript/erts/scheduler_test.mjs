@@ -3939,6 +3939,353 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("awaitPromise()", () => {
+    const boxedValue = Type.bitstring("my value");
+    const message = Type.atom("my_message");
+
+    let error;
+
+    beforeEach(() => {
+      error = new HologramBoxedError(
+        Type.atom("my_reason"),
+        Type.atom("throw"),
+      );
+    });
+
+    // Returns a block that waits for the promise, and goes on at the block on the stack.
+    function awaiter(promise) {
+      return (stack) => Scheduler.awaitPromise(promise, stack.pop());
+    }
+
+    // Returns a promise with the functions that settle it.
+    function buildDeferred() {
+      const deferred = {};
+
+      deferred.promise = new Promise((resolve, reject) => {
+        deferred.resolve = resolve;
+        deferred.reject = reject;
+      });
+
+      return deferred;
+    }
+
+    // Spawns a process that runs the block, and runs it until it waits.
+    function spawnWaiting(entry) {
+      const process = Scheduler.spawn(entry, []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      return process;
+    }
+
+    it("goes on at the given block with the boxed value", async () => {
+      const {promise, resolve} = buildDeferred();
+      const process = spawnWaiting(() =>
+        Scheduler.awaitPromise(promise, (stack) => {
+          x[0] = [x[0], x.length];
+          return stack.pop();
+        }),
+      );
+
+      resolve("my value");
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, [boxedValue, 1]);
+      assert.isNull(process.awaiting);
+    });
+
+    it("goes on at the given label", async () => {
+      const catcher = sinon.spy(buildCatcher());
+      catcher.catches = true;
+
+      const process = spawnWaiting(
+        buildCaller(awaiter(Promise.resolve("my value")), catcher),
+      );
+
+      const stack = process.stack;
+      await nextMacrotask();
+
+      assert.deepStrictEqual(process.result, {returned: boxedValue});
+      sinon.assert.calledOnceWithExactly(catcher, stack, CATCHER_LABEL);
+    });
+
+    it("throws the error of a rejected promise to the continuation that catches errors", async () => {
+      const {promise, reject} = buildDeferred();
+      const catcher = sinon.spy(buildCatcher());
+      catcher.catches = true;
+
+      const process = spawnWaiting(buildCaller(awaiter(promise), catcher));
+      const stack = process.stack;
+
+      reject(error);
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result.caught, error);
+
+      sinon.assert.calledOnceWithExactly(catcher, stack, CATCHER_LABEL, error);
+    });
+
+    it("pops the frame of the function that waits when the promise is rejected", async () => {
+      globalThis.Hologram.config.stacktraces = true;
+
+      try {
+        let frames = null;
+
+        const catcher = (stack, _label, thrown) => {
+          frames = CallStack.snapshot();
+          x[0] = thrown;
+          return stack.pop();
+        };
+
+        catcher.catches = true;
+
+        const entry = Scheduler.tracedEntry(
+          buildFrame("waiting"),
+          awaiter(Promise.reject(error)),
+        );
+
+        const process = spawnWaiting(buildCaller(entry, catcher));
+        await nextMacrotask();
+
+        assert.strictEqual(process.result, error);
+        assert.deepStrictEqual(frames, []);
+      } finally {
+        globalThis.Hologram.config.stacktraces = false;
+      }
+    });
+
+    it("fails the process with a boxed error nothing catches", async () => {
+      const process = spawnWaiting(awaiter(Promise.reject(error)));
+
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "failed");
+      assert.strictEqual(process.error, error);
+      sinon.assert.calledOnce(consoleErrorStub);
+    });
+
+    it("fails the process with a JS error, past the continuations that catch errors, and logs the crash", async () => {
+      const jsError = new Error("my error");
+      const process = spawnWaiting(
+        buildCaller(awaiter(Promise.reject(jsError)), buildCatcher()),
+      );
+
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "failed");
+      assert.strictEqual(process.error, jsError);
+      sinon.assert.calledOnce(consoleErrorStub);
+    });
+
+    it("throws an error of the boxing to the continuation that catches errors", async () => {
+      const value = {
+        get key() {
+          throw error;
+        },
+      };
+
+      const process = spawnWaiting(
+        buildCaller(awaiter(Promise.resolve(value)), buildCatcher()),
+      );
+
+      await nextMacrotask();
+
+      assert.strictEqual(process.result.caught, error);
+    });
+
+    it("does nothing when the promise settles after the process was killed", async () => {
+      for (const settle of ["resolve", "reject"]) {
+        const deferred = buildDeferred();
+        const next = sinon.spy();
+        const process = spawnWaiting(() =>
+          Scheduler.awaitPromise(deferred.promise, next),
+        );
+
+        Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+
+        assert.isNull(process.awaiting);
+
+        deferred[settle](error);
+        await nextMacrotask();
+
+        assert.strictEqual(process.status, "exited");
+        sinon.assert.notCalled(next);
+      }
+    });
+
+    it("does nothing when the promise settles after a reset", async () => {
+      const {promise, resolve} = buildDeferred();
+      const next = sinon.spy();
+      const process = spawnWaiting(() => Scheduler.awaitPromise(promise, next));
+
+      Scheduler.reset();
+      resolve(1);
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "waiting");
+      sinon.assert.notCalled(next);
+    });
+
+    it("isn't woken by a message, which is there afterwards", async () => {
+      const {promise, resolve} = buildDeferred();
+      const process = spawnWaiting(() =>
+        Scheduler.awaitPromise(promise, () => receiver(() => true)),
+      );
+
+      Scheduler.send(process.pid, message);
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "waiting");
+
+      resolve(1);
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, message);
+    });
+
+    it("isn't woken by the promise of an earlier wait that was ended", async () => {
+      const first = buildDeferred();
+      const second = buildDeferred();
+      const afterFirst = sinon.spy(() =>
+        Scheduler.awaitPromise(second.promise, identity),
+      );
+
+      const process = spawnWaiting(() =>
+        Scheduler.awaitPromise(first.promise, afterFirst),
+      );
+
+      Scheduler.resume(process);
+      Scheduler.run();
+
+      first.resolve("late");
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "waiting");
+      sinon.assert.calledOnce(afterFirst);
+
+      second.resolve("my value");
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, boxedValue);
+      sinon.assert.calledOnce(afterFirst);
+    });
+
+    it("isn't woken from a receive by the promise of an earlier wait that was ended", async () => {
+      const {promise, resolve} = buildDeferred();
+      const afterWait = sinon.spy(() => receiver(() => true));
+      const process = spawnWaiting(() =>
+        Scheduler.awaitPromise(promise, afterWait),
+      );
+
+      Scheduler.resume(process);
+      Scheduler.run();
+
+      resolve("late");
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "waiting");
+      sinon.assert.calledOnce(afterWait);
+
+      Scheduler.send(process.pid, message);
+      await nextMacrotask();
+
+      assert.strictEqual(process.result, message);
+    });
+
+    it("lets another process run meanwhile", async () => {
+      const {promise, resolve} = buildDeferred();
+      const process = spawnWaiting(awaiter(promise));
+      const other = Scheduler.spawn(identity, [123]);
+
+      await nextMacrotask();
+
+      assert.strictEqual(other.status, "done");
+      assert.strictEqual(process.status, "waiting");
+
+      resolve(1);
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "done");
+    });
+
+    it("goes on as the same process, with its dictionary", async () => {
+      const key = Type.atom("my_key");
+      let seen = null;
+
+      const process = spawnWaiting(() => {
+        ProcessDictionary.put(key, 1);
+
+        return Scheduler.awaitPromise(Promise.resolve(1), (stack) => {
+          seen = [Scheduler.current(), ProcessDictionary.get(key)];
+          return stack.pop();
+        });
+      });
+
+      await nextMacrotask();
+
+      assert.strictEqual(seen[0], process);
+      assert.strictEqual(seen[1], 1);
+    });
+
+    it("works in a process made by start()", async () => {
+      const promise = Scheduler.start(
+        pausable(awaiter(Promise.resolve("my value"))),
+        [],
+      );
+
+      assert.deepStrictEqual(await promise, boxedValue);
+    });
+
+    it("throws for something that isn't a promise while the process still runs", () => {
+      let status = null;
+
+      const process = Scheduler.spawn((stack) => {
+        assert.throws(() => Scheduler.awaitPromise(null, identity), TypeError);
+        status = [state.process.status, state.process.awaiting];
+        return stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(status, ["running", null]);
+      assert.strictEqual(process.status, "done");
+    });
+
+    it("throws in the root process", () => {
+      assert.throws(
+        () => Scheduler.awaitPromise(Promise.resolve(1), identity),
+        HologramInterpreterError,
+        "the root process can't wait for a promise",
+      );
+
+      assert.isNull(Scheduler.current().awaiting);
+    });
+
+    it("throws in a call from JS, with the process unchanged", () => {
+      const process = Scheduler.spawn((stack) => {
+        assert.throws(
+          () => Scheduler.callEntry(awaiter(Promise.resolve(1)), []),
+          HologramInterpreterError,
+          "a function JS code calls can't wait for a promise",
+        );
+
+        assert.strictEqual(state.process.status, "running");
+        assert.isNull(state.process.awaiting);
+
+        return stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.isNull(process.error);
+      assert.strictEqual(process.status, "done");
+    });
+  });
+
   describe("hibernate()", () => {
     const a = Type.atom("a");
     const b = Type.atom("b");
