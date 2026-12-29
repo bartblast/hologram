@@ -2944,7 +2944,7 @@ defmodule Hologram.Controller do
 
   # The given URL as given when it names a scheme, a host or a path from the root, which a browser
   # takes a leading backslash for too. Any other URL is resolved against the given path and query
-  # string.
+  # string, with each backslash in its path read as a slash, as a browser does.
   defp resolve_relative_url(url, base_path, base_query_string) do
     uri = URI.parse(url)
 
@@ -2956,7 +2956,9 @@ defmodule Hologram.Controller do
       # The scheme and the host only make the base a URL that can be merged onto.
       base_uri = %URI{scheme: "http", host: "localhost", path: base_path, query: base_query}
 
-      %URI{fragment: fragment, path: path, query: query} = URI.merge(base_uri, uri)
+      slashed_uri = %{uri | path: uri.path && String.replace(uri.path, "\\", "/")}
+
+      %URI{fragment: fragment, path: path, query: query} = URI.merge(base_uri, slashed_uri)
 
       # What follows two slashes at the start, or a slash and a backslash, would read as a host.
       rooted_path = if String.starts_with?(path, ["//", "/\\"]), do: "/." <> path, else: path

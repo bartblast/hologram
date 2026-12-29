@@ -2155,6 +2155,14 @@ defmodule Hologram.ControllerTest do
                {:redirect, to, Module4, %{}}
     end
 
+    test "reads a backslash in the path of a relative target as a slash, as a browser does" do
+      assert resolve_redirect_target("a\\b/../done", "/projects/5", "") ==
+               {:redirect, "/projects/a/done", nil, nil}
+
+      assert resolve_redirect_target("a\\b?x=\\c#\\d", "/projects/5", "") ==
+               {:redirect, "/projects/a/b?x=\\c#\\d", nil, nil}
+    end
+
     test "resolves a target that is only a query string against the path, dropping its own query string" do
       path = "/hologram-test-fixtures-controller-module32"
       to = path <> "?param_a=x&param_b=42"
@@ -2203,7 +2211,10 @@ defmodule Hologram.ControllerTest do
                {:redirect, "/.//example.com/x", nil, nil}
 
       assert resolve_redirect_target("./\\example.com/x", "/settings", "") ==
-               {:redirect, "/./\\example.com/x", nil, nil}
+               {:redirect, "/.//example.com/x", nil, nil}
+
+      assert resolve_redirect_target("?a=1", "/\\example.com", "") ==
+               {:redirect, "/./\\example.com?a=1", nil, nil}
     end
   end
 
