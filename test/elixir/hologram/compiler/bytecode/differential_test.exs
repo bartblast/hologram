@@ -21,10 +21,22 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # passing calls raise while others reach such a function. C functions are always skipped and never
   # listed. Each comment names everything the function waits on.
 
+  # Each mode of :lists has its own test, since one test of them all can run past ExUnit's timeout on
+  # a slow machine.
+
   test ":lists", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_modes(:lists, tmp_dir,
+    assert_module_runs_like_beam(:lists, tmp_dir, args: lists_args())
+  end
+
+  test ":lists as pausable code", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:lists, tmp_dir, args: lists_args(), pausable: :listed)
+  end
+
+  test ":lists as pausable code without stacktraces", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:lists, tmp_dir,
       args: lists_args(),
-      groups?: true
+      pausable: :listed,
+      stacktraces?: false
     )
   end
 
