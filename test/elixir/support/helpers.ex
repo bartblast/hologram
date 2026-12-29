@@ -150,12 +150,18 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
-  Builds the call graph of every module the given IR PLT holds from their BEAM files, as a build
+  Builds the call graph of every module the given IR PLT holds full IR of from their BEAM files, as a build
   does, with the given module info PLT as its module facts. A build grows its graph only by the
   modules the pages and the runtime reach, and by the Erlang ones among them, which this one lacks.
   """
   @spec build_project_call_graph(PLT.t(), PLT.t()) :: CallGraph.t()
   def build_project_call_graph(ir_plt, module_info_plt) do
+    # Library IR is kept under tuples (see CallGraph.beam_module_def/2).
+    modules =
+      ir_plt
+      |> PLT.keys()
+      |> Enum.filter(&is_atom/1)
+
     [
       erlang_info_plt: PLT.start(),
       erlang_js_dir: Path.join([Reflection.root_dir(), "assets", "js", "erlang"]),
@@ -163,7 +169,7 @@ defmodule Hologram.Test.Helpers do
     ]
     |> CallGraph.start()
     |> CallGraph.add_non_discoverable_edges()
-    |> Compiler.build_graph_modules!(ir_plt, PLT.keys(ir_plt))
+    |> Compiler.build_graph_modules!(ir_plt, modules)
   end
 
   @doc """
@@ -445,6 +451,21 @@ defmodule Hologram.Test.Helpers do
     [name: unique, s1: unique, s5: unique]
     |> Keyword.merge(values)
     |> Module54.new()
+  end
+
+  @doc """
+  Returns the modules whose IR the given IR PLT holds, full or library, sorted. A module it holds both
+  of is listed twice.
+  """
+  @spec list_ir_modules(PLT.t()) :: [module]
+  def list_ir_modules(ir_plt) do
+    ir_plt
+    |> PLT.keys()
+    |> Enum.map(fn
+      {:library_ir, module} -> module
+      module -> module
+    end)
+    |> Enum.sort()
   end
 
   @doc """
