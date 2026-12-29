@@ -30,7 +30,6 @@ import PageSnapshots from "./page_snapshots.mjs";
 import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
 import PendingActions from "./pending_actions.mjs";
-import ServerErrorOverlay from "./server_error_overlay.mjs";
 import Sse from "./sse.mjs";
 
 // Mounts a page, or a page restored from a snapshot, once its code is in.
@@ -339,7 +338,7 @@ export default class PageMount {
 
       // A restored page replaces the markup of the page left only here. Before the render, as in
       // PageTransition.show.
-      ServerErrorOverlay.hide();
+      Hologram.devTools?.hideServerError();
 
       // The registry arrives with every struct's props empty - this render is what writes them, so
       // that the payload doesn't carry each prop value a second time - which is one more reason
@@ -361,7 +360,7 @@ export default class PageMount {
           PageEpochs.domEpoch === epoch &&
           globalThis.Hologram.config.errorOverlay
         ) {
-          ServerErrorOverlay.show(serverError);
+          Hologram.devTools?.showServerError(serverError);
         }
       }
 

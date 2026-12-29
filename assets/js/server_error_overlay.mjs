@@ -9,7 +9,7 @@ const OVERLAY_ID = "hologram-server-error-overlay";
 // own and works like any other.
 //
 // The exception arrives already read into lines of toned segments, the way a
-// compilation error does (see LiveReload.showErrorOverlay()).
+// compilation error does (see DevTools.showErrorOverlay()).
 export default class ServerErrorOverlay {
   static hide() {
     ErrorOverlay.hide(OVERLAY_ID);

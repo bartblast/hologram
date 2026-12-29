@@ -14,6 +14,7 @@ import Elixir_Module_ParallelChecker from "../../../assets/js/elixir/module/para
 import Elixir_String_Tokenizer from "../../../assets/js/elixir/string/tokenizer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Application from "../../../assets/js/erlang/application.mjs";
+import Erlang_Application_Controller from "../../../assets/js/erlang/application_controller.mjs";
 import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
 import Erlang_Beam_Lib from "../../../assets/js/erlang/beam_lib.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
@@ -558,6 +559,10 @@ export function defineRuntimeGlobals() {
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);
+  defineGlobalModule(
+    "Erlang_Application_Controller",
+    Erlang_Application_Controller,
+  );
   defineGlobalModule("Erlang_Atomics", Erlang_Atomics);
   defineGlobalModule("Erlang_Beam_Lib", Erlang_Beam_Lib);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);
