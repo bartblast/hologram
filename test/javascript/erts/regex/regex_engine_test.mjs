@@ -1280,6 +1280,143 @@ describe("RegexEngine", () => {
         sinon.assert.calledOnce(compiled.regexp.exec);
       });
 
+      it("looks for the needed character in a long text when the pattern isn't risky", () => {
+        const compiled = RegexCompiler.compile("\\w+é", {
+          caseless: true,
+          unicode: true,
+        });
+
+        const {neededCharacter, riskyLength} = compiled.startOptionSettings;
+        const exec = sinon.spy(neededCharacter, "exec");
+
+        assert.isUndefined(riskyLength);
+        assert.isNull(RegexEngine.match(compiled, "a".repeat(8_000)));
+        sinon.assert.calledOnce(exec);
+      });
+
+      it("looks for the short needed character only below the risky length and without a limit", () => {
+        const compiled = RegexCompiler.compile("([ab]{1,9}){1,9}k", {
+          caseless: true,
+          unicode: true,
+        });
+
+        const {riskyLength, shortNeededCharacter} =
+          compiled.startOptionSettings;
+
+        const isLookedFor = (length, runOpts = {}) => {
+          const exec = sinon.spy(shortNeededCharacter, "exec");
+
+          RegexEngine.match(compiled, "a".repeat(length), runOpts);
+
+          exec.restore();
+
+          return exec.called;
+        };
+
+        assert.isTrue(isLookedFor(riskyLength - 1));
+        assert.isTrue(isLookedFor(riskyLength - 1, {notempty: true}));
+        assert.isFalse(isLookedFor(riskyLength - 1, {matchLimit: 100}));
+        assert.isFalse(isLookedFor(riskyLength - 1, {matchLimitRecursion: 5}));
+        assert.isFalse(isLookedFor(riskyLength));
+      });
+
+      it("looks for the needed character only after the first one of a match", () => {
+        const match = (pattern, subject) =>
+          RegexEngine.match(RegexCompiler.compile(pattern), subject, {
+            matchLimit: 1_000,
+            reportErrors: true,
+          });
+
+        const text = "a".repeat(44);
+        const limitError = {limitError: "match_limit"};
+
+        assert.isNull(match('"(?:[^"]+)*"', '"' + text));
+        assert.isNull(match('"(?:[^"]+)*"', 'a"' + text));
+        assert.deepEqual(match('(?m)^"(?:[^"]+)*"', '"' + text), limitError);
+        assert.isNotNull(match('"(?:[^"]+)*"', '"a"'));
+        assert.isNotNull(match('"(?:[^"]+)*"', '""'));
+        assert.isNotNull(match('"(?:[^"]+)*"', 'b""'));
+      });
+
+      it("doesn't run the native engine when the only needed character is the first one", () => {
+        const compiled = compileNative('"(?:[^"]+)*"');
+        const exec = sinon.spy(compiled.regexp, "exec");
+
+        assert.isNull(RegexEngine.match(compiled, '"aa'));
+        sinon.assert.notCalled(exec);
+      });
+
+      it("tries only the first start when the pattern is anchored by itself", () => {
+        const compiled = RegexCompiler.compile("(?s).*x(?:a|a)+b", {});
+        const {neededCharacter} = compiled.startOptionSettings;
+        const exec = sinon.spy(neededCharacter, "exec");
+
+        // Another start would look for a "b" after the first one
+        assert.isNull(RegexEngine.match(compiled, "b" + "a".repeat(100)));
+        sinon.assert.calledOnce(exec);
+      });
+
+      it("tries only the first start in the native engine when the pattern is anchored by itself", () => {
+        const compiled = compileNative("(?:x|^){0}a(?:a|a)*b");
+
+        assert.isNull(RegexEngine.match(compiled, "cab"));
+        assert.equal(RegexEngine.match(compiled, "abcab").start, 0);
+        assert.isNull(RegexEngine.match(compiled, "abcab", {startPosition: 2}));
+        assert.equal(
+          RegexEngine.match(compiled, "abcab", {startPosition: 3}).start,
+          3,
+        );
+      });
+
+      it("counts the bytes of a text only when it lacks the needed character", () => {
+        const compiled = RegexCompiler.compile("(?:é|é)+b", {unicode: true});
+        const encode = sinon.spy(ERTS.utf8Encoder, "encode");
+
+        RegexEngine.match(compiled, "é".repeat(2_400) + "b", {anchored: true});
+        const isCountedWithCharacter = encode.called;
+
+        RegexEngine.match(compiled, "é".repeat(2_400), {anchored: true});
+        const isCountedWithout = encode.called;
+
+        encode.restore();
+
+        assert.isFalse(isCountedWithCharacter);
+        assert.isTrue(isCountedWithout);
+      });
+
+      it("doesn't look for the needed character in 5,000 bytes when the pattern is anchored", () => {
+        const match = (pattern, subject, opts = {}, runOpts = {}) =>
+          RegexEngine.match(RegexCompiler.compile(pattern, opts), subject, {
+            matchLimit: 1_000,
+            reportErrors: true,
+            ...runOpts,
+          });
+
+        const limitError = {limitError: "match_limit"};
+        const unicode = {unicode: true};
+
+        for (const pattern of ["^(?:a|a)+b", "(?s).*(?:a|a)+b"]) {
+          assert.isNull(match(pattern, "a".repeat(4_999)), pattern);
+          assert.deepEqual(match(pattern, "a".repeat(5_000)), limitError);
+        }
+
+        assert.isNull(match("(?:a|a)+b", "a".repeat(5_000)));
+
+        assert.isNull(match("^(?:é|é)+b", "é".repeat(2_499), unicode));
+
+        assert.deepEqual(
+          match("^(?:é|é)+b", "é".repeat(2_500), unicode),
+          limitError,
+        );
+
+        assert.deepEqual(
+          match("(?:é|é)+b", "é".repeat(2_500), unicode, {anchored: true}),
+          limitError,
+        );
+
+        assert.isNull(match("^(?:é|é)+b", "é".repeat(2_500)));
+      });
+
       it("takes the native engine at any length without a risky length", () => {
         const compiled = compileNative("(a|b)*c");
         assert.isUndefined(compiled.startOptionSettings.riskyLength);

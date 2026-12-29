@@ -305,7 +305,7 @@ export default class RegexEngine {
   // keeps data derived from the subject in it, so matchGlobal() passes one
   // cache to all its attempts.
   static match(compiled, subject, runOpts = {}) {
-    const anchored = runOpts.anchored === true;
+    const anchored = $.#isAnchored(compiled, runOpts);
     const startPosition = runOpts.startPosition ?? 0;
 
     const maxStartPosition =
@@ -335,8 +335,11 @@ export default class RegexEngine {
       const settings = compiled.startOptionSettings;
 
       if (
-        neededCharacterPosition(settings, subject, startPosition, anchored) ===
-        null
+        neededCharacterPosition(settings, subject, startPosition, {
+          hasLimit: false,
+          isAnchored: anchored,
+          isUnicode: compiled.opts.unicode === true,
+        }) === null
       ) {
         return null;
       }
@@ -767,6 +770,16 @@ export default class RegexEngine {
     });
   }
 
+  // A pattern that is anchored by itself can match only at the first start too, but the
+  // native engine doesn't know it for one like (?:x|^){0}a(?:a|a)*b. Only a risky
+  // pattern with a needed character has the mark, see putNeededCharacter().
+  static #isAnchored(compiled, runOpts) {
+    return (
+      runOpts.anchored === true ||
+      compiled.startOptionSettings.anchored === true
+    );
+  }
+
   static #isError(result) {
     return result.limitError !== undefined || result.internalError === true;
   }
@@ -852,7 +865,7 @@ export default class RegexEngine {
     maxStartPosition,
     runOpts,
   ) {
-    const anchored = runOpts.anchored === true;
+    const anchored = $.#isAnchored(compiled, runOpts);
     const regexp = $.#startRegexp(compiled);
     const startPosition = runOpts.startPosition ?? 0;
 

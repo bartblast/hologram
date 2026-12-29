@@ -299,14 +299,20 @@ export default class RegexInterpreter {
       unicode: opts.unicode === true || settings.unicode === true,
     };
 
+    // A pattern that is anchored by itself can match only at the first start too
+    const isAnchored = opts.anchored === true || settings.anchored === true;
+
+    const hasLimit =
+      (opts.matchLimit ??
+        opts.matchLimitRecursion ??
+        settings.matchLimit ??
+        settings.matchLimitRecursion) !== undefined;
+
     // PCRE2 passes over the starts where no match can begin before it counts any step,
     // which shows only when a limit is given. With firstline it does that only in a text
     // without a newline, where maxStartPosition is infinite.
     const skipsStarts =
-      (opts.matchLimit ??
-        opts.matchLimitRecursion ??
-        settings.matchLimit ??
-        settings.matchLimitRecursion) !== undefined &&
+      hasLimit &&
       opts.no_start_optimize !== true &&
       settings.noStartOptimize !== true &&
       (opts.maxStartPosition ?? Infinity) === Infinity;
@@ -323,7 +329,7 @@ export default class RegexInterpreter {
       // there by a byte after an empty match, or after a (*SKIP) to there. PCRE2 skips it when
       // it knows what a match can start with, see putTornStarts().
       if (settings.skipsTornStart && isTorn(start)) {
-        if (opts.anchored === true) return null;
+        if (isAnchored) return null;
 
         if (start < maxStartPosition) start = characterEnd(subject, start);
       }
@@ -340,12 +346,11 @@ export default class RegexInterpreter {
       }
 
       if (neededPosition < start) {
-        neededPosition = neededCharacterPosition(
-          settings,
-          subject,
-          start,
-          opts.anchored === true,
-        );
+        neededPosition = neededCharacterPosition(settings, subject, start, {
+          hasLimit,
+          isAnchored,
+          isUnicode: state.unicode,
+        });
 
         if (neededPosition === null) return null;
       }
@@ -381,13 +386,7 @@ export default class RegexInterpreter {
 
       if (matchEnd !== null) {
         if (
-          !isFoundByServer(
-            settings,
-            subject,
-            start,
-            opts.anchored === true,
-            state.unicode,
-          )
+          !isFoundByServer(settings, subject, start, isAnchored, state.unicode)
         ) {
           return null;
         }
@@ -411,7 +410,7 @@ export default class RegexInterpreter {
       if (signal instanceof CommitSignal) return null;
 
       // Anchored matching attempts only the start position
-      if (opts.anchored === true) return null;
+      if (isAnchored) return null;
 
       if (signal instanceof SkipSignal && signal.position > start) {
         start = signal.position;

@@ -383,7 +383,7 @@ export default class RegexParser {
         : riskyAst;
 
     return putLaterCharacter(
-      putNeededCharacter(boundedAst, opts),
+      putNeededCharacter(boundedAst, opts, settings),
       opts,
       settings,
     );

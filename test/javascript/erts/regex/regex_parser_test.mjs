@@ -3669,6 +3669,8 @@ describe("RegexParser", () => {
         assert.deepEqual(
           RegexParser.parse("(a{5})(?<=(?1))"),
           concat(
+            {type: "startOption", name: "neededAfterStart", value: null},
+            {type: "startOption", name: "neededCharacter", value: 97},
             minLength(5),
             risky(20),
             grp(1, quant(5, 5, "greedy", lit("a"))),

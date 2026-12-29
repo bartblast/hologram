@@ -5551,6 +5551,197 @@ describe("Erlang_Re", () => {
       assertGlobalMatchResult(result, [[[0, 1]]]);
     }).timeout(30_000);
 
+    it("gives no match or the match limit error in a text without a character that every match has", () => {
+      const group = "([ab]{1,9}){1,9}";
+      const limitError = Type.tuple([
+        Type.atom("error"),
+        Type.atom("match_limit"),
+      ]);
+
+      // The ends of the patterns that PCRE2 knows no character of with each option
+      const cases = [
+        [[], []],
+        [["ucp"], ["k", "xk*", "[k]"]],
+        [["unicode"], ["é", "k", "xk*", "[k]", "中"]],
+      ];
+
+      const runWith = (subject, pattern, opts) =>
+        run(
+          Type.bitstring(subject),
+          Type.bitstring(pattern),
+          ["report_errors", ...opts].map(Type.atom),
+        );
+
+      const subject = "a".repeat(40);
+
+      for (const [opts, unknownEnds] of cases) {
+        for (const end of [
+          "é",
+          "k",
+          "xé",
+          "xk",
+          "xk*",
+          "x(?:k)*",
+          "[k]",
+          "中",
+        ]) {
+          const pattern = group + end;
+          const message = `${pattern} ${opts}`;
+
+          assert.deepEqual(
+            runWith(subject, pattern, opts),
+            Type.atom("nomatch"),
+            message,
+          );
+
+          assert.deepEqual(
+            runWith(subject, pattern, ["caseless", ...opts]),
+            unknownEnds.includes(end) ? limitError : Type.atom("nomatch"),
+            message,
+          );
+        }
+      }
+
+      // PCRE2 still looks for the é
+      assert.deepEqual(
+        runWith(subject, group + "é(?i:k)", ["unicode"]),
+        Type.atom("nomatch"),
+      );
+
+      // PCRE2 still looks for the x
+      assert.deepEqual(
+        runWith(subject + "x", group + "xk", ["caseless", "unicode"]),
+        limitError,
+      );
+    }).timeout(120_000);
+
+    it("wants a repeat before a character that every match has only in an anchored pattern", () => {
+      const limitError = Type.tuple([
+        Type.atom("error"),
+        Type.atom("match_limit"),
+      ]);
+
+      const nomatch = Type.atom("nomatch");
+
+      const cases = [
+        ["(?:a|a){30}b", [], nomatch],
+        ["^(?:a|a){30}b", [], limitError],
+        ["(?(?=^)^|^)(?:a|a){30}b", [], limitError],
+        ["(?:x|^){0}(?:a|a){30}b", [], limitError],
+        ["^(?:a|a){30,31}b", [], nomatch],
+        ["^(?:a|a){30}b", ["multiline"], nomatch],
+        ["(?:a|a){30}b", ["anchored"], limitError],
+      ];
+
+      for (const [pattern, opts, expected] of cases) {
+        assert.deepEqual(
+          run(
+            Type.bitstring("a".repeat(40)),
+            Type.bitstring(pattern),
+            ["report_errors", ...opts].map(Type.atom),
+          ),
+          expected,
+          pattern,
+        );
+      }
+    }).timeout(60_000);
+
+    it("tries only the first start when PCRE2 takes the pattern as anchored", () => {
+      const pattern = Type.bitstring("(?:x|^){0}a(?:a|a)*b");
+      const match = (start, length) =>
+        Type.tuple([
+          Type.atom("match"),
+          Type.list([Type.tuple([Type.integer(start), Type.integer(length)])]),
+        ]);
+
+      assert.deepEqual(run(Type.bitstring("ab"), pattern, []), match(0, 2));
+
+      assert.deepEqual(
+        run(Type.bitstring("cab"), pattern, []),
+        Type.atom("nomatch"),
+      );
+
+      assert.deepEqual(
+        run(Type.bitstring("cab"), pattern, [
+          Type.tuple([Type.atom("offset"), Type.integer(1)]),
+        ]),
+        match(1, 2),
+      );
+    });
+
+    it("looks for a character that every match has only after the first one", () => {
+      const limitError = Type.tuple([
+        Type.atom("error"),
+        Type.atom("match_limit"),
+      ]);
+
+      const nomatch = Type.atom("nomatch");
+
+      const cases = [
+        ['"(?:[^"]+)*"', [], '"', nomatch],
+        ['^"(?:[^"]+)*"', [], '"', nomatch],
+        ['"(?:[^"]+)*"', ["anchored"], '"', nomatch],
+        ["x(?:[^x]+)*X", ["caseless"], "x", nomatch],
+        ['(?m)^"(?:[^"]+)*"', [], '"', limitError],
+        ['"?(?:[^"]+)*"', [], '"', limitError],
+        ["\\*\\*(?:[^*]+)*\\*\\*", [], "**", limitError],
+        ["é(?:[^é]+)*é", ["unicode"], "é", limitError],
+      ];
+
+      for (const [pattern, opts, start, expected] of cases) {
+        assert.deepEqual(
+          run(
+            Type.bitstring(start + "a".repeat(44)),
+            Type.bitstring(pattern),
+            ["report_errors", ...opts].map(Type.atom),
+          ),
+          expected,
+          pattern,
+        );
+      }
+    }).timeout(60_000);
+
+    it("doesn't look for a character that every match has in 5,000 bytes when anchored", () => {
+      const limitError = Type.tuple([
+        Type.atom("error"),
+        Type.atom("match_limit"),
+      ]);
+
+      const nomatch = Type.atom("nomatch");
+
+      const cases = [
+        ["^(?:a|a)+b", [], "a", 4_999, nomatch],
+        ["^(?:a|a)+b", [], "a", 5_000, limitError],
+        ["\\A(?:a|a)+b", [], "a", 5_000, limitError],
+        ["(?:a|a)+b", [], "a", 5_000, nomatch],
+        ["(?:a|a)+b", ["anchored"], "a", 5_000, limitError],
+        [".*(?:a|a)+b", ["dotall"], "a", 4_999, nomatch],
+        [".*(?:a|a)+b", ["dotall"], "a", 5_000, limitError],
+        [".*(?:a|a)+b", [], "a", 5_000, nomatch],
+        ["(?>.*)(?:a|a)+b", ["dotall"], "a", 5_000, nomatch],
+        ["^(?:é|é)+b", ["unicode"], "é", 2_499, nomatch],
+        ["^(?:é|é)+b", ["unicode"], "é", 2_500, limitError],
+        ["(?:é|é)+b", ["anchored", "unicode"], "é", 2_499, nomatch],
+        ["(?:é|é)+b", ["anchored", "unicode"], "é", 2_500, limitError],
+      ];
+
+      for (const [pattern, opts, character, count, expected] of cases) {
+        assert.deepEqual(
+          run(
+            Type.bitstring(character.repeat(count)),
+            Type.bitstring(pattern),
+            [
+              Type.atom("report_errors"),
+              Type.tuple([Type.atom("match_limit"), Type.integer(2_000)]),
+              ...opts.map(Type.atom),
+            ],
+          ),
+          expected,
+          `${pattern} ${opts} ${count}`,
+        );
+      }
+    }).timeout(60_000);
+
     it("returns nomatch on runaway recursion with report_errors", () => {
       const result = run(Type.bitstring("a"), Type.bitstring("a?(?R)"), [
         Type.atom("report_errors"),
