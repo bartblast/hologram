@@ -1618,28 +1618,36 @@ export default class RegexParser {
     }
 
     // Numeric condition, absolute or relative
-    if (
-      this.#isDigit(char) ||
-      ((char === "+" || char === "-") &&
-        this.#isDigit(this.#source[this.#position + 1]))
-    ) {
-      const isRelative = !this.#isDigit(char);
-      const signPosition = this.#position;
-      const number = this.#parseSubroutineNumber();
+    const number = this.#tryParseGroupNumber();
+
+    if (number !== null) {
+      const numberEnd = this.#position;
+
+      if (number === 0) this.#raiseMissingGroup(numberEnd);
 
       this.#requireConditionClose();
 
-      if (isRelative && number <= 0) {
-        this.#raiseMissingGroup(signPosition);
-      }
-
+      // PCRE2 keeps the position two chars before the end of the number
       return this.#recordReference(
         {kind: "group", number: number, name: null},
-        isRelative ? signPosition : conditionOpenPosition,
+        numberEnd - 2,
       );
     }
 
-    // Delimited name condition
+    if (this.#startsVersionCondition()) return this.#parseVersionCondition();
+
+    if (this.#source.startsWith("R&", this.#position)) {
+      this.#position += 2;
+
+      const {name, nameStart} = this.#parseSubpatternName(")");
+
+      return this.#recordReference(
+        {kind: "recursion", number: null, name: name},
+        nameStart,
+      );
+    }
+
+    // Delimited name condition, which is always a group's name
     if (char === "<" || char === "'") {
       const terminator = char === "<" ? ">" : "'";
 
@@ -1655,64 +1663,24 @@ export default class RegexParser {
       );
     }
 
-    // Bare word: DEFINE, an R recursion form, or a plain group name
-    const wordStart = this.#position;
+    // Bare word: DEFINE, R with an optional number, or a group name
+    const {name: word, nameStart: wordStart} = this.#parseSubpatternName(")");
 
-    while (this.#isWordChar(this.#peek())) this.#position++;
+    if (word === "DEFINE") return {kind: "define"};
 
-    const word = this.#source.slice(wordStart, this.#position);
+    if (/^R\d*$/.test(word)) {
+      const recursionNumber = Number(word.slice(1));
 
-    if (word === "DEFINE" && this.#peek() === ")") {
-      this.#position++;
-      return {kind: "define"};
-    }
-
-    if (word === "R" && this.#peek() === ")") {
-      this.#position++;
-      return {kind: "recursion", number: null, name: null};
-    }
-
-    if (word === "R" && this.#peek() === "&") {
-      this.#position++;
-
-      const {name, nameStart} = this.#parseSubpatternName(")");
+      // Like in PCRE2, zero stands for any recursion
+      if (recursionNumber === 0) {
+        return {kind: "recursion", number: null, name: null};
+      }
 
       return this.#recordReference(
-        {kind: "recursion", number: null, name: name},
-        nameStart,
-      );
-    }
-
-    if (/^R\d+$/.test(word) && this.#peek() === ")") {
-      const number = Number(word.slice(1));
-
-      this.#position++;
-
-      return this.#recordReference(
-        {kind: "recursion", number: number, name: null},
+        {kind: "recursion", number: recursionNumber, name: null},
         wordStart,
       );
     }
-
-    if (word === "VERSION" && (this.#peek() === ">" || this.#peek() === "=")) {
-      return this.#parseVersionCondition();
-    }
-
-    if (word.length === 0) {
-      throw new RegexParseError(
-        "assertion expected after (?( or (?(?C)",
-        conditionOpenPosition,
-      );
-    }
-
-    if (this.#peek() !== ")") {
-      throw new RegexParseError(
-        "syntax error in subpattern name (missing terminator?)",
-        this.#position,
-      );
-    }
-
-    this.#position++;
 
     return this.#recordReference(
       {kind: "group", number: null, name: word},
@@ -2562,27 +2530,6 @@ export default class RegexParser {
     return {name: name, nameStart: nameStart};
   }
 
-  // Scans the optional +/- sign and digits of a condition's group number,
-  // resolving relative numbers against the groups opened so far, with the
-  // position at the sign or first digit.
-  #parseSubroutineNumber() {
-    const char = this.#peek();
-    const sign = char === "+" || char === "-" ? char : null;
-
-    if (sign !== null) this.#position++;
-
-    const digitsStart = this.#position;
-
-    while (this.#isDigit(this.#peek())) this.#position++;
-
-    const value = Number(this.#source.slice(digitsStart, this.#position));
-
-    if (sign === "-") return this.#groupCount + 1 - value;
-    if (sign === "+") return this.#groupCount + value;
-
-    return value;
-  }
-
   // Parses a \p{name}, \P{name}, \p{^name} or single-letter \pX Unicode
   // property escape, with the position at the p or P.
   #parseUnicodeProperty(letter) {
@@ -2723,7 +2670,7 @@ export default class RegexParser {
   }
 
   // Parses a (?(VERSION>=n.m) or (?(VERSION=n.m) condition,
-  // with the position at the > or =.
+  // with the position at the V.
   #parseVersionCondition() {
     const raiseSyntaxError = () => {
       throw new RegexParseError(
@@ -2732,12 +2679,17 @@ export default class RegexParser {
       );
     };
 
+    // PCRE2 reports some of the errors after the offending char
+    const raiseSyntaxErrorAfterChar = () => {
+      if (!this.#atEnd()) this.#takeCodePoint();
+
+      raiseSyntaxError();
+    };
+
     const scanNumber = () => {
       const digitsStart = this.#position;
 
       while (this.#isDigit(this.#peek())) this.#position++;
-
-      if (this.#position === digitsStart) raiseSyntaxError();
 
       const number = Number(this.#source.slice(digitsStart, this.#position));
 
@@ -2746,27 +2698,33 @@ export default class RegexParser {
       return number;
     };
 
-    let gte = false;
+    this.#position += "VERSION".length;
 
-    if (this.#peek() === ">") {
-      this.#position++;
+    const gte = this.#peek() === ">";
+    const raiseOperatorError = gte
+      ? raiseSyntaxError
+      : raiseSyntaxErrorAfterChar;
 
-      if (this.#peek() !== "=") raiseSyntaxError();
+    if (gte) this.#position++;
 
-      gte = true;
-    }
+    if (this.#peek() !== "=") raiseOperatorError();
 
     this.#position++;
+
+    if (!this.#isDigit(this.#peek())) raiseOperatorError();
 
     const major = scanNumber();
     let minor = 0;
 
     if (this.#peek() === ".") {
       this.#position++;
+
+      if (!this.#isDigit(this.#peek())) raiseSyntaxErrorAfterChar();
+
       minor = scanNumber();
     }
 
-    if (this.#peek() !== ")") raiseSyntaxError();
+    if (this.#peek() !== ")") raiseSyntaxErrorAfterChar();
 
     this.#position++;
 
@@ -3105,6 +3063,26 @@ export default class RegexParser {
 
   #skipSpacesAndTabs() {
     while (this.#peek() === " " || this.#peek() === "\t") this.#position++;
+  }
+
+  // Tells whether a condition that starts at the position is a VERSION one. Like in
+  // PCRE2, any other char than a closing parenthesis can follow the word, but the
+  // pattern must have at least 10 code units left, which are bytes in UTF mode.
+  // Otherwise the word is a name.
+  #startsVersionCondition() {
+    if (
+      !/^VERSION[^)]/.test(
+        this.#source.slice(this.#position, this.#position + 8),
+      )
+    ) {
+      return false;
+    }
+
+    const rest = this.#source.slice(this.#position, this.#position + 10);
+
+    return (
+      (this.#unicode ? ERTS.utf8Encoder.encode(rest).length : rest.length) >= 10
+    );
   }
 
   // Reads the code point at the position and advances past it.

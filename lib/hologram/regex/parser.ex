@@ -458,11 +458,21 @@ defmodule Hologram.Regex.Parser do
     {{:group_condition, nil, name}, require_group_close(rest), state}
   end
 
+  defp parse_condition([?R, ?& | rest], state) do
+    {name, rest} = parse_subpattern_name(rest, state, ?))
+    {{:recursion_condition, nil, name}, rest, state}
+  end
+
+  # Not a group's name, even when a group has it
+  defp parse_condition([?V, ?E, ?R, ?S, ?I, ?O, ?N, char | rest], state) when char != ?) do
+    parse_version_condition([char | rest], state)
+  end
+
   defp parse_condition(chars, state) do
     case try_parse_group_number(chars, state) do
       nil ->
-        {word, rest} = Enum.split_while(chars, &word_char?/1)
-        parse_word_condition(word, rest, state)
+        {word, rest} = parse_subpattern_name(chars, state, ?))
+        {build_word_condition(word), rest, state}
 
       {number, rest} ->
         {{:group_condition, number, nil}, require_group_close(rest), state}
@@ -1073,41 +1083,6 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_version_condition(_chars, _state), do: unsupported()
 
-  # Parses a bare-word condition: DEFINE, an R recursion form, a VERSION check or a group name,
-  # with the word's chars and the chars past it. Words are ASCII, like in the client's parser.
-  defp parse_word_condition(~c"DEFINE", [?) | rest], state) do
-    {{:define_condition}, rest, state}
-  end
-
-  defp parse_word_condition(~c"R", [?) | rest], state) do
-    {{:recursion_condition, nil, nil}, rest, state}
-  end
-
-  defp parse_word_condition(~c"R", [?& | rest], state) do
-    {name, rest} = parse_subpattern_name(rest, state, ?))
-    {{:recursion_condition, nil, name}, rest, state}
-  end
-
-  defp parse_word_condition(~c"VERSION", [char | _rest] = chars, state) when char in [?>, ?=] do
-    parse_version_condition(chars, state)
-  end
-
-  defp parse_word_condition([], _chars, _state), do: unsupported()
-
-  defp parse_word_condition([?R | digits] = word, [?) | rest], state) when digits != [] do
-    if Enum.all?(digits, &digit?/1) do
-      {{:recursion_condition, List.to_integer(digits), nil}, rest, state}
-    else
-      {{:group_condition, nil, List.to_string(word)}, rest, state}
-    end
-  end
-
-  defp parse_word_condition(word, [?) | rest], state) do
-    {{:group_condition, nil, List.to_string(word)}, rest, state}
-  end
-
-  defp parse_word_condition(_word, _chars, _state), do: unsupported()
-
   # Applies the parse-affecting inline option letters to the state. The i, m, s and U options only
   # affect matching and are handled by the engines from the tree.
   defp apply_option_letters(state, reset?, set, unset) do
@@ -1455,6 +1430,23 @@ defmodule Hologram.Regex.Parser do
   defp build_shorthand(letter) do
     {:shorthand, String.downcase(<<letter>>), letter in ?A..?Z}
   end
+
+  # Builds the condition for a bare word: DEFINE, R with an optional number, or a group name. Like in
+  # PCRE2, a zero after the R stands for any recursion.
+  defp build_word_condition("DEFINE"), do: {:define_condition}
+
+  defp build_word_condition("R"), do: {:recursion_condition, nil, nil}
+
+  defp build_word_condition("R" <> digits = word) do
+    if digits =~ ~r/\A[0-9]+\z/ do
+      number = String.to_integer(digits)
+      {:recursion_condition, if(number > 0, do: number), nil}
+    else
+      {:group_condition, nil, word}
+    end
+  end
+
+  defp build_word_condition(word), do: {:group_condition, nil, word}
 
   # Builds a concatenation from items in reverse order, or the item itself when there's one.
   defp concatenation([item]), do: item

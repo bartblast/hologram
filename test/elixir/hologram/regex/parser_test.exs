@@ -1185,6 +1185,26 @@ defmodule Hologram.Regex.ParserTest do
                 ])}
     end
 
+    test "on a name with a non-ASCII letter" do
+      assert parse("(?<é>a)(?(é)b)", [:unicode]) == parse("(?<é>a)(?(<é>)b)", [:unicode])
+    end
+
+    test "on a quoted name that has another meaning as a bare word" do
+      for name <- ["DEFINE", "R", "R1", "VERSION1"] do
+        assert {:ok,
+                {:concatenation,
+                 [_group, {:conditional, {:group_condition, nil, ^name}, _yes, nil}]}} =
+                 parse("(?<#{name}>a)(?(<#{name}>)b)", [])
+      end
+    end
+
+    test "on a bare name that starts like another condition" do
+      for name <- ["DEFINED", "R1x", "Rx", "VERSION"] do
+        assert parse("(?<#{name}>a)(?(#{name})b)", []) ==
+                 parse("(?<#{name}>a)(?(<#{name}>)b)", [])
+      end
+    end
+
     test "on a recursion" do
       assert parse("(?(R)a|b)", []) ==
                {:ok, {:conditional, {:recursion_condition, nil, nil}, lit(?a), lit(?b)}}
@@ -1195,6 +1215,13 @@ defmodule Hologram.Regex.ParserTest do
                {:ok,
                 {:group, 1, nil,
                  concat([lit(?a), {:conditional, {:recursion_condition, 1, nil}, lit(?b), nil}])}}
+    end
+
+    test "on any recursion with a zero" do
+      expected = parse("(?(R)a|b)", [])
+
+      assert parse("(?(R0)a|b)", []) == expected
+      assert parse("(?(R00)a|b)", []) == expected
     end
 
     test "on a named recursion" do

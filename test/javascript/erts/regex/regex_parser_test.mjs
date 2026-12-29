@@ -2113,6 +2113,27 @@ describe("RegexParser", () => {
         );
       });
 
+      it("parses bare name condition with a non-ASCII letter", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?<é>a)(?(é)b)", {unicode: true}),
+          RegexParser.parse("(?<é>a)(?(<é>)b)", {unicode: true}),
+        );
+      });
+
+      it("parses quoted name that has another meaning as a bare word", () => {
+        for (const name of ["DEFINE", "R", "R1", "VERSION1"]) {
+          for (const quoted of [`<${name}>`, `'${name}'`]) {
+            const ast = RegexParser.parse(`(?<${name}>a)(?(${quoted})b)`);
+
+            assert.deepEqual(ast.items[1].condition, {
+              kind: "group",
+              number: null,
+              name: name,
+            });
+          }
+        }
+      });
+
       it("parses whole-pattern recursion condition", () => {
         assert.deepEqual(
           RegexParser.parse("(a)(?(R)b|c)"),
@@ -2135,6 +2156,13 @@ describe("RegexParser", () => {
             no: lit("d"),
           }),
         );
+      });
+
+      it("parses recursion condition with a zero as any recursion", () => {
+        const expected = RegexParser.parse("(?(R)a|b)");
+
+        assert.deepEqual(RegexParser.parse("(?(R0)a|b)"), expected);
+        assert.deepEqual(RegexParser.parse("(?(R00)a|b)"), expected);
       });
 
       it("parses named recursion condition", () => {
@@ -2426,20 +2454,47 @@ describe("RegexParser", () => {
         }
       });
 
-      it("raises on condition referencing non-existent group", () => {
-        assertRegexParseError(
-          "(?(2)a|b)(x)",
-          "reference to non-existent subpattern",
-          2,
-        );
+      it("raises on a condition with a wrong group number", () => {
+        const missing = "reference to non-existent subpattern";
+        const tooBig = "subpattern number is too big";
+        const zero = "a relative value of zero is not allowed";
+
+        for (const [source, message, position] of [
+          ["(?(2)a|b)(x)", missing, 2],
+          ["(?(20)a)", missing, 3],
+          ["^(a)(?(+1)b|c)$", missing, 7],
+          ["x(?(+33)a)", missing, 5],
+          ["(?(65535)b)", missing, 6],
+          // These are known before the rest of the pattern is parsed
+          ["x(?(-33)a)", missing, 7],
+          ["(a)(?(0)b)", missing, 7],
+          ["(?(00)b)", missing, 5],
+          ["(?(0x)a)", missing, 4],
+          ["(?(-1", missing, 5],
+          ["(?(65536)b)", tooBig, 8],
+          ["(?(65536x)b)", tooBig, 8],
+          ["(?(+0)b)", zero, 5],
+          ["(?(-0)b)", zero, 5],
+        ]) {
+          assertRegexParseError(source, message, position);
+        }
       });
 
-      it("raises on relative condition referencing non-existent group", () => {
-        assertRegexParseError(
-          "^(a)(?(+1)b|c)$",
-          "reference to non-existent subpattern",
-          7,
-        );
+      it("raises on a condition without a name", () => {
+        for (const condition of [
+          ")a)",
+          "+a)b)",
+          "-",
+          " 1)a)",
+          "!)a)",
+          "é)b)",
+        ]) {
+          assertRegexParseError(
+            `(?(${condition}`,
+            "subpattern name expected",
+            3,
+          );
+        }
       });
 
       it("raises on condition referencing non-existent name", () => {
@@ -2478,35 +2533,48 @@ describe("RegexParser", () => {
         );
       });
 
-      it("raises on VERSION condition with invalid operator", () => {
+      it("raises on a malformed VERSION condition", () => {
+        for (const [source, position, opts] of [
+          ["(?(VERSION>10)a)", 11],
+          ["(?(VERSION =1)a|b)", 11],
+          ["(?(VERSION1)a)", 11],
+          ["(?<VERSION1>a)(?(VERSION1)b|c)", 25],
+          ["(?(VERSION>=a)", 12],
+          ["(?(VERSION=a1)", 12],
+          ["(?(VERSION=\u{1F600})a)", 13, {unicode: true}],
+          ["(?(VERSION>=1001)a)", 16],
+          ["(?(VERSION>=10.1001)a)", 19],
+          ["(?(VERSION>=10.99999)a)", 20],
+          ["(?(VERSION>=10.)a|b)", 16],
+          ["(?(VERSION>=10.", 15],
+          ["(?(VERSION=1.2.3)a|b)", 15],
+          ["(?(VERSION>=10", 14],
+        ]) {
+          assertRegexParseError(
+            source,
+            "syntax error or number too big in (?(VERSION condition",
+            position,
+            opts,
+          );
+        }
+      });
+
+      // PCRE2 wants 10 code units, which are bytes in UTF mode
+      it("reads VERSION as a name near the end of the pattern", () => {
+        const missingTerminator =
+          "syntax error in subpattern name (missing terminator?)";
+
+        assertRegexParseError("(?(VERSION1", missingTerminator, 11);
+
+        assertRegexParseError("(?(VERSION\u00E9", missingTerminator, 11, {
+          unicode: true,
+        });
+
         assertRegexParseError(
-          "(?(VERSION>10)a)",
+          "(?(VERSION\u00E91",
           "syntax error or number too big in (?(VERSION condition",
           11,
-        );
-      });
-
-      it("raises on VERSION condition with too big major version", () => {
-        assertRegexParseError(
-          "(?(VERSION>=1001)a)",
-          "syntax error or number too big in (?(VERSION condition",
-          16,
-        );
-      });
-
-      it("raises on VERSION condition with too big minor version", () => {
-        assertRegexParseError(
-          "(?(VERSION>=10.1001)a)",
-          "syntax error or number too big in (?(VERSION condition",
-          19,
-        );
-      });
-
-      it("raises after the last digit of a too big VERSION condition number", () => {
-        assertRegexParseError(
-          "(?(VERSION>=10.99999)a)",
-          "syntax error or number too big in (?(VERSION condition",
-          20,
+          {unicode: true},
         );
       });
 
