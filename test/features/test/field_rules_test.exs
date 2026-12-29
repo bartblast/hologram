@@ -1,5 +1,5 @@
 defmodule HologramFeatureTests.FieldRulesTest do
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.Auth
   alias Hologram.DB
@@ -7,10 +7,7 @@ defmodule HologramFeatureTests.FieldRulesTest do
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.FieldRulesPage
 
-  # Other tables reference the user table, so every table truncates with it.
   setup do
-    truncate_every_entity_table()
-
     bulletin =
       %{title: "original", topic: "general"}
       |> Bulletin.new()

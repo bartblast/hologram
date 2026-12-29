@@ -249,9 +249,6 @@ defmodule Hologram.ExJsConsistency.Elixir.ExceptionTest do
                ~S(    lib/my_module.ex:11: MyModule."my fun"/1) <> "\n"
     end
 
-    # The client decides this through Macro.inspect_atom/3, which the JavaScript
-    # tests stand in for with a helper that quotes every name it is given - so
-    # which names go unquoted is pinned here rather than there.
     test "writes an operator as it stands" do
       frames = [{:my_module, :+, 2, [file: ~c"my_module.erl", line: 11]}]
 

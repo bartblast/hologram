@@ -16,6 +16,9 @@ const translate = (source, opts = {}) => {
   return {source: jsSource, flags: flags};
 };
 
+const translateForSafari = (source, opts = {}) =>
+  RegexTranslator.translate(RegexParser.parse(source, opts), opts, true);
+
 const translateFull = (source, opts = {}) =>
   RegexTranslator.translate(RegexParser.parse(source, opts), opts);
 
@@ -92,6 +95,7 @@ describe("RegexTranslator", () => {
             [1, 1],
             [2, 3],
           ]),
+          earlierCopies: new Map(),
         });
       });
 
@@ -100,12 +104,13 @@ describe("RegexTranslator", () => {
           source: "(?=((a)))(?:\\1)",
           flags: "",
           groupMapping: new Map([[1, 2]]),
+          earlierCopies: new Map(),
         });
       });
 
       it("keeps named groups and references intact", () => {
         assert.deepEqual(translate("(?<x>a)(?>b)\\k<x>"), {
-          source: "(?<x>a)(?=(b))(?:\\2)\\k<x>",
+          source: "(?<x>a)(?=(b))(?:\\2)(?:\\k<x>)",
           flags: "",
         });
       });
@@ -289,7 +294,14 @@ describe("RegexTranslator", () => {
 
       it("translates named backreference", () => {
         assert.deepEqual(translate("(?<x>a)\\k<x>"), {
-          source: "(?<x>a)\\k<x>",
+          source: "(?<x>a)(?:\\k<x>)",
+          flags: "",
+        });
+      });
+
+      it("wraps a repeated named backreference in a group", () => {
+        assert.deepEqual(translate("(?<x>a)\\k<x>+?b"), {
+          source: "(?<x>a)(?:\\k<x>)+?b",
           flags: "",
         });
       });
@@ -298,7 +310,7 @@ describe("RegexTranslator", () => {
         const source = "(?>a)(?<é>b)(?<x>c)\\k<é>1\\k<x>";
 
         assert.deepEqual(translate(source, {unicode: true}), {
-          source: "(?=(a))(?:\\1)(b)(?<x>c)(?:\\2)1\\k<x>",
+          source: "(?=(a))(?:\\1)(b)(?<x>c)(?:\\2)1(?:\\k<x>)",
           flags: "u",
         });
       });
@@ -632,6 +644,429 @@ describe("RegexTranslator", () => {
         assert.deepEqual(translate("a*b*?", {ungreedy: true}), {
           source: "a*?b*",
           flags: "",
+        });
+      });
+    });
+
+    describe("Safari", () => {
+      const assertPlain = (source, opts = {}) =>
+        assert.deepEqual(
+          translateForSafari(source, opts),
+          translateFull(source, opts),
+        );
+
+      // The safe source has to find the same match as the plain one. Captures can
+      // differ, see earlierCopies
+      const assertSafe = (source, expected, subjects, opts = {}) => {
+        const safe = translateForSafari(source, opts);
+        const plain = translateFull(source, opts);
+
+        assert.equal(safe.source, `(?<=)${expected}`);
+        assert.equal(safe.flags, plain.flags);
+
+        for (const subject of subjects) {
+          const safeMatch = new RegExp(safe.source, safe.flags).exec(subject);
+
+          const plainMatch = new RegExp(plain.source, plain.flags).exec(
+            subject,
+          );
+
+          assert.equal(safeMatch?.index, plainMatch?.index);
+          assert.equal(safeMatch?.[0], plainMatch?.[0]);
+        }
+      };
+
+      it("splits nested repeats", () => {
+        assertSafe("(?:(?:ab)+c)+d", "(?:(?:ab)(?:ab)*c)(?:(?:ab)(?:ab)*c)*d", [
+          "xababcabcd",
+          "ababab",
+        ]);
+      });
+
+      it("splits repeats side by side", () => {
+        assertSafe("(?:ab)+(?:cd)+", "(?:ab)(?:ab)*(?:cd)(?:cd)*", [
+          "xababcdcd",
+          "abab",
+        ]);
+      });
+
+      it("splits repeats with bounds", () => {
+        assertSafe(
+          "(?:ab){2,}(?:cd){2,4}(?:ef){1,2}",
+          "(?:ab){2}(?:ab)*(?:cd){2}(?:cd){0,2}(?:ef)(?:ef)?",
+          ["abababcdcdcdef", "abcdcdef"],
+        );
+      });
+
+      it("splits lazy repeats", () => {
+        assertSafe(
+          "(?:ab)+?(?:cd){1,3}?(?:ab|cd)",
+          "(?:ab)(?:ab)*?(?:cd)(?:cd){0,2}?(?:ab|cd)",
+          ["ababcdcdcdab", "abab"],
+        );
+      });
+
+      it("splits repeats with the ungreedy option", () => {
+        assertSafe(
+          "(?:ab)+(?:cd)+?",
+          "(?:ab)(?:ab)*?(?:cd)(?:cd)*",
+          ["ababcdcd"],
+          {ungreedy: true},
+        );
+      });
+
+      it("keeps repeats that can take no round or take a fixed number of them", () => {
+        assertSafe(
+          "(?:ab)+(?:cd)+(?:e)*(?:f)?(?:g){2}h+",
+          "(?:ab)(?:ab)*(?:cd)(?:cd)*(?:e)*(?:f)?(?:g){2}h+",
+          ["ababcdefgghh"],
+        );
+      });
+
+      it("keeps a pattern with one varying repeat of a group", () => {
+        assertPlain("^(?<x>a)+b*[cd]+(?:e)*(?:f)?(?:g){2}");
+      });
+
+      it("keeps a pattern with one varying repeat of a group and a named backreference", () => {
+        assertPlain("(?<x>a)+\\k<x>");
+      });
+
+      it("splits repeats in a lookbehind in the reversed order", () => {
+        assertSafe(
+          "(?<!(?:ab){1,2}(?:cd){2,3})e",
+          "(?<!(?:ab)?(?:ab)(?:cd)?(?:cd){2})e",
+          ["ababcdcde", "abcde", "cdcde"],
+        );
+      });
+
+      it("splits repeats in a lookahead in a lookbehind in the normal order", () => {
+        assertSafe(
+          "(?<=(?=(?:ab){2,3}(?:cd)+)a)b",
+          "(?<=(?=(?:ab){2}(?:ab)?(?:cd)(?:cd)*)a)b",
+          ["abababcd", "abcd"],
+        );
+      });
+
+      // Checks only the order, since no JS engine matches the translation of an
+      // atomic group in a lookbehind right
+      it("splits repeats in an atomic group in a lookbehind in the normal order", () => {
+        const {source} = translateForSafari("(?<=(?>(?:ab){2,3}(?:cd){1,2}))e");
+
+        assert.equal(
+          source,
+          "(?<=)(?<=(?=((?:ab){2}(?:ab)?(?:cd)(?:cd)?))(?:\\1))e",
+        );
+      });
+
+      it("splits possessive repeats", () => {
+        assertSafe(
+          "(?:ab)++(?:cd){2,3}+e",
+          "(?=((?:ab)(?:ab)*))(?:\\1)(?=((?:cd){2}(?:cd)?))(?:\\2)e",
+          ["xababcdcde", "abcde"],
+        );
+      });
+
+      it("splits repeats of atomic groups", () => {
+        const {source, flags} = translateForSafari("(?>ab|a)+(?>c){2,}d");
+
+        assert.equal(
+          source,
+          "(?<=)(?:(?=(ab|a))(?:\\1))(?:(?=(ab|a))(?:\\2))*(?:(?=(c))(?:\\3)){2}(?:(?=(c))(?:\\4))*d",
+        );
+
+        assert.equal(
+          new RegExp(source, flags).exec("xaababcccd")[0],
+          "aababcccd",
+        );
+      });
+
+      it("splits repeats of the dot under the crlf newline", () => {
+        const dot = "(?:(?!\\r\\n)[\\s\\S])";
+
+        assertSafe(
+          ".+a.+",
+          `${dot}${dot}*a${dot}${dot}*`,
+          ["\r\nxayb\r\n", "a\r\n"],
+          {newline: "crlf"},
+        );
+      });
+
+      it("splits repeats of \\R", () => {
+        const newline = "(?:\\r\\n|(?!\\r\\n)[\\r\\n])";
+
+        assertSafe(
+          "\\R+a\\R{1,2}",
+          `${newline}${newline}*a${newline}${newline}?`,
+          ["\r\n\na\r\n\r\n", "a\n"],
+          {bsr_anycrlf: true},
+        );
+      });
+
+      it("rewrites ^ and \\A", () => {
+        assertSafe(
+          "^(?:ab)+(?:cd)+|x^|\\Ay",
+          "(?<![^])(?:ab)(?:ab)*(?:cd)(?:cd)*|x(?<![^])|(?<![^])y",
+          ["ababcd", "xabcd", "y", "zy"],
+        );
+      });
+
+      it("rewrites multiline ^", () => {
+        assertSafe(
+          "^(?:ab)+(?:cd)+",
+          "(?:(?<![^])|(?<=\\n)(?!$))(?:ab)(?:ab)*(?:cd)(?:cd)*",
+          ["abcd", "x\nababcd", "xabcd"],
+          {multiline: true},
+        );
+      });
+
+      it("drops group names", () => {
+        assertSafe("(?<x>ab)+(?<y>cd)+", "(ab)(ab)*(cd)(cd)*", ["ababcd"]);
+      });
+
+      it("points a backreference in a copy to the group in the same copy", () => {
+        assertSafe(
+          "(?:(a|b)\\1)+(?:(?<x>c|d)\\k<x>)+",
+          "(?:(a|b)(?:\\1))(?:(a|b)(?:\\2))*(?:(c|d)(?:\\3))(?:(c|d)(?:\\4))*",
+          ["aabbccdd", "abcc"],
+        );
+      });
+
+      it("keeps backreferences to a group outside the split repeats", () => {
+        assertSafe(
+          "(?<x>a|b)(?:c\\1)+(?:d\\k<x>)+\\k<x>",
+          "(a|b)(?:c(?:\\1))(?:c(?:\\1))*(?:d(?:\\1))(?:d(?:\\1))*(?:\\1)",
+          ["acacadaa", "acbda"],
+        );
+      });
+
+      it("splits a repeated backreference", () => {
+        assertSafe("(ab)\\1+(?:cd)+", "(ab)(?:\\1)(?:\\1)*(?:cd)(?:cd)*", [
+          "abababcd",
+          "abcd",
+        ]);
+      });
+
+      it("counts a repeated named backreference as a varying repeat", () => {
+        assertSafe(
+          "(?<x>ab)\\k<x>+(?:cd)+",
+          "(ab)(?:\\1)(?:\\1)*(?:cd)(?:cd)*",
+          ["abababcd", "abcd"],
+        );
+
+        assertPlain("(?<x>ab)\\k<x>+");
+      });
+
+      it("counts a repeated named backreference as a level of nesting", () => {
+        const nest = (depth) =>
+          `(?<x>a)${"(?:".repeat(depth)}\\k<x>+${"b)+".repeat(depth)}`;
+
+        assert.isNotNull(translateForSafari(nest(3)));
+        assert.isNull(translateForSafari(nest(4)));
+      });
+
+      it("returns null for a backreference into a split repeat from outside", () => {
+        assert.isNull(translateForSafari("(a|b)+(?:cd)+\\1"));
+        assert.isNull(translateForSafari("(?<x>a|b)+(?:cd)+\\k<x>"));
+        assert.isNull(translateForSafari("(?:(a|b)+\\1)+"));
+      });
+
+      it("splits repeats nested up to 4 deep", () => {
+        const nest = (depth) =>
+          "(?:".repeat(depth) + "a" + "b)+".repeat(depth) + "c";
+
+        const {source, flags} = translateForSafari(nest(4));
+
+        assert.equal(source.split("a").length - 1, 16);
+        assert.equal(new RegExp(source, flags).exec("xabbbbabbbbc").index, 1);
+
+        assert.isNull(translateForSafari(nest(5)));
+      });
+
+      it("counts the deepest nesting, not all repeats", () => {
+        const {source} = translateForSafari(
+          "(?:(?:(?:a)+)+)+(?:b)+(?:c)+(?:d)+",
+        );
+
+        assert.equal(source.split("a").length - 1, 8);
+      });
+
+      it("returns the JS numbers of all copies of a group", () => {
+        const {earlierCopies, groupMapping, source} =
+          translateForSafari("(x)((a)+b)+(y)");
+
+        assert.equal(source, "(?<=)(x)((a)(a)*b)((a)(a)*b)*(y)");
+
+        assert.deepEqual(
+          groupMapping,
+          new Map([
+            [1, 1],
+            [2, 5],
+            [3, 7],
+            [4, 8],
+          ]),
+        );
+
+        assert.deepEqual(
+          earlierCopies,
+          new Map([
+            [2, [2]],
+            [3, [6, 4, 3]],
+          ]),
+        );
+      });
+
+      it("makes lazy repeats of groups safe, without splitting a single one", () => {
+        assertSafe("(?:a(?:ac)?)*?c", "(?:a(?:ac)?)*?c", ["aaca", "b"]);
+        assertSafe("(?:ab)+?c", "(?:ab)+?c", ["xababc", "ab"]);
+        assertSafe("(?:ab){1,2}?c", "(?:ab){1,2}?c", ["abababc", "ab"]);
+        assertSafe("(?:ab)*c", "(?:ab)*?c", ["xababc"], {ungreedy: true});
+      });
+
+      it("makes repeats of groups with several optional rounds safe", () => {
+        assertSafe("(?:[ab]?|bc){0,2}b", "(?:[ab]?|bc){0,2}b", ["bcab", "c"]);
+        assertSafe("(?:ab){2,4}c", "(?:ab){2,4}c", ["ababababc", "abc"]);
+      });
+
+      it("makes a lazy repeat of the dot under the crlf newline safe", () => {
+        assertSafe(".*?a", "(?:(?!\\r\\n)[\\s\\S])*?a", ["\r\nxa", "b"], {
+          newline: "crlf",
+        });
+      });
+
+      it("keeps other repeats", () => {
+        for (const source of [
+          "(a)*b",
+          "(a)+b",
+          "(a)?",
+          "(a)??b",
+          "(a){2}",
+          "(a){2}?b",
+          "(a){0,1}b",
+          "(a){1,2}b",
+          "(a){2,}b",
+          "a*?b{0,3}[cd]+?",
+        ]) {
+          assertPlain(source);
+        }
+      });
+
+      it("makes captures in a lookahead safe", () => {
+        assertSafe("(?=(b)*)a", "(?=(b)*)a", ["ba"]);
+        assertSafe("(?!(b)c)[ab]", "(?!(b)c)[ab]", ["bca"]);
+        assertSafe("(?=(?:(?<x>b)|a))a", "(?=(?:(b)|a))a", ["ba"]);
+      });
+
+      it("makes captures in atomic groups and possessive repeats safe", () => {
+        assertSafe("(?>(b)*)a", "(?=((b)*))(?:\\1)a", ["bba", "b"]);
+        assertSafe("(b)*+a", "(?=((b)*))(?:\\1)a", ["bba", "b"]);
+      });
+
+      it("keeps lookaheads and atomic groups without captures", () => {
+        for (const source of ["(?=a)(b)", "(?!a)(b)", "(?>a+)(b)", "a++(b)"]) {
+          assertPlain(source);
+        }
+      });
+
+      it("keeps captures in a lookbehind", () => {
+        assertPlain("(?<=(a))b");
+      });
+
+      it("rewrites ^ in a repeated item", () => {
+        assertSafe("(?:^)?a", "(?:(?<![^]))?a", ["ba", "a"]);
+        assertSafe("(?:\\A|x){2}a", "(?:(?<![^])|x){2}a", ["xa", "bxxa"]);
+      });
+
+      it("rewrites ^ in a lookaround or an atomic item", () => {
+        assertSafe("(?=^|b)[ab]", "(?=(?<![^])|b)[ab]", ["cba", "a"]);
+        assertSafe("(?<!^)a", "(?<!(?<![^]))a", ["ba", "a"]);
+        assertSafe("(?>^|b)a", "(?=((?<![^])|b))(?:\\1)a", ["cba", "a"]);
+
+        assertSafe("(?:^|b)*+a", "(?=((?:(?<![^])|b)*))(?:\\1)a", ["cba", "a"]);
+      });
+
+      it("rewrites ^ after another item", () => {
+        assertSafe("b*^a", "b*(?<![^])a", ["a", "ba"]);
+        assertSafe("b*(?:^|c)a", "b*(?:(?<![^])|c)a", ["a", "bca"]);
+      });
+
+      it("rewrites ^ in a group in a pattern with a top-level alternation", () => {
+        assertSafe("(?:^|c)a|b", "(?:(?<![^])|c)a|b", ["a", "xca", "xb"]);
+        assertSafe("(^)a|b", "((?<![^]))a|b", ["a", "xb"]);
+        assertSafe("(?s:^)a|b", "(?:(?<![^]))a|b", ["a", "xb"]);
+      });
+
+      it("rewrites multiline ^ in a pattern with a top-level alternation", () => {
+        assertSafe("^|b", "(?:(?<![^])|(?<=\\n)(?!$))|b", ["a\nb", "b"], {
+          multiline: true,
+        });
+      });
+
+      it("rewrites ^ that opens a later one of three or more top-level branches", () => {
+        assertSafe("a|^b|aa", "a|(?<![^])b|aa", ["xaa", "b", "xb"]);
+        assertSafe("a|aa|^b", "a|aa|(?<![^])b", ["xaa", "b", "xb"]);
+        assertSafe("^a|^b|c", "(?<![^])a|(?<![^])b|c", ["b", "xbc"]);
+      });
+
+      it("rewrites \\b and \\B in unicode mode", () => {
+        const subjects = ["hi😀", "😀hi", "hi yo", "é😀", "hiyo", "😀", ""];
+
+        assertSafe(
+          "(?:hi|yo){0,2}\\b.",
+          "(?:hi|yo){0,2}(?:(?<=\\w)(?!\\w)|(?<!\\w)(?=\\w))[^\\n]",
+          subjects,
+          {unicode: true},
+        );
+
+        assertSafe(
+          "(?:hi|yo){0,2}\\B.",
+          "(?:hi|yo){0,2}(?:(?<=\\w)(?=\\w)|(?<!\\w)(?!\\w))[^\\n]",
+          subjects,
+          {unicode: true},
+        );
+      });
+
+      it("keeps \\b and \\B without unicode mode", () => {
+        assertSafe("(?:hi|yo){0,2}\\b.\\B", "(?:hi|yo){0,2}\\b[^\\n]\\B", [
+          "hi yo",
+          "hi  ",
+        ]);
+      });
+
+      it("keeps \\b and \\B in a pattern that Safari gets right", () => {
+        assertPlain("(hi)+\\b.\\B", {unicode: true});
+      });
+
+      it("keeps ^ that opens the pattern, the first branch or one of two branches", () => {
+        for (const source of [
+          "^a",
+          "\\Aa",
+          "(?:^|x)a",
+          "(^a)",
+          "^a|b",
+          "a|^b",
+          "^a|b|c",
+          "(?:a|^b|c)d",
+          "^(a)+",
+          "(?i)^a",
+          "(*CRLF)^a|b",
+        ]) {
+          assertPlain(source);
+        }
+      });
+
+      it("keeps multiline ^ that opens a pattern without a top-level alternation", () => {
+        assertPlain("^a+", {multiline: true});
+      });
+
+      it("changes nothing without isForSafari", () => {
+        assert.deepEqual(translateFull("^(?<x>(a)+)+$"), {
+          source: "^(?<x>(a)+)+(?=\\n?$)",
+          flags: "",
+          groupMapping: new Map([
+            [1, 1],
+            [2, 2],
+          ]),
+          earlierCopies: new Map(),
         });
       });
     });

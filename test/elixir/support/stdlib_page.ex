@@ -222,7 +222,7 @@ defmodule Hologram.Test.StdlibPage do
       Utils,
     } = deps;
 
-    ERTS.unicodeLiterals = {identifiers:#{UnicodeLiterals.identifiers()}};
+    ERTS.unicodeLiterals = #{UnicodeLiterals.js()};
 
     start(#{Jason.encode!(start_opts)});
 

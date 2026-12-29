@@ -1,5 +1,5 @@
 defmodule HologramFeatureTests.GrantQueryTest do
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.Auth
   alias Hologram.Auth.RoleGrant
@@ -8,10 +8,7 @@ defmodule HologramFeatureTests.GrantQueryTest do
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.GrantQueryPage
 
-  # Other tables reference the user table, so every table truncates with it.
   setup do
-    truncate_every_entity_table()
-
     document =
       %{title: "queried_document"}
       |> Document.new()

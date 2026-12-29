@@ -33,8 +33,11 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="initial state regex" $click="initial state regex"> initial state regex </button>
       <button id="inline case changes" $click="inline case changes"> inline case changes </button>
       <button id="long texts" $click="long texts"> long texts </button>
+      <button id="lookbehind with an offset" $click="lookbehind with an offset"> lookbehind with an offset </button>
       <button id="match operator" $click="match operator"> match operator </button>
       <button id="named captures" $click="named captures"> named captures </button>
+      <button id="nested groups far over limit" $click="nested groups far over limit"> nested groups far over limit </button>
+      <button id="nested groups just over limit" $click="nested groups just over limit"> nested groups just over limit </button>
       <button id="option scope and quantifier mode" $click="option scope and quantifier mode"> option scope and quantifier mode </button>
       <button id="pcre2 version" $click="pcre2 version"> pcre2 version </button>
       <button id="regex match?" $click="regex match?"> regex match? </button>
@@ -224,12 +227,41 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
     put_state(component, :result, result)
   end
 
+  # The page's compiler parses the literals, the client parses the pattern made at runtime.
+  def action(:"lookbehind with an offset", _params, component) do
+    nested_lookbehind_subject = wrap_term("abcd")
+    word_boundary_subject = wrap_term("acd")
+    invalid_start_subject = wrap_term(<<255, ?b>>)
+
+    runtime_nested_lookbehind =
+      "(?<=(?<=ab)c)d"
+      |> wrap_term()
+      |> Regex.compile!([:unicode])
+
+    result = [
+      Regex.run(~r/(?<=(?<=ab)c)d/u, nested_lookbehind_subject, offset: 3, return: :index),
+      Regex.run(runtime_nested_lookbehind, nested_lookbehind_subject, offset: 3, return: :index),
+      Regex.run(~r/(?<=\bc)d/u, word_boundary_subject, offset: 2, return: :index),
+      Regex.run(~r/b/u, invalid_start_subject, offset: 1, return: :index)
+    ]
+
+    put_state(component, :result, result)
+  end
+
   def action(:"match operator", _params, component) do
     put_state(component, :result, wrap_term("aaa bbb") =~ ~r/b+/)
   end
 
   def action(:"named captures", _params, component) do
     put_state(component, :result, Regex.named_captures(~r/(?<number>\d+)/, "no 42"))
+  end
+
+  def action(:"nested groups far over limit", _params, component) do
+    put_state(component, :result, compile_nested_groups(2_000))
+  end
+
+  def action(:"nested groups just over limit", _params, component) do
+    put_state(component, :result, compile_nested_groups(376))
   end
 
   # The page's compiler parses the literals, the client parses the patterns made at runtime.
@@ -310,6 +342,13 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
 
   def command(:"server-sent regex", _params, server) do
     put_action(server, :"server-sent regex result", regex: ~r/e+f/)
+  end
+
+  defp compile_nested_groups(count) do
+    opening = String.duplicate("(?:", count)
+    closing = String.duplicate(")", count)
+
+    Regex.compile(opening <> "a" <> closing)
   end
 
   # The major and minor version, like "10.48" for "10.48 2026-08-31".

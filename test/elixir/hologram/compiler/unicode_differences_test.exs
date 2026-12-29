@@ -735,13 +735,13 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       answers =
         answers(%{
           ccc: [{0, 9, "0"}, {10, 19, "230"}, {20, @max_code_point, "0"}],
-          is_control: [{0, 31, "true"}, {32, @max_code_point, "false"}]
+          is_wide_cp: [{0, 31, "true"}, {32, @max_code_point, "false"}]
         })
 
       fields = string_fields(answers, @categories, %{})
 
       assert fields.ccc == UnicodeRuns.literal([{10, 19, "230"}])
-      assert fields.is_control == UnicodeRuns.literal([{0, 31, "true"}])
+      assert fields.is_wide_cp == UnicodeRuns.literal([{0, 31, "true"}])
     end
 
     test "leaves out the tag that the client uses without an entry" do
@@ -781,10 +781,10 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
 
     test "leaves out what the server doesn't have" do
       listed = %{lowercase: [{5, 5}], compose: [{10, 11}]}
-      is_control = [{0, @max_code_point, "false"}]
+      is_wide_cp = [{0, @max_code_point, "false"}]
 
-      assert string_fields(%{is_control: is_control}, @categories, listed) == %{
-               is_control: UnicodeRuns.literal([])
+      assert string_fields(%{is_wide_cp: is_wide_cp}, @categories, listed) == %{
+               is_wide_cp: UnicodeRuns.literal([])
              }
     end
 

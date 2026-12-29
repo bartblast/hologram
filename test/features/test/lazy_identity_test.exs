@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.LazyIdentityTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.Auth
   alias Hologram.DB
@@ -8,13 +7,9 @@ defmodule HologramFeatureTests.LazyIdentityTest do
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.LazyIdentityPage
 
-  # Other tables reference the user table, so every table truncates with it.
-  #
   # Everyone reads the public shoes, and each user reads one private shoe of each category too, so
   # what a tab lists says whose rows it holds.
   setup do
-    truncate_every_entity_table()
-
     ann = create_user("ann@example.com")
     bob = create_user("bob@example.com")
 

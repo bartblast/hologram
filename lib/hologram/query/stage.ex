@@ -850,6 +850,21 @@ defmodule Hologram.Query.Stage do
     "attribute #{inspect_name(name)} in #{inspect(entity_type)} with attribute #{inspect_name(other)} in #{inspect(other_entity_type)}"
   end
 
+  # A query in a module attribute is built while its module compiles, when the entity type it starts
+  # from may still be compiling, or be compiled but not loaded yet. The wait is a hard one, so an
+  # entity type that can't finish compiling fails the build with its own error, not with a refusal
+  # of the query. Outside a compile there is no wait, only an attempt to load the module.
+  defp compiled_entity?(query) do
+    if Reflection.alias?(query) do
+      Code.ensure_compiled!(query)
+      Reflection.entity?(query)
+    else
+      false
+    end
+  rescue
+    ArgumentError -> false
+  end
+
   defp constraint_tuple?({operator, _operand}), do: is_atom(operator)
 
   defp constraint_tuple?({operator, _operand, _opts}), do: operator in @search_operators
@@ -1724,6 +1739,21 @@ defmodule Hologram.Query.Stage do
     raise MisuseError, message: "#{stage} takes an entity struct, got: #{inspect(subject)}"
   end
 
+  # The compiler ends the wait for a module of another file shortly before it closes that module, but
+  # only once the module can be loaded, so an open module that isn't loaded is the query's own.
+  @spec raise_not_queryable!(any) :: no_return
+  defp raise_not_queryable!(query) do
+    if Reflection.alias?(query) and Module.open?(query) and not Code.ensure_loaded?(query) do
+      raise MisuseError,
+        message:
+          "#{inspect(query)} is still compiling, so a query in its own module attribute can't start from it - move the query into a function"
+    else
+      raise MisuseError,
+        message:
+          "#{inspect(query)} is not an entity type module or a query term - a query starts from a module with the \"use Hologram.Entity\" directive"
+    end
+  end
+
   @spec raise_unknown_included_name!(atom, module, String.t() | nil) :: no_return
   defp raise_unknown_included_name!(name, entity_type, hint) do
     if name in attribute_names(entity_type) do
@@ -2160,12 +2190,10 @@ defmodule Hologram.Query.Stage do
   defp to_term(%Query{} = term), do: term
 
   defp to_term(query) do
-    if Reflection.entity?(query) do
+    if Reflection.entity?(query) or compiled_entity?(query) do
       %Query{entity: query}
     else
-      raise MisuseError,
-        message:
-          "#{inspect(query)} is not an entity type module or a query term - a query starts from a module with the \"use Hologram.Entity\" directive"
+      raise_not_queryable!(query)
     end
   end
 

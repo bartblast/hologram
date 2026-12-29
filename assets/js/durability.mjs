@@ -39,7 +39,7 @@ import Utils from "./utils.mjs";
 // the store records it, so a tab that lost its store spends none under the stored identity. It
 // sends the batches the store already holds under that identity, which the server answers from
 // its record if it has seen them, and anything newer goes out under an identity the server mints
-// for it (see Replica.requestMint).
+// for it (see Replica.requestOwn).
 //
 // The identity is kept PER USER, each under a key of its own in `meta`, because a replica's
 // numbering is that user's. A user who comes back to a browser somebody else used in between has to
@@ -1616,7 +1616,7 @@ export default class Durability {
     //
     // A store let go after this read can't record that pair, so the tab asks for one of its own.
     if (storedPair === null && Durability.mode === "memory") {
-      Replica.requestMint();
+      Replica.requestOwn();
     } else if (storedPair === null && leader && !ownerChanged) {
       Durability.persistReplica(Replica.current());
     }
@@ -1907,7 +1907,7 @@ export default class Durability {
     Durability.#close();
 
     if (Durability.#loaded === null && !Durability.#restored) {
-      Replica.requestMint();
+      Replica.requestOwn();
     }
   }
 

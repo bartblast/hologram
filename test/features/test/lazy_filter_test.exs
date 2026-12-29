@@ -1,14 +1,11 @@
 defmodule HologramFeatureTests.LazyFilterTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.Shoe
   alias HologramFeatureTests.LazyFilterPage
 
   setup do
-    truncate_entity_tables([Shoe])
-
     create_shoe("climbing", "chalk")
     boot = create_shoe("hiking", "boot")
     racer = create_shoe("running", "racer")

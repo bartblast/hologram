@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.LoggedInRuleTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.WikiPage
@@ -8,11 +7,7 @@ defmodule HologramFeatureTests.LoggedInRuleTest do
 
   # A visitor reads only the public wiki pages and updates none, and a logged-in user reads and
   # updates every one.
-  #
-  # Other tables reference the user table, so every table truncates with it.
   setup do
-    truncate_every_entity_table()
-
     create_wiki_page("alpha", true)
     create_wiki_page("beta", false)
 

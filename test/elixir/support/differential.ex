@@ -378,9 +378,13 @@ defmodule Hologram.Test.Differential do
     * `{:cant_compile, message}` - compiling the function alone raised
       `Hologram.Compiler.Bytecode.UnsupportedError`
     * `{:calls, {name, arity}}` - the function refers to a skipped local function
+
+  The given ported functions, `{module, function, arity}`, are kept without checking that they can
+  compile, since their hand ports run in place of their compiled code.
   """
-  @spec compilable(BeamFile.t(), [module]) :: {BeamFile.t(), %{{atom, arity} => skip_reason}}
-  def compilable(%BeamFile{module: module} = beam_file, families) do
+  @spec compilable(BeamFile.t(), [module], [mfa]) ::
+          {BeamFile.t(), %{{atom, arity} => skip_reason}}
+  def compilable(%BeamFile{module: module} = beam_file, families, ported \\ []) do
     functions =
       Enum.reject(beam_file.functions, &({&1.name, &1.arity} in [module_info: 0, module_info: 1]))
 
@@ -390,8 +394,10 @@ defmodule Hologram.Test.Differential do
         &(:erlang.is_builtin(module, &1.name, &1.arity) or BytecodeRunner.nif?(&1))
       )
 
+    compiled = Enum.reject(others, &({module, &1.name, &1.arity} in ported))
+
     cant_compile =
-      for function <- others,
+      for function <- compiled,
           reason = compile_error(beam_file, function, families),
           into: %{},
           do: {{function.name, function.arity}, reason}
@@ -399,7 +405,7 @@ defmodule Hologram.Test.Differential do
     own = MapSet.new(others, &{&1.name, &1.arity})
     # An external call reaches only an exported function, since the BEAM raises undef otherwise.
     targets = {own, MapSet.intersection(own, beam_file.exports)}
-    deps = Map.new(others, &{{&1.name, &1.arity}, local_refs(&1.body, module, targets)})
+    deps = Map.new(compiled, &{{&1.name, &1.arity}, local_refs(&1.body, module, targets)})
     skipped = close_skipped(cant_compile, deps)
 
     kept = Enum.reject(others, &Map.has_key?(skipped, {&1.name, &1.arity}))
@@ -458,7 +464,11 @@ defmodule Hologram.Test.Differential do
       functions stay hand-written, and a call that reaches another skipped one counts as missing
     * `:prepared_other_modules` - what `prepare_other_modules/2` gives for the other modules and the
       run's `:families`, in place of `:other_modules`, for several runs with the same modules. Raises
-      together with `:other_modules`, `:pausable` or `:stacktraces?` (default: none)
+      together with `:other_modules`, `:pausable`, `:ported` or `:stacktraces?` (default: none)
+    * `:ported` - `{module, function, arity}` functions of the module and the other modules to leave
+      out of their compiled JS, so the runtime's hand ports of them run, as in a build. The module's
+      own ones get calls and are compared like the compiled ones. Raises together with
+      `:prepared_other_modules` (default: none)
     * `:pausable` - the functions to compile as pausable, as in
       `Hologram.Test.BytecodeRunner.run_js/4` (default: none)
     * `:stacktraces?` - whether to compile client stacktraces in, as in
@@ -489,6 +499,7 @@ defmodule Hologram.Test.Differential do
         skipped: [],
         setup_js: "",
         other_modules: [],
+        ported: [],
         prepared_other_modules: nil,
         # Taken out by the callers, and here only so that the error for an unknown option lists
         # them.
@@ -506,7 +517,7 @@ defmodule Hologram.Test.Differential do
     validate_args!(opts[:args], beam_file)
     only = only_filter(opts[:only])
 
-    {kept_beam_file, compile_skipped} = compilable(beam_file, opts[:families])
+    {kept_beam_file, compile_skipped} = compilable(beam_file, opts[:families], opts[:ported])
 
     functions =
       kept_beam_file.exports
@@ -539,7 +550,7 @@ defmodule Hologram.Test.Differential do
     # client lacks.
     removed_exports = removed_exports(beam_file, kept_beam_file)
 
-    {other_modules_opt, other_removed_exports} = other_modules_opt(opts, beam_calls)
+    {other_modules_opts, other_removed_exports} = other_modules_opts(opts, beam_calls)
 
     %{
       beam_calls: beam_calls,
@@ -548,7 +559,7 @@ defmodule Hologram.Test.Differential do
       limited_calls: limited_calls,
       missing: removed_exports ++ other_removed_exports,
       opts: opts,
-      other_modules_opt: other_modules_opt,
+      other_modules_opts: other_modules_opts,
       ran_functions: for({function, {:ok, _calls}} <- generated, do: function),
       skipped_functions: skipped_functions
     }
@@ -703,7 +714,7 @@ defmodule Hologram.Test.Differential do
   def prepare_other_modules(modules, families \\ BytecodeRunner.families()) do
     binaries = Enum.map(modules, &object_code!/1)
     Enum.each(binaries, &BytecodeRunner.load_beam/1)
-    {beam_files, removed_exports} = compilable_others(binaries, families)
+    {beam_files, removed_exports} = compilable_others(binaries, families, [])
 
     beam_files
     |> BytecodeRunner.prepare_other_modules(families)
@@ -758,30 +769,33 @@ defmodule Hologram.Test.Differential do
         do: {beam_file.module, name, arity}
   end
 
-  # The runner's option for the other modules, and their exports the client lacks.
-  defp other_modules_opt(opts, beam_calls) do
+  # The runner's options for the other modules and the ported functions, which it doesn't take
+  # together with prepared modules, and the other modules' exports the client lacks.
+  defp other_modules_opts(opts, beam_calls) do
     cond do
       prepared = opts[:prepared_other_modules] ->
         {removed_exports, prepared} = Map.pop!(prepared, :removed_exports)
-        {{:prepared_other_modules, prepared}, removed_exports}
+        {[prepared_other_modules: prepared], removed_exports}
 
       # Only a run with calls needs the other modules.
       beam_calls == [] ->
-        {{:other_modules, []}, []}
+        {[], []}
 
       true ->
-        {beam_files, removed_exports} = compilable_others(opts[:other_modules], opts[:families])
-        {{:other_modules, beam_files}, removed_exports}
+        {beam_files, removed_exports} =
+          compilable_others(opts[:other_modules], opts[:families], opts[:ported])
+
+        {[other_modules: beam_files, ported: opts[:ported]], removed_exports}
     end
   end
 
   # The other modules without the functions that can't compile, and the exports that removes.
-  defp compilable_others(binaries, families) do
+  defp compilable_others(binaries, families, ported) do
     {beam_files, removed_exports} =
       binaries
       |> Enum.map(fn binary ->
         beam_file = BeamFile.read(binary)
-        {kept_beam_file, _skipped} = compilable(beam_file, families)
+        {kept_beam_file, _skipped} = compilable(beam_file, families, ported)
 
         {kept_beam_file, removed_exports(beam_file, kept_beam_file)}
       end)
@@ -795,11 +809,9 @@ defmodule Hologram.Test.Differential do
     # The args are terms the BEAM gets too, so a {:js, expression} tuple among them is a plain
     # tuple, not JS.
     run_opts =
-      [
-        prepared.other_modules_opt,
-        js_args: false,
-        missing: prepared.missing
-      ] ++ mode ++ Keyword.take(prepared.opts, [:families, :setup_js])
+      prepared.other_modules_opts ++
+        [js_args: false, missing: prepared.missing] ++
+        mode ++ Keyword.take(prepared.opts, [:families, :setup_js])
 
     {prepared.beam_file, prepared.beam_calls, run_opts}
   end
@@ -872,8 +884,11 @@ defmodule Hologram.Test.Differential do
   end
 
   defp validate_other_modules!(opts) do
-    if opts[:prepared_other_modules] && Keyword.has_key?(opts, :other_modules) do
-      raise ArgumentError, ":prepared_other_modules can't be given together with :other_modules"
+    given = Enum.find([:other_modules, :ported], &Keyword.has_key?(opts, &1))
+
+    if opts[:prepared_other_modules] && given do
+      raise ArgumentError,
+            ":prepared_other_modules can't be given together with #{inspect(given)}"
     end
   end
 

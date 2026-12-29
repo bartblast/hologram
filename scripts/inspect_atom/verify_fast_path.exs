@@ -2,8 +2,8 @@
 #
 # The client renders an atom without asking Elixir when its name is a plain ASCII identifier -
 # a lowercase letter or underscore, then letters, digits and underscores, optionally closed by
-# "?" or "!". Everything else it hands to Macro.inspect_atom/3, which is the server's own code,
-# so only this fast path can disagree with the server. The script proves it doesn't, over:
+# "?" or "!". Everything else it hands to its port of Macro.inspect_atom/3, which the differential
+# test of Macro compares with the server. The script proves this fast path agrees with it, over:
 #
 #   * every such name of 1 and 2 characters, plain and with each closing punctuation
 #   * every such name of 3 characters

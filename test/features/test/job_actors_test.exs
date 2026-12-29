@@ -1,16 +1,10 @@
 defmodule HologramFeatureTests.JobActorsTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTests.JobActorsPage
   alias HologramFeatureTests.Jobs.OpenRun
-
-  # Other tables reference the user table, so every table truncates with it.
-  setup do
-    truncate_every_entity_table()
-  end
 
   # The new visit's document is one the server knows to be the user's from the start.
   defp log_in(session) do

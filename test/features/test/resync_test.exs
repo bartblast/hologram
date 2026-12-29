@@ -1,12 +1,9 @@
 defmodule HologramFeatureTests.ResyncTest do
-  # async: false - each test truncates the shared table and the operations log.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   import Hologram.DB.EntityOperations, only: [delete: 2]
 
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.ActionWritesPage
   alias HologramFeatureTests.Entities.Todo
 
@@ -25,14 +22,6 @@ defmodule HologramFeatureTests.ResyncTest do
   #
   # Order matters: empty the log FIRST, then make the server-side change, so that change is the
   # newest thing in a log the client's place still predates.
-
-  setup do
-    table = ~s("hologram_data"."#{Mapper.table_name(Todo)}")
-
-    {:ok, _result} = Connection.query("TRUNCATE #{table}", [])
-
-    :ok
-  end
 
   # Polls until the client holds a place again, which is what the marker ending a refill hands it -
   # so this is how a test waits for a whole fill to have finished.

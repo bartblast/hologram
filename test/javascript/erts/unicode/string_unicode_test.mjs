@@ -83,7 +83,7 @@ describe("StringUnicode", () => {
       assert.throws(() => unicode.composePair(0x65, 0x0301), TypeError);
       assert.throws(() => unicode.lookupCategory(0x61), TypeError);
       assert.throws(() => unicode.unicodeTable(0x61), TypeError);
-      assert.throws(() => unicode.is("is_control", 0x61), TypeError);
+      assert.throws(() => unicode.is("is_wide_cp", 0x61), TypeError);
     }
   });
 
@@ -202,45 +202,20 @@ describe("StringUnicode", () => {
   });
 
   describe("is()", () => {
-    it("needs only the question's field", () => {
-      const unicode = new StringUnicode({
-        is_extend: runsLiteral([
-          [0x0300, 0x0300, "true"],
-          [0x200d, 0x200d, "zwj"],
-        ]),
-      });
+    // U+1F601 really is wide, but isn't in the runs.
+    it("needs only the question's field and doesn't ask the browser", () => {
+      const unicode = new StringUnicode({is_wide_cp: run(0x1f600, "true")});
 
-      assert.strictEqual(unicode.is("is_extend", 0x0300), Type.boolean(true));
-      assert.strictEqual(unicode.is("is_extend", 0x200d), Type.atom("zwj"));
-      assertFalse(unicode.is("is_extend", 0x61));
+      assert.strictEqual(unicode.is("is_wide_cp", 0x1f600), Type.boolean(true));
+      assertFalse(unicode.is("is_wide_cp", 0x1f601));
     });
 
-    // The second character really has the property, but isn't in the runs.
-    for (const [question, codePoint, unlistedCodePoint] of [
-      ["is_control", 0x0000, 0x00ad],
-      ["is_ext_pict", 0x1f600, 0x1f601],
-      ["is_extend", 0x0300, 0x0301],
-      ["is_indic_consonant", 0x0915, 0x0916],
-      ["is_spacing_mark", 0x0e33, 0x0903],
-      ["is_wide_cp", 0x1f600, 0x1f601],
-    ]) {
-      it(`doesn't ask the browser about ${question}`, () => {
-        const unicode = new StringUnicode({[question]: run(codePoint, "true")});
-
-        assert.strictEqual(unicode.is(question, codePoint), Type.boolean(true));
-        assertFalse(unicode.is(question, unlistedCodePoint));
-      });
-    }
-
-    it("remembers the answers of each question apart", () => {
-      const unicode = new StringUnicode({
-        is_control: run(0x61, "true"),
-        is_wide_cp: nothing,
-      });
+    it("gives the same term on a second call", () => {
+      const unicode = new StringUnicode({is_wide_cp: run(0x61, "true")});
 
       for (let i = 0; i < 2; i++) {
-        assert.strictEqual(unicode.is("is_control", 0x61), Type.boolean(true));
-        assertFalse(unicode.is("is_wide_cp", 0x61));
+        assert.strictEqual(unicode.is("is_wide_cp", 0x61), Type.boolean(true));
+        assertFalse(unicode.is("is_wide_cp", 0x62));
       }
     });
   });

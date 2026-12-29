@@ -20,6 +20,7 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.JsCode
   alias Hologram.Compiler.PausableFunctions
+  alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.NativeRecord
   alias Hologram.Test.Differential
   alias Hologram.Test.MadeFun
@@ -239,8 +240,9 @@ defmodule Hologram.Test.BytecodeRunner do
     * `:prepared_other_modules` - what `prepare_other_modules/2` gives for the other modules and the
       run's `:families`, in place of `:other_modules`. Raises together with `:copy_mfas`,
       `:other_modules`, `:pausable`, `:ported` or `:stacktraces?` (default: none)
-    * `:ported` - `{module, function, arity}` functions of the other modules to leave out of their
-      compiled JS, so the runtime's hand ports of them run, as in a build (default: none)
+    * `:ported` - `{module, function, arity}` functions of the main module and the other modules to
+      leave out of their compiled JS, so the runtime's hand ports of them run, as in a build. The
+      ones of the main module count as given in `:skip` too (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:stacktraces` - whether client stacktraces are on, from before the modules' JS, as an app
       sets them (default: `false`)
@@ -374,6 +376,11 @@ defmodule Hologram.Test.BytecodeRunner do
   # It's in braces with the modules, since a run can hold the code of more than one pass.
   defp modules_js(beam_file, other_beam_files, made_fun?, opts, pausable) do
     families = Keyword.get(opts, :families, @families)
+    ported = Keyword.get(opts, :ported, [])
+
+    skip = MapSet.union(opts[:skip] || MapSet.new(), ported_functions(ported, beam_file))
+    opts = Keyword.put(opts, :skip, skip)
+
     made_fun_beam_files = if made_fun?, do: [made_fun_beam_file()], else: []
     beam_files = [beam_file | Enum.concat(made_fun_beam_files, other_beam_files)]
     pausable_mfas = pausable_mfas(pausable, beam_files, opts)
@@ -405,7 +412,7 @@ defmodule Hologram.Test.BytecodeRunner do
         nil ->
           {js, names} =
             other_beam_files
-            |> compile_other_modules(families, Keyword.get(opts, :ported, []), other_opts)
+            |> compile_other_modules(families, ported, other_opts)
             |> extract_shared_names()
 
           {js, names, body_atoms(js, names), struct_fields_js(other_beam_files)}
@@ -455,10 +462,12 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp compile_other_modules(beam_files, families, ported, opts) do
     Enum.map(beam_files, fn beam_file ->
-      skip = for {module, name, arity} <- ported, module == beam_file.module, do: {name, arity}
-
-      Bytecode.compile(beam_file, families, [{:skip, MapSet.new(skip)} | opts])
+      Bytecode.compile(beam_file, families, [{:skip, ported_functions(ported, beam_file)} | opts])
     end)
+  end
+
+  defp ported_functions(ported, %BeamFile{module: module}) do
+    for {^module, name, arity} <- ported, into: MapSet.new(), do: {name, arity}
   end
 
   @doc """
@@ -1112,6 +1121,7 @@ defmodule Hologram.Test.BytecodeRunner do
     defineRuntimeGlobals();
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
     ERTS.scheduler = Scheduler;
+    ERTS.unicodeLiterals = #{UnicodeLiterals.js()};
     globalThis.Hologram.config.stacktraces = #{stacktraces?};
 
     #{first_modules_js}

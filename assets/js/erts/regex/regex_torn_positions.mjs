@@ -7,6 +7,10 @@
 // start at 5, 5.25, 5.5 and 5.75, and the next character is at 7. JS string
 // methods drop the fraction without an error, so code that can get a torn
 // position reads the subject through these functions.
+//
+// They also know the stand-ins for bad bytes from
+// RegexEngine.textWithStandIns(), the lone surrogates U+DC80 to U+DCFF. Each
+// takes one byte.
 
 // Returns the UTF-8 byte at the position.
 export function byteAt(text, position) {
@@ -14,7 +18,8 @@ export function byteAt(text, position) {
   const byteLength = utf8Length(codePoint);
   const byteNumber = (position % 1) * 4;
 
-  if (byteLength === 1) return codePoint;
+  // The low byte of a stand-in is the byte it stands for
+  if (byteLength === 1) return codePoint & 0xff;
 
   const bits = codePoint >> (6 * (byteLength - 1 - byteNumber));
 
@@ -27,6 +32,13 @@ export function byteAt(text, position) {
 // Returns the position after the character that the position is in or at.
 export function characterEnd(text, position) {
   return Math.floor(position) + (text.codePointAt(position) > 0xffff ? 2 : 1);
+}
+
+// Returns whether the code point is a stand-in for a bad byte, U+DC80 to U+DCFF. One
+// comparison with a mask, since two made the walk of RegexOffsetMap up to twice as slow
+// in V8.
+export function isStandIn(codePoint) {
+  return (codePoint & 0x1fff80) === 0xdc80;
 }
 
 export function isTorn(position) {
@@ -70,6 +82,7 @@ export function previousCharacterStart(text, position) {
 function utf8Length(codePoint) {
   if (codePoint <= 0x7f) return 1;
   if (codePoint <= 0x7ff) return 2;
+  if (codePoint > 0xffff) return 4;
 
-  return codePoint <= 0xffff ? 3 : 4;
+  return isStandIn(codePoint) ? 1 : 3;
 }

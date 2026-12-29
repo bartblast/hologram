@@ -26,6 +26,34 @@ defineRuntimeGlobals();
 const match = (source, subject, opts = {}, runOpts = {}) =>
   RegexEngine.match(RegexCompiler.compile(source, opts), subject, runOpts);
 
+const navigatorDescriptor = Object.getOwnPropertyDescriptor(
+  globalThis,
+  "navigator",
+);
+
+const restoreVendor = () => {
+  if (navigatorDescriptor === undefined) {
+    delete globalThis.navigator;
+  } else {
+    Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+  }
+};
+
+const setVendor = (vendor) =>
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {vendor: vendor},
+  });
+
+// Writes captures given as [start, end] pairs the way match() returns them.
+const withSpans = ({start, end, captures}) => ({
+  start: start,
+  end: end,
+  captures: captures.map(
+    (capture) => capture && {start: capture[0], end: capture[1]},
+  ),
+});
+
 describe("RegexEngine", () => {
   describe("buildEntry()", () => {
     it("builds an entry from the parsed options and the compiled pattern", () => {
@@ -204,6 +232,51 @@ describe("RegexEngine", () => {
     });
   });
 
+  describe("checkStart()", () => {
+    const checkStart = (source, subject, startPosition) =>
+      RegexEngine.checkStart(
+        RegexCompiler.compile(source, {unicode: true}),
+        subject,
+        startPosition,
+      );
+
+    it("goes back by the longest lookbehind", () => {
+      assert.equal(checkStart("(?<=a)b|(?<=abc|a{1,2})d", "abcdefg", 6), 3);
+    });
+
+    it("doesn't add up lookbehinds inside each other", () => {
+      assert.equal(checkStart("(?<=(?<=ab)c)d", "abcdefg", 6), 4);
+    });
+
+    it("counts a lookbehind that never runs", () => {
+      assert.equal(checkStart("a(?:(?<=xyz)){0}", "abcdefg", 6), 3);
+    });
+
+    it("counts a lookbehind in a condition", () => {
+      assert.equal(checkStart("(?(?<=xyz)a|b)", "abcdefg", 6), 3);
+    });
+
+    it("goes back by one character for \\b, \\B and \\A", () => {
+      for (const source of ["\\ba", "\\Ba", "\\Aa"]) {
+        assert.equal(checkStart(source, "abcdefg", 6), 5);
+      }
+    });
+
+    it("doesn't go back without anything that looks behind", () => {
+      for (const source of ["a", "^a", "(?=a)a"]) {
+        assert.equal(checkStart(source, "abcdefg", 6), 6);
+      }
+    });
+
+    it("stops at the subject start", () => {
+      assert.equal(checkStart("(?<=abc)d", "abcdefg", 2), 0);
+    });
+
+    it("counts a surrogate pair as one character", () => {
+      assert.equal(checkStart("(?<=ab)c", "a😀😀b", 5), 1);
+    });
+  });
+
   describe("checksumMatches()", () => {
     // CRC32's published check value for this text is 0xCBF43926
     const code = Type.bitstring("123456789");
@@ -358,6 +431,50 @@ describe("RegexEngine", () => {
         compileAst("a\\C{2}", {unicode: true}).startOptionSettings,
         {minLength: 3, skipsTornStart: true},
       );
+    });
+
+    describe("in Safari", () => {
+      beforeEach(() => setVendor("Apple Computer, Inc."));
+      afterEach(restoreVendor);
+
+      it("splits the groups of a pattern with several repeated ones", () => {
+        const compiled = compileAst("(a)+(?:b)+");
+
+        assert.equal(compiled.strategy, "native");
+        assert.equal(compiled.regexp.source, "(?<=)(a)(a)*(?:b)(?:b)*");
+        assert.equal(compiled.regexp.flags, "dg");
+        assert.deepEqual(compiled.groupMapping, new Map([[1, 2]]));
+        assert.deepEqual(compiled.earlierCopies, new Map([[1, [1]]]));
+      });
+
+      it("keeps the source of a pattern with one repeated group", () => {
+        assert.equal(compileAst("(a)+b").regexp.source, "(a)+b");
+      });
+
+      it("routes a pattern that can't be split to the interpreter", () => {
+        const compiled = compileAst("(a|b)+(?:c)+\\1");
+
+        assert.equal(compiled.strategy, "interpreted");
+        assert.isNull(compiled.regexp);
+      });
+
+      it("keeps the source in other browsers", () => {
+        for (const vendor of ["Google Inc.", "", undefined]) {
+          setVendor(vendor);
+
+          const compiled = compileAst("(a|b)+(?:c)+\\1");
+
+          assert.equal(compiled.strategy, "native");
+          assert.equal(compiled.regexp.source, "(a|b)+(?:c)+(?:\\1)");
+          assert.deepEqual(compiled.earlierCopies, new Map());
+        }
+      });
+
+      it("keeps the source without a navigator", () => {
+        delete globalThis.navigator;
+
+        assert.equal(compileAst("(a)+(?:b)+").regexp.source, "(a)+(?:b)+");
+      });
     });
   });
 
@@ -573,6 +690,42 @@ describe("RegexEngine", () => {
     );
   });
 
+  describe("hasStandIn()", () => {
+    // Stand-ins at 1 and 3
+    const text = "a\udcffb\udc80c";
+
+    it("finds a stand-in at the position", () => {
+      assert.isTrue(RegexEngine.hasStandIn(text, 3));
+    });
+
+    it("finds a stand-in after the position", () => {
+      assert.isTrue(RegexEngine.hasStandIn(text, 2));
+    });
+
+    it("ignores a stand-in before the position", () => {
+      assert.isFalse(RegexEngine.hasStandIn(text, 4));
+    });
+
+    it("returns false at the end of the text", () => {
+      assert.isFalse(RegexEngine.hasStandIn("a\udcff", 2));
+    });
+
+    it("finds the first and the last stand-in", () => {
+      assert.isTrue(RegexEngine.hasStandIn("a\udc80", 0));
+      assert.isTrue(RegexEngine.hasStandIn("a\udcff", 0));
+    });
+
+    it("doesn't take the low half of a surrogate pair for one", () => {
+      // D83D DC80
+      const skull = "\u{1F480}";
+
+      assert.isFalse(RegexEngine.hasStandIn(`a${skull}b`, 0));
+      assert.isFalse(RegexEngine.hasStandIn(`a${skull}b`, 1));
+      assert.isTrue(RegexEngine.hasStandIn(`${skull}\udc80`, 0));
+      assert.isTrue(RegexEngine.hasStandIn(`${skull}\udc80`, 2));
+    });
+  });
+
   describe("match()", () => {
     it("matches on the native engine", () => {
       assert.deepEqual(match("b+c", "abbc"), {
@@ -625,6 +778,39 @@ describe("RegexEngine", () => {
       );
 
       sinon.assert.notCalled(exec);
+    });
+
+    it("doesn't run the native engine only when a match could look back past the check start", () => {
+      const nested = "(?<=(?<=ab)c)d";
+
+      for (const [source, opts, runOpts, isNative] of [
+        [nested, {unicode: true}, {startPosition: 3}, false],
+        ["(?<=\\bc)d", {unicode: true}, {startPosition: 3}, false],
+        ["(?<=(?=\\B)c)d", {unicode: true}, {startPosition: 3}, false],
+        // The check start is the subject start
+        [nested, {unicode: true}, {startPosition: 2}, true],
+        [nested, {unicode: true}, {}, true],
+        [
+          nested,
+          {unicode: true},
+          {skipsUtfCheck: true, startPosition: 3},
+          true,
+        ],
+        [nested, {}, {startPosition: 3}, true],
+        ["(?<=bc)d", {unicode: true}, {startPosition: 3}, true],
+        ["(?<=b)(?<=c)d", {unicode: true}, {startPosition: 3}, true],
+        ["\\Bd", {unicode: true}, {startPosition: 3}, true],
+      ]) {
+        const compiled = RegexCompiler.compile(source, opts);
+
+        assert.equal(compiled.strategy, "native");
+
+        const exec = sinon.spy(compiled.regexp, "exec");
+
+        RegexEngine.match(compiled, "abcd", runOpts);
+
+        assert.equal(exec.called, isNative, source);
+      }
     });
 
     it("doesn't look for a needed character in a long text of an anchored run", () => {
@@ -1325,17 +1511,6 @@ describe("RegexEngine", () => {
     });
 
     describe("when Safari's engine gives up", () => {
-      const navigatorDescriptor = Object.getOwnPropertyDescriptor(
-        globalThis,
-        "navigator",
-      );
-
-      const setVendor = (vendor) =>
-        Object.defineProperty(globalThis, "navigator", {
-          configurable: true,
-          value: {vendor: vendor},
-        });
-
       // Returns a compiled entry with its regexps replaced by spies. A search gives
       // up on every text, and a run at a single start gives up at the given starts.
       const compileGivingUp = (source, opts = {}, startsGivenUp = []) => {
@@ -1348,7 +1523,7 @@ describe("RegexEngine", () => {
         const start = new RegExp(`${jsSource}|()`, stickyFlags);
         const startExec = start.exec.bind(start);
 
-        compiled.regexpCheck = new RegExp(`${jsSource}|(?![^])()`, flags);
+        compiled.regexpCheck = new RegExp(`(?:${jsSource}|(?![^])())`, flags);
         compiled.regexpStart = start;
         compiled.regexpSticky = new RegExp(jsSource, stickyFlags);
 
@@ -1366,14 +1541,7 @@ describe("RegexEngine", () => {
       };
 
       beforeEach(() => setVendor("Apple Computer, Inc."));
-
-      afterEach(() => {
-        if (navigatorDescriptor === undefined) {
-          delete globalThis.navigator;
-        } else {
-          Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
-        }
-      });
+      afterEach(restoreVendor);
 
       it("matches on the interpreter at a start that the engine gives up on", () => {
         const compiled = compileGivingUp("(a|c)*(d)?b", {}, [1]);
@@ -1444,6 +1612,23 @@ describe("RegexEngine", () => {
           assert.isNotNull(compiled.regexpCheck);
           assert.equal(compiled.regexpStart === null, expected === null);
         }
+      });
+
+      // A top-level alternative would make Safari's engine miss this match in the
+      // check, since the pattern has a ^. The engine of Node doesn't have that bug.
+      it("adds no top-level alternative to the check", () => {
+        const compiled = RegexCompiler.compile("(?:a|b)*$(?<=c)|^b");
+        sinon.stub(compiled.regexp, "exec").returns(null);
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "aac", {startPosition: 1}),
+          {start: 3, end: 3, captures: [null]},
+        );
+
+        assert.equal(
+          compiled.regexpCheck.source,
+          "(?:(?:a|b)*(?=\\n?$)(?<=c)|^b|(?![^])())",
+        );
       });
 
       it("returns null without trying each start when there is no match", () => {
@@ -1593,6 +1778,226 @@ describe("RegexEngine", () => {
         sinon.assert.notCalled(compiled.regexpCheck.exec);
         sinon.assert.notCalled(compiled.regexpStart.exec);
       });
+    });
+
+    describe("several repeated groups in Safari", () => {
+      beforeEach(() => setVendor("Apple Computer, Inc."));
+      afterEach(restoreVendor);
+
+      const compileSplit = (source, opts = {}) => {
+        const compiled = RegexCompiler.compile(source, opts);
+
+        assert.equal(compiled.strategy, "native");
+        assert.isTrue(compiled.regexp.source.startsWith("(?<=)"));
+
+        return compiled;
+      };
+
+      // The engine of Node doesn't have Safari's bug, so these check that the split
+      // source is the one that matches, and that its result is the server's
+      for (const [source, subject, expected] of [
+        [
+          "((c*)+)+c",
+          "ca",
+          {start: 0, end: 1, captures: [null, [0, 0], [0, 0]]},
+        ],
+        ["(?:(?:c*)+)+c", "ca", {start: 0, end: 1, captures: [null]}],
+        [
+          "((b?)+)+b",
+          "ba",
+          {start: 0, end: 1, captures: [null, [0, 0], [0, 0]]},
+        ],
+        [
+          "((c){2,}|b*)+b",
+          "bd",
+          {start: 0, end: 1, captures: [null, [0, 0], null]},
+        ],
+        [
+          "(c()+)|([b]*){2,}b",
+          "bc",
+          {start: 0, end: 1, captures: [null, null, null, [0, 0]]},
+        ],
+      ]) {
+        it(`matches ${source} like the server`, () => {
+          assert.deepEqual(
+            RegexEngine.match(compileSplit(source), subject),
+            withSpans(expected),
+          );
+        });
+      }
+
+      it("takes a capture from an earlier copy when the last one has none", () => {
+        const compiled = compileSplit("(?:(a)|b)+(?:c)+");
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "xabbc"),
+          withSpans({start: 1, end: 5, captures: [null, [1, 2]]}),
+        );
+      });
+
+      it("takes a capture from the last copy when it has one", () => {
+        const compiled = compileSplit("(a|b)+(?:c)+");
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "abc"),
+          withSpans({start: 0, end: 3, captures: [null, [1, 2]]}),
+        );
+      });
+
+      it("takes a capture from the latest of several earlier copies", () => {
+        const compiled = compileSplit("(?:(?:(a|x)|b)+c)+d");
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "axcbcd"),
+          withSpans({start: 0, end: 6, captures: [null, [1, 2]]}),
+        );
+      });
+
+      it("returns no capture when no copy has one", () => {
+        const compiled = compileSplit("(?:(a)|b)+(?:c)+");
+
+        assert.deepEqual(RegexEngine.match(compiled, "xbc"), {
+          start: 1,
+          end: 3,
+          captures: [null, null],
+        });
+      });
+
+      it("matches a backreference into a repeated group on the interpreter", () => {
+        const compiled = RegexCompiler.compile("(a|b)+(?:c)+\\1");
+
+        assert.equal(compiled.strategy, "interpreted");
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "abcb"),
+          withSpans({start: 0, end: 4, captures: [null, [1, 2]]}),
+        );
+
+        assert.isNull(RegexEngine.match(compiled, "abca"));
+      });
+
+      it("matches at the start position when anchored", () => {
+        const compiled = compileSplit("(?:(a)|b)+(?:c)+");
+
+        const matchAnchored = (startPosition) =>
+          RegexEngine.match(compiled, "xabc", {
+            anchored: true,
+            startPosition: startPosition,
+          });
+
+        assert.deepEqual(
+          matchAnchored(1),
+          withSpans({start: 1, end: 4, captures: [null, [1, 2]]}),
+        );
+
+        assert.isNull(matchAnchored(0));
+
+        assert.equal(
+          compiled.regexpSticky.source,
+          "(?<=)(?:(a)|b)(?:(a)|b)*(?:c)(?:c)*",
+        );
+      });
+
+      it("tries each start when the engine gives up", () => {
+        const compiled = compileSplit("(?:(a)|b)+(?:c)+");
+        sinon.stub(compiled.regexp, "exec").returns(null);
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "xabc"),
+          withSpans({start: 1, end: 4, captures: [null, [1, 2]]}),
+        );
+
+        const jsSource = "(?<=)(?:(a)|b)(?:(a)|b)*(?:c)(?:c)*";
+
+        assert.equal(compiled.regexpCheck.source, `(?:${jsSource}|(?![^])())`);
+        assert.equal(compiled.regexpStart.source, `${jsSource}|()`);
+
+        assert.isNull(RegexEngine.match(compiled, "xab"));
+      });
+
+      it("finds all matches", () => {
+        const compiled = compileSplit("(?:(a)|b)+(?:c)+");
+
+        assert.deepEqual(RegexEngine.matchGlobal(compiled, "abcxbcc"), [
+          withSpans({start: 0, end: 3, captures: [null, [0, 1]]}),
+          {start: 4, end: 7, captures: [null, null]},
+        ]);
+      });
+    });
+
+    describe("other patterns that Safari's engine gets wrong", () => {
+      beforeEach(() => setVendor("Apple Computer, Inc."));
+      afterEach(restoreVendor);
+
+      // The engine of Node doesn't have Safari's bugs, so these check that the safe
+      // source is the one that matches, and that its result is the server's
+      for (const {name, source, opts, jsSource, subject, runOpts, expected} of [
+        {
+          name: "a lazy repeat of a group",
+          source: "(?:a(?:ac)?)*?c",
+          jsSource: "(?<=)(?:a(?:ac)?)*?c",
+          subject: "aaca",
+          expected: {start: 0, end: 3, captures: [null]},
+        },
+        {
+          name: "a {0,n} repeat of a group",
+          source: "(?:[ab]?|bc){0,2}b",
+          jsSource: "(?<=)(?:[ab]?|bc){0,2}b",
+          subject: "bcab",
+          expected: {start: 0, end: 4, captures: [null]},
+        },
+        {
+          name: "a capture in a lookahead",
+          source: "(?=(b)*)a",
+          jsSource: "(?<=)(?=(b)*)a",
+          subject: "ba",
+          expected: {start: 1, end: 2, captures: [null, null]},
+        },
+        {
+          name: "an optional ^",
+          source: "(?:^)?a",
+          jsSource: "(?<=)(?:(?<![^]))?a",
+          subject: "ba",
+          expected: {start: 1, end: 2, captures: [null]},
+        },
+        {
+          name: "a multiline ^ in a top-level alternation",
+          source: "^|b",
+          opts: {multiline: true},
+          jsSource: "(?<=)(?:(?<![^])|(?<=\\n)(?!$))|b",
+          subject: "a\nb",
+          runOpts: {startPosition: 1},
+          expected: {start: 2, end: 2, captures: [null]},
+        },
+        {
+          name: "a ^ that opens a later one of three branches",
+          source: "(?<=\\$)\\d|^x|\\d+",
+          jsSource: "(?<=)(?<=\\$)\\d|(?<![^])x|\\d+",
+          subject: "$12",
+          expected: {start: 1, end: 2, captures: [null]},
+        },
+        {
+          name: "a \\b next to an emoji",
+          source: "(?:hi|yo){0,2}\\b.",
+          opts: {unicode: true},
+          jsSource:
+            "(?<=)(?:hi|yo){0,2}(?:(?<=\\w)(?!\\w)|(?<!\\w)(?=\\w))[^\\n]",
+          subject: "hi😀",
+          expected: {start: 0, end: 4, captures: [null]},
+        },
+      ]) {
+        it(`matches ${name} like the server`, () => {
+          const compiled = RegexCompiler.compile(source, opts);
+
+          assert.equal(compiled.strategy, "native");
+          assert.equal(compiled.regexp.source, jsSource);
+
+          assert.deepEqual(
+            RegexEngine.match(compiled, subject, runOpts),
+            withSpans(expected),
+          );
+        });
+      }
     });
 
     it("doesn't match inside a surrogate pair on the native engine", () => {
@@ -1925,6 +2330,18 @@ describe("RegexEngine", () => {
 
       assert.deepEqual(
         matchGlobal("|(a+)+$", "a".repeat(20) + "c", {}, runOpts),
+        {limitError: "match_limit"},
+      );
+    });
+
+    it("returns the limit error of a retry at the first attempt's position when errors are reported", () => {
+      assert.deepEqual(
+        matchGlobal(
+          "(?<=(?<=ab)c)(a+)+$|(?=x)",
+          "abc" + "a".repeat(20) + "x",
+          {unicode: true},
+          {matchLimit: 50, reportErrors: true, startPosition: 3},
+        ),
         {limitError: "match_limit"},
       );
     });
@@ -2670,6 +3087,60 @@ describe("RegexEngine", () => {
 
       assert.equal(offsetMap.toByteOffset(2), 3);
       assert.equal(offsetMap.byteLength(), 4);
+    });
+  });
+
+  describe("textWithStandIns()", () => {
+    const decode = (bytes) =>
+      RegexEngine.textWithStandIns(Bitstring.fromBytes(bytes));
+
+    it("keeps ASCII around a bad byte", () => {
+      assert.equal(decode([0x61, 0xff, 0x62]), "a\udcffb");
+    });
+
+    it("keeps valid characters of 2 to 4 bytes around bad bytes", () => {
+      const bytes = [
+        0xff, 0xc3, 0xa9, 0xfe, 0xe2, 0x82, 0xac, 0xff, 0xf0, 0x9f, 0x98, 0x80,
+        0xfe,
+      ];
+
+      assert.equal(decode(bytes), "\udcffé\udcfe€\udcff😀\udcfe");
+    });
+
+    it("gives each byte of a cut-off sequence a stand-in", () => {
+      assert.equal(decode([0xe2, 0x82, 0x61]), "\udce2\udc82a");
+      assert.equal(decode([0x61, 0xf0, 0x9f, 0x98]), "a\udcf0\udc9f\udc98");
+    });
+
+    it("gives a stray continuation byte a stand-in", () => {
+      assert.equal(decode([0x80, 0xc3, 0xa9, 0xbf]), "\udc80é\udcbf");
+    });
+
+    it("gives each byte of an overlong encoding a stand-in", () => {
+      assert.equal(decode([0xc0, 0x80]), "\udcc0\udc80");
+      assert.equal(decode([0xe0, 0x80, 0x80]), "\udce0\udc80\udc80");
+    });
+
+    it("gives each byte of an encoded surrogate a stand-in", () => {
+      assert.equal(decode([0xed, 0xa0, 0x80]), "\udced\udca0\udc80");
+    });
+
+    it("gives each byte of a code point above U+10FFFF a stand-in", () => {
+      assert.equal(
+        decode([0xf4, 0x90, 0x80, 0x80]),
+        "\udcf4\udc90\udc80\udc80",
+      );
+    });
+
+    it("keeps a byte order mark", () => {
+      assert.equal(decode([0xef, 0xbb, 0xbf, 0xff]), "\ufeff\udcff");
+    });
+
+    it("leaves textFromBinary() returning null for the binary", () => {
+      const binary = Bitstring.fromBytes(new Array(64).fill(0xff));
+
+      assert.equal(RegexEngine.textWithStandIns(binary), "\udcff".repeat(64));
+      assert.isNull(RegexEngine.textFromBinary(binary, true));
     });
   });
 });

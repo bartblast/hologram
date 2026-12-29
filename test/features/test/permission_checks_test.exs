@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.PermissionChecksTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.Auth
   alias Hologram.DB
@@ -12,11 +11,6 @@ defmodule HologramFeatureTests.PermissionChecksTest do
   # and these assert that the CLIENT answers the same - from the rules its build carries and the
   # grant rows its pot holds. Nothing here reloads: a grant is written from the test process, the
   # stream delivers the row, and the gated UI follows.
-  #
-  # Other tables reference the user table, so every table truncates with it.
-  setup do
-    truncate_every_entity_table()
-  end
 
   defp create_document(title) do
     %{public: true, title: title}

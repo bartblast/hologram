@@ -71,6 +71,16 @@ export default class AwaitedReplies {
     return list.some((entry) => entry.isFromLeaving);
   }
 
+  // Whether beforeunload fired recently, so that a request that fails now is taken to have failed
+  // because the visitor is leaving the document: Firefox fails the requests right after
+  // beforeunload.
+  static hasRecentBeforeunload() {
+    return (
+      $.beforeunloadAt !== null &&
+      performance.now() - $.beforeunloadAt <= $.#RECENT_FAILURE_AGE
+    );
+  }
+
   // Whether the list is one of this document's, so that the replies can still come here, but for
   // the commands whose request failed. One read back from storage isn't, unless a restore took it.
   static isLive(list) {
@@ -100,13 +110,8 @@ export default class AwaitedReplies {
   // document comes back from the browser's back/forward cache before that beforeunload (see
   // markFailuresOfLeaving).
   static markFailed(entry) {
-    const now = performance.now();
-
-    entry.failedAt = now;
-
-    entry.isFromLeaving =
-      $.beforeunloadAt !== null &&
-      now - $.beforeunloadAt <= $.#RECENT_FAILURE_AGE;
+    entry.failedAt = performance.now();
+    entry.isFromLeaving = $.hasRecentBeforeunload();
   }
 
   // Notes that leaving the document is taken to have failed the commands, of any page, that failed
