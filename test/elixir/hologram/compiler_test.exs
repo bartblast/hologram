@@ -1803,14 +1803,18 @@ defmodule Hologram.CompilerTest do
       setup_bundle_inputs_test("build_bundle_inputs_2")
     end
 
-    test "adds the digests of Hologram's modules to the inputs that need no module", %{
-      module_info_plt: module_info_plt,
-      opts: opts
-    } do
+    test "adds the digests of Hologram's modules and the server-only Erlang functions to the inputs that need no module",
+         %{
+           module_info_plt: module_info_plt,
+           opts: opts
+         } do
       bundle_inputs = build_bundle_inputs(module_info_plt, opts)
 
-      assert Map.delete(bundle_inputs, :hologram_modules) == build_bundle_inputs(opts)
+      assert Map.drop(bundle_inputs, [:hologram_modules, :server_only_erlang_functions]) ==
+               build_bundle_inputs(opts)
+
       assert bundle_inputs.hologram_modules != []
+      assert bundle_inputs.server_only_erlang_functions != []
     end
 
     test "leaves out the :hologram app's modules compiled from outside Hologram's lib dir", %{
@@ -1846,6 +1850,18 @@ defmodule Hologram.CompilerTest do
       assert Enum.all?(hologram_modules, fn {module, _digest} ->
                module in hologram_app_modules
              end)
+    end
+
+    test "lists the Erlang functions that only the server can run, sorted", %{
+      module_info_plt: module_info_plt,
+      opts: opts
+    } do
+      %{server_only_erlang_functions: functions} = build_bundle_inputs(module_info_plt, opts)
+
+      assert {:gen_tcp, :connect, 3} in functions
+      refute {:ssl, :format_error, 1} in functions
+      refute Enum.any?(functions, fn {module, _name, _arity} -> Reflection.alias?(module) end)
+      assert functions == Enum.sort(functions)
     end
   end
 

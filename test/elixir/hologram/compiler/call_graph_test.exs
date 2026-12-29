@@ -7666,6 +7666,22 @@ defmodule Hologram.Compiler.CallGraphTest do
                MapSet.new([:module_1, :module_2, :module_3, :module_4, :module_7])
     end
 
+    # As when only client code calls a function of an Ecto repo.
+    test "includes the callers of a given module the graph has only a called function of" do
+      {call_graph, _built_modules} =
+        []
+        |> reach_modules_with_server_calls([{Postgrex, :query, 4}])
+        |> Map.merge(reach_driver_modules())
+        |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+      refute Postgrex in modules(call_graph)
+
+      reaching_modules = list_modules_reaching(call_graph, [Postgrex])
+
+      assert ReachTest.Page in reaching_modules
+      refute ReachTest.Caller in reaching_modules
+    end
+
     test "given no module, returns the empty set", %{empty_call_graph: call_graph} do
       assert list_modules_reaching(call_graph, []) == MapSet.new()
     end

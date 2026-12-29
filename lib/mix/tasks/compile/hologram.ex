@@ -495,8 +495,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       Tracer.forget(compiled_records)
 
       # Everything a bundle depends on besides its modules. Kept bundles built with other inputs
-      # (another Hologram build, another esbuild, another PCRE2, a setting changed) are forgotten
-      # before anything reads them, so every page and the runtime are built again (see
+      # (another Hologram build, another esbuild, another PCRE2, a setting changed, an Erlang package
+      # whose functions only the server can run added or removed) are forgotten before anything reads
+      # them, so every page and the runtime are built again (see
       # Hologram.Compiler.Cache.forget_bundles/0).
       bundle_inputs = Compiler.build_bundle_inputs(new_module_info_plt, opts)
       cache = keep_bundle_inputs(cache, bundle_inputs)

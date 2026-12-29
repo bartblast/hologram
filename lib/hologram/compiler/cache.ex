@@ -506,7 +506,8 @@ defmodule Hologram.Compiler.Cache do
   @doc """
   Keeps what every bundle depends on besides the modules it carries, as
   `Hologram.Compiler.build_bundle_inputs/2` computes it: the Hologram code and JavaScript, the
-  esbuild and PCRE2 versions and the client stack traces setting the kept bundles were built with.
+  esbuild and PCRE2 versions, the client stack traces setting and the Erlang functions that only the
+  server can run, as the kept bundles were built with.
   The next compile keeps its bundles only while its own inputs are equal to these.
   """
   @spec put_bundle_inputs(map) :: :ok

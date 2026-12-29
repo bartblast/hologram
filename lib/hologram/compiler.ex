@@ -28,6 +28,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Compiler.Normalizer
   alias Hologram.Compiler.QueryChains
   alias Hologram.Compiler.QueryExtractor
+  alias Hologram.Compiler.ServerOnlyFunctions
   alias Hologram.Compiler.Transformer
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.DB.Codec
@@ -450,11 +451,14 @@ defmodule Hologram.Compiler do
 
   @doc """
   Returns what every bundle depends on besides the modules it carries: the inputs that need no
-  module (see `build_bundle_inputs/1`) and the digests of Hologram's own modules, the ones compiled
+  module (see `build_bundle_inputs/1`), the digests of Hologram's own modules, the ones compiled
   from its lib dir, from the given module info PLT (they decide what JavaScript a module is compiled
-  to). Two compiles whose inputs are equal make the same bundle from the same modules; the compile
-  task rebuilds every bundle when the inputs differ from the ones its kept bundles were built with
-  (see `Hologram.Compiler.Cache.forget_bundles/0`).
+  to), and the functions of Erlang modules that only the server can run (a call to one is compiled to
+  an error, and no digest of a module tells when they change, like when `:cowboy` is no longer
+  installed). An Ecto repo's are not among them: they change with an edit of the repo, which rebuilds
+  the bundles that call it. Two compiles whose inputs are equal make the same bundle from the same
+  modules; the compile task rebuilds every bundle when the inputs differ from the ones its kept bundles
+  were built with (see `Hologram.Compiler.Cache.forget_bundles/0`).
   """
   @spec build_bundle_inputs(PLT.t(), T.opts()) :: %{
           client_stacktraces?: boolean,
@@ -462,12 +466,16 @@ defmodule Hologram.Compiler do
           esbuild_version: String.t(),
           hologram_modules: [{module, integer}],
           js_sources: [{String.t(), integer, non_neg_integer}],
-          pcre2: String.t()
+          pcre2: String.t(),
+          server_only_erlang_functions: [mfa]
         }
   def build_bundle_inputs(module_info_plt, opts) do
     opts
     |> build_bundle_inputs()
-    |> Map.put(:hologram_modules, list_hologram_module_digests(module_info_plt))
+    |> Map.merge(%{
+      hologram_modules: list_hologram_module_digests(module_info_plt),
+      server_only_erlang_functions: ServerOnlyFunctions.list_erlang_mfas()
+    })
   end
 
   @doc """

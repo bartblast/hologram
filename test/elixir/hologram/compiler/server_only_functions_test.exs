@@ -112,6 +112,19 @@ defmodule Hologram.Compiler.ServerOnlyFunctionsTest do
     end
   end
 
+  test "list_erlang_mfas/0" do
+    mfas = list_erlang_mfas()
+
+    modules =
+      mfas
+      |> Enum.map(fn {module, _function, _arity} -> module end)
+      |> Enum.uniq()
+
+    assert modules == [:gen_sctp, :gen_tcp, :gen_udp, :socket, :ssl]
+    assert {:gen_tcp, :connect, 3} in mfas
+    assert mfas == Enum.sort(mfas)
+  end
+
   describe "list_module_functions/3" do
     test "Erlang module" do
       assert list_module_functions(:gen_sctp, [open: 0, error_string: 1, module_info: 0], []) ==

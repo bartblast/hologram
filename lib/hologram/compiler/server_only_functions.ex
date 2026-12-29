@@ -103,8 +103,8 @@ defmodule Hologram.Compiler.ServerOnlyFunctions do
   among them.
 
   The functions of an Elixir module come from its PLT entry, so there are none when the PLT is nil or the
-  module has no entry, and the ones of an Erlang module come from its exports. A module that isn't
-  installed has none.
+  module has no entry, and the ones of an Erlang module come from its exports (see `list_erlang_mfas/0`).
+  A module that isn't installed has none.
   """
   @spec list(PLT.t() | nil) :: MapSet.t(mfa)
   def list(module_info_plt) do
@@ -113,13 +113,22 @@ defmodule Hologram.Compiler.ServerOnlyFunctions do
           {function, arity} <- recorded_functions(module, module_info_plt),
           do: {module, function, arity}
 
-    erlang_mfas =
+    MapSet.new(elixir_mfas ++ list_erlang_mfas())
+  end
+
+  @doc """
+  Returns the functions of the listed Erlang modules that only the server can run, sorted. They come from
+  the exports of the modules, so a module that isn't installed has none.
+  """
+  @spec list_erlang_mfas() :: [mfa]
+  def list_erlang_mfas do
+    mfas =
       for module <- @erlang_modules,
           Code.ensure_loaded?(module),
           {function, arity} <- list_module_functions(module, module.module_info(:exports), []),
           do: {module, function, arity}
 
-    MapSet.new(elixir_mfas ++ erlang_mfas)
+    Enum.sort(mfas)
   end
 
   @doc """
