@@ -762,7 +762,7 @@ defmodule Hologram.Realtime.SSE do
       # a session that hasn't registered yet, which would crash once the database is gone. So the stream
       # ends only after its session.
       {:close, :lease_ended} ->
-        if is_pid(sync_session), do: stop_sync_session_and_wait(sync_session)
+        stop_sync_session_and_wait(sync_session)
 
         {:halt, conn}
 
@@ -2370,9 +2370,16 @@ defmodule Hologram.Realtime.SSE do
         streaming_conn
 
       {conn, sync_session} ->
-        maybe_send_removed_while_opening(removed_keys)
+        # The pump would handle what came before the close first, and that can need the database.
+        if leased_instance != nil and lease_over?(leased_instance) do
+          stop_sync_session_and_wait(sync_session)
 
-        message_pump(conn, session_id, user_id, [{:sync_session, sync_session} | opts])
+          conn
+        else
+          maybe_send_removed_while_opening(removed_keys)
+
+          message_pump(conn, session_id, user_id, [{:sync_session, sync_session} | opts])
+        end
     end
   end
 
@@ -2544,7 +2551,7 @@ defmodule Hologram.Realtime.SSE do
   end
 
   # Only for a stream that ends: what the session sends until it stops is left in the mailbox.
-  defp stop_sync_session_and_wait(session) do
+  defp stop_sync_session_and_wait(session) when is_pid(session) do
     ref = Process.monitor(session)
     stop_sync_session(session)
 
@@ -2556,6 +2563,9 @@ defmodule Hologram.Realtime.SSE do
 
     :ok
   end
+
+  # The stream has no session, or holds one back.
+  defp stop_sync_session_and_wait(_no_session), do: :ok
 
   # A stream of a database leased to a test ends with the lease, whether or not it syncs. Nothing is
   # subscribed to anywhere but in a test run.
