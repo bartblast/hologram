@@ -1,5 +1,5 @@
 defmodule Hologram.Conformance.ERTS.MapSuiteTest do
-  use Hologram.Test.StdlibCase, async: false
+  use Hologram.Test.StdlibCase, async: false, ci_job: :slow
 
   test "map_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "map_SUITE"}, tmp_dir,
