@@ -68,8 +68,10 @@ export function isFoundByServer(
 // PCRE2 looks for the character only after the first byte of a match when it knows that
 // one, see putNeededCharacter().
 //
-// An anchored run tries only one start, so in a long text the search for the
-// character could take longer than the match. PCRE2 has the same limit.
+// In a long text the search for the character could take longer than the match, so PCRE2
+// skips it when at least 5,000 bytes are left in an anchored run, and 5,000,000 in any
+// other. The second limit counts only when the match limit can end the run. Without that
+// a pattern like \w+@ could take hours.
 //
 // hasLimit tells whether a match limit is given. The short needed character, which PCRE2
 // doesn't look for, counts only without one and in a text too short to reach the default
@@ -80,10 +82,15 @@ export function neededCharacterPosition(
   position,
   {hasLimit, isAnchored, isUnicode},
 ) {
-  if (isAnchored && subject.length - position >= 5000) return Infinity;
-
   const {neededAfterStart, neededCharacter, riskyLength, shortNeededCharacter} =
     settings;
+
+  let byteLimit = Infinity;
+
+  if (isAnchored) byteLimit = 5000;
+  else if (hasLimit || riskyLength !== undefined) byteLimit = 5000000;
+
+  if (subject.length - position >= byteLimit) return Infinity;
 
   const isShort = !hasLimit && subject.length < riskyLength;
 
@@ -101,7 +108,7 @@ export function neededCharacterPosition(
 
     // The bytes are counted only here, since that takes longer than the search
     if (match === null) {
-      return isAnchored && hasBytes(subject, position, 5000, isUnicode)
+      return hasBytes(subject, position, byteLimit, isUnicode)
         ? Infinity
         : null;
     }

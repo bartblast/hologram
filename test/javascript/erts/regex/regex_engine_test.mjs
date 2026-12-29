@@ -1711,6 +1711,45 @@ describe("RegexEngine", () => {
         assert.isNull(match("^(?:é|é)+b", "é".repeat(2_500)));
       });
 
+      it("doesn't look for the needed character in 5,000,000 bytes when a match limit counts", () => {
+        const match = (pattern, subject, opts = {}, runOpts = {}) =>
+          RegexEngine.match(RegexCompiler.compile(pattern, opts), subject, {
+            reportErrors: true,
+            ...runOpts,
+          });
+
+        const limit = {matchLimit: 1_000};
+        const limitError = {limitError: "match_limit"};
+        const start = "a".repeat(30);
+        const unicode = {unicode: true};
+
+        assert.isNull(
+          match("(?:a|a){30}b", start + "x".repeat(4_999_969), {}, limit),
+        );
+
+        assert.deepEqual(
+          match("(?:a|a){30}b", start + "x".repeat(4_999_970), {}, limit),
+          limitError,
+        );
+
+        assert.isNull(
+          match("(?:a|a){30}b", start + "é".repeat(2_499_984), unicode, limit),
+        );
+
+        assert.deepEqual(
+          match("(?:a|a){30}b", start + "é".repeat(2_499_985), unicode, limit),
+          limitError,
+        );
+
+        assert.deepEqual(
+          match("\\w+b", "a".repeat(5_000_000), {}, limit),
+          limitError,
+        );
+
+        // Without a limit it would take too long
+        assert.isNull(match("\\w+b", "a".repeat(5_000_000)));
+      });
+
       it("leaves out the bytes before a start inside a character when it counts the ones left", () => {
         const compiled = RegexCompiler.compile("\\C(?:a+)+b\\C", {
           unicode: true,
