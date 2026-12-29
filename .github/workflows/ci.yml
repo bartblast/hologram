@@ -276,9 +276,9 @@ jobs:
       #
       # --partitions deals out whole files, so it can't split the module itself. Every tier
       # splits it by tag instead, into the kept compile state tests (tagged :kept_compile_state)
-      # and the rest. Each part pays for its own setup_all compile. A part takes about 6 to 14
-      # minutes: the kept compile state tests 6 to 10 and the other tests 12 to 14, with Windows
-      # the slowest tier for both.
+      # with the data layer tests (tagged :data_layer), and the rest. Each part pays for
+      # its own setup_all compile. A part takes about 6 to 14 minutes: the kept compile state
+      # tests 6 to 10 and the other tests 12 to 14, with Windows the slowest tier for both.
       #
       # A part's time follows the number of full builds its tests make, not the number of tests.
       # When a part becomes much slower than the other jobs of a run, first look for tests that
@@ -286,11 +286,13 @@ jobs:
       # @ignored_modules could leave out. A test on the fake app starts from
       # restore_initial_build/1 when it can.
       # Only then add a part, since every job takes a slot of the 40-job limit: tag another big
-      # describe (for example "data layer") and run it as a third part on that tier. The other
-      # tests part is the one that grows.
+      # describe (for example "incremental builds after source edits") and run it as a third part
+      # on that tier. The other tests part is the one that grows.
       #
       # Every tier must list both parts: a missing one runs its tests in no job and nothing
-      # fails. The other tests part excludes the tag, so a new describe lands there.
+      # fails. The other tests part excludes the tags of the first part, so a new describe lands
+      # there. A tag has to be in both filters: a test whose tag is only in the exclude runs in
+      # no job, and one whose tag is only in the --only filter runs in both.
       #
       # The module's file is named in the test step rather than selected with
       # --only compile_task: selecting by tag makes ExUnit load every test file of the suite
@@ -303,43 +305,43 @@ jobs:
           - os: ubuntu-latest
             elixir: "1.19.7"
             otp: "28.5"
-            part: kept compile state
-            filter: "--only kept_compile_state"
+            part: kept compile state and data layer
+            filter: "--only kept_compile_state --only data_layer"
           - os: ubuntu-latest
             elixir: "1.19.7"
             otp: "28.5"
             part: other tests
-            filter: "--exclude kept_compile_state"
+            filter: "--exclude kept_compile_state --exclude data_layer"
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "28.5"
-            part: kept compile state
-            filter: "--only kept_compile_state"
+            part: kept compile state and data layer
+            filter: "--only kept_compile_state --only data_layer"
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "28.5"
             part: other tests
-            filter: "--exclude kept_compile_state"
+            filter: "--exclude kept_compile_state --exclude data_layer"
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "29.2"
-            part: kept compile state
-            filter: "--only kept_compile_state"
+            part: kept compile state and data layer
+            filter: "--only kept_compile_state --only data_layer"
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "29.2"
             part: other tests
-            filter: "--exclude kept_compile_state"
+            filter: "--exclude kept_compile_state --exclude data_layer"
           - os: windows-2022
             elixir: "1.20.5"
             otp: "29.2"
-            part: kept compile state
-            filter: "--only kept_compile_state"
+            part: kept compile state and data layer
+            filter: "--only kept_compile_state --only data_layer"
           - os: windows-2022
             elixir: "1.20.5"
             otp: "29.2"
             part: other tests
-            filter: "--exclude kept_compile_state"
+            filter: "--exclude kept_compile_state --exclude data_layer"
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir

@@ -3934,6 +3934,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   describe "data layer" do
+    # CI runs these tests in a job apart from most of the module's other tests (see
+    # lib_compile_task_tests in .github/workflows/ci.yml).
+    @describetag :data_layer
+
     test "an edit of a module no page reaches writes neither data layer dump", %{opts: opts} do
       run(opts)
       fake_edit(@unreached_module)
@@ -5648,7 +5652,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   describe "kept compile state" do
-    # CI runs these tests in a job apart from the module's other tests (see
+    # CI runs these tests in a job apart from most of the module's other tests (see
     # lib_compile_task_tests in .github/workflows/ci.yml).
     @describetag :kept_compile_state
 
