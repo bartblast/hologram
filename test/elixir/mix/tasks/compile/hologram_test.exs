@@ -107,6 +107,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   @build_dir Path.join(@test_dir, "build")
   @build_lib_dir Path.join(@test_dir, "build_lib")
+  @incremental_snapshot_dir Path.join(@test_dir, "incremental_snapshot")
   @legacy_bundles_dir Path.join([@test_dir, "app_static", "hologram"])
   @snapshot_build_dir Path.join(@test_dir, "snapshot_build")
   @snapshot_static_dir Path.join(@test_dir, "snapshot_static")
@@ -2294,6 +2295,54 @@ defmodule Mix.Tasks.Compile.HologramTest do
     record
   end
 
+  # Leaves the build dir and the static dir as a build from scratch of the unedited fake app left them,
+  # with nothing in memory, and returns the record of that build. The first call makes the build and
+  # keeps it for the others. The next compile starts like in a new VM: it keeps no IR and lists what a
+  # page holds only for the pages it builds. A test about a running VM compiles once more before its
+  # first edit, and one that ends with assert_equals_scratch/2, which checks the kept IR, starts from
+  # build_from_scratch/1 instead.
+  defp restore_initial_build(opts) do
+    snapshot_build_dir = Path.join(@incremental_snapshot_dir, "build")
+    snapshot_static_dir = Path.join(@incremental_snapshot_dir, "static")
+    record_path = Path.join(@incremental_snapshot_dir, "record")
+
+    inputs = %{
+      beam_digests: incremental_beam_digests(),
+      component_modules: opts[:component_modules],
+      page_modules: opts[:page_modules]
+    }
+
+    if !File.exists?(record_path) do
+      record = build_from_scratch(opts)
+
+      clean_dir(@incremental_snapshot_dir)
+      File.cp_r!(opts[:build_dir], snapshot_build_dir)
+      File.cp_r!(opts[:static_dir], snapshot_static_dir)
+
+      # Written last, since the file is what says that there is a snapshot.
+      File.write!(record_path, :erlang.term_to_binary({inputs, record}))
+    end
+
+    {snapshot_inputs, record} =
+      record_path
+      |> File.read!()
+      |> :erlang.binary_to_term()
+
+    # The build is the one of the unedited sources and of the describe's own opts.
+    assert inputs == snapshot_inputs
+
+    clean_dir(opts[:build_dir])
+    File.cp_r!(snapshot_build_dir, opts[:build_dir])
+    clean_dir(opts[:static_dir])
+    File.cp_r!(snapshot_static_dir, opts[:static_dir])
+
+    # With it in place, the next run would return :noop in the test that made the snapshot.
+    File.rm!(@compile_inputs_path)
+    Cache.reset()
+
+    record
+  end
+
   # Has the compiles build the fake app's pages, as they are now, and three fixture pages an app-wide
   # change can move: the call gate, the held types and a module compiled from its BEAM file. They are
   # there for an edit to rebuild wrongly. A test that adds a page to the fake app calls this again.
@@ -2853,15 +2902,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
       end)
       |> Enum.unzip()
 
-    changed_bundles =
-      impl_codes
-      |> Enum.zip(records)
-      |> Enum.map(fn {impl_code, record} ->
-        edit_waiting_protocol_impl(impl_code)
-        list_changed_bundles(record, build_from_scratch(opts))
-      end)
+    [edited_record, restored_record] = records
+    assert list_changed_bundles(restored_record, initial_record) == []
 
-    assert changed_bundles == [[], []]
+    edit_waiting_protocol_impl(edited_impl_text_code)
+    assert list_changed_bundles(edited_record, build_from_scratch(opts)) == []
 
     Enum.each(records, fn %{built: {_built_count, built_entries}} ->
       assert IncrementalBuild.WaitingPage in built_entries
@@ -2955,6 +3000,19 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   defp incremental_beam_path(module), do: Path.join(@incremental_ebin_dir, "#{module}.beam")
 
+  defp incremental_beam_digests do
+    @incremental_ebin_dir
+    |> File.ls!()
+    |> Map.new(fn file_name ->
+      content =
+        @incremental_ebin_dir
+        |> Path.join(file_name)
+        |> File.read!()
+
+      {file_name, :erlang.md5(content)}
+    end)
+  end
+
   # Mix rewrites the manifest with every compile of the app's modules. While it stays as it was, the
   # first compile in a new VM finds nothing changed.
   defp write_incremental_manifest do
@@ -3042,7 +3100,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # Asserts that the incremental build of the current sources has what a build from scratch of them has,
   # and nothing it doesn't.
   defp assert_equals_scratch(record, opts) do
-    differences = list_differences(:running_vm, record, build_from_scratch(opts))
+    assert_equals_scratch_record(record, build_from_scratch(opts))
+  end
+
+  # Same, with the build from scratch of the current sources made already.
+  defp assert_equals_scratch_record(record, scratch_record) do
+    differences = list_differences(:running_vm, record, scratch_record)
     assert Enum.reject(differences, fn {_name, items} -> items == [] end) == []
   end
 
@@ -3878,6 +3941,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   describe "data layer" do
+    # CI runs these tests in a job apart from most of the module's other tests (see
+    # lib_compile_task_tests in .github/workflows/ci.yml).
+    @describetag :data_layer
+
     test "an edit of a module no page reaches writes neither data layer dump", %{opts: opts} do
       run(opts)
       fake_edit(@unreached_module)
@@ -5592,7 +5659,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   describe "kept compile state" do
-    # CI runs these tests in a job apart from the module's other tests (see
+    # CI runs these tests in a job apart from most of the module's other tests (see
     # lib_compile_task_tests in .github/workflows/ci.yml).
     @describetag :kept_compile_state
 
@@ -11204,7 +11271,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "raise for an edited module without debug info, naming it", %{opts: opts} do
-      build_from_scratch(opts)
+      restore_initial_build(opts)
+      assert run(opts) == :ok
 
       Code.put_compiler_option(:debug_info, false)
       edit_incremental_source(IncrementalBuild.SplitHelper, split_helper_source("edited split"))
@@ -11258,7 +11326,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       asker = IncrementalBuild.OperationAsker
       expected_error = ~r/unknown operation :nope in #{inspect(asker)}\.ask\/1/
 
-      build_from_scratch(opts)
+      restore_initial_build(opts)
+      assert run(opts) == :ok
 
       edit_incremental_source(asker, operation_asker_source(:nope))
       assert_raise Hologram.CompileError, expected_error, fn -> run(opts) end
@@ -11280,6 +11349,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "raise for an operation nothing declares in a module only server code calls", %{
       opts: opts
     } do
+      restore_initial_build(opts)
+
       asker = IncrementalBuild.OperationAsker
       expected_error = ~r/unknown operation :nope in #{inspect(asker)}\.ask\/1/
 
@@ -11292,7 +11363,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       end
       """)
 
-      build_from_scratch(opts)
+      assert run(opts) == :ok
 
       edit_incremental_source(asker, operation_asker_source(:nope))
       assert_raise Hologram.CompileError, expected_error, fn -> run(opts) end
@@ -11302,6 +11373,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     @tag timeout: 600_000
     test "raise for an operation nothing declares in a module an edit left unused", %{opts: opts} do
+      restore_initial_build(opts)
+
       asker = IncrementalBuild.OperationAsker
       edit_incremental_source(asker, operation_asker_source(:read))
 
@@ -11310,7 +11383,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
         page_source("Page1", "{IncrementalBuild.OperationAsker.ask(nil)}")
       )
 
-      build_from_scratch(opts)
+      {_built_count, built_entries} = build_incrementally(opts).built
+      assert IncrementalBuild.Page1 in built_entries
 
       edit_incremental_source(
         IncrementalBuild.Page1,
@@ -11327,7 +11401,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "judge the operations of the edited modules alone", %{opts: opts} do
-      build_from_scratch(opts)
+      restore_initial_build(opts)
+      assert run(opts) == :ok
 
       edit_incremental_source(IncrementalBuild.SplitHelper, split_helper_source("edited split"))
 
@@ -11353,6 +11428,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     # The digest is taken of the debug info, so without it an edit is in no module digests diff.
     @tag timeout: 600_000
     test "raise for an edit that adds the first ask to a module without debug info", %{opts: opts} do
+      restore_initial_build(opts)
+
       asker = IncrementalBuild.OperationAsker
 
       asking_nothing_source = """
@@ -11363,7 +11440,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       Code.put_compiler_option(:debug_info, false)
       edit_incremental_source(asker, asking_nothing_source)
-      build_from_scratch(opts)
+      assert run(opts) == :ok
 
       expected_error = ~r/IncrementalBuild\.OperationAsker has no debug info/
 
@@ -11390,7 +11467,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "rebuild once the pages reaching an edited module compiled from its BEAM file", %{
       opts: opts
     } do
-      build_from_scratch(opts)
+      restore_initial_build(opts)
+      assert run(opts) == :ok
 
       assert split_helper_compiled?()
       refute page_bundle_js(IncrementalBuild.Page1) =~ "edited split"
@@ -11463,12 +11541,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
     @tag timeout: 600_000
     test "put what an added broadcast caller compiled from its BEAM file references in the runtime",
          %{opts: opts} do
+      restore_initial_build(opts)
+
       delete_incremental_beam(IncrementalBuild.Broadcaster)
       write_incremental_manifest()
-      initial_record = build_from_scratch(opts)
+      initial_record = build_incrementally(opts)
 
       component_mfa = {IncrementalBuild.BroadcastComponent, :template, 0}
       refute component_mfa in initial_record.mfas_by_bundle.runtime
+
+      # Left over, it would keep the compile below from taking the module as an added one.
+      refute PLT.member?(cache_state().erlang_info_plt, IncrementalBuild.Broadcaster)
+      refute IncrementalBuild.Broadcaster in initial_record.graph.modules
 
       edit_incremental_source(IncrementalBuild.Broadcaster, broadcaster_source())
       record = build_incrementally(opts)
@@ -11485,13 +11569,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
     @tag timeout: 600_000
     test "put what a module compiled from its BEAM file references in the runtime once it's edited to broadcast",
          %{opts: opts} do
+      restore_initial_build(opts)
+
       edit_incremental_source(IncrementalBuild.Broadcaster, """
       defmodule Hologram.Test.IncrementalBuild.Broadcaster do
         def notify, do: :ok
       end
       """)
 
-      initial_record = build_from_scratch(opts)
+      initial_record = build_incrementally(opts)
 
       component_mfa = {IncrementalBuild.BroadcastComponent, :template, 0}
       refute component_mfa in initial_record.mfas_by_bundle.runtime
@@ -11512,7 +11598,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     @tag timeout: 600_000
     test "have the bundles of a build from scratch after a module compiled from its BEAM file is restored",
          %{opts: opts} do
-      build_from_scratch(opts)
+      initial_record = build_from_scratch(opts)
 
       delete_incremental_beam(IncrementalBuild.SplitHelper)
       write_incremental_manifest()
@@ -11526,7 +11612,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       built_bundles = [{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}]
       assert record.built == expected_built(built_bundles)
 
-      assert_equals_scratch(record, opts)
+      assert_equals_scratch_record(record, initial_record)
     end
 
     # The functions its waiting callback is passed to are in the runtime and in chunks too, which get
@@ -11573,12 +11659,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
     @tag timeout: 600_000
     test "have the app versions of a build from scratch after the only call to another app is added or removed",
          %{opts: opts} do
+      initial_record = restore_initial_build(opts)
+
       app = :hologram_incremental_build_dep
       app_spec = [modules: [:hologram_incremental_build_dep], vsn: ~c"1.2.3"]
       :ok = :application.load({:application, app, app_spec})
       on_exit(fn -> :application.unload(app) end)
 
-      initial_record = build_from_scratch(opts)
+      assert run(opts) == :ok
       refute app in list_versioned_apps(initial_record)
 
       edit_incremental_source(IncrementalBuild.SplitHelper, """
@@ -11838,7 +11926,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       write_waiting_sources("IncrementalBuild.WaitingProtocol.text(params.value, params.task)")
       opts = put_incremental_pages(opts)
 
-      build_from_scratch(opts)
+      initial_record = build_from_scratch(opts)
 
       # The second edit changes the body of an implementation that keeps waiting.
       impl_codes = ["Task.await(task)", "{:edited, Task.await(task)}", "{:plain, task}"]
@@ -11862,13 +11950,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       changed_bundles =
         impl_codes
+        |> Enum.drop(-1)
         |> Enum.zip(records)
         |> Enum.map(fn {impl_code, record} ->
           edit_waiting_protocol_impl(impl_code)
           list_changed_bundles(record, build_from_scratch(opts))
         end)
 
-      assert changed_bundles == [[], [], []]
+      assert changed_bundles == [[], []]
+
+      # The last edit undoes the first.
+      restored_record = List.last(records)
+      assert list_changed_bundles(restored_record, initial_record) == []
     end
 
     @tag timeout: 600_000
@@ -11885,28 +11978,22 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert protocol_mfa in initial_record.mfas_by_bundle.runtime
       refute protocol_mfa in initial_record.mfas_by_bundle[page]
 
-      impl_codes = ["value.(:text)", "{value}"]
+      edit_pausing_protocol_impl("value.(:text)")
+      edited_record = build_incrementally(opts)
 
-      records =
-        Enum.map(impl_codes, fn impl_code ->
-          edit_pausing_protocol_impl(impl_code)
-          build_incrementally(opts)
-        end)
+      edit_pausing_protocol_impl("{value}")
+      restored_record = build_incrementally(opts)
+      assert list_changed_bundles(restored_record, initial_record) == []
 
-      changed_bundles =
-        impl_codes
-        |> Enum.zip(records)
-        |> Enum.map(fn {impl_code, record} ->
-          edit_pausing_protocol_impl(impl_code)
-          list_changed_bundles(record, build_from_scratch(opts))
-        end)
-
-      assert changed_bundles == [[], []]
+      edit_pausing_protocol_impl("value.(:text)")
+      assert list_changed_bundles(edited_record, build_from_scratch(opts)) == []
     end
 
     @tag timeout: 600_000
     test "have the bundles of a build from scratch after waiting code's direct callee starts waiting for a task",
          %{opts: opts} do
+      restore_initial_build(opts)
+
       write_waiting_sources(
         "{Task.await(params.task), IncrementalBuild.WaitingProtocol.text(params.value, params.task)}"
       )
@@ -11921,7 +12008,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         )
       )
 
-      initial_record = build_from_scratch(opts)
+      initial_record = build_incrementally(opts)
       protocol_mfa = {IncrementalBuild.WaitingProtocol, :text, 2}
       page = {:page, IncrementalBuild.WaitingPage}
 
