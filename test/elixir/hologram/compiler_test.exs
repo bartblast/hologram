@@ -8873,14 +8873,14 @@ defmodule Hologram.CompilerTest do
                ~s'import RegexCompiler from "#{@js_dir}/erts/regex/regex_compiler.mjs";'
              )
 
-      assert String.contains?(
-               result,
-               """
-               RegexCompiler.provideDeps({Bitstring, ERTS, Type});
-               RegexCompiler.providePropertyNames(#{RegexUnicode.names_literal()});
-               ERTS.regexCompiler = RegexCompiler;
-               """
-             )
+      expected_defs =
+        normalize_newlines("""
+        RegexCompiler.provideDeps({Bitstring, ERTS, Type});
+        RegexCompiler.providePropertyNames(#{RegexUnicode.names_literal()});
+        ERTS.regexCompiler = RegexCompiler;
+        """)
+
+      assert String.contains?(result, expected_defs)
 
       refute String.contains?(result, "RegexEngine")
     end
