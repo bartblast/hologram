@@ -1730,6 +1730,15 @@ describe("RegexEngine", () => {
         assert.deepEqual(match(4_999), {limitError: "match_limit"});
       });
 
+      it("stops a risky pattern on an empty text", () => {
+        const compiled = compileNative("(?:a?|b?){24}(?!)");
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "", {reportErrors: true}),
+          {limitError: "match_limit"},
+        );
+      }).timeout(30_000);
+
       it("takes the native engine at any length without a risky length", () => {
         const compiled = compileNative("(a|b)*c");
         assert.isUndefined(compiled.startOptionSettings.riskyLength);

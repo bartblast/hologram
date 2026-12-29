@@ -808,9 +808,10 @@ function shareStart(items1, items2) {
   return false;
 }
 
-// Bisects between a length that isn't risky and one that is.
+// Bisects between a length that isn't risky and one that is. It starts below 0, since even an empty
+// text can be risky.
 function shortestRiskyLength(cost) {
-  let safeLength = 0;
+  let safeLength = -1;
   let riskyLength = MAX_LENGTH;
 
   while (riskyLength - safeLength > 1) {

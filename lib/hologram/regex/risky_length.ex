@@ -118,7 +118,8 @@ defmodule Hologram.Regex.RiskyLength do
     cost = cost(pattern, %{after_choice?: false, next: [], one_stop?: false, tail?: true})
 
     if risky?(cost, @max_length) do
-      length = shortest_risky_length(cost, 0, @max_length)
+      # It starts below 0, since even an empty text can be risky
+      length = shortest_risky_length(cost, -1, @max_length)
 
       {:concatenation, [{:start_option, "riskyLength", length} | CrlfStarts.list_items(ast)]}
     else

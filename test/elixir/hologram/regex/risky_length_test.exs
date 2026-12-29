@@ -57,6 +57,11 @@ defmodule Hologram.Regex.RiskyLengthTest do
       assert risky_length(".*a.*b.*c") == 180
     end
 
+    test "gives 0 when even an empty text is risky" do
+      assert risky_length("(?:a?|b?){9}(?!)") == nil
+      assert risky_length("(?:a?|b?){10}(?!)") == 0
+    end
+
     test "leaves out a length above 500,000" do
       assert risky_length("a*b") == nil
       assert risky_length("a*ac") == nil
@@ -70,18 +75,18 @@ defmodule Hologram.Regex.RiskyLengthTest do
     end
 
     test "gives a short length when many rounds of a repeat can match nothing" do
-      assert risky_length("(?:a?){100}b") == 1
-      assert risky_length("(?:a{0,3}){40}b") == 1
-      assert risky_length("(?:(?:a?){10}){3}b") == 1
-      assert risky_length("(?:a?){25,}b") == 1
-      assert risky_length("(?:a?|c?){25}b") == 1
+      assert risky_length("(?:a?){100}b") == 0
+      assert risky_length("(?:a{0,3}){40}b") == 0
+      assert risky_length("(?:(?:a?){10}){3}b") == 0
+      assert risky_length("(?:a?){25,}b") == 0
+      assert risky_length("(?:a?|c?){25}b") == 0
       assert risky_length("(?:a*){25}b") == 7
       assert risky_length("(?:a*)*b") == 16
     end
 
     test "takes a round that has only an end for one that can match nothing" do
-      assert risky_length("(?m)(?:\\n?$){30}b") == 1
-      assert risky_length("(?m)(?:$|\\n){30}b") == 1
+      assert risky_length("(?m)(?:\\n?$){30}b") == 0
+      assert risky_length("(?m)(?:$|\\n){30}b") == 0
     end
 
     test "counts a repeat before a check that takes no character" do

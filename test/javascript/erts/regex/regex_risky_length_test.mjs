@@ -67,6 +67,11 @@ describe("RegexRiskyLength", () => {
       assert.equal(riskyLength(".*a.*b.*c"), 180);
     });
 
+    it("gives 0 when even an empty text is risky", () => {
+      assert.isNull(riskyLength("(?:a?|b?){9}(?!)"));
+      assert.equal(riskyLength("(?:a?|b?){10}(?!)"), 0);
+    });
+
     it("leaves out a length above 500,000", () => {
       assert.isNull(riskyLength("a*b"));
       assert.isNull(riskyLength("a*ac"));
@@ -80,18 +85,18 @@ describe("RegexRiskyLength", () => {
     });
 
     it("gives a short length when many rounds of a repeat can match nothing", () => {
-      assert.equal(riskyLength("(?:a?){100}b"), 1);
-      assert.equal(riskyLength("(?:a{0,3}){40}b"), 1);
-      assert.equal(riskyLength("(?:(?:a?){10}){3}b"), 1);
-      assert.equal(riskyLength("(?:a?){25,}b"), 1);
-      assert.equal(riskyLength("(?:a?|c?){25}b"), 1);
+      assert.equal(riskyLength("(?:a?){100}b"), 0);
+      assert.equal(riskyLength("(?:a{0,3}){40}b"), 0);
+      assert.equal(riskyLength("(?:(?:a?){10}){3}b"), 0);
+      assert.equal(riskyLength("(?:a?){25,}b"), 0);
+      assert.equal(riskyLength("(?:a?|c?){25}b"), 0);
       assert.equal(riskyLength("(?:a*){25}b"), 7);
       assert.equal(riskyLength("(?:a*)*b"), 16);
     });
 
     it("takes a round that has only an end for one that can match nothing", () => {
-      assert.equal(riskyLength("(?m)(?:\\n?$){30}b"), 1);
-      assert.equal(riskyLength("(?m)(?:$|\\n){30}b"), 1);
+      assert.equal(riskyLength("(?m)(?:\\n?$){30}b"), 0);
+      assert.equal(riskyLength("(?m)(?:$|\\n){30}b"), 0);
     });
 
     it("counts a repeat before a check that takes no character", () => {
