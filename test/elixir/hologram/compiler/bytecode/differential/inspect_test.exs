@@ -6,8 +6,30 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Query
   alias Hologram.Test.BytecodeRunner
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module5
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module6
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module7
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module8
 
   @moduletag :tmp_dir
+
+  # What printing structs calls apart from the modules of elixir_modules/0. The implementations of the
+  # fixtures are derived, and Module8 has none.
+  @struct_modules [
+    Date.Range,
+    Inspect.Date.Range,
+    Inspect.DateTime,
+    Inspect.Version,
+    Module.concat(Inspect, Module5),
+    Module.concat(Inspect, Module6),
+    Module.concat(Inspect, Module7),
+    Module5,
+    Module6,
+    Module7,
+    Module8,
+    RuntimeError,
+    Version
+  ]
 
   # These versions print a charlist in another way: they raise when the list has other items than code
   # points, also past the printable limit, or when :as_charlists gets a negative or float printable
@@ -44,7 +66,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
         ),
       other_modules:
         prepare_other_modules(
-          elixir_modules(Kernel),
+          elixir_modules(Kernel) ++ @struct_modules,
           BytecodeRunner.families(),
           CallGraph.manually_ported_elixir_mfas()
         )
@@ -176,6 +198,74 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
 
   defp ranges, do: [1..5, 1..5//2, 5..1//-1, 1..0//1, -255..255//16]
 
+  # The options that change how a regex literal is spelled or have none of their own, and options that
+  # aren't a list of known ones.
+  defp regex_options do
+    [
+      [],
+      [:caseless],
+      [:dotall, {:newline, :anycrlf}],
+      [:export],
+      [:extended],
+      [:firstline],
+      [:multiline],
+      [:ungreedy],
+      [:unicode, :ucp],
+      [:caseless, :multiline, :dotall, {:newline, :anycrlf}, :unicode, :ucp],
+      [:unicode, :ucp, :ungreedy, :extended, :firstline, :caseless],
+      [:caseless, :caseless],
+      [:anchored],
+      [:caseless, {:newline, :lf}],
+      [:dotall],
+      [:dotall, :caseless],
+      [:unicode],
+      [:ucp, :unicode],
+      [{:newline, :anycrlf}, :dotall],
+      ["caseless"],
+      [{:newline, :anycrlf, 1}],
+      ["dotall", {:newline, :anycrlf}],
+      [:caseless | :multiline]
+    ]
+  end
+
+  defp regex_sources do
+    [
+      "",
+      "foo",
+      "a/b",
+      "a\\/b",
+      "a\\\\/b",
+      "a\\\\\\/b",
+      "\\/\\/",
+      "a\\",
+      "\#{a}",
+      "\\\#{a}",
+      "\\\\\#{a}",
+      "#a",
+      "\\#a",
+      ~S'"\d+"\w\\',
+      "\0\a\b\d\e\f\n\r\t\v",
+      "\x01\x1F",
+      "é日本😀",
+      "\u00AD\u200B\u2028\uFEFF\uFFFE",
+      <<0x80::utf8, 0x9F::utf8, 0xA0::utf8, 0x10FFFF::utf8>>,
+      <<255>>,
+      <<?a, 255, ?/, 200, ?b>>,
+      <<0xE2, 0x82, ?\\, ?/>>,
+      <<0xED, 0xA0, 0x80>>
+    ]
+  end
+
+  # The compiled pattern is left out, since it holds a reference, which can't be passed to the client.
+  # The implementation doesn't read it.
+  defp regexes do
+    for {source, opts} <-
+          Enum.map(regex_sources(), &{&1, []}) ++
+            Enum.map(regex_options(), &{"a/\#{b}\n\"", &1}) do
+      struct!(Regex, opts: opts, source: source)
+    end
+  end
+
   defp scalars do
     [
       0,
@@ -198,10 +288,51 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
     ]
   end
 
-  # Maps with a __struct__ key other than ranges, which print the same on both sides only when the
-  # structs option is false, or when the key's value isn't an atom.
+  # Maps with a __struct__ key that aren't valid structs.
   defp struct_maps do
-    [%{__struct__: Foo}, %{__struct__: Foo, a: 1..2, b: "é"}, %{__struct__: 1, a: 1..2}]
+    [
+      %{__struct__: Foo},
+      %{__struct__: Foo, a: 1..2, b: "é"},
+      %{__struct__: 1, a: 1..2},
+      Map.delete(%Module8{}, :a),
+      Map.put(%Module8{}, :d, 1),
+      Map.delete(1..2, :step),
+      Map.put(~D[2026-01-02], :d, 1)
+    ]
+  end
+
+  defp structs do
+    [
+      ~D[2026-01-02],
+      ~D[-0001-01-02],
+      Date.new!(12_345, 1, 2),
+      Date.range(~D[2026-01-02], ~D[2026-02-03]),
+      Date.range(~D[2026-02-03], ~D[2026-01-02], -2),
+      ~T[01:02:03],
+      ~T[01:02:03.000400],
+      ~N[2026-01-02 03:04:05.6],
+      ~U[2026-01-02 03:04:05Z],
+      %{
+        ~U[2026-01-02 03:04:05Z]
+        | std_offset: 3_600,
+          time_zone: "Europe/Warsaw",
+          utc_offset: 3_600,
+          zone_abbr: "CEST"
+      },
+      MapSet.new(),
+      MapSet.new([255, 1..3, "a"]),
+      MapSet.new([MapSet.new([1])]),
+      Version.parse!("1.2.3-rc.1+build"),
+      %RuntimeError{},
+      %ArgumentError{message: "a\nb"},
+      %KeyError{key: 1..2, term: %{a: 1}},
+      %Module5{b: 255, c: [1, 2]},
+      %Module6{b: 1, c: 1..2},
+      %Module6{b: 2},
+      %Module7{},
+      %Module7{b: 255, c: "a"},
+      %Module8{a: %Module8{}, b: 255, c: 1..2}
+    ]
   end
 
   defp terms, do: scalars() ++ bitstrings() ++ lists() ++ ranges() ++ nested_terms()
@@ -321,11 +452,72 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
 
     assert_inspects_like_beam(terms() ++ struct_maps(), false_opts_list, context)
     assert_inspects_like_beam([%{__struct__: 1, a: 1} | terms()], other_opts_list, context)
+    assert_inspects_like_beam(structs(), false_opts_list, context)
+  end
+
+  test "each type of struct", context do
+    opts_list = [
+      [],
+      [base: :hex],
+      [limit: 0],
+      [limit: 1],
+      [limit: 2],
+      [limit: 4],
+      [limit: :infinity],
+      [pretty: true, width: 10],
+      [pretty: true, width: 40, limit: 3],
+      [structs: false]
+    ]
+
+    nested =
+      for struct <- structs() do
+        [1, struct, {struct, 255}, %{struct => struct}, %{a: struct}, 1, 2, 3]
+      end
+
+    assert_inspects_like_beam(structs() ++ struct_maps() ++ nested, opts_list, context)
+  end
+
+  test "regexes", context do
+    opts_list = [[], [base: :hex, limit: 1], [printable_limit: 1], [pretty: true, width: 10]]
+
+    # Printed by the implementation, the second one raises again on the client, where the struct is printed
+    # for the error's text. On the BEAM that is caught, which the client doesn't do yet.
+    others = [
+      struct!(Regex, opts: [:caseless], source: :a),
+      struct!(Regex, opts: :a, source: "a")
+    ]
+
+    assert_inspects_like_beam([regexes() | regexes()], opts_list, context)
+    assert_inspects_like_beam(others, [[structs: false]], context)
+
+    calls =
+      for regex <- [hd(others) | regexes()], opts <- impl_opts(), do: [Inspect.Regex, regex, opts]
+
+    assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
+  end
+
+  # Without terms that aren't structs, which Elixir 1.20 takes for native records.
+  test "the implementation of structs that have none", context do
+    calls =
+      for term <- [%Module8{}, 1..2, ~D[2026-01-02], %RuntimeError{}],
+          opts <- impl_opts(),
+          do: [Inspect.Any, term, opts]
+
+    assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
+  end
+
+  test "Inspect.inspect/2 and Inspect.Algebra.to_doc_with_opts/2 on structs", context do
+    calls = for struct <- structs(), opts <- impl_opts(), do: [struct, opts]
+
+    assert_calls_run_like_beam(
+      %{{:inspect, 2} => calls, {:to_doc_with_opts, 2} => calls},
+      context
+    )
   end
 
   test "the hand ports aren't among the compiled functions", context do
     impls =
-      [Inspect.Atom, Inspect.BitString, Inspect.Float, Inspect.Function] ++
+      [Inspect.Any, Inspect.Atom, Inspect.BitString, Inspect.Float, Inspect.Function] ++
         [Inspect.Integer, Inspect.List, Inspect.Map, Inspect.Tuple]
 
     for module <- [Inspect.Algebra | impls] do
@@ -363,7 +555,8 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
 
     struct_calls =
       for term <- struct_maps(),
-          do: [term, struct!(Inspect.Opts, [structs: false] ++ @sorted_maps)]
+          structs <- [true, false],
+          do: [term, struct!(Inspect.Opts, [structs: structs] ++ @sorted_maps)]
 
     all_calls = calls ++ struct_calls
 

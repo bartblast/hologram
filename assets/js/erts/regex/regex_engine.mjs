@@ -22,6 +22,7 @@ import {
   neededCharacterPosition,
   startOptionSettings,
 } from "./regex_options.mjs";
+import {inspectImplResult} from "./regex_printer.mjs";
 import {byteAt, isTorn, nextBytePosition} from "./regex_torn_positions.mjs";
 import RegexTranslator from "./regex_translator.mjs";
 import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
@@ -74,6 +75,9 @@ export default class RegexEngine {
   // Byte mode texts of binaries that aren't ASCII, by binary. An ASCII
   // binary holds the same text itself. Each text lives as long as its binary.
   static #latin1Texts = new WeakMap();
+
+  // Prints a regex, see Inspect.Regex in assets/js/elixir/inspect/regex.mjs.
+  static inspectImplResult = inspectImplResult;
 
   // Offset maps of the unicode mode texts of binary subjects, by binary.
   // Each map lives as long as its binary.

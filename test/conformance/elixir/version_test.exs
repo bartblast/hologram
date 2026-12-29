@@ -5,9 +5,7 @@ defmodule Hologram.Conformance.Elixir.VersionTest do
     assert_suite_passes({:elixir, "version_test"}, tmp_dir,
       failing: [
         {"captures IO, which starts a process, and the client can't do that yet (#2304)",
-         [:"test !="]},
-        {"the client doesn't print structs through their own Inspect implementation yet (#2972)",
-         [:"test inspect/1", :"test requirement inspect/1"]}
+         [:"test !="]}
       ]
     )
   end

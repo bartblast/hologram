@@ -1088,6 +1088,7 @@ defmodule Hologram.Compiler.CallGraph do
     {Inspect.Algebra, :format, 2},
     {Inspect.Algebra, :to_doc, 2},
     {Inspect.Algebra, :to_doc_with_opts, 2},
+    {Inspect.Any, :inspect, 2},
     {Inspect.Atom, :inspect, 2},
     {Inspect.BitString, :inspect, 2},
     {Inspect.Float, :inspect, 2},
@@ -1099,6 +1100,7 @@ defmodule Hologram.Compiler.CallGraph do
     {Inspect.PID, :inspect, 2},
     {Inspect.Port, :inspect, 2},
     {Inspect.Reference, :inspect, 2},
+    {Inspect.Regex, :inspect, 2},
     {Inspect.Tuple, :inspect, 2},
     {Kernel, :inspect, 1},
     {Kernel, :inspect, 2},
@@ -1187,7 +1189,21 @@ defmodule Hologram.Compiler.CallGraph do
       {:erlang, :float_to_binary, 2}
     ],
     inspector_class: [
+      # A page can hold a value of these types without its code naming them, so their Inspect
+      # implementations, which come with the types, are in the runtime.
+      {Hologram.Component.NotComputed, :__struct__, 0},
       {IO, :warn, 1},
+      {Inspect, :impl_for, 1},
+      {Inspect, :inspect, 2},
+      # Wrappers of container_doc_with_opts/6, which the runtime holds. A chunk or page that calls one
+      # the runtime lacks would hold a second copy of everything it calls in Inspect.Algebra.
+      {Inspect.Algebra, :container_doc, 5},
+      {Inspect.Algebra, :container_doc, 6},
+      {Inspect.Algebra, :container_doc_with_opts, 5},
+      {Inspect.Map, :inspect_as_struct, 4},
+      {MapSet, :__struct__, 0},
+      {Range, :__struct__, 0},
+      {Regex, :__struct__, 0},
       {:erlang, :error, 1},
       {:erlang, :float_to_binary, 2},
       {:lists, :keyfind, 3},
@@ -1719,10 +1735,9 @@ defmodule Hologram.Compiler.CallGraph do
     # the pages are listed on (see remove_manually_ported_mfas/1). Such a function runs as
     # hand-written JavaScript on the client, so what its Elixir body calls is not what the client
     # can call, and what the JavaScript calls is among the runtime's entries (see
-    # @mfas_used_by_client_runtime) or @manually_ported_elixir_mfa_edges. Kernel.inspect/2 is one:
-    # its port prints every value itself and dispatches no protocol, so Inspect is no client protocol
-    # on its account. A port that dispatches a protocol names the protocol's function among its
-    # dependencies, which makes the protocol a client protocol.
+    # @mfas_used_by_client_runtime) or @manually_ported_elixir_mfa_edges. A port that dispatches a
+    # protocol names the protocol's function there, which makes the protocol a client protocol.
+    # Kernel.inspect/2 is one: its port prints structs through Inspect.inspect/2.
     client_protocols =
       Agent.get(
         pid,

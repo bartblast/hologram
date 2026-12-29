@@ -3,6 +3,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErlangErrorTest do
 
   import Hologram.Test.Differential
 
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Test.BytecodeRunner
 
   @moduletag :tmp_dir
@@ -175,8 +176,8 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErlangErrorTest do
     pairs ++ triples
   end
 
-  # Without the terms whose text the client gives differently: structs, maps with several atom keys or
-  # more than 32 keys, and lists of more items than the server's inspect/2 shows.
+  # Without the terms whose text the client gives differently: maps with several atom keys or more than
+  # 32 keys, and lists of more items than the server's inspect/2 shows.
   defp terms do
     [
       1,
@@ -188,7 +189,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErlangErrorTest do
       {1, 2},
       [1, 2],
       String.duplicate("a", 200),
-      Enum.to_list(1..20)
+      Enum.to_list(1..20),
+      1..2,
+      ~D[2026-01-02],
+      %RuntimeError{message: "a"},
+      %{a: MapSet.new([1])}
     ]
   end
 
@@ -252,9 +257,10 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErlangErrorTest do
         only: [normalize: 2],
         args: %{{:normalize, 2} => calls},
         other_modules: [formatter_binary | @other_modules] ++ elixir_modules(ErlangError),
-        ported: [
-          {ErlangError, :normalize, 2} | BytecodeRunner.otp_module_opts([:erlang])[:ported]
-        ]
+        ported:
+          CallGraph.manually_ported_elixir_mfas() ++
+            BytecodeRunner.otp_module_opts([:erlang])[:ported],
+        setup_js: BytecodeRunner.ported_functions_js()
       )
 
     # A call that reached a function the client lacks wasn't compared.

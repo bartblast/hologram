@@ -10,6 +10,7 @@ import ManuallyPortedElixirHologramJS from "./elixir/hologram/js.mjs";
 import ManuallyPortedElixirHologramRouterHelpers from "./elixir/hologram/router/helpers.mjs";
 import ManuallyPortedElixirIO from "./elixir/io.mjs";
 import ManuallyPortedElixirInspectAlgebra from "./elixir/inspect/algebra.mjs";
+import ManuallyPortedElixirInspectAny from "./elixir/inspect/any.mjs";
 import ManuallyPortedElixirInspectAtom from "./elixir/inspect/atom.mjs";
 import ManuallyPortedElixirInspectBitString from "./elixir/inspect/bit_string.mjs";
 import ManuallyPortedElixirInspectFloat from "./elixir/inspect/float.mjs";
@@ -21,6 +22,7 @@ import ManuallyPortedElixirInspectMap from "./elixir/inspect/map.mjs";
 import ManuallyPortedElixirInspectPID from "./elixir/inspect/pid.mjs";
 import ManuallyPortedElixirInspectPort from "./elixir/inspect/port.mjs";
 import ManuallyPortedElixirInspectReference from "./elixir/inspect/reference.mjs";
+import ManuallyPortedElixirInspectRegex from "./elixir/inspect/regex.mjs";
 import ManuallyPortedElixirInspectTuple from "./elixir/inspect/tuple.mjs";
 import ManuallyPortedElixirKernel from "./elixir/kernel.mjs";
 import ManuallyPortedElixirMacro from "./elixir/macro.mjs";
@@ -224,6 +226,13 @@ export default class PortedFunctions {
     );
 
     Interpreter.defineManuallyPortedFunction(
+      "Inspect.Any",
+      "inspect/2",
+      "public",
+      ManuallyPortedElixirInspectAny["inspect/2"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
       "Inspect.Atom",
       "inspect/2",
       "public",
@@ -298,6 +307,13 @@ export default class PortedFunctions {
       "inspect/2",
       "public",
       ManuallyPortedElixirInspectReference["inspect/2"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "Inspect.Regex",
+      "inspect/2",
+      "public",
+      ManuallyPortedElixirInspectRegex["inspect/2"],
     );
 
     Interpreter.defineManuallyPortedFunction(

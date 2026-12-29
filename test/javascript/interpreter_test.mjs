@@ -19,6 +19,7 @@ import {
   DEEP_TERM_SHAPES,
   deepTermFixture,
   defineFunctionFixture,
+  defineInspectFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
   resetNodeTable,
@@ -40,7 +41,9 @@ import Elixir_IO from "../../assets/js/elixir/io.mjs";
 import Erlang from "../../assets/js/erlang/erlang.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
+import Inspector from "../../assets/js/inspector.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
+import Model from "../../assets/js/model.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
 import ProcessExit from "../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../assets/js/erts/scheduler.mjs";
@@ -80,6 +83,103 @@ function orderingTermsFixture() {
     Type.bitstring("a"),
     Type.bitstring("b"),
   ];
+}
+
+const ENTITY_MODULE_5 = "Hologram.Test.Fixtures.Entity.Module5";
+
+const MODULE_3 = "Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3";
+
+const MODULE_4 = "Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module4";
+
+const MODULE_5 = "Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module5";
+
+// The struct types of the inspect() tests, with JS versions of the implementations of the Elixir
+// consistency tests' fixtures. The one of Date gives only the text of the default calendar, and the one
+// of Hologram.Entity.Metadata only the text of an empty one.
+const INSPECT_FIXTURE = {
+  implementations: {
+    Date: (term) => {
+      const [year, month, day] = ["year", "month", "day"].map((name) =>
+        Interpreter.inspect(Type.mapGet(term, Type.atom(name))),
+      );
+
+      const paddedMonth = month.padStart(2, "0");
+      const paddedDay = day.padStart(2, "0");
+
+      return Type.bitstring(`~D[${year}-${paddedMonth}-${paddedDay}]`);
+    },
+    "Hologram.Entity.Metadata": () =>
+      Type.bitstring("#Hologram.Entity.Metadata<>"),
+    [MODULE_4]: (term, opts) => {
+      const value = Type.mapGet(term, Type.atom("value"));
+      const result = Inspector.toDocWithOpts(value, opts);
+
+      return Type.tuple([
+        Type.cons(
+          Type.bitstring("#Module4<"),
+          Type.cons(result.doc, Type.bitstring(">")),
+        ),
+        result.opts,
+      ]);
+    },
+    [MODULE_5]: (term, opts) => {
+      const result = Type.mapGet(term, Type.atom("result"));
+
+      if (!Interpreter.isStrictlyEqual(result, Type.atom("hex"))) return result;
+
+      return Type.tuple([
+        Type.bitstring("hex"),
+        Type.mapPut(opts, Type.atom("base"), Type.atom("hex")),
+      ]);
+    },
+    "MyApp.NotLoaded": null,
+  },
+  structFields: {
+    Date: ["calendar", "day", "month", "year"],
+    [ENTITY_MODULE_5]: [
+      "__meta__",
+      "a",
+      "a_id",
+      "b",
+      "b_id",
+      "created_at",
+      "id",
+      "server_created_at",
+      "server_created_seq",
+      "server_updated_at",
+      "server_updated_seq",
+      "updated_at",
+    ],
+    "Hologram.Entity.Metadata": [
+      "attribute_ops",
+      "claim",
+      "relationship_ops",
+      "revisions",
+      "stamp",
+      "waiting",
+    ],
+    "Hologram.Entity.NotIncluded": ["__meta__"],
+    RuntimeError: ["__exception__", "message"],
+    [MODULE_3]: ["b", "a"],
+    [MODULE_4]: ["value"],
+    [MODULE_5]: ["result"],
+    "MyApp.NotLoaded": ["a"],
+  },
+};
+
+function module3Fixture(b, a = Type.integer(2)) {
+  return Type.struct(MODULE_3, [
+    [Type.atom("a"), a],
+    [Type.atom("b"), b],
+  ]);
+}
+
+function module4Fixture(value = Type.nil()) {
+  return Type.struct(MODULE_4, [[Type.atom("value"), value]]);
+}
+
+function module5Fixture(result) {
+  return Type.struct(MODULE_5, [[Type.atom("result"), result]]);
 }
 
 // A boxed query struct of the MyApp.Task entity type, with the given fields in place of the defaults.
@@ -6721,6 +6821,16 @@ describe("Interpreter", () => {
 
   // Keep Elixir consistency tests in sync: test/elixir/hologram/ex_js_consistency/interpreter_test.exs ("inspect" section).
   describe("inspect()", () => {
+    let undefineInspectFixture;
+
+    before(() => {
+      undefineInspectFixture = defineInspectFixture(INSPECT_FIXTURE);
+    });
+
+    after(() => {
+      undefineInspectFixture();
+    });
+
     describe("anonymous function", () => {
       const context = contextFixture();
 
@@ -7380,6 +7490,323 @@ describe("Interpreter", () => {
               "%{__struct__: Range, first: 1, last: 10, step: 1, extra: 2}",
             );
           });
+        });
+
+        // The keys are sorted, as their order on the server depends on the VM
+        const sortedMaps = Type.keywordList([
+          [
+            Type.atom("custom_options"),
+            Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+          ],
+        ]);
+
+        const atom = Type.atom;
+        const integer = Type.integer;
+        const list = Type.list;
+        const map = Type.map;
+        const tuple = Type.tuple;
+
+        it("struct with an implementation", () => {
+          const term = module4Fixture(tuple([integer(1), Type.bitstring("a")]));
+
+          assert.equal(Interpreter.inspect(term), '#Module4<{1, "a"}>');
+        });
+
+        it("struct without an implementation, prints the fields in the order of defstruct", () => {
+          assert.equal(
+            Interpreter.inspect(module3Fixture(integer(1))),
+            `%${MODULE_3}{b: 1, a: 2}`,
+          );
+        });
+
+        it("exception", () => {
+          const term = Type.struct("RuntimeError", [
+            [atom("__exception__"), Type.boolean(true)],
+            [atom("message"), Type.bitstring("abc")],
+          ]);
+
+          assert.equal(
+            Interpreter.inspect(term),
+            '%RuntimeError{message: "abc"}',
+          );
+        });
+
+        it("struct, missing key", () => {
+          const term = Type.mapDelete(module3Fixture(Type.nil()), atom("b"));
+
+          assert.equal(
+            Interpreter.inspect(term, sortedMaps),
+            `%{__struct__: ${MODULE_3}, a: 2}`,
+          );
+        });
+
+        it("struct, extra key", () => {
+          const term = Type.mapPut(
+            module3Fixture(integer(1)),
+            atom("c"),
+            integer(3),
+          );
+
+          assert.equal(
+            Interpreter.inspect(term, sortedMaps),
+            `%{__struct__: ${MODULE_3}, a: 2, b: 1, c: 3}`,
+          );
+        });
+
+        it("struct of an unknown type", () => {
+          const term = Type.struct("MyApp.Unknown", [[atom("a"), integer(1)]]);
+
+          assert.equal(
+            Interpreter.inspect(term, sortedMaps),
+            "%{__struct__: MyApp.Unknown, a: 1}",
+          );
+        });
+
+        // Client-only: on the server every implementation is loaded.
+        it("struct whose implementation isn't loaded", () => {
+          const term = Type.struct("MyApp.NotLoaded", [
+            [atom("a"), integer(1)],
+          ]);
+
+          assert.equal(
+            Interpreter.inspect(term, sortedMaps),
+            "%{__struct__: MyApp.NotLoaded, a: 1}",
+          );
+        });
+
+        // Client-only, as the test above.
+        it("struct whose implementation is loaded without inspect/2", () => {
+          const term = Type.struct("MyApp.NotLoaded", [
+            [atom("a"), integer(1)],
+          ]);
+
+          Interpreter.defineManuallyPortedFunction(
+            "Inspect.MyApp.NotLoaded",
+            "short/1",
+            "public",
+            () => Type.bitstring("short"),
+          );
+
+          try {
+            assert.equal(
+              Interpreter.inspect(term, sortedMaps),
+              "%{__struct__: MyApp.NotLoaded, a: 1}",
+            );
+          } finally {
+            delete globalThis.Elixir_Inspect_MyApp_NotLoaded;
+          }
+        });
+
+        it("structs in other terms", () => {
+          const struct = module4Fixture(integer(1));
+
+          const term = list([
+            struct,
+            tuple([struct]),
+            map([[atom("a"), struct]]),
+            map([[struct, struct]]),
+            Type.keywordList([[atom("b"), struct]]),
+            Type.improperList([integer(2), struct]),
+          ]);
+
+          assert.equal(
+            Interpreter.inspect(term),
+            "[#Module4<1>, {#Module4<1>}, %{a: #Module4<1>}, %{#Module4<1> => #Module4<1>}, [b: #Module4<1>], [2 | #Module4<1>]]",
+          );
+        });
+
+        it("structs in structs", () => {
+          const term = module3Fixture(
+            module4Fixture(module3Fixture(Type.range(1, 2, 1))),
+            list([module4Fixture()]),
+          );
+
+          assert.equal(
+            Interpreter.inspect(term),
+            `%${MODULE_3}{b: #Module4<%${MODULE_3}{b: 1..2, a: 2}>, a: [#Module4<nil>]}`,
+          );
+        });
+
+        it("struct in a query", () => {
+          const date = Type.struct("Date", [
+            [atom("calendar"), Type.alias("Calendar.ISO")],
+            [atom("day"), integer(2)],
+            [atom("month"), integer(1)],
+            [atom("year"), integer(2026)],
+          ]);
+
+          const term = queryFixture({
+            filter: list([tuple([atom("due_on"), atom(">"), date])]),
+          });
+
+          assert.equal(
+            Interpreter.inspect(term),
+            "%Hologram.Query{entity: MyApp.Task, filter: [{:due_on, :>, ~D[2026-01-02]}]}",
+          );
+        });
+
+        it("entity", () => {
+          const originalSync = globalThis.Hologram.sync;
+
+          globalThis.Hologram.sync = {
+            model: {
+              [ENTITY_MODULE_5]: {
+                attributes: {
+                  created_at: "datetime",
+                  id: "id",
+                  server_created_at: "datetime",
+                  server_created_seq: "integer",
+                  server_updated_at: "datetime",
+                  server_updated_seq: "integer",
+                  updated_at: "datetime",
+                },
+                enumValues: {},
+                relationships: {
+                  a: {
+                    optional: false,
+                    toMany: false,
+                    type: "Hologram.Test.Fixtures.Entity.Module3",
+                  },
+                  b: {optional: true, toMany: false, type: ENTITY_MODULE_5},
+                },
+                serverOnly: [],
+              },
+            },
+          };
+
+          Model.reset();
+
+          try {
+            const term = Model.box(ENTITY_MODULE_5, {
+              a_id: "a1",
+              b_id: null,
+              created_at: null,
+              id: "e1",
+              server_created_at: null,
+              server_created_seq: 1,
+              server_updated_at: null,
+              server_updated_seq: 2,
+              updated_at: null,
+            });
+
+            assert.equal(
+              Interpreter.inspect(term),
+              `%${ENTITY_MODULE_5}{__meta__: #Hologram.Entity.Metadata<>, a: %Hologram.Entity.NotIncluded{__meta__: %{field: :a}}, a_id: "a1", b: %Hologram.Entity.NotIncluded{__meta__: %{field: :b}}, b_id: nil, created_at: nil, id: "e1", server_created_at: nil, server_created_seq: 1, server_updated_at: nil, server_updated_seq: 2, updated_at: nil}`,
+            );
+          } finally {
+            globalThis.Hologram.sync = originalSync;
+            Model.reset();
+          }
+        });
+
+        it("struct whose implementation gives changed options, which what comes next follows", () => {
+          const changing = module5Fixture(atom("hex"));
+          const ten = integer(10);
+
+          for (const [term, expected] of [
+            [list([ten, changing, ten]), "[10, hex, 0xA]"],
+            [tuple([changing, list([integer(1000)])]), "{hex, [0x3E8]}"],
+            [
+              Type.keywordList([
+                [atom("a"), changing],
+                [atom("b"), ten],
+              ]),
+              "[a: hex, b: 0xA]",
+            ],
+            [map([[changing, ten]]), "%{hex => 0xA}"],
+            [list([list([changing]), ten]), "[[hex], 0xA]"],
+            [list([module4Fixture(changing), ten]), "[#Module4<hex>, 0xA]"],
+            [
+              list([queryFixture({entity: changing, take: ten}), ten]),
+              "[%Hologram.Query{entity: hex, take: 10}, 10]",
+            ],
+          ]) {
+            assert.equal(Interpreter.inspect(term), expected);
+          }
+        });
+
+        it("struct whose implementation gives the empty document", () => {
+          const empty = module5Fixture(list());
+          const one = integer(1);
+
+          for (const [term, expected] of [
+            [empty, ""],
+            [list([empty]), "[]"],
+            [list([one, empty, integer(2)]), "[1, 2]"],
+            [list([empty, one]), "[1]"],
+            [list([one, empty]), "[1]"],
+            [list([empty, empty]), "[]"],
+            [Type.improperList([one, empty]), "[1]"],
+            [Type.improperList([empty, one]), "[1]"],
+            [tuple([empty, map(), one]), "{%{}, 1}"],
+            [
+              Type.keywordList([
+                [atom("a"), empty],
+                [atom("b"), one],
+              ]),
+              "[a: , b: 1]",
+            ],
+          ]) {
+            assert.equal(Interpreter.inspect(term), expected);
+          }
+
+          const limitedTerm = list([empty, one, integer(2), integer(3)]);
+
+          assert.equal(
+            Interpreter.inspect(
+              limitedTerm,
+              Type.keywordList([[atom("limit"), integer(2)]]),
+            ),
+            "[1, ...]",
+          );
+        });
+
+        it("struct whose implementation gives something else than a document", () => {
+          const foo = atom("foo");
+          const one = integer(1);
+          const text = Type.bitstring;
+          const wrong = module5Fixture(foo);
+
+          const breakDoc = (breakText, mode) =>
+            tuple([atom("doc_break"), text(breakText), atom(mode)]);
+
+          const inlinedConcat = '"-inlined-concat/2-"/2';
+
+          for (const [term, expectedMfa, expectedArgs] of [
+            [wrong, "group/2", [foo, atom("normal")]],
+            [list([wrong]), "concat/2", [breakDoc("", "strict"), foo]],
+            [tuple([wrong]), "nest/3", [foo, one, atom("always")]],
+            [list([one, wrong]), inlinedConcat, [breakDoc(" ", "strict"), foo]],
+            [list([wrong, one]), inlinedConcat, [foo, text(",")]],
+            [tuple([one, wrong]), inlinedConcat, [breakDoc(" ", "flex"), foo]],
+            [
+              Type.improperList([one, wrong]),
+              inlinedConcat,
+              [breakDoc(" ", "strict"), foo],
+            ],
+            [Type.improperList([wrong, one]), inlinedConcat, [foo, text(" |")]],
+            [
+              Type.keywordList([[atom("a"), wrong]]),
+              "concat/2",
+              [text(" "), foo],
+            ],
+            [
+              map([[one, wrong]]),
+              "concat/2",
+              [Type.improperList([text("1"), text(" => ")]), foo],
+            ],
+            [map([[wrong, one]]), "concat/2", [foo, text(" => ")]],
+            [queryFixture({entity: wrong}), "concat/2", [text(": "), foo]],
+          ]) {
+            assertBoxedError(
+              () => Interpreter.inspect(term),
+              "FunctionClauseError",
+              buildFunctionClauseErrorMsg(
+                `Inspect.Algebra.${expectedMfa}`,
+                expectedArgs,
+              ),
+            );
+          }
         });
 
         describe("query", () => {
@@ -8136,6 +8563,38 @@ describe("Interpreter", () => {
           "[1, 2, ...]",
         );
       });
+
+      it("counts the fields of a struct without an implementation", () => {
+        const term = Type.list([
+          module3Fixture(Type.integer(1)),
+          Type.integer(3),
+        ]);
+
+        for (const [limit, expected] of [
+          [0, "[...]"],
+          [1, `[%${MODULE_3}{...}, ...]`],
+          [2, `[%${MODULE_3}{b: 1, ...}, ...]`],
+          [3, `[%${MODULE_3}{b: 1, a: 2}, ...]`],
+          [4, `[%${MODULE_3}{b: 1, a: 2}, 3]`],
+        ]) {
+          assert.equal(inspectWithLimit(term, Type.integer(limit)), expected);
+        }
+      });
+
+      it("counts what an implementation took of it", () => {
+        const value = Type.list([Type.integer(1), Type.integer(2)]);
+        const term = Type.list([module4Fixture(value), Type.integer(3)]);
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(3)),
+          "[#Module4<[1, 2]>, ...]",
+        );
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(4)),
+          "[#Module4<[1, 2]>, 3]",
+        );
+      });
     });
 
     describe("pretty and width options", () => {
@@ -8385,6 +8844,23 @@ describe("Interpreter", () => {
           "[1, 2,\n ...]",
         );
       });
+
+      it("structs in structs", () => {
+        const term = module3Fixture(
+          module4Fixture(module3Fixture(Type.integer(1))),
+          Type.list([Type.integer(1), Type.integer(2)]),
+        );
+
+        const opts = Type.keywordList([
+          [Type.atom("pretty"), Type.boolean(true)],
+          [Type.atom("width"), Type.integer(20)],
+        ]);
+
+        assert.equal(
+          Interpreter.inspect(term, opts),
+          `%${MODULE_3}{\n  b: #Module4<%${MODULE_3}{\n    b: 1,\n    a: 2\n  }>,\n  a: [1, 2]\n}`,
+        );
+      });
     });
 
     describe("base option", () => {
@@ -8538,6 +9014,15 @@ describe("Interpreter", () => {
             width: Type.integer(16),
           }),
           "[\n  <<0x61, 0x62,\n    0x63>>,\n  <<0xC8>>\n]",
+        );
+      });
+
+      it("prints the integers of a struct", () => {
+        const opts = Type.keywordList([[Type.atom("base"), Type.atom("hex")]]);
+
+        assert.equal(
+          Interpreter.inspect(module4Fixture(Type.integer(10)), opts),
+          "#Module4<0xA>",
         );
       });
     });
@@ -9479,6 +9964,15 @@ describe("Interpreter", () => {
         assert.equal(
           inspectWithStructs(Type.list([Type.range(1, 2, 1)]), true),
           "[1..2]",
+        );
+      });
+
+      it("false, prints a struct with an implementation as a map", () => {
+        const term = module4Fixture(module4Fixture(Type.integer(1)));
+
+        assert.equal(
+          inspectWithStructs(term, false),
+          `%{__struct__: ${MODULE_4}, value: %{__struct__: ${MODULE_4}, value: 1}}`,
         );
       });
     });

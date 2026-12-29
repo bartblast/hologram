@@ -3,6 +3,7 @@
 import Bitstring from "./bitstring.mjs";
 import Config from "./config.mjs";
 import ErlangTermPrinter from "./erlang_term_printer.mjs";
+import ERTS from "./erts.mjs";
 import InspectAlgebra from "./inspect_algebra.mjs";
 import Interpreter from "./interpreter.mjs";
 import NodeTable from "./erts/node_table.mjs";
@@ -30,6 +31,9 @@ const DOC_OPTION_NAMES = [
   "printable_limit",
   "structs",
 ];
+
+// The name concat/2 of Inspect.Algebra has in errors where the Erlang compiler inlined it.
+const INLINED_CONCAT = "-inlined-concat/2-";
 
 // The radix and the prefix of each value of the base option.
 const INTEGER_BASES = new Map([
@@ -73,12 +77,52 @@ const TEXT_ESCAPE_REGEX =
 // a code point.
 const TEXT_UNIT_REGEX = /#\{|./gsu;
 
-// Prints terms the way Kernel.inspect/2 and IO.inspect/3 do.
+// Prints terms the way Kernel.inspect/2 and IO.inspect/3 do: the built-in types and queries with the
+// code below, and any other struct with its Inspect implementation, which is compiled code.
 export default class Inspector {
   // Converts a query term, the plain object the query stages build, to the boxed struct it prints
   // as. It returns null for an object that isn't one. The data layer sets it, as an app with no
   // data model has no query terms and ships no code for them.
   static structFromQueryTerm = null;
+
+  // Returns what the Inspect implementation of the structs without one of their own gives.
+  // Based on Inspect.Any.inspect/2, which reads the fields from __info__/1 of the type's module
+  // Deps: [Inspect.Map.inspect_as_struct/4]
+  static anyImplResult(term, opts) {
+    if (Type.typeOf(term) === "native_record") {
+      return Inspector.implResultWithoutOpts(term);
+    }
+
+    const module = Type.isMap(term)
+      ? Type.mapGet(term, Type.atom("__struct__"))
+      : undefined;
+
+    if (module === undefined || !Type.isAtom(module)) {
+      Interpreter.raiseFunctionClauseError("Inspect.Any", "inspect", 2, [
+        term,
+        opts,
+      ]);
+    }
+
+    const fieldNames = ERTS.structFieldNames(module);
+
+    if (fieldNames === null) {
+      Interpreter.raiseUndefinedFunctionError(module, "__info__", [
+        Type.atom("struct"),
+      ]);
+    }
+
+    const infos = fieldNames
+      .filter((name) => name !== "__exception__")
+      .map((name) => Type.map([[Type.atom("field"), Type.atom(name)]]));
+
+    return globalThis.Elixir_Inspect_Map["inspect_as_struct/4"](
+      term,
+      Type.bitstring(Inspector.inspectAtom(module)),
+      Type.list(infos),
+      opts,
+    );
+  }
 
   // Spells text the way a string or charlist literal does: the characters that
   // stand for themselves as they are, the rest as escapes.
@@ -109,11 +153,7 @@ export default class Inspector {
   static implResult(moduleName, term, opts) {
     const options = Inspector.#implOptions(moduleName, term, opts);
 
-    return Inspector.#boxImplResult(
-      Inspector.#termDoc(term, options),
-      opts,
-      options,
-    );
+    return Inspector.#boxImplResult(Inspector.#termDoc(term, options));
   }
 
   // Returns what the Inspect implementation of a type that doesn't read the options gives.
@@ -126,10 +166,16 @@ export default class Inspector {
   // pretty is.
   static inspect(term, opts, followsWidthAlways = false) {
     const options = Inspector.#parseOptions(opts, followsWidthAlways);
+    const result = Inspector.#termDoc(term, options);
 
-    const doc = InspectAlgebra.group(Inspector.#termDoc(term, options).doc);
+    if (Inspector.#isInvalidDoc(result)) {
+      Inspector.#raiseInvalidDoc("group", [result.doc, Type.atom("normal")]);
+    }
 
-    return InspectAlgebra.format(doc, options.width);
+    return InspectAlgebra.format(
+      InspectAlgebra.group(result.doc),
+      options.width,
+    );
   }
 
   static inspectAtom(term) {
@@ -161,12 +207,9 @@ export default class Inspector {
   static mapImplResult(term, opts) {
     const options = Inspector.#implOptions("Inspect.Map", term, opts);
 
-    const result = Inspector.#buildDoc(
-      Inspector.#plainMapDoc(term, options.limit, options),
-      options,
+    return Inspector.#boxImplResult(
+      Inspector.#buildDoc(Inspector.#plainMapDoc(term, options.limit, options)),
     );
-
-    return Inspector.#boxImplResult(result, opts, options);
   }
 
   // Returns what the Inspect implementation of queries gives, which is only a document.
@@ -180,8 +223,7 @@ export default class Inspector {
     const struct = Inspector.#queryStruct(term) ?? term;
 
     return Inspector.#buildDoc(
-      Inspector.#queryDoc(struct, options.limit),
-      options,
+      Inspector.#queryDoc(struct, options.limit, options),
     ).doc;
   }
 
@@ -197,10 +239,29 @@ export default class Inspector {
       );
     }
 
-    const options = Inspector.#unboxOptions(opts);
-    const {doc, limit} = Inspector.#termDoc(term, options);
+    const result = Inspector.#termDoc(term, Inspector.#unboxOptions(opts));
 
-    return {doc, opts: Inspector.#putLimit(opts, limit, options)};
+    return {
+      doc: result.doc,
+      opts: Inspector.#putLimit(result.limit, result.options),
+    };
+  }
+
+  // Raises the error of the server for two items of a container when one of them isn't a document.
+  static #assertJoinable(left, right, isFlex, separator) {
+    if (!InspectAlgebra.isDoc(left)) {
+      Inspector.#raiseInvalidDoc(INLINED_CONCAT, [
+        left,
+        Type.bitstring(separator),
+      ]);
+    }
+
+    if (!InspectAlgebra.isDoc(right)) {
+      Inspector.#raiseInvalidDoc(INLINED_CONCAT, [
+        InspectAlgebra.breakDoc(" ", isFlex ? "flex" : "strict"),
+        right,
+      ]);
+    }
   }
 
   // Raises the error of the server, which subtracts from the limit without checking it first.
@@ -214,16 +275,31 @@ export default class Inspector {
   }
 
   // Based on Inspect.Map.to_assoc/3
-  static *#assocItemDoc([key, value], limit) {
-    const keyResult = yield {term: key, limit};
-    const valueResult = yield {term: value, limit: keyResult.limit};
+  static *#assocItemDoc([key, value], limit, options) {
+    const keyResult = yield {term: key, limit, options};
+
+    const valueResult = yield {
+      term: value,
+      limit: keyResult.limit,
+      options: keyResult.options,
+    };
+
+    const separator = Type.bitstring(" => ");
+
+    if (Inspector.#isInvalidDoc(keyResult)) {
+      Inspector.#raiseInvalidDoc("concat", [keyResult.doc, separator]);
+    }
+
+    const keyDoc = InspectAlgebra.concat(keyResult.doc, separator);
+
+    if (Inspector.#isInvalidDoc(valueResult)) {
+      Inspector.#raiseInvalidDoc("concat", [keyDoc, valueResult.doc]);
+    }
 
     return {
-      doc: InspectAlgebra.concat(
-        InspectAlgebra.concat(keyResult.doc, Type.bitstring(" => ")),
-        valueResult.doc,
-      ),
+      doc: InspectAlgebra.concat(keyDoc, valueResult.doc),
       limit: valueResult.limit,
+      options: valueResult.options,
     };
   }
 
@@ -235,11 +311,12 @@ export default class Inspector {
       return {
         doc: Type.bitstring(Inspector.#stringText(term, options)),
         limit,
+        options,
       };
     }
 
     if (Bitstring.isEmpty(term)) {
-      return {doc: Type.bitstring("<<>>"), limit};
+      return {doc: Type.bitstring("<<>>"), limit, options};
     }
 
     const bytes = Bitstring.toBytes(term);
@@ -281,22 +358,36 @@ export default class Inspector {
       ),
     );
 
-    return {doc, limit: Math.max(0, limit - bytes.length)};
+    return {doc, limit: Math.max(0, limit - bytes.length), options};
   }
 
   // Boxes what the implementation of a built-in type gives. In Elixir only the ones that count
   // something against the limit give the options too, and theirs are the documents that aren't a
   // plain text.
-  static #boxImplResult({doc, limit}, opts, options) {
+  static #boxImplResult({doc, limit, options}) {
     return Type.isBinary(doc)
       ? doc
-      : Type.tuple([doc, Inspector.#putLimit(opts, limit, options)]);
+      : Type.tuple([doc, Inspector.#putLimit(limit, options)]);
+  }
+
+  // Returns the options as an %Inspect.Opts{}, which only the compiled code reads, so for a call that
+  // gave none it's built when the first struct is printed.
+  static #boxOptions(options) {
+    options.opts ??= Type.struct(
+      "Inspect.Opts",
+      Object.entries(options.values).map(([name, value]) => [
+        Type.atom(name),
+        value,
+      ]),
+    );
+
+    return options.opts;
   }
 
   // Runs a generator that builds a document (see #nestedDoc()) and returns its result. The generators
   // of the containers being printed are kept in an array rather than on the JS stack, as terms can
   // nest deeper than the stack allows.
-  static #buildDoc(rootGenerator, options) {
+  static #buildDoc(rootGenerator) {
     const generators = [rootGenerator];
     let result;
 
@@ -311,7 +402,7 @@ export default class Inspector {
         continue;
       }
 
-      const {term, limit} = value;
+      const {term, limit, options} = value;
       const generator = Inspector.#nestedDoc(term, limit, options);
 
       if (generator !== null) {
@@ -319,7 +410,7 @@ export default class Inspector {
       } else if (Type.typeOf(term) === "bitstring") {
         result = Inspector.#bitstringDoc(term, limit, options);
       } else {
-        result = {doc: Inspector.#leafDoc(term, options), limit};
+        result = {doc: Inspector.#leafDoc(term, options), limit, options};
       }
     }
 
@@ -411,23 +502,25 @@ export default class Inspector {
     return isOldValue ? Type.atom("as_charlists") : charLists;
   }
 
-  // Prints the items until the limit runs out, each with what the ones before it left of the limit.
-  // breakMode is the :break option of Elixir's function. The last item of an improper list is its
-  // tail.
+  // Prints the items until the limit runs out, each with what the ones before it left of the limit and
+  // with the options they gave back, which only a struct's implementation changes. breakMode is the
+  // :break option of Elixir's function. The last item of an improper list is its tail.
   // Based on Inspect.Algebra.container_doc_with_opts/6
-  static *#containerDoc(items, limit, config) {
+  static *#containerDoc(items, limit, options, config) {
     const {left, right, breakMode, itemDoc, isImproper = false} = config;
 
     if (items.length === 0) {
       return {
         doc: InspectAlgebra.concat(Type.bitstring(left), Type.bitstring(right)),
         limit,
+        options,
       };
     }
 
     const docs = [];
     const headCount = isImproper ? items.length - 1 : items.length;
     let isSimple = breakMode === "maybe";
+    let isIrregular = false;
 
     for (let i = 0; i < headCount; ++i) {
       // A tuple is a JS array, which compares with a number
@@ -436,10 +529,16 @@ export default class Inspector {
         break;
       }
 
-      const result = yield* itemDoc(items[i], Inspector.#decrementLimit(limit));
+      const result = yield* itemDoc(
+        items[i],
+        Inspector.#decrementLimit(limit),
+        options,
+      );
 
       let doc = result.doc;
       limit = result.limit;
+      options = result.options;
+      isIrregular ||= result.isIrregular === true;
       isSimple = isSimple && InspectAlgebra.isSimple(doc);
 
       if (isImproper && i === headCount - 1) {
@@ -447,17 +546,39 @@ export default class Inspector {
         const tailResult = yield* itemDoc(
           items[headCount],
           Inspector.#decrementLimit(limit),
+          options,
         );
 
         isSimple = isSimple && InspectAlgebra.isSimple(tailResult.doc);
-        doc = Inspector.#joinDocs([doc, tailResult.doc], isSimple, " |");
+        isIrregular ||= tailResult.isIrregular === true;
+
+        doc = Inspector.#joinDocs([doc, tailResult.doc], isSimple, {
+          isIrregular,
+          separator: " |",
+        });
       }
 
       docs.push(doc);
     }
 
     const isFlex = isSimple || breakMode === "flex";
-    const itemsDoc = Inspector.#joinDocs(docs, isFlex);
+    const itemsDoc = Inspector.#joinDocs(docs, isFlex, {isIrregular});
+
+    if (Inspector.#isInvalidDoc({doc: itemsDoc, isIrregular})) {
+      if (isFlex) {
+        Inspector.#raiseInvalidDoc("nest", [
+          itemsDoc,
+          Type.integer(1),
+          Type.atom("always"),
+        ]);
+      }
+
+      Inspector.#raiseInvalidDoc("concat", [
+        InspectAlgebra.breakDoc("", "strict"),
+        itemsDoc,
+      ]);
+    }
+
     const leftDoc = Type.bitstring(left);
     const rightDoc = Type.bitstring(right);
 
@@ -472,7 +593,7 @@ export default class Inspector {
           rightDoc,
         );
 
-    return {doc: InspectAlgebra.group(doc), limit};
+    return {doc: InspectAlgebra.group(doc), limit, options};
   }
 
   // The limit the next item of a container is printed with.
@@ -489,6 +610,21 @@ export default class Inspector {
     return `\\x${byte.toString(16).toUpperCase().padStart(2, "0")}`;
   }
 
+  // Whether a map that names a struct type has exactly the type's fields. A type the client doesn't
+  // have has none.
+  // Based on valid_struct?/1
+  static #hasTypeFields(term) {
+    const fieldNames = ERTS.structFieldNames(
+      Type.mapGet(term, Type.atom("__struct__")),
+    );
+
+    return (
+      fieldNames !== null &&
+      Type.mapSize(term) === fieldNames.length + 1 &&
+      fieldNames.every((name) => Type.mapHas(term, Type.atom(name)))
+    );
+  }
+
   // Returns the options the printer reads from the boxed ones an Inspect implementation was given.
   static #implOptions(moduleName, term, opts) {
     if (!Type.isStruct(opts, "Inspect.Opts")) {
@@ -499,6 +635,17 @@ export default class Inspector {
     }
 
     return Inspector.#unboxOptions(opts);
+  }
+
+  // Whether the client has the Inspect implementation of the struct. It doesn't when only the
+  // hand-written runtime built the struct, like an exception, and no script the page loaded names its
+  // type. A page that calls only another function of the implementation has the module without inspect/2.
+  // Deps: [Inspect.impl_for/1]
+  static #isImplLoaded(struct) {
+    const impl = Elixir_Inspect["impl_for/1"](struct);
+    const moduleProxy = Interpreter.moduleProxy(impl);
+
+    return moduleProxy !== undefined && "inspect/2" in moduleProxy;
   }
 
   static #inspectAnonymousFunction(term) {
@@ -647,6 +794,11 @@ export default class Inspector {
     return Type.isTrue(structs);
   }
 
+  // Whether the document of a result is something else that an implementation returned.
+  static #isInvalidDoc({doc, isIrregular}) {
+    return isIrregular === true && !InspectAlgebra.isDoc(doc);
+  }
+
   // Whether a list item is one of the characters List.ascii_printable?/2 accepts. Unlike
   // String.printable?/2, it doesn't accept the delete character, 127.
   static #isPrintableAsciiItem(item) {
@@ -682,17 +834,6 @@ export default class Inspector {
     return (
       Type.mapSize(term) === fields.length + 1 &&
       fields.every(([name]) => Type.mapHas(term, Type.atom(name)))
-    );
-  }
-
-  // A map that names Range as its struct but has other keys than a range's prints as a map.
-  static #isPrintedAsRange(term) {
-    return (
-      Type.isRange(term) &&
-      Type.mapSize(term) === 4 &&
-      ["first", "last", "step"].every((name) =>
-        Type.mapHas(term, Type.atom(name)),
-      )
     );
   }
 
@@ -757,10 +898,24 @@ export default class Inspector {
     return printableLimit !== null && printableLimit >= 0;
   }
 
-  static #joinDocs(docs, isFlex, separator = ",") {
+  // The documents are irregular when one may be empty, which gets no separator, or not a document (see
+  // #structDoc()).
+  // Based on join/4
+  static #joinDocs(docs, isFlex, {isIrregular = false, separator = ","} = {}) {
     let result = docs.at(-1);
 
     for (let i = docs.length - 2; i >= 0; --i) {
+      if (isIrregular) {
+        if (Type.isEmptyList(result)) {
+          result = docs[i];
+          continue;
+        }
+
+        if (Type.isEmptyList(docs[i])) continue;
+
+        Inspector.#assertJoinable(docs[i], result, isFlex, separator);
+      }
+
       const left = InspectAlgebra.concat(docs[i], Type.bitstring(separator));
 
       result = isFlex
@@ -772,9 +927,13 @@ export default class Inspector {
   }
 
   // Based on Inspect.List.keyword/2
-  static *#keywordItemDoc([key, value], limit) {
+  static *#keywordItemDoc([key, value], limit, options) {
     const keyText = Interpreter.inspectAtomAs("key", Type.atomToString(key));
-    const result = yield {term: value, limit};
+    const result = yield {term: value, limit, options};
+
+    if (Inspector.#isInvalidDoc(result)) {
+      Inspector.#raiseInvalidDoc("concat", [Type.bitstring(" "), result.doc]);
+    }
 
     return {
       doc: InspectAlgebra.concat(
@@ -782,6 +941,7 @@ export default class Inspector {
         InspectAlgebra.concat(Type.bitstring(" "), result.doc),
       ),
       limit: result.limit,
+      options: result.options,
     };
   }
 
@@ -829,13 +989,13 @@ export default class Inspector {
     const charlistText = Inspector.#charlistText(term, options);
 
     if (charlistText !== null) {
-      return {doc: Type.bitstring(charlistText), limit};
+      return {doc: Type.bitstring(charlistText), limit, options};
     }
 
     const items = Type.listToArray(term);
 
     if (Inspector.#isPrintedAsKeywordList(term)) {
-      return yield* Inspector.#containerDoc(items, limit, {
+      return yield* Inspector.#containerDoc(items, limit, options, {
         left: "[",
         right: "]",
         breakMode: "strict",
@@ -843,7 +1003,7 @@ export default class Inspector {
       });
     }
 
-    return yield* Inspector.#containerDoc(items, limit, {
+    return yield* Inspector.#containerDoc(items, limit, options, {
       left: "[",
       right: "]",
       breakMode: "maybe",
@@ -852,15 +1012,17 @@ export default class Inspector {
     });
   }
 
-  // TODO: inspect structs
+  // A struct with other keys than its type's fields prints as a map, and so does one whose
+  // implementation the client doesn't have.
+  // Based on Inspect.Algebra.to_doc_with_opts/2
   static #mapDoc(term, limit, options) {
     if (Inspector.#isFormattedStruct(term, options)) {
-      if (Inspector.#isPrintedAsRange(term)) {
-        return Inspector.#rangeDoc(term, limit);
+      if (Inspector.#isPrintedAsQuery(term)) {
+        return Inspector.#queryDoc(term, limit, options);
       }
 
-      if (Inspector.#isPrintedAsQuery(term)) {
-        return Inspector.#queryDoc(term, limit);
+      if (Inspector.#hasTypeFields(term) && Inspector.#isImplLoaded(term)) {
+        return Inspector.#structDoc(term, limit, options);
       }
     }
 
@@ -905,9 +1067,10 @@ export default class Inspector {
   }
 
   // Returns the generator that builds the document of a term with other terms in it, or null for a
-  // term printed as a whole. The generator yields each nested term with the limit to print it with,
-  // and gets back its document with what is left of the limit. It returns the same for its term. A
-  // charlist has a generator too, which yields nothing.
+  // term printed as a whole. The generator yields each nested term with the limit and the options to
+  // print it with, and gets back its document with what is left of the limit and the options for what
+  // comes next. It returns the same for its term. A charlist and a struct printed by its
+  // implementation have generators too, which yield nothing.
   static #nestedDoc(term, limit, options) {
     switch (Type.typeOf(term)) {
       case "list":
@@ -919,12 +1082,17 @@ export default class Inspector {
         return Inspector.#mapDoc(term, limit, options);
 
       case "tuple":
-        return Inspector.#containerDoc(Type.tupleToArray(term), limit, {
-          left: "{",
-          right: "}",
-          breakMode: "flex",
-          itemDoc: Inspector.#termItemDoc,
-        });
+        return Inspector.#containerDoc(
+          Type.tupleToArray(term),
+          limit,
+          options,
+          {
+            left: "{",
+            right: "}",
+            breakMode: "flex",
+            itemDoc: Inspector.#termItemDoc,
+          },
+        );
 
       default: {
         const struct = Inspector.#queryStruct(term);
@@ -936,8 +1104,8 @@ export default class Inspector {
     }
   }
 
-  // Returns the options the printer reads. The last one with a given key counts, and the unknown
-  // ones are ignored.
+  // Returns the options the printer reads, with the values to box them from. The last one with a given
+  // key counts, and the unknown ones are ignored.
   // Based on Inspect.Opts.new/1, Kernel.inspect/2 and IO.inspect/3
   static #parseOptions(opts, followsWidthAlways) {
     const values = {
@@ -946,10 +1114,17 @@ export default class Inspector {
       char_lists: Type.atom("infer"),
       charlists: Type.atom("infer"),
       custom_options: Type.list(),
+      inspect_fun: Interpreter.buildFunctionCapture(
+        Type.alias("Inspect"),
+        Type.atom("inspect"),
+        2,
+      ),
       limit: Type.integer(Config.inspectLimit()),
       pretty: Type.boolean(false),
       printable_limit: Type.integer(DEFAULT_PRINTABLE_LIMIT),
+      safe: Type.boolean(true),
       structs: Type.boolean(true),
+      syntax_colors: Type.list(),
       width: Type.integer(80),
     };
 
@@ -981,6 +1156,7 @@ export default class Inspector {
 
     return {
       ...Inspector.#toDocOptions(values),
+      values,
       width:
         followsWidthAlways || Type.isTrue(values.pretty)
           ? values.width
@@ -992,7 +1168,7 @@ export default class Inspector {
   static #plainMapDoc(term, limit, options) {
     const pairs = Inspector.#mapPairs(term, options);
 
-    return Inspector.#containerDoc(pairs, limit, {
+    return Inspector.#containerDoc(pairs, limit, options, {
       left: "%{",
       right: "}",
       breakMode: "strict",
@@ -1004,7 +1180,9 @@ export default class Inspector {
 
   // Returns the boxed options with what is left of the limit. What was subtracted from a float limit is
   // subtracted from its term, as the options hold the limit moved (see #toDocOptions()).
-  static #putLimit(opts, limit, options) {
+  static #putLimit(limit, options) {
+    const opts = Inspector.#boxOptions(options);
+
     if (limit === options.limit) return opts;
 
     // A bitstring leaves an integer 0 of any limit it takes more than, also of a float one
@@ -1019,8 +1197,8 @@ export default class Inspector {
   }
 
   // Mirrors Inspect.Hologram.Query: only the fields that differ from their default are printed, and
-  // they take nothing of the limit of what follows the query.
-  static *#queryDoc(term, limit) {
+  // they change nothing in the limit and the options of what follows the query.
+  static *#queryDoc(term, limit, options) {
     const shownFields = Inspector.#queryFields()
       .map(([name, defaultValue]) => [
         name,
@@ -1032,19 +1210,23 @@ export default class Inspector {
           !Interpreter.isStrictlyEqual(value, defaultValue),
       );
 
-    const {doc} = yield* Inspector.#containerDoc(shownFields, limit, {
+    const {doc} = yield* Inspector.#containerDoc(shownFields, limit, options, {
       left: "%Hologram.Query{",
       right: "}",
       breakMode: "maybe",
       itemDoc: Inspector.#queryFieldItemDoc,
     });
 
-    return {doc, limit};
+    return {doc, limit, options};
   }
 
   // What the value takes of the limit isn't passed on to the next field, as on the server.
-  static *#queryFieldItemDoc([name, value], limit) {
-    const result = yield {term: value, limit};
+  static *#queryFieldItemDoc([name, value], limit, options) {
+    const result = yield {term: value, limit, options};
+
+    if (Inspector.#isInvalidDoc(result)) {
+      Inspector.#raiseInvalidDoc("concat", [Type.bitstring(": "), result.doc]);
+    }
 
     return {
       doc: InspectAlgebra.concat(
@@ -1052,6 +1234,7 @@ export default class Inspector {
         InspectAlgebra.concat(Type.bitstring(": "), result.doc),
       ),
       limit,
+      options,
     };
   }
 
@@ -1090,37 +1273,15 @@ export default class Inspector {
     }
   }
 
-  // Mirrors Inspect.Range: the step is left out only when a range without it would get the same one,
-  // and the fields take nothing of the limit.
-  static *#rangeDoc(term, limit) {
-    const first = Type.mapGet(term, Type.atom("first"));
-    const last = Type.mapGet(term, Type.atom("last"));
-    const step = Type.mapGet(term, Type.atom("step"));
-
-    const isStepShown =
-      !Interpreter.isStrictlyEqual(step, Type.integer(1)) ||
-      !Interpreter.isAtLeast(last, first);
-
-    const firstResult = yield {term: first, limit};
-    const lastResult = yield {term: last, limit};
-    let endDoc = lastResult.doc;
-
-    if (isStepShown) {
-      const stepResult = yield {term: step, limit};
-
-      endDoc = InspectAlgebra.concat(
-        endDoc,
-        InspectAlgebra.concat(Type.bitstring("//"), stepResult.doc),
-      );
-    }
-
-    return {
-      doc: InspectAlgebra.concat(
-        firstResult.doc,
-        InspectAlgebra.concat(Type.bitstring(".."), endDoc),
-      ),
-      limit,
-    };
+  // Raises the error of the server for something else than a document that an implementation returned:
+  // the function of Inspect.Algebra that takes it next refuses it.
+  static #raiseInvalidDoc(functionName, args) {
+    Interpreter.raiseFunctionClauseError(
+      "Inspect.Algebra",
+      functionName,
+      args.length,
+      args,
+    );
   }
 
   // The text of a binary that is valid UTF-8 and can't have more characters than the limit, null for
@@ -1170,16 +1331,46 @@ export default class Inspector {
     return `"${text}"`;
   }
 
-  // Returns the document of the term with what is left of the limit.
+  // Returns the document of a struct from its Inspect implementation, which can give back changed
+  // options too. The result is marked as irregular when what the implementation returned for the
+  // document can't be treated as the printer's own ones: it isn't a document, or it's the empty one.
+  // Based on Inspect.Algebra.to_doc_with_opts/2 and pack_opts/2
+  // Deps: [Inspect.inspect/2]
+  // eslint-disable-next-line require-yield -- the generators are run by the same loop
+  static *#structDoc(term, limit, options) {
+    const opts = Inspector.#putLimit(limit, options);
+
+    const returned = Interpreter.applySync(
+      Type.alias("Inspect"),
+      Type.atom("inspect"),
+      Type.list([term, opts]),
+    );
+
+    const hasOpts =
+      Type.isTupleOfSize(returned, 2) &&
+      Type.isStruct(Type.tupleGet(returned, 1), "Inspect.Opts");
+
+    const doc = hasOpts ? Type.tupleGet(returned, 0) : returned;
+    const nextOpts = hasOpts ? Type.tupleGet(returned, 1) : opts;
+    const isIrregular = !InspectAlgebra.isDoc(doc) || Type.isEmptyList(doc);
+
+    if (nextOpts === opts) return {doc, limit, options, isIrregular};
+
+    const nextOptions = Inspector.#unboxOptions(nextOpts);
+
+    return {doc, limit: nextOptions.limit, options: nextOptions, isIrregular};
+  }
+
+  // Returns the document of the term with what is left of the limit and the options for what comes
+  // next.
   static #termDoc(term, options) {
     return Inspector.#buildDoc(
-      Inspector.#termItemDoc(term, options.limit),
-      options,
+      Inspector.#termItemDoc(term, options.limit, options),
     );
   }
 
-  static *#termItemDoc(term, limit) {
-    return yield {term, limit};
+  static *#termItemDoc(term, limit, options) {
+    return yield {term, limit, options};
   }
 
   // Returns the options the documents are built with, from their terms by name. The limit is a JS
@@ -1216,6 +1407,7 @@ export default class Inspector {
       customOptions: values.custom_options,
       limit,
       limitTerm: values.limit,
+      opts: null,
       printableLimit,
       printableLimitTerm: values.printable_limit,
       structs: values.structs,
@@ -1225,7 +1417,7 @@ export default class Inspector {
   // Returns the options the documents are built with, from a boxed %Inspect.Opts{}. A field missing from
   // a hand-made one raises KeyError.
   static #unboxOptions(opts) {
-    return Inspector.#toDocOptions(
+    const options = Inspector.#toDocOptions(
       Object.fromEntries(
         DOC_OPTION_NAMES.map((name) => [
           name,
@@ -1233,5 +1425,9 @@ export default class Inspector {
         ]),
       ),
     );
+
+    options.opts = opts;
+
+    return options;
   }
 }

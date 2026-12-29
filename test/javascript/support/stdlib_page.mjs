@@ -12,6 +12,7 @@ import ERTS from "../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../assets/js/element_ref_registry.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
+import Inspector from "../../../assets/js/inspector.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import MemoryStorage from "../../../assets/js/memory_storage.mjs";
 import PortedFunctions from "../../../assets/js/ported_functions.mjs";
@@ -32,6 +33,7 @@ export const deps = {
   ElementRefRegistry,
   HologramBoxedError,
   HologramInterpreterError,
+  Inspector,
   Interpreter,
   MemoryStorage,
   Type,

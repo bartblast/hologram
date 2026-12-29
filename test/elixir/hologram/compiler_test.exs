@@ -7428,7 +7428,9 @@ defmodule Hologram.CompilerTest do
       [_full_match, destructured] =
         Regex.run(~r/const \{(.*?)\} = deps;/s, build_data_model_js(""))
 
-      assert Regex.scan(~r/(\w+),/, destructured, capture: :all_but_first) == runtime_deps
+      # Only the regex engine's script takes Inspector, see build_regex_engine_js/1.
+      assert Regex.scan(~r/(\w+),/, destructured, capture: :all_but_first) ==
+               List.delete(runtime_deps, ["Inspector"])
     end
   end
 
@@ -8511,7 +8513,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                result,
-               "RegexEngine.provideDeps({Bitstring, ERTS, Type});\nERTS.regex = RegexEngine;"
+               "RegexEngine.provideDeps({Bitstring, ERTS, Inspector: deps.Inspector, Interpreter, Type});\nERTS.regex = RegexEngine;"
              )
 
       refute String.contains?(result, "RegexCompiler")
@@ -11380,8 +11382,7 @@ defmodule Hologram.CompilerTest do
       dropped = dropped_protocol_impls(Inspect, reachable_modules, module_info_plt)
 
       ported_impls =
-        for type <- CallGraph.built_in_protocol_types() -- [Any],
-            do: Module.safe_concat(Inspect, type)
+        for type <- CallGraph.built_in_protocol_types(), do: Module.safe_concat(Inspect, type)
 
       for impl <- ported_impls do
         refute {impl, :inspect, 2} in page_mfas

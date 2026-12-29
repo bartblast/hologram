@@ -279,6 +279,10 @@ export default class ERTS {
     return result;
   }
 
+  static isRegexLoaded() {
+    return $.#regex !== null;
+  }
+
   // Whether regexCompiler can compile, for code that has an answer without the compiler. It takes the
   // engine too, whose script can come after the compiler's.
   static isRegexCompilerLoaded() {

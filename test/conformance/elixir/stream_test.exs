@@ -20,9 +20,7 @@ defmodule Hologram.Conformance.Elixir.StreamTest do
            :"test timer/1 with infinity"
          ]},
         {"opens a StringIO, which starts a process, and the client can't do that yet (#2304)",
-         [:"doctest Stream.resource/3 (63)"]},
-        {"the client doesn't print structs through their own Inspect implementation yet (#2972)",
-         [:"test inspect/1"]}
+         [:"doctest Stream.resource/3 (63)"]}
       ]
     )
   end

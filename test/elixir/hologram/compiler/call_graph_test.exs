@@ -6927,6 +6927,29 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert driver_mfas(mfas) == []
     end
 
+    test "lists the implementation of Inspect for a struct type unless the runtime holds it",
+         %{
+           bundle_runtime_mfas: runtime_mfas,
+           full_call_graph: full_call_graph,
+           module_info_plt: module_info_plt
+         } do
+      call_graph = CallGraph.clone(full_call_graph)
+      remove_manually_ported_mfas(call_graph)
+
+      client_protocols = MapSet.new([Inspect])
+
+      entries_by_type =
+        client_protocols
+        |> list_chunk_entries(module_info_plt)
+        |> Map.take([MapSet, Version])
+
+      result =
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_mfas)
+
+      assert {Inspect.Version, :inspect, 2} in result[Version]
+      refute {Inspect.MapSet, :inspect, 2} in Map.get(result, MapSet, [])
+    end
+
     test "lists the struct functions of a type with no implementation of a client protocol", %{
       client_protocols: client_protocols
     } do
@@ -7328,6 +7351,18 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert Enumerable in result
       assert String.Chars in result
+    end
+
+    # Its port prints structs through the protocol.
+    test "includes Inspect once Kernel.inspect/2 is ported", %{full_call_graph: call_graph} do
+      result =
+        call_graph
+        |> clone()
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+        |> list_client_protocols([], [], module_info_plt_fixture())
+
+      assert Inspect in result
     end
 
     test "returns no protocol for a graph that calls none" do
@@ -9347,6 +9382,31 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {ErlangError, :normalize, 2} in result
     end
 
+    # The one of Regex is a port, which isn't listed.
+    test "includes the Inspect implementations of the struct types the runtime's entries name, and none of a built-in type",
+         %{bundle_runtime_mfas: result} do
+      assert Enum.filter(result, &match?({_module, :inspect, 2}, &1)) == [
+               {Inspect, :inspect, 2},
+               {Inspect.Hologram.Component.NotComputed, :inspect, 2},
+               {Inspect.MapSet, :inspect, 2},
+               {Inspect.Range, :inspect, 2}
+             ]
+
+      # The dispatcher names only the implementations with a listed function.
+      for type <- [Regex | built_in_protocol_types()] do
+        assert {Module.safe_concat(Inspect, type), :__impl__, 1} in result
+      end
+    end
+
+    # A chunk or a page that calls one the runtime lacks would hold a second copy of the functions of
+    # Inspect.Algebra it calls.
+    test "includes the container functions of Inspect.Algebra", %{bundle_runtime_mfas: result} do
+      assert {Inspect.Algebra, :container_doc, 5} in result
+      assert {Inspect.Algebra, :container_doc, 6} in result
+      assert {Inspect.Algebra, :container_doc_with_opts, 5} in result
+      assert {Inspect.Algebra, :container_doc_with_opts, 6} in result
+    end
+
     test "includes only what the port of Macro.inspect_atom/3 calls", %{
       bundle_runtime_mfas: result
     } do
@@ -9398,6 +9458,14 @@ defmodule Hologram.Compiler.CallGraphTest do
           ] do
         refute port in result
       end
+    end
+
+    test "excludes the code that the ports of the Inspect functions replace", %{
+      bundle_runtime_mfas: result
+    } do
+      # Code.Identifier.extract_anonymous_fun_parent/1 is what Exception calls.
+      refute {Code.Identifier, :escape, 4} in result
+      refute Enum.any?(result, fn {module, _function, _arity} -> module in [IO.ANSI, :io_lib] end)
     end
 
     # Only an app whose code reaches a function of :io that takes a format pays for it.
@@ -9458,11 +9526,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {Hex.Registry.Server, :versions, 2} in result
     end
 
-    # The positive artifact is a String.Chars implementation rather than an Inspect one: the
-    # runtime inspects through the JS port (`Kernel.inspect/1,2` is manually ported), so no
-    # Inspect implementation is bundled at all - verified against a built runtime bundle, which
-    # carries String.Chars.Integer and no Inspect.Integer. The Inspect refutes stay as the guard
-    # for a build where that changes.
     test "excludes Hex implementations for Inspect and String.Chars protocols", %{
       runtime_mfas: result
     } do
@@ -9471,6 +9534,9 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute {String.Chars.Hex.Solver.PackageRange, :__impl__, 1} in result
       refute {String.Chars.Hex.Solver.PackageRange, :to_string, 1} in result
+
+      assert {Inspect.MapSet, :__impl__, 1} in result
+      assert {Inspect.MapSet, :inspect, 2} in result
 
       refute {Inspect.Hex.Solver.PackageRange, :__impl__, 1} in result
       refute {Inspect.Hex.Solver.PackageRange, :inspect, 2} in result
@@ -10123,11 +10189,12 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert {Inspect.Algebra, :to_doc, 2} in result
     assert {Inspect.Algebra, :to_doc_with_opts, 2} in result
 
-    for type <- built_in_protocol_types() -- [Any] do
+    for type <- built_in_protocol_types() do
       assert {Module.safe_concat(Inspect, type), :inspect, 2} in result
     end
 
     assert {Inspect.Hologram.Query, :inspect, 2} in result
+    assert {Inspect.Regex, :inspect, 2} in result
 
     assert {Hologram.Auth, :has_role?, 2} in result
     assert {Hologram.Auth, :has_role?, 3} in result

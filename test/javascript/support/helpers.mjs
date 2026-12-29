@@ -12,12 +12,16 @@ import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import ComponentRegistry from "../../../assets/js/component_registry.mjs";
 import Config from "../../../assets/js/config.mjs";
 import DataLayer from "../../../assets/js/data_layer.mjs";
+import Elixir_Inspect_Any from "../../../assets/js/elixir/inspect/any.mjs";
+import Elixir_Inspect_List from "../../../assets/js/elixir/inspect/list.mjs";
+import Elixir_Inspect_Map from "../../../assets/js/elixir/inspect/map.mjs";
 import Elixir_Hologram_Query_Stage from "../../../assets/js/elixir/hologram/query/stage.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Hologram from "../../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import IdentityTracker from "../../../assets/js/identity_tracker.mjs";
+import Inspector from "../../../assets/js/inspector.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import PageSnapshots from "../../../assets/js/page_snapshots.mjs";
 import RegexParseError from "../../../assets/js/erts/regex/regex_parse_error.mjs";
@@ -771,8 +775,133 @@ export function initComponentRegistryEntry(cid, module) {
   ComponentRegistry.putEntry(cid, entry);
 }
 
-// A boxed %Inspect.Opts{} with the given fields in place of the defaults, without inspect_fun, which the
-// client doesn't read.
+// Defines the functions of Inspect and the implementations of the given types, and gives the types
+// their field names, as the compiled code of a build does. Returns a function that undoes it. The
+// implementations are JS functions by the type's module, with null for one the client doesn't have. A
+// type that isn't among them falls back to Inspect.Any. Ranges always have their names and their
+// implementation. The compiled implementations are compared with Elixir's in
+// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+export function defineInspectFixture({
+  implementations = {},
+  structFields = {},
+} = {}) {
+  const implementationsByType = {Range: inspectRange, ...implementations};
+
+  const implFor = (struct) => {
+    const type = Type.capturedModuleName(
+      Type.mapGet(struct, Type.atom("__struct__")),
+    );
+
+    return Type.alias(
+      `Inspect.${Object.hasOwn(implementationsByType, type) ? type : "Any"}`,
+    );
+  };
+
+  const modules = {
+    Elixir_Inspect: {
+      "impl_for/1": implFor,
+      "inspect/2": (term, opts) =>
+        Interpreter.moduleProxy(implFor(term))["inspect/2"](term, opts),
+    },
+    Elixir_Inspect_Any,
+    Elixir_Inspect_Map: {
+      ...Elixir_Inspect_Map,
+      "inspect_as_struct/4": inspectAsStruct,
+    },
+  };
+
+  for (const [type, implementation] of Object.entries(implementationsByType)) {
+    if (implementation !== null) {
+      const name = Interpreter.moduleJsName(`Elixir.Inspect.${type}`);
+      modules[name] = {"inspect/2": implementation};
+    }
+  }
+
+  const originalStructFields = ERTS.structFields;
+
+  const originalModules = Object.keys(modules).map((name) => [
+    name,
+    globalThis[name],
+  ]);
+
+  ERTS.structFields = {};
+
+  ERTS.registerStructFields({
+    Range: ["first", "last", "step"],
+    ...structFields,
+  });
+
+  Object.assign(globalThis, modules);
+
+  return () => {
+    Object.assign(globalThis, Object.fromEntries(originalModules));
+    ERTS.structFields = originalStructFields;
+  };
+}
+
+// Stands in for the compiled Inspect.Map.inspect_as_struct/4. The document of a struct is the one of
+// a keyword list with the same pairs, except for the texts around the pairs.
+function inspectAsStruct(struct, name, infos, opts) {
+  const pairs = Type.listToArray(infos).map((info) => {
+    const field = Type.mapGet(info, Type.atom("field"));
+
+    return Type.tuple([field, Type.mapGet(struct, field)]);
+  });
+
+  const result = Elixir_Inspect_List["inspect/2"](Type.list(pairs), opts);
+
+  const doc = replaceEdgeText(
+    replaceEdgeText(
+      Type.tupleGet(result, 0),
+      "head",
+      `%${Bitstring.toText(name)}{`,
+    ),
+    "tail",
+    "}",
+  );
+
+  return Type.tuple([doc, Type.tupleGet(result, 1)]);
+}
+
+// Stands in for the compiled Inspect.Range.inspect/2.
+function inspectRange(term, opts) {
+  const [first, last, step] = ["first", "last", "step"].map((name) =>
+    Type.mapGet(term, Type.atom(name)),
+  );
+
+  const fieldDoc = (value) => Inspector.toDocWithOpts(value, opts).doc;
+  const docs = [fieldDoc(first), Type.bitstring(".."), fieldDoc(last)];
+
+  if (
+    !Interpreter.isStrictlyEqual(step, Type.integer(1)) ||
+    !Interpreter.isAtLeast(last, first)
+  ) {
+    docs.push(Type.bitstring("//"), fieldDoc(step));
+  }
+
+  return docs.reduceRight((right, left) => Type.cons(left, right));
+}
+
+// Replaces the first text of the document when the side is "head", or the last one when it's
+// "tail".
+function replaceEdgeText(doc, side, text) {
+  if (Type.isBitstring(doc)) return Type.bitstring(text);
+
+  if (Type.isTuple(doc)) {
+    const [tag, innerDoc, ...rest] = Type.tupleToArray(doc);
+
+    return Type.tuple([tag, replaceEdgeText(innerDoc, side, text), ...rest]);
+  }
+
+  const head = Type.listHead(doc);
+  const tail = Type.listTail(doc);
+
+  return side === "head"
+    ? Type.cons(replaceEdgeText(head, side, text), tail)
+    : Type.cons(head, replaceEdgeText(tail, side, text));
+}
+
+// A boxed %Inspect.Opts{} with the given fields in place of the defaults.
 export function inspectOptsFixture(fields = {}) {
   const values = {
     base: Type.atom("decimal"),
@@ -780,6 +909,11 @@ export function inspectOptsFixture(fields = {}) {
     char_lists: Type.atom("infer"),
     charlists: Type.atom("infer"),
     custom_options: Type.list(),
+    inspect_fun: Interpreter.buildFunctionCapture(
+      Type.alias("Inspect"),
+      Type.atom("inspect"),
+      2,
+    ),
     limit: Type.integer(200),
     pretty: Type.boolean(false),
     printable_limit: Type.integer(4096),

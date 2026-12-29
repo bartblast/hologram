@@ -55,6 +55,15 @@ const TUPLE_TAGS = new Set([
 //
 // Documents nest as deep as the terms they print, so nothing here recurses into them.
 export default class InspectAlgebra {
+  // The mode is "flex" or "strict".
+  static breakDoc(text, mode) {
+    return Type.tuple([
+      Type.atom("doc_break"),
+      Type.bitstring(text),
+      Type.atom(mode),
+    ]);
+  }
+
   static concat(left, right) {
     return Type.cons(left, right);
   }
@@ -310,11 +319,7 @@ export default class InspectAlgebra {
   }
 
   static #join(left, breakText, breakMode, right) {
-    const breakDoc = Type.tuple([
-      Type.atom("doc_break"),
-      Type.bitstring(breakText),
-      Type.atom(breakMode),
-    ]);
+    const breakDoc = InspectAlgebra.breakDoc(breakText, breakMode);
 
     return Type.cons(left, Type.cons(breakDoc, right));
   }
