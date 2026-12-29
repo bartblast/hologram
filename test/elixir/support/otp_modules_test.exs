@@ -6,6 +6,7 @@ defmodule Hologram.Test.OtpModulesTest do
   import Hologram.Test.OtpModules
 
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.CompiledErlang
 
   describe "reached_mfas/2" do
     test "gives the functions of Erlang modules, hand-ported ones included" do
@@ -99,6 +100,51 @@ defmodule Hologram.Test.OtpModulesTest do
 
       assert run_js(binary, [reached: [], not_reached: []], tmp_dir, other_modules: other_modules) ==
                [ok: :empty, missing: {:queue, :len, 1}]
+    end
+
+    test "gives the same modules on a second call, without reading them again" do
+      mfas = [{System, :untrap_signal, 2}, {:gen_server, :call, 2}]
+      opts = [elixir_modules: [System]]
+
+      modules = reached_modules(mfas, opts)
+
+      assert Enum.any?(modules, &(&1.module == :gen_server))
+      assert Enum.any?(modules, &(&1.module == System))
+
+      read_count =
+        count_calls({CompiledErlang, :beam_file, 1}, fn ->
+          assert reached_modules(mfas, opts) == modules
+        end)
+
+      assert read_count == 0
+    end
+
+    @tag :tmp_dir
+    test "reads a module again when its BEAM file changes", %{tmp_dir: tmp_dir} do
+      path = String.to_charlist(tmp_dir)
+      true = :code.add_patha(path)
+      on_exit(fn -> :code.del_path(path) end)
+
+      kept_functions = fn body ->
+        binary =
+          compile_erlang("""
+          -module(otp_modules_test_changed).
+          -export([f/0]).
+          f() -> #{body}.
+          g() -> ok.
+          h() -> ok.
+          """)
+
+        tmp_dir
+        |> Path.join("otp_modules_test_changed.beam")
+        |> File.write!(binary)
+
+        [beam_file] = reached_modules([{:otp_modules_test_changed, :f, 0}])
+        Enum.map(beam_file.functions, & &1.name)
+      end
+
+      assert kept_functions.("g()") == [:f, :g]
+      assert kept_functions.("h()") == [:f, :h]
     end
 
     test "raises when pausable execution is off" do

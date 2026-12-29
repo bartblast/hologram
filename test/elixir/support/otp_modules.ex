@@ -14,6 +14,9 @@ defmodule Hologram.Test.OtpModules do
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
+  # How many seconds before the clock a BEAM file's times must be for what's made of it to be kept.
+  @stamp_min_age_s 2
+
   @type opts :: [elixir_modules: [module]]
 
   @doc """
@@ -60,6 +63,14 @@ defmodule Hologram.Test.OtpModules do
     reached_mfas
   end
 
+  defp beam_file(beam_path) do
+    cached(:beam_file, beam_path, fn ->
+      beam_path
+      |> File.read!()
+      |> CompiledErlang.beam_file()
+    end)
+  end
+
   # Adds the modules the walk reaches, by a function or by name, to the graph until it reaches no new
   # one. Returns the reached functions of the modules it follows and the info of each of those modules.
   defp build_reached(call_graph, mfas, elixir_modules, infos) do
@@ -90,6 +101,30 @@ defmodule Hologram.Test.OtpModules do
     end
   end
 
+  # Keeps what the function makes of the BEAM file for the later calls of the VM, since most walks reach
+  # the same modules. An entry is never replaced with another value, since that starts a garbage
+  # collection of every process, so processes that work out one key at the same time have to get equal
+  # values. Nothing is kept for a file written a moment ago, like by a test.
+  defp cached(name, beam_path, fun) do
+    case file_stamp(beam_path) do
+      nil ->
+        fun.()
+
+      stamp ->
+        key = {__MODULE__, name, beam_path, stamp}
+
+        case :persistent_term.get(key, nil) do
+          nil ->
+            value = fun.()
+            :persistent_term.put(key, value)
+            value
+
+          value ->
+            value
+        end
+    end
+  end
+
   # Returns nil when none of the functions is compiled.
   defp cut_module(info, functions) do
     kept =
@@ -98,10 +133,7 @@ defmodule Hologram.Test.OtpModules do
       |> MapSet.new()
 
     if MapSet.size(kept) > 0 do
-      beam_file =
-        info.beam_path
-        |> File.read!()
-        |> CompiledErlang.beam_file()
+      beam_file = beam_file(info.beam_path)
 
       %{
         beam_file
@@ -117,11 +149,38 @@ defmodule Hologram.Test.OtpModules do
 
   defp followed_mfa?(_vertex, _elixir_modules), do: false
 
-  # The info of an Elixir module lists its hand-ported functions as compiled too. Without them, the
-  # walk doesn't follow the calls of their Elixir code, which the client doesn't run.
+  # What tells that a file is still the same one. It's nil when the file is gone, or was written so
+  # recently that another write could give the same stamp, since the times are whole seconds. See
+  # trusted_stamp/2 in Hologram.Compiler.CompiledErlang.
+  defp file_stamp(path) do
+    clock = System.os_time(:second)
+
+    with {:ok, stat} <- File.stat(path, time: :posix),
+         true <- max(stat.ctime, stat.mtime) <= clock - @stamp_min_age_s do
+      {stat.ctime, stat.inode, stat.mtime, stat.size}
+    else
+      _missing_or_new -> nil
+    end
+  end
+
   defp info(module) do
+    case CompiledErlang.beam_path(module) do
+      nil ->
+        read_info(module)
+
+      beam_path ->
+        cached({:info, module, Hologram.pausable_execution?()}, beam_path, fn ->
+          read_info(module)
+        end)
+    end
+  end
+
+  # The info of an Elixir module lists its hand-ported functions as compiled too. Without them, the
+  # walk doesn't follow the calls of their Elixir code, which the client doesn't run. The stamp is
+  # dropped, since it depends on when the file is read.
+  defp read_info(module) do
     info = CompiledErlang.info(module, @erlang_js_dir)
-    %{info | compiled: Map.drop(info.compiled, MapSet.to_list(info.skipped))}
+    %{info | beam_stamp: nil, compiled: Map.drop(info.compiled, MapSet.to_list(info.skipped))}
   end
 
   # The reached functions of the modules the walk follows, and the info of each of those modules.

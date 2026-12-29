@@ -519,6 +519,126 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     )
   end
 
+  describe "other modules kept from an earlier run" do
+    setup do
+      other_binary =
+        compile_erlang("""
+        -module(bytecode_runner_test_kept).
+        -export([a/0, b/0]).
+        a() -> {kept, self()}.
+        b() -> bytecode_runner_test_kept_absent:c(kept).
+        """)
+
+      binary =
+        compile_erlang("""
+        -module(bytecode_runner_test_calls_kept).
+        -export([f/0, g/0]).
+        f() -> {bytecode_runner_test_kept:a()}.
+        g() -> {bytecode_runner_test_kept:b()}.
+        """)
+
+      [
+        binary: binary,
+        other_binary: other_binary,
+        root: {:js_term, :pid, "#PID<0.0.0>"},
+        spawned: {:js_term, :pid, "#PID<0.3.0>"}
+      ]
+    end
+
+    test "give the results and the script of the first run", %{
+      binary: binary,
+      other_binary: other_binary,
+      spawned: spawned,
+      tmp_dir: tmp_dir
+    } do
+      {Range, range_binary, _file} = :code.get_object_code(Range)
+      opts = [other_modules: [other_binary, range_binary], pausable: :all]
+      script_path = Path.join(tmp_dir, "run.mjs")
+
+      results = run_js(binary, [f: [], g: []], tmp_dir, opts)
+      script = File.read!(script_path)
+      File.rm!(script_path)
+
+      assert [{:ok, {{:kept, ^spawned}}}, {:error, :error, _undef}] = results
+      assert run_js(binary, [f: [], g: []], tmp_dir, opts) == results
+      assert File.read!(script_path) == script
+    end
+
+    test "have the same key when the pausable sets differ only in functions the module doesn't name",
+         %{
+           binary: binary,
+           other_binary: other_binary,
+           tmp_dir: tmp_dir
+         } do
+      kept_keys = fn ->
+        for {key, _value} <- :persistent_term.get(),
+            is_tuple(key),
+            :bytecode_runner_test_kept in Tuple.to_list(key),
+            into: MapSet.new(),
+            do: key
+      end
+
+      callee = {:bytecode_runner_test_kept, :a, 0}
+
+      # No other test may run with this function and the callee alone, since what it kept would stay.
+      caller = {:bytecode_runner_test_calls_kept, :g, 0}
+
+      opts = [other_modules: [other_binary]]
+
+      run_js(binary, [f: []], tmp_dir, [{:pausable, [callee]} | opts])
+      keys = kept_keys.()
+      run_js(binary, [f: []], tmp_dir, [{:pausable, [caller, callee]} | opts])
+
+      assert MapSet.size(keys) > 0
+      assert kept_keys.() == keys
+    end
+
+    test "aren't used for the module cut down to other functions", %{
+      binary: binary,
+      other_binary: other_binary,
+      root: root,
+      tmp_dir: tmp_dir
+    } do
+      beam_file = BeamFile.read(other_binary)
+
+      cut_beam_file = %{
+        beam_file
+        | exports: MapSet.new(b: 0),
+          functions: Enum.filter(beam_file.functions, &(&1.name == :b))
+      }
+
+      assert cut_beam_file.md5 == beam_file.md5
+
+      assert run_js(binary, [f: []], tmp_dir, other_modules: [beam_file]) ==
+               [ok: {{:kept, root}}]
+
+      assert run_js(binary, [f: []], tmp_dir, other_modules: [cut_beam_file]) ==
+               [{:error, :error, :undef}]
+    end
+
+    test "aren't used with another pausable set", %{
+      binary: binary,
+      other_binary: other_binary,
+      tmp_dir: tmp_dir
+    } do
+      caller = {:bytecode_runner_test_calls_kept, :f, 0}
+      callee = {:bytecode_runner_test_kept, :a, 0}
+
+      scripts =
+        for pausable <- [[caller], [caller, callee], [caller]] do
+          run_js(binary, [f: []], tmp_dir, other_modules: [other_binary], pausable: pausable)
+
+          tmp_dir
+          |> Path.join("run.mjs")
+          |> File.read!()
+        end
+
+      define_pausable = ~s/definePausableFunction(m, "a", 0/
+
+      assert Enum.map(scripts, &(&1 =~ define_pausable)) == [false, true, false]
+    end
+  end
+
   test "otp_module_opts/1 gives compiled modules and their hand ports" do
     opts = otp_module_opts([:io, :lists])
 
