@@ -12083,6 +12083,358 @@ defmodule Hologram.WriteBatch.OldModelTest do
     end)
   end
 
+  # The given field of each write the given writes are rewritten to, and the fields of them from the log.
+  defp translate_logged(writes, field, opts \\ []) do
+    {:ok, steps} = History.steps_since(@old_client_digest)
+    points = fn -> History.points_since(@old_client_digest) end
+    {given, translate_opts} = Keyword.split(opts, [:actor_id, :unchanged])
+
+    {:ok, %{"writes" => translated}, info} =
+      writes
+      |> envelope()
+      |> Translation.translate(
+        steps,
+        given[:actor_id],
+        given[:unchanged],
+        fn -> [] end,
+        points,
+        translate_opts
+      )
+
+    {Enum.map(translated, & &1["new_data"][field]), info.logged}
+  end
+
+  # The file after the batch's point makes a stop's city from the code of its area, by way of a `town`, which
+  # is renamed, does the given ops and deletes the code.
+  defp stand_chained_city(ops) do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    code = %Value{term: {:name, [:area, :code]}}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      Enum.concat([
+        [
+          visit_member(Stop, :town, :string, backfill: code, optional: true),
+          %{op: :rename_attribute, entity_type: Stop, from: :town, to: :city}
+        ],
+        ops,
+        [%{op: :delete_attribute, entity_type: Stop, name: :code}]
+      ])
+    )
+  end
+
+  # Creates of a stop in an area whose code the log has, and of a visit at that stop.
+  defp chained_creates do
+    area = create_removed_stop(%{"code" => "N1"})
+    stop = Entity.generate_id()
+    new_data = %{"area_id" => area.id}
+
+    [
+      typed_write("create", Stop, stop, new_data, stamp: stamp_ago(29)),
+      visit_create(Entity.generate_id(), %{id: stop})
+    ]
+  end
+
+  test "tells an old batch's value read from the oplog, under the name it has now" do
+    stand_chained_city([])
+
+    assert translate_logged(chained_creates(), "city") == {["N1", nil], %{"0" => ["city"]}}
+  end
+
+  test "tells an old batch's value copied from another row's that is from the oplog, on any way" do
+    stand_chained_city([
+      visit_member(Visit, :title, :string,
+        backfill: %Value{term: {:name, [:stop, :city]}},
+        optional: true
+      )
+    ])
+
+    writes = chained_creates()
+    logged = %{"0" => ["city"], "1" => ["title"]}
+
+    for opts <- [[], [ways: %{"1" => "log"}]] do
+      assert translate_logged(writes, "title", opts) == {[nil, "N1"], logged}
+    end
+
+    assert translate_logged(writes, "title", ways: %{"0" => "log"}) == {[nil, nil], %{}}
+  end
+
+  test "tells an old batch's value copied from a copy of one that is from the oplog" do
+    stand_chained_city([
+      visit_member(Visit, :draft, :string,
+        backfill: %Value{term: {:name, [:stop, :city]}},
+        optional: true
+      ),
+      visit_member(Visit, :title, :string,
+        backfill: %Value{term: {:name, [:draft]}},
+        optional: true
+      ),
+      %{op: :delete_attribute, entity_type: Visit, name: :draft}
+    ])
+
+    writes = chained_creates()
+    logged = %{"0" => ["city"], "1" => ["title"]}
+
+    for opts <- [[], [ways: %{"1" => "log"}]] do
+      assert translate_logged(writes, "title", opts) == {[nil, "N1"], logged}
+    end
+  end
+
+  test "tells a value from the oplog in a row made for an old create" do
+    delete_tag = %{op: :delete_attribute, entity_type: Todo, name: :tag}
+    stand_made_project([:nick], [:spot, :code], delete_tag)
+
+    stop = create_removed_stop(%{"code" => "N1"})
+    new_data = %{"spot_id" => stop.id}
+    write = typed_write("create", Todo, Entity.generate_id(), new_data, stamp: stamp_ago(29))
+
+    assert translate_logged([write], "code") == {["N1", nil], %{"0" => ["code"]}}
+  end
+
+  test "tells an old update's value from the oplog moved to another row" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper]))
+    term = {:concat, [name: [:draft], value: " ", name: [:spot, :code]]}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :draft, :string, optional: true),
+        visit_member(Visit, :spot, Stop, optional: true)
+      ]),
+      [
+        visit_member(Visit, :city, :string, backfill: %Value{term: term}, optional: true),
+        visit_member(Stop, :city, :string, optional: true),
+        add_stop(city: {:name, [:city]}),
+        visit_delete(:delete_attribute, Visit, :city, [:stop, :city]),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_attribute, entity_type: Visit, name: :draft},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+
+    spot = create_removed_stop(%{"code" => "N1"})
+    stop = create_stop(%{label: "Own"})
+    visit = create_migrated_visit(%{stop_id: stop.id})
+    new_data = %{"draft" => "Moss", "spot_id" => spot.id, "title" => "New"}
+    write = visit_update(visit, new_data, stamp: stamp_ago(29))
+
+    assert translate_logged([write], "city") == {["Moss N1", nil], %{"0" => ["city"]}}
+  end
+
+  test "tells an old update's value merged with one from the oplog" do
+    stand_logged_merge()
+
+    write = visit_update(create_merged_visit(), %{"city" => "Moss"}, stamp: stamp_ago(30))
+
+    assert translate_logged([write], "title") == {["Moss N1"], %{"0" => ["title"]}}
+  end
+
+  test "tells an old create's link from the oplog" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    host = %Value{term: {:name, [:area, :host]}}
+
+    stand_logged(
+      Enum.concat(base, [visit_member(Stop, :host, Module14, optional: true)]),
+      [
+        visit_member(Stop, :helpers, Module14, backfill: host, optional: true),
+        %{
+          op: :update_relationship,
+          entity_type: Stop,
+          name: :helpers,
+          changes: [type: [Module14]]
+        },
+        %{op: :delete_relationship, entity_type: Stop, name: :host}
+      ]
+    )
+
+    user = create_user("host@example.com")
+    area = create_removed_stop(%{"host_id" => user.id})
+    new_data = %{"area_id" => area.id}
+    write = typed_write("create", Stop, Entity.generate_id(), new_data, stamp: stamp_ago(29))
+
+    assert translate_logged([write], "helpers_id") == {[nil, nil], %{"1" => ["helpers"]}}
+  end
+
+  test "tells an old update's settled value, though it would be the same without the oplog" do
+    stand_logged_merge()
+
+    new_data = %{"city" => "Moss", "code" => "N2"}
+    write = visit_update(create_merged_visit(), new_data, stamp: stamp_ago(30))
+
+    assert translate_logged([write], "title") == {["Moss N2"], %{"0" => ["title"]}}
+  end
+
+  test "tells an old batch's value copied from a link that is from the oplog" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    host = %Value{term: {:name, [:area, :host]}}
+    count = %Value{term: {:count, {:relationship, [:stop, :helpers]}}}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :host, Module14, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        visit_member(Stop, :helpers, Module14, backfill: host, optional: true),
+        %{
+          op: :update_relationship,
+          entity_type: Stop,
+          name: :helpers,
+          changes: [type: [Module14]]
+        },
+        %{
+          op: :add_attribute,
+          entity_type: Visit,
+          line: 1,
+          name: :size,
+          opts: [backfill: count, optional: true],
+          type: :integer
+        },
+        %{op: :delete_relationship, entity_type: Stop, name: :host}
+      ]
+    )
+
+    user = create_user("host@example.com")
+    area = create_removed_stop(%{"host_id" => user.id})
+    stop = Entity.generate_id()
+
+    writes = [
+      typed_write("create", Stop, stop, %{"area_id" => area.id}, stamp: stamp_ago(29)),
+      visit_create(Entity.generate_id(), %{id: stop})
+    ]
+
+    assert translate_logged(writes, "size", actor_id: user.id) ==
+             {[nil, nil, 1], %{"1" => ["helpers"], "2" => ["size"]}}
+  end
+
+  test "tells an old create's reference taken from a later update that has it from the oplog" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper]))
+    create = %Value{term: {:create, [label: {:name, [:title]}]}}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :place, Stop, optional: true),
+        visit_member(Visit, :spot, Stop, optional: true)
+      ]),
+      [
+        visit_member(Visit, :stop, Stop,
+          backfill: %Value{term: {:name, [:spot, :place]}},
+          optional: true
+        ),
+        %{
+          op: :update_relationship,
+          entity_type: Visit,
+          line: 2,
+          name: :stop,
+          changes: [optional: false, backfill: create]
+        },
+        %{op: :delete_relationship, entity_type: Stop, name: :place},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+
+    place = create_stop(%{label: "Place"})
+    spot = create_removed_stop(%{"place_id" => place.id})
+    visit = Entity.generate_id()
+
+    writes = [
+      typed_write("create", Visit, visit, %{"title" => "New"}, stamp: stamp_ago(30)),
+      typed_write("update", Visit, visit, %{"spot_id" => spot.id}, stamp: stamp_ago(29))
+    ]
+
+    assert translate_logged(writes, "stop_id", ways: %{"0" => "log"}) ==
+             {[place.id, place.id], %{"0" => ["stop_id"], "1" => ["stop_id"]}}
+
+    sent = typed_write("update", Visit, visit, %{"stop_id" => spot.id}, stamp: stamp_ago(28))
+
+    assert translate_logged(Enum.concat(writes, [sent]), "stop_id", ways: %{"0" => "log"}) ==
+             {[spot.id, place.id, spot.id], %{"1" => ["stop_id"]}}
+  end
+
+  test "tells a value from the oplog of a row an old batch deletes and creates again" do
+    stand_chained_city([
+      visit_member(Visit, :draft, :string,
+        backfill: %Value{term: {:name, [:stop, :city]}},
+        optional: true
+      ),
+      visit_member(Visit, :title, :string,
+        backfill: %Value{term: {:name, [:draft]}},
+        optional: true
+      ),
+      %{op: :delete_attribute, entity_type: Visit, name: :draft}
+    ])
+
+    [_stop, visit] = writes = chained_creates()
+    delete = %{visit | "op" => "delete", "new_data" => nil}
+    again = %{visit | "new_data" => %{}}
+
+    assert translate_logged(Enum.concat(writes, [delete, again]), "title", ways: %{"1" => "log"}) ==
+             {[nil, "N1", nil, nil], %{"0" => ["city"], "1" => ["title"]}}
+  end
+
+  test "tells no value an old batch sent under the name of a deleted field that had one from the oplog" do
+    stand_chained_city([
+      %{op: :delete_attribute, entity_type: Stop, name: :city},
+      %{op: :rename_attribute, entity_type: Stop, from: :label, to: :city}
+    ])
+
+    [stop, visit] = chained_creates()
+    labeled = put_in(stop, ["new_data", "label"], "North")
+
+    assert translate_logged([labeled, visit], "city") == {["North", nil], %{}}
+  end
+
+  test "tells an old batch's value copied from one another row sent back unchanged and the oplog" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:keeper, :title]))
+    draft = %Value{term: {:concat, [name: [:city], value: " ", name: [:stop, :code]]}}
+    title = %Value{term: {:name, [:prior, :draft]}}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :prior, Visit, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        visit_member(Visit, :draft, :string, backfill: draft, optional: true),
+        visit_member(Visit, :title, :string, backfill: title, optional: true),
+        %{op: :delete_attribute, entity_type: Visit, name: :city},
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_attribute, entity_type: Visit, name: :draft},
+        %{op: :delete_relationship, entity_type: Visit, name: :prior}
+      ]
+    )
+
+    stop = create_removed_stop(%{"code" => "N1"})
+    prior = create_migrated_visit(%{stop_id: stop.id})
+    new_data = %{"prior_id" => prior.id}
+
+    writes = [
+      visit_update(prior, %{"city" => "Oslo", "open" => false}, stamp: stamp_ago(30)),
+      typed_write("create", Visit, Entity.generate_id(), new_data, stamp: stamp_ago(29))
+    ]
+
+    assert translate_logged(writes, "title", unchanged: %{"0" => ["city"]}) ==
+             {[nil, "Oslo N1"], %{"1" => ["title"]}}
+  end
+
+  test "tells no value of an old batch the oplog has no part in, though what it's from is deleted since" do
+    stand_logged_stop_title()
+
+    stop = Entity.generate_id()
+    log_removal(Stop, stop, %{"code" => "N1"})
+
+    writes = [
+      typed_write("create", Stop, stop, %{"code" => "N1"}, stamp: stamp_ago(30)),
+      visit_create(Entity.generate_id(), %{id: stop})
+    ]
+
+    assert translate_logged(writes, "title") == {[nil, "N1"], %{}}
+  end
+
   # A stop's text `code`, which one file makes a number and the next one deletes, once it made the visits'
   # title from it, by way of a `tally`.
   defp stand_logged_number do

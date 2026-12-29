@@ -66,6 +66,7 @@ defmodule Hologram.WriteBatch.Translation do
           filled: %{String.t() => list(String.t())},
           holds: %{String.t() => %{String.t() => list(String.t())}},
           late_edits: list(%{String.t() => any}),
+          logged: %{String.t() => list(String.t())},
           logs_elsewhere?: boolean,
           made: %{non_neg_integer => %{String.t() => String.t()}},
           made_for: %{
@@ -108,6 +109,8 @@ defmodule Hologram.WriteBatch.Translation do
     fields the batch made it from as `sources` (see `Hologram.WriteBatch.Translation.Past.late_edit/3`)
     and the version of the file filling it as `filled_by`. They're recorded for an old batch that lands
     later and fills the same field, to weigh its own values against and to fill the others from
+  - `logged` - per rewritten write, by its own index as a string, each of its fields, or the relationship it
+    links, a fill gave a value from the oplog, read there or copied from another field that got one
   - `logs_elsewhere?` - whether a fill of any write that doesn't settle its field could read a deleted field
     of another row from the oplog in the rewriting that stood
   - `made` - per rewritten write making a row a create backfill made, or updating the row a value moved
@@ -352,6 +355,7 @@ defmodule Hologram.WriteBatch.Translation do
           later: steps,
           left_out: %{},
           log: if(sets_deleted? or logs_elsewhere?, do: past_log(raw, steps, points)),
+          logged: %{},
           logs_elsewhere?: logs_elsewhere?,
           made: MapSet.new(),
           moves: moves(entries, steps, earlier_steps),
@@ -402,6 +406,7 @@ defmodule Hologram.WriteBatch.Translation do
            holds: %{},
            late_edits: [],
            leads: %{},
+           logged: %{},
            logs_elsewhere?: false,
            made: %{},
            made_for: %{},
@@ -698,6 +703,7 @@ defmodule Hologram.WriteBatch.Translation do
       holds: held_fields(walked),
       late_edits: late_edits(walked),
       leads: leads,
+      logged: logged_fields(walked),
       logs_elsewhere?: any_logs_elsewhere?(walked),
       made: made_names(walked),
       made_for: made_for(walked),
@@ -754,6 +760,26 @@ defmodule Hologram.WriteBatch.Translation do
         into: %{},
         do: {Integer.to_string(place), Map.new(fields)}
   end
+
+  # A write split in two has what's known of its fields under one key.
+  defp logged_fields(walked) do
+    for {{entry, key}, place} <- Enum.with_index(walked.writes),
+        logged = Map.get(walked.logged, key, []),
+        fields = for({member, name} <- set_members(entry), member in logged, do: name),
+        fields != [],
+        into: %{},
+        do: {Integer.to_string(place), fields}
+  end
+
+  # What the write sets, as the walk keeps what it knows of each and by its name. The removal of a link sets
+  # nothing.
+  defp set_members(%{"op" => "add_relationship", "relationship" => name}),
+    do: [{{:links, name}, name}]
+
+  defp set_members(%{"new_data" => %{} = new_data}),
+    do: for({field, _value} <- new_data, do: {field, field})
+
+  defp set_members(_entry), do: []
 
   defp late_edits(walked) do
     for {%{"op" => "update", "new_data" => %{} = new_data} = entry, key} <- walked.writes,
@@ -1736,9 +1762,12 @@ defmodule Hologram.WriteBatch.Translation do
       entity: op.entity_type,
       hidden: before.hidden,
       index: nil,
+      kept_out: %{},
       later: walked.later,
       log: walked.log,
+      logged: before.logged,
       logs_elsewhere?: walked.logs_elsewhere?,
+      mark?: true,
       model: pre_model,
       settled: before.settled,
       settles?: false,
@@ -1894,7 +1923,7 @@ defmodule Hologram.WriteBatch.Translation do
     end)
   end
 
-  defp make_row({entry, _key} = write, walked, %{reference: reference} = created, context) do
+  defp make_row({entry, key} = write, walked, %{reference: reference} = created, context) do
     context = write_context(context, walked, write)
     new_data = fill_data(entry, reference, context)
 
@@ -1908,10 +1937,10 @@ defmodule Hologram.WriteBatch.Translation do
         :unset ->
           {[write], walked}
 
-        {:set, id} ->
+        {:set, id, logged?} ->
           {filled, walked} = put_reference(write, walked, reference.field, new_data, id)
 
-          {[filled], walked}
+          {[filled], put_logged(walked, key, reference.field, logged?)}
       end
     end
   end
@@ -1959,6 +1988,7 @@ defmodule Hologram.WriteBatch.Translation do
     walked =
       walked
       |> forget_hidden(key, field)
+      |> delete_member(:logged, key, field)
       |> forget_unfilled(key, field)
       |> release(key, field)
 
@@ -1977,13 +2007,29 @@ defmodule Hologram.WriteBatch.Translation do
       pointed = BatchRows.last(context.batch, Codec.encode_enum_value(target), id)
 
       cond do
-        pointed.base == :rest or made_before?(pointed, context.index) -> {:set, id}
-        Fill.required?(reference, context) -> :none
-        true -> :unset
+        pointed.base == :rest or made_before?(pointed, context.index) ->
+          {:set, id, set_from_log?(life, reference.field, context)}
+
+        Fill.required?(reference, context) ->
+          :none
+
+        true ->
+          :unset
       end
     else
       _none -> :none
     end
+  end
+
+  # Whether the last write of the life setting the field has its value from the log.
+  defp set_from_log?(life, field, context) do
+    Enum.reduce(life.changes, false, fn
+      {%{"new_data" => %{^field => _value}}, key, _unreadable}, _earlier ->
+        field in Map.get(context.logged, key, [])
+
+      _change, earlier ->
+        earlier
+    end)
   end
 
   defp made_before?(%{changes: [{_create, key, _unreadable} | _later]}, other),
@@ -2020,7 +2066,7 @@ defmodule Hologram.WriteBatch.Translation do
         acc = Map.update!(acc, :walked, &put_outdated(&1, write, superseded))
 
         case result do
-          {:ok, value, fields, hidden?} ->
+          {:ok, value, fields, hidden?, logged?} ->
             acc =
               Map.update!(
                 acc,
@@ -2029,10 +2075,16 @@ defmodule Hologram.WriteBatch.Translation do
               )
 
             held = held_by(walked, write, fill, fields, context)
-            withheld? = withheld_fill?(fill, context)
+
+            made = %{
+              hidden?: hidden?,
+              logged?: logged?,
+              value: value,
+              withheld?: withheld_fill?(fill, context)
+            }
 
             acc
-            |> put_made_value({made_key, fill.field, given?}, {value, hidden?, withheld?}, held)
+            |> put_made_value({made_key, fill.field, given?}, made, held)
             |> Map.update!(:walked, &put_shared_reads(&1, write, {made_key, fill}, context))
 
           _unreadable when op == "update" ->
@@ -2057,9 +2109,10 @@ defmodule Hologram.WriteBatch.Translation do
   # An enum value the column has no label for is as good as unread, so the write's field isn't held by the row.
   defp column_value(%{fill: fill, labels: labels}, entry, context) do
     case Fill.value(fill, entry, context) do
-      {{:ok, value, fields, hidden?}, superseded, _settled} when is_map_key(labels, value) ->
+      {{:ok, value, fields, hidden?, logged?}, superseded, _settled}
+      when is_map_key(labels, value) ->
         if label = labels[value],
-          do: {{:ok, label, fields, hidden?}, superseded},
+          do: {{:ok, label, fields, hidden?, logged?}, superseded},
           else: {:unreadable, superseded}
 
       {result, superseded, _settled} ->
@@ -2084,15 +2137,16 @@ defmodule Hologram.WriteBatch.Translation do
     end
   end
 
-  defp put_made_value(acc, {made_key, field, given?}, {value, hidden?, withheld?}, held) do
+  defp put_made_value(acc, {made_key, field, given?}, %{value: value} = made, held) do
     %{
       given: if(given?, do: MapSet.put(acc.given, value != nil), else: acc.given),
-      read: if(withheld?, do: acc.read, else: MapSet.union(acc.read, held)),
+      read: if(made.withheld?, do: acc.read, else: MapSet.union(acc.read, held)),
       values: Map.put(acc.values, field, value),
       walked:
         acc.walked
         |> put_filled(made_key, field)
-        |> put_hidden(made_key, field, hidden?)
+        |> put_hidden(made_key, field, made.hidden?)
+        |> put_logged(made_key, field, made.logged?)
         |> put_held(made_key, field, held)
     }
   end
@@ -2911,10 +2965,11 @@ defmodule Hologram.WriteBatch.Translation do
 
   defp put_result({_entry, index} = write, walked, {fill, new_data, result}, context) do
     case result do
-      {:ok, value, read, hidden?} ->
+      {:ok, value, read, hidden?, logged?} ->
         walked =
           walked
           |> put_hidden(index, fill.field, hidden?)
+          |> put_logged(index, fill.field, logged?)
           |> put_unsure(index, value == nil and Fill.required?(fill, context))
 
         put_fill(write, walked, {fill, new_data, value, read}, context)
@@ -2939,10 +2994,13 @@ defmodule Hologram.WriteBatch.Translation do
     with %{unchanged: %{} = values} <- entry,
          true <- fills_unchanged?(entry, fill, context) do
       case Fill.value(fill, entry, context) do
-        {{:ok, value, _read, hidden?}, _superseded, _settled} ->
+        {{:ok, value, _read, hidden?, logged?}, _superseded, _settled} ->
           filled = %{entry | unchanged: Map.put(values, fill.field, value)}
 
-          {{filled, index}, put_hidden(walked, index, {:unchanged, fill.field}, hidden?)}
+          {{filled, index},
+           walked
+           |> put_hidden(index, {:unchanged, fill.field}, hidden?)
+           |> put_logged(index, {:unchanged, fill.field}, logged?)}
 
         _failed ->
           {{%{entry | unchanged: Map.delete(values, fill.field)}, index}, walked}
@@ -3182,6 +3240,11 @@ defmodule Hologram.WriteBatch.Translation do
 
   defp forget_hidden(walked, _index, _field), do: walked
 
+  # The fields of a write holding a value a fill made from what the oplog says, under their current names.
+  defp put_logged(walked, index, field, true), do: put_member(walked, :logged, index, field)
+
+  defp put_logged(walked, index, field, false), do: delete_member(walked, :logged, index, field)
+
   defp put_unfilled(walked, index, field), do: put_member(walked, :unfilled, index, field)
 
   defp put_member(walked, key, index, field) do
@@ -3224,6 +3287,8 @@ defmodule Hologram.WriteBatch.Translation do
     |> forget_filled(index, field)
     |> forget_hidden(index, field)
     |> forget_hidden(index, {:unchanged, field})
+    |> delete_member(:logged, index, field)
+    |> delete_member(:logged, index, {:unchanged, field})
     |> forget_chunk_typed(index, field)
     |> forget_uncast(index, field)
     |> forget_unfilled(index, field)
@@ -3257,6 +3322,8 @@ defmodule Hologram.WriteBatch.Translation do
     |> move_member(:filled, index, from, to)
     |> move_member(:hidden, index, from, to)
     |> move_member(:hidden, index, {:unchanged, from}, {:unchanged, to})
+    |> move_member(:logged, index, from, to)
+    |> move_member(:logged, index, {:unchanged, from}, {:unchanged, to})
     |> move_member(:unfilled, index, from, to)
     |> move_member(:unfillable, index, from, to)
     |> move_member(:left_out, index, from, to)
@@ -3532,6 +3599,7 @@ defmodule Hologram.WriteBatch.Translation do
       |> then(&if target["op"] == "create", do: put_filled(&1, target_key, to), else: &1)
       |> copy_uncast(key, from, target_key, to)
       |> copy_unsettled(key, from, target_key, to)
+      |> put_logged(target_key, to, from in Map.get(walked.logged, key, []))
 
     {done, walked}
   end
