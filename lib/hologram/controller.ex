@@ -1602,9 +1602,9 @@ defmodule Hologram.Controller do
           Tombstone.insert(key, applied_at)
         end)
 
-        # Only the bindings this command made are let go. An add that was bound already may have been
-        # bound after the removal, and when it wasn't, the removal's own drop takes it. The connection
-        # is told over its topic, since another node may hold it.
+        # Only the bindings this command made or took over are let go. Any other add may have been bound
+        # after the removal, and when it wasn't, the removal's own drop takes it. The connection is told
+        # over its topic, since another node may hold it.
         {added_receipts, removed_adds} =
           build_command_receipts(actually_added, server, applied_at)
 
@@ -1613,7 +1613,9 @@ defmodule Hologram.Controller do
         # the subscription would be lost at the next handshake that finds no bindings to keep. An add
         # the receipts do name keeps the one it has, signed for the identity its binding was made with.
         unheld_adds =
-          Enum.reject(adds -- actually_added, fn key -> Map.has_key?(bindings, key) end)
+          (adds -- actually_added)
+          |> Enum.reject(&Map.has_key?(bindings, &1))
+          |> reject_other_owners_keys(server)
 
         {unheld_receipts, _removed_unheld_adds} =
           build_command_receipts(unheld_adds, server, applied_at)
@@ -2918,6 +2920,22 @@ defmodule Hologram.Controller do
   end
 
   defp redirect_target(_server), do: nil
+
+  # Leaves out the keys bound for another owner than the command's user, whose receipt would be signed
+  # for that user: the server would refuse it after a logout or a login, and it could take the place of
+  # a good one the tab got meanwhile. No receipt is better, and the next refresh sends one signed for the
+  # owner. This is known only when the connection is on this node. The answer of another node doesn't
+  # name the owners, since nodes on an earlier release fix its shape, so all the keys stay then.
+  defp reject_other_owners_keys(keys, server) do
+    owners = SubscriptionRegistry.bindings_of(server.instance_id) || %{}
+
+    Enum.reject(keys, fn key ->
+      case owners do
+        %{^key => owner_id} -> owner_id != server.user_id
+        _unknown_owner -> false
+      end
+    end)
+  end
 
   # A subscription is valid from the time its receipt was signed. One whose receipt is refused because
   # it was removed goes along with no time, so that the connection tells the client to drop it, unless

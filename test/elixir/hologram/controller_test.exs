@@ -5,7 +5,7 @@ defmodule Hologram.ControllerTest do
   import ExUnit.CaptureLog
   import Hologram.Component, only: [put_broadcast: 3, put_subscription: 2]
   import Hologram.Controller
-  import Hologram.Server, only: [put_status: 2, put_user_id: 2]
+  import Hologram.Server, only: [delete_user_id: 1, put_status: 2, put_user_id: 2]
   import Hologram.Test.Stubs
   import Mox
 
@@ -4984,6 +4984,90 @@ defmodule Hologram.ControllerTest do
         assert conn.status == 403
         refute_received :my_command_reporting_run_ran
       end
+    end
+  end
+
+  describe "handle_command_request/1 subscriptions made before login" do
+    setup do
+      [key: {:room_a, "my_target_1"}]
+    end
+
+    defp attach_tab(user_id, bindings) do
+      SubscriptionRegistry.attach_connection(
+        "my-instance-id",
+        @hologram_session_id,
+        user_id,
+        self(),
+        bindings
+      )
+    end
+
+    test "are the user's once a command makes them again, with a new receipt", %{key: key} do
+      attach_tab(7, [{key, nil}])
+      held_receipt = Receipt.issue(:room_a, "my_target_1", "my-instance-id", nil)
+
+      response =
+        execute_subscribing_command_request(&put_subscription(&1, :room_a), [held_receipt])
+
+      assert [{:room_a, "my_target_1", token}] = sub_receipt_adds(response)
+      assert {:ok, %Receipt{user_id: 7}} = Receipt.verify(token)
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{key => 7}
+    end
+
+    test "are the new user's when the command that makes them again changes the user", %{key: key} do
+      attach_tab(7, [{key, nil}])
+      held_receipt = Receipt.issue(:room_a, "my_target_1", "my-instance-id", nil)
+
+      response =
+        execute_subscribing_command_request(
+          fn server ->
+            server
+            |> put_user_id(8)
+            |> put_subscription(:room_a)
+          end,
+          [held_receipt]
+        )
+
+      assert [{:room_a, "my_target_1", token}] = sub_receipt_adds(response)
+      assert {:ok, %Receipt{user_id: 8}} = Receipt.verify(token)
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{key => 8}
+    end
+
+    test "get no receipt from a late command of a user who logged out", %{key: key} do
+      attach_tab(7, [{key, nil}])
+
+      response =
+        execute_subscribing_command_request(fn server ->
+          # Lets the clock move on, so that the logout is later than the command's start.
+          Process.sleep(2)
+
+          SubscriptionRegistry.update_identity(
+            "my-instance-id",
+            self(),
+            @hologram_session_id,
+            nil
+          )
+
+          put_subscription(server, :room_a)
+        end)
+
+      assert sub_receipt_adds(response) == []
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{key => nil}
+    end
+
+    test "keep the user's receipt when nobody's command makes them again", %{key: key} do
+      attach_tab(7, [{key, 7}])
+
+      # Stands in for a command that started before the login.
+      response =
+        execute_subscribing_command_request(fn server ->
+          server
+          |> delete_user_id()
+          |> put_subscription(:room_a)
+        end)
+
+      assert sub_receipt_adds(response) == []
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{key => 7}
     end
   end
 

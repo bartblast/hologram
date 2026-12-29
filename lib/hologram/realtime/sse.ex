@@ -1818,17 +1818,7 @@ defmodule Hologram.Realtime.SSE do
         {key, {owner_id, max(made_at, Map.get(outlived_times, key, made_at))}}
       end)
 
-    if bindings == %{} do
-      {:cont, conn}
-    else
-      receipts = build_refresh_receipts(instance_id, bindings)
-      id = System.unique_integer([:positive, :monotonic])
-
-      case Plug.Conn.chunk(conn, encode_refresh_sub_receipts_envelope(id, receipts)) do
-        {:ok, conn} -> {:cont, conn}
-        {:error, _reason} -> {:halt, conn}
-      end
-    end
+    emit_sub_receipt_refreshes(conn, instance_id, bindings)
   end
 
   defp emit_sub_receipt_drops(conn, []), do: {:cont, conn}
@@ -1838,6 +1828,19 @@ defmodule Hologram.Realtime.SSE do
     chunk_data = encode_drop_sub_receipts_envelope(id, keys)
 
     case Plug.Conn.chunk(conn, chunk_data) do
+      {:ok, conn} -> {:cont, conn}
+      {:error, _reason} -> {:halt, conn}
+    end
+  end
+
+  defp emit_sub_receipt_refreshes(conn, _instance_id, bindings) when map_size(bindings) == 0,
+    do: {:cont, conn}
+
+  defp emit_sub_receipt_refreshes(conn, instance_id, bindings) do
+    receipts = build_refresh_receipts(instance_id, bindings)
+    id = System.unique_integer([:positive, :monotonic])
+
+    case Plug.Conn.chunk(conn, encode_refresh_sub_receipts_envelope(id, receipts)) do
       {:ok, conn} -> {:cont, conn}
       {:error, _reason} -> {:halt, conn}
     end
@@ -2216,6 +2219,25 @@ defmodule Hologram.Realtime.SSE do
     :ok
   end
 
+  # The bindings of the given keys that have another owner than in the given prior bindings, each with
+  # its owner and the time it was made at. The ones of a user the stream doesn't know yet count too, as
+  # with a page whose run logs the user in. Nothing when a stream of another session took the entry
+  # over. Checked after the read, as that can happen before it.
+  defp reowned_bindings(conn, session_id, sub_keys, prior_bindings) do
+    timed_bindings = SubscriptionRegistry.timed_bindings_of(conn.query_params["instance_id"])
+
+    if entry_taken?(conn, session_id) do
+      %{}
+    else
+      for sub_key <- sub_keys,
+          {:ok, prior_owner_id} <- [Map.fetch(prior_bindings, sub_key)],
+          {:ok, {owner_id, made_at, _silent_from}} <- [Map.fetch(timed_bindings, sub_key)],
+          owner_id != prior_owner_id,
+          into: %{},
+          do: {sub_key, {owner_id, made_at}}
+    end
+  end
+
   # sobelow_skip ["XSS.SendResp"]
   defp reject_4xx(conn, message) do
     conn
@@ -2478,6 +2500,10 @@ defmodule Hologram.Realtime.SSE do
   #
   # The client counts on the removed keys, so it's told of them. Not of one that is bound all the same,
   # granted after the removal or declared by a newer page, whose receipt the client has to keep.
+  #
+  # The page's answer brings no receipt for a subscription the client holds already, unless its run
+  # changed the user. So the client gets a new one here when the switch gave the binding another owner.
+  # With the old one, a reconnect would bring the subscription back as the previous owner's.
   defp switch_subscriptions(
          conn,
          session_id,
@@ -2501,10 +2527,13 @@ defmodule Hologram.Realtime.SSE do
         valid_from == nil or Tombstone.revoked?(sub_key, identities, valid_from)
       end)
 
+    kept_keys = Enum.map(kept, fn {sub_key, _valid_from} -> sub_key end)
+    prior_bindings = SubscriptionRegistry.bindings_of(instance_id) || %{}
+
     refused_keys =
       SubscriptionRegistry.replace_bindings(
         instance_id,
-        Enum.map(kept, fn {sub_key, _valid_from} -> sub_key end),
+        kept_keys,
         authorizing_user_id,
         switch_number,
         own_last_grant_id(conn, last_grant),
@@ -2516,7 +2545,11 @@ defmodule Hologram.Realtime.SSE do
     # A removed key granted to another user before the switch is among the refused ones too.
     dropped_keys = Enum.uniq(refused_keys ++ unbound_keys(instance_id, removed_keys))
 
-    emit_sub_receipt_drops(conn, dropped_keys)
+    reowned_bindings = reowned_bindings(conn, session_id, kept_keys, prior_bindings)
+
+    with {:cont, conn} <- emit_sub_receipt_drops(conn, dropped_keys) do
+      emit_sub_receipt_refreshes(conn, instance_id, reowned_bindings)
+    end
   end
 
   # Tells the client who its session is now, on every stream whether or not it syncs, so that each
