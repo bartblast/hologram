@@ -2904,7 +2904,7 @@ defmodule Hologram.ControllerTest do
 
     # The binding keeps the authorization it was made with, so a receipt signed for the current
     # user could fail to restore it.
-    test "embeds no receipt entry in the response for a subscription another command already added" do
+    test "embeds no receipt entry in the response for a bound subscription the page holds a receipt for" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
 
       :ok =
@@ -2918,6 +2918,7 @@ defmodule Hologram.ControllerTest do
           module: Module6,
           name: :my_command_putting_subscription,
           params: %{},
+          sub_receipts: [Receipt.issue(:room_a, "my_target_1", "my-instance-id", nil)],
           target: "my_target_1"
         })
 
@@ -5087,6 +5088,26 @@ defmodule Hologram.ControllerTest do
       end
     end
 
+    test "makes a subscription the command removed before subscribing past the removal" do
+      removed_at = System.system_time(:millisecond) + 60_000
+
+      for identity <- [instance: "my-instance-id", session: @hologram_session_id, user: 7] do
+        execute_subscribing_command_request(fn server ->
+          # Stands in for a removal by the command itself, in the millisecond its changes are applied in.
+          Tombstone.insert({identity, :room_a, "my_target_1"}, removed_at)
+
+          put_subscription(server, :room_a)
+        end)
+
+        assert %{{:room_a, "my_target_1"} => {7, made_at, _silent_from}} =
+                 SubscriptionRegistry.timed_bindings_of("my-instance-id")
+
+        assert made_at == removed_at + 1
+
+        reset_removals()
+      end
+    end
+
     test "keeps a subscription removed before the command started" do
       removed_at = System.system_time(:millisecond) - 1
       Tombstone.insert({{:user, 7}, :room_a, "my_target_1"}, removed_at)
@@ -5198,6 +5219,71 @@ defmodule Hologram.ControllerTest do
                  %Component.Action{name: :test_action, params: %{}, target: "my_target_1"}
                ])
 
+      refute_received {:drop_sub_receipts, _sub_keys}
+    end
+
+    # The tombstone alone stands in for a removal whose message the connection missed.
+    test "gives a new receipt for a bound subscription whose own receipt a missed removal refuses" do
+      now = System.system_time(:millisecond)
+
+      receipts =
+        for channel <- [:room_a, :room_b] do
+          Receipt.issue(channel, "my_target_1", "my-instance-id", 7, now - 10)
+        end
+
+      adds = [{:room_a, "my_target_1"}, {:room_b, "my_target_1"}]
+      SubscriptionRegistry.apply_deltas("my-instance-id", adds, [], 7)
+
+      Tombstone.insert({{:user, 7}, :room_a, "my_target_1"}, now - 5)
+
+      response =
+        execute_subscribing_command_request(
+          fn server ->
+            server
+            |> put_subscription(:room_a)
+            |> put_subscription(:room_b)
+          end,
+          receipts
+        )
+
+      assert [{:room_a, "my_target_1", token}] = sub_receipt_adds(response)
+
+      assert {[{{:room_a, "my_target_1"}, 7}], [_receipt]} =
+               verify_and_refresh_receipts([token], "my-instance-id", @hologram_session_id, 7)
+
+      refute_received {:drop_sub_receipts, _sub_keys}
+    end
+
+    test "gives no receipt for a bound subscription removed again while the command ran" do
+      now = System.system_time(:millisecond)
+
+      receipts =
+        for channel <- [:room_a, :room_b] do
+          Receipt.issue(channel, "my_target_1", "my-instance-id", 7, now - 10)
+        end
+
+      adds = [{:room_a, "my_target_1"}, {:room_b, "my_target_1"}]
+      SubscriptionRegistry.apply_deltas("my-instance-id", adds, [], 7)
+
+      Tombstone.insert({{:user, 7}, :room_a, "my_target_1"}, now - 5)
+      Tombstone.insert({{:user, 7}, :room_b, "my_target_1"}, now - 5)
+
+      response =
+        execute_subscribing_command_request(
+          fn server ->
+            Tombstone.insert(
+              {{:user, 7}, :room_a, "my_target_1"},
+              System.system_time(:millisecond)
+            )
+
+            server
+            |> put_subscription(:room_a)
+            |> put_subscription(:room_b)
+          end,
+          receipts
+        )
+
+      assert [{:room_b, "my_target_1", _token}] = sub_receipt_adds(response)
       refute_received {:drop_sub_receipts, _sub_keys}
     end
 
@@ -8302,7 +8388,7 @@ defmodule Hologram.ControllerTest do
 
       # Page 2 (Module20) reuses that same layout, so the layout's binding is declared
       # again rather than dropped. Asking for it on both sides is what lets the holder
-      # skip the zero-crossing - see replace_bindings/5 for that half.
+      # skip the zero-crossing - see replace_bindings/6 for that half.
       render_page_with_instance(Module20, "test-instance-id")
 
       assert_receive {:replace_subscriptions, second_keys, nil}

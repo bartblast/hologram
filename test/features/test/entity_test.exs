@@ -1,5 +1,4 @@
 defmodule HologramFeatureTests.EntityTest do
-  # async: true - nothing here writes, and no test touches a shared table.
   use HologramFeatureTests.TestCase, async: true
 
   alias HologramFeatureTests.EntityPage

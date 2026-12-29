@@ -401,9 +401,8 @@ defmodule Hologram.Realtime.SSE do
   # on there could take its effect from that stream.
   #
   # The exception is a kick of a withheld binding. The new stream isn't on the topics of that
-  # binding's user, and a kick made just before it attached is older than the time the binding is
-  # withheld from, so nobody else would ever act on it. One subscribed again isn't withheld any more,
-  # so it stays.
+  # binding's user, so it finds the kick only if it's told of that user later, and the client would
+  # keep the receipt until then. One subscribed again isn't withheld any more, so it stays.
   #
   # The bindings are the entry's, so a subscription removed or withheld since is not delivered to.
   # The client may have become somebody else with the new stream, so a broadcast is left out for the
@@ -494,7 +493,7 @@ defmodule Hologram.Realtime.SSE do
           known_switch_number(conn.query_params["instance_id"], handed_over)
         ]
 
-        # Refused by the same rule as in the registry (see `SubscriptionRegistry.replace_bindings/5`).
+        # Refused by the same rule as in the registry (see `SubscriptionRegistry.replace_bindings/6`).
         if Enum.any?(known_numbers, &(&1 != nil and switch_number < &1)) do
           {:cont, conn}
         else
@@ -642,9 +641,15 @@ defmodule Hologram.Realtime.SSE do
         instance_id = conn.query_params["instance_id"]
         id = System.unique_integer([:positive, :monotonic])
 
-        SubscriptionRegistry.grant_binding(instance_id, {channel, cid}, user_id, id, self())
+        sub_key = {channel, cid}
+        identities = own_identities(instance_id, session_id, user_id)
+        %{^sub_key => granted_at} = Tombstone.binding_times([sub_key], identities)
 
-        token = Receipt.issue(channel, cid, instance_id, user_id)
+        SubscriptionRegistry.grant_binding(instance_id, sub_key, user_id, id, self(), granted_at)
+
+        # Signed as of the binding's time, or a known removal that the binding is past, like one from a
+        # node whose clock runs ahead, would refuse the receipt.
+        token = Receipt.issue(channel, cid, instance_id, user_id, granted_at)
         chunk_data = encode_add_sub_receipts_envelope(id, [{channel, cid, token}])
 
         case Plug.Conn.chunk(conn, chunk_data) do
@@ -671,13 +676,16 @@ defmodule Hologram.Realtime.SSE do
       # that's what the asker finds its waiter by.
       {:apply_deltas_remote, instance_id, adds, drops, authorizing_user_id, reply_to, slot} ->
         if SubscriptionRegistry.bindings_of(instance_id) do
+          identities = own_identities(instance_id, session_id, authorizing_user_id)
+
           result =
             SubscriptionRegistry.apply_deltas(
               instance_id,
               adds,
               drops,
               authorizing_user_id,
-              command_started_at(slot)
+              command_started_at(slot),
+              Tombstone.binding_times(adds, identities)
             )
 
           send(reply_to, {:apply_deltas_remote_reply, instance_id, slot, result})
@@ -916,7 +924,7 @@ defmodule Hologram.Realtime.SSE do
         end
 
       :refresh_receipts ->
-        case dispatch_receipts_refresh(conn, session_id) do
+        case dispatch_receipts_refresh(conn, session_id, user_id) do
           {:cont, conn} ->
             schedule_receipts_refresh(receipts_refresh_interval_ms)
             {:cont, conn}
@@ -1321,7 +1329,9 @@ defmodule Hologram.Realtime.SSE do
         {kept_bindings, removed_keys} =
           split_removed_bindings(validated_bindings, claimed, checked_at)
 
-        case attach_validated_subscriptions(listening_conn, kept_bindings, opts) do
+        attach_opts = Keyword.put(opts, :checked_at, checked_at)
+
+        case attach_validated_subscriptions(listening_conn, kept_bindings, attach_opts) do
           # The client does a new handshake then, with the receipts of the page it shows now. The
           # process has joined topics by now, so it doesn't serve the connection's next request.
           :stale ->
@@ -1387,7 +1397,8 @@ defmodule Hologram.Realtime.SSE do
         self(),
         validated_bindings,
         parse_switch_number(conn.query_params["switch_number"]),
-        handed_over
+        handed_over,
+        Keyword.get(opts, :checked_at)
       )
 
     case attach_result do
@@ -1406,12 +1417,17 @@ defmodule Hologram.Realtime.SSE do
 
   # Public so tests can exercise the pure refresh-list build without entering
   # the blocking message-pump loop.
+  #
+  # Each binding comes with the user who authorized it and the time its receipt is stamped with. That
+  # isn't the current time: a removal this node hasn't heard of yet would then be older than the
+  # receipt, and the handshake would accept it. How long the receipt lives goes by when the token is
+  # signed, so it isn't shortened.
   @doc false
-  @spec build_refresh_receipts(String.t(), %{{any, String.t()} => term | nil}) ::
+  @spec build_refresh_receipts(String.t(), %{{any, String.t()} => {term | nil, integer}}) ::
           [{any, String.t(), String.t()}]
   def build_refresh_receipts(instance_id, bindings) do
-    Enum.map(bindings, fn {{channel, cid}, authorizing_user_id} ->
-      token = Receipt.issue(channel, cid, instance_id, authorizing_user_id)
+    Enum.map(bindings, fn {{channel, cid}, {authorizing_user_id, created_at}} ->
+      token = Receipt.issue(channel, cid, instance_id, authorizing_user_id, created_at)
       {channel, cid, token}
     end)
   end
@@ -1659,24 +1675,38 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
-  defp dispatch_receipts_refresh(initial_conn, session_id) do
+  # Drops the bindings whose removal this stream wasn't told of, as when the message was lost while the
+  # nodes were cut off from each other, and signs new receipts for the others.
+  defp dispatch_receipts_refresh(initial_conn, session_id, user_id) do
     conn = Plug.Conn.fetch_query_params(initial_conn)
     instance_id = conn.query_params["instance_id"]
 
-    # Without the ones of users this stream isn't told the kicks of: one may have been missed, and a
-    # receipt signed after it would pass the handshake.
-    bindings = SubscriptionRegistry.watched_bindings_of(instance_id)
+    bindings = own_watched_bindings(conn, instance_id, session_id)
 
-    # Checked after the read, as a stream of another session can take the entry over before it.
-    if map_size(bindings) == 0 or entry_taken?(conn, session_id) do
-      {:cont, conn}
-    else
-      receipts = build_refresh_receipts(instance_id, bindings)
-      id = System.unique_integer([:positive, :monotonic])
+    # Read before the check, so that every tombstone found here was judged by it. The receipts are
+    # signed past these, which would undo a removal made between the two the other way round.
+    tombstone_times = past_tombstone_times(bindings, instance_id, session_id)
 
-      case Plug.Conn.chunk(conn, encode_refresh_sub_receipts_envelope(id, receipts)) do
-        {:ok, conn} -> {:cont, conn}
-        {:error, _reason} -> {:halt, conn}
+    # Without the wait, a removal made right after the check could get the same millisecond as one of
+    # those tombstones, and the receipt would outlive it. The cases that are left are listed in
+    # `Hologram.Controller.check_subscriptions/3`.
+    now = System.system_time(:millisecond)
+    if Enum.any?(tombstone_times, fn {_key, time} -> time > now end), do: Process.sleep(1)
+
+    user_since = SubscriptionRegistry.user_since_of(instance_id, user_id)
+    revoked = filter_revoked(bindings, user_since, instance_id, session_id, user_id)
+    dropped_keys = drop_revoked(instance_id, revoked)
+
+    with {:cont, conn} <- emit_sub_receipt_drops(conn, dropped_keys) do
+      if length(dropped_keys) < map_size(revoked) do
+        # One was made again since the read. Its new time can still be older than the removal, when
+        # it was worked out before the removal came, so it's checked again.
+        dispatch_receipts_refresh(conn, session_id, user_id)
+      else
+        # The tombstone of a dropped one isn't signed past: when it's made again, the new time says
+        # whether the tombstone still counts.
+        outlived_times = Map.drop(tombstone_times, dropped_keys)
+        emit_refreshed_receipts(conn, instance_id, session_id, outlived_times)
       end
     end
   end
@@ -1726,7 +1756,7 @@ defmodule Hologram.Realtime.SSE do
       kicked =
         instance_id
         |> SubscriptionRegistry.withheld_bindings_of()
-        |> Map.filter(fn {key, _owner_and_time} -> matches?.(key) end)
+        |> Map.filter(fn {key, _owner_and_times} -> matches?.(key) end)
 
       emit_sub_receipt_drops(conn, drop_revoked(instance_id, kicked))
     end
@@ -1734,41 +1764,39 @@ defmodule Hologram.Realtime.SSE do
 
   defp drop_kicked_withheld(conn, _handed_over, _session_id, _matches?), do: {:cont, conn}
 
-  # Drops the bindings of the given user that were revoked while no stream was told of it, from the
-  # entry here, and returns their keys. A stream isn't on the announce topic of a user it doesn't
-  # know of, so it missed the message of the kick. The bindings are the withheld ones and the ones
-  # made for that user before the stream knew of them (see
-  # `SubscriptionRegistry.unwatched_bindings/1`).
+  # Drops the bindings of the given user, or of nobody, that were removed while no stream acted on it,
+  # from the entry here, and returns their keys. Any of them can have missed a removal. The message can
+  # be lost while the nodes are cut off from each other, or wait at a stream that is replaced before it
+  # reads it. And a stream isn't on the announce topic of a user it doesn't know of.
   #
-  # Decided by the tombstones the handshake looks at, but with the time the binding went silent or
-  # was made. An older tombstone says nothing, as a subscribe made by a command doesn't remove it.
-  # Checked in the stream's process rather than the registry's, as the tombstone keys are of the
-  # calling process's database instance.
+  # Decided by filter_revoked/5. Checked in the stream's process rather than the registry's, as the
+  # tombstone keys are of the calling process's database instance.
   #
   # An entry of another session is left alone, as nothing of it goes to the given user's stream.
   defp drop_missed_kicks(instance_id, session_id, user_id) do
     if SubscriptionRegistry.of_another_session?(instance_id, self(), session_id) do
       []
     else
-      revoked =
-        instance_id
-        |> SubscriptionRegistry.unwatched_bindings_of()
-        |> filter_revoked(instance_id, session_id, user_id)
+      bindings = SubscriptionRegistry.timed_bindings_of(instance_id)
+      user_since = SubscriptionRegistry.user_since_of(instance_id, user_id)
+      revoked = filter_revoked(bindings, user_since, instance_id, session_id, user_id)
 
       drop_revoked(instance_id, revoked)
     end
   end
 
-  # The same for what another node hands over. Returns it without the revoked bindings, and their
+  # The same for what another node hands over. Returns it without the removed bindings, and their
   # keys.
   defp drop_missed_kicks(nil = _handed_over, _instance_id, _session_id, _user_id),
     do: {nil, []}
 
   defp drop_missed_kicks(handed_over, instance_id, session_id, user_id) do
+    user_since = SubscriptionRegistry.user_since(handed_over, user_id)
+
     keys =
       handed_over
-      |> SubscriptionRegistry.unwatched_bindings()
-      |> filter_revoked(instance_id, session_id, user_id)
+      |> SubscriptionRegistry.timed_bindings()
+      |> filter_revoked(user_since, instance_id, session_id, user_id)
       |> Map.keys()
 
     {%{handed_over | bindings: Map.drop(handed_over.bindings, keys)}, keys}
@@ -1779,6 +1807,29 @@ defmodule Hologram.Realtime.SSE do
 
   defp drop_revoked(instance_id, revoked),
     do: SubscriptionRegistry.drop_revoked(instance_id, revoked)
+
+  # Signs new receipts for the bindings the entry has now, each past the time given for its key. They
+  # are read again here, for the times of the ones made again since the check.
+  defp emit_refreshed_receipts(conn, instance_id, session_id, outlived_times) do
+    bindings =
+      conn
+      |> own_watched_bindings(instance_id, session_id)
+      |> Map.new(fn {key, {owner_id, made_at, _silent_from}} ->
+        {key, {owner_id, max(made_at, Map.get(outlived_times, key, made_at))}}
+      end)
+
+    if bindings == %{} do
+      {:cont, conn}
+    else
+      receipts = build_refresh_receipts(instance_id, bindings)
+      id = System.unique_integer([:positive, :monotonic])
+
+      case Plug.Conn.chunk(conn, encode_refresh_sub_receipts_envelope(id, receipts)) do
+        {:ok, conn} -> {:cont, conn}
+        {:error, _reason} -> {:halt, conn}
+      end
+    end
+  end
 
   defp emit_sub_receipt_drops(conn, []), do: {:cont, conn}
 
@@ -1815,17 +1866,26 @@ defmodule Hologram.Realtime.SSE do
     SubscriptionRegistry.of_another_session?(conn.query_params["instance_id"], self(), session_id)
   end
 
-  # Those of the given user that were revoked since their times. One older than a tombstone lives
-  # counts as revoked too: nobody can tell any more, and a receipt that old is refused as well.
-  defp filter_revoked(unwatched_bindings, instance_id, session_id, user_id) do
-    identities = own_identities(instance_id, session_id, user_id)
+  # The bindings of the given user, or of nobody, that were removed at or after the time they were
+  # made. An older tombstone says nothing, as a subscribe made by a command doesn't remove it. Neither
+  # does the one of a command's delete (see `Tombstone.revoked?/4`): it's stamped after the delete is
+  # applied, so a subscription made again in between looks older than it.
+  #
+  # A binding silent for longer than a tombstone lives counts as removed too: nobody can tell any more,
+  # and a receipt that old is refused as well.
+  #
+  # A removal of the user counts for a binding authorized with no user as well, as the message of one
+  # drops it, but only from `user_since` on, the time the user became known. It's nil when the entry's
+  # user is still another one, and no such removal counts then.
+  defp filter_revoked(bindings, user_since, instance_id, session_id, user_id) do
     oldest_tombstone_at = System.system_time(:millisecond) - Tombstone.tombstone_ttl_ms()
 
-    Map.filter(unwatched_bindings, fn {key, {owner_id, since}} ->
-      removed_at = Tombstone.newest(key, identities)
-
-      owner_id == user_id and
-        (since < oldest_tombstone_at or (removed_at != nil and removed_at >= since))
+    Map.filter(bindings, fn {key, {owner_id, made_at, silent_from}} ->
+      owner_id in [nil, user_id] and
+        ((silent_from != nil and silent_from < oldest_tombstone_at) or
+           Tombstone.revoked?(key, own_identities(instance_id, session_id, owner_id), made_at) or
+           (owner_id == nil and user_id != nil and user_since != nil and
+              Tombstone.revoked?(key, [{:user, user_id}], max(made_at, user_since))))
     end)
   end
 
@@ -2097,6 +2157,15 @@ defmodule Hologram.Realtime.SSE do
     |> String.trim()
   end
 
+  # The first millisecond past the newest tombstone of each of the given bindings, for the ones that
+  # have one, by what the handshake refuses a receipt of the binding for.
+  defp past_tombstone_times(bindings, instance_id, session_id) do
+    for {key, {owner_id, _made_at, _silent_from}} <- bindings,
+        removed_at = Tombstone.newest(key, own_identities(instance_id, session_id, owner_id)),
+        into: %{},
+        do: {key, removed_at + 1}
+  end
+
   defp own_identities(instance_id, session_id, user_id) do
     base = [{:instance, instance_id}, {:session, session_id}]
 
@@ -2115,6 +2184,14 @@ defmodule Hologram.Realtime.SSE do
 
   defp own_last_grant_id(conn, {handshake_id, last_grant_id}) do
     if conn.query_params["handshake_id"] == handshake_id, do: last_grant_id, else: 0
+  end
+
+  # Without the ones of users this stream isn't told the kicks of. Nothing when a stream of another
+  # session took the entry over. Checked after the read, as that can happen before it.
+  defp own_watched_bindings(conn, instance_id, session_id) do
+    bindings = SubscriptionRegistry.watched_bindings_of(instance_id)
+
+    if entry_taken?(conn, session_id), do: %{}, else: bindings
   end
 
   # Kept beside the session it is of: one replaced on a change of identity takes its requests with
@@ -2412,6 +2489,13 @@ defmodule Hologram.Realtime.SSE do
     instance_id = conn.query_params["instance_id"]
     identities = own_identities(instance_id, session_id, authorizing_user_id)
 
+    # Read before the check, so that a removal it's too early for is found by the check. The other way
+    # round, the binding would be made past a removal nobody judged.
+    declared_times =
+      subscriptions
+      |> Enum.map(fn {sub_key, _valid_from} -> sub_key end)
+      |> Tombstone.binding_times(identities)
+
     {removed, kept} =
       Enum.split_with(subscriptions, fn {sub_key, valid_from} ->
         valid_from == nil or Tombstone.revoked?(sub_key, identities, valid_from)
@@ -2423,7 +2507,8 @@ defmodule Hologram.Realtime.SSE do
         Enum.map(kept, fn {sub_key, _valid_from} -> sub_key end),
         authorizing_user_id,
         switch_number,
-        own_last_grant_id(conn, last_grant)
+        own_last_grant_id(conn, last_grant),
+        declared_times
       )
 
     removed_keys = Enum.map(removed, fn {sub_key, _valid_from} -> sub_key end)

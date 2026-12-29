@@ -1,10 +1,7 @@
 defmodule HologramFeatureTests.OldDatabaseTest do
-  # async: false - each test truncates the shared table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.WriteQueuePage
 
@@ -15,13 +12,6 @@ defmodule HologramFeatureTests.OldDatabaseTest do
   # copied under another sync protocol, with an earlier opening time, and the page's own queue is
   # emptied. The write's request is held until the reload takes it, so what reaches the server
   # afterwards came out of the copy.
-  setup do
-    table = ~s("hologram_data"."#{Mapper.table_name(Todo)}")
-
-    {:ok, _result} = Connection.query("TRUNCATE #{table}", [])
-
-    :ok
-  end
 
   # The browser reports a window when it feels like it, so this waits for it to be there.
   defp await_other_tab(session, handle, attempts_left \\ 100) do

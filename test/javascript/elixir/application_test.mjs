@@ -61,5 +61,18 @@ describe("Elixir_Application", () => {
 
       assert.deepStrictEqual(result, Type.atom("default"));
     });
+
+    it("returns the default time zone database of :elixir", () => {
+      const result = get_env(
+        Type.atom("elixir"),
+        Type.atom("time_zone_database"),
+        Type.nil(),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.alias("Calendar.UTCOnlyTimeZoneDatabase"),
+      );
+    });
   });
 });

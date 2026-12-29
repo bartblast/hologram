@@ -30,14 +30,18 @@ const cid1 = Type.bitstring("my_component_1");
 const module7 = Type.alias("Hologram.Test.Fixtures.Module7");
 
 describe("PagePrefetch", () => {
-  let originalCount;
+  let originalCount, originalDomEpoch, originalRegistryEpoch;
 
   beforeEach(() => {
     originalCount = Navigation.count;
+    originalDomEpoch = PageEpochs.domEpoch;
+    originalRegistryEpoch = PageEpochs.registryEpoch;
   });
 
   afterEach(() => {
     Navigation.count = originalCount;
+    PageEpochs.domEpoch = originalDomEpoch;
+    PageEpochs.registryEpoch = originalRegistryEpoch;
     PagePrefetch.pages = new Map();
   });
 
@@ -834,6 +838,75 @@ describe("PagePrefetch", () => {
       sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, payload);
     });
 
+    // The click takes over from the Back or Forward, so if the link's request failed too, nothing
+    // would replace the left page.
+    describe("when a Back or Forward has left the page on screen", () => {
+      let assignStub;
+
+      beforeEach(() => {
+        assignStub = sinon.stub(BrowserLocation, "assign");
+        PageEpochs.beginInRegistry();
+      });
+
+      afterEach(() => assignStub.restore());
+
+      it("hands the page to the browser without fetching it", async () => {
+        const navigationCount = Navigation.count;
+
+        PagePrefetch.load(loadPrefetchedPageAction, eventTargetNode);
+
+        // The click takes over from the Back or Forward.
+        assert.equal(Navigation.count, navigationCount + 1);
+
+        await waitForEventLoop();
+
+        sinon.assert.notCalled(clientFetchPageStub);
+        sinon.assert.notCalled(loadNewPageStub);
+        sinon.assert.calledOnceWithExactly(assignStub, pagePath);
+      });
+
+      it("hands a page prefetched before to the browser", async () => {
+        eventTargetNode = {__hologramId__: "dummy_hologram_id"};
+
+        PagePrefetch.pages = new Map([
+          [
+            "dummy_hologram_id:/hologram-test-fixtures-module7",
+            {
+              isNavigateConfirmed: false,
+              isPage: true,
+              pagePath: pagePath,
+              payload: payload,
+              timestamp: Date.now(),
+            },
+          ],
+        ]);
+
+        PagePrefetch.load(loadPrefetchedPageAction, eventTargetNode);
+
+        await waitForEventLoop();
+
+        sinon.assert.notCalled(clientFetchPageStub);
+        sinon.assert.notCalled(loadNewPageStub);
+        sinon.assert.calledOnceWithExactly(assignStub, pagePath);
+      });
+    });
+
+    it("fetches the page in the app when the page on screen waits for its mount", async () => {
+      const assignStub = sinon.stub(BrowserLocation, "assign");
+      PageEpochs.beginOnScreen();
+
+      try {
+        PagePrefetch.load(loadPrefetchedPageAction, eventTargetNode);
+
+        await waitForEventLoop();
+
+        sinon.assert.calledOnce(clientFetchPageStub);
+        sinon.assert.notCalled(assignStub);
+      } finally {
+        assignStub.restore();
+      }
+    });
+
     // The page request of a click waits for the subscriptions of the page on screen to be bound.
     describe("while the subscriptions of the page on screen are being bound", () => {
       let answerBinding,
@@ -994,6 +1067,22 @@ describe("PagePrefetch", () => {
       }
 
       sinon.assert.notCalled(clientFetchPageDataStub);
+    });
+
+    it("prefetches nothing when a Back or Forward has left the page on screen", () => {
+      PageEpochs.beginInRegistry();
+
+      PagePrefetch.prefetch(prefetchPageAction, eventTargetNode);
+
+      sinon.assert.notCalled(clientFetchPageDataStub);
+    });
+
+    it("prefetches the page when the page on screen waits for its mount", () => {
+      PageEpochs.beginOnScreen();
+
+      PagePrefetch.prefetch(prefetchPageAction, eventTargetNode);
+
+      sinon.assert.calledOnce(clientFetchPageDataStub);
     });
 
     it("doesn't add a Hologram ID to an event target DOM node that already has one", () => {

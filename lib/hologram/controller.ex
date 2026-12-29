@@ -906,9 +906,9 @@ defmodule Hologram.Controller do
 
     # Who the stream will serve, as the cookie says: the cookie can lag an identity change the
     # tab has already heard of, or tell the tab of one it never heard of. And a replica pair for
-    # this session, as a page render mints one, for a tab whose pair a change of user dropped.
-    # A tab that shows a pair asks for one minted for that pair's owner (see
-    # maybe_mint_replica/4).
+    # this session, as a page render mints one, for a tab that needs a pair of its own, or one to
+    # switch to. A tab on an older bundle can show the pair it holds, and is answered about it too
+    # (see maybe_mint_replica/4).
     session_replica_id = UUID.uuid4()
 
     response =
@@ -1565,6 +1565,7 @@ defmodule Hologram.Controller do
        ) do
     adds = for {key, :put} <- ops, do: key
     drops = for {key, :delete} <- ops, do: key
+    add_times = Tombstone.binding_times(adds, Server.identities(server))
 
     result =
       SubscriptionRegistry.apply_deltas(
@@ -1572,7 +1573,8 @@ defmodule Hologram.Controller do
         adds,
         drops,
         server.user_id,
-        meta.command_started_at
+        meta.command_started_at,
+        add_times
       )
 
     applied_at = System.system_time(:millisecond)
@@ -1602,7 +1604,18 @@ defmodule Hologram.Controller do
         # Only the bindings this command made are let go. An add that was bound already may have been
         # bound after the removal, and when it wasn't, the removal's own drop takes it. The connection
         # is told over its topic, since another node may hold it.
-        {receipts, removed_adds} = build_command_receipts(actually_added, server, applied_at)
+        {added_receipts, removed_adds} =
+          build_command_receipts(actually_added, server, applied_at)
+
+        # The tab has no valid receipt for an add that was bound already when the command's receipts
+        # don't name it, as when the connection missed the removal the add undoes. Without a new one
+        # the subscription would be lost at the next handshake that finds no bindings to keep. An add
+        # the receipts do name keeps the one it has, signed for the identity its binding was made with.
+        unheld_adds =
+          Enum.reject(adds -- actually_added, fn key -> Map.has_key?(bindings, key) end)
+
+        {unheld_receipts, _removed_unheld_adds} =
+          build_command_receipts(unheld_adds, server, applied_at)
 
         if removed_adds != [],
           do: broadcast_to_instance(server.instance_id, {:drop_sub_receipts, removed_adds})
@@ -1612,7 +1625,7 @@ defmodule Hologram.Controller do
         # its echo, which is the tab's only copy, since the broadcast skips this instance.
         applied_ops = Map.merge(ops, Map.new(removed_adds, &{&1, :delete}))
 
-        {receipts, actually_dropped, false, applied_ops}
+        {added_receipts ++ unheld_receipts, actually_dropped, false, applied_ops}
     end
   end
 
@@ -2487,14 +2500,19 @@ defmodule Hologram.Controller do
 
   defp maybe_log_exception(_kind, _reason, _stacktrace), do: :ok
 
-  # A tab that counts its batches in memory asks for an identity no other tab can hold. The one in
-  # its page can't be that, since a browser can serve one cached page to two tabs. Nothing is
-  # recorded: the signed statement is the whole of what makes the id usable.
+  # Only for tabs on the bundles of v0.13.0 to v0.13.5. A later one shows no pair here: it takes the
+  # sessionReplica every handshake brings.
+  #
+  # A tab on one of those that counts its batches in memory asks for an identity no other tab can
+  # hold, and opens no stream until it's answered. The identity in its page can't be that, since a
+  # browser can serve one cached page to two tabs. Nothing is recorded: the signed statement is the
+  # whole of what makes the id usable.
   #
   # The tab shows the identity it holds, and the new one belongs to the same owner, so it can do no
   # more than that one could. Bound to the session alone, the writes the tab has queued would be
   # applied as whoever has signed in on that session since. An identity that no longer verifies
-  # earns no new one, and the tab's writes wait for a reload, as they do after a 403.
+  # earns no new one: the tab switches to the sessionReplica of the same answer, and asks again
+  # showing that one.
   defp maybe_mint_replica(
          response,
          %{replica_id: presented_id, replica_token: presented_token},

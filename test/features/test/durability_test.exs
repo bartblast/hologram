@@ -1,11 +1,11 @@
 defmodule HologramFeatureTests.DurabilityTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
   alias HologramFeatureTests.ActionWritesPage
   alias HologramFeatureTests.DurabilityPage
   alias HologramFeatureTests.Entities.Product
+  alias HologramFeatureTests.Entities.Review
   alias HologramFeatureTests.Entities.Todo
 
   # What the client held in memory until now it keeps between page loads, so these read the SECOND
@@ -27,14 +27,6 @@ defmodule HologramFeatureTests.DurabilityTest do
   # Every one of these leans on a Wallaby session being a fresh Chrome profile, and so an empty
   # store to begin with - nothing truncates a browser's database.
 
-  # Every table, not only the products: the client's pot is app-wide, so a row left in any synced
-  # table could stand in for what the browser is supposed to have kept.
-  setup do
-    truncate_every_entity_table()
-
-    :ok
-  end
-
   feature "shows rows the page did not carry, out of what the browser kept", %{session: session} do
     %{name: "abacus"}
     |> Product.new()
@@ -51,7 +43,7 @@ defmodule HologramFeatureTests.DurabilityTest do
     |> await_local_fill()
     |> await_durable_writes()
 
-    truncate_every_entity_table()
+    truncate_entity_tables([Product, Review])
 
     session
     |> visit(DurabilityPage)

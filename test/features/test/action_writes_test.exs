@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.ActionWritesTest do
-  # async: false - each test truncates the shared table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   import Hologram.DB.EntityOperations, only: [update: 3, update: 4]
 
@@ -11,12 +10,6 @@ defmodule HologramFeatureTests.ActionWritesTest do
   alias HologramFeatureTests.Entities.Placard
   alias HologramFeatureTests.Entities.Todo
 
-  # Todo and Placard reference nothing, so they truncate alone - no other table's foreign keys reach
-  # them.
-  setup do
-    truncate_entity_tables([Placard, Todo])
-  end
-
   defp await_server_placards(expected_count) do
     Enum.reduce_while(1..100, [], fn _attempt, _acc ->
       placards = DB.read(Placard)
@@ -26,6 +19,20 @@ defmodule HologramFeatureTests.ActionWritesTest do
       else
         Process.sleep(50)
         {:cont, placards}
+      end
+    end)
+  end
+
+  # The todo is on the server before its later writes are, so its title says whether they landed.
+  defp await_server_todo_title(expected_title) do
+    Enum.reduce_while(1..100, [], fn _attempt, _acc ->
+      todos = DB.read(Todo)
+
+      if Enum.map(todos, & &1.title) == [expected_title] do
+        {:halt, todos}
+      else
+        Process.sleep(50)
+        {:cont, todos}
       end
     end)
   end
@@ -182,8 +189,6 @@ defmodule HologramFeatureTests.ActionWritesTest do
   feature "a stored write the database can't store is refused, and the write behind it lands", %{
     session: session
   } do
-    truncate_every_entity_table()
-
     session = sign_in(session)
 
     session
@@ -286,7 +291,7 @@ defmodule HologramFeatureTests.ActionWritesTest do
     |> assert_text(css("#result"), "renamed_beta")
     |> assert_text(css("#todos"), "beta 1")
 
-    assert [%Todo{title: "beta", votes: 1}] = await_server_todos(1)
+    assert [%Todo{title: "beta", votes: 1}] = await_server_todo_title("beta")
   end
 
   feature "deletes a row", %{session: session} do

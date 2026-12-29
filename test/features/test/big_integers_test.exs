@@ -1,10 +1,7 @@
 defmodule HologramFeatureTests.BigIntegersTest do
-  # async: false - each test truncates the shared table.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.BigIntegersPage
   alias HologramFeatureTests.Entities.Todo
 
@@ -12,14 +9,6 @@ defmodule HologramFeatureTests.BigIntegersTest do
   # round to.
   @big 9_007_199_254_740_993
   @neighbour 9_007_199_254_740_992
-
-  setup do
-    table = ~s("hologram_data"."#{Mapper.table_name(Todo)}")
-
-    {:ok, _result} = Connection.query("TRUNCATE #{table}", [])
-
-    :ok
-  end
 
   defp create_todo(title, votes) do
     %{title: title, votes: votes}

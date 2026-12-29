@@ -3,7 +3,6 @@ defmodule HologramFeatureTests.Helpers do
   import Hologram.Commons.Guards, only: [is_regex: 1]
 
   alias Hologram.Assets.PageDigestRegistry
-  alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.PLT
   alias Hologram.DB
   alias Hologram.DB.Codec
@@ -18,79 +17,12 @@ defmodule HologramFeatureTests.Helpers do
   alias Hologram.Sync.ReadEdge
   alias Hologram.Sync.Session
   alias Hologram.Test.FeatureHelpers
-  alias HologramFeatureTests.Entities.Account
-  alias HologramFeatureTests.Entities.Album
-  alias HologramFeatureTests.Entities.Badge
-  alias HologramFeatureTests.Entities.Bench
-  alias HologramFeatureTests.Entities.Binder
+  alias Hologram.Test.RequestToken
   alias HologramFeatureTests.Entities.Booking
-  alias HologramFeatureTests.Entities.Bookmark
-  alias HologramFeatureTests.Entities.Bottle
-  alias HologramFeatureTests.Entities.Bulletin
-  alias HologramFeatureTests.Entities.Cabin
-  alias HologramFeatureTests.Entities.Channel
-  alias HologramFeatureTests.Entities.Crate
-  alias HologramFeatureTests.Entities.Decal
-  alias HologramFeatureTests.Entities.Docket
-  alias HologramFeatureTests.Entities.Document
-  alias HologramFeatureTests.Entities.Errand
-  alias HologramFeatureTests.Entities.Event
-  alias HologramFeatureTests.Entities.Folder
-  alias HologramFeatureTests.Entities.GuestEntry
-  alias HologramFeatureTests.Entities.Inspection
-  alias HologramFeatureTests.Entities.Item
-  alias HologramFeatureTests.Entities.Jar
-  alias HologramFeatureTests.Entities.Journal
-  alias HologramFeatureTests.Entities.Kiosk
-  alias HologramFeatureTests.Entities.Label
-  alias HologramFeatureTests.Entities.Leg
-  alias HologramFeatureTests.Entities.Lid
-  alias HologramFeatureTests.Entities.Locker
-  alias HologramFeatureTests.Entities.Membership
-  alias HologramFeatureTests.Entities.Memo
-  alias HologramFeatureTests.Entities.Message
-  alias HologramFeatureTests.Entities.Milestone
-  alias HologramFeatureTests.Entities.Note
-  alias HologramFeatureTests.Entities.Notice
-  alias HologramFeatureTests.Entities.Pantry
-  alias HologramFeatureTests.Entities.Parcel
-  alias HologramFeatureTests.Entities.Permit
-  alias HologramFeatureTests.Entities.Placard
-  alias HologramFeatureTests.Entities.Post
-  alias HologramFeatureTests.Entities.Product
-  alias HologramFeatureTests.Entities.Project
-  alias HologramFeatureTests.Entities.ProjectMember
-  alias HologramFeatureTests.Entities.Reaction
-  alias HologramFeatureTests.Entities.Report
-  alias HologramFeatureTests.Entities.ReportNote
-  alias HologramFeatureTests.Entities.Review
-  alias HologramFeatureTests.Entities.Shelf
-  alias HologramFeatureTests.Entities.Ship
-  alias HologramFeatureTests.Entities.Shoe
-  alias HologramFeatureTests.Entities.Shop
-  alias HologramFeatureTests.Entities.Slip
-  alias HologramFeatureTests.Entities.Squad
-  alias HologramFeatureTests.Entities.Sticker
   alias HologramFeatureTests.Entities.Stop
-  alias HologramFeatureTests.Entities.Ticket
   alias HologramFeatureTests.Entities.Todo
-  alias HologramFeatureTests.Entities.Tool
-  alias HologramFeatureTests.Entities.Topic
-  alias HologramFeatureTests.Entities.Track
   alias HologramFeatureTests.Entities.Trip
   alias HologramFeatureTests.Entities.User
-  alias HologramFeatureTests.Entities.Vault
-  alias HologramFeatureTests.Entities.Voucher
-  alias HologramFeatureTests.Entities.Waybill
-  alias HologramFeatureTests.Entities.WikiPage
-  alias HologramFeatureTests.Entities.Workshop
-  alias HologramFeatureTests.Jobs.FlakyRun
-  alias HologramFeatureTests.Jobs.HoldRun
-  alias HologramFeatureTests.Jobs.KillRun
-  alias HologramFeatureTests.Jobs.OpenRun
-  alias HologramFeatureTests.Jobs.RestockItem
-  alias HologramFeatureTests.Jobs.SlowRun
-  alias HologramFeatureTests.Jobs.UpdateMemo
   alias HologramFeatureTestsWeb.Endpoint
   alias HologramFeatureTestsWeb.Plugs.SlowPageBundle
   alias HologramFeatureTestsWeb.Plugs.SlowRuntime
@@ -597,8 +529,8 @@ defmodule HologramFeatureTests.Helpers do
   that leans on what the server tells the browser about rows the test wrote since its first visit.
 
   The server's read edge stays below a Hologram save that holds a serial until that save ends, so a
-  save left open on the app's database, like one a test holds, holds the edge back. Such a test
-  then fails in one of two ways.
+  save the test holds open holds the edge back. A test that goes on before the edge is past its
+  changes can fail in one of two ways.
 
   The place a session starts from is the dispatcher's read edge when it starts, so it can be below
   the test's changes. Below the log's oldest change it reads as one from before the log, and a
@@ -1390,6 +1322,22 @@ defmodule HologramFeatureTests.Helpers do
     """
 
     Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Returns the HTML the server renders for the given path, fetched without a browser. The request
+  carries the marker of the calling process's test, so it reads the test's database.
+  """
+  @spec fetch_html(String.t()) :: String.t()
+  def fetch_html(path) do
+    user_agent = RequestToken.put("", Instance.current!().id)
+
+    %HTTPoison.Response{body: html, status_code: status} =
+      HTTPoison.get!(http_url() <> path, [{"user-agent", user_agent}])
+
+    assert status == 200, "Expected status 200 for #{path}, got #{status}: #{html}"
+
+    html
   end
 
   @doc """
@@ -2228,104 +2176,6 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
-  Truncates every entity table of the app, the join table behind a message's labels among them,
-  in one statement - PostgreSQL refuses to truncate a table another one references without it.
-
-  For a test whose client's pot is app-wide: a row left in ANY synced table by an earlier file
-  would arrive in the client's fill.
-  """
-  def truncate_every_entity_table do
-    tables =
-      [
-        Account,
-        Album,
-        Badge,
-        Bench,
-        Binder,
-        Booking,
-        Bookmark,
-        Bottle,
-        Bulletin,
-        Cabin,
-        Channel,
-        Crate,
-        Decal,
-        Docket,
-        Document,
-        Errand,
-        Event,
-        FlakyRun,
-        Folder,
-        GuestEntry,
-        HoldRun,
-        Inspection,
-        Item,
-        Jar,
-        Journal,
-        KillRun,
-        Kiosk,
-        Label,
-        Leg,
-        Lid,
-        Locker,
-        Membership,
-        Memo,
-        Message,
-        Milestone,
-        Note,
-        Notice,
-        OpenRun,
-        Pantry,
-        Parcel,
-        Permit,
-        Placard,
-        Post,
-        Product,
-        Project,
-        ProjectMember,
-        Reaction,
-        Report,
-        ReportNote,
-        RestockItem,
-        Review,
-        RoleGrant,
-        Shelf,
-        Ship,
-        Shoe,
-        Shop,
-        Slip,
-        SlowRun,
-        Squad,
-        Sticker,
-        Stop,
-        Ticket,
-        Todo,
-        Tool,
-        Topic,
-        Track,
-        Trip,
-        UpdateMemo,
-        User,
-        Vault,
-        Voucher,
-        Waybill,
-        WikiPage,
-        Workshop
-      ]
-      |> Enum.map(&Mapper.table_name/1)
-      |> Enum.concat([
-        DB.join_table_name(Binder, :decals),
-        DB.join_table_name(Docket, :stickers),
-        DB.join_table_name(Message, :labels)
-      ])
-      |> Enum.map_join(", ", &~s("hologram_data"."#{&1}"))
-
-    {:ok, _result} = Connection.query("TRUNCATE #{tables}", [])
-
-    :ok
-  end
-
-  @doc """
   Lets go of what `block_store/1` holds, from the tab it was armed in, and returns the `session`.
   """
   @spec unblock_store(Wallaby.Session.t()) :: Wallaby.Session.t()
@@ -2481,10 +2331,9 @@ defmodule HologramFeatureTests.Helpers do
   `@max_wait_time`.
 
   Resolves this browser's connection specifically. `wait_for_subscription/5`
-  counts every connection in the registry, so in a single-session test a tab
-  left by an earlier test on the same channel can satisfy it before this
-  session's binding exists: a departed tab's SSE process is only reaped once a
-  write to its dead socket fails, which may not happen until the next heartbeat.
+  counts every connection in the registry, so another one on the same channel
+  can satisfy it before this session's binding exists: another tab of the same
+  test, a stream that is being replaced, or a tab of a test running beside it.
   """
   def wait_for_own_subscription(session, channel, cid \\ nil, start_time \\ nil) do
     start_time = start_time || current_time()
@@ -2521,9 +2370,9 @@ defmodule HologramFeatureTests.Helpers do
 
   A connection counts once its SSE process can receive broadcasts on `channel`,
   not merely once the registry records the binding. Every connection in the
-  registry counts, a departed tab from an earlier test included, so a
-  single-session test on a channel other tests use gates with
-  `wait_for_own_subscription/4` instead.
+  registry counts, also a stream that is being replaced or a tab of a test
+  running beside this one, so a test that needs one session's own connection
+  gates with `wait_for_own_subscription/4` instead.
   """
   def wait_for_subscription(session, channel, count \\ 1, cid \\ nil, start_time \\ nil) do
     start_time = start_time || current_time()

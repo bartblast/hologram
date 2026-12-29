@@ -1,10 +1,7 @@
 defmodule HologramFeatureTests.MultiTabTest do
-  # async: false - each test truncates the shared table, and one the operations log.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.DB
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.ActionWritesPage
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.WriteQueuePage
@@ -17,17 +14,6 @@ defmodule HologramFeatureTests.MultiTabTest do
   # A second Wallaby SESSION would be a second browser, with its own profile and its own storage,
   # and could say nothing about any of that. So every scenario here opens a second TAB
   # (`open_tab/3`) and moves between them by handle.
-  #
-  # Todo references nothing, so it truncates alone. User is deliberately NOT truncated: it is
-  # referenced by other tables, and the sign-in commands find their user by email, so one left by
-  # an earlier run is exactly the row they want.
-  setup do
-    table = ~s("hologram_data"."#{Mapper.table_name(Todo)}")
-
-    {:ok, _result} = Connection.query("TRUNCATE #{table}", [])
-
-    :ok
-  end
 
   # What a tab that files a batch and closes, or runs late, looks like to the others: the batch is
   # in the store and nobody hears of it.

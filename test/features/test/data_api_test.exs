@@ -1,29 +1,7 @@
 defmodule HologramFeatureTests.DataApiTest do
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
-  alias Hologram.DB.Connection
-  alias Hologram.DB.Mapper
   alias HologramFeatureTests.DataApiPage
-  alias HologramFeatureTests.Entities.Account
-  alias HologramFeatureTests.Entities.Product
-  alias HologramFeatureTests.Entities.Review
-
-  # The review and product tables truncate in one statement: the review table's foreign key
-  # to the product table makes Postgres reject truncating the referenced table alone. The
-  # account table has no references and rides along.
-  setup do
-    account_table = Mapper.table_name(Account)
-    product_table = Mapper.table_name(Product)
-    review_table = Mapper.table_name(Review)
-
-    statement =
-      ~s(TRUNCATE "hologram_data"."#{review_table}", ) <>
-        ~s("hologram_data"."#{product_table}", "hologram_data"."#{account_table}")
-
-    {:ok, _result} = Connection.query(statement, [])
-
-    :ok
-  end
 
   feature "refuses a duplicate of a unique attribute's value as a structured violation", %{
     session: session

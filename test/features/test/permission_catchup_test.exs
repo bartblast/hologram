@@ -1,6 +1,5 @@
 defmodule HologramFeatureTests.PermissionCatchupTest do
-  # async: false - each test truncates the shared tables.
-  use HologramFeatureTests.TestCase, async: false
+  use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.Auth
   alias Hologram.DB
@@ -17,11 +16,6 @@ defmodule HologramFeatureTests.PermissionCatchupTest do
   # reaches the screen afterwards can only have come through the resume. The gap the client comes
   # back with names the grant row and nothing else - the documents it covers never moved - so
   # before this issue neither of these could pass.
-  #
-  # Other tables reference the user table, so every table truncates with it.
-  setup do
-    truncate_every_entity_table()
-  end
 
   defp create_document(title) do
     %{public: true, title: title}
