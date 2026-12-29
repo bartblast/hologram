@@ -59,7 +59,60 @@ defmodule Hologram.Regex.RiskyLengthTest do
 
     test "gives 0 when even an empty text is risky" do
       assert risky_length("(?:a?|b?){9}(?!)") == nil
-      assert risky_length("(?:a?|b?){10}(?!)") == 0
+      assert risky_length("(?:a?|b?){10}(?!)") == 3
+      assert risky_length("(?:a?|b?){20}(?!)") == 0
+    end
+
+    test "multiplies the ways on an empty text across a sequence" do
+      row = fn count -> String.duplicate("(?:a?|b?)", count) end
+
+      assert risky_length("(?:a?|b?){6}(?:c?|d?){6}(?:e?|f?){6}(?:g?|h?){6}(?!)") == 0
+      assert risky_length("#{row.(20)}(?!)") == 0
+      assert risky_length("#{row.(19)}(?!)") == 1
+      assert risky_length("#{String.duplicate("(?:a?)?", 20)}(?!)") == 0
+      assert risky_length("x#{row.(20)}(?!)") == 0
+    end
+
+    test "leaves out the ways on an empty text that an atomic group drops" do
+      row = String.duplicate("(?:a?|b?)", 12)
+
+      assert risky_length("(?>#{row}(?!))(?>#{row}(?!))") != 0
+      assert risky_length("(?>#{row}#{row}(?!))c") == 0
+    end
+
+    test "counts the ways on an empty text again in each round that takes characters" do
+      row = String.duplicate("(?:a?|b?)", 12)
+
+      assert risky_length("(?:#{row}c)*(?!)") == 1
+      assert risky_length("(?:#{row}c){0,2}(?!)") == 1
+    end
+
+    test "counts the ways on an empty text again in each call" do
+      assert risky_length("((?:a?|b?){6})(?1)(?1)(?1)(?!)") == 0
+      assert risky_length("(a?+|b?+)#{String.duplicate("(?1)", 24)}(?!)") == 0
+    end
+
+    test "counts all the choices again in each call" do
+      assert risky_length("((?:a?){10})(?1){10}(?!)") == 3
+      assert risky_length("((?:a?){40})(?1){40}(?!)") == 2
+    end
+
+    test "takes branches that can match nothing for ones that start alike whatever comes next" do
+      assert risky_length("(?:(?:a?|b?)$){24}(?!)") == 0
+      assert risky_length("(?:(?:a?|b?)\\z){24}(?!)") == 0
+      assert risky_length("#{String.duplicate("(?:|)$", 24)}(?!)") == 0
+    end
+
+    test "takes a repeat that can match nothing for a choice whatever comes next" do
+      row = Enum.map_join(?a..?x, &"(?:#{<<&1>>}?)?")
+
+      assert risky_length("#{row}[YZ]") == 0
+      assert risky_length("#{String.duplicate("(?:a?+)*", 24)}(?!)") == 0
+    end
+
+    test "leaves out the ways that need a character on an empty text" do
+      assert risky_length("^(?:a?){10}(?:b?){10}$") == 5
+      assert risky_length("^(?:\\d?[.,]?){1,5}(?:\\d?[.,]?){1,5}$") == 4
     end
 
     test "leaves out a length above 500,000" do
@@ -75,18 +128,18 @@ defmodule Hologram.Regex.RiskyLengthTest do
     end
 
     test "gives a short length when many rounds of a repeat can match nothing" do
-      assert risky_length("(?:a?){100}b") == 0
-      assert risky_length("(?:a{0,3}){40}b") == 0
-      assert risky_length("(?:(?:a?){10}){3}b") == 0
-      assert risky_length("(?:a?){25,}b") == 0
+      assert risky_length("(?:a?){100}b") == 3
+      assert risky_length("(?:a{0,3}){40}b") == 3
+      assert risky_length("(?:(?:a?){10}){3}b") == 5
+      assert risky_length("(?:a?){25,}b") == 4
       assert risky_length("(?:a?|c?){25}b") == 0
       assert risky_length("(?:a*){25}b") == 7
-      assert risky_length("(?:a*)*b") == 16
+      assert risky_length("(?:a*)*b") == 9
     end
 
     test "takes a round that has only an end for one that can match nothing" do
-      assert risky_length("(?m)(?:\\n?$){30}b") == 0
-      assert risky_length("(?m)(?:$|\\n){30}b") == 0
+      assert risky_length("(?m)(?:\\n?$){30}b") == 5
+      assert risky_length("(?m)(?:$|\\n){30}b") == 5
     end
 
     test "counts a repeat before a check that takes no character" do
@@ -181,9 +234,9 @@ defmodule Hologram.Regex.RiskyLengthTest do
       assert risky_length("(?:#{branches.(2_000)})*x", [:unicode]) == nil
       assert risky_length("(?:#{branches.(2_001)})*x", [:unicode]) == 2
 
-      # Empty branches count too
-      assert risky_length("(?:(?:#{String.duplicate("|", 1_999)})\\z)*x") == nil
-      assert risky_length("(?:(?:#{String.duplicate("|", 2_000)})\\z)*x") == 2
+      # An empty branch counts too
+      assert risky_length("(?:(?:#{branches.(1_999)}|)a)*x", [:unicode]) == nil
+      assert risky_length("(?:(?:#{branches.(2_000)}|)a)*x", [:unicode]) == 2
 
       # The branches of a group count too
       assert risky_length("(?:(?:#{branches.(2_000)})|x)*y", [:unicode]) == 20
@@ -241,11 +294,11 @@ defmodule Hologram.Regex.RiskyLengthTest do
 
     test "takes a call for any number of ways" do
       assert risky_length("(a)(?1)b") == 20
-      assert risky_length("a(?R)?b") == 13
+      assert risky_length("a(?R)?b") == 9
     end
 
     test "takes a backreference for an item that can match anything" do
-      assert risky_length("(a)(?:b|\\1)*c") == 11
+      assert risky_length("(a)(?:b|\\1)*c") == 10
       assert risky_length("(a)b*\\1b*\\1b*c") == 1_413
     end
 

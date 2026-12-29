@@ -73,6 +73,7 @@ const NO_COST = {
   emptyWays: 1,
   hasWalk: false,
   peakDegree: 0,
+  peakEmptyWays: 1,
   peakWays: 1,
   ways: 1,
 };
@@ -108,12 +109,29 @@ const samplesOfTypes = new Map();
 // WARNING: must give the same tree as Hologram.Regex.RiskyLength.put/3, so all the numbers are
 // integers.
 export function putRiskyLength(ast, opts, settings) {
-  const patternCost = cost(convert(ast, opts, settings), {
+  const pattern = convert(ast, opts, settings);
+
+  const scope = {
+    callChoices: 1,
+    callEmptyWays: 1,
     hasOneStop: false,
     isAfterChoice: false,
     isTail: true,
     next: null,
-  });
+  };
+
+  let patternCost = cost(pattern, scope);
+  const {choices, peakEmptyWays, peakWays} = patternCost;
+
+  // A pattern with a call has the highest ways. The call can go through any of the choices and
+  // the ways on an empty text again, and only now it's known how many there are.
+  if (peakWays === MAX_WAYS) {
+    patternCost = cost(pattern, {
+      ...scope,
+      callChoices: Math.max(1, choices),
+      callEmptyWays: peakEmptyWays,
+    });
+  }
 
   if (!isRisky(patternCost, MAX_LENGTH)) return ast;
 
@@ -184,14 +202,24 @@ function check(alwaysMatches = false) {
 }
 
 // The way count is null for an unlimited repeat.
-function choiceCost(wayCount) {
+function choiceCost(wayCount, emptyWayCount) {
+  const emptyWays = Math.min(emptyWayCount, MAX_WAYS);
+  const emptyCost = {...NO_COST, emptyWays, peakEmptyWays: emptyWays};
+
   if (wayCount === null) {
-    return {...NO_COST, choices: 1, degree: 1, peakDegree: 1};
+    return {
+      ...emptyCost,
+      choices: 1,
+      degree: 1,
+      peakDegree: 1,
+      peakWays: emptyWays,
+      ways: emptyWays,
+    };
   }
 
   const ways = Math.min(wayCount, MAX_WAYS);
 
-  return {...NO_COST, choices: wayCount - 1, peakWays: ways, ways};
+  return {...emptyCost, choices: wayCount - 1, peakWays: ways, ways};
 }
 
 // Returns the number of combinations C(length + degree, degree), or one that is too high to
@@ -331,16 +359,18 @@ function convert(ast, opts, settings) {
 }
 
 // The number of ways to match n characters is estimated as ways * C(n + degree, degree), where
-// ways counts as (choices + 1)^n at most, one choice for each character. A cost has these two
-// for what comes after the node, which can come back to all the choices in it, and as peakWays
-// and peakDegree their largest values anywhere in the node, since an atomic group drops its
-// choices at its end. It also has the number of choices, the number of ways that a repeat has
-// already on an empty text (emptyWays), and whether an unlimited repeat walks over the text
-// again after a choice.
+// ways counts as emptyWays * (choices + 1)^n at most: the ways that there are already on an
+// empty text, like the two of a?|b?, and one choice for each character. When a round of a repeat
+// takes characters and also has ways on an empty text, its choices count those too. A cost has
+// the ways, the empty ones and the degree for what comes after the node, which can come back to
+// all the choices in it, and as peakWays, peakEmptyWays and peakDegree their largest values
+// anywhere in the node, since an atomic group drops its choices at its end. It also has the
+// number of choices, and whether an unlimited repeat walks over the text again after a choice.
 //
 // The scope has what can follow the node (next), whether nothing after the node can fail
-// (isTail), whether a choice comes before it (isAfterChoice), and whether what follows leaves a
-// repeat only one place to stop (hasOneStop).
+// (isTail), whether a choice comes before it (isAfterChoice), whether what follows leaves a
+// repeat only one place to stop (hasOneStop), and the choices of a call (callChoices) and its
+// ways on an empty text (callEmptyWays).
 function cost(node, scope) {
   switch (node.kind) {
     case "alternation": {
@@ -357,8 +387,17 @@ function cost(node, scope) {
         .map((branch) => cost(branch, branchScope))
         .reduce(largestCost);
 
+      if (clashCount === 0) return branchCost;
+
+      const emptyCount = node.branches.filter(
+        ({canTakeNothing}) => canTakeNothing,
+      ).length;
+
       return costInRow(
-        clashCount > 0 ? choiceCost(clashCount + 1) : NO_COST,
+        choiceCost(
+          clashCount + 1,
+          Math.max(1, Math.min(emptyCount, clashCount + 1)),
+        ),
         branchCost,
       );
     }
@@ -380,9 +419,15 @@ function cost(node, scope) {
       );
 
       if (isChoice(node, scope)) {
+        const optionCount = max === null ? null : max - min + 1;
+
+        // On an empty text an unlimited repeat only has the choice to take an empty round
         return costInRow(
           contentCost,
-          choiceCost(max === null ? null : max - min + 1),
+          choiceCost(
+            optionCount,
+            content.canTakeNothing ? (optionCount ?? 2) : 1,
+          ),
         );
       }
 
@@ -399,7 +444,14 @@ function cost(node, scope) {
 
     // The call can go round any number of times
     case "subroutine":
-      return {...NO_COST, choices: 1, peakWays: MAX_WAYS, ways: MAX_WAYS};
+      return {
+        ...NO_COST,
+        choices: scope.callChoices,
+        emptyWays: scope.callEmptyWays,
+        peakEmptyWays: scope.callEmptyWays,
+        peakWays: MAX_WAYS,
+        ways: MAX_WAYS,
+      };
 
     default:
       return NO_COST;
@@ -411,15 +463,20 @@ function costInRow(cost1, cost2) {
   return {
     choices: cost1.choices + cost2.choices,
     degree: cost1.degree + cost2.degree,
-    emptyWays: Math.max(cost1.emptyWays, cost2.emptyWays),
+    emptyWays: multiply(cost1.emptyWays, cost2.emptyWays),
     hasWalk: cost1.hasWalk || cost2.hasWalk,
     peakDegree: Math.max(cost1.peakDegree, cost1.degree + cost2.peakDegree),
+    peakEmptyWays: Math.max(
+      cost1.peakEmptyWays,
+      multiply(cost1.emptyWays, cost2.peakEmptyWays),
+    ),
     peakWays: Math.max(cost1.peakWays, multiply(cost1.ways, cost2.peakWays)),
     ways: multiply(cost1.ways, cost2.ways),
   };
 }
 
-// Returns the number of branches that can start like an earlier one.
+// Returns the number of branches that can start like an earlier one. Two that can match nothing
+// always do, since both go on from the same place, whatever comes next.
 function countClashingBranches(branches, next) {
   const startCount = branches.reduce(
     (sum, {starts}) => sum + Math.max(1, countItems(starts)),
@@ -432,18 +489,20 @@ function countClashingBranches(branches, next) {
   let count = 0;
 
   for (const branch of branches) {
+    const {canTakeNothing} = branch;
     const starts = startsBefore(branch, next);
     const {characters} = leadingCharacters(branch);
 
     const clashes = earlier.some(
       (other) =>
-        shareStart(starts, other.starts) &&
-        !areToldApart(characters, other.characters),
+        (canTakeNothing && other.canTakeNothing) ||
+        (shareStart(starts, other.starts) &&
+          !areToldApart(characters, other.characters)),
     );
 
     if (clashes) count++;
 
-    earlier.push({characters, starts});
+    earlier.push({canTakeNothing, characters, starts});
   }
 
   return count;
@@ -498,7 +557,7 @@ function describeForCost(description, {newlineType, unicode}) {
 
 // Nobody comes back to the choices of an atomic part once it's matched.
 function dropChoices(cost) {
-  return {...cost, degree: 0, ways: 1};
+  return {...cost, degree: 0, emptyWays: 1, ways: 1};
 }
 
 // Returns true for a repeat of a single character that has fixed characters after it and then
@@ -529,22 +588,24 @@ function hasOneStop(items, index, scopes) {
   return next !== null && !shareStart(characters, next);
 }
 
+// A round that can match nothing is a choice whatever comes next, since taking it and leaving it
+// out both go on from the same place.
 function isChoice({content, isPossessive, max, min}, scope) {
   return (
     !isPossessive &&
     max !== min &&
     !scope.isTail &&
     !scope.hasOneStop &&
-    shareStart(content.starts, scope.next)
+    (content.canTakeNothing || shareStart(content.starts, scope.next))
   );
 }
 
 function isRisky(cost, length) {
   const degree = cost.peakDegree + (cost.hasWalk ? 1 : 0);
 
-  const ways = Math.max(
-    Math.min(cost.peakWays, power(cost.choices + 1, length)),
-    cost.emptyWays,
+  const ways = Math.min(
+    cost.peakWays,
+    multiply(cost.peakEmptyWays, power(cost.choices + 1, length)),
   );
 
   return ways * combinations(length, degree) >= MAX_WAYS;
@@ -558,6 +619,7 @@ function largestCost(cost1, cost2) {
     emptyWays: Math.max(cost1.emptyWays, cost2.emptyWays),
     hasWalk: cost1.hasWalk || cost2.hasWalk,
     peakDegree: Math.max(cost1.peakDegree, cost2.peakDegree),
+    peakEmptyWays: Math.max(cost1.peakEmptyWays, cost2.peakEmptyWays),
     peakWays: Math.max(cost1.peakWays, cost2.peakWays),
     ways: Math.max(cost1.ways, cost2.ways),
   };
@@ -662,7 +724,15 @@ function repeat({item, max, min, mode}, content, {ungreedy}) {
 
 // Returns the cost of a repeat that isn't a choice itself, from the cost of what it repeats.
 function repeatCost(cost, repeat) {
-  const {choices, degree, emptyWays, peakDegree, peakWays, ways} = cost;
+  const {
+    choices,
+    degree,
+    emptyWays,
+    peakDegree,
+    peakEmptyWays,
+    peakWays,
+    ways,
+  } = cost;
   const {content, max, min} = repeat;
 
   if ((peakDegree === 0 && peakWays === 1) || (degree === 0 && ways === 1)) {
@@ -671,8 +741,11 @@ function repeatCost(cost, repeat) {
 
   // The rounds up to the minimum are the only ones that go on after matching nothing
   if (max === null) {
+    const requiredCost = repeatCost(cost, {...repeat, max: Math.max(min, 1)});
+
     return {
-      ...repeatCost(cost, {...repeat, max: Math.max(min, 1)}),
+      ...requiredCost,
+      choices: roundChoices(requiredCost.choices, emptyWays),
       peakWays: MAX_WAYS,
       ways: MAX_WAYS,
     };
@@ -681,14 +754,25 @@ function repeatCost(cost, repeat) {
   const previousWays = power(ways, max - 1);
   const allWays = multiply(previousWays, ways);
 
-  // Rounds that can match nothing all have their choices on any text, however short
-  const hasEmptyRounds = content.canTakeNothing && max > 1;
+  let emptyCost = {};
+
+  if (max > 1 && content.canTakeNothing) {
+    // Rounds that can match nothing all have their choices on any text, however short
+    const previousEmptyWays = power(emptyWays, max - 1);
+
+    emptyCost = {
+      choices: multiply(choices, max),
+      emptyWays: multiply(previousEmptyWays, emptyWays),
+      peakEmptyWays: multiply(previousEmptyWays, peakEmptyWays),
+    };
+  } else if (max > 1) {
+    emptyCost = {choices: roundChoices(choices, emptyWays)};
+  }
 
   return {
     ...cost,
-    choices: hasEmptyRounds ? multiply(choices, max) : choices,
+    ...emptyCost,
     degree: multiply(degree, max),
-    emptyWays: hasEmptyRounds ? Math.max(emptyWays, allWays) : emptyWays,
     peakDegree: multiply(degree, max - 1) + peakDegree,
     peakWays: multiply(previousWays, peakWays),
     ways: allWays,
@@ -710,6 +794,12 @@ function repeatedScope({content, isPossessive, max, min}, scope) {
     isTail: (scope.isTail || isPossessive) && min < 2,
     next,
   };
+}
+
+// Returns the number of choices for each character in a repeat whose rounds take characters. Each
+// of them can start another round, which has all the ways on an empty text again.
+function roundChoices(choices, emptyWays) {
+  return multiply(choices + 1, emptyWays) - 1;
 }
 
 // Returns the low characters, and for a Unicode pattern also the ones past them that \h and \v

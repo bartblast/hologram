@@ -69,7 +69,65 @@ describe("RegexRiskyLength", () => {
 
     it("gives 0 when even an empty text is risky", () => {
       assert.isNull(riskyLength("(?:a?|b?){9}(?!)"));
-      assert.equal(riskyLength("(?:a?|b?){10}(?!)"), 0);
+      assert.equal(riskyLength("(?:a?|b?){10}(?!)"), 3);
+      assert.equal(riskyLength("(?:a?|b?){20}(?!)"), 0);
+    });
+
+    it("multiplies the ways on an empty text across a sequence", () => {
+      const row = (count) => "(?:a?|b?)".repeat(count);
+
+      assert.equal(
+        riskyLength("(?:a?|b?){6}(?:c?|d?){6}(?:e?|f?){6}(?:g?|h?){6}(?!)"),
+        0,
+      );
+      assert.equal(riskyLength(`${row(20)}(?!)`), 0);
+      assert.equal(riskyLength(`${row(19)}(?!)`), 1);
+      assert.equal(riskyLength(`${"(?:a?)?".repeat(20)}(?!)`), 0);
+      assert.equal(riskyLength(`x${row(20)}(?!)`), 0);
+    });
+
+    it("leaves out the ways on an empty text that an atomic group drops", () => {
+      const row = "(?:a?|b?)".repeat(12);
+
+      assert.notEqual(riskyLength(`(?>${row}(?!))(?>${row}(?!))`), 0);
+      assert.equal(riskyLength(`(?>${row}${row}(?!))c`), 0);
+    });
+
+    it("counts the ways on an empty text again in each round that takes characters", () => {
+      const row = "(?:a?|b?)".repeat(12);
+
+      assert.equal(riskyLength(`(?:${row}c)*(?!)`), 1);
+      assert.equal(riskyLength(`(?:${row}c){0,2}(?!)`), 1);
+    });
+
+    it("counts the ways on an empty text again in each call", () => {
+      assert.equal(riskyLength("((?:a?|b?){6})(?1)(?1)(?1)(?!)"), 0);
+      assert.equal(riskyLength(`(a?+|b?+)${"(?1)".repeat(24)}(?!)`), 0);
+    });
+
+    it("counts all the choices again in each call", () => {
+      assert.equal(riskyLength("((?:a?){10})(?1){10}(?!)"), 3);
+      assert.equal(riskyLength("((?:a?){40})(?1){40}(?!)"), 2);
+    });
+
+    it("takes branches that can match nothing for ones that start alike whatever comes next", () => {
+      assert.equal(riskyLength("(?:(?:a?|b?)$){24}(?!)"), 0);
+      assert.equal(riskyLength("(?:(?:a?|b?)\\z){24}(?!)"), 0);
+      assert.equal(riskyLength(`${"(?:|)$".repeat(24)}(?!)`), 0);
+    });
+
+    it("takes a repeat that can match nothing for a choice whatever comes next", () => {
+      const row = [..."abcdefghijklmnopqrstuvwx"]
+        .map((letter) => `(?:${letter}?)?`)
+        .join("");
+
+      assert.equal(riskyLength(`${row}[YZ]`), 0);
+      assert.equal(riskyLength(`${"(?:a?+)*".repeat(24)}(?!)`), 0);
+    });
+
+    it("leaves out the ways that need a character on an empty text", () => {
+      assert.equal(riskyLength("^(?:a?){10}(?:b?){10}$"), 5);
+      assert.equal(riskyLength("^(?:\\d?[.,]?){1,5}(?:\\d?[.,]?){1,5}$"), 4);
     });
 
     it("leaves out a length above 500,000", () => {
@@ -85,18 +143,18 @@ describe("RegexRiskyLength", () => {
     });
 
     it("gives a short length when many rounds of a repeat can match nothing", () => {
-      assert.equal(riskyLength("(?:a?){100}b"), 0);
-      assert.equal(riskyLength("(?:a{0,3}){40}b"), 0);
-      assert.equal(riskyLength("(?:(?:a?){10}){3}b"), 0);
-      assert.equal(riskyLength("(?:a?){25,}b"), 0);
+      assert.equal(riskyLength("(?:a?){100}b"), 3);
+      assert.equal(riskyLength("(?:a{0,3}){40}b"), 3);
+      assert.equal(riskyLength("(?:(?:a?){10}){3}b"), 5);
+      assert.equal(riskyLength("(?:a?){25,}b"), 4);
       assert.equal(riskyLength("(?:a?|c?){25}b"), 0);
       assert.equal(riskyLength("(?:a*){25}b"), 7);
-      assert.equal(riskyLength("(?:a*)*b"), 16);
+      assert.equal(riskyLength("(?:a*)*b"), 9);
     });
 
     it("takes a round that has only an end for one that can match nothing", () => {
-      assert.equal(riskyLength("(?m)(?:\\n?$){30}b"), 0);
-      assert.equal(riskyLength("(?m)(?:$|\\n){30}b"), 0);
+      assert.equal(riskyLength("(?m)(?:\\n?$){30}b"), 5);
+      assert.equal(riskyLength("(?m)(?:$|\\n){30}b"), 5);
     });
 
     it("counts a repeat before a check that takes no character", () => {
@@ -196,9 +254,9 @@ describe("RegexRiskyLength", () => {
       assert.isNull(riskyLength(`(?:${branches(2_000)})*x`, opts));
       assert.equal(riskyLength(`(?:${branches(2_001)})*x`, opts), 2);
 
-      // Empty branches count too
-      assert.isNull(riskyLength(`(?:(?:${"|".repeat(1_999)})\\z)*x`));
-      assert.equal(riskyLength(`(?:(?:${"|".repeat(2_000)})\\z)*x`), 2);
+      // An empty branch counts too
+      assert.isNull(riskyLength(`(?:(?:${branches(1_999)}|)a)*x`, opts));
+      assert.equal(riskyLength(`(?:(?:${branches(2_000)}|)a)*x`, opts), 2);
 
       // The branches of a group count too
       assert.equal(riskyLength(`(?:(?:${branches(2_000)})|x)*y`, opts), 20);
@@ -269,11 +327,11 @@ describe("RegexRiskyLength", () => {
 
     it("takes a call for any number of ways", () => {
       assert.equal(riskyLength("(a)(?1)b"), 20);
-      assert.equal(riskyLength("a(?R)?b"), 13);
+      assert.equal(riskyLength("a(?R)?b"), 9);
     });
 
     it("takes a backreference for an item that can match anything", () => {
-      assert.equal(riskyLength("(a)(?:b|\\1)*c"), 11);
+      assert.equal(riskyLength("(a)(?:b|\\1)*c"), 10);
       assert.equal(riskyLength("(a)b*\\1b*\\1b*c"), 1_413);
     });
 

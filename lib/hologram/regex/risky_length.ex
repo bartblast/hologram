@@ -69,6 +69,7 @@ defmodule Hologram.Regex.RiskyLength do
     degree: 0,
     empty_ways: 1,
     peak_degree: 0,
+    peak_empty_ways: 1,
     peak_ways: 1,
     walk?: false,
     ways: 1
@@ -115,7 +116,7 @@ defmodule Hologram.Regex.RiskyLength do
       |> Map.put(:newline, settings.newline)
 
     {pattern, _options} = convert(ast, options)
-    cost = cost(pattern, %{after_choice?: false, next: [], one_stop?: false, tail?: true})
+    cost = pattern_cost(pattern)
 
     if risky?(cost, @max_length) do
       # It starts below 0, since even an empty text can be risky
@@ -398,17 +399,28 @@ defmodule Hologram.Regex.RiskyLength do
   # ---- Cost ----
 
   # The number of ways to match n characters is estimated as ways * C(n + degree, degree), where ways
-  # counts as (choices + 1)^n at most, one choice for each character. A cost has these two for what
-  # comes after the node, which can come back to all the choices in it, and as peak_ways and
-  # peak_degree their largest values anywhere in the node, since an atomic group drops its choices at
-  # its end. It also has the number of choices, the number of ways that a repeat has already on an empty
-  # text (empty_ways), and whether an unlimited repeat walks over the text again after a choice.
+  # counts as empty_ways * (choices + 1)^n at most: the ways that there are already on an empty text,
+  # like the two of a?|b?, and one choice for each character. When a round of a repeat takes
+  # characters and also has ways on an empty text, its choices count those too. A cost has the ways,
+  # the empty ones and the degree for what comes after the node, which can come back to all the
+  # choices in it, and as peak_ways, peak_empty_ways and peak_degree their largest values anywhere in
+  # the node, since an atomic group drops its choices at its end. It also has the number of choices,
+  # and whether an unlimited repeat walks over the text again after a choice.
   #
   # The scope has what can follow the node, whether nothing after the node can fail, whether a choice
-  # comes before it, and whether what follows leaves a repeat only one place to stop.
+  # comes before it, whether what follows leaves a repeat only one place to stop, and the choices of a
+  # call and its ways on an empty text.
   defp cost(%{branches: branches, kind: :alternation}, scope) do
     clash_count = if scope.tail?, do: 0, else: count_clashing_branches(branches, scope.next)
-    choice_cost = if clash_count > 0, do: choice_cost(clash_count + 1), else: @no_cost
+
+    choice_cost =
+      if clash_count > 0 do
+        empty_count = Enum.count(branches, & &1.takes_nothing?)
+
+        choice_cost(clash_count + 1, max(1, min(empty_count, clash_count + 1)))
+      else
+        @no_cost
+      end
 
     branch_scope = %{scope | after_choice?: scope.after_choice? or clash_count > 0}
 
@@ -434,7 +446,12 @@ defmodule Hologram.Regex.RiskyLength do
 
     cond do
       choice?(repeat, scope) ->
-        cost_in_row(content_cost, choice_cost(repeat.max && repeat.max - repeat.min + 1))
+        option_count = repeat.max && repeat.max - repeat.min + 1
+
+        # On an empty text an unlimited repeat only has the choice to take an empty round
+        empty_way_count = if repeat.content.takes_nothing?, do: option_count || 2, else: 1
+
+        cost_in_row(content_cost, choice_cost(option_count, empty_way_count))
 
       repeat.possessive? ->
         drop_choices(%{content_cost | walk?: walk?})
@@ -451,8 +468,15 @@ defmodule Hologram.Regex.RiskyLength do
   end
 
   # The call can go round any number of times
-  defp cost(%{kind: :subroutine}, _scope) do
-    %{@no_cost | choices: 1, peak_ways: @max_ways, ways: @max_ways}
+  defp cost(%{kind: :subroutine}, scope) do
+    %{
+      @no_cost
+      | choices: scope.call_choices,
+        empty_ways: scope.call_empty_ways,
+        peak_empty_ways: scope.call_empty_ways,
+        peak_ways: @max_ways,
+        ways: @max_ways
+    }
   end
 
   defp cost(_node, _scope), do: @no_cost
@@ -462,29 +486,46 @@ defmodule Hologram.Regex.RiskyLength do
     %{
       choices: cost_1.choices + cost_2.choices,
       degree: cost_1.degree + cost_2.degree,
-      empty_ways: max(cost_1.empty_ways, cost_2.empty_ways),
+      empty_ways: multiply(cost_1.empty_ways, cost_2.empty_ways),
       peak_degree: max(cost_1.peak_degree, cost_1.degree + cost_2.peak_degree),
+      peak_empty_ways:
+        max(cost_1.peak_empty_ways, multiply(cost_1.empty_ways, cost_2.peak_empty_ways)),
       peak_ways: max(cost_1.peak_ways, multiply(cost_1.ways, cost_2.peak_ways)),
       walk?: cost_1.walk? or cost_2.walk?,
       ways: multiply(cost_1.ways, cost_2.ways)
     }
   end
 
+  # A round that can match nothing is a choice whatever comes next, since taking it and leaving it out
+  # both go on from the same place.
   defp choice?(%{possessive?: true}, _scope), do: false
 
   defp choice?(%{max: count, min: count}, _scope), do: false
 
-  defp choice?(repeat, scope) do
-    not scope.tail? and not scope.one_stop? and share_start?(repeat.content.starts, scope.next)
+  defp choice?(%{content: content}, scope) do
+    not scope.tail? and not scope.one_stop? and
+      (content.takes_nothing? or share_start?(content.starts, scope.next))
   end
 
-  # The count is nil for an unlimited repeat.
-  defp choice_cost(nil), do: %{@no_cost | choices: 1, degree: 1, peak_degree: 1}
+  # The option count is nil for an unlimited repeat.
+  defp choice_cost(option_count, empty_way_count) do
+    empty_ways = min(empty_way_count, @max_ways)
+    empty_cost = %{@no_cost | empty_ways: empty_ways, peak_empty_ways: empty_ways}
 
-  defp choice_cost(option_count) do
-    ways = min(option_count, @max_ways)
+    if option_count do
+      ways = min(option_count, @max_ways)
 
-    %{@no_cost | choices: option_count - 1, peak_ways: ways, ways: ways}
+      %{empty_cost | choices: option_count - 1, peak_ways: ways, ways: ways}
+    else
+      %{
+        empty_cost
+        | choices: 1,
+          degree: 1,
+          peak_degree: 1,
+          peak_ways: empty_ways,
+          ways: empty_ways
+      }
+    end
   end
 
   defp count_clashes(branches, next) do
@@ -494,18 +535,20 @@ defmodule Hologram.Regex.RiskyLength do
         {characters, _whole?} = leading_characters(branch)
 
         clashes? =
-          Enum.any?(earlier, fn {earlier_starts, earlier_characters} ->
-            share_start?(starts, earlier_starts) and
-              not told_apart?(characters, earlier_characters)
+          Enum.any?(earlier, fn {earlier_branch, earlier_starts, earlier_characters} ->
+            (branch.takes_nothing? and earlier_branch.takes_nothing?) or
+              (share_start?(starts, earlier_starts) and
+                 not told_apart?(characters, earlier_characters))
           end)
 
-        {if(clashes?, do: count + 1, else: count), [{starts, characters} | earlier]}
+        {if(clashes?, do: count + 1, else: count), [{branch, starts, characters} | earlier]}
       end)
 
     count
   end
 
-  # Returns the number of branches that can start like an earlier one.
+  # Returns the number of branches that can start like an earlier one. Two that can match nothing
+  # always do, since both go on from the same place, whatever comes next.
   defp count_clashing_branches(branches, next) do
     start_count = Enum.sum_by(branches, &max(1, length(&1.starts)))
 
@@ -515,7 +558,7 @@ defmodule Hologram.Regex.RiskyLength do
   end
 
   # Nobody comes back to the choices of an atomic part once it's matched.
-  defp drop_choices(cost), do: %{cost | degree: 0, ways: 1}
+  defp drop_choices(cost), do: %{cost | degree: 0, empty_ways: 1, ways: 1}
 
   # Of the branches of an alternation only one is taken at a time.
   defp largest_cost(cost_1, cost_2) do
@@ -524,6 +567,7 @@ defmodule Hologram.Regex.RiskyLength do
       degree: max(cost_1.degree, cost_2.degree),
       empty_ways: max(cost_1.empty_ways, cost_2.empty_ways),
       peak_degree: max(cost_1.peak_degree, cost_2.peak_degree),
+      peak_empty_ways: max(cost_1.peak_empty_ways, cost_2.peak_empty_ways),
       peak_ways: max(cost_1.peak_ways, cost_2.peak_ways),
       walk?: cost_1.walk? or cost_2.walk?,
       ways: max(cost_1.ways, cost_2.ways)
@@ -598,6 +642,27 @@ defmodule Hologram.Regex.RiskyLength do
 
   defp one_stop?(_node, _following), do: false
 
+  defp pattern_cost(pattern) do
+    scope = %{
+      after_choice?: false,
+      call_choices: 1,
+      call_empty_ways: 1,
+      next: [],
+      one_stop?: false,
+      tail?: true
+    }
+
+    case cost(pattern, scope) do
+      # A pattern with a call has the highest ways. The call can go through any of the choices and the
+      # ways on an empty text again, and only now it's known how many there are.
+      %{choices: choices, peak_empty_ways: empty_ways, peak_ways: @max_ways} ->
+        cost(pattern, %{scope | call_choices: max(1, choices), call_empty_ways: empty_ways})
+
+      cost ->
+        cost
+    end
+  end
+
   defp power(base, exponent), do: power(base, exponent, 1)
 
   defp power(_base, 0, product), do: product
@@ -617,7 +682,12 @@ defmodule Hologram.Regex.RiskyLength do
   defp repeat_cost(cost, %{max: nil} = repeat) do
     required_cost = repeat_cost(cost, %{repeat | max: max(repeat.min, 1)})
 
-    %{required_cost | peak_ways: @max_ways, ways: @max_ways}
+    %{
+      required_cost
+      | choices: round_choices(required_cost.choices, cost.empty_ways),
+        peak_ways: @max_ways,
+        ways: @max_ways
+    }
   end
 
   defp repeat_cost(cost, %{content: content, max: max}) do
@@ -626,17 +696,29 @@ defmodule Hologram.Regex.RiskyLength do
 
     ways = multiply(previous_ways, cost.ways)
 
-    # Rounds that can match nothing all have their choices on any text, however short
-    {choices, empty_ways} =
-      if content.takes_nothing? and max > 1,
-        do: {multiply(cost.choices, max), ways},
-        else: {cost.choices, 1}
+    cost =
+      cond do
+        max == 1 ->
+          cost
+
+        # Rounds that can match nothing all have their choices on any text, however short
+        content.takes_nothing? ->
+          previous_empty_ways = power(cost.empty_ways, max - 1)
+
+          %{
+            cost
+            | choices: multiply(cost.choices, max),
+              empty_ways: multiply(previous_empty_ways, cost.empty_ways),
+              peak_empty_ways: multiply(previous_empty_ways, cost.peak_empty_ways)
+          }
+
+        true ->
+          %{cost | choices: round_choices(cost.choices, cost.empty_ways)}
+      end
 
     %{
       cost
-      | choices: choices,
-        degree: multiply(cost.degree, max),
-        empty_ways: max(cost.empty_ways, empty_ways),
+      | degree: multiply(cost.degree, max),
         peak_degree: previous_degree + cost.peak_degree,
         peak_ways: multiply(previous_ways, cost.peak_ways),
         ways: ways
@@ -660,6 +742,10 @@ defmodule Hologram.Regex.RiskyLength do
         tail?: (scope.tail? or repeat.possessive?) and repeat.min < 2
     }
   end
+
+  # Returns the number of choices for each character in a repeat whose rounds take characters. Each of
+  # them can start another round, which has all the ways on an empty text again.
+  defp round_choices(choices, empty_ways), do: multiply(choices + 1, empty_ways) - 1
 
   defp sequence_cost([], cost), do: cost
 
@@ -698,10 +784,12 @@ defmodule Hologram.Regex.RiskyLength do
   defp risky?(cost, length) do
     degree = if cost.walk?, do: cost.peak_degree + 1, else: cost.peak_degree
 
+    choice_ways = power(cost.choices + 1, length)
+
     ways =
-      cost.peak_ways
-      |> min(power(cost.choices + 1, length))
-      |> max(cost.empty_ways)
+      cost.peak_empty_ways
+      |> multiply(choice_ways)
+      |> min(cost.peak_ways)
 
     ways * combinations(length, degree) >= @max_ways
   end
