@@ -215,6 +215,30 @@ defmodule Hologram.Regex.AutoPossessifier do
   end
 
   @doc """
+  Returns true when an item, as `describe_item/2` describes it, matches the given code point. Also true
+  when PCRE2 can't tell.
+  """
+  @spec item_matches?(map, non_neg_integer) :: boolean
+  def item_matches?(%{chars: chars, negated?: negated?}, code_point) do
+    code_point in chars != negated?
+  end
+
+  def item_matches?(%{matches: matches}, code_point), do: matches.(code_point)
+
+  def item_matches?(%{type: ?z}, _code_point), do: false
+
+  # The end of a line comes before any newline here, whatever the newline option
+  def item_matches?(%{type: type}, code_point) when type in ~c"$RZ" do
+    item_matches?(%{type: ?v}, code_point)
+  end
+
+  def item_matches?(%{type: type}, code_point) when type in ~c"DHSVWdhsvw" do
+    :re.run(<<code_point::utf8>>, <<?\\, type>>, [:unicode, {:capture, :none}]) == :match
+  end
+
+  def item_matches?(_item, _code_point), do: true
+
+  @doc """
   Returns true when PCRE2 finds that the node can't match the empty string. False doesn't mean that
   it can, since PCRE2 doesn't look into calls and references.
   """
@@ -1169,11 +1193,11 @@ defmodule Hologram.Regex.AutoPossessifier do
   # Returns true when PCRE2 finds that no character matches both items. False doesn't mean that
   # there is one, only that PCRE2 has no rule for the pair.
   defp disjoint?(%{chars: chars, negated?: false}, next) do
-    not Enum.any?(chars, &matches?(next, &1))
+    not Enum.any?(chars, &item_matches?(next, &1))
   end
 
   defp disjoint?(base, %{chars: chars, negated?: false}) do
-    not Enum.any?(chars, &matches?(base, &1))
+    not Enum.any?(chars, &item_matches?(base, &1))
   end
 
   defp disjoint?(%{narrow?: true} = base, next), do: low_disjoint?(base, next, next)
@@ -1203,7 +1227,7 @@ defmodule Hologram.Regex.AutoPossessifier do
   end
 
   defp low_disjoint?(narrow, %{type: type} = other, _next) when type in ~c"DSWdsw" do
-    not Enum.any?(narrow.low, &matches?(other, &1))
+    not Enum.any?(narrow.low, &item_matches?(other, &1))
   end
 
   defp low_disjoint?(_narrow, _other, _next), do: false
@@ -1243,26 +1267,6 @@ defmodule Hologram.Regex.AutoPossessifier do
   end
 
   defp misjudged?(_base, _next, _newline), do: false
-
-  # True also when PCRE2 can't tell
-  defp matches?(%{chars: chars, negated?: negated?}, code_point) do
-    code_point in chars != negated?
-  end
-
-  defp matches?(%{matches: matches}, code_point), do: matches.(code_point)
-
-  defp matches?(%{type: ?z}, _code_point), do: false
-
-  # The end of a line comes before any newline here, whatever the newline option
-  defp matches?(%{type: type}, code_point) when type in ~c"$RZ" do
-    matches?(%{type: ?v}, code_point)
-  end
-
-  defp matches?(%{type: type}, code_point) when type in ~c"DHSVWdhsvw" do
-    :re.run(<<code_point::utf8>>, <<?\\, type>>, [:unicode, {:capture, :none}]) == :match
-  end
-
-  defp matches?(_item, _code_point), do: true
 
   # Follows the propposstab table in pcre2_auto_possess.c
   defp properties_disjoint?(%{property: :other}, _right), do: false
