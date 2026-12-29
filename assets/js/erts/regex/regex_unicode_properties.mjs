@@ -1,5 +1,7 @@
 "use strict";
 
+import {Interpreter} from "./regex_deps.mjs";
+
 // Under caseless matching PCRE2 widens each of these categories to all cased
 // letters, by category rather than by case folding.
 const CASED_LETTER_CATEGORIES = new Set(["Ll", "Lt", "Lu"]);
@@ -88,5 +90,10 @@ function resolveJsPropertyName(name) {
     }
   }
 
-  throw new Error(`unsupported Unicode property: ${name}`);
+  Interpreter.raiseNotYetPortedError(
+    "re",
+    "run",
+    3,
+    `the \\p{${name}} part of a pattern`,
+  );
 }

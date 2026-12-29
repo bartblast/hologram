@@ -161,6 +161,12 @@ export default class Inspector {
     });
   }
 
+  // Whether terms are printed with a function set with Inspect.Opts.default_inspect_fun/1 when the
+  // inspect_fun option isn't given.
+  static hasCustomDefaultFun() {
+    return !Inspector.#isProtocolFun(Inspector.#defaultInspectFun());
+  }
+
   // Returns what the Inspect implementation of a built-in type, the module with the given name, gives
   // for a term of its type: a document, or a tuple of it and the options left for what comes next.
   static implResult(moduleName, term, opts) {
@@ -1055,6 +1061,15 @@ export default class Inspector {
     }
   }
 
+  // Whether an inspect_fun is &Inspect.inspect/2, the one that terms are printed with by default.
+  static #isProtocolFun(fun) {
+    return (
+      fun.capturedModule === "Inspect" &&
+      fun.capturedFunction === "inspect" &&
+      fun.arity === 2
+    );
+  }
+
   // Whether a thrown value is the error of a JS engine for a JS stack that ran out. JS code can throw
   // anything, and reading some values throws, like a revoked proxy, which would replace the thrown value.
   static #isStackOverflow(error) {
@@ -1681,17 +1696,12 @@ export default class Inspector {
 
     const inspectFun = values.inspect_fun;
 
-    const isProtocolFun =
-      inspectFun.capturedModule === "Inspect" &&
-      inspectFun.capturedFunction === "inspect" &&
-      inspectFun.arity === 2;
-
     return {
       base: values.base,
       binaries: values.binaries,
       charLists: values.char_lists,
       charlists: values.charlists,
-      customFun: isProtocolFun ? null : inspectFun,
+      customFun: Inspector.#isProtocolFun(inspectFun) ? null : inspectFun,
       customOptions: values.custom_options,
       limit,
       limitTerm: values.limit,

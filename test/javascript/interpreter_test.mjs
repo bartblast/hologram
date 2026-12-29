@@ -42,6 +42,7 @@ import Elixir_Exception from "../../assets/js/elixir/exception.mjs";
 import Elixir_Inspect_Hologram_Query from "../../assets/js/elixir/inspect/hologram/query.mjs";
 import Elixir_IO from "../../assets/js/elixir/io.mjs";
 import Erlang from "../../assets/js/erlang/erlang.mjs";
+import Erlang_Re from "../../assets/js/erlang/re.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
 import Inspector from "../../assets/js/inspector.mjs";
@@ -10298,6 +10299,32 @@ describe("Interpreter", () => {
 
       it("prints the error with a custom inspect_fun", () => {
         assertErrorText(inspectWith(struct4, {inspect_fun: customFun}));
+      });
+
+      it("prints an error for a regex with a part the engine lacks", () => {
+        for (const [pattern, part] of [
+          ["(*sr:a)", "scriptRun"],
+          ["\\p{greek}", "\\p{greek}"],
+        ]) {
+          implementation = () =>
+            Erlang_Re["run/3"](
+              Type.bitstring("a"),
+              Type.bitstring(pattern),
+              Type.list([Type.atom("unicode")]),
+            );
+
+          const text = inspectWith(struct4);
+
+          assert.isTrue(
+            text.startsWith("#Inspect.Error<\n    got RuntimeError"),
+            text,
+          );
+
+          assert.include(
+            text,
+            `Function :re.run/3 is not yet ported for the ${part} part of a pattern.`,
+          );
+        }
       });
 
       it("prints the struct as a map inside the text of another error", () => {

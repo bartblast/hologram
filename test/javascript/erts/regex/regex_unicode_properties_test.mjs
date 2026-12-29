@@ -2,6 +2,8 @@
 
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
+import HologramInterpreterError from "../../../../assets/js/errors/interpreter_error.mjs";
+
 import {
   isCompoundUnicodeProperty,
   unicodePropertyAtoms,
@@ -177,16 +179,16 @@ describe("unicodePropertyAtoms()", () => {
   it("raises on a script-only name followed by another value", () => {
     assert.throws(
       () => unicodePropertyAtoms("sc=Common=x", false),
-      Error,
-      "unsupported Unicode property: sc=Common=x",
+      HologramInterpreterError,
+      "Function :re.run/3 is not yet ported for the \\p{sc=Common=x} part of a pattern.",
     );
   });
 
   it("raises on an unknown name", () => {
     assert.throws(
       () => unicodePropertyAtoms("Foo", false),
-      Error,
-      "unsupported Unicode property: Foo",
+      HologramInterpreterError,
+      "Function :re.run/3 is not yet ported for the \\p{Foo} part of a pattern.",
     );
   });
 });

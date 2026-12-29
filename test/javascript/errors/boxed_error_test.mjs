@@ -11,6 +11,7 @@ import {
 
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
@@ -797,21 +798,115 @@ describe("HologramBoxedError", () => {
       }
     });
 
-    it("carries out what inspecting the value raises", () => {
-      const fault = new RangeError("my fault");
+    it("names the JS error that inspecting the value throws", () => {
       const inspectStub = sinon.stub(Interpreter, "inspect");
-      inspectStub.onFirstCall().throws(fault);
+      inspectStub.onFirstCall().throws(new RangeError("my fault"));
       inspectStub.returns("42");
 
       try {
-        assert.throws(
-          () => new HologramBoxedError(Type.integer(42), Type.atom("throw")),
-          RangeError,
-          "my fault",
+        const error = new HologramBoxedError(
+          Type.integer(42),
+          Type.atom("throw"),
+        );
+
+        assert.equal(
+          boxedErrorMessage(error),
+          "(throw) 42 (message derivation failed: my fault)",
         );
       } finally {
         inspectStub.restore();
       }
+    });
+
+    it("carries out a boxed error and an exit signal that inspecting the value throws", () => {
+      for (const fault of [
+        new HologramBoxedError(Type.atom("badarg")),
+        new ProcessExit(Type.atom("my_reason")),
+      ]) {
+        const inspectStub = sinon.stub(Interpreter, "inspect");
+        inspectStub.onFirstCall().throws(fault);
+        inspectStub.returns("42");
+
+        let thrown;
+
+        try {
+          new HologramBoxedError(Type.integer(42), Type.atom("throw"));
+        } catch (error) {
+          thrown = error;
+        } finally {
+          inspectStub.restore();
+        }
+
+        assert.strictEqual(thrown, fault);
+      }
+    });
+
+    describe("Inspect implementation that throws a JS error", () => {
+      const fault = new TypeError("my fault");
+
+      const struct = Type.struct("MyApp.Faulty", [
+        [Type.atom("a"), Type.integer(1)],
+      ]);
+
+      let undefineInspectFixture;
+
+      beforeEach(() => {
+        undefineInspectFixture = defineInspectFixture({
+          implementations: {
+            "MyApp.Faulty": () => {
+              throw fault;
+            },
+          },
+          structFields: {"MyApp.Faulty": ["a"]},
+        });
+      });
+
+      afterEach(() => undefineInspectFixture());
+
+      for (const kind of ["throw", "exit"]) {
+        it(`prints structs as maps for the ${kind} kind`, () => {
+          const error = new HologramBoxedError(
+            Type.list([struct]),
+            Type.atom(kind),
+          );
+
+          assert.equal(
+            boxedErrorMessage(error),
+            `(${kind}) [%{__struct__: MyApp.Faulty, a: 1}] (message derivation failed: my fault)`,
+          );
+        });
+      }
+
+      it("carries out the JS error with a custom default inspect_fun", () => {
+        const key = Type.tuple([
+          Type.alias("Inspect.Opts"),
+          Type.atom("inspect_fun"),
+        ]);
+
+        const defaultFun = Type.compiledFunction(
+          Type.atom("my_module"),
+          "-my_fun/0-fun-0-",
+          2,
+          0,
+          12345,
+          [],
+          (term, opts) => globalThis.Elixir_Inspect["inspect/2"](term, opts),
+        );
+
+        let thrown;
+
+        Erlang_Persistent_Term["put/2"](key, defaultFun);
+
+        try {
+          new HologramBoxedError(struct, Type.atom("throw"));
+        } catch (error) {
+          thrown = error;
+        } finally {
+          Erlang_Persistent_Term["erase/1"](key);
+        }
+
+        assert.strictEqual(thrown, fault);
+      });
     });
 
     it("carries the kind and the inspected value as the message parts", () => {

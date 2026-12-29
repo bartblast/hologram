@@ -3,6 +3,7 @@
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
 import ERTS from "../../../../assets/js/erts.mjs";
+import HologramInterpreterError from "../../../../assets/js/errors/interpreter_error.mjs";
 import RegexInterpreter from "../../../../assets/js/erts/regex/regex_interpreter.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
@@ -1407,7 +1408,8 @@ describe("RegexInterpreter", () => {
 
       assert.throws(
         () => RegexInterpreter.match(ast, ""),
-        "unsupported AST node for interpretation: scriptRun",
+        HologramInterpreterError,
+        "Function :re.run/3 is not yet ported for the scriptRun part of a pattern.",
       );
     });
 

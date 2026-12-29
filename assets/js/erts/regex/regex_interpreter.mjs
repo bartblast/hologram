@@ -14,7 +14,7 @@ import {
   SHORTHAND_SETS,
 } from "./regex_char_sets.mjs";
 
-import {ERTS} from "./regex_deps.mjs";
+import {ERTS, Interpreter} from "./regex_deps.mjs";
 
 import {
   isInsideCrlf,
@@ -1594,8 +1594,11 @@ export default class RegexInterpreter {
       default: {
         if (!SINGLE_CHARACTER_TYPES.has(node.type)) {
           // TODO: shrink as remaining interpreter features are implemented
-          throw new Error(
-            `unsupported AST node for interpretation: ${node.type}`,
+          Interpreter.raiseNotYetPortedError(
+            "re",
+            "run",
+            3,
+            `the ${node.type} part of a pattern`,
           );
         }
 

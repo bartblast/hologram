@@ -1,6 +1,7 @@
 "use strict";
 
 import CallStack from "../erts/call_stack.mjs";
+import Inspector from "../inspector.mjs";
 import Interpreter from "../interpreter.mjs";
 import ProcessExit from "./process_exit.mjs";
 import Type from "../type.mjs";
@@ -278,7 +279,7 @@ export default class HologramBoxedError extends Error {
       case "text":
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
         return (this.#parts.text ??= this.#guardDerivation(() =>
-          Interpreter.inspect(this.value),
+          this.#rawText(),
         ));
 
       case "type":
@@ -331,24 +332,37 @@ export default class HologramBoxedError extends Error {
               Type.mapGet(this.#parts.blamedStruct, Type.atom("__struct__")),
             );
 
-      case "text": {
-        const fault =
-          this.#fault === null
-            ? ""
-            : ` (message derivation failed: ${this.#fault.message})`;
-
-        return `${this.#rawValueText()}${fault}`;
-      }
+      case "text":
+        return this.#rawText();
     }
   }
 
-  // The text of what was raised, for the raw form. An Inspect implementation that throws a JS error
-  // would replace this error with its own, so the structs are printed as maps then.
+  // The text of what was raised, thrown or exited with, which names the JS error that stopped the
+  // refining or, for a throw or an exit, the printing.
+  #rawText() {
+    const text = this.#rawValueText();
+
+    return this.#fault === null
+      ? text
+      : `${text} (message derivation failed: ${this.#fault.message})`;
+  }
+
+  // An Inspect implementation that throws a JS error would replace this error with its own, so the
+  // structs are printed as maps then. A custom default inspect_fun, which the raw form doesn't print
+  // with, isn't dropped for that, as it could show data that the function hides.
   #rawValueText() {
     try {
       return Interpreter.inspect(this.value);
     } catch (error) {
-      if (HologramBoxedError.is(error) || ProcessExit.is(error)) throw error;
+      if (
+        HologramBoxedError.is(error) ||
+        ProcessExit.is(error) ||
+        Inspector.hasCustomDefaultFun()
+      ) {
+        throw error;
+      }
+
+      if (!HologramBoxedError.isError(this)) this.#fault = error;
 
       return Interpreter.inspect(
         this.value,
