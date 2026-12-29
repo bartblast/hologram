@@ -337,6 +337,14 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Blocks until the write held by `hold_next_store_write/1` is under way, then returns the `session`.
+  """
+  @spec await_held_store_write(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_held_store_write(session) do
+    await_script(session, "return globalThis.__hologramStoreWriteHold.active;")
+  end
+
+  @doc """
   Blocks until a sync request waits for `release_sync_requests/1`, then returns the `session`. The
   page asked for what it needs by then, and can't have an answer.
   """
@@ -1271,6 +1279,17 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Fails the write held by `hold_next_store_write/1`, blocks until its transaction has aborted, then
+  returns the `session`.
+  """
+  @spec fail_held_store_write(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def fail_held_store_write(session) do
+    session
+    |> Browser.execute_script("globalThis.__hologramStoreWriteHold.released = true;")
+    |> await_script("return globalThis.__hologramStoreWriteHold.aborted;")
+  end
+
+  @doc """
   Makes every later read of the whole `queue` object store of this tab's local store fail, until
   the page goes away, then returns the `session`.
 
@@ -1403,6 +1422,60 @@ defmodule HologramFeatureTests.Helpers do
       {:error, false} ->
         false
     end
+  end
+
+  @doc """
+  Holds this tab's next `put` to the `queue` object store of its local store open, until
+  `fail_held_store_write/1` fails it, then returns the `session`. Only that one write is held and
+  fails, the later ones work.
+
+  The store's connection is private to the page, so this wraps the browser's own `put`. The write's
+  transaction is kept open with a chain of reads, so every transaction over the same object stores
+  created after it waits, across tabs.
+
+  What it buys a test: a write that fails after something else has happened, like a change of user.
+  """
+  @spec hold_next_store_write(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def hold_next_store_write(session) do
+    script = """
+    const hold = {aborted: false, active: false, released: false};
+    const put = IDBObjectStore.prototype.put;
+
+    globalThis.__hologramStoreWriteHold = hold;
+
+    IDBObjectStore.prototype.put = function (...args) {
+      const request = put.apply(this, args);
+
+      if (this.name !== "queue") {
+        return request;
+      }
+
+      IDBObjectStore.prototype.put = put;
+
+      this.transaction.addEventListener("abort", () => {
+        hold.aborted = true;
+      });
+
+      // A transaction commits once it has no request left, so the next read is asked for in the
+      // callback of the last one, until the test lets the write fail.
+      const keepOpen = () => {
+        hold.active = true;
+
+        if (hold.released) {
+          this.transaction.abort();
+          return;
+        }
+
+        this.get(0).addEventListener("success", keepOpen);
+      };
+
+      request.addEventListener("success", keepOpen);
+
+      return request;
+    };
+    """
+
+    Browser.execute_script(session, script)
   end
 
   @doc """

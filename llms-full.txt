@@ -1604,6 +1604,8 @@ or contain dynamic parameters:
 route "/users/:username/posts/:post_id/comments"
 ```
 
+A route can't have a `.` or `..` segment, because browsers remove those from the path. The build fails on one.
+
 For routes with parameters, use the `param/2` macro to specify how string parameters should be converted:
 
 ```elixir
@@ -2952,6 +2954,8 @@ A query param is left out of the URL when it isn't given, or is `nil`, `""` or e
 Pass values in the param's type, like `page: 2`, not `page: "2"`. Links don't cast values before comparing them with the default, so `page: "01"` writes `?page=01`, even though the page reads it as 1.
 
 Building the URL raises when a route param, or a query param with no default, is missing, `nil` or `""`. It also raises when the page doesn't declare a param, and when a value isn't an atom, number or string. `put_page` and `put_redirect` build URLs the same way.
+
+A route param of `.` or `..` gets a `~` in front in the URL, like `/files/~..`, because browsers remove `.` and `..` segments from the path. The page gets the value without the `~`. When you write such a URL by hand, add the `~` yourself.
 
 #### Programmatic Navigation
 

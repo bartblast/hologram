@@ -3,7 +3,7 @@ defmodule HologramFeatureTests.BackForwardCacheTest do
 
   alias Hologram.Realtime
   alias HologramFeatureTests.Navigation.Page1, as: NavigationPage
-  alias HologramFeatureTests.Realtime.Page38, as: RealtimePage
+  alias HologramFeatureTests.Realtime.Page39, as: RealtimePage
   alias HologramFeatureTests.SessionRestore.AccountPage
   alias HologramFeatureTests.SessionRestore.LoginPage
 
@@ -20,7 +20,7 @@ defmodule HologramFeatureTests.BackForwardCacheTest do
   # keeps the first one out of the cache.
 
   # No other test file broadcasts on this channel, since the files run at the same time.
-  @channel {:room, 43}
+  @channel {:room, 45}
   @max_attempts 10
 
   @not_restored_reasons_script """
