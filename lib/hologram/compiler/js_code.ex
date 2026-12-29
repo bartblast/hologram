@@ -124,8 +124,8 @@ defmodule Hologram.Compiler.JsCode do
 
   ## Examples
 
-      iex> encode_async_erlang_function(:lists, :map, 2, "/path/to/erlang")
-      "Interpreter.defineAsyncErlangFunction(\\"lists\\", \\"map\\", 2, async (fun, list) => { ... });"
+      iex> encode_async_erlang_function(:erlang, :apply, 2, "/path/to/erlang")
+      "Interpreter.defineAsyncErlangFunction(\\"erlang\\", \\"apply\\", 2, async (fun, args) => { ... });"
   """
   @spec encode_async_erlang_function(module, atom, integer, String.t()) :: String.t()
   def encode_async_erlang_function(module, function, arity, erlang_js_dir) do

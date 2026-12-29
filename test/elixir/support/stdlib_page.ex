@@ -9,6 +9,7 @@ defmodule Hologram.Test.StdlibPage do
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Esbuild
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.Reflection
   alias Hologram.Test.Helpers
@@ -142,7 +143,13 @@ defmodule Hologram.Test.StdlibPage do
     # Listed before the manually ported MFAs are removed, as in the compile task.
     async_mfas = CallGraph.list_async_mfas(call_graph)
     copy_mfas = CallGraph.list_async_copy_mfas(call_graph, async_mfas)
-    mfa_sets = %{async_mfas: async_mfas, copy_mfas: copy_mfas, pausable_mfas: MapSet.new()}
+
+    pausable_mfas =
+      if Hologram.pausable_execution?(),
+        do: PausableFunctions.list(erlang_info_plt, async_mfas),
+        else: MapSet.new()
+
+    mfa_sets = %{async_mfas: async_mfas, copy_mfas: copy_mfas, pausable_mfas: pausable_mfas}
     pattern_makers = CallGraph.list_pattern_makers(call_graph)
 
     CallGraph.remove_manually_ported_mfas(call_graph)
@@ -204,6 +211,7 @@ defmodule Hologram.Test.StdlibPage do
     start_opts = %{
       appVersions: Map.new(app_versions),
       config: %{stacktraces: true},
+      pausableExecution: Hologram.pausable_execution?(),
       pcre2Version: :re.version()
     }
 

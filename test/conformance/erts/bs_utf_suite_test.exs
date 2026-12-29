@@ -8,7 +8,7 @@ defmodule Hologram.Conformance.ERTS.BsUtfSuiteTest do
       case_timeout: 50_000,
       failing: [
         {"reads a file, which the client can't do yet (#1532)", [:utf8_big_file]},
-        {"spawns processes, which the client can't do yet (#2304)",
+        {"wait for a message, which a case can't do until it runs in its own process (#2996)",
          [:utf16_roundtrip, :utf32_roundtrip, :utf8_illegal_sequences]}
       ],
       not_run: [

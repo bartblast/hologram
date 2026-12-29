@@ -8,6 +8,7 @@ import BackForward from "./back_forward.mjs";
 import Bitstring from "./bitstring.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
+import ERTS from "./erts.mjs";
 import Hologram from "./hologram.mjs";
 import Interpreter from "./interpreter.mjs";
 import Navigation from "./navigation.mjs";
@@ -225,8 +226,18 @@ export default class ActionRunner {
   // element at once, so a run of several is the ordinary case, and they have nothing to do with one
   // another. Every one is delivered and the first error is raised once the walk is over - the same
   // bargain the debouncer makes with the callbacks it flushes.
+  //
+  // Nothing runs inside a spawned process, whose code can get here too, e.g. by firing an event on the
+  // DOM. An action run there would share the process's self(), dictionary, mailbox and stack, and its
+  // DB writes would be refused. So the walk waits until the process stops running, and so do the held
+  // results.
   // Deps: [:maps.get/2]
   static run() {
+    if (ERTS.scheduler?.isSpawnedProcessRunning()) {
+      queueMicrotask(() => $.run());
+      return;
+    }
+
     if ($.#isRunning) {
       return;
     }

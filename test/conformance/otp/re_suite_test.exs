@@ -8,16 +8,14 @@ defmodule Hologram.Conformance.OTP.ReSuiteTest do
       failing: [
         {"reads files of the suite, which the client can't do yet (#1532)", [:old_pcre1, :pcre2]},
         {"runs the regexes of PCRE2's own tests, and the client gets some of them wrong: ones " <>
-           "with group references (#2759), conditions (#2760), backtracking verbs (#2761), " <>
-           "repeated or optional groups (#2762), extended character classes (#2766) or too much " <>
-           "backtracking (#2991)", [:replace_autogen, :split_autogen]},
+           "with backtracking verbs (#2761), repeated or optional groups (#2762), extended " <>
+           "character classes (#2766) or too much backtracking (#2991)",
+         [:replace_autogen, :split_autogen]},
         {"expects a match that depends on PCRE2's start optimizations, which the client doesn't " <>
            "have (#2761)", [:opt_no_start_optimize]},
         {"expects a binary built by a comprehension to have no spare room in memory, and the " <>
            "client keeps some", [:sub_binaries]},
-        {"spawns a process, which the client can't do yet (#2304)", [:kill_yielding]},
-        {"spawns a process, which the client can't do yet (#2304), and past that traces it, which " <>
-           "it can't do yet either (#2329)", [:yield_on_subject_validation]}
+        {"traces calls, which the client can't do yet (#2329)", [:yield_on_subject_validation]}
       ],
       not_run: [
         {"runs a regex that backtracks for longer than a case may run, since the client has no " <>

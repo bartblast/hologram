@@ -11,9 +11,8 @@ defmodule Hologram.Conformance.ERTS.ErtsDebugSuiteTest do
         {"measures the BEAM's C stack, which the client doesn't have", [:stack_check]},
         {"needs a port, and the client has none, and past that calls :erts_debug.copy_shared/2, " <>
            "which the client doesn't have", [:t_copy_shared]},
-        {"overflows the browser's stack until compiled code can pause (#2304)", [:test_size]},
-        {"spawns a process, which the client can't do yet (#2304), and past that disassembles the " <>
-           "BEAM's code, which the client doesn't have", [:df]},
+        {"changes the current directory, which the client can't do yet (#1532), and past that " <>
+           "disassembles the BEAM's code, which the client doesn't have", [:df]},
         {"starts another node, which the client can't do", [:alloc_blocks_size]}
       ]
     )

@@ -9,15 +9,32 @@ defmodule HologramFeatureTests.CallGraph.SpawnedFunctionPage do
 
   layout HologramFeatureTests.Components.DefaultLayout
 
+  state :result, :any
+
+  def init(_params, component, _server) do
+    put_state(component, :result, nil)
+  end
+
   def template do
     ~HOLO"""
     <p>
+      <button $click="read_result"> Read result </button>
       <button $click={:start, args: [1, 2]}> Start </button>
+    </p>
+    <p>
+      Result: <strong id="result"><code>{inspect(@result)}</code></strong>
     </p>
     """
   end
 
+  def action(:read_result, _params, component) do
+    put_state(component, :result, :ets.tab2list(:spawned_function_results))
+  end
+
+  # The spawned process leaves its result in the table, which the action owns.
   def action(:start, params, component) do
+    :ets.new(:spawned_function_results, [:named_table, :public])
+
     start(params.args)
 
     component

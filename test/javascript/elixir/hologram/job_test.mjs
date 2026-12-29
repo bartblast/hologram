@@ -4,6 +4,7 @@ import {
   assert,
   assertBatchLimit,
   assertBoxedError,
+  assertWriteRefusedInProcess,
   defineRuntimeGlobals,
   sinon,
 } from "../../support/helpers.mjs";
@@ -296,6 +297,12 @@ describe("Elixir_Hologram_Job", () => {
 
           assertBatchLimit(() => cancelling(JOB_ID));
         });
+
+        it("raises in a spawned process", () => {
+          putJob("running");
+
+          assertWriteRefusedInProcess(() => cancelling(JOB_ID), "cancel");
+        });
       });
     }
 
@@ -580,6 +587,13 @@ describe("Elixir_Hologram_Job", () => {
         create(notify, values([["reason", Type.bitstring("x")]])),
       );
     });
+
+    it("raises in a spawned process", () => {
+      assertWriteRefusedInProcess(
+        () => create(notify, values([["reason", Type.bitstring("x")]])),
+        "create",
+      );
+    });
   });
 
   describe("create!/2 and create!/3", () => {
@@ -609,6 +623,13 @@ describe("Elixir_Hologram_Job", () => {
     it("raises when the write takes the batch over its size limit", () => {
       assertBatchLimit(() =>
         createBang(notify, values([["reason", Type.bitstring("x")]])),
+      );
+    });
+
+    it("raises in a spawned process", () => {
+      assertWriteRefusedInProcess(
+        () => createBang(notify, values([["reason", Type.bitstring("x")]])),
+        "create",
       );
     });
   });

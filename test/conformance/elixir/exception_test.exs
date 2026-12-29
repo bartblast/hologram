@@ -31,21 +31,24 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
            :"doctest module File.LinkError (1)",
            :"doctest module File.RenameError (1)"
          ]},
-        {"start processes, and the client can't do that yet (#2304)",
+        {"start processes and wait for their answers, which a case can't do until it runs in " <>
+           "its own process (#2996)",
          [
            :"test format_exit/1 format_exit/1 with nested calls and exception",
            :"test format_exit/1 with nested calls",
            :"test format_exit/1 with supervisor errors"
          ]},
-        {"define a module, which starts a process, and the client can't do that yet (#2304), and " <>
-           "past that load the module's code, which it can't do yet either (#2318)",
+        {"define a module, which waits for a message, and a case can't do that until it runs " <>
+           "in its own process (#2996), and past that load the module's code, which the " <>
+           "client can't do yet either (#2318)",
          [
            :"test blaming does not annotate undefined function clause error with callback hints when callback is optional",
            :"test message/1"
          ]},
-        {"define a module, which starts a process, and the client can't do that yet (#2304), and " <>
-           "past that load the module's code (#2318), write it to a file (#1532) and look it up " <>
-           "through the code server (#2318), which it can't do yet either",
+        {"define a module, which waits for a message, and a case can't do that until it runs " <>
+           "in its own process (#2996), and past that load the module's code (#2318), write " <>
+           "it to a file (#1532) and look it up through the code server (#2318), which the " <>
+           "client can't do yet either",
          [
            :"test blaming annotates function clause errors",
            :"test blaming annotates undefined function error with module suggestions",
@@ -53,16 +56,19 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
            :"test blaming unit tests annotates args and clauses from mfa",
            :"test blaming unit tests annotates clauses errors"
          ]},
-        {"defines a module, which starts a process, and the client can't do that yet (#2304), and " <>
-           "past that loads the module's code (#2318), writes it to a file (#1532), looks it up " <>
-           "through the code server (#2318) and prints structs through their own Inspect " <>
-           "implementation (#2972), which it can't do yet either",
+        {"defines a module, which waits for a message, and a case can't do that until it " <>
+           "runs in its own process (#2996), and past that loads the module's code (#2318), " <>
+           "writes it to a file (#1532), looks it up through the code server (#2318) and " <>
+           "prints structs through their own Inspect implementation (#2972), which the " <>
+           "client can't do yet either",
          [:"test blaming reverts is_struct macro on guards for blaming"]},
-        {"evaluates code, which the client can't do yet (#2330), and the code defines a module, " <>
-           "which starts a process (#2304) and loads the module's code (#2318), and it can't do " <>
-           "either yet", [:"test format_stacktrace/1 from module"]},
-        {"captures IO, which starts a process, and the client can't do that yet (#2304), and past " <>
-           "that evaluates code (#2330) that defines a module (#2318), which it can't do yet either",
+        {"evaluates code, which the client can't do yet (#2330), and the code defines a " <>
+           "module, which waits for a message, and a case can't do that until it runs in " <>
+           "its own process (#2996), and loads the module's code, which the client can't do " <>
+           "yet either (#2318)", [:"test format_stacktrace/1 from module"]},
+        {"calls ExUnit's capture server, which the page doesn't start, and past that " <>
+           "evaluates code (#2330) that defines a module (#2318), which the client can't do " <>
+           "yet",
          [:"test blaming annotates undefined function clause error with callback hints"]},
         {"the client doesn't print structs through their own Inspect implementation yet (#2972)",
          [

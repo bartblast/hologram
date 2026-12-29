@@ -7,20 +7,22 @@ defmodule Hologram.Conformance.Elixir.Kernel.GuardTest do
       # which calls them by a name known only at run time.
       called: [Kernel.GuardTest],
       failing: [
-        {"define a module, which starts a process, and the client can't do that yet (#2304), and " <>
-           "past that load the module's code, which it can't do yet either (#2318)",
+        {"define a module, which waits for a message, and a case can't do that until it runs " <>
+           "in its own process (#2996), and past that load the module's code, which the " <>
+           "client can't do yet either (#2318)",
          [
            :"test defguard(p) usage defguard defines a guard from inside another macro",
            :"test defguard(p) usage does not allow multiple guard clauses",
            :"test defguard(p) usage doesn't allow matching in args",
            :"test defguard(p) usage requires a proper macro name"
          ]},
-        {"defines modules, which starts a process, and captures IO, which starts one too, and " <>
-           "the client can't do that yet (#2304), and past that loads the modules' code, which " <>
-           "it can't do yet either (#2318)",
+        {"defines modules, which waits for a message, and a case can't do that until it runs " <>
+           "in its own process (#2996), and past that calls ExUnit's capture server, which " <>
+           "the page doesn't start, and loads the modules' code, which the client can't do " <>
+           "yet either (#2318)",
          [:"test defguard(p) compilation fails on expressions not allowed in guards"]},
-        {"capture IO, which starts a process, and the client can't do that yet (#2304), and past " <>
-           "that define modules, which it can't do yet either (#2318)",
+        {"call ExUnit's capture server, which the page doesn't start, and past that define " <>
+           "modules, which the client can't do yet (#2318)",
          [
            :"test defguard(p) compilation refuses to compile nonsensical code",
            :"test defguard(p) usage defguardp defines private guards that work inside and outside guard clauses",
