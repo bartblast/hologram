@@ -80,6 +80,16 @@ export default class RegexUnicode {
     return charSet;
   }
 
+  // Tells whether charSet() can take the property.
+  hasProperty(property) {
+    // The first check saves reading the runs again
+    return (
+      this.#charSets.has(property) ||
+      this.#entries.has(property) ||
+      this.#wholeRanges(property) !== null
+    );
+  }
+
   // Returns the sorted ranges of the unassigned characters that aren't listed, each as its first and
   // last code point. All of them have the same properties.
   unassignedRanges() {

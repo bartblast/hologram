@@ -6,6 +6,10 @@ import {
   defineRuntimeGlobals,
 } from "../../support/helpers.mjs";
 
+import {buildRegexUnicode, NEW_LETTER} from "../../support/regex_unicode.mjs";
+
+import ERTS from "../../../../assets/js/erts.mjs";
+import HologramRuntimeError from "../../../../assets/js/errors/runtime_error.mjs";
 import {walkAst} from "../../../../assets/js/erts/regex/regex_analyzer.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
@@ -2996,6 +3000,65 @@ describe("RegexParser", () => {
           RegexParser.parse("(?<héé>a)", {unicode: true}),
           grp(1, lit("a"), "héé"),
         );
+      });
+
+      describe("group names with characters the browser gets wrong", () => {
+        const defaultData = ERTS.regexUnicode;
+
+        beforeEach(() => {
+          ERTS.regexUnicode = buildRegexUnicode([
+            // The server takes é for no letter here, and ² for a digit
+            [0xb2, 0xb2, ["N", "Nd"]],
+            [0xe9, 0xe9, []],
+            NEW_LETTER,
+          ]);
+        });
+
+        afterEach(() => {
+          ERTS.regexUnicode = defaultData;
+        });
+
+        it("parses the server's letters and digits", () => {
+          assert.deepEqual(
+            RegexParser.parse("(?<\u088f²>x)", {unicode: true}),
+            grp(1, lit("x"), "\u088f²"),
+          );
+        });
+
+        it("raises on a letter that the server doesn't take", () => {
+          assertRegexParseError("(?<é>x)", "subpattern name expected", 3, {
+            unicode: true,
+          });
+        });
+
+        it("raises on the server's digit at the start", () => {
+          assertRegexParseError(
+            "(?<²a>x)",
+            "subpattern name must start with a non-digit",
+            4,
+            {unicode: true},
+          );
+        });
+
+        it("raises without the data", () => {
+          ERTS.regexUnicode = null;
+
+          assert.throws(
+            () => RegexParser.parse("(?<é>x)", {unicode: true}),
+            HologramRuntimeError,
+            "The Unicode data of \\p{Nd} is not loaded",
+          );
+        });
+
+        it("raises without the data of a property in a repeat", () => {
+          ERTS.regexUnicode = null;
+
+          assert.throws(
+            () => RegexParser.parse("\\C\\p{L}*a", {unicode: true}),
+            HologramRuntimeError,
+            "The Unicode data of \\p{L} is not loaded",
+          );
+        });
       });
 
       it("parses supplementary letter in group name in unicode mode", () => {

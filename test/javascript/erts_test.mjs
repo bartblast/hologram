@@ -7,6 +7,8 @@ import {
   resetNodeTable,
 } from "./support/helpers.mjs";
 
+import {buildRegexUnicode} from "./support/regex_unicode.mjs";
+
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
@@ -301,9 +303,66 @@ describe("ERTS", () => {
     });
   });
 
-  it("regexUnicode and usedRegexUnicode are null until their scripts set them", () => {
-    assert.isNull(ERTS.regexUnicode);
-    assert.isNull(ERTS.usedRegexUnicode);
+  describe("regex Unicode data", () => {
+    const allData = ERTS.regexUnicode;
+
+    afterEach(() => {
+      ERTS.regexUnicode = allData;
+      ERTS.usedRegexUnicode = null;
+    });
+
+    describe("loadedRegexUnicode", () => {
+      it("gives the data of every property when both are loaded", () => {
+        ERTS.usedRegexUnicode = buildRegexUnicode();
+
+        assert.strictEqual(ERTS.loadedRegexUnicode, allData);
+      });
+
+      it("gives the data of the used properties when it's the only one", () => {
+        ERTS.regexUnicode = null;
+        ERTS.usedRegexUnicode = buildRegexUnicode();
+
+        assert.strictEqual(ERTS.loadedRegexUnicode, ERTS.usedRegexUnicode);
+      });
+
+      it("is null without any data", () => {
+        ERTS.regexUnicode = null;
+
+        assert.isNull(ERTS.loadedRegexUnicode);
+      });
+    });
+
+    describe("regexCharSet()", () => {
+      it("returns the characters from the loaded data", () => {
+        ERTS.regexUnicode = buildRegexUnicode([
+          [0x31, 0x31, ["L"]],
+          [0x62, 0x62, []],
+        ]);
+
+        assert.deepStrictEqual(ERTS.regexCharSet(["L"]), {
+          content: "\\p{L}\\u{31}",
+          removed: "\\u{62}",
+        });
+      });
+
+      it("raises without any data", () => {
+        ERTS.regexUnicode = null;
+
+        assert.throws(
+          () => ERTS.regexCharSet(["L", "Nd"]),
+          HologramRuntimeError,
+          "The Unicode data of \\p{L} is not loaded",
+        );
+      });
+
+      it("raises for the property the data doesn't have", () => {
+        assert.throws(
+          () => ERTS.regexCharSet(["L", "scx=Arab"]),
+          HologramRuntimeError,
+          "The Unicode data of \\p{scx=Arab} is not loaded",
+        );
+      });
+    });
   });
 
   describe("registerModuleMetadata()", () => {

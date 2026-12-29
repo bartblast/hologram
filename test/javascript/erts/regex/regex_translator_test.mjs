@@ -2,6 +2,9 @@
 
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
+import {buildRegexUnicode} from "../../support/regex_unicode.mjs";
+
+import ERTS from "../../../../assets/js/erts.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 import RegexTranslator from "../../../../assets/js/erts/regex/regex_translator.mjs";
 
@@ -288,6 +291,15 @@ describe("RegexTranslator", () => {
         assert.deepEqual(translate("(?<x>a)\\k<x>"), {
           source: "(?<x>a)\\k<x>",
           flags: "",
+        });
+      });
+
+      it("translates a group with a name past ASCII to an unnamed one", () => {
+        const source = "(?>a)(?<é>b)(?<x>c)\\k<é>1\\k<x>";
+
+        assert.deepEqual(translate(source, {unicode: true}), {
+          source: "(?=(a))(?:\\1)(b)(?<x>c)(?:\\2)1\\k<x>",
+          flags: "u",
         });
       });
 
@@ -685,6 +697,54 @@ describe("RegexTranslator", () => {
         assert.deepEqual(translate("[\\p{Xan}_]", {unicode: true}), {
           source: "[\\p{L}\\p{N}_]",
           flags: "u",
+        });
+      });
+
+      it("translates negated compound property class member", () => {
+        assert.deepEqual(translate("[\\P{Xan}_]", {unicode: true}), {
+          source: "(?:(?=[_]|[^\\p{L}\\p{N}])[^])",
+          flags: "u",
+        });
+
+        assert.deepEqual(translate("[^\\P{Xan}]", {unicode: true}), {
+          source: "(?:(?![^\\p{L}\\p{N}])[^])",
+          flags: "u",
+        });
+      });
+
+      describe("with characters the browser gets wrong", () => {
+        const defaultData = ERTS.regexUnicode;
+
+        // The server takes 1 for a letter here, and b not
+        const letter = "(?![\\u{62}])[\\p{L}\\u{31}]";
+
+        beforeEach(() => {
+          ERTS.regexUnicode = buildRegexUnicode([
+            [0x31, 0x31, ["L"]],
+            [0x62, 0x62, []],
+          ]);
+        });
+
+        afterEach(() => {
+          ERTS.regexUnicode = defaultData;
+        });
+
+        it("groups property escapes, so that a quantifier takes all of them", () => {
+          assert.deepEqual(translate("\\p{L}+\\P{L}*", {unicode: true}), {
+            source: `(?:${letter})+(?:(?!${letter})[^])*`,
+            flags: "u",
+          });
+        });
+
+        it("puts property class members next to the class of the others", () => {
+          for (const [source, jsSource] of [
+            ["[\\p{L}]", `(?:${letter})`],
+            ["[^\\p{L}]", `(?:(?!(?:${letter}))[^])`],
+            ["[2\\p{L}3]", `(?:(?=[23]|(?:${letter}))[^])`],
+            ["[^2\\P{L}\\p{Zs}]", `(?:(?![2\\p{Zs}]|(?:(?!${letter})[^]))[^])`],
+          ]) {
+            assert.equal(translate(source, {unicode: true}).source, jsSource);
+          }
         });
       });
     });

@@ -4,7 +4,7 @@ import {assert} from "../../support/helpers.mjs";
 
 import {
   coveringRunsLiteral,
-  numbersText,
+  listedLiterals,
   runsLiteral,
 } from "../../support/unicode_runs.mjs";
 
@@ -28,42 +28,8 @@ function build(regex, unassigned = nothing) {
   });
 }
 
-// Returns the listed and groups fields for the given sorted runs, each as its first code point, its
-// last one and the names of its properties.
 function listed(runs) {
-  const names = [
-    PROPERTIES,
-    ["sc", "scx"].flatMap((prefix) =>
-      SCRIPTS.map((script) => `${prefix}=${script}`),
-    ),
-  ];
-
-  const [properties, scripts] = names.map((groupNames) =>
-    coveringRunsLiteral(
-      runs.map(([first, last, runNames]) => [
-        last - first + 1,
-        gapsText(groupNames, runNames),
-      ]),
-    ),
-  );
-
-  return {
-    groups: [
-      {names: PROPERTIES.join(" "), runs: properties},
-      {names: SCRIPTS.join(" "), runs: scripts},
-    ],
-    listed: runsLiteral(runs.map(([first, last]) => [first, last, ""])),
-  };
-}
-
-function gapsText(groupNames, runNames) {
-  const indexes = groupNames.flatMap((name, index) =>
-    runNames.includes(name) ? [index] : [],
-  );
-
-  return numbersText(
-    indexes.map((index, i) => (i === 0 ? index : index - indexes[i - 1] - 1)),
-  );
+  return listedLiterals(PROPERTIES, SCRIPTS, runs);
 }
 
 describe("RegexUnicode", () => {
@@ -331,6 +297,24 @@ describe("RegexUnicode", () => {
           () => unicode.charSet([property]),
           `unknown regex property: ${property}`,
         );
+      }
+    });
+  });
+
+  describe("hasProperty()", () => {
+    it("is true for a property of each kind in the data", () => {
+      const unicode = build({whole: {Whole: runsLiteral([[0x20, 0x20, ""]])}});
+
+      for (const property of ["Lu", "sc=Latn", "scx=Latn", "Whole", "bidiL"]) {
+        assert.isTrue(unicode.hasProperty(property), property);
+      }
+    });
+
+    it("is false for any other name", () => {
+      const unicode = build({});
+
+      for (const property of ["Nd", "sc=Grek", "Latn", "bidiAL", "toString"]) {
+        assert.isFalse(unicode.hasProperty(property), property);
       }
     });
   });

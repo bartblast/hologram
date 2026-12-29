@@ -1,66 +1,86 @@
 "use strict";
 
+import {ERTS} from "./regex_deps.mjs";
+
 // Under caseless matching PCRE2 widens each of these categories to all cased
 // letters, by category rather than by case folding.
 const CASED_LETTER_CATEGORIES = new Set(["Ll", "Lt", "Lu"]);
 
-// PCRE2 special property names whose sets need more than one JS class atom,
-// so a negated one can't be written as a single \P escape.
-const COMPOUND_PROPERTY_NAMES = new Set(["Xan", "Xps", "Xsp", "Xuc", "Xwd"]);
+// The sets of PCRE2's special properties: the properties they are made of, and
+// class content with the other characters they have.
+const SPECIAL_SETS = {
+  Any: {names: [], extra: "\\p{Any}"},
 
-// Scripts that PCRE2 matches by Script also as script extensions, where JS
-// Script_Extensions gives a smaller set.
-const SCRIPT_ONLY_NAMES = new Set(["Zinh", "Zyyy"]);
+  // Xan matches alphanumeric chars
+  Xan: {names: ["L", "N"], extra: ""},
 
-export function isCompoundUnicodeProperty(name) {
-  return COMPOUND_PROPERTY_NAMES.has(name);
+  // Xps and Xsp both match Perl space chars: white space plus the
+  // Mongolian vowel separator, which PCRE2 keeps as horizontal space
+  Xps: {names: ["space"], extra: "\\u180e"},
+  Xsp: {names: ["space"], extra: "\\u180e"},
+
+  // Xuc matches chars expressible as universal character names
+  Xuc: {names: [], extra: "$@`\\u{a0}-\\u{d7ff}\\u{e000}-\\u{10ffff}"},
+
+  // Xwd matches word chars: alphanumerics, nonspacing marks and connector
+  // punctuation, the underscore among them
+  Xwd: {names: ["L", "N", "Mn", "Pc"], extra: ""},
+};
+
+// Returns the property, or what it leaves out, as the inside of a JS u-mode
+// character class, which can be joined with other content. Returns null when a class
+// can't say it: JS classes can't leave characters out of a member, and a negated
+// member has to be a single escape.
+export function unicodePropertyClassContent(name, negated) {
+  const {content, extra, removed} = propertySet(name, false);
+
+  if (removed !== "") return null;
+  if (!negated) return content + extra;
+
+  return /^\\p\{[^}]*\}$/.test(content + extra)
+    ? (content + extra).replace("\\p", "\\P")
+    : null;
 }
 
-// Returns the JS u-mode class atoms for a Unicode property, as strings that join into
-// class content with the same set. Takes the name that stands for the property, as
-// the parser gives it, which JS has too when it knows the property.
-export function unicodePropertyAtoms(name, caseless) {
-  switch (name) {
-    case "Any":
-      return ["\\p{Any}"];
-
-    // Xan matches alphanumeric chars
-    case "Xan":
-      return ["\\p{L}", "\\p{N}"];
-
-    // Xps and Xsp both match Perl space chars: white space plus the
-    // Mongolian vowel separator, which PCRE2 keeps as horizontal space
-    case "Xps":
-    case "Xsp":
-      return ["\\p{White_Space}", "\\u180e"];
-
-    // Xuc matches chars expressible as universal character names
-    case "Xuc":
-      return ["$", "@", "`", "\\u{a0}-\\u{d7ff}", "\\u{e000}-\\u{10ffff}"];
-
-    // Xwd matches word chars: alphanumerics, nonspacing marks and connector
-    // punctuation, the underscore among them
-    case "Xwd":
-      return ["\\p{L}", "\\p{N}", "\\p{Mn}", "\\p{Pc}"];
-
-    default:
-      if (caseless && CASED_LETTER_CATEGORIES.has(name)) return ["\\p{LC}"];
-
-      return [`\\p{${toJsPropertyName(name)}}`];
-  }
+// Returns the source of a JS u-mode regex that matches one char with the Unicode
+// property, or one without it. A quantifier after it takes all of it. Takes the name
+// that stands for the property, as the parser gives it.
+export function unicodePropertySource(name, negated, caseless) {
+  return setSource(propertySet(name, caseless), negated);
 }
 
-function toJsPropertyName(name) {
-  const [key, value] = name.split("=");
+// Like unicodePropertySource(), for the chars that have any of the given properties
+// or are in the extra class content.
+export function unicodeSetSource(names, extra, negated) {
+  return setSource(buildSet(names, extra), negated);
+}
 
-  const jsName =
-    key === "scx" && SCRIPT_ONLY_NAMES.has(value) ? `Script=${value}` : name;
+// The server's chars with any of the given properties are the ones in content but not in
+// removed. The ones in extra are in the set either way.
+function buildSet(names, extra) {
+  const {content, removed} =
+    names.length === 0 ? {content: "", removed: ""} : ERTS.regexCharSet(names);
 
-  try {
-    new RegExp(`\\p{${jsName}}`, "u");
-  } catch {
-    throw new Error(`unsupported Unicode property: ${name}`);
+  return {content, extra, removed};
+}
+
+function propertySet(name, caseless) {
+  if (Object.hasOwn(SPECIAL_SETS, name)) {
+    const {names, extra} = SPECIAL_SETS[name];
+
+    return buildSet(names, extra);
   }
 
-  return jsName;
+  return buildSet(
+    [caseless && CASED_LETTER_CATEGORIES.has(name) ? "LC" : name],
+    "",
+  );
+}
+
+function setSource({content, extra, removed}, negated) {
+  if (removed === "") return `[${negated ? "^" : ""}${content}${extra}]`;
+
+  const source = `(?![${removed}])[${content}]${extra === "" ? "" : `|[${extra}]`}`;
+
+  return negated ? `(?:(?!${source})[^])` : `(?:${source})`;
 }

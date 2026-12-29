@@ -24,7 +24,10 @@ import {
 } from "./regex_options.mjs";
 import {byteAt, isTorn, nextBytePosition} from "./regex_torn_positions.mjs";
 import RegexTranslator from "./regex_translator.mjs";
-import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
+import {
+  unicodePropertySource,
+  unicodeSetSource,
+} from "./regex_unicode_properties.mjs";
 
 // Compile option atoms passed to the engine under the same name.
 const ENGINE_OPT_ATOMS = new Set([
@@ -62,13 +65,15 @@ export default class RegexEngine {
   static newlineLengthAt = newlineLengthAt;
   static newlineVerbs = NEWLINE_VERBS;
 
-  // The compiler's auto-possessifier reads the character sets, the property names,
-  // the option letters and the version conditions here, for the same reason.
+  // The compiler's auto-possessifier and parser read the character sets, the
+  // sources of the Unicode properties, the option letters and the version
+  // conditions here, for the same reason.
   static applyOptionSetting = applyOptionSetting;
   static caseVariants = caseVariants;
   static posixSet = posixSet;
   static SHORTHAND_SETS = SHORTHAND_SETS;
-  static unicodePropertyAtoms = unicodePropertyAtoms;
+  static unicodePropertySource = unicodePropertySource;
+  static unicodeSetSource = unicodeSetSource;
   static versionHolds = RegexInterpreter.versionHolds;
 
   // Byte mode texts of binaries that aren't ASCII, by binary. An ASCII

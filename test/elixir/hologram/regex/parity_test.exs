@@ -3,6 +3,7 @@ defmodule Hologram.Regex.ParityTest do
 
   alias Hologram.Commons.FileUtils
   alias Hologram.Compiler.RegexUnicode
+  alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.Reflection
   alias Hologram.Regex.AstFormat
   alias Hologram.Regex.Parser
@@ -32,9 +33,16 @@ defmodule Hologram.Regex.ParityTest do
     names_path = Path.join(tmp_dir, "property_names.mjs")
     File.write!(names_path, "export default #{RegexUnicode.names_literal()};\n")
 
+    unicode_data_path = Path.join(tmp_dir, "unicode_data.mjs")
+
+    unicode_data =
+      "{unassigned: #{UnicodeLiterals.unassigned()}, regex: #{UnicodeLiterals.regex()}}"
+
+    File.write!(unicode_data_path, "export default #{unicode_data};\n")
+
     {output, status} =
       NodeRunner.run(
-        [@script_path, @patterns_path, names_path],
+        [@script_path, @patterns_path, names_path, unicode_data_path],
         Path.dirname(@script_path),
         "parsing the patterns",
         60_000

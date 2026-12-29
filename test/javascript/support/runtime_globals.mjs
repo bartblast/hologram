@@ -53,8 +53,11 @@ import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
 
 import {PROPERTY_NAMES} from "./regex_property_names.mjs";
+import {buildRegexUnicode} from "./regex_unicode.mjs";
 
 const DEFAULT_ERROR_INFO_REASON = "errors were found at the given arguments";
+
+const REGEX_UNICODE = buildRegexUnicode();
 
 // Keep this message in sync with build_bad_arity_error_msg in Hologram.Commons.TestUtils.
 export function buildBadArityErrorMsg(fun, args) {
@@ -732,6 +735,9 @@ export function defineRuntimeGlobals() {
   RegexCompiler.provideDeps({Bitstring, ERTS, Type});
   RegexCompiler.providePropertyNames(PROPERTY_NAMES);
   ERTS.regexCompiler = RegexCompiler;
+
+  // The script with the Unicode data comes with the compiler's.
+  ERTS.regexUnicode = REGEX_UNICODE;
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);

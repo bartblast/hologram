@@ -2,6 +2,8 @@
 
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
+import {buildRegexUnicode} from "../../support/regex_unicode.mjs";
+
 import ERTS from "../../../../assets/js/erts.mjs";
 import RegexInterpreter from "../../../../assets/js/erts/regex/regex_interpreter.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
@@ -669,6 +671,31 @@ describe("RegexInterpreter", () => {
 
       it("matches universal character name chars with \\p{Xuc}", () => {
         assert.deepEqual(match("\\p{Xuc}", "a@"), {start: 1, end: 2});
+      });
+
+      it("matches a bidi class", () => {
+        assert.deepEqual(match("\\p{bc=AL}", "a\u0628", {unicode: true}), {
+          start: 1,
+          end: 2,
+        });
+
+        assert.deepEqual(match("\\p{bc=L}", "1a"), {start: 1, end: 2});
+      });
+
+      it("follows the data that loads after a match", () => {
+        const defaultData = ERTS.regexUnicode;
+
+        assert.isNull(match("\\p{L}", "1"));
+
+        try {
+          ERTS.regexUnicode = buildRegexUnicode([[0x31, 0x31, ["L"]]]);
+
+          assert.deepEqual(match("\\p{L}", "1"), {start: 0, end: 1});
+        } finally {
+          ERTS.regexUnicode = defaultData;
+        }
+
+        assert.isNull(match("\\p{L}", "1"));
       });
 
       it("matches Common script chars by script", () => {

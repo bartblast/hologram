@@ -13,6 +13,34 @@ export function coveringRunsLiteral(runs) {
   return `${texts.join(";")} ${numbersText([...extraLengths, ...textIndexes])}`;
 }
 
+// Returns the listed and groups fields of the regex literal RegexUnicode takes, for the names of the
+// properties, the names of the scripts and the given sorted runs, each as its first code point, its
+// last one and the names of its properties.
+export function listedLiterals(properties, scripts, runs) {
+  const groups = [
+    [properties, properties],
+    [
+      scripts,
+      ["sc", "scx"].flatMap((prefix) =>
+        scripts.map((script) => `${prefix}=${script}`),
+      ),
+    ],
+  ].map(([names, propertyNames]) => ({
+    names: names.join(" "),
+    runs: coveringRunsLiteral(
+      runs.map(([first, last, runNames]) => [
+        last - first + 1,
+        gapsText(propertyNames, runNames),
+      ]),
+    ),
+  }));
+
+  return {
+    groups,
+    listed: runsLiteral(runs.map(([first, last]) => [first, last, ""])),
+  };
+}
+
 // Returns the number text of the given integers.
 export function numbersText(numbers) {
   return numbers.map(numberText).join("");
@@ -35,6 +63,16 @@ export function runsLiteral(runs) {
 
 function distinct(texts) {
   return [...new Set(texts)];
+}
+
+function gapsText(groupNames, runNames) {
+  const indexes = groupNames.flatMap((name, index) =>
+    runNames.includes(name) ? [index] : [],
+  );
+
+  return numbersText(
+    indexes.map((index, i) => (i === 0 ? index : index - indexes[i - 1] - 1)),
+  );
 }
 
 function numberText(number) {

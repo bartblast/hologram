@@ -264,6 +264,8 @@ export default class RegexParser {
   #lookaroundDepth = 0;
   #lookbehindBranchCount = 0;
   #lookbehindPositions = new Map();
+  #nameCharRegex = null;
+  #nameDigitRegex = null;
   #namedGroupNumbers = new Map();
   #neverUtf;
   #newlineType;
@@ -770,7 +772,14 @@ export default class RegexParser {
 
     if (this.#isWordChar(char)) return true;
 
-    return this.#unicode && /[\p{L}\p{Nd}]/u.test(char);
+    if (!this.#unicode) return false;
+
+    this.#nameCharRegex ??= new RegExp(
+      ERTS.regex.unicodeSetSource(["L", "Nd"], "", false),
+      "u",
+    );
+
+    return this.#nameCharRegex.test(char);
   }
 
   #isNameDigitCodePoint(codePoint) {
@@ -778,7 +787,14 @@ export default class RegexParser {
 
     if (this.#isDigit(char)) return true;
 
-    return this.#unicode && /\p{Nd}/u.test(char);
+    if (!this.#unicode) return false;
+
+    this.#nameDigitRegex ??= new RegExp(
+      ERTS.regex.unicodeSetSource(["Nd"], "", false),
+      "u",
+    );
+
+    return this.#nameDigitRegex.test(char);
   }
 
   #isOctalDigit(char) {

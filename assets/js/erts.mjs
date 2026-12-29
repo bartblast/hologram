@@ -138,6 +138,12 @@ export default class ERTS {
   // without it.
   static regexUnicode = null;
 
+  // The data the regex engine reads: of every property where it's loaded, and otherwise of the used
+  // ones. Null without both.
+  static get loadedRegexUnicode() {
+    return $.regexUnicode ?? $.usedRegexUnicode;
+  }
+
   static graphemeSegmenter = new Intl.Segmenter(undefined, {
     granularity: "grapheme",
   });
@@ -239,6 +245,22 @@ export default class ERTS {
     }
 
     return ref;
+  }
+
+  // Returns the characters that have any of the given regex properties (see RegexUnicode.charSet()).
+  // It's here since an error class bundled with the regex engine would be a second copy, which the
+  // runtime doesn't know.
+  static regexCharSet(properties) {
+    const data = $.loadedRegexUnicode;
+    const missing = properties.find((property) => !data?.hasProperty(property));
+
+    if (missing !== undefined) {
+      throw new HologramRuntimeError(
+        `The Unicode data of \\p{${missing}} is not loaded`,
+      );
+    }
+
+    return data.charSet(properties);
   }
 
   // Mirrors the format_error_map/3 that erl_erts_errors, erl_kernel_errors and erl_stdlib_errors

@@ -77,22 +77,34 @@ const TYPE_EXCLUSIONS = {
   w: "sWRhvZz$m",
 };
 
-// Contents of the JS u-mode classes that match the POSIX classes with ucp, where
-// PCRE2 reads them as Unicode properties. The blank class is \h instead, and the
-// ascii one stays as it is.
-const UCP_POSIX_CONTENTS = {
-  alnum: "\\p{L}\\p{N}",
-  alpha: "\\p{L}",
-  cntrl: "\\p{Cc}",
-  digit: "\\p{Nd}",
-  graph: "^\\p{Z}\\p{Cc}\\p{Cn}\\p{Co}\\p{Cs}\\u061c\\u180e\\u2066-\\u2069",
-  lower: "\\p{Ll}",
-  print: "^\\p{Zl}\\p{Zp}\\p{Cc}\\p{Cn}\\p{Co}\\p{Cs}\\u061c\\u2066-\\u2069",
-  punct: "\\p{P}$+<=>^`|~",
-  space: "\\p{White_Space}\\u180e",
-  upper: "\\p{Lu}",
-  word: "\\p{L}\\p{N}\\p{Mn}\\p{Pc}",
-  xdigit: "0-9A-Fa-f\\uff10-\\uff19\\uff21-\\uff26\\uff41-\\uff46",
+// The characters of the POSIX classes with ucp, where PCRE2 reads them as Unicode
+// properties: the ones with any of the properties in names or in the extra content of
+// a JS u-mode class, or all the others when negated. The blank class is \h instead,
+// and the ascii one stays as it is.
+const UCP_POSIX_SETS = {
+  alnum: {names: ["L", "N"]},
+  alpha: {names: ["L"]},
+  cntrl: {names: ["Cc"]},
+  digit: {names: ["Nd"]},
+  graph: {
+    names: ["Z", "Cc", "Cn", "Co", "Cs"],
+    extra: "\\u061c\\u180e\\u2066-\\u2069",
+    negated: true,
+  },
+  lower: {names: ["Ll"]},
+  print: {
+    names: ["Zl", "Zp", "Cc", "Cn", "Co", "Cs"],
+    extra: "\\u061c\\u2066-\\u2069",
+    negated: true,
+  },
+  punct: {names: ["P"], extra: "$+<=>^`|~"},
+  space: {names: ["space"], extra: "\\u180e"},
+  upper: {names: ["Lu"]},
+  word: {names: ["L", "N", "Mn", "Pc"]},
+  xdigit: {
+    names: [],
+    extra: "0-9A-Fa-f\\uff10-\\uff19\\uff21-\\uff26\\uff41-\\uff46",
+  },
 };
 
 // The POSIX classes with the same characters as the shorthands that ucp changes.
@@ -621,16 +633,7 @@ function complement(ranges) {
   ]);
 }
 
-// Returns a function that tells whether a JS u-mode class with the given content
-// matches a code point
-function contentMatcher(content) {
-  const regex = new RegExp(`[${content}]`, "u");
-
-  return (codePoint) => regex.test(String.fromCodePoint(codePoint));
-}
-
-// Describes a class the way PCRE2 compiles it. Returns null when it has a property
-// that JS doesn't know.
+// Describes a class the way PCRE2 compiles it
 function describeClass({items, negated}, flags) {
   const {caseless, unicode} = flags;
 
@@ -658,8 +661,6 @@ function describeClass({items, negated}, flags) {
   }
 
   const members = items.map((item) => describeClassMember(item, flags));
-
-  if (members.includes(null)) return null;
 
   const isListed = (codePoint) =>
     members.some(
@@ -774,22 +775,17 @@ function describeClassMember(item, flags) {
       };
     }
 
-    const atoms = propertyAtoms(item.name, flags.caseless);
-    if (atoms === null) return null;
-
-    const matches = contentMatcher(atoms.join(""));
-
-    return {matches: (codePoint) => matches(codePoint) !== negated};
+    return {matches: propertyMatcher(item.name, negated, flags.caseless)};
   }
 
   const {name} = item;
   let {letter} = item;
 
   if (isReadWithUcp(item, flags)) {
-    const content = UCP_POSIX_CONTENTS[name ?? UCP_SHORTHAND_CLASSES[letter]];
+    const set = UCP_POSIX_SETS[name ?? UCP_SHORTHAND_CLASSES[letter]];
 
-    if (content !== undefined) {
-      const matches = contentMatcher(content);
+    if (set !== undefined) {
+      const matches = setMatcher(set);
 
       return {matches: (codePoint) => matches(codePoint) !== negated};
     }
@@ -895,12 +891,9 @@ function describeProperty(name, negated, caseless) {
   if (property === "other" || property === "universal") {
     matches = () => !negated;
   } else if (property === "word") {
-    matches = contentMatcher("\\p{L}\\p{N}_");
+    matches = setMatcher({names: ["L", "N"], extra: "_"});
   } else {
-    const atoms = propertyAtoms(name, caseless);
-    if (atoms === null) return null;
-
-    matches = contentMatcher(atoms.join(""));
+    matches = propertyMatcher(name, false, caseless);
   }
 
   return {
@@ -1030,12 +1023,10 @@ export function isNeverEntered({condition, no, type}) {
   );
 }
 
-function propertyAtoms(name, caseless) {
-  try {
-    return ERTS.regex.unicodePropertyAtoms(name, caseless);
-  } catch {
-    return null;
-  }
+function propertyMatcher(name, negated, caseless) {
+  return sourceMatcher(
+    ERTS.regex.unicodePropertySource(name, negated, caseless),
+  );
 }
 
 // Reads the kind from the name that stands for the property, as the parser gives it
@@ -1045,4 +1036,18 @@ function propertyKind(name, caseless) {
   if (/^scx?=/.test(name)) return "script";
 
   return /^[CLMNPSZ][a-z]?$/.test(name) ? "category" : "other";
+}
+
+// Returns a function that tells whether a set in the form of UCP_POSIX_SETS has a
+// code point
+function setMatcher({names, extra = "", negated = false}) {
+  return sourceMatcher(ERTS.regex.unicodeSetSource(names, extra, negated));
+}
+
+// Returns a function that tells whether a JS u-mode regex for one character matches a
+// code point
+function sourceMatcher(source) {
+  const regex = new RegExp(source, "u");
+
+  return (codePoint) => regex.test(String.fromCodePoint(codePoint));
 }
