@@ -50,16 +50,17 @@ defmodule HologramSyncBenchmark.Driver do
   # writers; how many cycles the save cost case runs for each kind of save and how long in seconds
   # each variant's slice of one takes; the read cost case's rows, cycles of sorted queries and slice
   # length in seconds, and the card counts of its pages and their cycles; the number delivery case's
-  # pairs of phases, how long in seconds each lasts, its writes per second and how many writers make
-  # them; and the server node's
-  # memory in GB past which a step is stopped, fixed rather than a share of the machine's, so a
-  # figure means the same on any machine.
+  # pairs of phases, how long in seconds each lasts, its writes per second, how many writers make
+  # them and how many long saves it runs under them; and the server node's memory in GB past which a
+  # step is stopped, fixed rather than a share of the machine's, so a figure means the same on any
+  # machine.
   @defaults [
     access_limit: 10,
     cards: 2_000,
     delivery_pairs: 12,
     delivery_phase: 30,
     delivery_rate: 20,
+    delivery_saves: 5,
     delivery_writers: 4,
     docs: 5_000,
     duration: 30,
@@ -105,6 +106,7 @@ defmodule HologramSyncBenchmark.Driver do
     delivery_pairs: :integer,
     delivery_phase: :integer,
     delivery_rate: :integer,
+    delivery_saves: :integer,
     delivery_writers: :integer,
     docs: :integer,
     case: :string,

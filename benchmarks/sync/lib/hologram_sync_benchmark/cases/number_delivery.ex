@@ -3,9 +3,10 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
 
   # credo:disable-for-this-file Credo.Check.Refactor.IoPuts
 
-  # What the server sequence numbers add to the time a write takes to reach the clients, and whether
-  # a transaction outside Hologram holds the numbers back. Clients sit on the board while a few
-  # writers update cards at a steady rate.
+  # What the server sequence numbers add to the time a write takes to reach the clients, whether a
+  # transaction outside Hologram holds the numbers back, how long a long save does, and what the
+  # frames sent for the numbers alone cost. Clients sit on the board while a few writers update cards
+  # at a steady rate.
   #
   # Before the dispatcher reads and sends new writes, it works out how far the numbers are final, the
   # final limit, so that time comes on top of every frame. Each of those rounds is timed by tracing
@@ -19,7 +20,15 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
   # know. That transaction opens before the phase's first write and ends once every client was told
   # that every number of the phase is final, or after a wait that gives up on it, so a number held
   # back by it shows as one that became final only after it ended.
+  #
+  # After the pairs come the long saves: a transaction on the server node creates a card and stays
+  # open under the same load. It took its number before the load's writes took theirs, so none of
+  # those is final until it ends. Last come writes to rows no client may read. The board's clients
+  # see every card write, whose own frame nearly always carries its number, so only these writes show
+  # what a client is sent for the numbers alone. #1784 sets no target for the wait under a long save,
+  # nor for the traffic, so both are only recorded.
 
+  alias Hologram.DB
   alias Hologram.DB.Config
   alias Hologram.DB.Instance
   alias Hologram.DB.Mapper
@@ -28,6 +37,7 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
   alias HologramSyncBenchmark.Client
   alias HologramSyncBenchmark.Clients
   alias HologramSyncBenchmark.Entities.Card
+  alias HologramSyncBenchmark.Entities.Doc
   alias HologramSyncBenchmark.Measure
   alias HologramSyncBenchmark.Paired
   alias HologramSyncBenchmark.Peer
@@ -80,12 +90,52 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
 
   @variants [:plain, :outside]
 
+  # How long the writes no client may read go on for.
+  @hidden_seconds 10
+
+  # How long a long save stays open.
+  @save_seconds 10
+
   # The length of the uncounted phases before the first pair.
   @warm_up_seconds 5
 
   @window_ms 1_000
 
   @type round :: %{ms: float, started_at: integer}
+
+  @type save_times :: %{committed_at: integer, ending_at: integer, opened_at: integer}
+
+  @doc """
+  Creates a card with the given position and title in a transaction that stays open until this
+  process is sent `:end_long_save`, and returns when the card was written, when the transaction was
+  told to end and when its commit returned, as `:os.system_time(:microsecond)`. Runs on the server
+  node.
+
+  The given process is sent `{:long_save_open, pid}` with this process once the card is written.
+  """
+  @spec hold_save!(pid, non_neg_integer, String.t()) :: save_times
+  def hold_save!(caller, position, title) do
+    {:ok, times} =
+      DB.transaction(
+        fn ->
+          [position: position, title: title]
+          |> Card.new()
+          |> DB.create!()
+
+          opened_at = :os.system_time(:microsecond)
+          send(caller, {:long_save_open, self()})
+
+          receive do
+            # Read before the commit, so a number the commit let go is later.
+            :end_long_save ->
+              {:ok, %{ending_at: :os.system_time(:microsecond), opened_at: opened_at}}
+          end
+        end,
+        timeout: :infinity
+      )
+
+    Map.put(times, :committed_at, :os.system_time(:microsecond))
+  end
 
   @doc """
   Runs the number delivery case with the given options, writes its section into the README, and
@@ -107,20 +157,25 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
       Seeding.seed_keeping_log!(conn, fn peer ->
         :ok = Peer.rpc(peer, Seed, :cards, [Card, opts[:cards]])
 
+        # A doc for each write no client may read. Only the project's one member reads them, and the
+        # clients aren't signed in.
+        {[_user_id], _project_id} =
+          Peer.rpc(peer, Seed, :project, [1, opts[:delivery_rate] * @hidden_seconds])
+
         Seeding.table_name(peer, Card)
       end)
 
     :ok = Seeding.check_rows!(conn, table, opts[:cards])
     create_schema!(conn)
 
-    {pairs, round_cpu_ms} =
+    {pairs, long_saves, hidden, round_cpu_ms} =
       try do
         Peer.with_peer(&measure(conn, &1, process_cost, count, opts))
       after
         drop_schema!(conn)
       end
 
-    write_section!(pairs, round_cpu_ms, count, run_line, opts)
+    write_section!(pairs, long_saves, hidden, round_cpu_ms, count, run_line, opts)
     ProcessCost.stop(process_cost)
   end
 
@@ -217,12 +272,13 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
   defp check_options!(opts) do
     # The dispatcher reads a row as it is by then, so a card written twice in a short time can reach
     # the clients with the second write only, and the first would never arrive.
-    if opts[:cards] < opts[:delivery_rate] * opts[:delivery_phase] do
-      raise ArgumentError, "--cards must be at least the writes of a phase, a card for each"
+    if opts[:cards] < opts[:delivery_rate] * max(opts[:delivery_phase], @save_seconds) do
+      raise ArgumentError,
+            "--cards must be at least the writes of a phase and of the #{@save_seconds} s of a " <>
+              "long save, a card for each"
     end
 
-    seconds = 2 * (warm_up_seconds(opts) + opts[:delivery_pairs] * opts[:delivery_phase])
-    writes = opts[:delivery_rate] * seconds
+    writes = pairs_writes(opts) + opts[:delivery_saves] * save_markers(opts)
 
     if writes > @max_writes do
       raise ArgumentError, "the case makes #{writes} writes, more than it has markers for"
@@ -230,6 +286,16 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
 
     :ok
   end
+
+  # The writes of the warm-up and of the pairs.
+  defp pairs_writes(opts) do
+    seconds = 2 * (warm_up_seconds(opts) + opts[:delivery_pairs] * opts[:delivery_phase])
+
+    opts[:delivery_rate] * seconds
+  end
+
+  # The markers a long save takes: one per write made meanwhile, and its own card's.
+  defp save_markers(opts), do: opts[:delivery_rate] * @save_seconds + 1
 
   defp warm_up_seconds(opts), do: min(@warm_up_seconds, opts[:delivery_phase])
 
@@ -261,6 +327,7 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
     context = %{
       clients: clients,
       conn: conn,
+      entity_type: Card,
       ids: Peer.rpc(peer, Writer, :ids, [Card]),
       peer: peer,
       process_cost: process_cost,
@@ -272,10 +339,12 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
     pairs = run_pairs(context, opts)
 
     :ok = Peer.rpc(peer, __MODULE__, :stop_tracer!, [tracer])
+    long_saves = run_long_saves(context, opts)
+    hidden = run_hidden_phase(context)
     round_cpu_ms = round_cpu_ms(context)
     Clients.close_all(clients)
 
-    {pairs, round_cpu_ms}
+    {pairs, long_saves, hidden, round_cpu_ms}
   end
 
   # The first pair warms the node and its connections up and isn't counted.
@@ -305,9 +374,115 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
     end)
   end
 
+  # Run after the pairs, so the cards they create don't change the board the pairs run on.
+  defp run_long_saves(context, opts) do
+    first_marker = pairs_writes(opts)
+
+    Enum.map(0..(opts[:delivery_saves] - 1), fn number ->
+      first_number = first_marker + number * save_markers(opts)
+      long_save = run_long_save(context, opts[:cards] + number, first_number)
+      IO.puts("  long save #{number + 1}: #{long_save_summary(long_save)}")
+
+      long_save
+    end)
+  end
+
+  defp run_long_save(context, position, first_number) do
+    seq_before = last_seq(context.conn)
+    bytes_before = start_recording(context.clients)
+    pids = server_pids(context.conn, context.peer)
+
+    card_number = first_number + context.rate * @save_seconds
+    {holder, saver} = open_long_save!(context.peer, position, card_number)
+
+    try do
+      load = run_load(context, pids, first_number, @save_seconds)
+      save = end_long_save!(holder, saver)
+      seqs = seqs!(context.conn, seq_before, load.commits)
+
+      if not settled?(context.clients, [card_number | Map.keys(seqs)], highest_seq(seqs)) do
+        raise "a write or its number didn't reach every client in #{@settle_timeout_ms} ms " <>
+                "after a long save"
+      end
+
+      summarize_long_save(context, load, seqs, save, card_number, bytes_before)
+    after
+      stop_holder(holder)
+    end
+  end
+
+  # The same load as the pairs', on docs instead of cards.
+  defp run_hidden_phase(context) do
+    bytes_before = start_recording(context.clients)
+    pids = server_pids(context.conn, context.peer)
+    ids = Peer.rpc(context.peer, Writer, :ids, [Doc])
+    load = run_load(%{context | entity_type: Doc, ids: ids}, pids, 0, @hidden_seconds)
+
+    if not settled?(context.clients, [], last_seq(context.conn)) do
+      raise "a number of a write no client may read didn't reach every client in " <>
+              "#{@settle_timeout_ms} ms"
+    end
+
+    records = take_records(context.clients, bytes_before)
+
+    %{traffic: traffic(records, load)}
+  end
+
+  # Returns the driver's process that waits for the save and the server node's that runs it.
+  defp open_long_save!(peer, position, card_number) do
+    caller = self()
+    args = [caller, position, Client.marker(card_number)]
+
+    holder =
+      spawn_link(fn ->
+        send(caller, {:long_save_ended, self(), Peer.rpc(peer, __MODULE__, :hold_save!, args)})
+      end)
+
+    receive do
+      {:long_save_open, saver} -> {holder, saver}
+    end
+  end
+
+  defp end_long_save!(holder, saver) do
+    send(saver, :end_long_save)
+
+    receive do
+      {:long_save_ended, ^holder, save} -> save
+    end
+  end
+
+  # Stops the process when a phase failed with its transaction open, and does nothing otherwise. That
+  # ends an outside write. A long save ends with the server node, which stops when a phase fails.
+  defp stop_holder(holder) do
+    Process.unlink(holder)
+    Process.exit(holder, :kill)
+  end
+
+  # Has the clients forget the frames so far, and returns the bytes each has got.
+  defp start_recording(clients) do
+    Enum.map(clients, fn client ->
+      _frames = Client.take_frames(client)
+
+      Client.report(client).bytes
+    end)
+  end
+
+  # What each client got since `start_recording/1`.
+  defp take_records(clients, bytes_before) do
+    Enum.zip_with(clients, bytes_before, fn client, before ->
+      report = Client.report(client)
+
+      %{
+        bytes: report.bytes - before,
+        frames: Client.take_frames(client),
+        markers: report.markers
+      }
+    end)
+  end
+
   defp run_phase(context, variant, first_number, seconds) do
     seq_before = last_seq(context.conn)
-    Enum.each(context.clients, &Client.take_frames/1)
+    bytes_before = start_recording(context.clients)
 
     # Read here, so a connection the node opened meanwhile is in.
     pids = server_pids(context.conn, context.peer)
@@ -316,20 +491,18 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
     try do
       load = run_load(context, pids, first_number, seconds)
       seqs = seqs!(context.conn, seq_before, load.commits)
-      settled? = settled?(context.clients, seqs)
+      numbers = Map.keys(seqs)
+      last_seq = highest_seq(seqs)
+      settled? = settled?(context.clients, numbers, last_seq)
       ended_at = if holder, do: end_outside_write!(holder)
 
-      if not settled? and not settled?(context.clients, seqs) do
+      if not settled? and not settled?(context.clients, numbers, last_seq) do
         raise "a write or its number didn't reach every client in #{2 * @settle_timeout_ms} ms"
       end
 
-      summarize_phase(context, load, seqs, ended_at)
+      summarize_phase(context, load, seqs, ended_at, bytes_before)
     after
-      # Ends the transaction when the phase failed with it open, and does nothing otherwise.
-      if holder do
-        Process.unlink(holder)
-        Process.exit(holder, :kill)
-      end
+      if holder, do: stop_holder(holder)
     end
   end
 
@@ -416,7 +589,7 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
 
       number = first_number + offset
       id = elem(context.ids, rem(offset, tuple_size(context.ids)))
-      args = [Card, id, :title, Client.marker(number)]
+      args = [context.entity_type, id, :title, Client.marker(number)]
 
       {number, Peer.rpc(context.peer, Writer, :update, args)}
     end)
@@ -457,20 +630,18 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
     end)
   end
 
-  # Waits until every client has every write and knows its number is final, and returns whether that
-  # came in time.
-  defp settled?(clients, seqs) do
-    last_seq =
-      seqs
-      |> Map.values()
-      |> Enum.max()
+  defp highest_seq(seqs) do
+    seqs
+    |> Map.values()
+    |> Enum.max()
+  end
 
-    await_settled(
-      clients,
-      Map.keys(seqs),
-      last_seq,
-      System.monotonic_time(:millisecond) + @settle_timeout_ms
-    )
+  # Waits until every client has every given marker and knows the numbers up to the given one are
+  # final, and returns whether that came in time.
+  defp settled?(clients, numbers, last_seq) do
+    deadline = System.monotonic_time(:millisecond) + @settle_timeout_ms
+
+    await_settled(clients, numbers, last_seq, deadline)
   end
 
   defp await_settled(clients, numbers, last_seq, deadline) do
@@ -514,22 +685,14 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
     [node | List.flatten(rows)]
   end
 
-  defp summarize_phase(context, load, seqs, outside_ended_at) do
+  defp summarize_phase(context, load, seqs, outside_ended_at, bytes_before) do
     {started_at, first_sample} = hd(load.samples)
     {_read_at, last_sample} = List.last(load.samples)
 
-    last_commit_at =
-      load.commits
-      |> Map.values()
-      |> Enum.max()
-
-    deliveries = Enum.flat_map(context.clients, &deliveries(&1, load.commits, seqs))
-
-    waited =
-      for %{final_at: final_at, number: number} <- deliveries,
-          outside_ended_at != nil and final_at >= outside_ended_at,
-          uniq: true,
-          do: number
+    last_commit_at = last_commit_at(load)
+    records = take_records(context.clients, bytes_before)
+    deliveries = Enum.flat_map(records, &deliveries(&1, load.commits, seqs))
+    waited = if outside_ended_at, do: held_back(deliveries, outside_ended_at), else: 0
 
     # The dispatcher's polls between the phases aren't part of the load.
     rounds =
@@ -549,11 +712,74 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
       final: Measure.percentile(finals, 50),
       finals: finals,
       rounds: rounds,
-      seconds: (last_commit_at - started_at) / 1_000_000,
+      seconds: load_seconds(load),
+      traffic: traffic(records, load),
       wait_ratio: ProcessCost.wait_ratio(cost),
-      waited: length(waited),
+      waited: waited,
       windows: windows(load.samples),
       writes: map_size(load.commits)
+    }
+  end
+
+  defp summarize_long_save(context, load, seqs, save, card_number, bytes_before) do
+    records = take_records(context.clients, bytes_before)
+    deliveries = Enum.map(records, &deliveries(&1, load.commits, seqs))
+    all = Enum.concat(deliveries)
+
+    %{
+      arrivals: Enum.map(all, & &1.arrival_ms),
+      card_arrivals:
+        Enum.map(records, &ms_between(save.committed_at, Map.fetch!(&1.markers, card_number))),
+      finals: Enum.map(all, & &1.final_ms),
+      # One per client, since the numbers a save held back become final together.
+      last_finals:
+        Enum.map(deliveries, fn of_client ->
+          last_final_at =
+            of_client
+            |> Enum.map(& &1.final_at)
+            |> Enum.max()
+
+          ms_between(save.committed_at, last_final_at)
+        end),
+      open_ms: ms_between(save.opened_at, save.ending_at),
+      traffic: traffic(records, load),
+      waited: held_back(all, save.ending_at),
+      writes: map_size(load.commits)
+    }
+  end
+
+  # How many numbers a client was told are final only after the given time.
+  defp held_back(deliveries, ended_at) do
+    deliveries
+    |> Enum.filter(&(&1.final_at >= ended_at))
+    |> Enum.uniq_by(& &1.number)
+    |> length()
+  end
+
+  defp last_commit_at(load) do
+    load.commits
+    |> Map.values()
+    |> Enum.max()
+  end
+
+  defp load_seconds(%{samples: [{started_at, _sample} | _later]} = load) do
+    ms_between(started_at, last_commit_at(load)) / 1_000
+  end
+
+  defp ms_between(from, to), do: (to - from) / 1_000
+
+  # What the clients got together, and how much of it was frames with no deltas. The seconds are the
+  # load's, times the clients.
+  defp traffic(records, load) do
+    frames = Enum.flat_map(records, & &1.frames)
+    empty = Enum.filter(frames, & &1.no_deltas?)
+
+    %{
+      bytes: Enum.sum_by(records, & &1.bytes),
+      client_seconds: length(records) * load_seconds(load),
+      empty_bytes: Enum.sum_by(empty, & &1.bytes),
+      empty_frames: length(empty),
+      frames: length(frames)
     }
   end
 
@@ -572,20 +798,18 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
 
   # How long each write took to reach the given client, and until the client was told its number is
   # final, both from the commit.
-  defp deliveries(client, commits, seqs) do
-    markers = Client.report(client).markers
+  defp deliveries(record, commits, seqs) do
     seqs_in_order = Enum.sort_by(seqs, fn {_number, seq} -> seq end)
 
-    client
-    |> Client.take_frames()
+    record.frames
     |> final_times(seqs_in_order)
     |> Enum.map(fn {number, final_at} ->
       committed_at = Map.fetch!(commits, number)
 
       %{
-        arrival_ms: (Map.fetch!(markers, number) - committed_at) / 1_000,
+        arrival_ms: ms_between(committed_at, Map.fetch!(record.markers, number)),
         final_at: final_at,
-        final_ms: (final_at - committed_at) / 1_000,
+        final_ms: ms_between(committed_at, final_at),
         number: number
       }
     end)
@@ -634,13 +858,19 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
     "#{phases}, #{pair.outside.waited} numbers held back"
   end
 
+  defp long_save_summary(long_save) do
+    "open for #{format_ms(long_save.open_ms)}, #{long_save.waited} of #{long_save.writes} " <>
+      "numbers held back, the last final " <>
+      "#{format_ms(Measure.percentile(long_save.last_finals, 50))} after its commit"
+  end
+
   defp label(:outside), do: "with the outside write"
 
   defp label(:plain), do: "plain"
 
   defp format_ms(ms), do: "#{Report.cell(ms / 1)} ms"
 
-  defp write_section!(pairs, round_cpu_ms, count, run_line, opts) do
+  defp write_section!(pairs, long_saves, hidden, round_cpu_ms, count, run_line, opts) do
     {kept, median_loads} = Paired.steady(pairs)
     dropped = length(pairs) - length(kept)
     plain = Enum.map(pairs, & &1.plain)
@@ -652,7 +882,8 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
 
     lines = [
       "What the numbers add to a frame: #{rounds_verdict(rounds, round_cpu_ms)}.",
-      "An outside write: #{outside_verdict(pairs, kept, dropped)}."
+      "An outside write: #{outside_verdict(pairs, kept, dropped)}.",
+      "A long save: #{long_saves_text(long_saves)}."
     ]
 
     Enum.each(lines, &IO.puts/1)
@@ -677,6 +908,14 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
            round_row("plain", rounds.all),
            round_row("plain, quiet seconds", rounds.quiet),
            round_row("with the outside write", Enum.flat_map(pairs, & &1.outside.rounds))
+         ]},
+        {"Under a long save", ["From", "To", "p50 ms", "p99 ms", "Slowest ms"],
+         long_save_rows(long_saves)},
+        {"Frames with no deltas", traffic_columns(),
+         [
+           traffic_row("plain", plain),
+           traffic_row("with a long save", long_saves),
+           traffic_row("writes no client may read", [hidden])
          ]}
       ],
       figure_label: "Verdict"
@@ -769,6 +1008,17 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
     "#{format_ms(summary.mean)} (#{Report.cell(summary.low)} to #{Report.cell(summary.high)})"
   end
 
+  # No verdict, since there's no target.
+  defp long_saves_text(long_saves) do
+    waited = Enum.sum_by(long_saves, & &1.waited)
+    writes = Enum.sum_by(long_saves, & &1.writes)
+    last_finals = Enum.flat_map(long_saves, & &1.last_finals)
+
+    "#{waited} of the #{writes} numbers written while one was open became final only after it " <>
+      "ended, the last of them #{format_ms(Measure.percentile(last_finals, 50))} after its " <>
+      "commit at the median"
+  end
+
   defp options(count, dropped, round_cpu_ms, opts) do
     [
       "#{count} clients on the board page with #{opts[:cards]} cards",
@@ -787,7 +1037,12 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
       "a round takes #{Paired.format_ratio(round_cpu_ms)} ms of CPU time, the server node's and " <>
         "Postgres's, over rounds run back to back for #{div(@cpu_slice_ms, 1_000)} s",
       "a quiet second is one when the server's processes waited for a core at most " <>
-        "#{@quiet_wait_ratio} of their CPU time"
+        "#{@quiet_wait_ratio} of their CPU time",
+      "#{opts[:delivery_saves]} long saves after the pairs, each a transaction on the server node " <>
+        "that creates a card before the first write of the same load and commits after its last, " <>
+        "#{@save_seconds} s later",
+      "\"writes no client may read\" is the same rate for #{@hidden_seconds} s after the long " <>
+        "saves, on rows of another type that none of the clients may read"
     ]
   end
 
@@ -854,6 +1109,48 @@ defmodule HologramSyncBenchmark.Cases.NumberDelivery do
       round_percentile(rounds, 50),
       round_percentile(rounds, 99),
       added_ms(rounds)
+    ]
+  end
+
+  defp long_save_rows(long_saves) do
+    for {from, to, key} <- [
+          {"a write's commit", "its arrival", :arrivals},
+          {"a write's commit", "its number being final", :finals},
+          {"the save's commit", "the last of those numbers being final", :last_finals},
+          {"the save's commit", "the arrival of its card", :card_arrivals}
+        ] do
+      times = Enum.flat_map(long_saves, &Map.fetch!(&1, key))
+
+      [from, to, Measure.percentile(times, 50), Measure.percentile(times, 99), Enum.max(times)]
+    end
+  end
+
+  defp traffic_columns do
+    [
+      "Load",
+      "Frames",
+      "With no deltas",
+      "Those per client and second",
+      "Bytes per client and second",
+      "In frames with no deltas",
+      "Share of the bytes"
+    ]
+  end
+
+  defp traffic_row(label, phases) do
+    [bytes, client_seconds, empty_bytes, empty_frames, frames] =
+      Enum.map([:bytes, :client_seconds, :empty_bytes, :empty_frames, :frames], fn key ->
+        Enum.sum_by(phases, &Map.fetch!(&1.traffic, key))
+      end)
+
+    [
+      label,
+      frames,
+      empty_frames,
+      empty_frames / client_seconds,
+      bytes / client_seconds,
+      empty_bytes / client_seconds,
+      "#{Report.cell(100 * empty_bytes / bytes)}%"
     ]
   end
 
