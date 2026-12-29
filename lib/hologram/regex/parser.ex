@@ -237,6 +237,7 @@ defmodule Hologram.Regex.Parser do
       final_ast =
         marked_ast
         |> RiskyLength.put(opts, settings)
+        |> put_risky_minimum_length(opts, end_state)
         |> NeededCharacter.put(opts)
         |> LaterCharacter.put(opts, settings)
 
@@ -253,9 +254,29 @@ defmodule Hologram.Regex.Parser do
 
   defp put_minimum_length(ast, opts, torn_starts?, state) do
     if torn_starts? or state.has_reference,
-      do: MinimumLength.put(ast, opts, %{torn_starts?: torn_starts?, unicode: state.unicode}),
+      do:
+        MinimumLength.put(ast, opts, %{
+          risky?: false,
+          torn_starts?: torn_starts?,
+          unicode: state.unicode
+        }),
       else: ast
   end
+
+  # AutoPossessifier changes only the modes of repeats that the minimum length doesn't depend on, so it
+  # can be worked out after it too
+  defp put_risky_minimum_length(
+         {:concatenation, [{:start_option, "riskyLength", _length} | items]} = ast,
+         opts,
+         state
+       ) do
+    if Enum.any?(items, &match?({:start_option, "minLength", _length}, &1)),
+      do: ast,
+      else:
+        MinimumLength.put(ast, opts, %{risky?: true, torn_starts?: false, unicode: state.unicode})
+  end
+
+  defp put_risky_minimum_length(ast, _opts, _state), do: ast
 
   defp start_option_names(source) do
     {start_options, _rest} =

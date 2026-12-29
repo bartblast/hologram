@@ -1954,5 +1954,8 @@
   ["(?<=(b))(a+)+$", [], ["baaaaaaaaaaaaaaaaaaaaaaaa"]],
   ["a*a*a*c$", [], ["aaaaaaaaaaaaaaaaaaaaaaaac"]],
   ["([ab]{1,9}){1,9}c", ["ungreedy"], ["aaaaaaaaaaaaaaaaaaaaaaaac"]],
-  ["<(\\w+)[^>]*>.*?</\\1>", ["extended"], ["<b>a</b>"]]
+  ["<(\\w+)[^>]*>.*?</\\1>", ["extended"], ["<b>a</b>"]],
+  ["(?:a|aa){30}", [], ["aaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]],
+  ["(?:a|a){30}", ["unicode"], ["aaaaaaaaaaaaaaaaaaaaaaaaa"]],
+  ["(?<=(b))(a|aa){30}", [], ["baaaaaaaaaaaaaaaaaaaaaaaaa"]]
 ]

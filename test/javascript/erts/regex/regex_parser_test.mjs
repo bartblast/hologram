@@ -30,6 +30,12 @@ const needed = (char) => ({
   value: char.codePointAt(0),
 });
 
+const minLength = (length) => ({
+  type: "startOption",
+  name: "minLength",
+  value: length,
+});
+
 const quant = (min, max, mode, item) => ({
   type: "quantifier",
   min: min,
@@ -3662,14 +3668,19 @@ describe("RegexParser", () => {
       it("parses a subroutine call to a fixed-length group in a lookbehind", () => {
         assert.deepEqual(
           RegexParser.parse("(a{5})(?<=(?1))"),
-          concat(risky(20), grp(1, quant(5, 5, "greedy", lit("a"))), {
-            type: "lookaround",
-            direction: "behind",
-            negated: false,
-            atomic: true,
-            content: {type: "subroutine", number: 1, name: null},
-            lengths: [5],
-          }),
+          concat(
+            minLength(5),
+            risky(20),
+            grp(1, quant(5, 5, "greedy", lit("a"))),
+            {
+              type: "lookaround",
+              direction: "behind",
+              negated: false,
+              atomic: true,
+              content: {type: "subroutine", number: 1, name: null},
+              lengths: [5],
+            },
+          ),
         );
       });
 
@@ -4460,6 +4471,7 @@ describe("RegexParser", () => {
         assert.deepEqual(
           RegexParser.parse("(1+)+$"),
           concat(
+            minLength(1),
             risky(16),
             quant(
               1,
@@ -4649,6 +4661,7 @@ describe("RegexParser", () => {
         assert.deepEqual(
           RegexParser.parse("a(?R)?"),
           concat(
+            minLength(1),
             risky(20),
             lit("a"),
             quant(0, 1, "greedy", {type: "subroutine", number: 0, name: null}),
@@ -4670,7 +4683,7 @@ describe("RegexParser", () => {
       it("parses numeric call", () => {
         assert.deepEqual(
           RegexParser.parse("(a)(?1)"),
-          concat(risky(20), grp(1, lit("a")), {
+          concat(minLength(2), risky(20), grp(1, lit("a")), {
             type: "subroutine",
             number: 1,
             name: null,
@@ -4681,7 +4694,7 @@ describe("RegexParser", () => {
       it("resolves negative relative call", () => {
         assert.deepEqual(
           RegexParser.parse("(a)(?-1)"),
-          concat(risky(20), grp(1, lit("a")), {
+          concat(minLength(2), risky(20), grp(1, lit("a")), {
             type: "subroutine",
             number: 1,
             name: null,
@@ -4694,6 +4707,7 @@ describe("RegexParser", () => {
           RegexParser.parse("(?+1)(a)"),
           concat(
             needed("a"),
+            minLength(2),
             risky(20),
             {type: "subroutine", number: 1, name: null},
             grp(1, lit("a")),
@@ -4704,7 +4718,7 @@ describe("RegexParser", () => {
       it("parses (?&name) call", () => {
         assert.deepEqual(
           RegexParser.parse("(?<x>a)(?&x)"),
-          concat(risky(20), grp(1, lit("a"), "x"), {
+          concat(minLength(2), risky(20), grp(1, lit("a"), "x"), {
             type: "subroutine",
             number: null,
             name: "x",
@@ -4715,7 +4729,7 @@ describe("RegexParser", () => {
       it("parses (?P>name) call", () => {
         assert.deepEqual(
           RegexParser.parse("(?P<x>a)(?P>x)"),
-          concat(risky(20), grp(1, lit("a"), "x"), {
+          concat(minLength(2), risky(20), grp(1, lit("a"), "x"), {
             type: "subroutine",
             number: null,
             name: "x",
@@ -4726,7 +4740,7 @@ describe("RegexParser", () => {
       it("parses \\g with angle-bracketed number", () => {
         assert.deepEqual(
           RegexParser.parse("(a)\\g<1>"),
-          concat(risky(20), grp(1, lit("a")), {
+          concat(minLength(2), risky(20), grp(1, lit("a")), {
             type: "subroutine",
             number: 1,
             name: null,
@@ -4737,7 +4751,7 @@ describe("RegexParser", () => {
       it("parses \\g with quoted number", () => {
         assert.deepEqual(
           RegexParser.parse("(a)\\g'1'"),
-          concat(risky(20), grp(1, lit("a")), {
+          concat(minLength(2), risky(20), grp(1, lit("a")), {
             type: "subroutine",
             number: 1,
             name: null,
@@ -4748,7 +4762,7 @@ describe("RegexParser", () => {
       it("parses \\g with angle-bracketed name", () => {
         assert.deepEqual(
           RegexParser.parse("(?<x>a)\\g<x>"),
-          concat(risky(20), grp(1, lit("a"), "x"), {
+          concat(minLength(2), risky(20), grp(1, lit("a"), "x"), {
             type: "subroutine",
             number: null,
             name: "x",
@@ -4761,6 +4775,7 @@ describe("RegexParser", () => {
           RegexParser.parse("\\g<+1>(a)"),
           concat(
             needed("a"),
+            minLength(2),
             risky(20),
             {type: "subroutine", number: 1, name: null},
             grp(1, lit("a")),

@@ -14,6 +14,8 @@ defmodule Hologram.Regex.ParserTest do
     mode
   end
 
+  defp min_length(length), do: {:start_option, "minLength", length}
+
   defp needed(code_point), do: {:start_option, "neededCharacter", code_point}
 
   defp risky(length), do: {:start_option, "riskyLength", length}
@@ -124,7 +126,8 @@ defmodule Hologram.Regex.ParserTest do
       ones = quantifier(1, nil, "greedy", lit(?1))
       group = quantifier(1, nil, "greedy", {:group, 1, nil, ones})
 
-      assert parse("(1+)+$", []) == {:ok, concat([risky(16), group, {:anchor, "lineEnd"}])}
+      assert parse("(1+)+$", []) ==
+               {:ok, concat([min_length(1), risky(16), group, {:anchor, "lineEnd"}])}
     end
 
     test "in front with the risky length only when no possessive repeat rules it out" do
@@ -1100,17 +1103,35 @@ defmodule Hologram.Regex.ParserTest do
 
     test "\\g with an angle-bracketed number" do
       assert parse("(a)\\g<1>", []) ==
-               {:ok, concat([risky(20), {:group, 1, nil, lit(?a)}, {:subroutine, 1, nil}])}
+               {:ok,
+                concat([
+                  min_length(2),
+                  risky(20),
+                  {:group, 1, nil, lit(?a)},
+                  {:subroutine, 1, nil}
+                ])}
     end
 
     test "\\g with an angle-bracketed relative number" do
       assert parse("(a)\\g<-1>", []) ==
-               {:ok, concat([risky(20), {:group, 1, nil, lit(?a)}, {:subroutine, 1, nil}])}
+               {:ok,
+                concat([
+                  min_length(2),
+                  risky(20),
+                  {:group, 1, nil, lit(?a)},
+                  {:subroutine, 1, nil}
+                ])}
     end
 
     test "\\g with a quoted name" do
       assert parse("(?<n>a)\\g'n'", []) ==
-               {:ok, concat([risky(20), {:group, 1, "n", lit(?a)}, {:subroutine, nil, "n"}])}
+               {:ok,
+                concat([
+                  min_length(2),
+                  risky(20),
+                  {:group, 1, "n", lit(?a)},
+                  {:subroutine, nil, "n"}
+                ])}
     end
 
     test "\\k with an angle-bracketed name" do
@@ -1135,34 +1156,69 @@ defmodule Hologram.Regex.ParserTest do
 
     test "(?P>name)" do
       assert parse("(?P<n>a)(?P>n)", []) ==
-               {:ok, concat([risky(20), {:group, 1, "n", lit(?a)}, {:subroutine, nil, "n"}])}
+               {:ok,
+                concat([
+                  min_length(2),
+                  risky(20),
+                  {:group, 1, "n", lit(?a)},
+                  {:subroutine, nil, "n"}
+                ])}
     end
 
     test "(?&name)" do
       assert parse("(?<n>a)(?&n)", []) ==
-               {:ok, concat([risky(20), {:group, 1, "n", lit(?a)}, {:subroutine, nil, "n"}])}
+               {:ok,
+                concat([
+                  min_length(2),
+                  risky(20),
+                  {:group, 1, "n", lit(?a)},
+                  {:subroutine, nil, "n"}
+                ])}
     end
 
     test "(?R)" do
       assert parse("a(?R)?", []) ==
                {:ok,
-                concat([risky(20), lit(?a), quantifier(0, 1, "greedy", {:subroutine, 0, nil})])}
+                concat([
+                  min_length(1),
+                  risky(20),
+                  lit(?a),
+                  quantifier(0, 1, "greedy", {:subroutine, 0, nil})
+                ])}
     end
 
     test "a numbered subroutine call" do
       assert parse("(a)(?1)", []) ==
-               {:ok, concat([risky(20), {:group, 1, nil, lit(?a)}, {:subroutine, 1, nil}])}
+               {:ok,
+                concat([
+                  min_length(2),
+                  risky(20),
+                  {:group, 1, nil, lit(?a)},
+                  {:subroutine, 1, nil}
+                ])}
     end
 
     test "a forward relative subroutine call" do
       assert parse("(?+1)(a)", []) ==
                {:ok,
-                concat([needed(?a), risky(20), {:subroutine, 1, nil}, {:group, 1, nil, lit(?a)}])}
+                concat([
+                  needed(?a),
+                  min_length(2),
+                  risky(20),
+                  {:subroutine, 1, nil},
+                  {:group, 1, nil, lit(?a)}
+                ])}
     end
 
     test "a backward relative subroutine call" do
       assert parse("(a)(?-1)", []) ==
-               {:ok, concat([risky(20), {:group, 1, nil, lit(?a)}, {:subroutine, 1, nil}])}
+               {:ok,
+                concat([
+                  min_length(2),
+                  risky(20),
+                  {:group, 1, nil, lit(?a)},
+                  {:subroutine, 1, nil}
+                ])}
     end
   end
 

@@ -2425,6 +2425,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run(subject, "x|(a+)+$", [:global, :report_errors]) == {:error, :match_limit}
     end
 
+    test "gives no match on a text too short for a pattern that could reach the match limit" do
+      cases = [
+        {String.duplicate("a", 25), "(?:a|aa){30}"},
+        {String.duplicate("a", 25), "(?:a|a){30}"},
+        {String.duplicate("a", 35), "(?:a|aa){36}"}
+      ]
+
+      for {subject, pattern} <- cases do
+        assert {pattern, :re.run(subject, pattern, [:report_errors])} == {pattern, :nomatch}
+      end
+
+      subject = String.duplicate("a", 25)
+
+      assert :re.run(subject, "(*NO_START_OPT)(?:a|a){30}", [:report_errors]) ==
+               {:error, :match_limit}
+    end
+
+    test "gives no match at the end of a text for a pattern that could reach the match limit" do
+      assert :re.run("1", "(?:a?|c?){25}\\d", [:global, :report_errors]) ==
+               {:match, [[{0, 1}]]}
+    end
+
     test "returns nomatch on runaway recursion with report_errors" do
       assert :re.run("a", "a?(?R)", [:report_errors]) == :nomatch
     end

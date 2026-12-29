@@ -5514,6 +5514,43 @@ describe("Erlang_Re", () => {
       );
     }).timeout(30_000);
 
+    it("gives no match on a text too short for a pattern that could reach the match limit", () => {
+      const cases = [
+        ["a".repeat(25), "(?:a|aa){30}"],
+        ["a".repeat(25), "(?:a|a){30}"],
+        ["a".repeat(35), "(?:a|aa){36}"],
+      ];
+
+      const opts = [Type.atom("report_errors")];
+
+      for (const [subject, pattern] of cases) {
+        assert.deepEqual(
+          run(Type.bitstring(subject), Type.bitstring(pattern), opts),
+          Type.atom("nomatch"),
+          pattern,
+        );
+      }
+
+      assert.deepEqual(
+        run(
+          Type.bitstring("a".repeat(25)),
+          Type.bitstring("(*NO_START_OPT)(?:a|a){30}"),
+          opts,
+        ),
+        Type.tuple([Type.atom("error"), Type.atom("match_limit")]),
+      );
+    }).timeout(30_000);
+
+    it("gives no match at the end of a text for a pattern that could reach the match limit", () => {
+      const result = run(
+        Type.bitstring("1"),
+        Type.bitstring("(?:a?|c?){25}\\d"),
+        [Type.atom("global"), Type.atom("report_errors")],
+      );
+
+      assertGlobalMatchResult(result, [[[0, 1]]]);
+    }).timeout(30_000);
+
     it("returns nomatch on runaway recursion with report_errors", () => {
       const result = run(Type.bitstring("a"), Type.bitstring("a?(?R)"), [
         Type.atom("report_errors"),

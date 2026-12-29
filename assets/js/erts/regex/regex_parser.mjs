@@ -344,6 +344,7 @@ export default class RegexParser {
       hasTornStarts || hasReference
         ? putMinimumLength(crlfAst, opts, {
             hasTornStarts,
+            isRisky: false,
             unicode: parser.#unicode,
           })
         : crlfAst;
@@ -367,8 +368,22 @@ export default class RegexParser {
 
     const riskyAst = putRiskyLength(markedAst, opts, settings);
 
+    // autoPossessify() changes only the modes of repeats that the minimum length doesn't
+    // depend on, so it can be worked out after it too
+    const boundedAst =
+      riskyAst !== markedAst &&
+      !riskyAst.items.some(
+        ({name, type}) => type === "startOption" && name === "minLength",
+      )
+        ? putMinimumLength(riskyAst, opts, {
+            hasTornStarts,
+            isRisky: true,
+            unicode: parser.#unicode,
+          })
+        : riskyAst;
+
     return putLaterCharacter(
-      putNeededCharacter(riskyAst, opts),
+      putNeededCharacter(boundedAst, opts),
       opts,
       settings,
     );
