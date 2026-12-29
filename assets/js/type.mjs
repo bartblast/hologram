@@ -1378,8 +1378,6 @@ export default class Type {
     PersistentMap.visitNodes(map.data, visitNode, visitLeaf);
   }
 
-  // Not a # method, as it runs for every nested term and the es2021 bundle turns a call to a
-  // private static method into a checked one.
   static _encodeMapKeyStep(term, depth, results) {
     switch (Type.typeOf(term)) {
       case "anonymous_function":
@@ -1645,8 +1643,6 @@ export default class Type {
   }
 }
 
-// Module-level constants rather than private static fields: the bundle targets es2021, where
-// esbuild turns a static private field into a WeakMap lookup on every read.
 const TRUE_ATOM = Type.atom("true");
 const FALSE_ATOM = Type.atom("false");
 const NIL_ATOM = Type.atom("nil");

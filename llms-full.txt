@@ -10187,7 +10187,7 @@ In an app with a data layer, any entity the browser holds can reach client code,
 
 The regex engine, the code that runs regexes in the browser, is a chunk too. A page loads it when its client code can make a regex, with `~r` or `Regex.compile!/1` for example, or when the server sends it one. If an entity attribute the browser gets has a `format:`, every page loads the engine.
 
-The regex compiler, the code that turns a string into a regex in the browser, is a separate chunk of about 93 KB, 30 KB gzipped. A page loads it, next to the engine, only when its client code can make a regex from a string: with `Regex.compile!/1`, with a `~r` that has interpolation, or with a string pattern passed to `:re.run/2`. Any other `~r`, a regex the server sends and a `format:` reach the browser already parsed, so they need only the engine. The browser can't run a few rare regexes that the server can, like one with a callout, `~r/a(?C1)b/`. Using one there raises an error.
+The regex compiler, the code that turns a string into a regex in the browser, is a separate chunk of about 83 KB, 28 KB gzipped. A page loads it, next to the engine, only when its client code can make a regex from a string: with `Regex.compile!/1`, with a `~r` that has interpolation, or with a string pattern passed to `:re.run/2`. Any other `~r`, a regex the server sends and a `format:` reach the browser already parsed, so they need only the engine. The browser can't run a few rare regexes that the server can, like one with a callout, `~r/a(?C1)b/`. Using one there raises an error.
 
 Hologram doesn't detect a call on `:re` through a module known only at runtime, like `module.compile(source)` where `module` is `:re`. If nothing else makes the page load the regex compiler, the call raises "The regex compiler is not loaded", even on a page that has the engine. Write `:re` in the call, or use `Regex.compile!/1`.
 
@@ -10385,7 +10385,7 @@ Some regexes can match the same text in many ways. In `~r/^(\w+\s?)+$/`, the gro
 
 The server gives up on such a match after 10,000,000 steps, and so does the browser. On Elixir 1.20 and later, functions like `Regex.match?/2` and `Regex.replace/3` then raise a `SystemLimitError`. On Elixir 1.19 they act as if the regex didn't match. `:re.run/3` returns `:nomatch`, or `{:error, :match_limit}` with the `:report_errors` option.
 
-The page freezes until the browser gives up. That takes about two seconds in Chrome on a laptop with an M1 Pro, and longer on slower devices. On long texts, these regexes are also slower than others when they do match.
+The page freezes until the browser gives up. That takes about a second in Chrome on a laptop with an M1 Pro, and longer on slower devices. On long texts, these regexes are also slower than others when they do match.
 
 To avoid this, write the regex so that it can match a text in only one way:
 

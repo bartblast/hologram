@@ -9862,6 +9862,37 @@ defmodule Hologram.CompilerTest do
       assert File.ls!(output_dir) == []
     end
 
+    # Rewritten for browsers without them, private members are bigger and several times slower.
+    test "keeps private class members and static blocks" do
+      opts = bundling_opts("bundle_4_private_members")
+
+      entry_file_path = Path.join(opts[:tmp_dir], "runtime.entry.js")
+
+      File.write!(entry_file_path, """
+      class MyClass {
+        static #myField = 1;
+
+        static {
+          globalThis.myVar = MyClass.#myMethod();
+        }
+
+        static #myMethod() {
+          return MyClass.#myField++;
+        }
+      }
+      """)
+
+      assert %{static_bundle_path: static_bundle_path} =
+               bundle(nil, entry_file_path, "runtime", opts)
+
+      js = File.read!(static_bundle_path)
+
+      assert js =~ ~r/static#\w+=1;/
+      assert js =~ "static{globalThis.myVar="
+      assert js =~ ~r/static#\w+\(\)\{return/
+      refute js =~ "WeakMap"
+    end
+
     # V8 compiles a parenthesized function while it loads the script, instead of going through its
     # code twice, so an esbuild version that drops the parentheses must not go unnoticed.
     test "keeps the parentheses around the define function of a page script", %{
