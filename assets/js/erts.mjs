@@ -302,9 +302,11 @@ export default class ERTS {
   }
 
   // Whether regexCompiler can compile, for code that has an answer without the compiler. It takes the
-  // engine too, whose script can come after the compiler's.
+  // engine and the data of every Unicode property too, whose scripts can come after the compiler's.
   static isRegexCompilerLoaded() {
-    return $.#regexCompiler !== null && $.#regex !== null;
+    return (
+      $.#regexCompiler !== null && $.#regex !== null && $.regexUnicode !== null
+    );
   }
 
   // The PID registered under the name (an atom), or null when nobody has it. Without the scheduler only

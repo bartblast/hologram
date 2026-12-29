@@ -212,21 +212,24 @@ describe("ERTS", () => {
   });
 
   describe("isRegexCompilerLoaded()", () => {
-    let originalCompiler, originalEngine;
+    let originalCompiler, originalData, originalEngine;
 
     beforeEach(() => {
       originalCompiler = ERTS.regexCompiler;
+      originalData = ERTS.regexUnicode;
       originalEngine = ERTS.regex;
     });
 
     afterEach(() => {
       ERTS.regexCompiler = originalCompiler;
+      ERTS.regexUnicode = originalData;
       ERTS.regex = originalEngine;
     });
 
-    it("is true when a compiler and an engine were set", () => {
+    it("is true when a compiler, an engine and the Unicode data were set", () => {
       ERTS.regexCompiler = {};
       ERTS.regex = {};
+      ERTS.regexUnicode = {};
 
       assert.isTrue(ERTS.isRegexCompilerLoaded());
     });
@@ -240,6 +243,13 @@ describe("ERTS", () => {
     // The compiler's script can come before the engine's.
     it("is false when a compiler was set and no engine", () => {
       ERTS.regex = null;
+
+      assert.isFalse(ERTS.isRegexCompilerLoaded());
+    });
+
+    // The compiler's script can come before the one with the data.
+    it("is false when a compiler and an engine were set and no Unicode data", () => {
+      ERTS.regexUnicode = null;
 
       assert.isFalse(ERTS.isRegexCompilerLoaded());
     });

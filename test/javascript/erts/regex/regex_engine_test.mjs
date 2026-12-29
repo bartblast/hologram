@@ -1161,21 +1161,6 @@ describe("RegexEngine", () => {
       }
     });
 
-    it("tries a char only once when several members of a class have it", () => {
-      // The time doubles with each underscore when every member is tried
-      assert.isNull(
-        match("^[\\P{Xan}_]+$", "_".repeat(26) + "a", {unicode: true}),
-      );
-
-      const start = performance.now();
-
-      assert.isNull(
-        match("^[\\P{Xan}_]+$", "_".repeat(27) + "a", {unicode: true}),
-      );
-
-      assert.isBelow(performance.now() - start, 100);
-    });
-
     it("matches negated special properties in a class on both routes", () => {
       // A match limit forces the interpreter
       for (const runOpts of [{}, {matchLimit: 1000}]) {

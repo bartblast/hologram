@@ -2625,7 +2625,8 @@ export default class RegexParser {
 
   // Scans the {name} or {^name} of a Unicode property escape, with the position at
   // the {. The spelling comes without the characters that PCRE2 skips, also before
-  // the ^.
+  // the ^. The error positions follow PCRE2 10.47 and later: 10.46 (OTP 28.1) gives the
+  // position right after the first byte of a non-ASCII character, not after its last.
   #scanBracedPropertyName() {
     this.#position++;
 
