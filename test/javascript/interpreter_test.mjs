@@ -11171,6 +11171,47 @@ describe("Interpreter", () => {
           }
         });
 
+        it("lets the error through when an implementation gave back options with the function", () => {
+          const stub = sinon
+            .stub(
+              globalThis[
+                Interpreter.moduleJsName(`Elixir.Inspect.${MODULE_5}`)
+              ],
+              "inspect/2",
+            )
+            .callsFake((_term, opts) =>
+              Type.tuple([
+                Type.bitstring("installed"),
+                Type.mapPut(opts, Type.atom("inspect_fun"), markingFun),
+              ]),
+            );
+
+          const inspectAfterInstall = (depth) =>
+            Interpreter.inspect(
+              Type.list([
+                module5Fixture(Type.integer(1)),
+                nest(depth, module4Fixture),
+              ]),
+              Type.keywordList([[Type.atom("limit"), Type.atom("infinity")]]),
+            );
+
+          try {
+            assert.include(inspectAfterInstall(1), "<1>");
+            assertOverflow(() => inspectAfterInstall(5_000));
+
+            // The next call without the function still falls back to maps
+            assert.include(
+              Interpreter.inspect(
+                nest(5_000, module4Fixture),
+                Type.keywordList([[Type.atom("limit"), Type.atom("infinity")]]),
+              ),
+              `%{__struct__: ${MODULE_4}`,
+            );
+          } finally {
+            stub.restore();
+          }
+        });
+
         // Printing again at each level would double the time with each one
         it("lets the error through at once when the function calls inspect without an end", () => {
           let callCount = 0;

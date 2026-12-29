@@ -101,6 +101,10 @@ export default class Inspector {
   // data model has no query terms and ships no code for them.
   static structFromQueryTerm = null;
 
+  // Whether the inspect() call under way prints with a custom inspect_fun, given in its options or
+  // installed by an implementation in the options it gave back.
+  static #isFunCustom = false;
+
   // Returns what the Inspect implementation of the structs without one of their own gives.
   // Based on Inspect.Any.inspect/2, which reads the fields from __info__/1 of the type's module
   // Deps: [Inspect.Map.inspect_as_struct/4]
@@ -202,15 +206,22 @@ export default class Inspector {
     // A custom inspect_fun is called for each nested term, so printing without structs could run out of
     // the stack too. When the fun calls inspect() itself, each call would print again, and the time would
     // double with each level. Printing without the fun could show data that it hides. So the RangeError
-    // is let through.
-    if (options.customFun !== null) return Inspector.#termText(term, options);
+    // is let through, also when the fun came from the options that an implementation gave back.
+    const wasFunCustom = Inspector.#isFunCustom;
+    Inspector.#isFunCustom = options.customFun !== null;
 
-    return Inspector.#printWithinStack((isWithoutStructs) =>
-      Inspector.#termText(
-        term,
-        isWithoutStructs ? Inspector.#withoutStructs(options) : options,
-      ),
-    );
+    try {
+      return Inspector.#printWithinStack(
+        (isWithoutStructs) =>
+          Inspector.#termText(
+            term,
+            isWithoutStructs ? Inspector.#withoutStructs(options) : options,
+          ),
+        () => !Inspector.#isFunCustom,
+      );
+    } finally {
+      Inspector.#isFunCustom = wasFunCustom;
+    }
   }
 
   static inspectAtom(term) {
@@ -871,6 +882,7 @@ export default class Inspector {
     if (nextOpts === opts) return {doc, limit, options, isIrregular};
 
     const nextOptions = Inspector.#unboxOptions(nextOpts);
+    if (nextOptions.customFun !== null) Inspector.#isFunCustom = true;
 
     return {doc, limit: nextOptions.limit, options: nextOptions, isIrregular};
   }
@@ -1389,8 +1401,8 @@ export default class Inspector {
   // The implementations of nested structs call each other, so structs nested deep enough run out of the
   // stack, unlike on the server. Maps take no more of the stack for a deeper term. A call of inspect()
   // made by an implementation does this for its own term, so an error whose message prints a deep term
-  // isn't lost.
-  static #printWithinStack(print) {
+  // isn't lost. The error is let through when canPrintAgain gives false.
+  static #printWithinStack(print, canPrintAgain = () => true) {
     const frames = ERTS.callStack.frames();
     const frameCount = frames.length;
     const trap = ERTS.processDictionary.get(Type.atom(INSPECT_TRAP));
@@ -1398,7 +1410,7 @@ export default class Inspector {
     try {
       return print(false);
     } catch (error) {
-      if (!Inspector.#isStackOverflow(error)) throw error;
+      if (!Inspector.#isStackOverflow(error) || !canPrintAgain()) throw error;
 
       // The unwinding can run out of the stack too, which leaves the frames of the calls and the trap
       // behind.
