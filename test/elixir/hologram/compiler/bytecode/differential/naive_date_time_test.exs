@@ -4,7 +4,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.NaiveDateTimeTest do
 
   @moduletag :tmp_dir
 
-  test "NaiveDateTime", %{tmp_dir: tmp_dir} do
+  setup_all do
+    [prepared_other_modules: prepare_other_modules(elixir_modules(NaiveDateTime))]
+  end
+
+  test "NaiveDateTime", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do
     # The rest read the clock.
     only =
       NaiveDateTime.module_info(:exports) --
@@ -12,7 +16,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.NaiveDateTimeTest do
 
     assert_module_runs_like_beam(NaiveDateTime, tmp_dir,
       only: only,
-      other_modules: elixir_modules(NaiveDateTime)
+      prepared_other_modules: prepared_other_modules
     )
   end
 end

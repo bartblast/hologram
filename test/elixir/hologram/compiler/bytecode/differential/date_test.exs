@@ -4,7 +4,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.DateTest do
 
   @moduletag :tmp_dir
 
-  test "Date", %{tmp_dir: tmp_dir} do
+  setup_all do
+    [prepared_other_modules: prepare_other_modules(elixir_modules(Date))]
+  end
+
+  test "Date", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do
     # The rest read the clock.
     only =
       Date.module_info(:exports) -- [utc_today: 0, utc_today: 1, module_info: 0, module_info: 1]
@@ -14,7 +18,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.DateTest do
       # in the order they first see them.
       known: %{{:range, 3} => "by design"},
       only: only,
-      other_modules: elixir_modules(Date)
+      prepared_other_modules: prepared_other_modules
     )
   end
 end
