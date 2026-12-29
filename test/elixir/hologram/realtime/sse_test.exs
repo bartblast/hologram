@@ -4591,6 +4591,151 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
+  describe "process_message/4 on {:replace_subscriptions, ...}, receipts of rebound subscriptions" do
+    setup do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+
+      [
+        conn: prepared_test_conn_with_identities(instance_id: instance_id),
+        instance_id: instance_id,
+        made_at: System.system_time(:millisecond) - 10_000
+      ]
+    end
+
+    test "renews the receipt of nobody's subscription the page's user takes over", context do
+      %{conn: conn, instance_id: instance_id, made_at: made_at} = context
+      attach_stream_at(instance_id, "my-session", "bob", made_at, [{{:room_a, "page"}, nil}])
+
+      send(self(), {:replace_subscriptions, [{{:room_a, "page"}, 0}], "bob", 20, nil})
+      assert {:cont, updated_conn} = process_message(conn, "my-session", "bob")
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{{:room_a, "page"} => "bob"}
+
+      token = extract_receipt_token(updated_conn.resp_body)
+      remade_at = since_of(instance_id)[{:room_a, "page"}]
+      assert remade_at > made_at
+
+      assert {:ok,
+              %Receipt{
+                channel: :room_a,
+                cid: "page",
+                created_at: ^remade_at,
+                instance_id: ^instance_id,
+                user_id: "bob"
+              }} = Receipt.verify(token)
+
+      event_id = last_event_id(updated_conn.resp_body)
+
+      assert updated_conn.resp_body ==
+               conn.resp_body <>
+                 encode_refresh_sub_receipts_envelope(event_id, [{:room_a, "page", token}])
+    end
+
+    test "renews the receipt for a user the stream doesn't know yet", context do
+      %{conn: conn, instance_id: instance_id, made_at: made_at} = context
+      attach_stream_at(instance_id, "my-session", nil, made_at, [{{:room_a, "page"}, nil}])
+
+      send(self(), {:replace_subscriptions, [{{:room_a, "page"}, 0}], "bob", 20, nil})
+      assert {:cont, updated_conn} = process_message(conn, "my-session", nil)
+
+      assert {:ok, %Receipt{user_id: "bob"}} =
+               updated_conn.resp_body
+               |> extract_receipt_token()
+               |> Receipt.verify()
+    end
+
+    test "renews the receipt of a user's subscription a page of nobody has", context do
+      %{conn: conn, instance_id: instance_id, made_at: made_at} = context
+      attach_stream_at(instance_id, "my-session", "bob", made_at, [{{:room_a, "page"}, "bob"}])
+
+      send(self(), {:replace_subscriptions, [{{:room_a, "page"}, 0}], nil, 20, nil})
+      assert {:cont, updated_conn} = process_message(conn, "my-session", "bob")
+
+      assert {:ok, %Receipt{user_id: nil}} =
+               updated_conn.resp_body
+               |> extract_receipt_token()
+               |> Receipt.verify()
+    end
+
+    test "signs the renewed receipt past the known removals", context do
+      %{conn: conn, instance_id: instance_id, made_at: made_at} = context
+      attach_stream_at(instance_id, "my-session", "bob", made_at, [{{:room_a, "page"}, nil}])
+
+      removed_at = System.system_time(:millisecond) + 60_000
+
+      # A command's delete_subscription, which doesn't keep the page's subscription out.
+      Tombstone.insert({{:instance, instance_id}, :room_a, "page"}, removed_at)
+
+      send(self(), {:replace_subscriptions, [{{:room_a, "page"}, 0}], "bob", 20, nil})
+      assert {:cont, updated_conn} = process_message(conn, "my-session", "bob")
+
+      created_at = removed_at + 1
+
+      assert {:ok, %Receipt{created_at: ^created_at}} =
+               updated_conn.resp_body
+               |> extract_receipt_token()
+               |> Receipt.verify()
+    end
+
+    test "renews no receipt of a new subscription or one with the same owner", context do
+      %{conn: conn, instance_id: instance_id, made_at: made_at} = context
+      attach_stream_at(instance_id, "my-session", "bob", made_at, [{{:room_a, "page"}, "bob"}])
+
+      subscriptions = [{{:room_a, "page"}, 0}, {{:room_b, "page"}, 0}]
+      send(self(), {:replace_subscriptions, subscriptions, "bob", 20, nil})
+      assert {:cont, updated_conn} = process_message(conn, "my-session", "bob")
+
+      assert updated_conn.resp_body == conn.resp_body
+    end
+
+    test "renews no receipt of a subscription granted later that the page doesn't have",
+         context do
+      %{conn: initial_conn, instance_id: instance_id} = context
+      attach_stream(instance_id, nil, self())
+      {conn, _grant_id} = grant_subscription(initial_conn, :room_a, nil)
+
+      send(self(), {:replace_subscriptions, [], "bob", 20, {"other-handshake-id", 0}})
+      assert {:cont, updated_conn} = process_message(conn, "my-session", nil)
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{{:room_a, "page"} => nil}
+      assert updated_conn.resp_body == conn.resp_body
+    end
+
+    test "renews no receipt when the switch comes after a newer one", context do
+      %{conn: initial_conn, instance_id: instance_id} = context
+      attach_stream(instance_id, "bob", self())
+
+      send(self(), {:replace_subscriptions, [{{:room_a, "page"}, 0}], nil, 20, nil})
+      assert {:cont, conn} = process_message(initial_conn, "my-session", "bob")
+      assert_receive {:sub, :room_a}
+
+      send(self(), {:replace_subscriptions, [{{:room_a, "page"}, 0}], "bob", 10, nil})
+      assert {:cont, updated_conn} = process_message(conn, "my-session", "bob")
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{{:room_a, "page"} => nil}
+      assert updated_conn.resp_body == conn.resp_body
+    end
+
+    test "tells the client of the removed subscriptions too", context do
+      %{conn: conn, instance_id: instance_id, made_at: made_at} = context
+      sub_keys = [{{:room_a, "page"}, nil}, {{:room_b, "page"}, nil}]
+      attach_stream_at(instance_id, "my-session", "bob", made_at, sub_keys)
+
+      # The second one comes refused already, which a nil time says.
+      subscriptions = [{{:room_a, "page"}, 0}, {{:room_b, "page"}, nil}]
+      send(self(), {:replace_subscriptions, subscriptions, "bob", 20, nil})
+      assert {:cont, updated_conn} = process_message(conn, "my-session", "bob")
+
+      assert [_before, drop_event, refresh_event] =
+               String.split(updated_conn.resp_body, ~r/^event: (?=drop|refresh)/m)
+
+      assert drop_event =~ "room_b"
+      refute drop_event =~ "room_a"
+      assert refresh_event =~ "room_a"
+      refute refresh_event =~ "room_b"
+    end
+  end
+
   describe "process_message/4 on {:sub, ...}" do
     test "subscribes to the channel's PubSub topic" do
       conn = prepared_test_conn()
