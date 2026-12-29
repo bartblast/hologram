@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   assertBoxedStrictEqual,
   buildArgumentErrorMsg,
+  buildFunctionClauseErrorMsg,
   buildMultiArgumentErrorMsg,
   clauseFunFixture,
   contextFixture,
@@ -821,6 +822,64 @@ describe("Elixir_ErlangError", () => {
           Interpreter.callAnonymousFunction(printer, [abc]),
           binary('"abc"'),
         );
+      });
+
+      it("with options that are not a list", () => {
+        const errorInfoKey = Type.atom("error_info");
+        const moduleField = [Type.atom("module"), Type.alias("MyFormatter")];
+        const opts = Type.map([[errorInfoKey, Type.map([moduleField])]]);
+
+        const inspectCapture = Interpreter.buildFunctionCapture(
+          Type.alias("Kernel"),
+          Type.atom("inspect"),
+          1,
+        );
+
+        const fullErrorInfo = Type.map([
+          moduleField,
+          [Type.atom("pretty_printer"), inspectCapture],
+        ]);
+
+        assertBoxedError(
+          () => normalize(myReason, frame(myModule, myFun, [int1], opts)),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg("Keyword.put/3", [
+            opts,
+            errorInfoKey,
+            fullErrorInfo,
+          ]),
+        );
+      });
+
+      it("with options that are not all pairs", () => {
+        const errorInfoKey = Type.atom("error_info");
+        const x = Type.atom("x");
+        const aOpt = Type.tuple([a, int1]);
+        const lineOpt = Type.tuple([Type.atom("line"), int2]);
+        const triple = Type.tuple([a, int1, int2]);
+
+        const errorInfoOpt = Type.tuple([
+          errorInfoKey,
+          Type.map([[Type.atom("module"), Type.alias("MyFormatter")]]),
+        ]);
+
+        const cases = [
+          [Type.list([lineOpt, x, errorInfoOpt]), Type.list([x, errorInfoOpt])],
+          [Type.list([errorInfoOpt, lineOpt, x, aOpt]), Type.list([x, aOpt])],
+          [Type.list([errorInfoOpt, triple]), Type.list([triple])],
+          [Type.improperList([errorInfoOpt, lineOpt, x]), x],
+        ];
+
+        for (const [opts, rest] of cases) {
+          assertBoxedError(
+            () => normalize(myReason, frame(myModule, myFun, [int1], opts)),
+            "FunctionClauseError",
+            buildFunctionClauseErrorMsg("Keyword.delete_key/2", [
+              rest,
+              errorInfoKey,
+            ]),
+          );
+        }
       });
 
       it("not defined", () => {

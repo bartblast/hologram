@@ -9843,7 +9843,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {:erl_kernel_errors, :format_error, 2} in result
       assert {:erl_stdlib_errors, :format_error, 2} in result
 
-      assert {:lists, :keydelete, 3} in result
       assert {:lists, :keyfind, 3} in result
       assert {IO, :chardata_to_string, 1} in result
       assert {String.Chars, :to_string, 1} in result
