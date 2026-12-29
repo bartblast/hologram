@@ -14,6 +14,7 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
   alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3
   alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module4
   alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module5
+  alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6
 
   @moduletag :consistency
 
@@ -48,6 +49,18 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       |> List.flatten()
 
     {text, warnings}
+  end
+
+  # The client gives an Inspect.Error no stacktrace unless client stacktraces are on, and the short form
+  # that is printed without one has another indentation.
+  defp inspect_without_stacktrace(term, opts) do
+    text = Kernel.inspect(term, opts)
+
+    Regex.replace(
+      ~r/(#Inspect\.Error<\n)(.*?)\n\n  Stacktrace:\n\n.*?\n>/s,
+      text,
+      "\\1  \\2\n>"
+    )
   end
 
   # The call is put in a list, so that it isn't a tail call.
@@ -1667,6 +1680,106 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
 
     test "structs option, true, prints a range as a range" do
       assert Kernel.inspect([1..2], [structs: true] ++ @sorted_maps) == "[1..2]"
+    end
+
+    test "safe option, true, prints the error an implementation raises" do
+      term = %Module6{kind: :error, reason: %RuntimeError{message: "a\n\nb\n"}}
+
+      for opts <- [[], [safe: true], [safe: 1]] do
+        assert inspect_without_stacktrace([term, 1], opts ++ @sorted_maps) ==
+                 ~s'[#Inspect.Error<\n    got RuntimeError with message:\n\n      """\n      a\n\n      b\n      """\n\n  while inspecting:\n\n      %{\n        __struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6,\n        kind: :error,\n        nested: nil,\n        reason: %RuntimeError{message: "a\\n\\nb\\n"}\n      }\n>, 1]'
+      end
+    end
+
+    test "safe option, true, prints a reason that isn't an exception as one" do
+      term = %Module6{kind: :error, reason: :badarith}
+
+      assert inspect_without_stacktrace(term, [width: 200] ++ @sorted_maps) ==
+               ~s'#Inspect.Error<\n    got ArithmeticError with message:\n\n      """\n      bad argument in arithmetic expression\n      """\n\n  while inspecting:\n\n      %{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6, kind: :error, nested: nil, reason: :badarith}\n>'
+    end
+
+    test "safe option, true, prints a struct that raises inside another that raises as a map" do
+      reason = %RuntimeError{message: "a"}
+      term = %Module6{kind: :error, nested: %Module6{kind: :error, reason: 1}, reason: reason}
+
+      assert inspect_without_stacktrace(term, [width: 500] ++ @sorted_maps) ==
+               ~s'#Inspect.Error<\n    got RuntimeError with message:\n\n      """\n      a\n      """\n\n  while inspecting:\n\n      %{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6, kind: :error, nested: %{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6, kind: :error, nested: nil, reason: 1}, reason: %RuntimeError{message: "a"}}\n>'
+    end
+
+    test "safe option, true, prints the error raised inside a query" do
+      term = %Query{entity: MyApp.Task, take: 20}
+
+      # The limit hides the take field in the map
+      assert inspect_without_stacktrace(term, [base: :abc, limit: 3] ++ @sorted_maps) ==
+               ~s'#Inspect.Error<\n    got CaseClauseError with message:\n\n      """\n      no case clause matching:\n\n          :abc\n      """\n\n  while inspecting:\n\n      %{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, ...}\n>'
+    end
+
+    test "safe option, true, raises the error raised when the struct is printed as a map" do
+      assert_error CaseClauseError, "no case clause matching:\n\n    :abc\n", fn ->
+        Kernel.inspect(1..2, base: wrap_term(:abc))
+      end
+
+      assert Process.get(:inspect_trap) == nil
+    end
+
+    test "safe option, false, raises the error" do
+      term = %Module6{kind: :error, reason: %RuntimeError{message: "a"}}
+
+      for safe <- [false, nil] do
+        error =
+          assert_raise Inspect.Error, fn ->
+            Kernel.inspect([term], [safe: safe, width: 200] ++ @sorted_maps)
+          end
+
+        assert error == %Inspect.Error{
+                 exception_message: "a",
+                 exception_module: RuntimeError,
+                 inspected_struct:
+                   ~s'%{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6, kind: :error, nested: nil, reason: %RuntimeError{message: "a"}}',
+                 stacktrace: []
+               }
+      end
+    end
+
+    test "safe option, a throw and an exit pass through" do
+      for kind <- [:throw, :exit] do
+        term = %Module6{kind: kind, reason: :abc}
+
+        assert {^kind, :abc} =
+                 (try do
+                    Kernel.inspect([term])
+                  catch
+                    caught_kind, reason -> {caught_kind, reason}
+                  end)
+      end
+    end
+
+    test "safe option, the trap is deleted after a raise" do
+      term = %Module6{kind: :error, reason: %RuntimeError{message: "a"}}
+
+      Kernel.inspect(term)
+      assert Process.get(:inspect_trap) == nil
+
+      assert_raise Inspect.Error, fn -> Kernel.inspect(term, safe: false) end
+      assert Process.get(:inspect_trap) == nil
+    end
+
+    test "safe option, the trap is deleted after a throw" do
+      nested = %Module6{kind: :throw, reason: :abc}
+      term = %Module6{kind: :error, nested: nested, reason: %RuntimeError{message: "a"}}
+
+      assert catch_throw(Kernel.inspect(term)) == :abc
+      assert Process.get(:inspect_trap) == nil
+    end
+
+    test "safe option, a struct that raises is printed as a map when the trap is set" do
+      Process.put(:inspect_trap, true)
+      term = %Module6{kind: :error, reason: 1}
+
+      assert Kernel.inspect([term, 2], @sorted_maps) ==
+               "[%{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6, kind: :error, nested: nil, reason: 1}, 2]"
+
+      assert Process.get(:inspect_trap) == true
     end
 
     # The client's message has no arguments

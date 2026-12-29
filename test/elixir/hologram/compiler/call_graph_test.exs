@@ -9388,6 +9388,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert Enum.filter(result, &match?({_module, :inspect, 2}, &1)) == [
                {Inspect, :inspect, 2},
                {Inspect.Hologram.Component.NotComputed, :inspect, 2},
+               {Inspect.Inspect.Error, :inspect, 2},
                {Inspect.MapSet, :inspect, 2},
                {Inspect.Range, :inspect, 2}
              ]

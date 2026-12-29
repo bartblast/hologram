@@ -775,17 +775,44 @@ export function initComponentRegistryEntry(cid, module) {
   ComponentRegistry.putEntry(cid, entry);
 }
 
+// Stands in for the compiled Inspect.Error.exception/1.
+function buildInspectError(arguments_) {
+  const arg = (name) =>
+    Interpreter.accessKeywordListElement(arguments_, Type.atom(name));
+
+  const exception = arg("exception");
+  const message = Elixir_Exception["message/1"](exception);
+
+  return Type.struct("Inspect.Error", [
+    [Type.atom("__exception__"), Type.boolean(true)],
+    [
+      Type.atom("exception_message"),
+      Type.bitstring(Bitstring.toText(message).replace(/\n+$/, "")),
+    ],
+    [
+      Type.atom("exception_module"),
+      Type.mapGet(exception, Type.atom("__struct__")),
+    ],
+    [Type.atom("inspected_struct"), arg("inspected_struct")],
+    [Type.atom("stacktrace"), arg("stacktrace")],
+  ]);
+}
+
 // Defines the functions of Inspect and the implementations of the given types, and gives the types
 // their field names, as the compiled code of a build does. Returns a function that undoes it. The
 // implementations are JS functions by the type's module, with null for one the client doesn't have. A
-// type that isn't among them falls back to Inspect.Any. Ranges always have their names and their
-// implementation. The compiled implementations are compared with Elixir's in
+// type that isn't among them falls back to Inspect.Any. Ranges and Inspect.Error always have their names
+// and their implementation. The compiled implementations are compared with Elixir's in
 // test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
 export function defineInspectFixture({
   implementations = {},
   structFields = {},
 } = {}) {
-  const implementationsByType = {Range: inspectRange, ...implementations};
+  const implementationsByType = {
+    "Inspect.Error": inspectInspectError,
+    Range: inspectRange,
+    ...implementations,
+  };
 
   const implFor = (struct) => {
     const type = Type.capturedModuleName(
@@ -804,6 +831,7 @@ export function defineInspectFixture({
         Interpreter.moduleProxy(implFor(term))["inspect/2"](term, opts),
     },
     Elixir_Inspect_Any,
+    Elixir_Inspect_Error: {"exception/1": buildInspectError},
     Elixir_Inspect_Map: {
       ...Elixir_Inspect_Map,
       "inspect_as_struct/4": inspectAsStruct,
@@ -827,6 +855,13 @@ export function defineInspectFixture({
   ERTS.structFields = {};
 
   ERTS.registerStructFields({
+    "Inspect.Error": [
+      "__exception__",
+      "exception_message",
+      "exception_module",
+      "inspected_struct",
+      "stacktrace",
+    ],
     Range: ["first", "last", "step"],
     ...structFields,
   });
@@ -861,6 +896,23 @@ function inspectAsStruct(struct, name, infos, opts) {
   );
 
   return Type.tuple([doc, Type.tupleGet(result, 1)]);
+}
+
+// Stands in for the compiled Inspect.Inspect.Error.inspect/2 on an error without a stacktrace.
+function inspectInspectError(error) {
+  const field = (name) => Type.mapGet(error, Type.atom(name));
+
+  // Based on Inspect.Error.pad/2
+  const pad = (text, length) =>
+    text.replace(/^(?=.)/gm, " ".repeat(length)).trimEnd();
+
+  const messageText = pad(Bitstring.toText(field("exception_message")), 4);
+  const structText = pad(Bitstring.toText(field("inspected_struct")), 4);
+  const moduleText = Interpreter.inspect(field("exception_module"));
+
+  const text = `got ${moduleText} with message:\n\n    """\n${messageText}\n    """\n\nwhile inspecting:\n\n${structText}\n`;
+
+  return Type.bitstring(`#Inspect.Error<\n  ${pad(text, 2)}\n>`);
 }
 
 // Stands in for the compiled Inspect.Range.inspect/2.

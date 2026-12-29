@@ -4,6 +4,7 @@ import Bitstring from "./bitstring.mjs";
 import Config from "./config.mjs";
 import ErlangTermPrinter from "./erlang_term_printer.mjs";
 import ERTS from "./erts.mjs";
+import HologramBoxedError from "./errors/boxed_error.mjs";
 import InspectAlgebra from "./inspect_algebra.mjs";
 import Interpreter from "./interpreter.mjs";
 import NodeTable from "./erts/node_table.mjs";
@@ -35,6 +36,9 @@ const DOC_OPTION_NAMES = [
 // The name concat/2 of Inspect.Algebra has in errors where the Erlang compiler inlined it.
 const INLINED_CONCAT = "-inlined-concat/2-";
 
+// The process dictionary key that is set while a struct is printed for the text of an Inspect.Error.
+const INSPECT_TRAP = "inspect_trap";
+
 // The radix and the prefix of each value of the base option.
 const INTEGER_BASES = new Map([
   ["binary", {prefix: "0b", radix: 2}],
@@ -42,6 +46,16 @@ const INTEGER_BASES = new Map([
   ["hex", {prefix: "0x", radix: 16}],
   ["octal", {prefix: "0o", radix: 8}],
 ]);
+
+// The messages of the errors that the JS engines throw when the JS stack runs out, by the name of the
+// error: V8's and Safari's, which ends with a dot, and Firefox's.
+const STACK_OVERFLOW_MESSAGES = {
+  InternalError: ["too much recursion"],
+  RangeError: [
+    "Maximum call stack size exceeded",
+    "Maximum call stack size exceeded.",
+  ],
+};
 
 // The characters with a short escape sequence: null, the control characters that
 // have a letter escape, and the quote and backslash that would otherwise close
@@ -166,15 +180,12 @@ export default class Inspector {
   // pretty is.
   static inspect(term, opts, followsWidthAlways = false) {
     const options = Inspector.#parseOptions(opts, followsWidthAlways);
-    const result = Inspector.#termDoc(term, options);
 
-    if (Inspector.#isInvalidDoc(result)) {
-      Inspector.#raiseInvalidDoc("group", [result.doc, Type.atom("normal")]);
-    }
-
-    return InspectAlgebra.format(
-      InspectAlgebra.group(result.doc),
-      options.width,
+    return Inspector.#printWithinStack((isWithoutStructs) =>
+      Inspector.#termText(
+        term,
+        isWithoutStructs ? Inspector.#withoutStructs(options) : options,
+      ),
     );
   }
 
@@ -604,10 +615,63 @@ export default class Inspector {
     return limit <= 0 ? limit : limit - 1;
   }
 
+  static #defaultInspectFun() {
+    return Interpreter.buildFunctionCapture(
+      Type.alias("Inspect"),
+      Type.atom("inspect"),
+      2,
+    );
+  }
+
   // Spells a byte that isn't a part of a valid UTF-8 character, or a character below 0x100 that isn't
   // printable.
   static #escapeByte(byte) {
     return `\\x${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+
+  // Returns the document of an Inspect.Error for the error raised while the struct was printed, or
+  // raises it when the safe option is off. While its text is built, the trap makes the structs in the
+  // struct that can't be printed either print as maps.
+  // Based on Inspect.Algebra.to_doc_with_opts/2
+  // Deps: [Inspect.Error.exception/1]
+  static #errorDoc(error, struct, limit, options) {
+    const trapKey = Type.atom(INSPECT_TRAP);
+
+    try {
+      ERTS.processDictionary.put(trapKey, Type.boolean(true));
+
+      const opts = Inspector.#putLimit(limit, options);
+      const stacktrace = Interpreter.boxStacktrace(error);
+
+      const inspectError = Interpreter.applySync(
+        Type.alias("Inspect.Error"),
+        Type.atom("exception"),
+        Type.list([
+          Type.keywordList([
+            [
+              Type.atom("exception"),
+              // An error raised while another one's message is worked out may have no struct
+              error.struct ??
+                // eslint-disable-next-line hologram/no-term-field-access -- not a term
+                Interpreter.normalizeError(error.value, stacktrace),
+            ],
+            [Type.atom("stacktrace"), stacktrace],
+            [
+              Type.atom("inspected_struct"),
+              Type.bitstring(Inspector.#structTextAsMap(struct, opts)),
+            ],
+          ]),
+        ]),
+      );
+
+      if (Type.isFalsy(Interpreter.dotOperator(opts, Type.atom("safe")))) {
+        Interpreter.rawRaise(Type.atom("error"), inspectError, error);
+      }
+
+      return Inspector.#structDoc(inspectError, limit, options);
+    } finally {
+      ERTS.processDictionary.delete(trapKey);
+    }
   }
 
   // Whether a map that names a struct type has exactly the type's fields. A type the client doesn't
@@ -894,6 +958,19 @@ export default class Inspector {
     }
   }
 
+  // Whether a thrown value is the error of a JS engine for a JS stack that ran out. JS code can throw
+  // anything, and reading some values throws, like a revoked proxy, which would replace the thrown value.
+  static #isStackOverflow(error) {
+    try {
+      return (
+        Object.hasOwn(STACK_OVERFLOW_MESSAGES, error.name) &&
+        STACK_OVERFLOW_MESSAGES[error.name].includes(error.message)
+      );
+    } catch {
+      return false;
+    }
+  }
+
   static #isValidPrintableLimit(printableLimit) {
     return printableLimit !== null && printableLimit >= 0;
   }
@@ -1018,11 +1095,15 @@ export default class Inspector {
   static #mapDoc(term, limit, options) {
     if (Inspector.#isFormattedStruct(term, options)) {
       if (Inspector.#isPrintedAsQuery(term)) {
-        return Inspector.#queryDoc(term, limit, options);
+        return Inspector.#rescuedDoc(term, limit, options, () =>
+          Inspector.#buildDoc(Inspector.#queryDoc(term, limit, options)),
+        );
       }
 
       if (Inspector.#hasTypeFields(term) && Inspector.#isImplLoaded(term)) {
-        return Inspector.#structDoc(term, limit, options);
+        return Inspector.#rescuedDoc(term, limit, options, () =>
+          Inspector.#structDoc(term, limit, options),
+        );
       }
     }
 
@@ -1070,7 +1151,8 @@ export default class Inspector {
   // term printed as a whole. The generator yields each nested term with the limit and the options to
   // print it with, and gets back its document with what is left of the limit and the options for what
   // comes next. It returns the same for its term. A charlist and a struct printed by its
-  // implementation have generators too, which yield nothing.
+  // implementation have generators too, which yield nothing, unless the struct is printed as a map after
+  // an error.
   static #nestedDoc(term, limit, options) {
     switch (Type.typeOf(term)) {
       case "list":
@@ -1114,11 +1196,7 @@ export default class Inspector {
       char_lists: Type.atom("infer"),
       charlists: Type.atom("infer"),
       custom_options: Type.list(),
-      inspect_fun: Interpreter.buildFunctionCapture(
-        Type.alias("Inspect"),
-        Type.atom("inspect"),
-        2,
-      ),
+      inspect_fun: Inspector.#defaultInspectFun(),
       limit: Type.integer(Config.inspectLimit()),
       pretty: Type.boolean(false),
       printable_limit: Type.integer(DEFAULT_PRINTABLE_LIMIT),
@@ -1176,6 +1254,31 @@ export default class Inspector {
         ? Inspector.#keywordItemDoc
         : Inspector.#assocItemDoc,
     });
+  }
+
+  // Returns the text that the print function gives when it's called with false, or, when the JS stack
+  // runs out in that call, the one it gives with true, which must print nested structs as maps.
+  // The implementations of nested structs call each other, so structs nested deep enough run out of the
+  // stack, unlike on the server. Maps take no more of the stack for a deeper term. A call of inspect()
+  // made by an implementation does this for its own term, so an error whose message prints a deep term
+  // isn't lost.
+  static #printWithinStack(print) {
+    const frames = ERTS.callStack.frames();
+    const frameCount = frames.length;
+    const trap = ERTS.processDictionary.get(Type.atom(INSPECT_TRAP));
+
+    try {
+      return print(false);
+    } catch (error) {
+      if (!Inspector.#isStackOverflow(error)) throw error;
+
+      // The unwinding can run out of the stack too, which leaves the frames of the calls and the trap
+      // behind.
+      frames.length = Math.min(frames.length, frameCount);
+      Inspector.#restoreTrap(trap);
+
+      return print(true);
+    }
   }
 
   // Returns the boxed options with what is left of the limit. What was subtracted from a float limit is
@@ -1284,6 +1387,46 @@ export default class Inspector {
     );
   }
 
+  // Returns the generator that gives what printStruct returns for a struct, or, when that raises, the
+  // document of an Inspect.Error, or of the struct as a map when that happens inside the text of
+  // another Inspect.Error. A throw, an exit and a JS error pass through.
+  // Based on Inspect.Algebra.to_doc_with_opts/2
+  static *#rescuedDoc(struct, limit, options, printStruct) {
+    const previous = HologramBoxedError.deferring;
+    let error;
+
+    HologramBoxedError.deferring = true;
+
+    try {
+      return printStruct();
+    } catch (thrown) {
+      if (!HologramBoxedError.isError(thrown)) {
+        throw HologramBoxedError.settle(thrown, previous);
+      }
+
+      error = Interpreter.catchError(thrown);
+    } finally {
+      HologramBoxedError.deferring = previous;
+    }
+
+    const trap = ERTS.processDictionary.get(Type.atom(INSPECT_TRAP));
+
+    return trap !== undefined && Type.isTruthy(trap)
+      ? yield* Inspector.#plainMapDoc(struct, limit, options)
+      : Inspector.#errorDoc(error, struct, limit, options);
+  }
+
+  // Puts back the value the trap had before the current process went on to print a term.
+  static #restoreTrap(trap) {
+    const key = Type.atom(INSPECT_TRAP);
+
+    if (trap === undefined) {
+      ERTS.processDictionary.delete(key);
+    } else {
+      ERTS.processDictionary.put(key, trap);
+    }
+  }
+
   // The text of a binary that is valid UTF-8 and can't have more characters than the limit, null for
   // any other. Such a binary needs no counting.
   static #shortText(binary, limit) {
@@ -1336,8 +1479,7 @@ export default class Inspector {
   // document can't be treated as the printer's own ones: it isn't a document, or it's the empty one.
   // Based on Inspect.Algebra.to_doc_with_opts/2 and pack_opts/2
   // Deps: [Inspect.inspect/2]
-  // eslint-disable-next-line require-yield -- the generators are run by the same loop
-  static *#structDoc(term, limit, options) {
+  static #structDoc(term, limit, options) {
     const opts = Inspector.#putLimit(limit, options);
 
     const returned = Interpreter.applySync(
@@ -1361,6 +1503,34 @@ export default class Inspector {
     return {doc, limit: nextOptions.limit, options: nextOptions, isIrregular};
   }
 
+  // Returns the text of a struct printed as a map, without colors and with the default printing function.
+  // The width is followed also without pretty. A struct that holds structs nested too deep for the JS
+  // stack gets a text too, as otherwise the error the text is for would be lost.
+  static #structTextAsMap(struct, opts) {
+    const textOpts = Type.mapPut(
+      Type.mapPut(opts, Type.atom("syntax_colors"), Type.list()),
+      Type.atom("inspect_fun"),
+      Inspector.#defaultInspectFun(),
+    );
+
+    return Inspector.#printWithinStack((isWithoutStructs) => {
+      const options = Inspector.#unboxOptions(
+        isWithoutStructs
+          ? Type.mapPut(textOpts, Type.atom("structs"), Type.boolean(false))
+          : textOpts,
+      );
+
+      const {doc} = Inspector.#buildDoc(
+        Inspector.#plainMapDoc(struct, options.limit, options),
+      );
+
+      return InspectAlgebra.format(
+        doc,
+        Interpreter.dotOperator(opts, Type.atom("width")),
+      );
+    });
+  }
+
   // Returns the document of the term with what is left of the limit and the options for what comes
   // next.
   static #termDoc(term, options) {
@@ -1371,6 +1541,20 @@ export default class Inspector {
 
   static *#termItemDoc(term, limit, options) {
     return yield {term, limit, options};
+  }
+
+  // Returns the text of the term. The options are the ones #parseOptions() gives.
+  static #termText(term, options) {
+    const result = Inspector.#termDoc(term, options);
+
+    if (Inspector.#isInvalidDoc(result)) {
+      Inspector.#raiseInvalidDoc("group", [result.doc, Type.atom("normal")]);
+    }
+
+    return InspectAlgebra.format(
+      InspectAlgebra.group(result.doc),
+      options.width,
+    );
   }
 
   // Returns the options the documents are built with, from their terms by name. The limit is a JS
@@ -1429,5 +1613,12 @@ export default class Inspector {
     options.opts = opts;
 
     return options;
+  }
+
+  // Returns the options #parseOptions() gave, with the structs option off.
+  static #withoutStructs(options) {
+    const values = {...options.values, structs: Type.boolean(false)};
+
+    return {...options, opts: null, structs: values.structs, values};
   }
 }

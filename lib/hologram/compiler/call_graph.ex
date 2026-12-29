@@ -1200,6 +1200,7 @@ defmodule Hologram.Compiler.CallGraph do
       {Inspect.Algebra, :container_doc, 5},
       {Inspect.Algebra, :container_doc, 6},
       {Inspect.Algebra, :container_doc_with_opts, 5},
+      {Inspect.Error, :exception, 1},
       {Inspect.Map, :inspect_as_struct, 4},
       {MapSet, :__struct__, 0},
       {Range, :__struct__, 0},

@@ -22,6 +22,7 @@ import {
   defineInspectFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
+  raiseWithFrames,
   resetNodeTable,
   sinon,
   waitForEventLoop,
@@ -93,6 +94,8 @@ const MODULE_4 = "Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module4";
 
 const MODULE_5 = "Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module5";
 
+const MODULE_6 = "Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6";
+
 // The struct types of the inspect() tests, with JS versions of the implementations of the Elixir
 // consistency tests' fixtures. The one of Date gives only the text of the default calendar, and the one
 // of Hologram.Entity.Metadata only the text of an empty one.
@@ -132,6 +135,13 @@ const INSPECT_FIXTURE = {
         Type.mapPut(opts, Type.atom("base"), Type.atom("hex")),
       ]);
     },
+    [MODULE_6]: (term) => {
+      const [kind, reason] = ["kind", "reason"].map((name) =>
+        Type.mapGet(term, Type.atom(name)),
+      );
+
+      return Erlang["raise/3"](kind, reason, Type.list());
+    },
     "MyApp.NotLoaded": null,
   },
   structFields: {
@@ -163,6 +173,7 @@ const INSPECT_FIXTURE = {
     [MODULE_3]: ["b", "a"],
     [MODULE_4]: ["value"],
     [MODULE_5]: ["result"],
+    [MODULE_6]: ["kind", "nested", "reason"],
     "MyApp.NotLoaded": ["a"],
   },
 };
@@ -180,6 +191,14 @@ function module4Fixture(value = Type.nil()) {
 
 function module5Fixture(result) {
   return Type.struct(MODULE_5, [[Type.atom("result"), result]]);
+}
+
+function module6Fixture(kind, reason, nested = Type.nil()) {
+  return Type.struct(MODULE_6, [
+    [Type.atom("kind"), Type.atom(kind)],
+    [Type.atom("nested"), nested],
+    [Type.atom("reason"), reason],
+  ]);
 }
 
 // A boxed query struct of the MyApp.Task entity type, with the given fields in place of the defaults.
@@ -7796,7 +7815,8 @@ describe("Interpreter", () => {
               [Type.improperList([text("1"), text(" => ")]), foo],
             ],
             [map([[wrong, one]]), "concat/2", [foo, text(" => ")]],
-            [queryFixture({entity: wrong}), "concat/2", [text(": "), foo]],
+            // Raised when the query is printed as a map for the text of an Inspect.Error
+            [queryFixture({entity: wrong}), "concat/2", [text(" "), foo]],
           ]) {
             assertBoxedError(
               () => Interpreter.inspect(term),
@@ -9974,6 +9994,496 @@ describe("Interpreter", () => {
           inspectWithStructs(term, false),
           `%{__struct__: ${MODULE_4}, value: %{__struct__: ${MODULE_4}, value: 1}}`,
         );
+      });
+    });
+
+    describe("safe option", () => {
+      const trapKey = Type.atom("inspect_trap");
+
+      const runtimeError = (message) =>
+        Type.struct("RuntimeError", [
+          [Type.atom("__exception__"), Type.boolean(true)],
+          [Type.atom("message"), Type.bitstring(message)],
+        ]);
+
+      // The keys are sorted, as their order on the server depends on the VM
+      const inspectWith = (term, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList([
+            ...Object.entries(opts).map(([name, value]) => [
+              Type.atom(name),
+              value,
+            ]),
+            [
+              Type.atom("custom_options"),
+              Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+            ],
+          ]),
+        );
+
+      const catchThrown = (fun) => {
+        try {
+          fun();
+        } catch (error) {
+          return error;
+        }
+
+        return assert.fail("nothing was thrown");
+      };
+
+      const thrownValue = (error) =>
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        Interpreter.catchError(error).value;
+
+      const assertNoTrap = () =>
+        assert.isUndefined(ERTS.processDictionary.get(trapKey));
+
+      afterEach(() => ERTS.processDictionary.delete(trapKey));
+
+      it("true, prints the error an implementation raises", () => {
+        const term = Type.list([
+          module6Fixture("error", runtimeError("a\n\nb\n")),
+          Type.integer(1),
+        ]);
+
+        for (const opts of [
+          {},
+          {safe: Type.boolean(true)},
+          {safe: Type.integer(1)},
+        ]) {
+          assert.equal(
+            inspectWith(term, opts),
+            `[#Inspect.Error<\n    got RuntimeError with message:\n\n      """\n      a\n\n      b\n      """\n\n  while inspecting:\n\n      %{\n        __struct__: ${MODULE_6},\n        kind: :error,\n        nested: nil,\n        reason: %RuntimeError{message: "a\\n\\nb\\n"}\n      }\n>, 1]`,
+          );
+        }
+      });
+
+      it("true, prints a reason that isn't an exception as one", () => {
+        assert.equal(
+          inspectWith(module6Fixture("error", Type.atom("badarith")), {
+            width: Type.integer(200),
+          }),
+          `#Inspect.Error<\n    got ArithmeticError with message:\n\n      """\n      bad argument in arithmetic expression\n      """\n\n  while inspecting:\n\n      %{__struct__: ${MODULE_6}, kind: :error, nested: nil, reason: :badarith}\n>`,
+        );
+      });
+
+      it("true, prints a struct that raises inside another that raises as a map", () => {
+        const term = module6Fixture(
+          "error",
+          runtimeError("a"),
+          module6Fixture("error", Type.integer(1)),
+        );
+
+        assert.equal(
+          inspectWith(term, {width: Type.integer(500)}),
+          `#Inspect.Error<\n    got RuntimeError with message:\n\n      """\n      a\n      """\n\n  while inspecting:\n\n      %{__struct__: ${MODULE_6}, kind: :error, nested: %{__struct__: ${MODULE_6}, kind: :error, nested: nil, reason: 1}, reason: %RuntimeError{message: "a"}}\n>`,
+        );
+      });
+
+      it("true, prints the error raised inside a query", () => {
+        // The limit hides the take field in the map
+        assert.equal(
+          inspectWith(queryFixture({take: Type.integer(20)}), {
+            base: Type.atom("abc"),
+            limit: Type.integer(3),
+          }),
+          '#Inspect.Error<\n    got CaseClauseError with message:\n\n      """\n      no case clause matching:\n\n          :abc\n      """\n\n  while inspecting:\n\n      %{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, ...}\n>',
+        );
+      });
+
+      it("true, raises the error raised when the struct is printed as a map", () => {
+        const base = Type.atom("abc");
+
+        assertBoxedError(
+          () => inspectWith(Type.range(1, 2, 1), {base}),
+          "CaseClauseError",
+          buildCaseClauseErrorMsg(base),
+        );
+
+        assertNoTrap();
+      });
+
+      it("false, raises the error", () => {
+        const term = Type.list([module6Fixture("error", runtimeError("a"))]);
+
+        for (const safe of [Type.boolean(false), Type.nil()]) {
+          const error = catchThrown(() =>
+            inspectWith(term, {safe, width: Type.integer(200)}),
+          );
+
+          assert.instanceOf(error, HologramBoxedError);
+
+          assert.deepStrictEqual(
+            thrownValue(error),
+            Type.struct("Inspect.Error", [
+              [Type.atom("__exception__"), Type.boolean(true)],
+              [Type.atom("exception_message"), Type.bitstring("a")],
+              [Type.atom("exception_module"), Type.alias("RuntimeError")],
+              [
+                Type.atom("inspected_struct"),
+                Type.bitstring(
+                  `%{__struct__: ${MODULE_6}, kind: :error, nested: nil, reason: %RuntimeError{message: "a"}}`,
+                ),
+              ],
+              [Type.atom("stacktrace"), Type.list()],
+            ]),
+          );
+        }
+      });
+
+      it("a throw and an exit pass through", () => {
+        for (const kind of ["throw", "exit"]) {
+          const error = catchThrown(() =>
+            inspectWith(Type.list([module6Fixture(kind, Type.atom("abc"))])),
+          );
+
+          const caught = Interpreter.catchError(error);
+
+          assert.deepStrictEqual(caught.kind, Type.atom(kind));
+          assert.deepStrictEqual(thrownValue(error), Type.atom("abc"));
+        }
+      });
+
+      it("the trap is deleted after a raise", () => {
+        const term = module6Fixture("error", runtimeError("a"));
+
+        inspectWith(term);
+        assertNoTrap();
+
+        catchThrown(() => inspectWith(term, {safe: Type.boolean(false)}));
+        assertNoTrap();
+      });
+
+      it("the trap is deleted after a throw", () => {
+        const term = module6Fixture(
+          "error",
+          runtimeError("a"),
+          module6Fixture("throw", Type.atom("abc")),
+        );
+
+        const error = catchThrown(() => inspectWith(term));
+
+        assert.deepStrictEqual(thrownValue(error), Type.atom("abc"));
+
+        assertNoTrap();
+      });
+
+      it("a struct that raises is printed as a map when the trap is set", () => {
+        ERTS.processDictionary.put(trapKey, Type.boolean(true));
+
+        const term = Type.list([
+          module6Fixture("error", Type.integer(1)),
+          Type.integer(2),
+        ]);
+
+        assert.equal(
+          inspectWith(term),
+          `[%{__struct__: ${MODULE_6}, kind: :error, nested: nil, reason: 1}, 2]`,
+        );
+
+        assert.deepStrictEqual(
+          ERTS.processDictionary.get(trapKey),
+          Type.boolean(true),
+        );
+      });
+
+      // On the client only
+      it("the error keeps the stacktrace of the raise when client stacktraces are on", () => {
+        const error = raiseWithFrames(() =>
+          inspectWith(Type.range(1, 2, 1), {
+            base: Type.atom("abc"),
+            limit: Type.integer(0),
+            safe: Type.boolean(false),
+          }),
+        );
+
+        const inspectError = thrownValue(error);
+
+        const stacktrace = Type.listToArray(
+          Type.mapGet(inspectError, Type.atom("stacktrace")),
+        );
+
+        assert.isNotEmpty(stacktrace);
+
+        assert.deepStrictEqual(
+          Type.listToArray(Interpreter.boxStacktrace(error)),
+          stacktrace,
+        );
+      });
+    });
+
+    // On the client only: the server doesn't run out of the stack
+    describe("JS stack overflow", () => {
+      const opts = Type.keywordList([
+        [Type.atom("limit"), Type.atom("infinity")],
+      ]);
+
+      // Prints the term with the given implementation of the struct type.
+      const inspectWithImplementation = (
+        type,
+        implementation,
+        term,
+        options = opts,
+      ) => {
+        const moduleName = Interpreter.moduleJsName(`Elixir.Inspect.${type}`);
+
+        const stub = sinon
+          .stub(globalThis[moduleName], "inspect/2")
+          .callsFake(implementation);
+
+        try {
+          return Interpreter.inspect(term, options);
+        } finally {
+          stub.restore();
+        }
+      };
+
+      const inspectWithThrown = (buildThrown) =>
+        inspectWithImplementation(
+          MODULE_4,
+          () => {
+            throw buildThrown();
+          },
+          module4Fixture(Type.integer(1)),
+        );
+
+      // Prints a struct whose implementation raises or throws deeply nested structs.
+      const inspectWithDeepReason = (kind, options) =>
+        inspectWithImplementation(
+          MODULE_5,
+          () =>
+            Erlang["raise/3"](
+              Type.atom(kind),
+              nestedStructs(5_000),
+              Type.list(),
+            ),
+          module5Fixture(Type.integer(1)),
+          options,
+        );
+
+      // Prints a struct that holds the value and whose implementation raises.
+      const inspectWithRaising = (value, options) =>
+        inspectWithImplementation(
+          MODULE_5,
+          () =>
+            Erlang["raise/3"](
+              Type.atom("error"),
+              Type.atom("badarith"),
+              Type.list(),
+            ),
+          module5Fixture(value),
+          options,
+        );
+
+      const catchThrown = (fun) => {
+        try {
+          fun();
+        } catch (error) {
+          return Interpreter.catchError(error);
+        }
+
+        return assert.fail("nothing was thrown");
+      };
+
+      const nestedStructs = (depth) => {
+        let term = Type.integer(1);
+
+        for (let i = 0; i < depth; ++i) {
+          term = module4Fixture(term);
+        }
+
+        return term;
+      };
+
+      const nestedMapsText = (depth) =>
+        `%{__struct__: ${MODULE_4}, value: `.repeat(depth) +
+        "1" +
+        "}".repeat(depth);
+
+      const structAsMap = `%{__struct__: ${MODULE_4}, value: 1}`;
+
+      it("prints deeply nested structs as maps", () => {
+        assert.equal(
+          Interpreter.inspect(nestedStructs(5_000), opts),
+          nestedMapsText(5_000),
+        );
+
+        assert.equal(
+          Interpreter.inspect(nestedStructs(1), opts),
+          "#Module4<1>",
+        );
+      });
+
+      // Each call prints its own term as maps, so the depth where the maps start varies
+      it("prints the inner structs as maps when the implementations call inspect", () => {
+        const depth = 5_000;
+
+        const text = inspectWithImplementation(
+          MODULE_4,
+          (term) =>
+            Type.bitstring(
+              `#N<${Interpreter.inspect(Type.mapGet(term, Type.atom("value")), opts)}>`,
+            ),
+          nestedStructs(depth),
+        );
+
+        const structCount = text.split("#N<").length - 1;
+
+        assert.isAbove(structCount, 0);
+        assert.isBelow(structCount, depth);
+
+        // Not assert.equal(), whose message would hold both texts
+        assert.isTrue(
+          text ===
+            "#N<".repeat(structCount) +
+              nestedMapsText(depth - structCount) +
+              ">".repeat(structCount),
+        );
+      });
+
+      it("keeps an error with deeply nested structs, safe: true", () => {
+        const text = inspectWithDeepReason("error", opts);
+
+        assert.isTrue(
+          text.startsWith(
+            `#Inspect.Error<\n    got ErlangError with message:\n\n      """\n      Erlang error: %{__struct__: ${MODULE_4}, value: %{`,
+          ),
+        );
+
+        assert.isTrue(
+          text.endsWith(
+            `  while inspecting:\n\n      %{\n        __struct__: ${MODULE_5},\n        result: 1\n      }\n>`,
+          ),
+        );
+      });
+
+      it("keeps an error with deeply nested structs, safe: false", () => {
+        const options = Type.keywordList([
+          [Type.atom("safe"), Type.boolean(false)],
+        ]);
+
+        const caught = catchThrown(() =>
+          inspectWithDeepReason("error", options),
+        );
+
+        assert.deepStrictEqual(caught.kind, Type.atom("error"));
+
+        assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.mapGet(caught.value, Type.atom("__struct__")),
+          Type.alias("Inspect.Error"),
+        );
+      });
+
+      it("keeps the error of a struct that holds deeply nested structs, safe: true", () => {
+        // Without the width, the indentation makes a text of 75 million characters
+        const options = Type.keywordList([
+          [Type.atom("limit"), Type.atom("infinity")],
+          [Type.atom("width"), Type.atom("infinity")],
+        ]);
+
+        const text = inspectWithRaising(nestedStructs(5_000), options);
+
+        assert.isTrue(
+          text.startsWith(
+            '#Inspect.Error<\n    got ArithmeticError with message:\n\n      """\n      bad argument in arithmetic expression\n      """\n\n  while inspecting:\n\n      %{',
+          ),
+        );
+
+        // The nested structs are maps too
+        assert.equal(text.split(`__struct__: ${MODULE_4},`).length - 1, 5_000);
+        assert.notInclude(text, "#Module4<");
+      });
+
+      it("keeps the error of a struct that holds deeply nested structs, safe: false", () => {
+        const options = Type.keywordList([
+          [Type.atom("safe"), Type.boolean(false)],
+        ]);
+
+        const caught = catchThrown(() =>
+          inspectWithRaising(nestedStructs(5_000), options),
+        );
+
+        assert.deepStrictEqual(caught.kind, Type.atom("error"));
+
+        assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.mapGet(caught.value, Type.atom("exception_module")),
+          Type.alias("ArithmeticError"),
+        );
+      });
+
+      it("a throw of deeply nested structs passes through", () => {
+        const caught = catchThrown(() => inspectWithDeepReason("throw", opts));
+
+        assert.deepStrictEqual(caught.kind, Type.atom("throw"));
+
+        // The outermost struct of the chain
+        assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.mapGet(caught.value, Type.atom("__struct__")),
+          Type.alias(MODULE_4),
+        );
+      });
+
+      it("leaves no call stack frames and puts the trap back", () => {
+        const trapKey = Type.atom("inspect_trap");
+        const frameCount = CallStack.frames().length;
+
+        for (const trap of [undefined, Type.nil()]) {
+          if (trap !== undefined) ERTS.processDictionary.put(trapKey, trap);
+
+          try {
+            const text = inspectWithThrown(() => {
+              CallStack.push({});
+              ERTS.processDictionary.put(trapKey, Type.boolean(true));
+
+              return new RangeError("Maximum call stack size exceeded");
+            });
+
+            assert.equal(text, structAsMap);
+            assert.equal(CallStack.frames().length, frameCount);
+
+            assert.deepStrictEqual(ERTS.processDictionary.get(trapKey), trap);
+          } finally {
+            ERTS.processDictionary.delete(trapKey);
+          }
+        }
+      });
+
+      it("recognizes the errors of the JS engines", () => {
+        class InternalError extends Error {
+          name = "InternalError";
+        }
+
+        for (const buildThrown of [
+          () => new RangeError("Maximum call stack size exceeded"),
+          () => new RangeError("Maximum call stack size exceeded."),
+          () => new InternalError("too much recursion"),
+        ]) {
+          assert.equal(inspectWithThrown(buildThrown), structAsMap);
+        }
+      });
+
+      it("rethrows other JS errors", () => {
+        for (const thrown of [
+          new RangeError("Invalid array length"),
+          new Error("too much recursion"),
+          new TypeError("Maximum call stack size exceeded"),
+          null,
+        ]) {
+          let caught;
+
+          try {
+            inspectWithThrown(() => thrown);
+            assert.fail("nothing was thrown");
+          } catch (error) {
+            caught = error;
+          }
+
+          assert.strictEqual(caught, thrown);
+        }
       });
     });
 

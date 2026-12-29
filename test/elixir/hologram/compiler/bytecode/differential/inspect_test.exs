@@ -10,6 +10,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module6
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module7
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module8
+  alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6, as: RaisingModule
 
   @moduletag :tmp_dir
 
@@ -19,14 +20,18 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
     Date.Range,
     Inspect.Date.Range,
     Inspect.DateTime,
+    Inspect.Error,
+    Inspect.Inspect.Error,
     Inspect.Version,
     Module.concat(Inspect, Module5),
     Module.concat(Inspect, Module6),
     Module.concat(Inspect, Module7),
+    Module.concat(Inspect, RaisingModule),
     Module5,
     Module6,
     Module7,
     Module8,
+    RaisingModule,
     RuntimeError,
     Version
   ]
@@ -45,6 +50,10 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
   setup_all do
     # Kernel has to stay out of the other modules: compiled, it would replace the hand port of
     # inspect/2, and the tests would pass without checking it.
+    #
+    # The frames of an Inspect.Error are different on the BEAM and in JS, so without_frames/1 cuts them
+    # from its text and its struct. The first line of its text has another indentation without frames, so
+    # it's cut too. Erlang comments can't be in the source, as :merl.quote/1 keeps them.
     [
       caller:
         BytecodeRunner.compile_erlang(
@@ -52,15 +61,42 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
           -module(hologram_inspect_caller).
           -export([color_doc/3, impl/3, inspect/2, run/2, to_doc/2, to_doc_with_opts/2, twice/3]).
           color_doc(Doc, Key, Opts) -> 'Elixir.Inspect.Algebra':color_doc(Doc, Key, Opts).
-          impl(Impl, Term, Opts) -> Impl:inspect(Term, Opts).
-          inspect(Term, Opts) -> 'Elixir.Inspect':inspect(Term, Opts).
-          run(Term, Opts) -> 'Elixir.Kernel':inspect(Term, Opts).
-          to_doc(Term, Opts) -> 'Elixir.Inspect.Algebra':to_doc(Term, Opts).
-          to_doc_with_opts(Term, Opts) -> 'Elixir.Inspect.Algebra':to_doc_with_opts(Term, Opts).
+          impl(Impl, Term, Opts) -> without_frames(fun() -> Impl:inspect(Term, Opts) end).
+          inspect(Term, Opts) -> without_frames(fun() -> 'Elixir.Inspect':inspect(Term, Opts) end).
+          run(Term, Opts) -> without_frames(fun() -> 'Elixir.Kernel':inspect(Term, Opts) end).
+          to_doc(Term, Opts) -> without_frames(fun() -> 'Elixir.Inspect.Algebra':to_doc(Term, Opts) end).
+          to_doc_with_opts(Term, Opts) ->
+            without_frames(fun() -> 'Elixir.Inspect.Algebra':to_doc_with_opts(Term, Opts) end).
           twice(Term1, Term2, Opts) ->
             {Doc1, Opts1} = to_doc_with_opts(Term1, Opts),
             {Doc2, Opts2} = to_doc_with_opts(Term2, Opts1\#{base := hex}),
             {Doc1, Doc2, Opts2}.
+          without_frames(Fun) ->
+            try cut(Fun())
+            catch error:\#{'__struct__' := 'Elixir.Inspect.Error'} = Error ->
+              erlang:error(Error\#{stacktrace := []})
+            end.
+          cut(Text) when is_binary(Text) ->
+            Lines = binary:split(Text, <<"\\n">>, [global]),
+            iolist_to_binary(lists:join(<<"\\n">>, cut_lines(Lines)));
+          cut([Head | Tail]) -> [cut(Head) | cut(Tail)];
+          cut(Tuple) when is_tuple(Tuple) -> list_to_tuple(cut(tuple_to_list(Tuple)));
+          cut(Term) -> Term.
+          cut_lines([<<>>, <<"  Stacktrace:">> | Lines]) -> cut_lines(after_frames(Lines));
+          cut_lines([Line, Next | Lines]) ->
+            case binary:split(Line, <<"#Inspect.Error<">>, [global]) of
+              [_, _ | _] = Parts ->
+                case lists:last(Parts) of
+                  <<>> -> [Line, unindent(Next) | cut_lines(Lines)];
+                  _ -> [Line | cut_lines([Next | Lines])]
+                end;
+              _ -> [Line | cut_lines([Next | Lines])]
+            end;
+          cut_lines(Lines) -> Lines.
+          after_frames([<<">", _/binary>> | _] = Lines) -> Lines;
+          after_frames([_ | Lines]) -> after_frames(Lines).
+          unindent(<<" ", Line/binary>>) -> unindent(Line);
+          unindent(Line) -> Line.
           """,
           [:debug_info]
         ),
@@ -357,12 +393,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
       [base: :hex, charlists: :as_lists]
     ]
 
-    assert_inspects_like_beam(terms(), opts_list, context)
-
-    # On the BEAM an error inside a struct, here a range, is caught and printed as an Inspect.Error,
-    # which doesn't raise again when the limit hides the integers. The client doesn't do that yet.
+    # An error inside a struct, here a range, is printed as an Inspect.Error, unless it's raised again
+    # when the range is printed as a map, which the limit of 0 prevents.
     refused_opts_list = [[base: :abc, limit: 0], [base: :abc, limit: :abc]]
-    assert_inspects_like_beam(terms() -- ranges(), refused_opts_list, context)
+
+    assert_inspects_like_beam(terms(), opts_list ++ refused_opts_list, context)
 
     assert_inspects_like_beam(big_terms(), [[base: :hex] ++ @more_than_100_items], context)
   end
@@ -480,20 +515,58 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
   test "regexes", context do
     opts_list = [[], [base: :hex, limit: 1], [printable_limit: 1], [pretty: true, width: 10]]
 
-    # Printed by the implementation, the second one raises again on the client, where the struct is printed
-    # for the error's text. On the BEAM that is caught, which the client doesn't do yet.
+    # The implementation refuses both.
     others = [
       struct!(Regex, opts: [:caseless], source: :a),
       struct!(Regex, opts: :a, source: "a")
     ]
 
     assert_inspects_like_beam([regexes() | regexes()], opts_list, context)
-    assert_inspects_like_beam(others, [[structs: false]], context)
+    assert_inspects_like_beam(others, [[structs: false] | opts_list], context)
 
     calls =
-      for regex <- [hd(others) | regexes()], opts <- impl_opts(), do: [Inspect.Regex, regex, opts]
+      for regex <- others ++ regexes(), opts <- impl_opts(), do: [Inspect.Regex, regex, opts]
 
     assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
+  end
+
+  test "implementations that raise, throw or exit", context do
+    raising =
+      for {kind, reason} <- [
+            error: %RuntimeError{message: "a\n\nb\n"},
+            error: %RuntimeError{message: ""},
+            error: %ArgumentError{message: "é"},
+            error: :badarith,
+            error: {:abc, 255},
+            throw: :abc,
+            exit: :abc
+          ],
+          do: %RaisingModule{kind: kind, reason: reason}
+
+    nested =
+      for struct_1 <- raising, struct_2 <- raising do
+        [%{struct_1 | nested: [struct_2, 255]}, 1, 2]
+      end
+
+    opts_list = [
+      [],
+      [base: :hex, limit: 5],
+      [limit: 0],
+      [pretty: true, width: 10],
+      [safe: false],
+      [safe: nil],
+      [safe: 1],
+      [structs: false]
+    ]
+
+    assert_inspects_like_beam(raising ++ nested, opts_list, context)
+
+    calls = for struct <- raising, opts <- impl_opts(), do: [struct, opts]
+
+    assert_calls_run_like_beam(
+      %{{:inspect, 2} => calls, {:to_doc, 2} => calls, {:to_doc_with_opts, 2} => calls},
+      context
+    )
   end
 
   # Without terms that aren't structs, which Elixir 1.20 takes for native records.
