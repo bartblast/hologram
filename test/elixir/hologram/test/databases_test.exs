@@ -72,6 +72,8 @@ defmodule Hologram.Test.DatabasesTest do
     count
   end
 
+  # Without Postgrex's timeout, since a DROP DATABASE can take longer on a busy server. ExUnit's own
+  # still bounds the cleanup.
   defp drop_copies(scratch_opts) do
     {:ok, maintenance} =
       scratch_opts
@@ -82,7 +84,8 @@ defmodule Hologram.Test.DatabasesTest do
       Postgrex.query!(
         maintenance,
         "DROP DATABASE IF EXISTS #{Mapper.quote_identifier(copy)} WITH (FORCE)",
-        []
+        [],
+        timeout: :infinity
       )
     end
 
