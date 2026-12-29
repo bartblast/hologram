@@ -6,7 +6,21 @@ defmodule Hologram.Compiler.Bytecode.Differential.DateTimeTest do
 
   @moduletag :tmp_dir
 
-  test "DateTime", %{tmp_dir: tmp_dir} do
+  setup_all do
+    # Application has the function that reads the default time zone database, and Inspect.DateTime
+    # prints the times in the texts of the errors. Module5 is a time zone database that knows only
+    # "Europe/Warsaw".
+    other_modules = [
+      Application,
+      Calendar.UTCOnlyTimeZoneDatabase,
+      Module5,
+      Inspect.DateTime | elixir_modules(DateTime)
+    ]
+
+    [prepared_other_modules: prepare_other_modules(other_modules)]
+  end
+
+  test "DateTime", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do
     # Without the functions that read the clock, and module_info.
     only =
       DateTime.module_info(:exports) --
@@ -22,16 +36,6 @@ defmodule Hologram.Compiler.Bytecode.Differential.DateTimeTest do
           module_info: 1
         ]
 
-    # Application has the function that reads the default time zone database, and Inspect.DateTime
-    # prints the times in the texts of the errors. Module5 is a time zone database that knows only
-    # "Europe/Warsaw".
-    other_modules = [
-      Application,
-      Calendar.UTCOnlyTimeZoneDatabase,
-      Module5,
-      Inspect.DateTime | elixir_modules(DateTime)
-    ]
-
     # The seed is one that generates neither of two kinds of calls. A huge number of seconds takes
     # about a second on the BEAM of Elixir 1.19 and over 20 on the client. And a number in :native
     # units can be a valid time on the client but not on Windows, where these units are longer.
@@ -39,7 +43,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.DateTimeTest do
       assert_module_runs_like_beam(DateTime, tmp_dir,
         args: time_zone_args(),
         only: only,
-        other_modules: other_modules,
+        prepared_other_modules: prepared_other_modules,
         seed: 47
       )
 

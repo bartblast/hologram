@@ -21,7 +21,25 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
 
   @moduletag :tmp_dir
 
-  test "String", %{tmp_dir: tmp_dir} do
+  # What the calls of the ports tests reach. Compiling all of elixir_modules/1 in a test is slow on
+  # CI.
+  @ports_modules [
+    :erlang,
+    :lists,
+    :unicode,
+    :unicode_util,
+    Enum,
+    Keyword,
+    Regex,
+    String,
+    String.Chars.BitString
+  ]
+
+  setup_all do
+    [prepared_other_modules: prepare_other_modules(elixir_modules(String))]
+  end
+
+  test "String", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do
     # What to_existing_atom/1 returns for a generated name depends on the atoms made before, which in
     # this VM are also those of the other tests. The consistency tests of :erlang cover it.
     only = String.module_info(:exports) -- [to_existing_atom: 1, module_info: 0, module_info: 1]
@@ -32,7 +50,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
         {:valid?, 1} => [[<<1::4>>]]
       },
       only: only,
-      other_modules: elixir_modules(String)
+      prepared_other_modules: prepared_other_modules
     )
   end
 
@@ -145,7 +163,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
     ]
 
     assert_runs_like_beam(source, calls, tmp_dir,
-      other_modules: object_codes(elixir_modules(:string_test_ports)),
+      other_modules: object_codes(@ports_modules),
       ported: CallGraph.manually_ported_elixir_mfas(),
       setup_js: ported_functions_js()
     )
@@ -202,7 +220,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
 
     assert run_js(binary, js_calls, tmp_dir,
              copy_mfas: waiting_copies(binary, :string_test_waiting_ports, calls, tmp_dir),
-             other_modules: object_codes(elixir_modules(:string_test_waiting_ports)),
+             other_modules: object_codes(@ports_modules),
              ported: CallGraph.manually_ported_elixir_mfas(),
              setup_js: ported_functions_js()
            ) == expected
@@ -228,7 +246,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
     File.write!(beam_path, binary)
 
     infos =
-      for listed_module <- [module | elixir_modules(module)],
+      for listed_module <- [module | @ports_modules],
           into: %{},
           do:
             {listed_module,

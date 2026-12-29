@@ -714,6 +714,9 @@ defmodule Hologram.Test.Differential do
   functions `compilable/2` skips, for the `:prepared_other_modules` option of several `run_module/3`
   runs. The result holds no BEAM files, so it's cheap to pass through the test context.
 
+  Call it in `setup_all`, which has no timeout: a test that prepares the modules itself can run past
+  ExUnit's timeout on a slow machine.
+
   ## Options
 
     * `:families` - the instruction families to compile with, the same as the runs' (default: the
