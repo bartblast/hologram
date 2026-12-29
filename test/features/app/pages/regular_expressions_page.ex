@@ -33,6 +33,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="initial state regex" $click="initial state regex"> initial state regex </button>
       <button id="inline case changes" $click="inline case changes"> inline case changes </button>
       <button id="long texts" $click="long texts"> long texts </button>
+      <button id="lookbehind with an offset" $click="lookbehind with an offset"> lookbehind with an offset </button>
       <button id="match operator" $click="match operator"> match operator </button>
       <button id="named captures" $click="named captures"> named captures </button>
       <button id="nested groups far over limit" $click="nested groups far over limit"> nested groups far over limit </button>
@@ -219,6 +220,27 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       Regex.run(brackets_regex, String.duplicate("(", 1_000) <> String.duplicate(")", 1_000),
         return: :index
       )
+    ]
+
+    put_state(component, :result, result)
+  end
+
+  # The page's compiler parses the literals, the client parses the pattern made at runtime.
+  def action(:"lookbehind with an offset", _params, component) do
+    nested_lookbehind_subject = wrap_term("abcd")
+    word_boundary_subject = wrap_term("acd")
+    invalid_start_subject = wrap_term(<<255, ?b>>)
+
+    runtime_nested_lookbehind =
+      "(?<=(?<=ab)c)d"
+      |> wrap_term()
+      |> Regex.compile!([:unicode])
+
+    result = [
+      Regex.run(~r/(?<=(?<=ab)c)d/u, nested_lookbehind_subject, offset: 3, return: :index),
+      Regex.run(runtime_nested_lookbehind, nested_lookbehind_subject, offset: 3, return: :index),
+      Regex.run(~r/(?<=\bc)d/u, word_boundary_subject, offset: 2, return: :index),
+      Regex.run(~r/b/u, invalid_start_subject, offset: 1, return: :index)
     ]
 
     put_state(component, :result, result)
