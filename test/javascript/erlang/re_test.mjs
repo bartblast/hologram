@@ -3639,6 +3639,63 @@ describe("Erlang_Re", () => {
       }
     });
 
+    it("\\X counts flag halves only as far before the offset as the longest lookbehind goes back in unicode mode", () => {
+      for (const [subject, pattern, offset, expected] of [
+        ["🇦🇧🇨🇩", "\\X", 4, [[4, 8]]],
+        ["🇦🇧🇨🇩", "\\X", 8, [[8, 8]]],
+        ["🇦🇧🇨🇩", "\\X|\\b", 4, [[4, 4]]],
+        ["🇦🇧🇨🇩", "(?<=..)\\X", 8, [[8, 8]]],
+        ["🇦🇧🇨🇩", "..\\X", 4, [[4, 12]]],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+          offsetOption(offset),
+        ]);
+
+        assertMatchResult(result, expected);
+      }
+
+      for (const [subject, pattern, offset, expected] of [
+        ["🇦🇧🇨🇩", "\\X", 4, [[[4, 8]], [[12, 4]]]],
+        ["🇦🇧🇨🇩", "\\X|\\bz", 8, [[[8, 4]], [[12, 4]]]],
+        ["🇦🇧🇨🇩", "\\X", 0, [[[0, 8]], [[8, 8]]]],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("global"),
+          Type.atom("unicode"),
+          offsetOption(offset),
+        ]);
+
+        assertGlobalMatchResult(result, expected);
+      }
+    });
+
+    it("\\X reads on from a position inside a cluster", () => {
+      for (const [subject, pattern, offset, expected] of [
+        ["👩\u200d🔬", "\\X", 4, [[4, 3]]],
+        ["👩\u200d🔬", "^\\X", 0, [[0, 11]]],
+        ["👩\u200d🔬", "^.\\X", 0, [[0, 7]]],
+        ["👩\u200d🔬", "^..\\X", 0, [[0, 11]]],
+        ["👩\u200d🔬", "(?<=.)\\X", 4, [[4, 3]]],
+        ["👩\u200d🔬", "\\X|\\bz", 4, [[4, 3]]],
+        ["👩🏽\u200d🔬", "^.\\X", 0, [[0, 11]]],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+          offsetOption(offset),
+        ]);
+
+        assertMatchResult(result, expected);
+      }
+
+      const result = run(Type.bitstring("👩\u200d🔬"), Type.bitstring(".\\X"), [
+        Type.atom("global"),
+        Type.atom("unicode"),
+      ]);
+
+      assertGlobalMatchResult(result, [[[0, 7]]]);
+    });
+
     it("offset counts bytes in unicode mode", () => {
       const result = run(Type.bitstring("éb"), Type.bitstring("b"), [
         Type.atom("unicode"),

@@ -2525,6 +2525,60 @@ describe("RegexInterpreter", () => {
       it("does not match at the subject end", () => {
         assert.isNull(match("a\\X", "a"));
       });
+
+      it("counts the flag halves before the position", () => {
+        const opts = {startPosition: 2, unicode: true};
+
+        assert.deepEqual(match("\\X", "🇦🇧🇨🇩", opts), {start: 2, end: 4});
+      });
+
+      it("counts the flag halves only back to the check start", () => {
+        const opts = {checkStart: 2, startPosition: 2, unicode: true};
+
+        assert.deepEqual(match("\\X", "🇦🇧🇨🇩", opts), {start: 2, end: 6});
+
+        assert.deepEqual(match("\\X", "🇦🇧🇨🇩", {...opts, startPosition: 4}), {
+          start: 4,
+          end: 6,
+        });
+      });
+
+      it("keeps the clusters after a check start out of the subject cache", () => {
+        const subjectCache = {graphemeSegments: null};
+        const opts = {startPosition: 2, subjectCache, unicode: true};
+
+        assert.deepEqual(match("\\X", "🇦🇧🇨🇩", opts), {start: 2, end: 4});
+
+        assert.deepEqual(match("\\X", "🇦🇧🇨🇩", {...opts, checkStart: 2}), {
+          start: 2,
+          end: 6,
+        });
+
+        assert.deepEqual(match("\\X", "🇦🇧🇨🇩", opts), {start: 2, end: 4});
+      });
+
+      it("reads on from a position inside a cluster", () => {
+        const unicode = {unicode: true};
+
+        assert.deepEqual(match("^.\\X", "👩\u200d🔬", unicode), {
+          start: 0,
+          end: 3,
+        });
+
+        assert.deepEqual(match("^..\\X", "👩\u200d🔬", unicode), {
+          start: 0,
+          end: 5,
+        });
+      });
+
+      it("reads a long rest of a cluster to its end", () => {
+        const subject = "e" + "\u0301".repeat(100) + "a";
+
+        assert.deepEqual(match("^.\\X", subject, {unicode: true}), {
+          start: 0,
+          end: 101,
+        });
+      });
     });
 
     describe("groups and options", () => {

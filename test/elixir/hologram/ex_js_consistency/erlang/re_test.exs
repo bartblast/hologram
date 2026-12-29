@@ -1568,6 +1568,45 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       end
     end
 
+    test "\\X counts flag halves only as far before the offset as the longest lookbehind goes back in unicode mode" do
+      for {subject, pattern, offset, expected} <- [
+            {"🇦🇧🇨🇩", "\\X", 4, [{4, 8}]},
+            {"🇦🇧🇨🇩", "\\X", 8, [{8, 8}]},
+            {"🇦🇧🇨🇩", "\\X|\\b", 4, [{4, 4}]},
+            {"🇦🇧🇨🇩", "(?<=..)\\X", 8, [{8, 8}]},
+            {"🇦🇧🇨🇩", "..\\X", 4, [{4, 12}]}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:unicode, {:offset, offset}])} ==
+                 {pattern, {:match, expected}}
+      end
+
+      for {subject, pattern, offset, expected} <- [
+            {"🇦🇧🇨🇩", "\\X", 4, [[{4, 8}], [{12, 4}]]},
+            {"🇦🇧🇨🇩", "\\X|\\bz", 8, [[{8, 4}], [{12, 4}]]},
+            {"🇦🇧🇨🇩", "\\X", 0, [[{0, 8}], [{8, 8}]]}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:global, :unicode, {:offset, offset}])} ==
+                 {pattern, {:match, expected}}
+      end
+    end
+
+    test "\\X reads on from a position inside a cluster" do
+      for {subject, pattern, offset, expected} <- [
+            {"👩\u200D🔬", "\\X", 4, [{4, 3}]},
+            {"👩\u200D🔬", "^\\X", 0, [{0, 11}]},
+            {"👩\u200D🔬", "^.\\X", 0, [{0, 7}]},
+            {"👩\u200D🔬", "^..\\X", 0, [{0, 11}]},
+            {"👩\u200D🔬", "(?<=.)\\X", 4, [{4, 3}]},
+            {"👩\u200D🔬", "\\X|\\bz", 4, [{4, 3}]},
+            {"👩🏽\u200D🔬", "^.\\X", 0, [{0, 11}]}
+          ] do
+        assert {pattern, :re.run(subject, pattern, [:unicode, {:offset, offset}])} ==
+                 {pattern, {:match, expected}}
+      end
+
+      assert :re.run("👩\u200D🔬", ".\\X", [:global, :unicode]) == {:match, [[{0, 7}]]}
+    end
+
     test "offset counts bytes in unicode mode" do
       assert :re.run("éb", "b", [:unicode, {:offset, 2}]) == {:match, [{2, 1}]}
     end

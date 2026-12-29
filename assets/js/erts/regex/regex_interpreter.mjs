@@ -98,6 +98,9 @@ class SkipSignal extends VerbSignal {}
 
 class ThenSignal extends VerbSignal {}
 
+// The Regional Indicators, two of which make a flag
+const isFlagHalf = (codePoint) => codePoint >= 0x1f1e6 && codePoint <= 0x1f1ff;
+
 const isThen = (signal) => signal instanceof ThenSignal;
 
 export default class RegexInterpreter {
@@ -224,13 +227,14 @@ export default class RegexInterpreter {
   // (everywhere or at the start position only) during backtracking, so a
   // longer match at the same position can still be found.
   //
-  // opts.checkStart is the position that lookbehinds, \b and \B can't look back
+  // opts.checkStart is the position that lookbehinds, \b, \B and \X can't look back
   // past, 0 when not given, see RegexEngine.checkStart(). ^ and \A still go by the
   // subject's real start.
   //
   // opts.subjectCache holds data derived from the subject alone, so calls on
   // the same subject can share it instead of each deriving it again. It is
-  // {graphemeSegments: null} to start, filled in when first needed.
+  // {graphemeSegments: null} to start, filled in when first needed. A match with
+  // a check start doesn't use it, as its segments begin there.
   //
   // opts.groupMap, opts.patternData and opts.startOptionSettings hold data
   // derived from the pattern alone, built here when not given, so a caller
@@ -260,6 +264,7 @@ export default class RegexInterpreter {
     const patternData = opts.patternData ?? $.buildPatternData(ast, opts);
     const settings = opts.startOptionSettings ?? startOptionSettings(ast);
     const startPosition = opts.startPosition ?? 0;
+    const checkStart = opts.checkStart ?? 0;
 
     const maxStartPosition = Math.min(
       subject.length,
@@ -316,7 +321,7 @@ export default class RegexInterpreter {
       assertion: null,
       bsrAnycrlf: (settings.bsr_anycrlf ?? opts.bsr_anycrlf) === true,
       caseless: opts.caseless === true,
-      checkStart: opts.checkStart ?? 0,
+      checkStart: checkStart,
       dollarEndonly: opts.dollar_endonly === true,
       dotall: opts.dotall === true,
       groupNames: groupMap.names,
@@ -337,7 +342,10 @@ export default class RegexInterpreter {
       shared: shared,
       startOffset: startPosition,
       subject: subject,
-      subjectCache: opts.subjectCache ?? {graphemeSegments: null},
+      subjectCache:
+        checkStart === 0 && opts.subjectCache
+          ? opts.subjectCache
+          : {graphemeSegments: null},
       subroutines: patternData.subroutines,
       ucp: opts.ucp === true || settings.ucp === true,
       ungreedy: opts.ungreedy === true,
@@ -618,9 +626,22 @@ export default class RegexInterpreter {
       case "graphemeCluster": {
         if (isTorn(position)) return $.#tornClusterEnd(subject, position);
 
-        const segment = $.#graphemeSegments(state).containing(position);
+        const {checkStart} = state;
 
-        return segment.index + segment.segment.length;
+        const segment = $.#graphemeSegments(state).containing(
+          position - checkStart,
+        );
+
+        const segmentStart = checkStart + segment.index;
+
+        // Inside a cluster PCRE2 reads on from the position, without looking at what's
+        // before it: after the woman in a woman scientist emoji \X matches only the
+        // joiner. Only for a flag half it counts the halves before it.
+        if (segmentStart !== position && !isFlagHalf(codePoint)) {
+          return $.#clusterEnd(subject, position);
+        }
+
+        return segmentStart + segment.segment.length;
       }
 
       case "literal":
@@ -807,6 +828,26 @@ export default class RegexInterpreter {
     return true;
   }
 
+  // Returns the end of the extended grapheme cluster that starts at the position,
+  // or with the given character put in front of the text there.
+  static #clusterEnd(subject, position, firstChar = "") {
+    // Only the start of the rest is read, since a global run can come here for
+    // each character. The last two units can be cut from what follows them.
+    for (let length = 32; ; length *= 2) {
+      const text = firstChar + subject.slice(position, position + length);
+
+      const clusterLength = ERTS.graphemeSegmenter.segment(text).containing(0)
+        .segment.length;
+
+      if (
+        clusterLength < text.length - 2 ||
+        position + length >= subject.length
+      ) {
+        return position + clusterLength - firstChar.length;
+      }
+    }
+  }
+
   // Caseless equality follows Unicode simple case folding, which matches
   // both the PCRE2 caseless sets and the native JS /iu path, for literals
   // and backreferences alike.
@@ -952,12 +993,12 @@ export default class RegexInterpreter {
     );
   }
 
-  // Returns the grapheme segments of the subject, kept per subject, since
-  // finding the segment at a position in a fresh split walks the subject from
-  // the start.
+  // Returns the grapheme segments of the subject from the check start on, kept per
+  // subject, since finding the segment at a position in a fresh split walks the
+  // subject from the start.
   static #graphemeSegments(state) {
     state.subjectCache.graphemeSegments ??= ERTS.graphemeSegmenter.segment(
-      state.subject,
+      state.subject.slice(state.checkStart),
     );
 
     return state.subjectCache.graphemeSegments;
@@ -2487,20 +2528,9 @@ export default class RegexInterpreter {
     // The next byte's value never extends a cluster
     if (isTorn(end)) return end;
 
-    // Only the start of the rest is read, since a global run can come here for
-    // each character. The last two units can be cut from what follows them.
-    for (let length = 32; ; length *= 2) {
-      const text =
-        String.fromCharCode(byteAt(subject, position)) +
-        subject.slice(end, end + length);
+    const char = String.fromCharCode(byteAt(subject, position));
 
-      const clusterLength = ERTS.graphemeSegmenter.segment(text).containing(0)
-        .segment.length;
-
-      if (clusterLength < text.length - 2 || end + length >= subject.length) {
-        return end + clusterLength - 1;
-      }
-    }
+    return $.#clusterEnd(subject, end, char);
   }
 
   static #unicodePropertyMatches(name, codePoint, caseless) {

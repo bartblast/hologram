@@ -129,8 +129,8 @@ export default class RegexEngine {
   // and then takes the text to begin there. It goes back by the longest lookbehind of the
   // pattern and doesn't add up nested ones. So (?<=(?<=ab)c)d doesn't match "abcd" from 3:
   // the longest lookbehind has 2 characters, so the text begins at 1, and (?<=ab) at 2
-  // would have to go back to 0. Lookbehinds, \b and \B are affected, while ^ and \A go by
-  // the subject's real start.
+  // would have to go back to 0. Lookbehinds, \b, \B and \X, which counts the flag halves
+  // before it, are affected, while ^ and \A go by the subject's real start.
   static checkStart(compiled, subject, startPosition) {
     const {maxLookbehind} = $.#patternData(compiled);
     let position = startPosition;
