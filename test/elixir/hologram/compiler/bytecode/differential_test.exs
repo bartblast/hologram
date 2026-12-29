@@ -2132,7 +2132,34 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           do: ["abcabc", "b", replacement, options]
         )
 
-    %{{:replace, 3} => replace_3, {:replace, 4} => replace_4}
+    ranges = [
+      {0, 0},
+      {0, 3},
+      {1, 2},
+      {3, -2},
+      {3, 0},
+      {0, 4},
+      {4, 0},
+      {-1, 1},
+      {0, -1},
+      {0, :abc}
+    ]
+
+    bin_to_list_2 =
+      for subject <- ["abc", <<0, 255, 128>>, :abc, <<5::3>>],
+          range <- [:abc | ranges],
+          do: [subject, range]
+
+    bin_to_list_3 =
+      for [subject, {position, length}] <- bin_to_list_2, do: [subject, position, length]
+
+    %{
+      {:bin_to_list, 1} => Enum.map(["", "abc", <<0, 255, 128>>, "全息图", :abc, <<5::3>>], &[&1]),
+      {:bin_to_list, 2} => bin_to_list_2,
+      {:bin_to_list, 3} => bin_to_list_3,
+      {:replace, 3} => replace_3,
+      {:replace, 4} => replace_4
+    }
   end
 
   # Drawn binaries and lists are almost never numbers in the drawn base, drawn time units are rarely
