@@ -15702,6 +15702,14 @@ defmodule Hologram.CompilerTest do
       allow :read
     end
 
+    defmodule ShorthandFormatEntity do
+      use Hologram.Entity
+
+      attribute :name, :string, format: ~r/^\w+$/u
+
+      allow :read
+    end
+
     # Compiles the given Elixir code, or the given Erlang forms, and loads the modules from BEAM files,
     # since the literals are read from those. Returns the pattern makers with the given functions.
     defp load_makers(code, makers, tmp_dir) do
@@ -15724,6 +15732,19 @@ defmodule Hologram.CompilerTest do
       end
 
       %{regex_compiler: MapSet.new(), regex_engine: MapSet.new(makers)}
+    end
+
+    # Returns the properties listed for a module with only the given regex, written as Elixir code.
+    defp list_literal_properties(literal, tmp_dir) do
+      code = """
+      defmodule Hologram.CompilerTest.PropertyLiteral do
+        def made, do: #{literal}
+      end
+      """
+
+      code
+      |> load_makers([{Hologram.CompilerTest.PropertyLiteral, :made, 0}], tmp_dir)
+      |> list_used_regex_properties([])
     end
 
     defp compile_makers(code) when is_binary(code) do
@@ -15874,6 +15895,77 @@ defmodule Hologram.CompilerTest do
 
       assert list_used_regex_properties(pattern_makers, [Entity1, Entity47, PropertyFormatEntity]) ==
                ["Nd"]
+    end
+
+    test "gives what each shorthand needs with ucp, inside and outside a class", %{
+      tmp_dir: tmp_dir
+    } do
+      word_names = ["L", "Mn", "N", "Pc"]
+
+      for {letter, names} <- [
+            {"d", ["Nd"]},
+            {"D", ["Nd"]},
+            {"s", ["space"]},
+            {"S", ["space"]},
+            {"w", word_names},
+            {"W", word_names}
+          ],
+          source <- ["\\#{letter}", "[a\\#{letter}]", "(b|\\#{letter}+)?"] do
+        assert {source, list_literal_properties("~r/#{source}/u", tmp_dir)} == {source, names}
+      end
+    end
+
+    test "gives what word boundaries need with ucp", %{tmp_dir: tmp_dir} do
+      assert list_literal_properties(~S"~r/\ba/u", tmp_dir) == ["L", "Mn", "N", "Pc"]
+      assert list_literal_properties(~S"~r/\Ba/u", tmp_dir) == ["L", "Mn", "N", "Pc"]
+    end
+
+    # The names have to match the client's UCP_POSIX_SETS. Lu and Ll need LC too.
+    test "gives what each POSIX class needs with ucp", %{tmp_dir: tmp_dir} do
+      for {class, names} <- [
+            {"alnum", ["L", "N"]},
+            {"alpha", ["L"]},
+            {"ascii", []},
+            {"blank", []},
+            {"cntrl", ["Cc"]},
+            {"digit", ["Nd"]},
+            {"graph", ["Cc", "Cn", "Co", "Cs", "Z"]},
+            {"lower", ["LC", "Ll"]},
+            {"print", ["Cc", "Cn", "Co", "Cs", "Zl", "Zp"]},
+            {"punct", ["P"]},
+            {"space", ["space"]},
+            {"upper", ["LC", "Lu"]},
+            {"word", ["L", "Mn", "N", "Pc"]},
+            {"xdigit", []}
+          ],
+          source <- ["[[:#{class}:]]", "[a[:^#{class}:]]"] do
+        assert {source, list_literal_properties("~r/#{source}/u", tmp_dir)} == {source, names}
+      end
+    end
+
+    test "gives what the classes need with (*UCP), also after another start option", %{
+      tmp_dir: tmp_dir
+    } do
+      assert list_literal_properties(~S"~r/(*UCP)\d/", tmp_dir) == ["Nd"]
+      assert list_literal_properties(~S"~r/(*UTF)(*UCP)a|[[:punct:]]/", tmp_dir) == ["P"]
+    end
+
+    test "gives none for shorthands, POSIX classes and word boundaries without ucp", %{
+      tmp_dir: tmp_dir
+    } do
+      assert list_literal_properties(~S"~r/\b\d\s\w[\D[:alpha:]]\B/", tmp_dir) == []
+      assert list_literal_properties(~S"~r/(*UTF)\b\w[[:alpha:]]/", tmp_dir) == []
+    end
+
+    test "gives none for the shorthands and anchors that ucp doesn't change", %{tmp_dir: tmp_dir} do
+      assert list_literal_properties(~S"~r/^\h\H\v\V[\h\v]\A.\z$/u", tmp_dir) == []
+    end
+
+    test "gives what a shorthand in a format: regex needs" do
+      pattern_makers = %{regex_compiler: MapSet.new(), regex_engine: MapSet.new()}
+
+      assert list_used_regex_properties(pattern_makers, [ShorthandFormatEntity]) ==
+               ["L", "Mn", "N", "Pc"]
     end
 
     test "gives none for a module without a BEAM file, and for no makers" do

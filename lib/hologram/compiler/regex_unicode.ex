@@ -143,6 +143,24 @@ defmodule Hologram.Compiler.RegexUnicode do
   # Every code point with a caseless partner has one of these properties.
   @cased_properties ["Cased", "Changes_When_Casemapped", "LC"]
 
+  # The properties the POSIX classes are made of with ucp, where PCRE2 reads them by Unicode. The
+  # classes that aren't here need no property: ascii, blank and xdigit.
+  #
+  # WARNING: must have the names of the client's UCP_POSIX_SETS (regex_auto_possessifier.mjs).
+  @ucp_posix_classes %{
+    "alnum" => ["L", "N"],
+    "alpha" => ["L"],
+    "cntrl" => ["Cc"],
+    "digit" => ["Nd"],
+    "graph" => ["Z", "Cc", "Cn", "Co", "Cs"],
+    "lower" => ["Ll"],
+    "print" => ["Zl", "Zp", "Cc", "Cn", "Co", "Cs"],
+    "punct" => ["P"],
+    "space" => ["space"],
+    "upper" => ["Lu"],
+    "word" => ["L", "N", "Mn", "Pc"]
+  }
+
   @max_code_point 0x10FFFF
   @surrogates_first 0xD800
   @surrogates_last 0xDFFF
@@ -338,6 +356,21 @@ defmodule Hologram.Compiler.RegexUnicode do
 
     for {name, {:ok, set}} <- sets, do: {name, set}
   end
+
+  @doc """
+  Returns the names of the properties that the given POSIX class is made of in a regex with ucp. None
+  for a class that needs no property.
+
+  ## Examples
+
+      iex> ucp_class_names("alnum")
+      ["L", "N"]
+
+      iex> ucp_class_names("blank")
+      []
+  """
+  @spec ucp_class_names(String.t()) :: [String.t()]
+  def ucp_class_names(class), do: Map.get(@ucp_posix_classes, class, [])
 
   @doc """
   Returns the code points that are unassigned in the PCRE2 the running `:re` uses.
