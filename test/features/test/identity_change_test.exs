@@ -24,7 +24,7 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     create_memo(ann, "ann_memo")
     create_memo(bob, "bob_memo")
 
-    %{bob: bob}
+    %{ann: ann, bob: bob}
   end
 
   defp create_memo(author, body) do
@@ -97,14 +97,15 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     execute_script(session, script, [email, memos])
   end
 
-  defp await_server_notes(attempts_left \\ 100) do
-    case DB.read(Note) do
-      [] when attempts_left > 0 ->
-        Process.sleep(50)
-        await_server_notes(attempts_left - 1)
+  # Answers the notes there are when the wait runs out, for the caller to assert on.
+  defp await_server_notes(count \\ 1, attempts_left \\ 100) do
+    notes = DB.read(Note)
 
-      notes ->
-        notes
+    if length(notes) < count and attempts_left > 0 do
+      Process.sleep(50)
+      await_server_notes(count, attempts_left - 1)
+    else
+      notes
     end
   end
 
@@ -240,6 +241,12 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     simulate_sse_disconnect(instance_id)
 
     await_held_stream(session, earlier_pids)
+  end
+
+  defp assert_serves_ann(session) do
+    session
+    |> assert_text(css("#session_user"), "ann@example.com")
+    |> assert_text(css("#memos"), ~r/\Aann_memo\z/)
   end
 
   defp assert_serves_bob(session) do
@@ -730,5 +737,59 @@ defmodule HologramFeatureTests.IdentityChangeTest do
     |> assert_serves_bob()
     |> execute_script("globalThis.__releaseHold();")
     |> assert_dropped_waiting_action()
+  end
+
+  # The save of Ann's note fails once the tab has left her group, which leaves the store working.
+  # Bob's page is waited for only after that, since it needs a read of the store, which waits behind
+  # the held save.
+  #
+  # The second tab's note goes out through the first tab, which leads. Without the fix the first tab
+  # sends its own note under a new replica pair, and takes the second tab's for one already answered.
+  feature "sends another tab's write after a save failed during a change of user", %{
+    session: session,
+    ann: ann
+  } do
+    first =
+      session
+      |> log_in_as_ann()
+      |> await_local_fill()
+      |> await_durable_writes()
+
+    first_handle = tab_handle(first)
+    ann_group = script_result(first, "return globalThis.Hologram.durability.group();")
+    replica_id = script_result(first, "return globalThis.Hologram.durability.replicaId();")
+
+    first
+    |> hold_next_store_write()
+    |> click(button("Write note"))
+    |> await_held_store_write()
+    |> click(button("Log in as Bob"))
+    |> await_script("""
+    const group = globalThis.Hologram.durability.group();
+
+    return group !== null && group !== #{Jason.encode!(ann_group)};
+    """)
+    |> fail_held_store_write()
+    |> assert_serves_bob()
+    |> click(button("Log in as Ann"))
+    |> assert_serves_ann()
+
+    assert [%Note{author_id: author_id}] = await_server_notes()
+    assert author_id == ann.id
+
+    first
+    |> open_tab(IdentityChangePage)
+    |> assert_serves_ann()
+    |> click(button("Write note"))
+
+    assert [%Note{} = note_1, %Note{} = note_2] = await_server_notes(2)
+    assert note_1.author_id == ann.id
+    assert note_2.author_id == ann.id
+
+    first
+    |> focus_tab(first_handle)
+    |> assert_script_result("return globalThis.Hologram.durability.leader();", true)
+    |> assert_script_result("return globalThis.Hologram.durability.replicaId();", replica_id)
+    |> assert_same_page_load()
   end
 end
