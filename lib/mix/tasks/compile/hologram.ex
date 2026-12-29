@@ -565,8 +565,17 @@ defmodule Mix.Tasks.Compile.Hologram do
       # hold are patched. On a build into an empty build dir those are the pages and the broadcast
       # callers, from which the walk grows the graph, and the struct types. Narrowed before the patch,
       # since it reads the vertices that code calling an added module already has, and before the walk
-      # below, since it reads what the last compile's walk reached.
-      graph_diff = CallGraph.narrow_diff(call_graph, ir_diff)
+      # below, since it reads what the last compile's walk reached. A module that lost a server-only
+      # function can be one the graph doesn't hold though client code calls it.
+      unlisted_modules =
+        list_unlisted_modules(
+          module_digests_diff.edited_modules,
+          new_module_info_plt,
+          old_module_info_plt,
+          previous_infos
+        )
+
+      graph_diff = CallGraph.narrow_diff(call_graph, ir_diff, unlisted_modules)
 
       # Before the patch, while the removed and edited modules still have their vertices and their
       # callers: every way a page's bundle depends on a module is a path to that module, so the
@@ -2594,6 +2603,30 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp info_protocol({:ok, %{implemented_protocol: protocol}}), do: protocol
 
   defp info_protocol(_module_info), do: nil
+
+  # The edited modules that had a server-only function (see Hologram.Compiler.ServerOnlyFunctions) before
+  # this compile and lack it now, like one that stopped being an Ecto repo.
+  defp list_unlisted_modules(
+         edited_modules,
+         module_info_plt,
+         old_module_info_plt,
+         previous_infos
+       ) do
+    Enum.filter(edited_modules, fn module ->
+      functions = info_server_only_functions(PLT.get(module_info_plt, module))
+
+      previous_functions =
+        module
+        |> previous_info(old_module_info_plt, previous_infos)
+        |> info_server_only_functions()
+
+      previous_functions -- functions != []
+    end)
+  end
+
+  defp info_server_only_functions({:ok, %{server_only_functions: functions}}), do: functions
+
+  defp info_server_only_functions(_module_info), do: []
 
   # What a changed module was before this compile: the entry a warm compile replaced, or the one in
   # the dump a cold compile diffed against.
