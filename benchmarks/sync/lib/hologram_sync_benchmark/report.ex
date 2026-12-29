@@ -13,7 +13,7 @@ defmodule HologramSyncBenchmark.Report do
                  reconnect_burst_writes reconnect_tenants reconnect_tenants_burst
                  reconnect_tenants_writes reconnect_tenants_burst_writes catchups catchups_burst
                  catchups_writes catchups_burst_writes session_memory backlog big_set lock
-                 save_cost)
+                 save_cost read_cost)
 
   @readme_path "README.md"
 

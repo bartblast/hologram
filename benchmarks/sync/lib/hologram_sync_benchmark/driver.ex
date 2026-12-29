@@ -14,6 +14,7 @@ defmodule HologramSyncBenchmark.Driver do
   alias HologramSyncBenchmark.Cases.Catchups
   alias HologramSyncBenchmark.Cases.Deploy
   alias HologramSyncBenchmark.Cases.Lock
+  alias HologramSyncBenchmark.Cases.ReadCost
   alias HologramSyncBenchmark.Cases.Reconnect
   alias HologramSyncBenchmark.Cases.SaveCost
   alias HologramSyncBenchmark.Cases.SessionMemory
@@ -33,7 +34,7 @@ defmodule HologramSyncBenchmark.Driver do
   @board_page "HologramSyncBenchmark.BoardPage"
 
   @cases ~w(boot seed smoke board board_roles tenants access deploy deploy_tenants reconnect
-            reconnect_tenants catchups session_memory backlog big_set lock save_cost)
+            reconnect_tenants catchups session_memory backlog big_set lock save_cost read_cost)
 
   # The options and their defaults: the board's size; the tenants, members per tenant and tasks
   # per tenant of the tenants case; the access case's docs and the seconds a change of access may
@@ -45,13 +46,15 @@ defmodule HologramSyncBenchmark.Driver do
   # how long they may take to be caught up, and how many writes per second land while they do; how
   # many replicas write in the backlog case; how long in seconds the lock case runs each number of
   # writers; how many cycles the save cost case runs for each kind of save and how long in seconds
-  # each variant's slice of one takes; and the server node's memory in GB past which a step is
-  # stopped, fixed rather than a share of the machine's, so a figure means the same on any machine.
+  # each variant's slice of one takes; the read cost case's rows, cycles and slice length in
+  # seconds; and the server node's memory in GB past which a step is stopped, fixed rather than a
+  # share of the machine's, so a figure means the same on any machine.
   @defaults [
     access_limit: 10,
     cards: 2_000,
     docs: 5_000,
     duration: 30,
+    entries: 100_000,
     fill_timeout: 300,
     gap_writes: 100,
     lock_duration: 10,
@@ -59,6 +62,8 @@ defmodule HologramSyncBenchmark.Driver do
     memory_limit: 4,
     p99_limit: 1_000,
     rate: 2,
+    read_cycles: 32,
+    read_slice: 2,
     refill_limit: 60,
     replicas: 1_000,
     save_cycles: 32,
@@ -90,6 +95,7 @@ defmodule HologramSyncBenchmark.Driver do
     case: :string,
     clients: :string,
     duration: :integer,
+    entries: :integer,
     fill_group: :integer,
     fill_timeout: :integer,
     gap_writes: :integer,
@@ -98,6 +104,8 @@ defmodule HologramSyncBenchmark.Driver do
     memory_limit: :integer,
     p99_limit: :integer,
     rate: :integer,
+    read_cycles: :integer,
+    read_slice: :integer,
     refill_limit: :integer,
     replicas: :integer,
     rows: :string,
@@ -277,6 +285,8 @@ defmodule HologramSyncBenchmark.Driver do
 
   # The same here.
   defp run_case("save_cost", opts), do: SaveCost.run(DB.connect!(), opts)
+
+  defp run_case("read_cost", opts), do: ReadCost.run(DB.connect!(), opts)
 
   # A case with clients and writes: seeds what it needs, sweeps the client counts, and writes the
   # figures into the README.

@@ -877,6 +877,7 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
       end)
 
     dropped = "#{comparison.dropped} of #{comparison.cycles} #{kind} cycles dropped"
+    labelled = Enum.map(comparisons, fn {name, compared} -> {label(name), compared} end)
 
     Enum.each(lines, &IO.puts/1)
     IO.puts("  #{dropped}")
@@ -885,7 +886,8 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
       dropped: dropped,
       figure: Enum.join(lines, " "),
       tables: [
-        {"#{kind_title(kind)} against base", ratio_columns(), ratio_rows(comparisons)},
+        {"#{kind_title(kind)} against base", Paired.ratio_columns(),
+         Paired.ratio_rows(labelled, label(:base_again))},
         {"#{kind_title(kind)} by variant", variant_columns(),
          Enum.map(@variants, &variant_row(&1, cycles, comparison, writers))}
       ]
@@ -931,41 +933,6 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
     end
   end
 
-  defp ratio_columns do
-    [
-      "Figure",
-      "Median",
-      "Mean",
-      "95% interval of the mean",
-      "Mean over all cycles"
-    ]
-  end
-
-  defp ratio_rows(comparisons) do
-    [{_name, comparison} | _more] = comparisons
-
-    shipped = Enum.map(comparisons, fn {name, %{all: all, kept: kept}} -> {name, kept, all} end)
-    null = {:base_again, comparison.null, comparison.null_all}
-
-    for {name, kept, all} <- Enum.concat(shipped, [null]),
-        {figure, title} <- [wall: "wall time", cpu: "CPU time"] do
-      %{high: high, low: low, mean: mean, median: median} = kept[figure]
-
-      [
-        "#{label(name)}, #{title}",
-        ratio(median),
-        ratio(mean),
-        low && "#{ratio(low)} to #{ratio(high)}",
-        ratio(all[figure].mean)
-      ]
-    end
-  end
-
-  # Three decimals, since the target is 5% and `Report.cell/1` keeps two.
-  defp ratio(nil), do: nil
-
-  defp ratio(value), do: :erlang.float_to_binary(value, decimals: 3)
-
   defp variant_columns do
     [
       "Variant",
@@ -987,12 +954,17 @@ defmodule HologramSyncBenchmark.Cases.SaveCost do
     slices = Enum.map(cycles, & &1[name])
     latencies = Enum.flat_map(slices, & &1.latencies)
 
+    cpu =
+      slices
+      |> mean(& &1.cpu)
+      |> Paired.format_ratio()
+
     [
       label(name),
       mean(slices, & &1.per_second),
       Measure.percentile(latencies, 50),
       Measure.percentile(latencies, 99),
-      ratio(mean(slices, & &1.cpu)),
+      cpu,
       mean(slices, & &1.instructions) / 1_000,
       comparison.median_loads[name] - 1,
       percent(mean(slices, & &1.lock.held)),

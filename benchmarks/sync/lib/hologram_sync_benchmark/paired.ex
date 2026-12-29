@@ -111,6 +111,74 @@ defmodule HologramSyncBenchmark.Paired do
   end
 
   @doc """
+  Returns how the given comparison's variant differs from the base, as text, for a case with no
+  target. A run that dropped over half its cycles tells nothing, nor does a figure whose null
+  variant strayed, and the text says so instead.
+  """
+  @spec difference(comparison) :: String.t()
+  def difference(comparison) do
+    if mostly_dropped?(comparison) do
+      mostly_dropped_text(comparison)
+    else
+      Enum.map_join(@figures, ", ", fn figure ->
+        state = figure_state(comparison.kept[figure], comparison.null[figure])
+
+        describe_figure({figure, state}, comparison)
+      end)
+    end
+  end
+
+  @doc """
+  Formats a ratio for a table cell with three decimals, since the differences are a few percent and
+  `Report.cell/1` keeps two. A missing one stays nil.
+  """
+  @spec format_ratio(float | nil) :: String.t() | nil
+  def format_ratio(nil), do: nil
+
+  def format_ratio(value), do: :erlang.float_to_binary(value, decimals: 3)
+
+  @doc """
+  The columns of `ratio_rows/2`.
+  """
+  @spec ratio_columns :: [String.t()]
+  def ratio_columns do
+    [
+      "Figure",
+      "Median",
+      "Mean",
+      "95% interval of the mean",
+      "Mean over all cycles"
+    ]
+  end
+
+  @doc """
+  Returns the ratios of the given comparisons as table rows, each comparison with its variant's
+  label, and those of the null variant, with the given label, last. The comparisons have to share
+  their cycles, base and null variant.
+  """
+  @spec ratio_rows([{String.t(), comparison}], String.t()) :: [[String.t() | nil]]
+  def ratio_rows(comparisons, null_label) do
+    [{_label, comparison} | _more] = comparisons
+
+    variants =
+      Enum.map(comparisons, fn {label, %{all: all, kept: kept}} -> {label, kept, all} end)
+
+    null = {null_label, comparison.null, comparison.null_all}
+
+    for {label, kept, all} <- Enum.concat(variants, [null]), figure <- @figures do
+      %{high: high, low: low, mean: mean, median: median} = kept[figure]
+
+      [
+        "#{label}, #{figure_name(figure)}",
+        format_ratio(median),
+        format_ratio(mean),
+        low && "#{format_ratio(low)} to #{format_ratio(high)}",
+        format_ratio(all[figure].mean)
+      ]
+    end
+  end
+
+  @doc """
   Returns the median and the mean of the given values and the 95% interval of the mean, by
   Student's t. The interval is nil for fewer than two values, and everything is for none.
   """
@@ -145,10 +213,8 @@ defmodule HologramSyncBenchmark.Paired do
   """
   @spec verdict(comparison, float) :: {:not_settled | :over | :within, String.t()}
   def verdict(comparison, target) do
-    if comparison.dropped * 2 > comparison.cycles do
-      {:not_settled,
-       "not settled: in #{comparison.dropped} of #{comparison.cycles} cycles the benchmark's " <>
-         "processes waited for a core unevenly, behind other programs or each other"}
+    if mostly_dropped?(comparison) do
+      {:not_settled, mostly_dropped_text(comparison)}
     else
       @figures
       |> Enum.map(&{&1, figure_verdict(comparison.kept[&1], comparison.null[&1], target)})
@@ -166,28 +232,36 @@ defmodule HologramSyncBenchmark.Paired do
       percent(comparison.null_all[figure].mean)
   end
 
-  defp describe_unsettled({figure, :too_few_cycles}, _comparison) do
+  defp describe_figure({figure, :too_few_cycles}, _comparison) do
     "#{figure_name(figure)} has too few cycles"
   end
 
-  defp describe_unsettled({figure, :null_strayed}, comparison) do
+  defp describe_figure({figure, :null_strayed}, comparison) do
     "#{figure_name(figure)} can't tell, base against base came out " <>
       interval_text(comparison.null[figure])
   end
 
-  defp describe_unsettled({figure, _verdict}, comparison), do: describe(comparison, figure)
+  defp describe_figure({figure, _verdict}, comparison), do: describe(comparison, figure)
 
   defp figure_name(:cpu), do: "CPU time"
 
   defp figure_name(:wall), do: "wall time"
 
-  defp figure_verdict(kept, null, target) do
+  # Whether the figure can tell a difference at all.
+  defp figure_state(kept, null) do
     cond do
       kept.count < 2 -> :too_few_cycles
       not null_holds?(null) -> :null_strayed
-      kept.high <= 1 + target -> :within
-      kept.low > 1 + target -> :over
-      true -> :not_settled
+      true -> :usable
+    end
+  end
+
+  defp figure_verdict(kept, null, target) do
+    case figure_state(kept, null) do
+      :usable when kept.high <= 1 + target -> :within
+      :usable when kept.low > 1 + target -> :over
+      :usable -> :not_settled
+      unusable -> unusable
     end
   end
 
@@ -226,7 +300,7 @@ defmodule HologramSyncBenchmark.Paired do
       true ->
         {:not_settled,
          "not settled against #{target_text}: " <>
-           Enum.map_join(unsettled, ", ", &describe_unsettled(&1, comparison))}
+           Enum.map_join(unsettled, ", ", &describe_figure(&1, comparison))}
     end
   end
 
@@ -250,6 +324,13 @@ defmodule HologramSyncBenchmark.Paired do
     |> Enum.flat_map(&Map.to_list/1)
     |> Enum.group_by(&elem(&1, 0), fn {_variant, slice} -> 1 + slice.wait_ratio end)
     |> Map.new(fn {variant, loads} -> {variant, median(loads)} end)
+  end
+
+  defp mostly_dropped?(comparison), do: comparison.dropped * 2 > comparison.cycles
+
+  defp mostly_dropped_text(comparison) do
+    "not settled: in #{comparison.dropped} of #{comparison.cycles} cycles the benchmark's " <>
+      "processes waited for a core unevenly, behind other programs or each other"
   end
 
   defp null_holds?(null) do
