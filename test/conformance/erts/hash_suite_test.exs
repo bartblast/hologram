@@ -1,11 +1,14 @@
 defmodule Hologram.Conformance.ERTS.HashSuiteTest do
   use Hologram.Test.StdlibCase, async: false, ci_job: :slow
 
+  # A case that hangs runs again in a new browser, so it takes twice its case_timeout. Without room
+  # for that, the test would time out before it can name the case.
+  @tag timeout: 1_200_000
   test "hash_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "hash_SUITE"}, tmp_dir,
-      # test_spread hashes long runs of numbers in six forms, which takes over 6 s on a fast machine, so
-      # it can take longer than the default limit on a slower one.
-      case_timeout: 50_000,
+      # md5_large, which is new in OTP 29, hashes 512 MB and 4 GB, which takes almost 2 minutes, and
+      # longer on CI.
+      case_timeout: 300_000,
       failing:
         [
           {"asks for the BEAM's memory allocators, which the client doesn't have",
@@ -40,9 +43,6 @@ defmodule Hologram.Conformance.ERTS.HashSuiteTest do
           {"skips itself without memsup, which the client doesn't have",
            [:test_phash2_4GB_plus_bin]}
         ] ++
-          from_otp(29, [
-            {"hashes 512 MB and 4 GB, which takes longer than a case may run", [:md5_large]}
-          ]) ++
           from_otp("28.5.0.6", [
             {"skips itself without memsup, which the client doesn't have", [:test_iovblockhash]}
           ])
