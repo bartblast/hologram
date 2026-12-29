@@ -458,6 +458,45 @@ describe("RegexAutoPossessifier", () => {
       }
     });
 
+    it("compares a class with a high case variant outside Unicode mode", () => {
+      const opts = {caseless: true, ucp: true, unicode: false};
+
+      assertModes([
+        ["c(?R)k|k*[[:^ascii:]]?", ["greedy", "possessive"], opts],
+        ["c(?R)k|k*[^\\p{L}]?", ["possessive", "possessive"], opts],
+        ["c(?R)k|k*[\\p{N}[:^ascii:]]?", ["possessive", "possessive"], opts],
+      ]);
+    });
+
+    it("checks a repeated extended class against a character", () => {
+      const cls = (source) => RegexParser.parse(source, {unicode: true});
+
+      const modeBefore = (next) => {
+        const item = {
+          type: "classOperation",
+          operator: "or",
+          operands: [cls("[a]"), cls("[b]")],
+        };
+
+        const repeat = {
+          type: "quantifier",
+          min: 0,
+          max: 5,
+          mode: "greedy",
+          item,
+        };
+        const items = [cls("\\C"), repeat, cls(next)];
+        const ast = {type: "concatenation", items};
+
+        autoPossessify(ast, {newlineType: "lf", unicode: true});
+
+        return repeat.mode;
+      };
+
+      assert.equal(modeBefore("c"), "possessive");
+      assert.equal(modeBefore("b"), "greedy");
+    });
+
     it("gives up on nested repeats that grow without end", () => {
       assertModes([
         ["\\C(?:(?:a*b){65535}){65535}", ["greedy", "greedy", "greedy"]],

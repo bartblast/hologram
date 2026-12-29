@@ -8913,6 +8913,7 @@ defmodule Hologram.CompilerTest do
       assert compiler_sources == [
                "regex_ast_encoder.mjs",
                "regex_auto_possessifier.mjs",
+               "regex_class_folding.mjs",
                "regex_compiler.mjs",
                "regex_crlf_starts.mjs",
                "regex_deps.mjs",

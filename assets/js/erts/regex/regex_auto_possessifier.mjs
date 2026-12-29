@@ -7,6 +7,7 @@ import {ERTS} from "./regex_deps.mjs";
 // Items that take a character whatever follows them.
 const CONSUMING_ITEM_TYPES = new Set([
   "class",
+  "classOperation",
   "dot",
   "graphemeCluster",
   "literal",
@@ -626,6 +627,20 @@ function caseVariants(codePoint, {ucp, unicode}) {
     : variants.filter((variant) => Math.max(variant, codePoint) < 128);
 }
 
+// Combines the kinds of two operands of an extended class, see foldClassOperand()
+function combineKinds(operator, left, right) {
+  const [identity, absorber] =
+    operator === "and" ? ["any", "none"] : ["none", "any"];
+
+  if (right === identity) return left;
+  if (left === identity) return right;
+
+  if (left !== absorber && right !== absorber) return "compound";
+  if (operator !== "xor") return absorber;
+
+  return negateKind(left === absorber ? right : left);
+}
+
 function complement(ranges) {
   return [...ranges, [MAX_CODE_POINT + 1]].map(([from], index) => [
     index === 0 ? 0 : ranges[index - 1][1] + 1,
@@ -634,8 +649,8 @@ function complement(ranges) {
 }
 
 // Describes a class the way PCRE2 compiles it
-function describeClass({items, negated}, flags) {
-  const {caseless, unicode} = flags;
+function describeClass(node, flags) {
+  const {items, negated} = node;
 
   const literals = items.map((item) =>
     item.type === "range" && item.from === item.to ? item.from : item.codePoint,
@@ -660,91 +675,16 @@ function describeClass({items, negated}, flags) {
     return {chars: literals, negated: false};
   }
 
-  const members = items.map((item) => describeClassMember(item, flags));
+  const {hasProperty, kind, low, matches} = describeListedClass(node, flags);
 
-  const isListed = (codePoint) =>
-    members.some(
-      ({isFoldable, matches}) =>
-        matches(codePoint) ||
-        (caseless &&
-          isFoldable &&
-          caseVariants(codePoint, flags).some(matches)),
-    );
-
-  const ranges = members.flatMap((member) => member.ranges ?? []);
-
-  const low = lowCodePoints().map(
-    (codePoint) => isListed(codePoint) !== negated,
-  );
-
-  // Outside Unicode mode there's nothing past the low characters, apart from case
-  // variants with ucp
-  if (!unicode) {
-    const isNarrow = members.every((member) => member.ranges !== undefined);
-
-    if (isNarrow && low.every(Boolean)) return {type: "a"};
-
-    return {
-      isNarrow,
-      low: isNarrow ? low : undefined,
-      matches: (codePoint) => low[codePoint] ?? negated,
-      negated,
-    };
-  }
-
-  // The lowest code point from which on everything is listed without properties
-  let wideStart = MAX_CODE_POINT + 1;
-
-  while (wideStart > 256) {
-    const last = wideStart - 1;
-    const range = ranges.find(([from, to]) => from <= last && last <= to);
-
-    if (range !== undefined) {
-      wideStart = range[0];
-    } else if (
-      caseless &&
-      ERTS.regex
-        .caseVariants(last)
-        .some((variant) =>
-          members.some(
-            ({isFoldable, matches}) => isFoldable && matches(variant),
-          ),
-        )
-    ) {
-      wideStart = last;
-    } else {
-      break;
-    }
-  }
-
-  const coversWide = wideStart <= 256;
-
-  const listsWide =
-    ranges.some(([, to]) => to > 255) ||
-    (caseless &&
-      lowCodePoints().some(
-        (codePoint) =>
-          members.some(
-            ({isFoldable, matches}) => isFoldable && matches(codePoint),
-          ) &&
-          ERTS.regex.caseVariants(codePoint).some((variant) => variant > 255),
-      ));
-
-  // Properties don't matter when everything past the low characters is listed
-  const hasProperty =
-    !coversWide && members.some((member) => member.ranges === undefined);
-
-  const isExtended = hasProperty || (listsWide && !coversWide);
-  const matches = (codePoint) => isListed(codePoint) !== negated;
-
-  if (!isExtended && negated !== coversWide && low.every(Boolean)) {
-    return {type: "a"};
-  }
+  if (kind === "any" && low.every(Boolean)) return {type: "a"};
 
   return {
-    isNarrow: !isExtended && negated === coversWide,
+    isNarrow: kind === "none" || (kind === "any" && !flags.unicode),
     listsOnlyHigh:
-      isExtended && !hasProperty && low.every((matched) => matched === negated),
+      kind === "listed" &&
+      !hasProperty &&
+      low.every((matched) => matched === negated),
     low: hasProperty ? undefined : low,
     matches,
     negated,
@@ -752,7 +692,8 @@ function describeClass({items, negated}, flags) {
 }
 
 // The ranges are the ones PCRE2 keeps for a member past the low characters, left
-// out for a property
+// out for a property. A negated set, like \D or [:^alpha:], makes PCRE2 take all the
+// characters past the low ones for listed also outside Unicode mode.
 function describeClassMember(item, flags) {
   const {posixSet, SHORTHAND_SETS} = ERTS.regex;
   const {negated} = item;
@@ -800,7 +741,11 @@ function describeClassMember(item, flags) {
 
   const ranges = negated ? complement(set) : set;
 
-  return {matches: (codePoint) => isInRanges(ranges, codePoint), ranges};
+  return {
+    isNegatedSet: negated && letter !== "h" && letter !== "v",
+    matches: (codePoint) => isInRanges(ranges, codePoint),
+    ranges,
+  };
 }
 
 // Describes what an item outside a class matches. Returns null for one that PCRE2
@@ -824,6 +769,10 @@ export function describeItem(node, flags) {
 
     case "class":
       return describeClass(node, flags);
+
+    // Enough for the rule for a character, the only one PCRE2 has for a compound class
+    case "classOperation":
+      return {isNarrow: false, matches: foldClassOperand(node, flags).matches};
 
     case "dot":
       return {type: flags.dotall ? "a" : "."};
@@ -865,6 +814,105 @@ export function describeItem(node, flags) {
   }
 }
 
+// Describes a class without the rules for one character and for a pair of case variants,
+// which PCRE2 doesn't use in an extended class. The kind tells what PCRE2 knows of the
+// characters past the low ones: "any" when the class matches all of them, "none" when it
+// matches none, and "listed" when it lists them or has a property.
+function describeListedClass({items, negated}, flags) {
+  const {caseless, unicode} = flags;
+
+  const members = items.map((item) => describeClassMember(item, flags));
+
+  const isListed = (codePoint) =>
+    members.some(
+      ({isFoldable, matches}) =>
+        matches(codePoint) ||
+        (caseless &&
+          isFoldable &&
+          caseVariants(codePoint, flags).some(matches)),
+    );
+
+  const ranges = members.flatMap((member) => member.ranges ?? []);
+
+  const low = lowCodePoints().map(
+    (codePoint) => isListed(codePoint) !== negated,
+  );
+
+  // Outside Unicode mode there's nothing past the low characters, apart from case
+  // variants with ucp. In a class with properties PCRE2 checks those against them only.
+  if (!unicode) {
+    const properties = members.filter((member) => member.ranges === undefined);
+    const hasProperty = properties.length > 0;
+    const listsWide = members.some((member) => member.isNegatedSet);
+
+    const matchesWide = negated !== listsWide || low.every(Boolean);
+    const plainKind = matchesWide ? "any" : "none";
+
+    return {
+      hasProperty,
+      kind: hasProperty ? "listed" : plainKind,
+      low,
+      matches: (codePoint) =>
+        low[codePoint] ??
+        (hasProperty
+          ? properties.some(({matches}) => matches(codePoint)) !== negated
+          : matchesWide),
+    };
+  }
+
+  // The lowest code point from which on everything is listed without properties
+  let wideStart = MAX_CODE_POINT + 1;
+
+  while (wideStart > 256) {
+    const last = wideStart - 1;
+    const range = ranges.find(([from, to]) => from <= last && last <= to);
+
+    if (range !== undefined) {
+      wideStart = range[0];
+    } else if (
+      caseless &&
+      ERTS.regex
+        .caseVariants(last)
+        .some((variant) =>
+          members.some(
+            ({isFoldable, matches}) => isFoldable && matches(variant),
+          ),
+        )
+    ) {
+      wideStart = last;
+    } else {
+      break;
+    }
+  }
+
+  const coversWide = wideStart <= 256;
+
+  const listsWide =
+    ranges.some(([, to]) => to > 255) ||
+    (caseless &&
+      lowCodePoints().some(
+        (codePoint) =>
+          members.some(
+            ({isFoldable, matches}) => isFoldable && matches(codePoint),
+          ) &&
+          ERTS.regex.caseVariants(codePoint).some((variant) => variant > 255),
+      ));
+
+  // Properties don't matter when everything past the low characters is listed
+  const hasProperty =
+    !coversWide && members.some((member) => member.ranges === undefined);
+
+  const isListedKind = hasProperty || (listsWide && !coversWide);
+  const plainKind = negated === coversWide ? "none" : "any";
+
+  return {
+    hasProperty,
+    kind: isListedKind ? "listed" : plainKind,
+    low,
+    matches: (codePoint) => isListed(codePoint) !== negated,
+  };
+}
+
 function describeLiteral(codePoint, negated, flags) {
   return {
     chars: [
@@ -904,6 +952,58 @@ function describeProperty(name, negated, caseless) {
     // for one property, though the second one has more characters
     value: name.replace(/^scx?=/, ""),
   };
+}
+
+// Folds an operand of an extended class, a class or another operation, the way PCRE2
+// does: it moves a negation down into the classes and drops the operands that change
+// nothing. Returns whether the operand matches a code point and its kind, which is
+// "compound" when PCRE2 is left with more than one class. A port of fold_negation(),
+// fold_binary() and the functions that call them in pcre2_compile_class.c.
+export function foldClassOperand(node, flags, isNegated = false) {
+  if (node.type === "class") {
+    return describeListedClass(
+      {items: node.items, negated: node.negated !== isNegated},
+      flags,
+    );
+  }
+
+  const {operands, operator} = node;
+
+  if (operator === "not") {
+    return foldClassOperand(operands[0], flags, !isNegated);
+  }
+
+  const left = foldClassOperand(operands[0], flags, isNegated);
+  if (operands.length === 1) return left;
+
+  const right = foldClassOperand(
+    operands[1],
+    flags,
+    isNegated !== (operator === "subtract"),
+  );
+
+  // PCRE2 negates both operands of a negated xor, and then the result
+  if (operator === "xor") {
+    const kind = combineKinds("xor", left.kind, right.kind);
+
+    return {
+      kind: isNegated ? negateKind(kind) : kind,
+      matches: (codePoint) =>
+        (left.matches(codePoint) !== right.matches(codePoint)) !== isNegated,
+    };
+  }
+
+  return (operator === "or") !== isNegated
+    ? {
+        kind: combineKinds("or", left.kind, right.kind),
+        matches: (codePoint) =>
+          left.matches(codePoint) || right.matches(codePoint),
+      }
+    : {
+        kind: combineKinds("and", left.kind, right.kind),
+        matches: (codePoint) =>
+          left.matches(codePoint) && right.matches(codePoint),
+      };
 }
 
 function isInRanges(ranges, codePoint) {
@@ -975,7 +1075,7 @@ function itemMatches(item, codePoint) {
   );
 }
 
-function lowCodePoints() {
+export function lowCodePoints() {
   return Array.from({length: 256}, (_item, codePoint) => codePoint);
 }
 
@@ -1021,6 +1121,10 @@ export function isNeverEntered({condition, no, type}) {
     (condition.kind === "define" ||
       (condition.kind === "version" && !ERTS.regex.versionHolds(condition)))
   );
+}
+
+function negateKind(kind) {
+  return {any: "none", none: "any"}[kind] ?? kind;
 }
 
 function propertyMatcher(name, negated, caseless) {

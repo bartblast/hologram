@@ -518,12 +518,15 @@ function groupBit(number) {
 // a range only the ends count, and a negated class of one character, like [^\n],
 // doesn't count.
 function hasExplicitNewline({items, negated}) {
-  return (
-    !(negated && isOneCharacter(items)) &&
-    items.some(({codePoint, from, to}) =>
-      [codePoint, from, to].some(isNewlineCodePoint),
-    )
-  );
+  return !(negated && isOneCharacter(items)) && listsNewline(items);
+}
+
+// Returns true for an operand of an extended class with a CR or LF that PCRE2 takes for an
+// explicit one. A negated class of one character counts here.
+function hasExplicitNewlineOperand({items, operands}) {
+  return operands === undefined
+    ? listsNewline(items)
+    : operands.some(hasExplicitNewlineOperand);
 }
 
 // Returns true for a possessive repeat of a single character that PCRE2 puts in an atomic
@@ -534,9 +537,9 @@ function isAtomicCharacterRepeat({item, max, min, mode}, flags) {
     return false;
   }
 
-  const {chars, low} = describeItem(item, flags) ?? {};
+  const {chars, isNarrow} = describeItem(item, flags) ?? {};
 
-  return low === undefined && !(chars?.length < 3);
+  return isNarrow === undefined && !(chars?.length < 3);
 }
 
 // Returns true for a possessive repeat of a group that PCRE2 puts in an atomic group. It has an
@@ -606,6 +609,12 @@ function listBranches(node) {
   return node.content?.branches ?? [node.content];
 }
 
+function listsNewline(items) {
+  return items.some(({codePoint, from, to}) =>
+    [codePoint, from, to].some(isNewlineCodePoint),
+  );
+}
+
 // Returns true for a lookbehind, except for one of no characters, which PCRE2 takes for a
 // lookahead.
 function looksBack({direction, lengths}) {
@@ -647,6 +656,10 @@ function skipsStartInsideCrlf(ast, opts, settings) {
 
       case "class":
         hasNewline ||= hasExplicitNewline(node);
+        return;
+
+      case "classOperation":
+        hasNewline ||= hasExplicitNewlineOperand(node);
         return;
 
       case "group":

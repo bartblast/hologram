@@ -1,6 +1,7 @@
 defmodule Hologram.Regex.CrlfStartsTest do
   use Hologram.Test.BasicCase, async: true
 
+  alias Hologram.Regex.CrlfStarts
   alias Hologram.Regex.Parser
 
   @multiline [:multiline, newline: :crlf]
@@ -47,6 +48,17 @@ defmodule Hologram.Regex.CrlfStartsTest do
       assert skips?("[^\\n]b")
       assert skips?("[^\\r]b")
       assert skips?("[^\\n-\\n]b")
+    end
+
+    test "takes it for one in an extended class" do
+      settings = %{newline: :crlf, ucp: false, unicode: false}
+
+      for {code_point, type} <- [{?\n, :class_operation}, {?a, :concatenation}] do
+        class = {:class, true, [{:literal, code_point}]}
+        operation = {:class_operation, "or", [{:class_operation, "not", [class]}]}
+
+        assert elem(CrlfStarts.put(operation, [], settings), 0) == type
+      end
     end
 
     test "doesn't take an escape or a range over a newline for an explicit one" do

@@ -34,6 +34,7 @@ defmodule Hologram.Regex.AutoPossessifier do
   # Items that take a character whatever follows them.
   @consuming_item_types [
     :class,
+    :class_operation,
     :dot,
     :grapheme_cluster,
     :literal,
@@ -170,6 +171,13 @@ defmodule Hologram.Regex.AutoPossessifier do
 
   def describe_item({:class, negated?, items}, state), do: describe_class(items, negated?, state)
 
+  # Enough for the rule for a character, the only one PCRE2 has for a compound class
+  def describe_item({:class_operation, _operator, _operands} = node, state) do
+    {_kind, matches} = fold_class_operand(node, state)
+
+    %{low: nil, matches: matches, narrow?: false}
+  end
+
   def describe_item({:dot}, state), do: %{type: if(state.flags.dotall, do: ?a, else: ?.)}
 
   def describe_item({:grapheme_cluster}, _state), do: %{type: ?X}
@@ -197,6 +205,58 @@ defmodule Hologram.Regex.AutoPossessifier do
   end
 
   def describe_item(_node, _state), do: nil
+
+  @doc """
+  Folds an operand of an extended class, a class or another operation, the way PCRE2 does: it moves a
+  negation down into the classes and drops the operands that change nothing. A port of
+  `fold_negation()`, `fold_binary()` and the functions that call them in `pcre2_compile_class.c`.
+
+  Returns a function that tells whether the operand matches a code point, along with the operand's
+  kind, which is what PCRE2 knows of the characters past the low ones: `:any` when all of them match,
+  `:none` when none do, `:listed` for a class that lists them or has a property, and `:compound` when
+  PCRE2 is left with more than one class.
+  """
+  @spec fold_class_operand(tuple, item_options, boolean) ::
+          {:any | :compound | :listed | :none, (non_neg_integer -> boolean)}
+  def fold_class_operand(node, options, negate? \\ false)
+
+  def fold_class_operand({:class, negated?, items}, options, negate?) do
+    %{kind: kind, matches: matches} = class_extent(items, negated? != negate?, options)
+
+    {kind, matches}
+  end
+
+  def fold_class_operand({:class_operation, "not", [operand]}, options, negate?) do
+    fold_class_operand(operand, options, not negate?)
+  end
+
+  def fold_class_operand({:class_operation, "or", [operand]}, options, negate?) do
+    fold_class_operand(operand, options, negate?)
+  end
+
+  # PCRE2 negates both operands of a negated xor, and then the result
+  def fold_class_operand({:class_operation, "xor", [left, right]}, options, negate?) do
+    {left_kind, left_matches} = fold_class_operand(left, options, negate?)
+    {right_kind, right_matches} = fold_class_operand(right, options, negate?)
+
+    kind = combine_kinds(:xor, left_kind, right_kind)
+
+    {if(negate?, do: negate_kind(kind), else: kind),
+     &(left_matches.(&1) != right_matches.(&1) != negate?)}
+  end
+
+  def fold_class_operand({:class_operation, operator, [left, right]}, options, negate?) do
+    {left_kind, left_matches} = fold_class_operand(left, options, negate?)
+
+    {right_kind, right_matches} =
+      fold_class_operand(right, options, negate? != (operator == "subtract"))
+
+    if operator == "or" != negate? do
+      {combine_kinds(:or, left_kind, right_kind), &(left_matches.(&1) or right_matches.(&1))}
+    else
+      {combine_kinds(:and, left_kind, right_kind), &(left_matches.(&1) and right_matches.(&1))}
+    end
+  end
 
   @doc """
   Returns the options in effect at the start of a pattern. The settings are the ones in effect after
@@ -939,9 +999,35 @@ defmodule Hologram.Regex.AutoPossessifier do
 
   defp single_code_point(_item), do: []
 
-  # Outside Unicode mode there's nothing past the low characters, apart from case variants with ucp
-  defp describe_listed_class(items, negated?, %{unicode?: false} = state) do
-    narrow? = not Enum.any?(items, &(member_ranges(&1, state) == :property))
+  defp describe_listed_class(items, negated?, state) do
+    %{kind: kind, low: low, matches: matches, property?: property?} =
+      class_extent(items, negated?, state)
+
+    if kind == :any and MapSet.size(low) == 256 do
+      %{type: ?a}
+    else
+      %{
+        lists_only_high?: kind == :listed and not property? and lists_no_low?(low, negated?),
+        low: if(not property?, do: low),
+        matches: matches,
+        narrow?: kind == :none or (kind == :any and not state.unicode?),
+        negated?: negated?
+      }
+    end
+  end
+
+  # Describes a class without the rules for one character and for a pair of case variants, which PCRE2
+  # doesn't use in an extended class. The kinds are the ones of fold_class_operand/3.
+
+  # Outside Unicode mode there's nothing past the low characters, apart from case variants with ucp.
+  # In a class with properties PCRE2 checks those against them only.
+  defp class_extent(items, negated?, %{unicode?: false} = state) do
+    {properties, others} = Enum.split_with(items, &(member_ranges(&1, state) == :property))
+    property? = properties != []
+
+    # PCRE2 takes them for listed also here by a negated set, like \D or [:^alpha:]
+    lists_wide? = Enum.any?(others, &(member_ranges(&1, state) == [{0x100, @max_code_point}]))
+
     regex = class_regex(items, negated?, state)
 
     low =
@@ -949,19 +1035,31 @@ defmodule Hologram.Regex.AutoPossessifier do
       |> Enum.filter(&(:re.run(<<&1>>, regex, [{:capture, :none}]) == :match))
       |> MapSet.new()
 
-    if narrow? and MapSet.size(low) == 256 do
-      %{type: ?a}
-    else
-      %{
-        low: if(narrow?, do: low),
-        matches: &if(&1 in @low_code_points, do: &1 in low, else: negated?),
-        narrow?: narrow?,
-        negated?: negated?
-      }
-    end
+    kind =
+      cond do
+        property? -> :listed
+        negated? != lists_wide? or MapSet.size(low) == 256 -> :any
+        true -> :none
+      end
+
+    matches_wide =
+      if property? do
+        wide_regex = class_regex(properties, negated?, %{state | unicode?: true})
+
+        &matches_char?(wide_regex, &1)
+      else
+        fn _code_point -> kind == :any end
+      end
+
+    %{
+      kind: kind,
+      low: low,
+      matches: &if(&1 in @low_code_points, do: &1 in low, else: matches_wide.(&1)),
+      property?: property?
+    }
   end
 
-  defp describe_listed_class(items, negated?, state) do
+  defp class_extent(items, negated?, state) do
     folds? = fold_matcher(items, state.flags.caseless)
 
     {covers_wide?, property?, extended?} =
@@ -977,18 +1075,40 @@ defmodule Hologram.Regex.AutoPossessifier do
       |> Enum.filter(matches)
       |> MapSet.new()
 
-    if not extended? and negated? != covers_wide? and MapSet.size(low) == 256 do
-      %{type: ?a}
-    else
-      %{
-        lists_only_high?: extended? and not property? and lists_no_low?(low, negated?),
-        low: if(not property?, do: low),
-        matches: matches,
-        narrow?: not extended? and negated? == covers_wide?,
-        negated?: negated?
-      }
-    end
+    kind =
+      cond do
+        extended? -> :listed
+        negated? != covers_wide? -> :any
+        true -> :none
+      end
+
+    %{kind: kind, low: low, matches: matches, property?: property?}
   end
+
+  # Combines the kinds of two operands of an extended class.
+  defp combine_kinds(:and, :any, right), do: right
+
+  defp combine_kinds(:and, left, :any), do: left
+
+  defp combine_kinds(:and, left, right) when :none in [left, right], do: :none
+
+  defp combine_kinds(operator, :none, right) when operator != :and, do: right
+
+  defp combine_kinds(operator, left, :none) when operator != :and, do: left
+
+  defp combine_kinds(:or, left, right) when :any in [left, right], do: :any
+
+  defp combine_kinds(:xor, :any, right), do: negate_kind(right)
+
+  defp combine_kinds(:xor, left, :any), do: negate_kind(left)
+
+  defp combine_kinds(_operator, _left, _right), do: :compound
+
+  defp negate_kind(:any), do: :none
+
+  defp negate_kind(:none), do: :any
+
+  defp negate_kind(kind), do: kind
 
   # Returns what PCRE2 knows of the characters past the low ones: whether the class lists all of them,
   # whether it has a property that matters, and whether it lists only some of them.

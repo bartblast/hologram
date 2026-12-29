@@ -14,6 +14,7 @@ defmodule Hologram.Regex.Parser do
 
   alias Hologram.Compiler.RegexUnicode
   alias Hologram.Regex.AutoPossessifier
+  alias Hologram.Regex.ClassFolding
   alias Hologram.Regex.CrlfStarts
   alias Hologram.Regex.LaterCharacter
   alias Hologram.Regex.LookbehindCaptures
@@ -235,10 +236,13 @@ defmodule Hologram.Regex.Parser do
           do: TornStarts.put(measured_ast, opts, settings),
           else: measured_ast
 
+      # Comes after CrlfStarts, which reads the newlines in an extended class
+      folded_ast = fold_class_operations(torn_ast, source, opts, settings)
+
       possessified_ast =
         if "NO_AUTO_POSSESS" not in start_option_names and auto_possessified?(source, end_state),
-          do: AutoPossessifier.run(torn_ast, opts, settings),
-          else: torn_ast
+          do: AutoPossessifier.run(folded_ast, opts, settings),
+          else: folded_ast
 
       # Comes after AutoPossessifier, since a possessive repeat counts here
       marked_ast =
@@ -260,6 +264,11 @@ defmodule Hologram.Regex.Parser do
   defp auto_possessified?(source, state) do
     state.ucp or state.newline == :nul or state.has_atomic_group or
       :re.run(source, @auto_possessified_source_pattern, [{:capture, :none}]) == :match
+  end
+
+  # Only an extended class needs the folding
+  defp fold_class_operations(ast, source, opts, settings) do
+    if String.contains?(source, "(?["), do: ClassFolding.run(ast, opts, settings), else: ast
   end
 
   defp put_minimum_length(ast, opts, torn_starts?, state) do

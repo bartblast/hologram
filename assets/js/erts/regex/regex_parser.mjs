@@ -3,6 +3,7 @@
 "use strict";
 
 import {autoPossessify} from "./regex_auto_possessifier.mjs";
+import {foldClassOperations} from "./regex_class_folding.mjs";
 import {putCrlfStarts} from "./regex_crlf_starts.mjs";
 import {ERTS} from "./regex_deps.mjs";
 import {putLaterCharacter} from "./regex_later_character.mjs";
@@ -364,10 +365,15 @@ export default class RegexParser {
     // With a UTF verb a global run can step into a character also without \C, see
     // RegexEngine.matchGlobal(). The parser can't tell whether the unicode option is given too,
     // when no step does that, and then the setting has no effect.
-    const ast =
+    const tornAst =
       hasTornStarts || parser.#hasUtfVerb
         ? putTornStarts(measuredAst, opts, settings)
         : measuredAst;
+
+    // Comes after putCrlfStarts(), which reads the newlines in an extended class
+    const ast = source.includes("(?[")
+      ? foldClassOperations(tornAst, opts, settings)
+      : tornAst;
 
     parser.#autoPossessify(ast, opts);
 

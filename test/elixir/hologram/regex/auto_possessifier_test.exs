@@ -27,6 +27,12 @@ defmodule Hologram.Regex.AutoPossessifierTest do
     |> quantifier_modes()
   end
 
+  defp parse(source) do
+    {:ok, ast} = Parser.parse(source, [:unicode])
+
+    ast
+  end
+
   defp quantifier_modes({:quantifier, _min, _max, mode, item}) do
     [mode | quantifier_modes(item)]
   end
@@ -399,6 +405,28 @@ defmodule Hologram.Regex.AutoPossessifierTest do
         modes = modes_of("x#{group}c|\\C[^é]*é|(y)", [])
 
         assert {group, List.last(modes)} == {group, last_mode}
+      end
+    end
+
+    test "compares a class with a high case variant outside Unicode mode" do
+      opts = [:caseless, ucp: true, unicode: false]
+
+      assert_modes([
+        {"c(?R)k|k*[[:^ascii:]]?", ["greedy", "possessive"], opts},
+        {"c(?R)k|k*[^\\p{L}]?", ["possessive", "possessive"], opts},
+        {"c(?R)k|k*[\\p{N}[:^ascii:]]?", ["possessive", "possessive"], opts}
+      ])
+    end
+
+    test "checks a repeated extended class against a character" do
+      operation = {:class_operation, "or", [parse("[a]"), parse("[b]")]}
+
+      for {next, mode} <- [{"c", "possessive"}, {"b", "greedy"}] do
+        repeat = {:quantifier, 0, 5, "greedy", operation}
+        ast = {:concatenation, [parse("\\C"), repeat, parse(next)]}
+
+        assert {:concatenation, [_any, {:quantifier, 0, 5, ^mode, ^operation}, _next]} =
+                 run(ast, [], %{newline: :lf, ucp: false, unicode: true})
       end
     end
   end

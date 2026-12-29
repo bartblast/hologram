@@ -2,6 +2,7 @@
 
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
+import {putCrlfStarts} from "../../../../assets/js/erts/regex/regex_crlf_starts.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
 defineRuntimeGlobals();
@@ -47,6 +48,20 @@ describe("RegexCrlfStarts", () => {
       assert.isTrue(skips("[^\\n]b"));
       assert.isTrue(skips("[^\\r]b"));
       assert.isTrue(skips("[^\\n-\\n]b"));
+    });
+
+    it("takes it for one in an extended class", () => {
+      const typeWith = (leaf) => {
+        const operands = [RegexParser.parse(leaf, {})];
+        const inner = {type: "classOperation", operator: "not", operands};
+        const ast = {type: "classOperation", operator: "or", operands: [inner]};
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        return putCrlfStarts(ast, {}, {newlineType: "crlf"}).type;
+      };
+
+      assert.equal(typeWith("[^\\n]"), "classOperation");
+      assert.equal(typeWith("[^a]"), "concatenation");
     });
 
     it("doesn't take an escape or a range over a newline for an explicit one", () => {
