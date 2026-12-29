@@ -1800,6 +1800,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
+    test "a tail call to a hand port with a scheduler's block drops the frame" do
+      for {mfa, block} <- [
+            {{:file, :format_error, 1}, "formatFileError"},
+            {{String, :replace, 3}, "replaceString"}
+          ],
+          {module, name, arity} = mfa,
+          args_js = Enum.map_join(0..(arity - 1), &"X[#{&1}] = x#{&1}; "),
+          instruction <- [
+            {:call_ext_only, arity, {:extfunc, module, name, arity}},
+            {:call_ext_last, arity, {:extfunc, module, name, arity}, 1}
+          ] do
+        js = compile_pausable([instruction], [], {~c"m.erl", 5})
+
+        assert js =~ "#{args_js}$.dropFrame(); return $.#{block};\n"
+        refute js =~ "setFrameLocation"
+        refute js =~ "S.push"
+      end
+    end
+
     test "plain functions of the module stay plain" do
       assert compile_pausable([:return]) =~
                ~s/const f1 = Interpreter.defineErlangFunction(m, "g", 1, (x0) => {\nreturn x0;\n/
@@ -1824,6 +1843,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}},
             {:call_ext, 3, {:extfunc, :erlang, :hibernate, 3}},
             {:call_ext_only, 3, {:extfunc, :erlang, :hibernate, 3}},
+            {:call_ext, 3, {:extfunc, String, :replace, 3}},
+            {:call_ext_only, 3, {:extfunc, String, :replace, 3}},
+            {:call_ext, 1, {:extfunc, :file, :format_error, 1}},
+            {:call_ext_only, 1, {:extfunc, :file, :format_error, 1}},
             {:apply, 1},
             {:apply_last, 1, 0},
             {:call_ext, 2, {:extfunc, :erlang, :apply, 2}},

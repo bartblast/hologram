@@ -88,6 +88,10 @@ import Type from "../type.mjs";
 //    the caller's frame: the function doesn't call dropFrame(). Plain code calls the ports instead,
 //    and the entry blocks call them where blocks run but can't pause. In code that can pause,
 //    Scheduler.hibernate never returns to its caller: it empties the stack down to the exit block.
+// 11. String.replace/3 and file:format_error/1 are ported by hand and call a function that can wait
+//    for a message. Their entry blocks are Scheduler.replaceString and Scheduler.formatFileError,
+//    which call it as a block. They are used like the ones in 10, but on the BEAM the two aren't
+//    implemented in C, so a tail call of one drops the caller's frame first, as in 8.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like a JS error, and anything thrown by a block that has
@@ -273,6 +277,19 @@ const ON_DEMAND_SERVERS = new Map([
   ["erl_signal_server", "start_erl_signal_server/1"],
   ["kernel_sup", "start_kernel_sup/1"],
 ]);
+
+// The call stack frame of Scheduler.formatFileError, as Interpreter.definePausableFunction() makes one.
+const FORMAT_FILE_ERROR_FRAME = {
+  module: "file",
+  moduleIsAtom: true,
+  function: "format_error",
+  arityOrArgs: 1,
+  file: null,
+  line: null,
+  errorInfo: null,
+  hidden: false,
+  site: 0,
+};
 
 const state = {process: null, stack: null, x: []};
 
@@ -855,6 +872,22 @@ function jsErrorParts(error) {
   }
 }
 
+// The rest of Scheduler.formatFileError, for a reason with a line: calls the format_error/1 of the
+// reason's module, and joins the line and the text it returns.
+function callFormatError(stack) {
+  const [reason] = state.x;
+  const [, module, error] = Type.tupleToArray(reason);
+
+  stack.push(reason, joinFormatErrorLine);
+
+  return Scheduler.apply(module, Type.atom("format_error"), Type.list([error]));
+}
+
+// The continuation of callFormatError().
+function joinFormatErrorLine(stack) {
+  return finishPlainCall(Erlang_File["_join_line/2"](stack.pop(), state.x[0]));
+}
+
 // Loads the args, then the env values of a fun, into x[0..] and returns the entry block of the JS
 // function, or returns null when it has none, which means the function can't pause (see
 // Interpreter.definePausableFunction()).
@@ -919,12 +952,39 @@ function logIgnoredExit(from, reason) {
   }
 }
 
+// The scheduler's entry block for a port, by its module's atom text and its "name/arity", or null when
+// it has none (see 10 and 11 in the header).
+function schedulerEntry(moduleText, key) {
+  switch (moduleText) {
+    case "Elixir.String":
+      return key === "replace/3" ? Scheduler.replaceString : null;
+
+    case "erlang":
+      switch (key) {
+        case "hibernate/3":
+          return Scheduler.hibernate;
+
+        case "yield/0":
+          return Scheduler.yield;
+
+        default:
+          return null;
+      }
+
+    case "file":
+      return key === "format_error/1" ? Scheduler.formatFileError : null;
+
+    default:
+      return null;
+  }
+}
+
 // The entry block for a call of the module's function with the name (a JS string) and the args, with
 // the args loaded into x[0..], or null when the function can't pause or the module's proxy doesn't
 // have it. The proxy gives a stub with an entry of its own for a function it doesn't have, so it's
 // asked first. erlang:apply/2,3 are plain functions that call their target, so the entry is the
-// target's. The ports of erlang:hibernate/3 and erlang:yield/0 have no entry of their own, so the
-// entry is the scheduler's.
+// target's. The ports the scheduler has an entry block for (see 10 and 11 in the header) have no entry
+// of their own, so the entry is the scheduler's.
 function namedFunctionEntry(module, name, args) {
   if (name === "apply" && Type.atomToString(module) === "erlang") {
     switch (args.length) {
@@ -943,17 +1003,9 @@ function namedFunctionEntry(module, name, args) {
     return null;
   }
 
-  if (Type.atomToString(module) === "erlang") {
-    switch (key) {
-      case "hibernate/3":
-        return loadEntry({entry: Scheduler.hibernate}, args);
+  const entry = schedulerEntry(Type.atomToString(module), key);
 
-      case "yield/0":
-        return Scheduler.yield;
-    }
-  }
-
-  return loadEntry(moduleProxy[key], args);
+  return loadEntry(entry === null ? moduleProxy[key] : {entry}, args);
 }
 
 // Runs when the deadline of the process's current receive passes.
@@ -1328,8 +1380,8 @@ export default class Scheduler {
 
   // For blocks: the entry block for a call of erlang:apply/3 with the given terms, with the args
   // loaded into x[0..], or null, with nothing changed, when the function can't pause, doesn't exist
-  // or the terms are invalid. The entry blocks of erlang:hibernate/3 and erlang:yield/0 are
-  // Scheduler.hibernate and Scheduler.yield. Never raises.
+  // or the terms are invalid. For a port the scheduler has an entry block for (see 10 and 11 in the
+  // header), that's the entry. Never raises.
   static applyEntry(module, name, argsList) {
     if (
       !Type.isAtom(module) ||
@@ -1600,6 +1652,28 @@ export default class Scheduler {
     }
   }
 
+  // The entry block of file:format_error/1: calls the format_error/1 of the module in a reason with a
+  // line as a block, so it can wait for a message. For any other reason, and in code that can't pause,
+  // it calls the port. So it does for a reason of the module file itself, whose text needs no other
+  // module.
+  static formatFileError(stack) {
+    const [reason] = state.x;
+
+    if (
+      !canPause() ||
+      !Type.isTuple(reason) ||
+      Type.tupleSize(reason) !== 3 ||
+      isAtomNamed(Type.tupleToArray(reason)[1], "file")
+    ) {
+      return finishPlainCall(Erlang_File["format_error/1"](reason));
+    }
+
+    return Scheduler.tracedEntry(
+      FORMAT_FILE_ERROR_FRAME,
+      callFormatError,
+    )(stack);
+  }
+
   // For blocks: the entry block for a call of fun with the args (a JS array of terms), with the args
   // and then the fun's env values loaded into x[0..], or null, with nothing changed, when the fun
   // can't pause or can't be called with the args. Never raises.
@@ -1846,6 +1920,32 @@ export default class Scheduler {
 
     removeMessageAt(process, process.receiveIndex);
     process.receiveIndex = 0;
+  }
+
+  // The entry block of String.replace/3: with a function as the replacement, goes on in the compiled
+  // String.replace/4, which calls it as a block, so it can wait for a message. With any other
+  // replacement, and in code that can't pause, it calls the port. Like the port, it leaves no frame of
+  // String.replace/3 under the one of String.replace/4.
+  static replaceString() {
+    const [subject, pattern, replacement] = state.x;
+
+    // The port raises for a subject that isn't a binary.
+    const entry =
+      canPause() &&
+      Type.isBinary(subject) &&
+      Type.isAnonymousFunction(replacement)
+        ? loadEntry(Elixir_String["replace/4"], [
+            subject,
+            pattern,
+            replacement,
+            Type.list(),
+          ])
+        : null;
+
+    return (
+      entry ??
+      finishPlainCall(Elixir_String["replace/3"](subject, pattern, replacement))
+    );
   }
 
   static reset() {

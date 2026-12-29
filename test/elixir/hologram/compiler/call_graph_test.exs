@@ -1943,12 +1943,13 @@ defmodule Hologram.Compiler.CallGraphTest do
              )
     end
 
-    test "adds an edge from each async ported Erlang function to the callback call vertex", %{
-      empty_call_graph: call_graph
-    } do
+    test "adds an edge from each ported Erlang function that calls callbacks to the callback call vertex",
+         %{
+           empty_call_graph: call_graph
+         } do
       add_non_discoverable_edges(call_graph)
 
-      for mfa <- async_ported_erlang_mfas() do
+      for mfa <- pausable_ported_erlang_mfas() do
         assert has_edge?(call_graph, mfa, callback_call_vertex())
       end
 
@@ -9690,14 +9691,16 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {"elixir/io.mjs", "unicode.characters_to_binary/2"} in calls
       assert {"elixir/hologram/db.mjs", "erlang.error/1"} in calls
 
-      # The scheduler calls erlang:apply/2, erlang:hibernate/3 and erlang:yield/0 only for a compiled
-      # block that calls them, and that call is an edge of the graph, so the port ships with the block.
-      # A hibernate/3 or a yield/0 called by a name known only at run time reaches the scheduler only
-      # when its port is there.
+      # The scheduler calls these only for a compiled block that calls them, and that call is an edge of
+      # the graph, so the port ships with the block. One other than apply/2 called by a name known only
+      # at run time reaches the scheduler only when its port is there. file:format_error/1 ships
+      # file:_join_line/2, which it calls.
       called_for_blocks = [
         {"erts/scheduler.mjs", "erlang.apply/2"},
         {"erts/scheduler.mjs", "erlang.hibernate/3"},
-        {"erts/scheduler.mjs", "erlang.yield/0"}
+        {"erts/scheduler.mjs", "erlang.yield/0"},
+        {"erts/scheduler.mjs", "file._join_line/2"},
+        {"erts/scheduler.mjs", "file.format_error/1"}
       ]
 
       # The callers of the port that calls it ship it (see @manually_ported_elixir_mfa_edges in
@@ -10629,6 +10632,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert {:erlang, :apply, 2} in result
     assert {:lists, :foldr, 3} in result
     refute {:lists, :map, 2} in result
+    refute {:file, :format_error, 1} in result
   end
 
   test "manually_ported_elixir_mfas/0" do
@@ -11611,6 +11615,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert patch_erlang_modules(call_graph, PLT.start(), %{}) == call_graph
       assert edges(call_graph) == [{{Module1, :my_fun, 0}, {:module_1, :run, 0}}]
     end
+  end
+
+  test "pausable_ported_erlang_mfas/0" do
+    result = pausable_ported_erlang_mfas()
+
+    assert Enum.sort(result) ==
+             Enum.sort([{:file, :format_error, 1} | async_ported_erlang_mfas()])
   end
 
   describe "protocol_dispatch_dependency_vertices/4" do

@@ -7035,6 +7035,22 @@ describe("Scheduler", () => {
         }
       });
 
+      it("gives the scheduler's block for file:format_error/1, with the args loaded", () => {
+        const formatErrorArgs = [
+          Type.atom("file"),
+          Type.atom("format_error"),
+          Type.list([a]),
+        ];
+
+        for (const getEntry of [Scheduler.applyEntry, applyApplyEntry]) {
+          assertEntry(
+            getEntry(...formatErrorArgs),
+            [a, "x1", "x2"],
+            Scheduler.formatFileError,
+          );
+        }
+      });
+
       it("gives null for erlang:hibernate/3 when the client doesn't have its port", () => {
         const port = Erlang["hibernate/3"];
         delete Erlang["hibernate/3"];
