@@ -9587,6 +9587,51 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert recorded_ways(batch) == %{"2" => "log"}
   end
 
+  # The last create's code comes from a stop of the batch.
+  test "keeps a value filled from what an old batch sent without the same one deleted from another row before it" do
+    stand_logged_clash()
+
+    stop = create_removed_stop(%{"code" => "N1"})
+    [logged, visit, sent_stop, kept] = for _place <- 1..4, do: Entity.generate_id()
+
+    batch =
+      land_twice([
+        coded_create(logged, stop),
+        spot_create(visit, stop),
+        typed_write("create", Stop, sent_stop, %{"code" => "N1"}, stamp: stamp_ago(29)),
+        coded_create(kept, %{id: sent_stop})
+      ])
+
+    assert Enum.map([logged, kept], &stored_code/1) == [nil, "N1"]
+    assert EntityOperations.get(Visit, visit).title == "N1"
+    assert recorded_ways(batch) == %{"0" => "log"}
+  end
+
+  test "keeps a value filled from what an old batch sent without a copy of another row's deleted one before it" do
+    slug = visit_member(Module19, :slug, :string, [])
+    stand_copied_field(Module19, :code, [slug], optional: true)
+
+    area = create_removed_stop(%{"code" => "N1"})
+
+    [stop, copied, visit, sent_area, sent_stop, kept] =
+      for _place <- 1..6, do: Entity.generate_id()
+
+    batch =
+      land_twice([
+        area_create(stop, area),
+        coded_create(copied, %{id: stop}),
+        spot_create(visit, area),
+        typed_write("create", Stop, sent_area, %{"code" => "N1"}, stamp: stamp_ago(29)),
+        area_create(sent_stop, %{id: sent_area}),
+        coded_create(kept, %{id: sent_stop})
+      ])
+
+    assert Enum.map([stop, sent_stop], &EntityOperations.get(Stop, &1).city) == ["N1", "N1"]
+    assert Enum.map([copied, kept], &stored_code/1) == [nil, "N1"]
+    assert EntityOperations.get(Visit, visit).title == "N1"
+    assert recorded_ways(batch) == %{"1" => "copies"}
+  end
+
   # The last create before the refused one has another number, so it isn't the one it clashes with.
   test "lands values an old batch sent in a key without the same one deleted from another row before them" do
     number = visit_member(Module68, :number, :string, optional: true)
@@ -9675,6 +9720,32 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert EntityOperations.get(Todo, todo).project_id == nil
     assert EntityOperations.get(Visit, filled).title == "N1"
     assert recorded_ways(batch) == %{"1" => "log"}
+  end
+
+  # Both todos have a project made, the last one with the code of a stop of the batch.
+  test "keeps a row made of what an old batch sent without one made of the same value deleted from another row" do
+    delete_tag = %{op: :delete_attribute, entity_type: Todo, name: :tag}
+    stand_made_project([:nick], [:spot, :code], delete_tag)
+
+    stop = create_removed_stop(%{"code" => "N1"})
+    [logged, visit, sent_stop, kept] = for _place <- 1..4, do: Entity.generate_id()
+    create = &typed_write("create", &1, &2, &3, stamp: stamp_ago(29))
+
+    batch =
+      land_twice([
+        create.(Todo, logged, %{"spot_id" => stop.id, "tag" => nil}),
+        spot_create(visit, stop),
+        create.(Stop, sent_stop, %{"code" => "N1"}),
+        create.(Todo, kept, %{"spot_id" => sent_stop, "tag" => nil})
+      ])
+
+    assert EntityOperations.get(Todo, logged).project_id == nil
+
+    project_id = EntityOperations.get(Todo, kept).project_id
+    assert EntityOperations.get(Project, project_id).code == "N1"
+
+    assert EntityOperations.get(Visit, visit).title == "N1"
+    assert recorded_ways(batch) == %{"0" => "log"}
   end
 
   test "lands a value an old batch sent for another row without the same one deleted from another row before it" do

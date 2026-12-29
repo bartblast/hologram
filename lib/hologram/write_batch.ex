@@ -672,10 +672,14 @@ defmodule Hologram.WriteBatch do
   defp as_whole(attempt), do: %{attempt | isolates?: false, ways: %{}}
 
   # The index of the rewritten write to go without more of what the oplog says after the one with the given index
-  # was refused. A value taken in a unique field can be one a fill gave an earlier write of the batch, while the
-  # refused one was sent it and has nothing to go without. The earlier write is found only when both set every
-  # field of the key themselves. A row made for a write can have the value from the oplog, and nothing says
-  # whether it does, so it's the one to go without. So is a row a value moved to, unless it was moved as sent.
+  # was refused. A value taken in a unique field can be one an earlier write of the batch has from the oplog, while
+  # the refused one has it from what was sent, and going without the oplog wouldn't change it there. An earlier
+  # write is found only when both set every field of the key themselves.
+  #
+  # When no earlier write is known to have such a value from the oplog, what the fills gave decides. The refused
+  # write goes without unless it was sent the value, and then an earlier one a fill gave the same does. What's
+  # known of fills says nothing of a row made for a write, so it's the one to go without. So is a row a value moved
+  # to, unless it was moved as sent.
   # Positions are looked up by index once a write, so they're made a tuple.
   defp blamed_index(index, reason, writes, %{info: info} = translation) do
     translation = put_in(translation.info.positions, List.to_tuple(info.positions))
@@ -686,18 +690,18 @@ defmodule Hologram.WriteBatch do
       Enum.filter(keys, &filled_any?(translation, elem(rewritten, index), index, &1))
     end
 
+    logged_keys = fn index -> Enum.filter(keys, &logged_any?(info, index, &1)) end
+
     refused = elem(rewritten, index)
     made? = is_map_key(info.made, index) and not moved_as_sent?(translation, refused, index, keys)
 
-    if not made? and filled_keys.(index) == [] do
-      Enum.find((index - 1)..0//-1, index, fn earlier_index ->
-        earlier = elem(rewritten, earlier_index)
+    logged_index =
+      if logged_keys.(index) == [], do: earlier_clashing(rewritten, index, logged_keys)
 
-        earlier.entity_type == refused.entity_type and
-          Enum.any?(filled_keys.(earlier_index), &same_values?(earlier, refused, &1))
-      end)
-    else
-      index
+    cond do
+      logged_index != nil -> logged_index
+      made? or filled_keys.(index) != [] -> index
+      true -> earlier_clashing(rewritten, index, filled_keys) || index
     end
   end
 
@@ -903,6 +907,19 @@ defmodule Hologram.WriteBatch do
     end
   end
 
+  # The index of the nearest write before the one with the given index that is of its type and has the same values
+  # in one of the keys the given function gives for it.
+  defp earlier_clashing(rewritten, index, keys_of) do
+    refused = elem(rewritten, index)
+
+    Enum.find((index - 1)..0//-1, fn earlier_index ->
+      earlier = elem(rewritten, earlier_index)
+
+      earlier.entity_type == refused.entity_type and
+        Enum.any?(keys_of.(earlier_index), &same_values?(earlier, refused, &1))
+    end)
+  end
+
   # Asked only about fields an envelope already admitted, so unlike the parser's own map this one
   # needs no server-only filter - it answers what type a field holds, for every field there is.
   defp field_types(entity_type) do
@@ -1104,6 +1121,13 @@ defmodule Hologram.WriteBatch do
         end)
       )
     end
+  end
+
+  # Whether the rewritten write with the given index has a value from the oplog in any of the given fields.
+  defp logged_any?(info, index, fields) do
+    logged = Map.get(info.logged, Integer.to_string(index), [])
+
+    Enum.any?(fields, &(Atom.to_string(&1) in logged))
   end
 
   # What the write tried to set and did not, spelled as the client sent it. This is the only place
