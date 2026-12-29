@@ -92,6 +92,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     HologramRegex.MinimumLength,
     HologramRegex.NeededCharacter,
     HologramRegex.Parser,
+    HologramRegex.RiskyLength,
     HologramRegex.TornStarts,
     OtpBehaviours,
     Policy,

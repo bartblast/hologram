@@ -19,6 +19,7 @@ defmodule Hologram.Regex.Parser do
   alias Hologram.Regex.LookbehindLengths
   alias Hologram.Regex.MinimumLength
   alias Hologram.Regex.NeededCharacter
+  alias Hologram.Regex.RiskyLength
   alias Hologram.Regex.TornStarts
 
   defmodule State do
@@ -227,7 +228,7 @@ defmodule Hologram.Regex.Parser do
           do: AutoPossessifier.run(torn_ast, opts, settings),
           else: torn_ast
 
-      # Comes after AutoPossessifier, since a possessive repeat counts here
+      # This one and RiskyLength come after AutoPossessifier, since a possessive repeat counts there
       marked_ast =
         if end_state.lookbehind_count > 0,
           do: LookbehindCaptures.put(possessified_ast, opts),
@@ -235,6 +236,7 @@ defmodule Hologram.Regex.Parser do
 
       final_ast =
         marked_ast
+        |> RiskyLength.put(opts, settings)
         |> NeededCharacter.put(opts)
         |> LaterCharacter.put(opts, settings)
 

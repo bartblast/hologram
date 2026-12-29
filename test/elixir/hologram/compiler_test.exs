@@ -8486,6 +8486,7 @@ defmodule Hologram.CompilerTest do
                "regex_needed_character.mjs",
                "regex_parse_error.mjs",
                "regex_parser.mjs",
+               "regex_risky_length.mjs",
                "regex_torn_starts.mjs"
              ]
 

@@ -288,12 +288,15 @@ export default class RegexEngine {
   // matches (everywhere or at the start position only). matchLimit and
   // matchLimitRecursion bound the matching work - a limit verb in the
   // pattern wins when lower. An exceeded limit returns null, or {limitError}
-  // with the limit's name when reportErrors is true. The native route doesn't
-  // count towards the limits, but a match that JS engines give up on goes on to
-  // the interpreter, which can exceed them. V8 and SpiderMonkey throw when they
-  // give up, while Safari's engine returns null, see #mayHaveGivenUp(). A match
-  // that PCRE2 fails on returns {internalError: true}, see
-  // RegexInterpreter.match().
+  // with the limit's name when reportErrors is true. Without them the default
+  // match limit of PCRE2 applies. The native route doesn't count towards the
+  // limits, so a subject long enough for the pattern to exceed the default one
+  // takes the interpreter route, see putRiskyLength(). The whole subject counts,
+  // not only the part after the start position, since a lookbehind can walk the
+  // text before it. A match that JS engines give up on also goes on to the
+  // interpreter. V8 and SpiderMonkey throw when they give up, while Safari's
+  // engine returns null, see #mayHaveGivenUp(). A match that PCRE2 fails on
+  // returns {internalError: true}, see RegexInterpreter.match().
   //
   // runOpts.firstNewlinePosition, when given with firstline, is the first
   // newline position at or after the start position (Infinity when there is
@@ -312,8 +315,10 @@ export default class RegexEngine {
         : Infinity;
 
     // The scan flags and limits need match-time decisions a JS regexp can't
-    // express, so runs with them take the interpreter route
+    // express, so runs with them take the interpreter route. Without a risky
+    // length the comparison is false.
     const needsInterpreter =
+      subject.length >= compiled.startOptionSettings.riskyLength ||
       runOpts.matchLimit !== undefined ||
       runOpts.matchLimitRecursion !== undefined ||
       runOpts.notbol === true ||
@@ -394,7 +399,8 @@ export default class RegexEngine {
   // only the captures that the capture option selects, which runOpts.selectCaptures
   // returns for a match result. Without it all of them are compared.
   // Returns an array of match results, empty when there is no match, or
-  // {limitError} or {internalError} when an attempt returns one.
+  // {limitError} or {internalError} when an attempt returns one. An attempt can
+  // exceed the default match limit too, see match().
   // Scan flags in runOpts apply to every attempt.
   static matchGlobal(compiled, subject, runOpts = {}) {
     const results = [];

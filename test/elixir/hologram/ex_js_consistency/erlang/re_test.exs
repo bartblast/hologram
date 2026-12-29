@@ -2402,6 +2402,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:match, [[{0, 1}]]}
     end
 
+    test "stops at the default match limit" do
+      cases = [
+        {String.duplicate("a", 24) <> "b", "(a+)+$"},
+        {String.duplicate("a", 24) <> "b", "(a|a)*$"},
+        {String.duplicate("a", 23) <> "xb", "(.*)*x$"}
+      ]
+
+      for {subject, pattern} <- cases do
+        assert {pattern, :re.run(subject, pattern)} == {pattern, :nomatch}
+
+        assert {pattern, :re.run(subject, pattern, [:report_errors])} ==
+                 {pattern, {:error, :match_limit}}
+      end
+    end
+
+    test "stops a global run at the default match limit" do
+      subject = "x " <> String.duplicate("a", 24) <> "b"
+
+      assert :re.run(subject, "x|(a+)+$", [:global]) == {:match, [[{0, 1}]]}
+
+      assert :re.run(subject, "x|(a+)+$", [:global, :report_errors]) == {:error, :match_limit}
+    end
+
     test "returns nomatch on runaway recursion with report_errors" do
       assert :re.run("a", "a?(?R)", [:report_errors]) == :nomatch
     end

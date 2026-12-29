@@ -10,6 +10,7 @@ import {putLookbehindCaptures} from "./regex_lookbehind_captures.mjs";
 import {putMinimumLength} from "./regex_minimum_length.mjs";
 import {putNeededCharacter} from "./regex_needed_character.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
+import {putRiskyLength} from "./regex_risky_length.mjs";
 import {putTornStarts} from "./regex_torn_starts.mjs";
 
 // Alpha assertion names accepted in the (*name:...) form, each mapped to
@@ -357,14 +358,17 @@ export default class RegexParser {
 
     parser.#autoPossessify(ast, opts);
 
-    // Comes after autoPossessify(), since a possessive repeat counts here
+    // This one and putRiskyLength() come after autoPossessify(), since a possessive repeat
+    // counts there
     const markedAst =
       parser.#lookbehindPositions.size > 0
         ? putLookbehindCaptures(ast, opts)
         : ast;
 
+    const riskyAst = putRiskyLength(markedAst, opts, settings);
+
     return putLaterCharacter(
-      putNeededCharacter(markedAst, opts),
+      putNeededCharacter(riskyAst, opts),
       opts,
       settings,
     );

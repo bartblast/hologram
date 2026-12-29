@@ -5473,6 +5473,47 @@ describe("Erlang_Re", () => {
       assertGlobalMatchResult(result, [[[0, 1]]]);
     });
 
+    it("stops at the default match limit", () => {
+      const cases = [
+        ["a".repeat(24) + "b", "(a+)+$"],
+        ["a".repeat(24) + "b", "(a|a)*$"],
+        ["a".repeat(23) + "xb", "(.*)*x$"],
+      ];
+
+      for (const [subject, pattern] of cases) {
+        assert.deepEqual(
+          run(Type.bitstring(subject), Type.bitstring(pattern), []),
+          Type.atom("nomatch"),
+          pattern,
+        );
+
+        assert.deepEqual(
+          run(Type.bitstring(subject), Type.bitstring(pattern), [
+            Type.atom("report_errors"),
+          ]),
+          Type.tuple([Type.atom("error"), Type.atom("match_limit")]),
+          pattern,
+        );
+      }
+    }).timeout(60_000);
+
+    it("stops a global run at the default match limit", () => {
+      const subject = Type.bitstring("x " + "a".repeat(24) + "b");
+      const pattern = Type.bitstring("x|(a+)+$");
+
+      assertGlobalMatchResult(run(subject, pattern, [Type.atom("global")]), [
+        [[0, 1]],
+      ]);
+
+      assert.deepEqual(
+        run(subject, pattern, [
+          Type.atom("global"),
+          Type.atom("report_errors"),
+        ]),
+        Type.tuple([Type.atom("error"), Type.atom("match_limit")]),
+      );
+    }).timeout(30_000);
+
     it("returns nomatch on runaway recursion with report_errors", () => {
       const result = run(Type.bitstring("a"), Type.bitstring("a?(?R)"), [
         Type.atom("report_errors"),

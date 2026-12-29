@@ -1941,5 +1941,18 @@
   ["((*SKIP))*+ab", [], ["bab"]],
   ["(a|ab)x(?1){2,}+c", [], ["axaabc"]],
   ["(*UTF)(?=\\W)", []],
-  ["(*UTF)x*", []]
+  ["(*UTF)x*", []],
+  ["(a+)+$", [], ["aaaaaaaaaaaaaaaaaaaaaaaab", "aaaaaaaaaaaaaaaaaaaaaaaa"]],
+  ["(a|a)*$", [], ["aaaaaaaaaaaaaaaaaaaaaaaa"]],
+  ["(a|aa)+$", ["ucp"], ["aaaaaaaaaaaaaaaaaaaaaaaa"]],
+  ["(?:.*)*x$", ["dotall"], ["aaaaaaaaaaaaaaaaaaaaaaaa\nx"]],
+  ["(a|A)+$", ["caseless"], ["aaaaaaaaaaaaaaaaaaaaaaaa"]],
+  ["(?:\\s|/\\*.*?\\*/)*\\{", ["unicode"], [" /* é */ {"]],
+  ["(?:\\w+\\s)+x", ["ucp", "unicode"], ["ab cd x"]],
+  ["(*NO_AUTO_POSSESS)(?:\\w+\\s)+x", ["ucp", "unicode"], ["ab cd x"]],
+  ["(?m)^(?:a$\\nb|a\\nb)*c", ["newline:anycrlf"], ["a\nba\nbc"]],
+  ["(?<=(b))(a+)+$", [], ["baaaaaaaaaaaaaaaaaaaaaaaa"]],
+  ["a*a*a*c$", [], ["aaaaaaaaaaaaaaaaaaaaaaaac"]],
+  ["([ab]{1,9}){1,9}c", ["ungreedy"], ["aaaaaaaaaaaaaaaaaaaaaaaac"]],
+  ["<(\\w+)[^>]*>.*?</\\1>", ["extended"], ["<b>a</b>"]]
 ]

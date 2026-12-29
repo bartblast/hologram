@@ -112,10 +112,12 @@ function characterRegexp(codePoint, isCaseless) {
 // least number of characters that PCRE2 finds a match to have (see
 // putMinimumLength()), neededCharacter is a regexp for the character that the
 // parser found in every match (see putNeededCharacter()), noStartOptimize is true
-// when a NO_START_OPT verb is present, and matchLimit and
-// matchLimitRecursion hold the lowest value among their verbs. The limits matter
-// only to the interpreter, which takes the lower of a limit verb and the run
-// limit, and uses a limit verb in place of the default when no run limit is given.
+// when a NO_START_OPT verb is present, riskyLength is the length of the shortest
+// text on which a match could exceed the default match limit (see putRiskyLength()),
+// and matchLimit and matchLimitRecursion hold the lowest value among their verbs.
+// The limits matter only to the interpreter, which takes the lower of a limit verb
+// and the run limit, and uses a limit verb in place of the default when no run
+// limit is given.
 export function startOptionSettings(ast) {
   const settings = {};
 
@@ -151,6 +153,8 @@ export function startOptionSettings(ast) {
       settings.neededCharacter = characterRegexp(item.value, false);
     } else if (item.name === "NO_START_OPT") {
       settings.noStartOptimize = true;
+    } else if (item.name === "riskyLength") {
+      settings.riskyLength = item.value;
     } else if (item.name === "skipsStartInsideCrlf") {
       settings.skipsStartInsideCrlf = true;
     } else if (item.name === "skipsTornStart") {
