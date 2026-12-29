@@ -1176,12 +1176,37 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> remove_manually_ported_mfas()
       |> list_runtime_mfas()
 
+    # The graphs and lists below are shared by the tests that only read them. A test that changes a
+    # graph changes a clone of its own.
+
+    page_call_graph =
+      full_call_graph
+      |> clone()
+      |> remove_runtime_mfas!(runtime_mfas)
+
+    # The graph the BUNDLE is derived from, which is the one the compile task lists the runtime MFAs
+    # from: a manually ported MFA is removed before the runtime set is listed, so its Elixir body - and
+    # everything that body reaches - is not what ships. Listing from the full graph instead would
+    # measure a build that never happens: a template calling `can?`, for instance, would drag the
+    # whole server-side permission subtree (and its Postgrex and calendar types) into a set that
+    # in truth carries the JS port.
+    ported_call_graph =
+      full_call_graph
+      |> clone()
+      |> remove_manually_ported_mfas()
+
     [
       bundle_pattern_makers: bundle_pattern_makers,
       bundle_runtime_mfas: bundle_runtime_mfas,
       full_call_graph: full_call_graph,
+      full_pattern_makers: list_pattern_makers(full_call_graph),
+      full_runtime_analysis: runtime_analysis(full_call_graph),
       ir_plt: ir_plt,
       module_info_plt: module_info_plt,
+      page_call_graph: page_call_graph,
+      page_module_22_mfas: list_page_mfas_with_analysis(page_call_graph, Module22),
+      ported_call_graph: ported_call_graph,
+      ported_runtime_mfas: list_runtime_mfas(ported_call_graph),
       runtime_mfas: runtime_mfas
     ]
   end
@@ -8101,16 +8126,6 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   describe "list_page_mfas/5" do
-    setup %{full_call_graph: full_call_graph, runtime_mfas: runtime_mfas} do
-      page_module_22_mfas =
-        full_call_graph
-        |> CallGraph.clone()
-        |> remove_runtime_mfas!(runtime_mfas)
-        |> list_page_mfas_with_analysis(Module22)
-
-      [page_module_22_mfas: page_module_22_mfas]
-    end
-
     test "includes action/3, template/0 and other MFAs that should be included", %{
       module_info_plt: module_info_plt
     } do
@@ -8188,11 +8203,10 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "includes the function Protocol.UndefinedError's message calls, without the implementations it names",
-         %{full_call_graph: full_call_graph, runtime_mfas: runtime_mfas} do
+         %{page_call_graph: page_call_graph} do
       result =
-        full_call_graph
+        page_call_graph
         |> CallGraph.clone()
-        |> remove_runtime_mfas!(runtime_mfas)
         |> add_edge({Module14, :template, 0}, {Protocol1, :my_fun, 1})
         |> list_page_mfas_with_analysis(Module14)
 
@@ -8207,14 +8221,18 @@ defmodule Hologram.Compiler.CallGraphTest do
       bundle_runtime_mfas: runtime_mfas,
       full_call_graph: full_call_graph
     } do
-      includes? = fn vertex, mfa ->
+      base_call_graph =
         full_call_graph
         |> clone()
         |> build_compiled_module(Module84)
         |> add_edge({Module14, :action, 3}, {Module84, :light_literals, 1})
         |> add_edge({Module14, :template, 0}, Module39)
-        |> add_edge(vertex, mfa)
         |> remove_manually_ported_mfas()
+
+      includes? = fn vertex, mfa ->
+        base_call_graph
+        |> clone()
+        |> add_edge(vertex, mfa)
         |> remove_runtime_mfas!(runtime_mfas)
         |> list_page_mfas_with_analysis(Module14)
         |> Enum.member?({String, :replace, 4})
@@ -8644,13 +8662,11 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "lists the reflection functions of the types created in command/3", %{
-      full_call_graph: full_call_graph,
-      runtime_mfas: runtime_mfas
+      page_call_graph: page_call_graph
     } do
       result =
-        full_call_graph
+        page_call_graph
         |> CallGraph.clone()
-        |> remove_runtime_mfas!(runtime_mfas)
         |> add_edge({Module22, :command, 3}, Module21)
         |> list_page_mfas_with_analysis(Module22)
 
@@ -8669,21 +8685,17 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "doesn't list indirect calls", %{
-      full_call_graph: full_call_graph,
-      runtime_mfas: runtime_mfas
+      page_call_graph: page_call_graph
     } do
       mfa = {Module22, :template, 0}
-      call_graph = CallGraph.clone(full_call_graph)
 
-      result_before =
-        call_graph
-        |> remove_runtime_mfas!(runtime_mfas)
-        |> list_page_mfas_with_analysis(Module22)
+      result_before = list_page_mfas_with_analysis(page_call_graph, Module22)
 
       assert mfa in result_before
 
       result =
-        call_graph
+        page_call_graph
+        |> CallGraph.clone()
         |> add_edge(mfa, {:indirect_call, mfa, {nil, :build, 1}, [:other]})
         |> list_page_mfas_with_analysis(Module22)
 
@@ -8691,14 +8703,10 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "lists no reflection functions the gate closes", %{
-      full_call_graph: full_call_graph,
-      runtime_mfas: runtime_mfas
+      page_call_graph: page_call_graph
     } do
       result =
-        full_call_graph
-        |> CallGraph.clone()
-        |> remove_runtime_mfas!(runtime_mfas)
-        |> list_page_mfas_with_gate(Module43, %{
+        list_page_mfas_with_gate(page_call_graph, Module43, %{
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           pausable_execution?: false,
@@ -8721,16 +8729,12 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "lists the reflection functions the page's client code opens", %{
-      full_call_graph: full_call_graph,
-      runtime_mfas: runtime_mfas
+      page_call_graph: page_call_graph
     } do
       # Module44's action calls __changeset__/0 on a module it does not name; the types come from
       # the inits of the page (Module24, Module25) and of its layout (Module32, Module33).
       result =
-        full_call_graph
-        |> CallGraph.clone()
-        |> remove_runtime_mfas!(runtime_mfas)
-        |> list_page_mfas_with_gate(Module44, %{
+        list_page_mfas_with_gate(page_call_graph, Module44, %{
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           pausable_execution?: false,
@@ -8754,14 +8758,10 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "lists the reflection functions the runtime opens", %{
-      full_call_graph: full_call_graph,
-      runtime_mfas: runtime_mfas
+      page_call_graph: page_call_graph
     } do
       result =
-        full_call_graph
-        |> CallGraph.clone()
-        |> remove_runtime_mfas!(runtime_mfas)
-        |> list_page_mfas_with_gate(Module43, %{
+        list_page_mfas_with_gate(page_call_graph, Module43, %{
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           pausable_execution?: false,
@@ -9453,32 +9453,22 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   describe "list_pattern_makers/1" do
-    setup %{full_call_graph: call_graph} do
-      %{regex_compiler: compiler_mfas, regex_engine: engine_mfas} =
-        list_pattern_makers(call_graph)
-
-      [compiler_mfas: compiler_mfas, engine_mfas: engine_mfas]
-    end
-
     test "gives a function with a regex literal the engine only", %{
-      compiler_mfas: compiler_mfas,
-      engine_mfas: engine_mfas
+      full_pattern_makers: %{regex_compiler: compiler_mfas, regex_engine: engine_mfas}
     } do
       assert {Module48, :plain_regex, 0} in engine_mfas
       refute {Module48, :plain_regex, 0} in compiler_mfas
     end
 
     test "gives a function with a regex literal with the E modifier the engine only", %{
-      compiler_mfas: compiler_mfas,
-      engine_mfas: engine_mfas
+      full_pattern_makers: %{regex_compiler: compiler_mfas, regex_engine: engine_mfas}
     } do
       assert {Module48, :exported_regex_inline, 0} in engine_mfas
       refute {Module48, :exported_regex_inline, 0} in compiler_mfas
     end
 
     test "gives a function that reads such a regex from a module attribute the engine only", %{
-      compiler_mfas: compiler_mfas,
-      engine_mfas: engine_mfas
+      full_pattern_makers: %{regex_compiler: compiler_mfas, regex_engine: engine_mfas}
     } do
       assert {Module48, :exported_regex_from_attribute, 0} in engine_mfas
       refute {Module48, :exported_regex_from_attribute, 0} in compiler_mfas
@@ -9487,9 +9477,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     # The function that compiles the string is the one in Regex, so a page that calls
     # Regex.compile!/1 or interpolates into ~r holds a maker through it.
     test "gives the function Regex.compile!/1 and an interpolated regex compile with both", %{
-      compiler_mfas: compiler_mfas,
-      engine_mfas: engine_mfas,
-      full_call_graph: call_graph
+      full_call_graph: call_graph,
+      full_pattern_makers: %{regex_compiler: compiler_mfas, regex_engine: engine_mfas}
     } do
       assert has_edge?(call_graph, {Module48, :compile_dynamic, 1}, {Regex, :compile!, 1})
       assert has_edge?(call_graph, {Module48, :interpolated_regex, 1}, {Regex, :compile!, 2})
@@ -9503,16 +9492,14 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "gives a function that captures :re.compile/2 both", %{
-      compiler_mfas: compiler_mfas,
-      engine_mfas: engine_mfas
+      full_pattern_makers: %{regex_compiler: compiler_mfas, regex_engine: engine_mfas}
     } do
       assert {Module48, :capture_compile, 0} in compiler_mfas
       assert {Module48, :capture_compile, 0} in engine_mfas
     end
 
     test "gives a function that gives :re a pattern as a string both", %{
-      compiler_mfas: compiler_mfas,
-      engine_mfas: engine_mfas
+      full_pattern_makers: %{regex_compiler: compiler_mfas, regex_engine: engine_mfas}
     } do
       mfas =
         MapSet.new([
@@ -9529,15 +9516,13 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "gives every function that needs the compiler the engine too", %{
-      compiler_mfas: compiler_mfas,
-      engine_mfas: engine_mfas
+      full_pattern_makers: %{regex_compiler: compiler_mfas, regex_engine: engine_mfas}
     } do
       assert MapSet.subset?(compiler_mfas, engine_mfas)
     end
 
     test "excludes the functions that only run a pattern", %{
-      compiler_mfas: compiler_mfas,
-      engine_mfas: engine_mfas
+      full_pattern_makers: %{regex_compiler: compiler_mfas, regex_engine: engine_mfas}
     } do
       for mfas <- [compiler_mfas, engine_mfas] do
         refute {Module48, :run_regex, 2} in mfas
@@ -9609,9 +9594,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "excludes the functions of :re", %{
-      compiler_mfas: compiler_mfas,
-      engine_mfas: engine_mfas,
-      full_call_graph: call_graph
+      full_call_graph: call_graph,
+      full_pattern_makers: %{regex_compiler: compiler_mfas, regex_engine: engine_mfas}
     } do
       assert has_edge?(call_graph, {:re, :compile, 1}, {:re, :compile, 2})
 
@@ -9630,7 +9614,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "finds no regex in a page that calls String.replace/3", %{
-      full_call_graph: full_call_graph
+      full_call_graph: full_call_graph,
+      full_pattern_makers: pattern_makers
     } do
       page_mfas =
         full_call_graph
@@ -9642,8 +9627,6 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       # Without it, the page would run no regex and the check below would prove nothing.
       assert {Regex, :replace, 4} in page_mfas
-
-      pattern_makers = list_pattern_makers(full_call_graph)
 
       assert Compiler.list_regex_scripts(page_mfas, pattern_makers) == []
     end
@@ -9727,26 +9710,8 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   describe "list_runtime_mfas/1" do
-    # The graph the BUNDLE is derived from, which is the one the compile task feeds this: a
-    # manually ported MFA is removed before the runtime set is listed, so its Elixir body - and
-    # everything that body reaches - is not what ships. Listing from the full graph instead would
-    # measure a build that never happens: a template calling `can?`, for instance, would drag the
-    # whole server-side permission subtree (and its Postgrex and calendar types) into a set that
-    # in truth carries the JS port.
-    setup %{full_call_graph: call_graph} do
-      runtime_call_graph =
-        call_graph
-        |> clone()
-        |> remove_manually_ported_mfas()
-
-      [
-        runtime_call_graph: runtime_call_graph,
-        runtime_mfas: list_runtime_mfas(runtime_call_graph)
-      ]
-    end
-
     test "includes MFAs that are reachable by Elixir functions used by the runtime", %{
-      runtime_mfas: result
+      ported_runtime_mfas: result
     } do
       assert {Enum, :reduce, 3} in result
       assert {Enum, :reduce_range, 5} in result
@@ -9793,7 +9758,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     # A port or the interpreter raises these by name, so no edge reaches the error modules and the
     # app's own code may never name them.
     test "includes the message functions of the errors raised by name", %{
-      runtime_mfas: result
+      ported_runtime_mfas: result
     } do
       assert {Hologram.AccessDeniedError, :message, 1} in result
       assert {Hologram.AssetNotFoundError, :message, 1} in result
@@ -9878,7 +9843,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     # Only an app that calls IO.inspect/3, sets a group leader, unregisters a name or prints through
     # :io itself pays for it.
     test "excludes the :io function the ports of IO.inspect/3 and IO.warn/2 call", %{
-      runtime_mfas: result
+      ported_runtime_mfas: result
     } do
       refute {:erlang, :unregister, 1} in result
       refute {:erts_internal, :group_leader, 2} in result
@@ -9886,12 +9851,14 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     # Only a page or a component whose call of String.replace/3 can need it pays for it.
-    test "excludes the function the port of String.replace/3 calls", %{runtime_mfas: result} do
+    test "excludes the function the port of String.replace/3 calls", %{
+      ported_runtime_mfas: result
+    } do
       refute {String, :replace, 4} in result
     end
 
     # Only an app whose code reaches a function of IO.ANSI that returns escape codes pays for it.
-    test "excludes the port that styles ANSI codes", %{runtime_mfas: result} do
+    test "excludes the port that styles ANSI codes", %{ported_runtime_mfas: result} do
       refute Enum.any?(result, fn {module, _function, _arity} -> module == IO.ANSI end)
 
       for port <- [
@@ -9905,7 +9872,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     # Only an app whose code reaches a function of :io that takes a format pays for it.
-    test "excludes the ports that explain format errors", %{runtime_mfas: result} do
+    test "excludes the ports that explain format errors", %{ported_runtime_mfas: result} do
       for port <- [
             {:erl_stdlib_errors, :_check_format_string, 1},
             {:erl_stdlib_errors, :_check_io_arguments, 2},
@@ -9968,7 +9935,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     # carries String.Chars.Integer and no Inspect.Integer. The Inspect refutes stay as the guard
     # for a build where that changes.
     test "excludes Hex implementations for Inspect and String.Chars protocols", %{
-      runtime_mfas: result
+      ported_runtime_mfas: result
     } do
       assert {String.Chars.Integer, :__impl__, 1} in result
       assert {String.Chars.Integer, :to_string, 1} in result
@@ -9981,14 +9948,14 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "excludes protocol implementations whose concrete type is not runtime reachable", %{
-      runtime_mfas: result
+      ported_runtime_mfas: result
     } do
       refute {StringCharsModule12, :__impl__, 1} in result
       refute {StringCharsModule12, :to_string, 1} in result
     end
 
     test "includes protocol dispatch helpers used by generic protocol functions", %{
-      runtime_mfas: result
+      ported_runtime_mfas: result
     } do
       assert {String.Chars, :to_string, 1} in result
       assert {String.Chars, :impl_for, 1} in result
@@ -10225,7 +10192,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     # dependency subtrees) are getting pulled into the runtime bundle again.
     # The Function implementation is a test fixture (Template.Renderer.Module202).
     test "includes exactly the built-in type implementations of String.Chars", %{
-      runtime_mfas: result
+      ported_runtime_mfas: result
     } do
       string_chars_impls =
         result
@@ -10244,11 +10211,11 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
-    test "results are deduped", %{runtime_mfas: result} do
+    test "results are deduped", %{ported_runtime_mfas: result} do
       assert result == Enum.uniq(result)
     end
 
-    test "results are sorted", %{runtime_mfas: result} do
+    test "results are sorted", %{ported_runtime_mfas: result} do
       assert result == Enum.sort(result)
     end
 
@@ -10265,8 +10232,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "does not copy the graph out of the agent", %{
-      runtime_call_graph: call_graph,
-      runtime_mfas: runtime_mfas
+      ported_call_graph: call_graph,
+      ported_runtime_mfas: runtime_mfas
     } do
       walked_mfas =
         call_without_copying_graph(fn ->
@@ -12180,16 +12147,12 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "reaches the port that styles ANSI codes from IO.ANSI, but not from IO.puts/1", %{
-      full_call_graph: full_call_graph,
-      module_info_plt: module_info_plt
+      module_info_plt: module_info_plt,
+      ported_call_graph: ported_call_graph
     } do
       # As in the graph the bundles are built from: IO.puts/1 would reach IO.ANSI through the Elixir
       # code of functions that are ported.
-      graph =
-        full_call_graph
-        |> clone()
-        |> remove_manually_ported_mfas()
-        |> get_graph()
+      graph = get_graph(ported_call_graph)
 
       port = {:io, :_style_ansi_text, 2}
 
@@ -12202,16 +12165,12 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "reaches the port that explains format errors from the :io functions that take a format, but not from other printing functions",
          %{
-           full_call_graph: full_call_graph,
-           module_info_plt: module_info_plt
+           module_info_plt: module_info_plt,
+           ported_call_graph: ported_call_graph
          } do
       # As in the graph the bundles are built from: the Elixir code of functions that are ported could
       # reach :io.format/2.
-      graph =
-        full_call_graph
-        |> clone()
-        |> remove_manually_ported_mfas()
-        |> get_graph()
+      graph = get_graph(ported_call_graph)
 
       port = {:erl_stdlib_errors, :_check_io_format, 3}
 
@@ -12283,12 +12242,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "reaches :io.put_chars/2 from the callers of Process.group_leader/2, but not of Process.group_leader/0",
-         %{full_call_graph: full_call_graph, module_info_plt: module_info_plt} do
-      graph =
-        full_call_graph
-        |> clone()
-        |> remove_manually_ported_mfas()
-        |> get_graph()
+         %{module_info_plt: module_info_plt, ported_call_graph: ported_call_graph} do
+      graph = get_graph(ported_call_graph)
 
       reaches? = fn mfa ->
         {:io, :put_chars, 2} in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
@@ -12708,20 +12663,11 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   describe "remove_manually_ported_mfas/1" do
-    setup %{full_call_graph: call_graph} do
-      call_graph_clone =
-        call_graph
-        |> CallGraph.clone()
-        |> remove_manually_ported_mfas()
-
-      [call_graph: call_graph_clone]
-    end
-
-    test "excludes Elixir functions which are ported manually", %{call_graph: call_graph} do
+    test "excludes Elixir functions which are ported manually", %{ported_call_graph: call_graph} do
       refute CallGraph.has_vertex?(call_graph, {Kernel, :inspect, 1})
     end
 
-    test "includes functions which are not ported manually", %{call_graph: call_graph} do
+    test "includes functions which are not ported manually", %{ported_call_graph: call_graph} do
       assert CallGraph.has_vertex?(call_graph, {Kernel, :hd, 1})
     end
   end
@@ -12867,18 +12813,14 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   # How the runtime's dynamic calls are resolved is tested with Hologram.Compiler.DynamicCallGate.
   describe "runtime_analysis/1" do
-    setup %{full_call_graph: call_graph} do
-      [runtime_analysis: runtime_analysis(call_graph)]
-    end
-
     test "mfas are the runtime's MFAs", %{
       full_call_graph: call_graph,
-      runtime_analysis: result
+      full_runtime_analysis: result
     } do
       assert result.mfas == list_runtime_mfas(call_graph)
     end
 
-    test "mfas hold implementations for built-in types", %{runtime_analysis: result} do
+    test "mfas hold implementations for built-in types", %{full_runtime_analysis: result} do
       assert {Enumerable.List, :__impl__, 1} in result.mfas
       assert {Enumerable.List, :reduce, 3} in result.mfas
     end
@@ -12962,7 +12904,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {StringCharsModule12, :to_string, 1} in result.mfas
     end
 
-    test "types hold no built-in type", %{runtime_analysis: result} do
+    test "types hold no built-in type", %{full_runtime_analysis: result} do
       refute Integer in result.types
       refute List in result.types
     end
