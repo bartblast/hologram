@@ -50,7 +50,6 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
 
   defp gate(runtime_open \\ []) do
     %{
-      held_types: MapSet.new(),
       ir_plt: PLT.start(),
       pausable_execution?: false,
       runtime: %{

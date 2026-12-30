@@ -60,7 +60,6 @@ defmodule Hologram.Compiler.CallGraph do
   # What one walk of a page lists (see list_page_reach/5).
   @type page_reach :: %{
           required(:component_modules) => MapSet.t(module),
-          required(:impl_modules) => MapSet.t(module),
           required(:mfas) => [mfa],
           required(:types) => [module],
           optional(:impl_mfas) => [mfa]
@@ -131,16 +130,13 @@ defmodule Hologram.Compiler.CallGraph do
   @type regex_script :: :regex_compiler | :regex_engine
 
   # What the runtime's own dynamic calls open for every page, what page code can still open through
-  # the runtime's functions, the runtime's indirect calls, which can land on a page's functions, the
-  # struct implementations the runtime can dispatch to, and the page code that asks the runtime for an
-  # exception's message (see runtime_dynamic_calls/3).
+  # the runtime's functions, and the runtime's indirect calls, which can land on a page's functions (see
+  # runtime_dynamic_calls/3).
   @type runtime_dynamic_calls :: %{
-          exception_message_callers: [vertex],
           exposed: %{{mfa, non_neg_integer} => MapSet.t({atom, arity})},
           indirect_calls: [DynamicCallSites.indirect_call()],
           open: MapSet.t({atom, arity}),
-          page_callers: %{mfa => [vertex]},
-          struct_impls: [{module, [mfa]}]
+          page_callers: %{mfa => [vertex]}
         }
 
   # What the runtime bundle carries, see runtime_analysis/1.
@@ -1434,7 +1430,7 @@ defmodule Hologram.Compiler.CallGraph do
       pages' client and server code names,
     * the `message/1` of the exceptions among those types, when some page's client code calls
       `Exception.message/1`. A call the runtime or a struct's protocol implementation makes does not
-      ask for them, as in `list_page_mfas/5`.
+      ask for them.
 
   A call counts whatever module it is made on, so a chunk can hold a function the client never calls,
   but never lacks one a page's gate opens (see `Hologram.Compiler.DynamicCallGate`). A call only the
@@ -2544,7 +2540,7 @@ defmodule Hologram.Compiler.CallGraph do
           T.opts()
         ) :: [mfa]
   def list_page_impl_mfas(graph, page_module, analyses, module_info_plt, seeds, opts \\ []) do
-    walk = walk_page_with_gate(graph, page_module, analyses, module_info_plt, opts)
+    walk = walk_page(graph, page_module, analyses, module_info_plt, opts)
     page_mfas = finalize_reachable_mfas(graph, walk.page_state, module_info_plt)
 
     walk_page_impls(graph, walk, page_mfas, analyses, module_info_plt, seeds)
@@ -2588,7 +2584,7 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec list_page_mfas(Digraph.t(), module, PLT.t(), PLT.t() | nil, T.opts()) :: [mfa]
   def list_page_mfas(graph, page_module, analyses, module_info_plt, opts \\ []) do
-    walk = walk_page_with_gate(graph, page_module, analyses, module_info_plt, opts)
+    walk = walk_page(graph, page_module, analyses, module_info_plt, opts)
     page_mfas = finalize_reachable_mfas(graph, walk.page_state, module_info_plt)
 
     bundled_page_mfas(graph, page_module, walk, page_mfas, module_info_plt, opts[:gate])
@@ -2605,18 +2601,13 @@ defmodule Hologram.Compiler.CallGraph do
     * `:component_modules` - the page itself and the components whose server callbacks it counts as
       its own: the ones its client code reaches and the ones those callbacks name. A component whose
       client functions the runtime holds is among them, though none of its functions is in `:mfas`.
-    * `:impl_modules` - the modules of the code beyond the page's own reach that runs on its values:
-      the implementations for the struct types the page can hold, the `message/1` of the exceptions
-      among those types when the page asks for it, and what those reach, the protocols they call
-      included. None of it adds to the page's bundle (see `list_page_mfas/5`). With no gate there are
-      none.
     * `:impl_mfas` - what `list_page_impl_mfas/6` lists. Only there with the `:impl_seeds` opt.
 
   The graph and `analyses` are taken as `list_page_mfas/5` takes them.
 
   ## Options
 
-    * `:gate` - the gate `list_page_mfas/5` takes. It says what `:impl_modules` holds too.
+    * `:gate` - the gate `list_page_mfas/5` takes.
     * `:impl_seeds` - the seeds `list_page_impl_mfas/6` takes. Give them only with the graph that
       function asks for.
     * `:server_only_functions` - as in `reachable_mfas/5`.
@@ -2625,12 +2616,11 @@ defmodule Hologram.Compiler.CallGraph do
   def list_page_reach(graph, page_module, analyses, module_info_plt, opts \\ []) do
     impl_seeds = opts[:impl_seeds]
 
-    walk = walk_page_with_gate(graph, page_module, analyses, module_info_plt, opts)
+    walk = walk_page(graph, page_module, analyses, module_info_plt, opts)
     page_mfas = finalize_reachable_mfas(graph, walk.page_state, module_info_plt)
 
     reach = %{
       component_modules: MapSet.new(walk.templatables),
-      impl_modules: gate_impl_modules(walk),
       mfas: bundled_page_mfas(graph, page_module, walk, page_mfas, module_info_plt, opts[:gate]),
       types: chunk_types(walk.client_state)
     }
@@ -3464,17 +3454,6 @@ defmodule Hologram.Compiler.CallGraph do
   `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/4`, which reads the callers' code from
   the given IR PLT). Every page loads the runtime, so what its functions can call, any page can.
 
-  The `:exception_message_callers` are the callers of `Exception.message/1` that are not runtime
-  MFAs, sorted. The runtime's function calls `message/1` on the module of the exception it is given,
-  and the pages graph no longer has it, so a page's listing tells from these whether the page's code
-  calls it. A server-only function of the graph's own is not among them, since its code never runs in
-  the browser.
-
-  The `:struct_impls` are the implementations for struct types of the protocols the runtime's
-  functions dispatch, sorted, each with the functions a dispatch enters, but for the runtime's own
-  MFAs. The pages graph no longer leads from the runtime's protocol functions to them, so a page's
-  listing takes them from here.
-
   Called on the graph that still holds the runtime's MFAs: the pages graph has them and their
   dynamic calls' edges taken out (see remove_runtime_mfas!/2).
 
@@ -3483,17 +3462,12 @@ defmodule Hologram.Compiler.CallGraph do
   @spec runtime_dynamic_calls(t, [mfa], PLT.t()) :: runtime_dynamic_calls
   def runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt) do
     read_graph(call_graph.pid, fn graph ->
-      graph
-      |> DynamicCallGate.runtime_dynamic_calls(
+      DynamicCallGate.runtime_dynamic_calls(
+        graph,
         runtime_mfas,
         ir_plt,
         call_graph.pausable_execution?
       )
-      |> Map.merge(%{
-        exception_message_callers:
-          exception_message_callers(graph, runtime_mfas, call_graph.server_only_functions),
-        struct_impls: runtime_struct_impls(graph, runtime_mfas, call_graph.module_info_plt)
-      })
     end)
   end
 
@@ -4172,22 +4146,18 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The callers of Exception.message/1 that are neither runtime MFAs nor among the given server-only
-  # functions (see runtime_dynamic_calls/3).
+  # functions, whose code never runs in the browser.
   defp exception_message_callers(graph, runtime_mfas, server_only_functions) do
     runtime = MapSet.new(runtime_mfas)
 
-    callers =
-      for {caller, _callee} <- Digraph.incoming_edges(graph, {Exception, :message, 1}),
-          not MapSet.member?(runtime, caller),
-          not MapSet.member?(server_only_functions, caller) do
-        caller
-      end
-
-    Enum.sort(callers)
+    for {caller, _callee} <- Digraph.incoming_edges(graph, {Exception, :message, 1}),
+        not MapSet.member?(runtime, caller),
+        not MapSet.member?(server_only_functions, caller) do
+      caller
+    end
   end
 
-  # The message/1 of each exception among the given types, when the graph holds it. The pages graph
-  # does not hold one that is among the runtime's MFAs.
+  # The message/1 of each exception among the given types, when the graph holds it.
   defp exception_message_vertices(graph, types, module_info_plt) do
     for type <- types,
         flag?(module_info_plt, type, :exception?),
@@ -4208,35 +4178,8 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # Enters the message/1 of each exception among the state's types, which the runtime's
-  # Exception.message/1 calls on the struct's module, then what that reached (see
-  # expand_impl_state/5), which can bring further exceptions, until none turns up. Returns the state
-  # and the templatables, the components reached included.
-  defp expand_exception_state(graph, state, templatables, analyses, module_info_plt) do
-    new_vertices =
-      graph
-      |> exception_message_vertices(state.types, module_info_plt)
-      |> Enum.reject(&MapSet.member?(state.reached_vertices, &1))
-
-    if new_vertices == [] do
-      {state, templatables}
-    else
-      entered_state = expand_reachable_state(graph, state, new_vertices, module_info_plt)
-
-      {expanded_state, expanded_templatables} =
-        expand_impl_state(graph, entered_state, templatables, analyses, module_info_plt)
-
-      expand_exception_state(
-        graph,
-        expanded_state,
-        expanded_templatables,
-        analyses,
-        module_info_plt
-      )
-    end
-  end
-
-  # Does for all pages together what expand_exception_state/5 does for one: enters the message/1 of each
-  # exception among the state's types, then what that reached, until no new exception turns up.
+  # Exception.message/1 calls on the struct's module, then what that reached, for all pages together,
+  # until no new exception turns up.
   defp expand_exception_state_of_all_pages(graph, state, module_info_plt) do
     new_vertices =
       graph
@@ -4253,7 +4196,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   # Takes in the components the implementations entered reached (see list_page_impl_mfas/6): what
   # their server callbacks name and reference, which can open further implementations, until no new
-  # component turns up. Returns the state and the templatables, those components included.
+  # component turns up.
   defp expand_impl_state(graph, state, templatables, analyses, module_info_plt) do
     new_components =
       state.reached_vertices
@@ -4262,7 +4205,7 @@ defmodule Hologram.Compiler.CallGraph do
       |> Kernel.--(templatables)
 
     if new_components == [] do
-      {state, templatables}
+      state
     else
       {expanded_state, expanded_templatables} =
         expand_reachable_state_with_server_referenced_components(
@@ -4687,14 +4630,6 @@ defmodule Hologram.Compiler.CallGraph do
       |> unbuilt_module?(graph_modules, module_info_plt, erlang_info_plt)
   end
 
-  # The modules of what the gate's walk reached beyond the page's own reach (see
-  # list_page_reach/5).
-  defp gate_impl_modules(%{gate_reach: gate_reach, page_state: page_state}) do
-    gate_reach.reached_vertices
-    |> MapSet.difference(page_state.reached_vertices)
-    |> MapSet.new(&vertex_module/1)
-  end
-
   defp gated_call?({:gated_call, _from, _option_vertex, _to}), do: true
   defp gated_call?(_vertex), do: false
 
@@ -5092,8 +5027,8 @@ defmodule Hologram.Compiler.CallGraph do
       opened_graph = open_gated_calls(graph, off_rules, runtime_mfa_set)
       pages_state = walk_all_pages(opened_graph, pages, module_info_plt, server_only_functions)
 
-      # The same steps as in page_gate_reach/6: only the pages' own code asks for the exceptions'
-      # messages, so its callers are looked up before the implementations for struct types are entered.
+      # Only the pages' own code asks for the exceptions' messages, so its callers are looked up before
+      # the implementations for struct types are entered.
       calls_exception_message? =
         opened_graph
         |> exception_message_callers(runtime_mfas, server_only_functions)
@@ -5553,71 +5488,6 @@ defmodule Hologram.Compiler.CallGraph do
     }
   end
 
-  # What the page's walk reaches when it goes on into the implementations for the struct types the page
-  # can hold, and into the message/1 of the exceptions it can hold when the page's own client code calls
-  # Exception.message/1. Only gate_impl_modules/1 reads it. None of it adds to the page's bundle: that
-  # code ships in the struct types' chunks, and the reflection functions it calls in the schemas' (see
-  # bundled_page_mfas/6). With no gate, it's the page's own reach.
-  defp page_gate_reach(_graph, page_state, _templatables, _analyses, _module_info_plt, nil) do
-    %{
-      reached_vertices: page_state.reached_vertices,
-      runtime_entries: [],
-      types: page_state.types
-    }
-  end
-
-  defp page_gate_reach(graph, page_state, templatables, analyses, module_info_plt, gate) do
-    struct_impls = gate.runtime.struct_impls
-
-    initial_state = %{
-      page_state
-      | enter_struct_impls?: true,
-        opaque_vertices: MapSet.new(@server_only_mfas),
-        pending_impl_candidates: struct_impls ++ page_state.pending_impl_candidates
-    }
-
-    entered_state =
-      expand_reachable_state_with_types(graph, initial_state, gate.held_types, module_info_plt)
-
-    {impl_state, impl_templatables} =
-      expand_impl_state(graph, entered_state, templatables, analyses, module_info_plt)
-
-    calls_exception_message? =
-      Enum.any?(
-        gate.runtime.exception_message_callers,
-        &MapSet.member?(page_state.reached_vertices, &1)
-      )
-
-    # The runtime calls these entries, and the struct implementations' below, with arguments the pages
-    # graph cannot see.
-    {gate_state, gate_templatables, exception_message_entries} =
-      if calls_exception_message? do
-        {state, state_templatables} =
-          expand_exception_state(graph, impl_state, impl_templatables, analyses, module_info_plt)
-
-        {state, state_templatables,
-         exception_message_vertices(graph, state.types, module_info_plt)}
-      else
-        {impl_state, impl_templatables, []}
-      end
-
-    struct_impl_entries =
-      for {impl, impl_entry_vertices} <- struct_impls,
-          protocol_implementation_reachable?(impl, gate_state.types, module_info_plt),
-          vertex <- impl_entry_vertices do
-        vertex
-      end
-
-    impl_server_types =
-      server_dispatch_types(graph, gate_templatables -- templatables, analyses, module_info_plt)
-
-    %{
-      reached_vertices: gate_state.reached_vertices,
-      runtime_entries: exception_message_entries ++ struct_impl_entries,
-      types: MapSet.union(page_state.types, impl_server_types)
-    }
-  end
-
   # The state of a page's own reach: its client code's, with what the types its templatables' server
   # callbacks name add.
   defp page_state(graph, client_state, templatables, analyses, module_info_plt) do
@@ -6013,25 +5883,6 @@ defmodule Hologram.Compiler.CallGraph do
     )
   end
 
-  # The implementations for struct types the protocol functions among the runtime's MFAs dispatch to
-  # (see runtime_dynamic_calls/3).
-  defp runtime_struct_impls(graph, runtime_mfas, module_info_plt) do
-    runtime = MapSet.new(runtime_mfas)
-
-    protocol_functions = Enum.filter(runtime_mfas, &protocol_function_mfa?(&1, module_info_plt))
-
-    struct_impls =
-      for {impl, impl_entry_vertices} <- extract_impl_candidates(graph, protocol_functions),
-          flag?(module_info_plt, impl, :protocol_implementation?),
-          implementation_for(impl, module_info_plt) not in @built_in_protocol_types,
-          page_vertices = Enum.reject(impl_entry_vertices, &MapSet.member?(runtime, &1)),
-          page_vertices != [] do
-        {impl, page_vertices}
-      end
-
-    Enum.sort(struct_impls)
-  end
-
   # A templatable's server callback analysis, from the PLT when it holds one, else computed and
   # put there for the pages listed after this one.
   defp server_callback_analysis(graph, templatable, analyses, module_info_plt) do
@@ -6301,6 +6152,20 @@ defmodule Hologram.Compiler.CallGraph do
     {frontier_modules, kept_new_reach}
   end
 
+  # The walk of a page: the state of its client code with the templatables it found (see
+  # page_client_state/5), and the state of the page's own reach, the types its server callbacks name
+  # included. The options are the ones of list_page_mfas/5.
+  defp walk_page(graph, page_module, analyses, module_info_plt, opts) do
+    server_only_functions = server_only_functions_opt(opts, module_info_plt)
+
+    {client_state, templatables} =
+      page_client_state(graph, page_module, analyses, module_info_plt, server_only_functions)
+
+    page_state = page_state(graph, client_state, templatables, analyses, module_info_plt)
+
+    %{client_state: client_state, page_state: page_state, templatables: templatables}
+  end
+
   # What the given page reaches through the implementations it can dispatch to, from the walk of the
   # page and the MFAs its page state reaches (see list_page_impl_mfas/6).
   defp walk_page_impls(graph, walk, page_mfas, analyses, module_info_plt, seeds) do
@@ -6326,7 +6191,7 @@ defmodule Hologram.Compiler.CallGraph do
         module_info_plt
       )
 
-    {impl_state, _impl_templatables} =
+    impl_state =
       expand_impl_state(graph, entered_state, walk.templatables, analyses, module_info_plt)
 
     own_mfas = MapSet.new(page_mfas)
@@ -6336,29 +6201,6 @@ defmodule Hologram.Compiler.CallGraph do
     |> reject_hex_mfas()
     |> Enum.reject(&MapSet.member?(own_mfas, &1))
     |> Enum.sort()
-  end
-
-  # The walk of a page: the state of its client code with the templatables it found (see
-  # page_client_state/5), the state of the page's own reach, the types its server callbacks name
-  # included, and the reach that goes on into the implementations with the gate among the given options
-  # (see page_gate_reach/6). The options are the ones of list_page_mfas/5.
-  defp walk_page_with_gate(graph, page_module, analyses, module_info_plt, opts) do
-    server_only_functions = server_only_functions_opt(opts, module_info_plt)
-
-    {client_state, templatables} =
-      page_client_state(graph, page_module, analyses, module_info_plt, server_only_functions)
-
-    page_state = page_state(graph, client_state, templatables, analyses, module_info_plt)
-
-    gate_reach =
-      page_gate_reach(graph, page_state, templatables, analyses, module_info_plt, opts[:gate])
-
-    %{
-      client_state: client_state,
-      gate_reach: gate_reach,
-      page_state: page_state,
-      templatables: templatables
-    }
   end
 
   # One round of build_reach/2, run inside the agent: walks the graph without the manually ported

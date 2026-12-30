@@ -4789,7 +4789,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert new_chunks.mfas_by_signature == chunks.mfas_by_signature
     end
 
-    test "groups the chunks again when the types a page's gate follows moved on an unchanged graph",
+    test "groups the chunks again when the types any page can hold moved on an unchanged graph",
          %{opts: opts} do
       run(opts)
 
@@ -10764,12 +10764,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert %{
                runtime: %{
                  dynamic_calls: %{
-                   exception_message_callers: [_caller | _other_callers],
                    exposed: %{},
                    indirect_calls: [_indirect_call | _rest],
                    open: %MapSet{},
-                   page_callers: %{},
-                   struct_impls: [_struct_impl | _other_struct_impls]
+                   page_callers: %{}
                  }
                }
              } = cache_state()

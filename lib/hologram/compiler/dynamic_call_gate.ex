@@ -92,25 +92,13 @@ defmodule Hologram.Compiler.DynamicCallGate do
 
   # What the gate is given besides the page's reach: what the runtime's own dynamic calls open and
   # its indirect calls (see Hologram.Compiler.CallGraph.runtime_dynamic_calls/3), and the IR PLT the
-  # callers' code is read from, where a module it does not hold yet is put once read. The held types
-  # are the struct types with a protocol implementation that any page can hold whatever its own code
-  # names. Only the page's `:impl_modules` read them (see Hologram.Compiler.CallGraph.list_page_reach/5).
+  # callers' code is read from, where a module it does not hold yet is put once read.
   # pausable_execution? is the setting the graph was built with, which decides whether start functions
   # count.
   @type t :: %{
-          held_types: MapSet.t(module),
           ir_plt: PLT.t(),
           pausable_execution?: boolean,
           runtime: CallGraph.runtime_dynamic_calls()
-        }
-
-  # What runtime_dynamic_calls/4 returns. The call graph adds the struct implementations and the
-  # callers of Exception.message/1 to it.
-  @type runtime_calls :: %{
-          exposed: %{{mfa, non_neg_integer} => MapSet.t({atom, arity})},
-          indirect_calls: [DynamicCallSites.indirect_call()],
-          open: MapSet.t({atom, arity}),
-          page_callers: %{mfa => [CallGraph.vertex()]}
         }
 
   # The literal empty `MapSet.new()` a resolution starts from reads as concrete and won't unify with
@@ -197,7 +185,8 @@ defmodule Hologram.Compiler.DynamicCallGate do
     * `:page_callers` - the callers of each exposed function that are not runtime MFAs, taken
       here because the pages graph has the runtime's MFAs and their edges taken out.
   """
-  @spec runtime_dynamic_calls(Digraph.t(), [mfa], PLT.t(), boolean) :: runtime_calls
+  @spec runtime_dynamic_calls(Digraph.t(), [mfa], PLT.t(), boolean) ::
+          CallGraph.runtime_dynamic_calls()
   def runtime_dynamic_calls(graph, runtime_mfas, ir_plt, pausable_execution?) do
     runtime = MapSet.new(runtime_mfas)
 

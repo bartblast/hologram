@@ -558,8 +558,7 @@ defmodule Hologram.Compiler do
   lists the pages on: the graph of `build_bundle_call_graph!/2` without the manually ported MFAs and the
   runtime's, with the option rules that are off for the pages (see
   `CallGraph.list_chunk_mfas_with_off_rules/5`). Returns it with the gate the pages are listed with (see
-  `Hologram.Compiler.DynamicCallGate`). The gate's held types leave out the ones only synced rows bring,
-  since no data layer is derived here.
+  `Hologram.Compiler.DynamicCallGate`).
 
   It takes all pages of the project, since the code of any of them can turn a rule off.
   """
@@ -574,11 +573,6 @@ defmodule Hologram.Compiler do
 
     # The gate and the rules are taken while the graph still holds the runtime's MFAs.
     gate = %{
-      held_types:
-        list_types_with_impl(
-          CallGraph.page_impl_seeds(call_graph).types,
-          CallGraph.module_info_plt(call_graph)
-        ),
       ir_plt: ir_plt,
       pausable_execution?: call_graph.pausable_execution?,
       runtime: CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
@@ -2676,7 +2670,7 @@ defmodule Hologram.Compiler do
   @doc """
   Lists, for each page, what its bundle and its kept state are built from (see
   `CallGraph.list_page_reach/5`): the MFAs reachable from it, the struct types its client code names,
-  and the modules the gate reads beyond the page's own reach. Each page is walked once, sharing the
+  and the modules of the page and its components. Each page is walked once, sharing the
   call graph's graph with the page tasks (see `CallGraph.with_shared_graph/2`) and the server callback
   analyses they compute, for this call. The compile task lists its batches with
   `list_bundle_reach_by_page/5` against a graph and analyses it shares for the whole compile; this is
@@ -2864,7 +2858,7 @@ defmodule Hologram.Compiler do
         reach =
           read_graph.()
           |> CallGraph.list_page_reach(page_module, analyses, module_info_plt, reach_opts)
-          |> Map.drop([:component_modules, :impl_modules])
+          |> Map.delete(:component_modules)
 
         {page_module, reach}
       end)

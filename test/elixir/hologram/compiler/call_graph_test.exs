@@ -669,29 +669,12 @@ defmodule Hologram.Compiler.CallGraphTest do
     runtime = runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
 
     gate = %{
-      held_types: Keyword.get(opts, :held_types, MapSet.new()),
       ir_plt: ir_plt,
       pausable_execution?: false,
       runtime: runtime
     }
 
     {remove_runtime_mfas!(call_graph, runtime_mfas), gate}
-  end
-
-  # The modules the gate reads for the page of reach_modules_with_schema/0 beyond the page's own
-  # reach (see reach_gate/3).
-  defp reach_gate_impl_modules(edges, runtime_mfas, opts \\ []) do
-    {call_graph, gate} = reach_gate(edges, runtime_mfas, opts)
-
-    call_graph
-    |> CallGraph.get_graph()
-    |> list_page_reach(
-      ReachTest.Page,
-      PLT.start(),
-      CallGraph.module_info_plt(call_graph),
-      gate: gate
-    )
-    |> Map.fetch!(:impl_modules)
   end
 
   # What the page of reach_modules_with_schema/0 lists with a gate (see reach_gate/3).
@@ -8744,16 +8727,13 @@ defmodule Hologram.Compiler.CallGraphTest do
     } do
       result =
         list_page_mfas_with_gate(page_call_graph, Module43, %{
-          held_types: MapSet.new(),
           ir_plt: PLT.start(),
           pausable_execution?: false,
           runtime: %{
-            exception_message_callers: [],
             exposed: %{},
             indirect_calls: [],
             open: MapSet.new(),
-            page_callers: %{},
-            struct_impls: []
+            page_callers: %{}
           }
         })
 
@@ -8772,16 +8752,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       # the inits of the page (Module24, Module25) and of its layout (Module32, Module33).
       result =
         list_page_mfas_with_gate(page_call_graph, Module44, %{
-          held_types: MapSet.new(),
           ir_plt: PLT.start(),
           pausable_execution?: false,
           runtime: %{
-            exception_message_callers: [],
             exposed: %{},
             indirect_calls: [],
             open: MapSet.new(),
-            page_callers: %{},
-            struct_impls: []
+            page_callers: %{}
           }
         })
 
@@ -8799,16 +8776,13 @@ defmodule Hologram.Compiler.CallGraphTest do
     } do
       result =
         list_page_mfas_with_gate(page_call_graph, Module43, %{
-          held_types: MapSet.new(),
           ir_plt: PLT.start(),
           pausable_execution?: false,
           runtime: %{
-            exception_message_callers: [],
             exposed: %{},
             indirect_calls: [],
             open: MapSet.new([{:__schema__, 1}]),
-            page_callers: %{},
-            struct_impls: []
+            page_callers: %{}
           }
         })
 
@@ -9044,15 +9018,6 @@ defmodule Hologram.Compiler.CallGraphTest do
              ])
     end
 
-    test "lists no reflection functions the implementation for a type any page can hold opens" do
-      edges = [reach_reflection_edge({ReachTest.Proto.TypeB, :fun, 1})]
-      held_types = MapSet.new([ReachTest.TypeB])
-
-      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [],
-               held_types: held_types
-             )
-    end
-
     # The implementation for a built-in type is in the page's bundle.
     test "lists the reflection functions the implementation for a built-in type opens" do
       impl = ReachTest.Proto.Integer
@@ -9141,7 +9106,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "lists the MFAs list_page_mfas/5 lists with a gate" do
-      edges = [reach_reflection_edge({ReachTest.ImplHelper, :fun, 0})]
+      edges = [reach_reflection_edge({ReachTest.Page, :template, 0})]
       {call_graph, gate} = reach_gate(edges, [], [])
 
       reach =
@@ -9154,9 +9119,9 @@ defmodule Hologram.Compiler.CallGraphTest do
           gate: gate
         )
 
+      assert {ReachTest.Schema, :__changeset__, 0} in reach.mfas
+      refute {ReachTest.Schema, :__schema__, 1} in reach.mfas
       assert reach.mfas == list_page_mfas_with_gate(call_graph, ReachTest.Page, gate)
-      assert reach.impl_modules == reach_gate_impl_modules(edges, [])
-      assert ReachTest.Proto.TypeA in reach.impl_modules
     end
 
     test "lists the MFAs list_page_impl_mfas/6 lists with seeds", %{
@@ -9241,7 +9206,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "lists the same types with a gate as without one" do
-      {call_graph, gate} = reach_gate([], [], held_types: MapSet.new([ReachTest.TypeB]))
+      {call_graph, gate} = reach_gate([], [], [])
       graph = CallGraph.get_graph(call_graph)
       module_info_plt = CallGraph.module_info_plt(call_graph)
 
@@ -9271,63 +9236,6 @@ defmodule Hologram.Compiler.CallGraphTest do
                MapSet.new([ReachTest.Layout, ReachTest.Named, ReachTest.Page])
 
       refute {ReachTest.Named, :template, 0} in reach.mfas
-    end
-
-    test "lists the implementation for a type the page holds and what it reaches" do
-      modules = reach_gate_impl_modules([], [])
-
-      assert ReachTest.Proto.TypeA in modules
-      assert ReachTest.ImplHelper in modules
-    end
-
-    test "lists the implementation of a protocol only the runtime dispatches" do
-      refute ReachTest.Proto3.TypeA in reach_gate_impl_modules([], [])
-      assert ReachTest.Proto3.TypeA in reach_gate_impl_modules([], [{ReachTest.Proto3, :fun, 1}])
-    end
-
-    test "lists the implementation for a held type" do
-      refute ReachTest.Proto.TypeB in reach_gate_impl_modules([], [])
-
-      assert ReachTest.Proto.TypeB in reach_gate_impl_modules([], [],
-               held_types: MapSet.new([ReachTest.TypeB])
-             )
-    end
-
-    # A new implementation of that protocol brings no edit the walk of the page's callers finds.
-    test "lists a protocol an implementation calls" do
-      edges = [{{ReachTest.ImplHelper, :fun, 0}, {ReachTest.Proto3, :fun, 1}}]
-
-      refute ReachTest.Proto3 in reach_gate_impl_modules([], [])
-      assert ReachTest.Proto3 in reach_gate_impl_modules(edges, [])
-    end
-
-    test "lists the exception whose message the page asks for" do
-      edges = [{{ReachTest.Page, :template, 0}, {Exception, :message, 1}}]
-      runtime_mfas = [{Exception, :message, 1}]
-      opts = reach_exception_opts()
-
-      refute ReachTest.Error in reach_gate_impl_modules([], runtime_mfas, opts)
-      assert ReachTest.Error in reach_gate_impl_modules(edges, runtime_mfas, opts)
-    end
-
-    test "leaves what the page's own code reaches out of the implementation modules" do
-      modules = reach_gate_impl_modules([], [])
-
-      refute ReachTest.Page in modules
-      refute ReachTest.Proto in modules
-    end
-
-    test "lists no implementation modules with no gate" do
-      call_graph = reach_full(reach_modules_with_schema())
-
-      assert call_graph
-             |> CallGraph.get_graph()
-             |> list_page_reach(
-               ReachTest.Page,
-               PLT.start(),
-               CallGraph.module_info_plt(call_graph)
-             )
-             |> Map.fetch!(:impl_modules) == MapSet.new()
     end
   end
 
@@ -12873,12 +12781,10 @@ defmodule Hologram.Compiler.CallGraphTest do
       result = runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start())
 
       assert result == %{
-               exception_message_callers: [],
                exposed: %{},
                indirect_calls: [],
                open: MapSet.new([{:__changeset__, 0}, {:__schema__, 2}, {:__struct__, 1}]),
-               page_callers: %{},
-               struct_impls: []
+               page_callers: %{}
              }
     end
 
@@ -12923,62 +12829,6 @@ defmodule Hologram.Compiler.CallGraphTest do
                MapSet.new([{:__changeset__, 0}])
     end
 
-    test "gives the callers of Exception.message/1 outside the runtime", %{
-      empty_call_graph: call_graph
-    } do
-      add_edges(call_graph, [
-        {{:module_2, :fun_b, 1}, {Exception, :message, 1}},
-        {{:module_1, :fun_a, 1}, {Exception, :message, 1}},
-        {{Exception, :format, 3}, {Exception, :message, 1}}
-      ])
-
-      runtime_mfas = [{Exception, :format, 3}, {Exception, :message, 1}]
-      result = runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start())
-
-      assert result.exception_message_callers == [{:module_1, :fun_a, 1}, {:module_2, :fun_b, 1}]
-    end
-
-    test "leaves a server-only function out of the callers of Exception.message/1" do
-      call_graph = start_with_server_only_functions()
-
-      add_edges(call_graph, [
-        {{EctoRepo, :all, 1}, {Exception, :message, 1}},
-        {{:module_1, :fun_a, 1}, {Exception, :message, 1}}
-      ])
-
-      result = runtime_dynamic_calls(call_graph, [{Exception, :message, 1}], PLT.start())
-
-      assert result.exception_message_callers == [{:module_1, :fun_a, 1}]
-    end
-
-    test "gives the struct implementations of the runtime's protocol functions" do
-      modules = Map.put(reach_modules(), ReachTest.Proto.Integer, reach_impl(Integer, []))
-      call_graph = reach_full(modules)
-      add_edge(call_graph, {ReachTest.Proto, :fun, 1}, {ReachTest.Proto.Integer, :__impl__, 1})
-
-      # TypeA's implementation is the runtime's in part, and TypeB's not at all.
-      runtime_mfas = [{ReachTest.Proto, :fun, 1}, {ReachTest.Proto.TypeA, :__impl__, 1}]
-
-      assert runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start()).struct_impls == [
-               {ReachTest.Proto.TypeA, [{ReachTest.Proto.TypeA, :fun, 1}]},
-               {ReachTest.Proto.TypeB,
-                [{ReachTest.Proto.TypeB, :__impl__, 1}, {ReachTest.Proto.TypeB, :fun, 1}]}
-             ]
-    end
-
-    test "leaves out a struct implementation the runtime holds and a protocol it does not call" do
-      call_graph = reach_full(Map.merge(reach_modules(), reach_proto3_modules()))
-
-      runtime_mfas = [
-        {ReachTest.Proto, :fun, 1},
-        {ReachTest.Proto.TypeA, :__impl__, 1},
-        {ReachTest.Proto.TypeA, :fun, 1}
-      ]
-
-      assert [{ReachTest.Proto.TypeB, _vertices}] =
-               runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start()).struct_impls
-    end
-
     test "ignores the dynamic calls of functions outside the runtime", %{
       empty_call_graph: call_graph
     } do
@@ -12987,12 +12837,10 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> add_vertex({:module_1, :fun_a, 1})
 
       assert runtime_dynamic_calls(call_graph, [{:module_1, :fun_a, 1}], PLT.start()) == %{
-               exception_message_callers: [],
                exposed: %{},
                indirect_calls: [],
                open: MapSet.new(),
-               page_callers: %{},
-               struct_impls: []
+               page_callers: %{}
              }
     end
   end

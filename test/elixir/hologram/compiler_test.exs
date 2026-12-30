@@ -670,16 +670,13 @@ defmodule Hologram.CompilerTest do
   # A dynamic call gate that opens no reflection function of its own.
   defp closed_gate do
     %{
-      held_types: MapSet.new(),
       ir_plt: PLT.start(),
       pausable_execution?: false,
       runtime: %{
-        exception_message_callers: [],
         exposed: %{},
         indirect_calls: [],
         open: MapSet.new(),
-        page_callers: %{},
-        struct_impls: []
+        page_callers: %{}
       }
     }
   end
@@ -2000,7 +1997,7 @@ defmodule Hologram.CompilerTest do
     refute CallGraph.has_vertex?(call_graph, {Kernel, :inspect, 1})
     refute CallGraph.has_vertex?(call_graph, {Enum, :to_list, 1})
 
-    assert %{held_types: %MapSet{}, ir_plt: ^ir_plt, pausable_execution?: true} = gate
+    assert %{ir_plt: ^ir_plt, pausable_execution?: true} = gate
 
     # Taken before the runtime's MFAs are removed.
     assert %{exposed: %{}, indirect_calls: [_call | _calls], open: %MapSet{}} = gate.runtime
@@ -14672,16 +14669,13 @@ defmodule Hologram.CompilerTest do
 
       opts = [
         gate: %{
-          held_types: MapSet.new(),
           ir_plt: PLT.start(),
           pausable_execution?: false,
           runtime: %{
-            exception_message_callers: [],
             exposed: %{},
             indirect_calls: [],
             open: MapSet.new(),
-            page_callers: %{},
-            struct_impls: []
+            page_callers: %{}
           }
         }
       ]
@@ -14697,8 +14691,6 @@ defmodule Hologram.CompilerTest do
       result = list_bundle_reach_by_page(page_modules, call_graph_without_runtime_mfas, opts)
 
       assert result == expected
-
-      assert Enum.any?(result, fn {_page_module, reach} -> reach.impl_modules != MapSet.new() end)
 
       # A closed gate leaves out the reflection functions a page lists without one.
       ungated_result = list_bundle_reach_by_page(page_modules, call_graph_without_runtime_mfas)
@@ -14807,16 +14799,13 @@ defmodule Hologram.CompilerTest do
     } do
       opts = [
         gate: %{
-          held_types: MapSet.new(),
           ir_plt: PLT.start(),
           pausable_execution?: false,
           runtime: %{
-            exception_message_callers: [],
             exposed: %{},
             indirect_calls: [],
             open: MapSet.new(),
-            page_callers: %{},
-            struct_impls: []
+            page_callers: %{}
           }
         }
       ]

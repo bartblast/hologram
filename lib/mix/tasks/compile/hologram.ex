@@ -843,7 +843,8 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # The struct types any page can hold whatever its own code names, through a broadcast, the
       # runtime or a synced row. Cut to the ones with an implementation to follow, so that the value
-      # doesn't change with every other struct type broadcasting code starts to name.
+      # doesn't change with every other struct type broadcasting code starts to name. The chunks'
+      # reflection functions are listed for them (see list_chunk_mfas_by_signature/4).
       gate_held_types =
         impl_seeds.types
         |> MapSet.union(row_types)
@@ -856,7 +857,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       # The types whose implementations every page preloads, in one chunk. They can move on an
       # unchanged graph, since a role module edit derives the data layer again without touching it,
       # and then the chunks are grouped again, on a runtime graph made for that if none was. So can
-      # the gate's held types and the app's own types, which the chunks' reflection functions are
+      # the gate_held_types and the app's own types, which the chunks' reflection functions are
       # listed for.
       held_types = MapSet.intersection(row_types, impl_types(cache.chunks, chunk_reach))
 
@@ -914,7 +915,6 @@ defmodule Mix.Tasks.Compile.Hologram do
       # Which reflection functions each page can call (see Hologram.Compiler.DynamicCallGate): given
       # to every listing of pages, the kept pages' relisting included.
       gate = %{
-        held_types: gate_held_types,
         ir_plt: ir_plt,
         pausable_execution?: call_graph.pausable_execution?,
         runtime: runtime_dynamic_calls
@@ -1611,7 +1611,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # Whether the chunk analysis a compile could keep by its graph is still good: the kept chunks were
-  # grouped with these held types, and their reflection functions listed for these gate's held types and
+  # grouped with these held types, and their reflection functions listed for these gate_held_types and
   # these types of the app's own.
   defp chunk_analysis_kept?(false, _kept_chunks, _types), do: false
 
@@ -3141,9 +3141,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   # The page callers of the exposed runtime functions are left out: one opens functions only for a page
   # that has it in its own reach. The page starts or stops reaching it through an edit on a path from
   # the page's code, which reaches a module the page records, so the page is rebuilt then. A page that
-  # doesn't reach it lists the same MFAs either way. The struct implementations the runtime dispatches
-  # and the callers of Exception.message/1 are left out too: the code they lead to opens no function
-  # in a page's bundle.
+  # doesn't reach it lists the same MFAs either way.
   defp runtime_dynamic_calls_changed?(kept_runtime, runtime_dynamic_calls) do
     keys = [:exposed, :indirect_calls, :open]
 
@@ -3329,7 +3327,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       )
 
     # The struct types any page can hold whatever its own code names. They come from the graph, the
-    # gate's held types and the app's own types, so the chunks can be kept while none of these changed
+    # gate_held_types and the app's own types, so the chunks can be kept while none of these changed
     # (see chunk_analysis_kept?/3).
     types =
       context.impl_seeds.types

@@ -48,7 +48,7 @@ defmodule Hologram.Compiler.Cache do
   # each chunk as bundled, folded (see Hologram.Compiler.fold_chunks/4), by signature, the modules
   # of all the chunks' MFAs, the size each chunk was folded by, keyed by its MFAs, the struct types
   # with an implementation of a client protocol, and the ones of those whose chunks were merged into
-  # the one every page preloads (see Hologram.Compiler.merge_held_chunks/2). The gate's held types
+  # the one every page preloads (see Hologram.Compiler.merge_held_chunks/2). The gate_held_types
   # are the struct types any page can hold, with an implementation of any protocol, and the own
   # types are the app's own exceptions and struct types with an implementation: the chunks'
   # reflection functions were listed for both, and for the types the graph alone gives (see
