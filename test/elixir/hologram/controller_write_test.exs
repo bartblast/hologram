@@ -178,7 +178,22 @@ defmodule Hologram.ControllerWriteTest do
     |> Plug.Test.conn("/hologram/write", body)
     |> Plug.Test.init_test_session(session)
     |> put_csrf_header(Keyword.get(opts, :csrf_token, @masked_csrf_token))
+    |> put_seal_header(Keyword.get(opts, :seal))
     |> handle_write_request()
+  end
+
+  # Posts a batch whose CSRF token is for another session than the one it comes with.
+  defp post_refused_batch(session, seal) do
+    {another_masked_token, _another_unmasked_token} = CSRFProtection.generate_tokens()
+
+    {conn, _log} =
+      with_log(fn ->
+        [public_write(Entity.generate_id())]
+        |> envelope()
+        |> post_batch(session, csrf_token: another_masked_token, seal: seal)
+      end)
+
+    conn
   end
 
   defp identity_tag_of(session) do
@@ -201,6 +216,19 @@ defmodule Hologram.ControllerWriteTest do
   defp put_csrf_header(conn, nil), do: conn
 
   defp put_csrf_header(conn, token), do: Plug.Conn.put_req_header(conn, "x-csrf-token", token)
+
+  defp put_seal_header(conn, nil), do: conn
+
+  defp put_seal_header(conn, seal) do
+    Plug.Conn.put_req_header(conn, "x-hologram-user-seal", seal)
+  end
+
+  defp seal_of(session) do
+    :post
+    |> Plug.Test.conn("/hologram/write", "")
+    |> Plug.Test.init_test_session(session)
+    |> Session.seal_user()
+  end
 
   defp session_of(user_id), do: Map.put(@anonymous_session, :hologram_user_id, user_id)
 
@@ -732,6 +760,94 @@ defmodule Hologram.ControllerWriteTest do
       assert conn.halted == true
       assert conn.status == 403
       assert conn.resp_body == "Forbidden"
+    end
+
+    test "gives a CSRF rejection sealed for the current user a token that passes the next batch" do
+      id = Entity.generate_id()
+      refused = post_refused_batch(@anonymous_session, seal_of(@anonymous_session))
+
+      assert refused.halted == true
+      assert refused.status == 403
+      assert refused.resp_body == "Forbidden"
+
+      assert [csrf_token] = Plug.Conn.get_resp_header(refused, "hologram-csrf-token")
+      assert Plug.Conn.get_resp_header(refused, "hologram-user-changed") == []
+
+      conn =
+        post_batch(envelope([public_write(id)]), Plug.Conn.get_session(refused),
+          csrf_token: csrf_token
+        )
+
+      assert conn.status == 200
+      assert EntityOperations.get(WriteBatchModule2, id) != nil
+    end
+
+    test "gives a CSRF rejection sealed for the current user a token when its session had none" do
+      session = %{hologram_session_id: @hologram_session_id}
+      conn = post_refused_batch(session, seal_of(session))
+
+      assert [csrf_token] = Plug.Conn.get_resp_header(conn, "hologram-csrf-token")
+      session_csrf_token = Plug.Conn.get_session(conn, CSRFProtection.session_key())
+
+      assert is_binary(session_csrf_token)
+      assert CSRFProtection.validate_token(session_csrf_token, csrf_token)
+    end
+
+    test "tells a CSRF rejection sealed for another user that the user changed" do
+      conn = post_refused_batch(@anonymous_session, seal_of(session_of(7)))
+
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-user-changed") == ["true"]
+      assert Plug.Conn.get_resp_header(conn, "hologram-csrf-token") == []
+    end
+
+    test "gives a CSRF rejection without a valid seal neither a token nor a user change" do
+      for seal <- [nil, "my_invalid_seal"] do
+        conn = post_refused_batch(@anonymous_session, seal)
+
+        assert conn.status == 403
+        assert Plug.Conn.get_resp_header(conn, "hologram-csrf-token") == []
+        assert Plug.Conn.get_resp_header(conn, "hologram-user-changed") == []
+      end
+    end
+
+    test "gives a CSRF rejection of a batch with no session neither a token nor a user change" do
+      conn = post_refused_batch(%{}, seal_of(%{}))
+
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-csrf-token") == []
+      assert Plug.Conn.get_resp_header(conn, "hologram-user-changed") == []
+    end
+
+    test "names the identity on every CSRF rejection" do
+      for seal <- [
+            seal_of(@anonymous_session),
+            seal_of(session_of(7)),
+            nil,
+            "my_invalid_seal"
+          ] do
+        conn = post_refused_batch(@anonymous_session, seal)
+
+        assert conn.status == 403
+
+        assert Plug.Conn.get_resp_header(conn, "hologram-identity-tag") == [
+                 identity_tag_of(@anonymous_session)
+               ]
+      end
+    end
+
+    test "gives a refused replica pair neither a token nor a user change" do
+      raw = envelope([public_write(Entity.generate_id())], replica_token: nil)
+
+      {conn, log} =
+        with_log(fn ->
+          post_batch(raw, @anonymous_session, seal: seal_of(@anonymous_session))
+        end)
+
+      assert conn.status == 403
+      assert log =~ "replica identity check failed"
+      assert Plug.Conn.get_resp_header(conn, "hologram-csrf-token") == []
+      assert Plug.Conn.get_resp_header(conn, "hologram-user-changed") == []
     end
 
     test "refuses a batch from an instance the session does not own" do

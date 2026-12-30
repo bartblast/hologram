@@ -92,9 +92,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   # What the walk of build_reach/2 reached: the state expand_reachable_state/4 works on, which holds
   # what the client code reached; the vertices the server code reached, which is walked apart from it;
-  # and the templatables whose client entries and server callbacks it walked. The entries of a walk
-  # and the vertices it hands from round to round are kept by the same two kinds, in a map with
-  # :client and :server lists.
+  # and the templatables whose client entries, server callbacks and middlewares it walked. The entries
+  # of a walk and the vertices it hands from round to round are kept by the same two kinds, in a map
+  # with :client and :server lists.
   @type reach :: %{
           pending_gated_calls: MapSet.t(gated_call),
           pending_impl_candidates: [{module, [vertex]}],
@@ -1720,9 +1720,10 @@ defmodule Hologram.Compiler.CallGraph do
   A graph build_reach/2 grew from nothing holds what the pages and the runtime reach, so a struct
   type no page names, its implementations, and what only they call, are not in it until this walk
   builds them. The walk starts from every entry vertex with every such type reachable, follows
-  edges with the rules of reachable_mfas/5, and runs in rounds like build_reach/2: `build_modules`
-  is called with the modules a round needs built, and the next round walks the graph again. When a
-  round asks for no module, the graph holds everything a chunk can hold.
+  edges with the rules of reachable_mfas/5, adds the module vertex, server callbacks and middlewares
+  of every component it reaches, and runs in rounds like build_reach/2: `build_modules` is called
+  with the modules a round needs built, and the next round walks the graph again. When a round asks
+  for no module, the graph holds everything a chunk can hold.
 
   A protocol whose functions only chunk code calls, the code of a component only chunks reach
   included, is no client protocol and has no entries of its own: the walk follows its functions to
@@ -1813,11 +1814,15 @@ defmodule Hologram.Compiler.CallGraph do
   the components' and the runtime's. Its walk follows edges with the rules of reachable_mfas/4
   (protocol functions opaque, an implementation entered once its type is reached), over one type set
   for the whole app, and adds what the listings add: the dispatch helpers of the reached protocol
-  functions, and the module vertex and server callbacks of every component either walk reaches. The
-  server code is the pages' and the components' server callbacks and the functions that broadcast. Its
-  walk stops at protocol functions and at OTP vertices (see otp_vertex/1), so no implementation and no
+  functions, and the module vertex, server callbacks and middlewares of every component either walk
+  reaches. The server code is the pages' and the components' server callbacks and middlewares, and the
+  functions that broadcast. Its walk stops at protocol functions and at OTP vertices (see otp_vertex/1), so no implementation and no
   callback of a server is built for being reached there alone. The struct types it names count in the
   client code's type set, since the client can be sent such a struct.
+
+  No listing holds the middlewares of the pages and components, which run only on the server. They
+  are walked so that an edit of a module only they call reaches the pages (see
+  list_modules_reaching/2).
 
   Both walks follow the graph without the manually ported Elixir functions (see
   remove_manually_ported_mfas/1), which the listings are made on, so a module only the Elixir body of
@@ -4282,10 +4287,10 @@ defmodule Hologram.Compiler.CallGraph do
   # Walks from the given client entries with the rules of expand_reachable_state/4 and from the server
   # ones as the listings walk server code (see server_opaque_vertex?/2), then from what the listings add
   # to what that reached: the implementations for the struct types the server code names, the dispatch
-  # helpers of the protocol functions the client code reached, and the module vertex (as client code)
-  # and the server callbacks of each component reached for the first time, by either code. Returns the
-  # grown reach and the entries of each kind that are not vertices of the graph (a function of a module
-  # not built yet, or one no module defines).
+  # helpers of the protocol functions the client code reached, and the module vertex (as client code),
+  # the server callbacks and the middlewares of each component reached for the first time, by either
+  # code. Returns the grown reach and the entries of each kind that are not vertices of the graph (a
+  # function of a module not built yet, or one no module defines).
   defp expand_reach(graph, reach, entries, module_info_plt) do
     client_reach = expand_reachable_state(graph, reach, entries.client, module_info_plt)
 
@@ -4458,7 +4463,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp expand_state_of_all_pages(graph, state, templatables, server_vertices, module_info_plt) do
     new_server_vertices =
-      Digraph.reachable(graph, Enum.flat_map(templatables, &server_entries/1),
+      Digraph.reachable(graph, Enum.flat_map(templatables, &server_callback_mfas/1),
         opaque_vertex?: &server_opaque_vertex?(&1, module_info_plt),
         visited_vertices: MapSet.new(server_vertices)
       )
@@ -5544,7 +5549,7 @@ defmodule Hologram.Compiler.CallGraph do
     )
   end
 
-  # A page's client entries (its own and its layout's) and its server callbacks.
+  # A page's client entries (its own and its layout's), its server callbacks and its middlewares.
   defp page_entries(page_module, module_info_plt) do
     %{
       client: list_page_entry_mfas(page_module, module_info_plt),
@@ -6059,6 +6064,9 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
+  # The callbacks of a page or a component that run only on the server.
+  defp server_callback_mfas(module), do: [{module, :command, 3}, {module, :init, 3}]
+
   # The struct types the server callbacks of the given templatables name.
   defp server_dispatch_types(graph, templatables, analyses, module_info_plt) do
     Enum.reduce(templatables, MapSet.new(), fn templatable, acc ->
@@ -6067,7 +6075,11 @@ defmodule Hologram.Compiler.CallGraph do
     end)
   end
 
-  defp server_entries(module), do: [{module, :command, 3}, {module, :init, 3}]
+  # The functions of a page or a component that run only on the server: the one that lists its
+  # middlewares, and its server callbacks.
+  defp server_entries(module) do
+    [{module, :__middleware__, 0} | server_callback_mfas(module)]
+  end
 
   # Whether a vertex server code reached needs its module built before its edges are complete (see
   # frontier_vertex?/6).

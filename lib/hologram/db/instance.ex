@@ -236,6 +236,21 @@ defmodule Hologram.DB.Instance do
   end
 
   @doc """
+  Returns the instance the calling process uses, also one whose lease has ended, or nil when it uses
+  none. Nothing is put in the process.
+
+  Works only while a `Hologram.DB.Instance.Store` runs.
+  """
+  @spec peek() :: t | nil
+  def peek do
+    case lookup() do
+      {_by, instance} -> instance
+      :none -> nil
+      nil -> Store.shared()
+    end
+  end
+
+  @doc """
   Makes the given instance the calling process's current one.
   """
   @spec put_current(t) :: :ok
@@ -293,15 +308,6 @@ defmodule Hologram.DB.Instance do
   # itself. A web server's process isn't, as it answers one.
   defp outlived(pid, looked_up) do
     if pid != looked_up and Store.bound(pid), do: relayed(looked_up)
-  end
-
-  # Returns the instance the process uses, also one whose lease has ended, or nil when it uses none.
-  defp peek do
-    case lookup() do
-      {_by, instance} -> instance
-      :none -> nil
-      nil -> Store.shared()
-    end
   end
 
   defp refuse_ended!(%__MODULE__{id: nil}), do: :ok

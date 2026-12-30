@@ -11,6 +11,7 @@ import {
   componentRegistryEntryFixture,
   contextFixture,
   defineRuntimeGlobals,
+  hideFormProperties,
   initComponentRegistryEntry,
   sinon,
   vnode,
@@ -115,6 +116,7 @@ import {defineClientOnlyModule7Fixture} from "./support/fixtures/renderer/client
 import {defineClientOnlyModule8Fixture} from "./support/fixtures/renderer/client_only/module_8.mjs";
 import {defineClientOnlyModule9Fixture} from "./support/fixtures/renderer/client_only/module_9.mjs";
 import {defineClientOnlyModule10Fixture} from "./support/fixtures/renderer/client_only/module_10.mjs";
+import {defineClientOnlyModule11Fixture} from "./support/fixtures/renderer/client_only/module_11.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
@@ -123,6 +125,7 @@ import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ClickHold from "../../assets/js/click_hold.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
+import Debouncer from "../../assets/js/debouncer.mjs";
 import DragEvent from "../../assets/js/events/drag_event.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
@@ -134,15 +137,12 @@ import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Once from "../../assets/js/once.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
+import Throttler from "../../assets/js/throttler.mjs";
 import Type from "../../assets/js/type.mjs";
 import UiEvents from "../../assets/js/ui_events.mjs";
 import Vdom, {TRUSTED_HTML_SEL} from "../../assets/js/vdom.mjs";
 
-import {
-  attributesModule,
-  eventListenersModule,
-  init,
-} from "../../assets/js/vendor/snabbdom/build/index.js";
+import {init} from "../../assets/js/vendor/snabbdom/build/index.js";
 
 defineRuntimeGlobals();
 
@@ -256,6 +256,7 @@ defineClientOnlyModule7Fixture();
 defineClientOnlyModule8Fixture();
 defineClientOnlyModule9Fixture();
 defineClientOnlyModule10Fixture();
+defineClientOnlyModule11Fixture();
 
 // Records every value written to a real form element, still passing each write on to the element.
 // The recorder is the element's own property, so it counts only writes to this element, not the
@@ -5720,7 +5721,7 @@ describe("Renderer", () => {
         });
 
         describe("select value handling across patches", () => {
-          const patch = init([attributesModule, eventListenersModule]);
+          const patch = init(Vdom.patchModules, Vdom.domApi);
 
           const textAttribute = (name, value) =>
             Type.tuple([
@@ -10264,9 +10265,36 @@ describe("Renderer", () => {
         "click_outside",
         actionSpecDom,
         defaultTarget,
+        false,
+        false,
+        false,
       );
 
       UiEvents.handle.restore();
+    });
+
+    it("tells a click inside a form with a field named contains", () => {
+      const vdom = Renderer.renderDom(
+        clickOutsideElement(actionSpecDom),
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      const form = document.createElement("form");
+      form.innerHTML = '<input name="contains">';
+      hideFormProperties(form);
+      vdom.elm = form;
+
+      const stub = sinon.stub(UiEvents, "handle").returns(null);
+      const handler = Renderer.listenerBindings[0].handler;
+
+      handler({target: form.firstChild});
+      sinon.assert.notCalled(stub);
+
+      handler({target: document.body});
+      sinon.assert.calledOnce(stub);
     });
 
     it("nested bindings each gate on their own subtree", () => {
@@ -10312,6 +10340,9 @@ describe("Renderer", () => {
         "click_outside",
         innerSpecDom,
         defaultTarget,
+        false,
+        false,
+        false,
       );
 
       UiEvents.handle.restore();
@@ -10345,7 +10376,7 @@ describe("Renderer", () => {
 
       const dispatch = sinon.spy();
       sinon.stub(UiEvents, "handle").returns(dispatch);
-      const holdStub = sinon.stub(ClickHold, "hold").returns(true);
+      const holdStub = sinon.stub(ClickHold, "hold");
 
       const handler = Renderer.listenerBindings[0].handler;
 
@@ -10383,7 +10414,7 @@ describe("Renderer", () => {
 
         handleStub = sinon.stub(UiEvents, "handle").returns(dispatch);
 
-        holdStub = sinon.stub(ClickHold, "hold").returns(true);
+        holdStub = sinon.stub(ClickHold, "hold");
         handler = Renderer.listenerBindings[0].handler;
       });
 
@@ -10397,9 +10428,14 @@ describe("Renderer", () => {
       });
 
       it("keeps a binding that dispatched in it from dispatching again", () => {
-        holdStub.returns(false);
+        const hasDispatchedStub = sinon
+          .stub(ClickHold, "hasDispatched")
+          .returns(true);
+
         handler({target: {}});
 
+        sinon.assert.calledOnceWithExactly(hasDispatchedStub, vdom.elm, 0);
+        sinon.assert.notCalled(holdStub);
         sinon.assert.notCalled(dispatch);
       });
 
@@ -10418,17 +10454,32 @@ describe("Renderer", () => {
     });
 
     describe("with the markup in the document", () => {
-      const patch = init([attributesModule, eventListenersModule]);
+      const patch = init(Vdom.patchModules, Vdom.domApi);
 
       let clock, container, executeActionStub, vdom;
+
+      const textSpecDom = (text) =>
+        Type.keywordList([[Type.atom("text"), Type.bitstring(text)]]);
+
+      const modifiersDom = (modifiers) =>
+        Type.map(
+          Object.entries(modifiers).map(([name, value]) => [
+            Type.atom(name),
+            value === true ? Type.boolean(true) : Type.integer(value),
+          ]),
+        );
 
       const element = (tagName, attrs, children = []) =>
         Type.tuple([
           Type.atom("element"),
           Type.bitstring(tagName),
           Type.list(
-            attrs.map(([name, specDom]) =>
-              Type.tuple([Type.bitstring(name), specDom]),
+            attrs.map(([name, specDom, modifiers]) =>
+              Type.tuple(
+                modifiers
+                  ? [Type.bitstring(name), specDom, modifiersDom(modifiers)]
+                  : [Type.bitstring(name), specDom],
+              ),
             ),
           ),
           Type.list(children),
@@ -10450,6 +10501,36 @@ describe("Renderer", () => {
         EventListenerRegistry.reconcile(Renderer.listenerBindings);
       };
 
+      // The bound element next to a button with an action of its own.
+      const renderWithButton = (modifiers) =>
+        render([
+          element("button", [["$click", textSpecDom("clicked")]]),
+          element("div", [["$click_outside", actionSpecDom, modifiers]]),
+        ]);
+
+      const clickButton = () => container.querySelector("button").click();
+
+      const executedActions = () =>
+        executeActionStub
+          .getCalls()
+          .map((call) =>
+            Type.atomToString(
+              Erlang_Maps["get/2"](Type.atom("name"), call.args[0]),
+            ),
+          );
+
+      // Clicks the element and returns whether the click's default was prevented.
+      const isClickPrevented = (selector) => {
+        const event = new window.MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+        });
+
+        container.querySelector(selector).dispatchEvent(event);
+
+        return event.defaultPrevented;
+      };
+
       beforeEach(() => {
         clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
         ActionQueue.entries = [];
@@ -10463,6 +10544,8 @@ describe("Renderer", () => {
 
       afterEach(() => {
         ClickHold.release();
+        Debouncer.cancelAll();
+        Throttler.cancelAll();
         EventListenerRegistry.reconcile([]);
         container.remove();
         ActionQueue.entries = [];
@@ -10516,9 +10599,6 @@ describe("Renderer", () => {
       });
 
       it("runs the actions of a clicked element that its action removes", () => {
-        const textSpecDom = (text) =>
-          Type.keywordList([[Type.atom("text"), Type.bitstring(text)]]);
-
         // {%if @open?}
         //   <div $click_outside="my_action"></div>
         //   <ul $click="ancestor"><input type="checkbox" $change="change" /></ul>
@@ -10550,14 +10630,11 @@ describe("Renderer", () => {
 
         assert.isNull(container.querySelector("ul"));
 
-        assert.deepStrictEqual(
-          executeActionStub
-            .getCalls()
-            .map((call) =>
-              Erlang_Maps["get/2"](Type.atom("name"), call.args[0]),
-            ),
-          [Type.atom("my_action"), Type.atom("ancestor"), Type.atom("change")],
-        );
+        assert.deepStrictEqual(executedActions(), [
+          "my_action",
+          "ancestor",
+          "change",
+        ]);
       });
 
       it("dispatches once for a click on a label, which clicks its input too", () => {
@@ -10566,16 +10643,7 @@ describe("Renderer", () => {
           element(
             "label",
             [],
-            [
-              element("input", [
-                [
-                  "type",
-                  Type.keywordList([
-                    [Type.atom("text"), Type.bitstring("checkbox")],
-                  ]),
-                ],
-              ]),
-            ],
+            [element("input", [["type", textSpecDom("checkbox")]])],
           ),
           element("div", [["$click_outside", actionSpecDom]]),
         ]);
@@ -10590,6 +10658,389 @@ describe("Renderer", () => {
         clock.tick(0);
 
         sinon.assert.calledTwice(executeActionStub);
+      });
+
+      describe("debounce", () => {
+        it("dispatches once after the window, behind the clicked element's action, and doesn't hold the click", () => {
+          // <button $click="clicked"></button><div $click_outside.debounce(300)="my_action"></div>
+          renderWithButton({debounce: 300});
+
+          const holdSpy = sinon.spy(ClickHold, "hold");
+
+          clickButton();
+          clock.tick(299);
+          clickButton();
+          clock.tick(299);
+
+          assert.deepStrictEqual(executedActions(), ["clicked", "clicked"]);
+
+          clock.tick(1);
+
+          assert.deepStrictEqual(executedActions(), [
+            "clicked",
+            "clicked",
+            "my_action",
+          ]);
+
+          clock.tick(1000);
+
+          assert.equal(executeActionStub.callCount, 3);
+          sinon.assert.notCalled(holdSpy);
+        });
+
+        describe("in a form that is submitted", () => {
+          // <form $submit="{name}_submitted">
+          //   <button type="button"></button>
+          //   <button type="submit"></button>
+          //   {%if @open?}
+          //     <div $click_outside.debounce(300)="my_action"><input name="{name}" value="abc" /></div>
+          //   {/if}
+          // </form>
+          const form = (name, isOpen, modifiers) =>
+            element(
+              "form",
+              [
+                ["id", textSpecDom(name)],
+                ["$submit", textSpecDom(`${name}_submitted`)],
+              ],
+              [
+                element("button", [["type", textSpecDom("button")]]),
+                element("button", [["type", textSpecDom("submit")]]),
+                ...(isOpen
+                  ? [
+                      element(
+                        "div",
+                        [["$click_outside", actionSpecDom, modifiers]],
+                        [
+                          element("input", [
+                            ["name", textSpecDom(name)],
+                            ["value", textSpecDom("abc")],
+                          ]),
+                        ],
+                      ),
+                    ]
+                  : []),
+              ],
+            );
+
+          const renderForm = (isOpen, modifiers = {debounce: 300}) =>
+            render([form("f", isOpen, modifiers)]);
+
+          // The executed actions, each with the names of the form fields it got, if any.
+          const executedWithFields = () =>
+            executeActionStub.getCalls().map(({args: [action]}) => {
+              const name = Type.atomToString(
+                Erlang_Maps["get/2"](Type.atom("name"), action),
+              );
+
+              if (!name.endsWith("_submitted")) {
+                return name;
+              }
+
+              const params = Erlang_Maps["get/2"](Type.atom("params"), action);
+              const event = Erlang_Maps["get/2"](Type.atom("event"), params);
+
+              return [
+                name,
+                Array.from(Type.mapEntries(event), ([key]) =>
+                  Bitstring.toText(key),
+                ),
+              ];
+            });
+
+          beforeEach(() => {
+            document.addEventListener("submit", ClickHold.flushForm, true);
+
+            // The $click_outside action closes the panel.
+            executeActionStub.callsFake((action) => {
+              const name = Erlang_Maps["get/2"](Type.atom("name"), action);
+
+              if (Type.atomToString(name) === "my_action") {
+                renderForm(false);
+              }
+            });
+          });
+
+          afterEach(() => {
+            document.removeEventListener("submit", ClickHold.flushForm, true);
+          });
+
+          it("runs before the $submit action, which gets the fields it removes, when the click submits", () => {
+            renderForm(true);
+
+            container.querySelector("button[type=submit]").click();
+            clock.tick(0);
+
+            assert.isNull(container.querySelector("input"));
+
+            assert.deepStrictEqual(executedWithFields(), [
+              "my_action",
+              ["f_submitted", ["f"]],
+            ]);
+
+            clock.tick(1000);
+
+            assert.equal(executeActionStub.callCount, 2);
+          });
+
+          it("runs before the $submit action, which gets the fields it removes, when an earlier click armed it", () => {
+            renderForm(true);
+
+            container.querySelector("button[type=button]").click();
+            clock.tick(100);
+
+            sinon.assert.notCalled(executeActionStub);
+
+            // No click comes with this submit, so no click holds anything.
+            container.querySelector("form").requestSubmit();
+            clock.tick(0);
+
+            assert.isNull(container.querySelector("input"));
+
+            assert.deepStrictEqual(executedWithFields(), [
+              "my_action",
+              ["f_submitted", ["f"]],
+            ]);
+
+            clock.tick(1000);
+
+            assert.equal(executeActionStub.callCount, 2);
+          });
+
+          it("runs before the $submit action when both an earlier click and the submitting one armed it", () => {
+            renderForm(true);
+
+            container.querySelector("button[type=button]").click();
+            clock.tick(100);
+            container.querySelector("button[type=submit]").click();
+            clock.tick(0);
+
+            assert.deepStrictEqual(executedWithFields(), [
+              "my_action",
+              ["f_submitted", ["f"]],
+            ]);
+          });
+
+          it("runs before the $submit action when a listener of the click submits the form", () => {
+            renderForm(true);
+
+            // The browser does nothing after a click on a plain element, so the hold ends with the
+            // click, not in a timer.
+            container.addEventListener("click", () =>
+              container.querySelector("form").requestSubmit(),
+            );
+
+            container.click();
+
+            assert.deepStrictEqual(executedWithFields(), [
+              "my_action",
+              ["f_submitted", ["f"]],
+            ]);
+          });
+
+          it("runs once with once, also when the form is submitted again", () => {
+            // Keeps the panel, whose element holds the state of once.
+            executeActionStub.callsFake(() => {});
+            renderForm(true, {debounce: 300, once: true});
+
+            const submitButton = container.querySelector("button[type=submit]");
+
+            submitButton.click();
+            clock.tick(1000);
+            submitButton.click();
+            clock.tick(1000);
+
+            assert.deepStrictEqual(executedWithFields(), [
+              "my_action",
+              ["f_submitted", ["f"]],
+              ["f_submitted", ["f"]],
+            ]);
+          });
+
+          it("leaves each $submit action the fields it removes when a flushed dispatch submits another form", () => {
+            const renderForms = (isOpen) =>
+              render([
+                form("f", isOpen, {debounce: 300}),
+                form("g", isOpen, {debounce: 300}),
+              ]);
+
+            executeActionStub.callsFake((action) => {
+              const name = Erlang_Maps["get/2"](Type.atom("name"), action);
+
+              if (Type.atomToString(name) === "my_action") {
+                renderForms(false);
+              }
+            });
+
+            renderForms(true);
+
+            Debouncer.run(container.querySelector("#f"), "other", 300, () =>
+              container.querySelector("#g").requestSubmit(),
+            );
+
+            // Outside both panels, so it arms the debounce of both.
+            container.querySelector("#f button[type=button]").click();
+            container.querySelector("#f").requestSubmit();
+            clock.tick(0);
+
+            // The other form's $submit action isn't held, as it runs inside the flush of the first.
+            assert.deepStrictEqual(executedWithFields(), [
+              ["g_submitted", ["g"]],
+              "my_action",
+              "my_action",
+              ["f_submitted", ["f"]],
+            ]);
+          });
+        });
+
+        it("runs a waiting dispatch whose element was removed", () => {
+          renderWithButton({debounce: 300});
+
+          clickButton();
+          render([]);
+
+          assert.deepStrictEqual(executedActions(), ["clicked"]);
+
+          clock.tick(300);
+
+          assert.deepStrictEqual(executedActions(), ["clicked", "my_action"]);
+        });
+      });
+
+      describe("throttle", () => {
+        it("dispatches at once, before the clicked element's action, then once after the window with no hold", () => {
+          // <button $click="clicked"></button><div $click_outside.throttle(300)="my_action"></div>
+          renderWithButton({throttle: 300});
+
+          const holdSpy = sinon.spy(ClickHold, "hold");
+
+          clickButton();
+
+          assert.deepStrictEqual(executedActions(), ["my_action", "clicked"]);
+
+          clickButton();
+          clickButton();
+
+          assert.deepStrictEqual(executedActions(), [
+            "my_action",
+            "clicked",
+            "clicked",
+            "clicked",
+          ]);
+
+          clock.tick(300);
+
+          assert.deepStrictEqual(executedActions(), [
+            "my_action",
+            "clicked",
+            "clicked",
+            "clicked",
+            "my_action",
+          ]);
+
+          clock.tick(1000);
+
+          assert.equal(executeActionStub.callCount, 5);
+          sinon.assert.calledOnce(holdSpy);
+        });
+
+        it("dispatches once for a click on a label, also after the window", () => {
+          // <label><input type="checkbox" /></label>
+          // <button></button>
+          // <div $click_outside.throttle(300)="my_action"></div>
+          render([
+            element(
+              "label",
+              [],
+              [element("input", [["type", textSpecDom("checkbox")]])],
+            ),
+            element("button", []),
+            element("div", [
+              ["$click_outside", actionSpecDom, {throttle: 300}],
+            ]),
+          ]);
+
+          container.querySelector("label").click();
+          clock.tick(0);
+
+          assert.isTrue(container.querySelector("input").checked);
+          sinon.assert.calledOnce(executeActionStub);
+
+          clock.tick(1000);
+
+          sinon.assert.calledOnce(executeActionStub);
+
+          // Two separate clicks, unlike the label's two, do reach the trailing edge.
+          clickButton();
+          clickButton();
+
+          sinon.assert.calledTwice(executeActionStub);
+
+          clock.tick(300);
+
+          sinon.assert.calledThrice(executeActionStub);
+        });
+      });
+
+      describe("prevent_default", () => {
+        it("prevents the default of an outside click, but not of an inside one", () => {
+          // <button $click="clicked"></button><div $click_outside.prevent_default="my_action"></div>
+          renderWithButton({prevent_default: true});
+
+          assert.isTrue(isClickPrevented("button"));
+          assert.deepStrictEqual(executedActions(), ["my_action", "clicked"]);
+
+          assert.isFalse(isClickPrevented("button + div"));
+        });
+
+        it("prevents the default of every outside click when the dispatch is debounced", () => {
+          renderWithButton({debounce: 300, prevent_default: true});
+
+          assert.isTrue(isClickPrevented("button"));
+          assert.isTrue(isClickPrevented("button"));
+          assert.deepStrictEqual(executedActions(), ["clicked", "clicked"]);
+        });
+      });
+
+      describe("once", () => {
+        const renderBound = (modifiers) =>
+          render([
+            element("button", []),
+            element("div", [["$click_outside", actionSpecDom, modifiers]]),
+          ]);
+
+        it("with debounce fires once, after the first burst", () => {
+          renderBound({debounce: 300, once: true});
+
+          clickButton();
+          clickButton();
+
+          sinon.assert.notCalled(executeActionStub);
+
+          clock.tick(300);
+
+          sinon.assert.calledOnce(executeActionStub);
+
+          clickButton();
+          clock.tick(1000);
+
+          sinon.assert.calledOnce(executeActionStub);
+        });
+
+        it("with throttle fires once, on the first click", () => {
+          renderBound({once: true, throttle: 300});
+
+          clickButton();
+
+          sinon.assert.calledOnce(executeActionStub);
+
+          clickButton();
+          clock.tick(1000);
+          clickButton();
+          clock.tick(1000);
+
+          sinon.assert.calledOnce(executeActionStub);
+        });
       });
     });
   });
@@ -13144,6 +13595,75 @@ describe("Renderer", () => {
 
         assert.throws(() => Renderer.settleFocus(false), "focus failed");
         assert.isFalse(FocusEvent.isRuntimeFocusChange);
+      });
+
+      describe("a form whose fields hide its properties", () => {
+        let form;
+
+        beforeEach(() => {
+          form = document.createElement("form");
+          form.tabIndex = -1;
+
+          form.innerHTML = [
+            "blur",
+            "compareDocumentPosition",
+            "focus",
+            "isConnected",
+          ]
+            .map((name) => `<input name="${name}">`)
+            .join("");
+
+          document.body.insertBefore(form, elements[0]);
+        });
+
+        afterEach(() => {
+          form.remove();
+        });
+
+        it("is focused", () => {
+          hideFormProperties(form);
+          Renderer.focusCandidates = [elements[0], form];
+
+          Renderer.settleFocus(false);
+
+          assert.strictEqual(document.activeElement, form);
+        });
+
+        it("isn't focused when it's no longer in the document", () => {
+          const focusSpy = sinon.spy(window.HTMLElement.prototype, "focus");
+
+          try {
+            hideFormProperties(form);
+            form.remove();
+            Renderer.focusCandidates = [form];
+
+            Renderer.settleFocus(false);
+
+            sinon.assert.notCalled(focusSpy);
+          } finally {
+            focusSpy.restore();
+          }
+        });
+
+        it("is blurred", () => {
+          form.focus();
+          hideFormProperties(form);
+          Renderer.blurCandidates = [form];
+
+          Renderer.settleFocus(false);
+
+          assert.strictEqual(document.activeElement, document.body);
+        });
+
+        it("is blurred on a page arrival", () => {
+          form.focus();
+          hideFormProperties(form);
+          Renderer.isPageArrival = true;
+
+          Renderer.settleFocus(false);
+
+          assert.strictEqual(document.activeElement, document.body);
+        });
       });
 
       it("does nothing on the boot render", () => {
@@ -16776,6 +17296,34 @@ describe("Renderer", () => {
       );
     });
 
+    it("an element in a form in trusted HTML, whose fields hide the form's properties", () => {
+      const form = document.createElement("form");
+
+      form.innerHTML =
+        '<input name="attributes"><input name="childNodes"><input name="localName"><input name="nodeType"><a>b</a>';
+
+      hideFormProperties(form);
+
+      const stub = sinon
+        .stub(Vdom, "parsedTrustedHtmlForAncestor")
+        .returns([form]);
+
+      try {
+        // <a>{trust_html(form.outerHTML)}</a>
+        const node = element("a", [
+          expressionNode(trustedHtml(form.outerHTML)),
+        ]);
+
+        assertBoxedError(
+          () => render(node),
+          "Hologram.MisuseError",
+          "<a> in trusted HTML rendered by a template can't be inside the <a> rendered by a template, since the browser's HTML parser closes the <a> before it",
+        );
+      } finally {
+        stub.restore();
+      }
+    });
+
     it("a form in trusted HTML placed directly into a form", () => {
       // <form>{trust_html("<form><span>a</span></form>")}</form>
       const node = element("form", [
@@ -17545,7 +18093,7 @@ describe("Renderer", () => {
         ),
       );
 
-      const patch = init([attributesModule, eventListenersModule]);
+      const patch = init(Vdom.patchModules, Vdom.domApi);
       patch(document.createElement("div"), result);
 
       assert.deepStrictEqual(
@@ -20998,6 +21546,132 @@ describe("Renderer", () => {
         Erlang_Maps["get/2"](Type.atom("next_action"), struct),
         Type.nil(),
       );
+    });
+
+    const cid = Type.bitstring("my_component");
+
+    const renderPutting = (...puts) => {
+      const node = Type.tuple([
+        Type.atom("component"),
+        Type.alias(
+          "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module11",
+        ),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("cid"),
+            Type.keywordList([[Type.atom("text"), cid]]),
+          ]),
+          Type.tuple([
+            Type.bitstring("puts"),
+            Type.keywordList([
+              [
+                Type.atom("expression"),
+                Type.tuple([Type.list(puts.map((put) => Type.atom(put)))]),
+              ],
+            ]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+    };
+
+    describe("with a command or a page", () => {
+      const command = Type.commandStruct({
+        name: Type.atom("command_from_init"),
+      });
+
+      const page = Type.tuple([
+        Type.alias("MyPage"),
+        Type.keywordList([[Type.atom("a"), Type.integer(1)]]),
+      ]);
+
+      const initResultEntry = (nextCommand, nextPage) => ({
+        action: null,
+        epoch: PageEpochs.registryEpoch,
+        actorKeyChanges: 0,
+        isPushed: false,
+        pendingEntry: null,
+        initResult: {target: cid, nextCommand, nextPage},
+      });
+
+      const assertFieldsCleared = () => {
+        const struct = ComponentRegistry.getComponentStruct(cid);
+
+        for (const field of ["next_action", "next_command", "next_page"]) {
+          assert.deepStrictEqual(
+            Erlang_Maps["get/2"](Type.atom(field), struct),
+            Type.nil(),
+          );
+        }
+      };
+
+      it("queues the command", () => {
+        renderPutting("command");
+
+        assert.deepStrictEqual(ActionQueue.entries, [
+          initResultEntry(command, Type.nil()),
+        ]);
+
+        assertFieldsCleared();
+      });
+
+      it("queues the page", () => {
+        renderPutting("page");
+
+        assert.deepStrictEqual(ActionQueue.entries, [
+          initResultEntry(Type.nil(), page),
+        ]);
+
+        assertFieldsCleared();
+      });
+
+      it("queues the command and the page before the action", () => {
+        renderPutting("action", "command", "page");
+
+        assert.deepStrictEqual(ActionQueue.entries, [
+          initResultEntry(command, page),
+          {
+            action: Type.actionStruct({
+              name: Type.atom("action_from_init"),
+              target: cid,
+            }),
+            epoch: PageEpochs.registryEpoch,
+            actorKeyChanges: 0,
+            isPushed: false,
+            pendingEntry: null,
+          },
+        ]);
+
+        assertFieldsCleared();
+      });
+    });
+
+    describe("during the served state's render", () => {
+      let scheduleStub;
+
+      beforeEach(() => {
+        scheduleStub = sinon.stub(ActionScheduler, "schedule");
+        Renderer.isServedStateRender = true;
+      });
+
+      afterEach(() => {
+        Renderer.isServedStateRender = false;
+        scheduleStub.restore();
+      });
+
+      for (const put of ["action", "command", "delayed_action", "page"]) {
+        it(`queues nothing for the ${put.replace("_", " ")} put in init/2`, () => {
+          renderPutting(put);
+
+          // The component did run its init/2.
+          assert.isNotNull(ComponentRegistry.getComponentStruct(cid));
+
+          assert.deepStrictEqual(ActionQueue.entries, []);
+          sinon.assert.notCalled(scheduleStub);
+        });
+      }
     });
 
     // A delay in init/2 means "this long after the render", and an entry runs as soon as it can.

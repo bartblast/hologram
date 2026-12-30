@@ -286,6 +286,30 @@ export default class OldDatabases {
     if (!$.#answered.has(record.id)) {
       let answer = null;
       let isOwnPair = true;
+      let mayRecover = true;
+
+      // Answers null where the run ends. A batch the CSRF check refused goes once more, as it was, when
+      // the tab has moved onto the session the browser holds now, or its page holds another seal (see
+      // Writes.send). That says nothing about the pair, so none is switched. Once for the batch,
+      // whichever pair it went under, so that one refused every time waits out the backoff.
+      const send = async (batch, origin) => {
+        let answer = await Batches.answerFor(batch, origin, {mayRecover});
+
+        if (answer.refusal === "resend") {
+          mayRecover = false;
+
+          // The recovery can take long enough for the user or the lead to change.
+          if (!$.#maySendFor(owner)) {
+            return null;
+          }
+
+          answer = await Batches.answerFor(batch, origin, {mayRecover});
+        }
+
+        // The browser moved to another user, and the page is about to go. The store keeps the batch
+        // for its owner.
+        return answer.refusal === "reloading" ? null : answer;
+      };
 
       // Raised where the envelope is malformed, which says nothing about the other databases.
       try {
@@ -294,10 +318,14 @@ export default class OldDatabases {
             return END;
           }
 
-          answer = await Batches.answerFor(Batch.fromRecord(record), {
+          answer = await send(Batch.fromRecord(record), {
             dataModelDigest,
             replica,
           });
+
+          if (answer === null) {
+            return END;
+          }
         }
 
         if (answer === null || Batches.refusesPair(answer)) {
@@ -315,13 +343,14 @@ export default class OldDatabases {
 
           // Not its own number, which says nothing under this pair. And never one spent before: the
           // server may have recorded the batch sent under it, whatever answer came back. One it
-          // recorded already it finds by the batch's id.
+          // recorded already it finds by the batch's id. Only a batch the CSRF check refused goes again
+          // under the same one, since that check comes before anything is recorded.
           spare.seq++;
           isOwnPair = false;
 
           // Nor its answered-through number, counted in the same numbering: the server counts every
           // drop of the spare's batches as unseen by it.
-          answer = await Batches.answerFor(
+          answer = await send(
             Batch.fromRecord({
               ...record,
               answeredThrough: null,
@@ -329,6 +358,10 @@ export default class OldDatabases {
             }),
             {dataModelDigest, replica: spare.replica},
           );
+
+          if (answer === null) {
+            return END;
+          }
         }
       } catch (error) {
         console.error(

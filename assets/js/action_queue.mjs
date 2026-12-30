@@ -6,7 +6,8 @@
 // (see ActionScheduler.schedulePushed), and the entry its page's list of pending actions holds for it
 // (see PendingActions), null for an action that is on no list: one that was never scheduled and
 // hasn't had to wait for its component (see ActionRunner.run), or whose page was already left when
-// it was scheduled.
+// it was scheduled. The command and the page a component's init put wait here too, as an entry with no
+// action (see enqueueInitResult).
 // The queue holds the entries and nothing else: ActionRunner runs them.
 export default class ActionQueue {
   // Made public to make tests easier
@@ -38,6 +39,29 @@ export default class ActionQueue {
       actorKeyChanges: actorKeyChanges,
       isPushed: isPushed,
       pendingEntry: pendingEntry,
+    });
+  }
+
+  // Adds an entry for the command and the page the init of the target component put, each boxed nil
+  // when it put none. Only such an entry has the initResult field.
+  static enqueueInitResult(
+    target,
+    nextCommand,
+    nextPage,
+    epoch,
+    actorKeyChanges,
+  ) {
+    $.entries.push({
+      action: null,
+      epoch: epoch,
+      actorKeyChanges: actorKeyChanges,
+      isPushed: false,
+      pendingEntry: null,
+      initResult: {
+        target: target,
+        nextCommand: nextCommand,
+        nextPage: nextPage,
+      },
     });
   }
 

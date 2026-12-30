@@ -1,6 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, JSDOM} from "../support/helpers.mjs";
+import {
+  assert,
+  defineRuntimeGlobals,
+  hideFormProperties,
+  JSDOM,
+} from "../support/helpers.mjs";
 
 import SubmitEvent from "../../../assets/js/events/submit_event.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -208,6 +213,31 @@ describe("SubmitEvent", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.bitstring("length"), Type.boolean(true)]]),
+      );
+    });
+
+    it("handles a checkbox named elements", () => {
+      const form = document.createElement("form");
+      form.innerHTML = '<input type="checkbox" name="elements" checked>';
+      hideFormProperties(form);
+
+      assert.deepStrictEqual(
+        SubmitEvent.buildEventParam({target: form}),
+        Type.map([[Type.bitstring("elements"), Type.boolean(true)]]),
+      );
+    });
+
+    it("handles a checkbox named elements in a form made in another window", () => {
+      const dom = new JSDOM(
+        '<form><input type="checkbox" name="elements" checked></form>',
+      );
+
+      const form = dom.window.document.querySelector("form");
+      hideFormProperties(form);
+
+      assert.deepStrictEqual(
+        SubmitEvent.buildEventParam({target: form}),
+        Type.map([[Type.bitstring("elements"), Type.boolean(true)]]),
       );
     });
 

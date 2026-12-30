@@ -191,10 +191,7 @@ describe("BackForward", () => {
       sinon.assert.notCalled(reloadStub);
       sinon.assert.calledOnce(fetchPageStub);
 
-      assert.deepStrictEqual(
-        fetchPageStub.firstCall.args[0],
-        Type.tuple([pageModule, Type.map()]),
-      );
+      assert.equal(fetchPageStub.firstCall.args[2].pagePath, ownUrl());
     };
 
     const assertEntryReloaded = () => {
@@ -600,7 +597,7 @@ describe("BackForward", () => {
       await goBackTo(snapshot());
       await waitForEventLoop();
 
-      const [, , , {isTakenOver}] = fetchPageStub.firstCall.args;
+      const [, , {isTakenOver}] = fetchPageStub.firstCall.args;
       assert.isFalse(isTakenOver());
 
       Navigation.begin();
@@ -1300,9 +1297,9 @@ describe("BackForward", () => {
 
         sinon.assert.calledOnce(fetchPageStub);
 
-        const [toParam, showPage] = fetchPageStub.firstCall.args;
+        const [showPage, _onNotPage, {pagePath}] = fetchPageStub.firstCall.args;
 
-        assert.deepStrictEqual(toParam, Type.tuple([pageModule, Type.map()]));
+        assert.equal(pagePath, ownUrl());
 
         const loadNewPageStub = sinon.stub(Navigation, "loadNewPage");
         const payload = {type: "page"};
@@ -1322,6 +1319,35 @@ describe("BackForward", () => {
         } finally {
           loadNewPageStub.restore();
         }
+      });
+
+      // App code can change the query string with no navigation, which leaves the snapshot's params
+      // behind it.
+      it("has its page asked for at the entry's URL when the query string was replaced", async () => {
+        const originalUrl = window.location.href;
+
+        history.replaceState(history.state, "", "/my-page?filter=x");
+
+        try {
+          seedSnapshot("history-chunks-replaced-url");
+
+          await BackForward.handlePopstateEvent({
+            state: "history-chunks-replaced-url",
+          });
+
+          const [script] = snapshotChunkScripts();
+          errorsRaisedLater(() => script.onerror());
+          await flushPromises();
+        } finally {
+          history.replaceState(history.state, "", originalUrl);
+        }
+
+        sinon.assert.calledOnce(fetchPageStub);
+
+        assert.equal(
+          fetchPageStub.firstCall.args[2].pagePath,
+          "/my-page?filter=x",
+        );
       });
 
       // Taken with code other than the page's current one, which is only asked about where live
@@ -1359,10 +1385,7 @@ describe("BackForward", () => {
 
         sinon.assert.calledOnce(fetchPageStub);
 
-        assert.deepStrictEqual(
-          fetchPageStub.firstCall.args[0],
-          Type.tuple([pageModule, Type.map()]),
-        );
+        assert.equal(fetchPageStub.firstCall.args[2].pagePath, ownUrl());
       });
 
       it("asks for no chunks when the tab has them, and is restored once the page's bundle has loaded", async () => {
@@ -1742,17 +1765,14 @@ describe("BackForward", () => {
         return pageModule;
       };
 
-      const assertEntryPageAskedFor = (pageModule) => {
+      const assertEntryPageAskedFor = () => {
         assert.strictEqual(App.instanceId, instanceId);
         assert.isNull(MountGate.pendingMount);
         assert.deepStrictEqual(snapshotChunkScripts(), []);
 
         sinon.assert.calledOnce(fetchPageStub);
 
-        assert.deepStrictEqual(
-          fetchPageStub.firstCall.args[0],
-          Type.tuple([pageModule, Type.map()]),
-        );
+        assert.equal(fetchPageStub.firstCall.args[2].pagePath, ownUrl());
       };
 
       describe("where live reload runs", () => {
@@ -1779,7 +1799,7 @@ describe("BackForward", () => {
 
           await flushPromises();
 
-          assertEntryPageAskedFor(pageModule);
+          assertEntryPageAskedFor();
           sinon.assert.notCalled(fetchPageDigestStub);
         });
 
@@ -1797,7 +1817,7 @@ describe("BackForward", () => {
 
           await flushPromises();
 
-          assertEntryPageAskedFor(pageModule);
+          assertEntryPageAskedFor();
           sinon.assert.calledOnce(fetchPageDigestStub);
         });
 
@@ -1843,7 +1863,7 @@ describe("BackForward", () => {
 
         await flushPromises();
 
-        assertEntryPageAskedFor(pageModule);
+        assertEntryPageAskedFor();
         sinon.assert.notCalled(fetchPageDigestStub);
       });
 
@@ -1889,7 +1909,7 @@ describe("BackForward", () => {
 
         await flushPromises();
 
-        assertEntryPageAskedFor(pageModule);
+        assertEntryPageAskedFor();
         sinon.assert.calledOnce(fetchPageDigestStub);
         assert.deepStrictEqual(pageBundleScripts(), []);
         assert.isNull(LiveReload.heldPageDigest(pageModule));
@@ -3537,10 +3557,7 @@ describe("BackForward", () => {
 
         sinon.assert.calledOnce(fetchPageStub);
 
-        assert.deepStrictEqual(
-          fetchPageStub.firstCall.args[0],
-          Type.tuple([pageModule, Type.map()]),
-        );
+        assert.equal(fetchPageStub.firstCall.args[2].pagePath, ownUrl());
       });
 
       // The snapshot would be put on screen for an entry app code made another page's.
@@ -4030,9 +4047,33 @@ describe("BackForward", () => {
 
         sinon.assert.calledOnce(fetchPageStub);
 
-        assert.deepStrictEqual(
-          fetchPageStub.firstCall.args[0],
-          Type.tuple([requestedPageModule, requestedPageParams]),
+        assert.equal(fetchPageStub.firstCall.args[2].pagePath, ownUrl());
+      });
+
+      // The address bar keeps the URL the visitor asked for while the error page is shown.
+      it("asks for the requested page with the path in the address bar", async () => {
+        const originalUrl = window.location.href;
+        const endedPeriod = IdentityTracker.period;
+        IdentityTracker.observe("2.tag-2");
+
+        history.replaceState(history.state, "", "/requested/5?tab=files#top");
+
+        try {
+          seedSnapshot("history-error-page-10", {
+            identityPeriod: endedPeriod,
+            requestedPage: requestedPage,
+          });
+
+          await goTo("history-error-page-10");
+        } finally {
+          history.replaceState(history.state, "", originalUrl);
+        }
+
+        sinon.assert.calledOnce(fetchPageStub);
+
+        assert.equal(
+          fetchPageStub.firstCall.args[2].pagePath,
+          "/requested/5?tab=files#top",
         );
       });
 
@@ -4056,10 +4097,7 @@ describe("BackForward", () => {
         sinon.assert.notCalled(fetchPageDigestStub);
         sinon.assert.calledOnce(fetchPageStub);
 
-        assert.deepStrictEqual(
-          fetchPageStub.firstCall.args[0],
-          Type.tuple([requestedPageModule, requestedPageParams]),
-        );
+        assert.equal(fetchPageStub.firstCall.args[2].pagePath, ownUrl());
       });
 
       it("is restored with no request for a page when it can be used", async () => {
@@ -4422,10 +4460,7 @@ describe("BackForward", () => {
         sinon.assert.notCalled(fetchPageDigestStub);
         sinon.assert.calledOnce(fetchPageStub);
 
-        assert.deepStrictEqual(
-          fetchPageStub.firstCall.args[0],
-          Type.tuple([pageModule, Type.map()]),
-        );
+        assert.equal(fetchPageStub.firstCall.args[2].pagePath, ownUrl());
       });
 
       // The fetch is a round trip, and a click on a link meanwhile takes over even before its own
@@ -4439,7 +4474,7 @@ describe("BackForward", () => {
         // What a click on a link does (see PagePrefetch.load).
         Navigation.count += 1;
 
-        const [_toParam, showPage] = fetchPageStub.firstCall.args;
+        const [showPage] = fetchPageStub.firstCall.args;
         const loadNewPageStub = sinon.stub(Navigation, "loadNewPage");
 
         try {
@@ -4644,8 +4679,7 @@ describe("BackForward", () => {
           await BackForward.handlePopstateEvent({state: "history-identity-4"});
           await flushPromises();
 
-          const [_toParam, _onSuccess, onNotPage] =
-            fetchPageStub.firstCall.args;
+          const [_onSuccess, onNotPage] = fetchPageStub.firstCall.args;
           onNotPage();
           await flushPromises();
 
@@ -4667,8 +4701,7 @@ describe("BackForward", () => {
           await BackForward.handlePopstateEvent({state: "history-identity-5"});
           await flushPromises();
 
-          const [_toParam, _onSuccess, onNotPage] =
-            fetchPageStub.firstCall.args;
+          const [_onSuccess, onNotPage] = fetchPageStub.firstCall.args;
 
           Hologram.dataLayer = {
             saved: () =>

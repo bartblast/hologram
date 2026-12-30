@@ -35,7 +35,8 @@ export default class DevTools {
   // text of the page module atom. The tab reloads when its own page is among them,
   // or the page an error page was rendered in place of, or the page a navigation in flight is
   // loading, which would otherwise mount code the rebuild let go of, or when every tab must: the
-  // runtime or chunk scripts were rebuilt, or an asset of the app other than CSS changed.
+  // runtime, data model or chunk scripts were rebuilt, or an asset of the app other than CSS
+  // changed.
   // The scripts of the rebuilt pages it stays off are let go (see LiveReload.releasePages()).
   static handleReload(
     pages,

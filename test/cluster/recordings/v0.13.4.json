@@ -1,0 +1,323 @@
+{
+  "requests": {
+    "stream": {
+      "url": "/hologram/sse?instance_id=c59a483b-667d-4b54-8d14-75c1f155e31a&handshake_id=414fcf39-d904-4a52-81db-7f31cbadfc13&switch_number=1798556736515&data_model_digest=c821b99b3a455482caa51be838b4a804&page=HologramClusterTests.RecordingPage&protocol_version=1&policy_digest=1c4b8589e88e3909ce5cb0383a492870&synced_types=HologramClusterTests.Entities.Book%2CHologramClusterTests.Entities.Item%2CHologramClusterTests.Entities.Parcel%2CHologramClusterTests.Entities.Shelf%2CHologramClusterTests.Entities.Ticket%2CHologramClusterTests.Entities.Trip&lazy_types=HologramClusterTests.Entities.Book%2CHologramClusterTests.Entities.Shelf%2CHologramClusterTests.Entities.Ticket&cursor=0.0.0.8d9e9cae1c0fab47383c58b307eba929.f788ef6079b32cb1ae9602db4158cf0b.ced6c631bee738b43cf07260420f7d29&replica_id=e73142ed-dc54-434f-b049-68404c142db2&replica_token=SFMyNTY.g2gDaAJtAAAAJGU3MzE0MmVkLWRjNTQtNDM0Zi1iMDQ5LTY4NDA0YzE0MmRiMmgCdwdzZXNzaW9ubQAAACQ1MGFjM2I2OS05NGY0LTRlNWUtOGJjZC0wZWQ3MmNjYzliOGVuBgDB21XCogFiAAFRgA.IwdBAj1671GTmG8JWedqwnfyIMvlKvKC8GOZhUkCbVs"
+    },
+    "handshake": {
+      "body": "[4,{\"t\":\"m\",\"d\":[[\"ainstance_id\",\"sc59a483b-667d-4b54-8d14-75c1f155e31a\"],[\"areceipts\",{\"t\":\"l\",\"d\":[]}]]}]",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "method": "POST",
+      "url": "/hologram/sse/handshake"
+    },
+    "writes": [
+      {
+        "body": "{\"actor_key\":null,\"answered_through\":0,\"batch_id\":\"3PzXllOiCk3dnxN1QSA0qm\",\"copy\":\"0.0.0.8d9e9cae1c0fab47383c58b307eba929.f788ef6079b32cb1ae9602db4158cf0b.ced6c631bee738b43cf07260420f7d29\",\"data_model_digest\":\"c821b99b3a455482caa51be838b4a804\",\"instance_id\":\"c59a483b-667d-4b54-8d14-75c1f155e31a\",\"replica_id\":\"e73142ed-dc54-434f-b049-68404c142db2\",\"replica_token\":\"SFMyNTY.g2gDaAJtAAAAJGU3MzE0MmVkLWRjNTQtNDM0Zi1iMDQ5LTY4NDA0YzE0MmRiMmgCdwdzZXNzaW9ubQAAACQ1MGFjM2I2OS05NGY0LTRlNWUtOGJjZC0wZWQ3MmNjYzliOGVuBgDB21XCogFiAAFRgA.IwdBAj1671GTmG8JWedqwnfyIMvlKvKC8GOZhUkCbVs\",\"seq\":1,\"writes\":[{\"entity_id\":\"035N9YWwsNlj22w7fiP8wl\",\"entity_type\":\"HologramClusterTests.Entities.Parcel\",\"new_data\":{\"box_id\":null,\"label\":\"Box\",\"moves\":0,\"sent_at\":null,\"status\":\"packed\"},\"op\":\"create\",\"stamp\":1798556736824000},{\"entity_id\":\"035N9YWx4ULA5NdwA0di9S\",\"entity_type\":\"HologramClusterTests.Entities.Parcel\",\"new_data\":{\"box_id\":\"035N9YWwsNlj22w7fiP8wl\",\"label\":\"Lamp\",\"moves\":0,\"sent_at\":null,\"status\":\"packed\"},\"op\":\"create\",\"stamp\":1798556736825000},{\"entity_id\":\"035N9YWx4ULVxR3ogNaoFs\",\"entity_type\":\"HologramClusterTests.Entities.Parcel\",\"new_data\":{\"box_id\":null,\"label\":\"Rug\",\"moves\":0,\"sent_at\":null,\"status\":\"packed\"},\"op\":\"create\",\"stamp\":1798556736826000}]}",
+        "headers": {
+          "X-Csrf-Token": "EhFJPR4AGGlEBTJeDw5QEScIDwcrZl8kZs-LT4A04C_2vBhDMr_wj4oe"
+        },
+        "method": "POST",
+        "url": "/hologram/write"
+      },
+      {
+        "body": "{\"actor_key\":null,\"answered_through\":0,\"batch_id\":\"4p1CMv7DRW9l3nQLWwUBUS\",\"copy\":\"0.0.0.8d9e9cae1c0fab47383c58b307eba929.f788ef6079b32cb1ae9602db4158cf0b.ced6c631bee738b43cf07260420f7d29\",\"data_model_digest\":\"c821b99b3a455482caa51be838b4a804\",\"instance_id\":\"c59a483b-667d-4b54-8d14-75c1f155e31a\",\"replica_id\":\"e73142ed-dc54-434f-b049-68404c142db2\",\"replica_token\":\"SFMyNTY.g2gDaAJtAAAAJGU3MzE0MmVkLWRjNTQtNDM0Zi1iMDQ5LTY4NDA0YzE0MmRiMmgCdwdzZXNzaW9ubQAAACQ1MGFjM2I2OS05NGY0LTRlNWUtOGJjZC0wZWQ3MmNjYzliOGVuBgDB21XCogFiAAFRgA.IwdBAj1671GTmG8JWedqwnfyIMvlKvKC8GOZhUkCbVs\",\"seq\":2,\"writes\":[{\"entity_id\":\"035N9YWwsNlj22w7fiP8wl\",\"entity_type\":\"HologramClusterTests.Entities.Parcel\",\"op\":\"update\",\"stamp\":1798556736938000,\"base_revisions\":{\"status\":1798556736824000,\"sent_at\":1798556736824000},\"new_data\":{\"status\":\"sent\",\"sent_at\":\"2026-12-01T10:00:00.000000Z\"},\"attribute_ops\":{\"moves\":{\"increment\":2}}},{\"entity_id\":\"035N9YWwsNlj22w7fiP8wl\",\"entity_type\":\"HologramClusterTests.Entities.Parcel\",\"op\":\"add_relationship\",\"relationship\":\"parts\",\"target_id\":\"035N9YWx4ULA5NdwA0di9S\",\"stamp\":1798556736938000,\"same_call\":true},{\"base_revisions\":{\"box_id\":1798556736826000,\"label\":1798556736826000,\"moves\":1798556736826000,\"sent_at\":1798556736826000,\"status\":1798556736826000},\"entity_id\":\"035N9YWx4ULVxR3ogNaoFs\",\"entity_type\":\"HologramClusterTests.Entities.Parcel\",\"op\":\"delete\",\"stamp\":1798556736938001}]}",
+        "headers": {
+          "X-Csrf-Token": "EhFJPR4AGGlEBTJeDw5QEScIDwcrZl8kZs-LT4A04C_2vBhDMr_wj4oe"
+        },
+        "method": "POST",
+        "url": "/hologram/write"
+      }
+    ]
+  },
+  "history": [
+    {
+      "version": "20260814090000000",
+      "data_model_digest": "49ffec49106da394a8c901b842ec38d8",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:34.971527Z"
+    },
+    {
+      "version": "20260814090001000",
+      "data_model_digest": "a8c0d81a06e7862cbe37e7d62bfb8f0d",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.001668Z"
+    },
+    {
+      "version": "20260814090002000",
+      "data_model_digest": "09e2285e14522f9865e80832ad88e7e1",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.020875Z"
+    },
+    {
+      "version": "20260814090003000",
+      "data_model_digest": "47626092b8454315fbbe8fd3088a5c2e",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.037949Z"
+    },
+    {
+      "version": "20260820120000000",
+      "data_model_digest": "3d7a0c89b46d1d26d5870ecb7d7603c2",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.053748Z"
+    },
+    {
+      "version": "20260821120000000",
+      "data_model_digest": "47626092b8454315fbbe8fd3088a5c2e",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.078050Z"
+    },
+    {
+      "version": "20260901120000000",
+      "data_model_digest": "e616bcf8143d66bec22cf5619289342e",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.106585Z"
+    },
+    {
+      "version": "20261118120000000",
+      "data_model_digest": "0d2f492f9ca3fe603740908fdd298122",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.127549Z"
+    },
+    {
+      "version": "20261201120000000",
+      "data_model_digest": "495f247b3e06e4259f66888154aad021",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.152336Z"
+    },
+    {
+      "version": "20261202120000000",
+      "data_model_digest": "1b4c2b943d45c474235ba063ea5e80f0",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.178907Z"
+    },
+    {
+      "version": "20261203120000000",
+      "data_model_digest": "47a111ccf0b6c8347bc365566a93afb1",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.216423Z"
+    },
+    {
+      "version": "20261203130000000",
+      "data_model_digest": "5dd0e406744439ebf6523f0a027ec59e",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.294739Z"
+    },
+    {
+      "version": "20261203140000000",
+      "data_model_digest": "aa2450045af8e5843d1dab727b9d120e",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.397319Z"
+    },
+    {
+      "version": "20261204120000000",
+      "data_model_digest": "96edce53cd49dd0bfd2fc3b58794f62a",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.471478Z"
+    },
+    {
+      "version": "20261204130000000",
+      "data_model_digest": "a129db6ed226bbe12c252c7411c1a7c3",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.539196Z"
+    },
+    {
+      "version": "20261205120000000",
+      "data_model_digest": "46823450a507720642355c7c6d7cb275",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.606631Z"
+    },
+    {
+      "version": "20261205130000000",
+      "data_model_digest": "bbfb75acf57f3d5e8179fda853411812",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.667123Z"
+    },
+    {
+      "version": "20261205140000000",
+      "data_model_digest": "0a1adcc7f27e27456bbea8b2a3310232",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.747511Z"
+    },
+    {
+      "version": "20261222120000000",
+      "data_model_digest": "390c63adf1d29e7db36184ca630ec4d9",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.838228Z"
+    },
+    {
+      "version": "20261222130000000",
+      "data_model_digest": "e3278e7ac5c1cfcb42a838304b57d6d2",
+      "hologram_version": "0.13.4",
+      "applied_at": "2026-12-29T15:05:35.986898Z"
+    }
+  ],
+  "release": "0.13.4",
+  "cookies": [
+    {
+      "domain": "localhost",
+      "httpOnly": true,
+      "name": "phoenix_session",
+      "path": "/",
+      "sameSite": "Lax",
+      "secure": false,
+      "value": "SFMyNTY.g3QAAAADbQAAABNob2xvZ3JhbV9jc3JmX3Rva2VubQAAABhIYmRxSjRZWXBGbWx5TDhVanpQcEFSMEFtAAAAF2hvbG9ncmFtX2lkZW50aXR5X3N0YW1wbgYAnttVwqIBbQAAABNob2xvZ3JhbV9zZXNzaW9uX2lkbQAAACQ1MGFjM2I2OS05NGY0LTRlNWUtOGJjZC0wZWQ3MmNjYzliOGU.mk8oh-BCfw2THX7_nsrAa50wetk4donEtb-o_VXpiio"
+    }
+  ],
+  "databases": {
+    "hologram.1.1.c821b99b3a455482caa51be838b4a804": {
+      "stores": {
+        "entities": {
+          "keyPath": [
+            "type",
+            "id"
+          ],
+          "keys": [],
+          "values": []
+        },
+        "meta": {
+          "keyPath": null,
+          "keys": [
+            "clock",
+            "cursor",
+            "finalSeq",
+            "lazyTypes",
+            "openedAt",
+            "replica:anonymous",
+            "seq",
+            "syncTokensDigest",
+            "write"
+          ],
+          "values": [
+            1798556736938001,
+            "0.0.0.8d9e9cae1c0fab47383c58b307eba929.f788ef6079b32cb1ae9602db4158cf0b.ced6c631bee738b43cf07260420f7d29",
+            0,
+            [
+              "HologramClusterTests.Entities.Book",
+              "HologramClusterTests.Entities.Shelf",
+              "HologramClusterTests.Entities.Ticket"
+            ],
+            1798556736636,
+            {
+              "id": "e73142ed-dc54-434f-b049-68404c142db2",
+              "token": "SFMyNTY.g2gDaAJtAAAAJGU3MzE0MmVkLWRjNTQtNDM0Zi1iMDQ5LTY4NDA0YzE0MmRiMmgCdwdzZXNzaW9ubQAAACQ1MGFjM2I2OS05NGY0LTRlNWUtOGJjZC0wZWQ3MmNjYzliOGVuBgDB21XCogFiAAFRgA.IwdBAj1671GTmG8JWedqwnfyIMvlKvKC8GOZhUkCbVs"
+            },
+            2,
+            "8d9e9cae1c0fab47383c58b307eba929",
+            "01a2c255-dcd3-7541-9e77-a88cf32aece8"
+          ]
+        },
+        "queue": {
+          "keyPath": "seq",
+          "keys": [
+            1,
+            2
+          ],
+          "values": [
+            {
+              "actorKey": null,
+              "answeredThrough": 0,
+              "copy": "0.0.0.8d9e9cae1c0fab47383c58b307eba929.f788ef6079b32cb1ae9602db4158cf0b.ced6c631bee738b43cf07260420f7d29",
+              "id": "3PzXllOiCk3dnxN1QSA0qm",
+              "seq": 1,
+              "syncedWriteIndexes": [],
+              "writes": [
+                {
+                  "entity_id": "035N9YWwsNlj22w7fiP8wl",
+                  "entity_type": "HologramClusterTests.Entities.Parcel",
+                  "new_data": {
+                    "box_id": null,
+                    "label": "Box",
+                    "moves": 0,
+                    "sent_at": null,
+                    "status": "packed"
+                  },
+                  "op": "create",
+                  "stamp": 1798556736824000
+                },
+                {
+                  "entity_id": "035N9YWx4ULA5NdwA0di9S",
+                  "entity_type": "HologramClusterTests.Entities.Parcel",
+                  "new_data": {
+                    "box_id": "035N9YWwsNlj22w7fiP8wl",
+                    "label": "Lamp",
+                    "moves": 0,
+                    "sent_at": null,
+                    "status": "packed"
+                  },
+                  "op": "create",
+                  "stamp": 1798556736825000
+                },
+                {
+                  "entity_id": "035N9YWx4ULVxR3ogNaoFs",
+                  "entity_type": "HologramClusterTests.Entities.Parcel",
+                  "new_data": {
+                    "box_id": null,
+                    "label": "Rug",
+                    "moves": 0,
+                    "sent_at": null,
+                    "status": "packed"
+                  },
+                  "op": "create",
+                  "stamp": 1798556736826000
+                }
+              ]
+            },
+            {
+              "actorKey": null,
+              "answeredThrough": 0,
+              "copy": "0.0.0.8d9e9cae1c0fab47383c58b307eba929.f788ef6079b32cb1ae9602db4158cf0b.ced6c631bee738b43cf07260420f7d29",
+              "id": "4p1CMv7DRW9l3nQLWwUBUS",
+              "seq": 2,
+              "syncedWriteIndexes": [],
+              "writes": [
+                {
+                  "attribute_ops": {
+                    "moves": {
+                      "increment": 2
+                    }
+                  },
+                  "base_revisions": {
+                    "sent_at": 1798556736824000,
+                    "status": 1798556736824000
+                  },
+                  "entity_id": "035N9YWwsNlj22w7fiP8wl",
+                  "entity_type": "HologramClusterTests.Entities.Parcel",
+                  "new_data": {
+                    "sent_at": "2026-12-01T10:00:00.000000Z",
+                    "status": "sent"
+                  },
+                  "op": "update",
+                  "stamp": 1798556736938000
+                },
+                {
+                  "entity_id": "035N9YWwsNlj22w7fiP8wl",
+                  "entity_type": "HologramClusterTests.Entities.Parcel",
+                  "op": "add_relationship",
+                  "relationship": "parts",
+                  "same_call": true,
+                  "stamp": 1798556736938000,
+                  "target_id": "035N9YWx4ULA5NdwA0di9S"
+                },
+                {
+                  "base_revisions": {
+                    "box_id": 1798556736826000,
+                    "label": 1798556736826000,
+                    "moves": 1798556736826000,
+                    "sent_at": 1798556736826000,
+                    "status": 1798556736826000
+                  },
+                  "entity_id": "035N9YWx4ULVxR3ogNaoFs",
+                  "entity_type": "HologramClusterTests.Entities.Parcel",
+                  "op": "delete",
+                  "stamp": 1798556736938001
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "version": 1
+    }
+  }
+}

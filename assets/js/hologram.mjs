@@ -48,9 +48,10 @@ export default class Hologram {
   // and may not finish before the document goes away. The next document moves the copy to OPFS
   // (see PageSnapshots.moveSessionCopies).
   //
-  // A click can leave the document before the timer that ends the hold on its dispatches, like one
-  // that submits a form to the server. So the hold ends here, for the page to be saved with the
-  // $click_outside action's render in place. An action that raises doesn't stop the save.
+  // A click or a submit can leave the document before the timer that ends the hold on its
+  // dispatches, like one that submits a form to the server. So the hold ends here, for the page to
+  // be saved with the $click_outside action's render in place. An action that raises doesn't stop
+  // the save.
   static handleBeforeunloadEvent() {
     try {
       ClickHold.release();

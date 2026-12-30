@@ -1,8 +1,15 @@
 "use strict";
 
-import {assert, sinon} from "./support/helpers.mjs";
+import {
+  assert,
+  hideFormProperties,
+  registerWebApis,
+  sinon,
+} from "./support/helpers.mjs";
 
 import Debouncer from "../../assets/js/debouncer.mjs";
+
+registerWebApis();
 
 describe("Debouncer", () => {
   let clock;
@@ -188,6 +195,36 @@ describe("Debouncer", () => {
       Debouncer.flushWithin(container);
 
       sinon.assert.calledOnce(callback);
+    });
+
+    it("fires pending entries inside a form with a field named contains", () => {
+      const form = document.createElement("form");
+      form.innerHTML = '<input name="contains">';
+      hideFormProperties(form);
+
+      const callback = sinon.spy();
+
+      Debouncer.run(form.firstChild, "slot", 250, callback);
+      Debouncer.flushWithin(form);
+
+      sinon.assert.calledOnce(callback);
+    });
+
+    it("skips the window when a field has the id nodeType", () => {
+      const form = document.createElement("form");
+      form.innerHTML = '<input id="nodeType">';
+      document.body.appendChild(form);
+
+      const callback = sinon.spy();
+
+      try {
+        Debouncer.run(window, "slot", 250, callback);
+        Debouncer.flushWithin(form);
+      } finally {
+        form.remove();
+      }
+
+      sinon.assert.notCalled(callback);
     });
 
     it("leaves elements outside the container untouched", () => {

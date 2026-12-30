@@ -140,8 +140,14 @@ defmodule Hologram.Test.Databases.Lease do
   def terminate(_reason, %{unit: nil}), do: :ok
 
   def terminate(_reason, state) do
-    stop_unit(state.unit)
-    Store.end_lease(state.instance)
+    Store.put_ending(state.instance)
+
+    try do
+      cut_streams(state.instance)
+    after
+      stop_unit(state.unit)
+      Store.end_lease(state.instance)
+    end
   end
 
   defp await_browser_ended(owner) do
@@ -183,14 +189,18 @@ defmodule Hologram.Test.Databases.Lease do
 
   # The sharing first, so no process that has no instance gets this one meanwhile. The streams before
   # the unit they read through, and the end of the lease after it, since the unit's own processes are
-  # refused once it has ended. A stream that came between is told again.
+  # refused once it has ended. A stream that came between is told again. The lease is marked as ending
+  # before its streams are looked for, so one that isn't found yet sees the mark.
   defp end_lease(%{instance: instance} = state) do
     Store.unshare(instance)
 
     try do
       await_browser_ended(state.owner)
+      Store.put_ending(instance)
       cut_streams(instance)
     after
+      # Not marked yet when waiting for the browser failed.
+      Store.put_ending(instance)
       stop_unit(state.unit)
       Store.end_lease(instance)
       Realtime.close_streams(instance)

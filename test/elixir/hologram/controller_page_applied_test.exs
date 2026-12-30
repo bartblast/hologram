@@ -20,6 +20,7 @@ defmodule Hologram.ControllerPageAppliedTest do
   use_module_stub :asset_path_registry
   use_module_stub :chunk_registry
   use_module_stub :page_digest_registry
+  use_module_stub :page_module_resolver
 
   @replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f"
   @uppercase_replica_id String.upcase(@replica_id)
@@ -43,6 +44,8 @@ defmodule Hologram.ControllerPageAppliedTest do
 
     setup_page_digest_registry(PageDigestRegistryStub)
     ETS.put(PageDigestRegistryStub.ets_table_name(), Module33, :dummy_module_33_digest)
+
+    setup_page_module_resolver(PageModuleResolverStub)
 
     Connection.transaction(fn ->
       Record.claim!(@replica_id, 3, Entity.generate_id(), nil, "0123456789abcdef0123456789abcdef")
@@ -99,7 +102,7 @@ defmodule Hologram.ControllerPageAppliedTest do
 
     conn =
       :post
-      |> Plug.Test.conn("/hologram/page/Hologram.Test.Fixtures.Controller.Module33", "")
+      |> Plug.Test.conn("/hologram-test-fixtures-controller-module33", "")
       |> Plug.Test.init_test_session(%{})
       |> Map.put(:body_params, %{"_json" => payload})
       |> handle_subsequent_page_request(Module33)

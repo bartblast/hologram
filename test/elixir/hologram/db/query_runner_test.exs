@@ -812,6 +812,30 @@ defmodule Hologram.DB.QueryRunnerTest do
       assert embedded.b == ~U[-0001-06-01 12:00:00.500000Z]
     end
 
+    # Postgres spells this float as an integer in an embedded row, as it does every whole one.
+    test "decodes an embedded whole float of 2^64 or more as the float the column holds" do
+      mapping = Mapper.derive!([Module4, Module13, Module15, Module24, Module25], [])
+
+      {:ok, target} =
+        %{a: ~D[2026-08-16], b: ~U[2026-08-16 12:00:00Z], d: 6.853_704_104_479_601e19}
+        |> Module4.new()
+        |> create()
+
+      {:ok, source} =
+        %{f_id: target.id}
+        |> Module25.new()
+        |> create()
+
+      term =
+        Module25
+        |> filter(id: ^source.id)
+        |> include(f)
+        |> one()
+        |> Stage.normalize()
+
+      assert run(term, mapping).f.d === 6.853_704_104_479_601e19
+    end
+
     # JSON has no number for these, so Postgres spells them as text in an embedded row.
     test "decodes an embedded float that is no finite number the way the column path decodes it" do
       mapping = Mapper.derive!([Module4, Module13, Module15, Module24, Module25], [])
