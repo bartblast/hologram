@@ -20,9 +20,10 @@ import Type from "../type.mjs";
 // order of the output. So only one device holds text at a time.
 //
 // Not every browser's console knows ANSI escape codes, so the private port :io._style_ansi_text/2
-// turns them into the console's own %c styles. It's only in the bundles of apps that use IO.ANSI.
-// Without it, the text is printed as it is, codes included. A style stays until a code changes it,
-// also for the next prints and on the other device, as both print to one console.
+// turns them into the console's own %c styles. It's only in the bundles of apps that use IO.ANSI
+// or can color the text of inspect. Without it, the text is printed as it is, codes included. A style
+// stays until a code changes it, also for the next prints and on the other device, as both print to
+// one console.
 //
 // A page can replace a console function with JS that reaches Elixir code, and an error raised there can
 // go straight to the browser. So the console is called with the deferring flag of HologramBoxedError

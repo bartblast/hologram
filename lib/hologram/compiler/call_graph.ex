@@ -224,10 +224,16 @@ defmodule Hologram.Compiler.CallGraph do
   # The private port that turns ANSI escape codes into styles of the browser's console. The standard
   # output devices of the client runtime call it when it's in a bundle, and print the codes as they
   # are otherwise. So it ships only in apps whose code reaches a function of IO.ANSI that returns
-  # escape codes. The list comes from the module itself, since newer Elixir versions add functions.
-  @ansi_edges for {function, arity} <- IO.ANSI.__info__(:functions),
-                  function not in [:enabled?, :format, :format_fragment, :syntax_colors],
-                  do: {{IO.ANSI, function, arity}, {:io, :_style_ansi_text, 2}}
+  # escape codes, or the private port that returns them for inspect. The list comes from the module
+  # itself, since newer Elixir versions add functions.
+  @ansi_edges [
+    {{:io, :_format_ansi_fragment, 1}, {:io, :_style_ansi_text, 2}}
+    | for(
+        {function, arity} <- IO.ANSI.__info__(:functions),
+        function not in [:enabled?, :format, :format_fragment, :syntax_colors],
+        do: {{IO.ANSI, function, arity}, {:io, :_style_ansi_text, 2}}
+      )
+  ]
 
   # The Elixir compiler's modules that have the texts of its errors and warnings. elixir_errors calls
   # format_error/1 of the module it's given. Module.Types is left out, since only defmodule reaches it
@@ -935,6 +941,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:file, :format_error, 1}, {:file, :_write_term, 1}},
     {{:file, :read_file_info, 1}, {:file, :_is_path, 1}},
     {{:file, :read_link, 1}, {:file, :_is_path, 1}},
+    {{:io, :_format_ansi_fragment, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
     {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
@@ -1041,7 +1048,10 @@ defmodule Hologram.Compiler.CallGraph do
   # What the port of an Elixir function calls only for some args, by the rule that tells which calls
   # can have such args (see Hologram.Compiler.FixedOptions). The rule's option vertex has an edge to it,
   # so it's in each bundle with such a call, and not in the others.
-  @ported_option_edges [{:replace_args, {String, :replace, 4}}]
+  @ported_option_edges [
+    {:replace_args, {String, :replace, 4}},
+    {:syntax_colors, {:io, :_format_ansi_fragment, 1}}
+  ]
 
   # The option vertices of the rules in @ported_option_edges, with the function they lead to.
   @ported_option_vertices for {rule, mfa} <- @ported_option_edges,
@@ -1292,7 +1302,6 @@ defmodule Hologram.Compiler.CallGraph do
       {RuntimeError, :message, 1},
       {:erlang, :error, 1},
       {:erlang, :float_to_binary, 2},
-      {:lists, :keyfind, 3},
       {:lists, :sort, 1},
       {:persistent_term, :get, 2}
     ],
@@ -1614,7 +1623,7 @@ defmodule Hologram.Compiler.CallGraph do
   where the callee module is read from data (e.g. a struct's calendar field)
   or passed as an argument (e.g. the time zone database), edges needed by
   client-runtime mechanisms (e.g. error message derivation),
-  edges from the functions of IO.ANSI that return escape codes to the port that
+  edges from the functions of IO.ANSI and the private port that return escape codes to the port that
   shows them in the browser's console, edges from the functions of :io that take
   a format to the port that explains their errors, an edge from each ported
   Erlang function that calls callbacks to the callback call vertex (see

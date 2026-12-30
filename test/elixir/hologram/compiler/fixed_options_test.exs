@@ -64,6 +64,41 @@ defmodule Hologram.Compiler.FixedOptionsTest do
     {:io_lib_format, :unscan, 1}
   ]
 
+  # Each function guarded by its inspect options, with the index of the arg that has them.
+  @inspect_functions [
+    {IO, :inspect, 2, 1},
+    {IO, :inspect, 3, 2},
+    {Inspect.Opts, :new, 1, 0},
+    {Kernel, :inspect, 2, 1}
+  ]
+
+  # Inspect options with no syntax_colors.
+  @light_inspect_opts [
+    {:fixed, []},
+    {:fixed, [limit: 5, pretty: true]},
+    {:list, [{:fixed, {:pretty, true}}, {:tuple, [{:fixed, :limit}, :unknown]}]}
+  ]
+
+  # Inspect options that have syntax_colors, or can have it.
+  @heavy_inspect_opts [
+    :unknown,
+    {:fixed, [syntax_colors: [atom: :cyan]]},
+    {:fixed, [limit: 5, syntax_colors: []]},
+    {:list, [{:tuple, [{:fixed, :syntax_colors}, :unknown]}]},
+    {:list, [{:fixed, {:limit, 5}}, {:fixed, {:syntax_colors, []}}]},
+    # A key or an item that isn't known.
+    {:list, [{:tuple, [:unknown, {:fixed, 5}]}]},
+    {:list, [{:fixed, {:limit, 5}}, :unknown]},
+    # Not a list of pairs.
+    {:fixed, nil},
+    {:fixed, %{limit: 5}},
+    {:fixed, [:limit]},
+    {:fixed, [{:limit, 5, 6}]},
+    {:fixed, [{:limit, 5} | :pretty]},
+    {:list, [{:tuple, [{:fixed, :limit}, :unknown, :unknown]}]},
+    {:tuple, [{:fixed, :limit}, :unknown]}
+  ]
+
   defp fixed_call_signs({module, function, _arity}, args, from \\ @caller),
     do: call_signs(from, {:fixed, module}, {:fixed, function}, args)
 
@@ -75,6 +110,63 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
   defp format_signs(format),
     do: fixed_call_signs({:io_lib, :format, 2}, [{:fixed, format}, :unknown])
+
+  describe "atom_signs/2" do
+    test "the modules of the rules" do
+      for {module, rule} <- [
+            {:erl_eval, :qlc_query},
+            {:erl_features, :unknown_feature},
+            {:io, :pretty_print},
+            {:io_lib, :pretty_print},
+            {:io_lib_format, :pretty_print}
+          ] do
+        assert {module, atom_signs(@caller, module)} == {module, [option_by_name: rule]}
+      end
+    end
+
+    test "other atoms" do
+      assert atom_signs(@caller, :io_lib_pretty) == []
+      assert atom_signs(@caller, nil) == []
+      assert atom_signs(@caller, String) == []
+    end
+
+    test "in a module of the same rule" do
+      assert atom_signs({:io_lib, :test_modules_loaded, 3}, :io_lib_format) == []
+      assert atom_signs({:io, :format, 2}, :io) == []
+      assert atom_signs({String, :my_fun, 1}, :io) == [option_by_name: :pretty_print]
+    end
+
+    test "the option of a rule" do
+      assert atom_signs(@caller, :syntax_colors) == [option: :syntax_colors]
+    end
+
+    test "the option of a rule in the rule's forwarders" do
+      for from <- [
+            {IO, :inspect, 2},
+            {IO, :inspect, 3},
+            {Inspect.Opts, :__struct__, 0},
+            {Inspect.Opts, :new, 1},
+            {Kernel, :inspect, 2},
+            {Kernel, :"-inspect/2-fun-0-", 1}
+          ] do
+        assert {from, atom_signs(from, :syntax_colors)} == {from, []}
+      end
+    end
+
+    test "the option of a rule in other functions of the forwarders' modules" do
+      for from <- [{IO, :puts, 2}, {Kernel, :inspect, 1}] do
+        assert {from, atom_signs(from, :syntax_colors)} == {from, [option: :syntax_colors]}
+      end
+    end
+
+    # Only its calls by name and the modules it names are known to be safe.
+    test "the option of a rule in a safe by-name caller" do
+      from = {Ecto.Type, :format, 1}
+
+      assert atom_signs(from, :io) == []
+      assert atom_signs(from, :syntax_colors) == [option: :syntax_colors]
+    end
+  end
 
   describe "call_signs/4, formats" do
     test "light" do
@@ -178,6 +270,29 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       assert fixed_call_signs(mfa, [:unknown, {:fixed, 10}]) == []
       assert fixed_call_signs(mfa, [:unknown, {:fixed, []}]) == [option: :pretty_print]
       assert fixed_call_signs(mfa, [:unknown, :unknown]) == [option: :pretty_print]
+    end
+
+    test "guarded by the inspect options" do
+      for {module, function, arity, index} <- @inspect_functions do
+        mfa = {module, function, arity}
+        args = List.duplicate(:unknown, arity)
+
+        for opts <- @light_inspect_opts do
+          signs = fixed_call_signs(mfa, List.replace_at(args, index, opts))
+          assert {mfa, opts, signs} == {mfa, opts, []}
+        end
+
+        for opts <- @heavy_inspect_opts do
+          signs = fixed_call_signs(mfa, List.replace_at(args, index, opts))
+          assert {mfa, opts, signs} == {mfa, opts, [option: :syntax_colors]}
+        end
+      end
+    end
+
+    test "inspect functions without options" do
+      assert fixed_call_signs({IO, :inspect, 1}, [:unknown]) == []
+      assert fixed_call_signs({Inspect.Opts, :new, 0}, []) == []
+      assert fixed_call_signs({Kernel, :inspect, 1}, [:unknown]) == []
     end
 
     test "String.replace/3 with string literals" do
@@ -294,6 +409,22 @@ defmodule Hologram.Compiler.FixedOptionsTest do
                [option: :pretty_print]
     end
 
+    test "a function that passes on its inspect options" do
+      for from <- [
+            {IO, :inspect, 2},
+            {IO, :inspect, 3},
+            {Inspect.Opts, :new, 1},
+            {Kernel, :inspect, 2}
+          ],
+          {module, function, arity, _index} <- @inspect_functions do
+        mfa = {module, function, arity}
+        assert {from, mfa, fixed_call_signs(mfa, :unknown, from)} == {from, mfa, []}
+      end
+
+      assert fixed_call_signs({Kernel, :inspect, 2}, :unknown, {IO, :puts, 2}) ==
+               [option: :syntax_colors]
+    end
+
     test "a forwarder of another rule" do
       from = {:io_lib, :format, 2}
 
@@ -376,7 +507,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
         assert {from, named_call_signs(from, {:unknown, :unknown, :unknown}, [:write])} ==
                  {from, []}
 
-        assert {from, module_signs(from, :io_lib)} == {from, []}
+        assert {from, atom_signs(from, :io_lib)} == {from, []}
 
         # A call with the module written out still counts.
         assert {from, call_signs(from, {:fixed, :io_lib}, {:fixed, :format}, :unknown)} ==
@@ -390,16 +521,16 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
       assert call_signs(from, :unknown, {:fixed, :format}, :unknown) == by_name
       assert named_call_signs(from, {:unknown, :unknown, :unknown}, [:write]) == by_name
-      assert module_signs(from, :io_lib) == by_name
+      assert atom_signs(from, :io_lib) == by_name
     end
 
     test "in the function that compares a module with io and io_lib" do
       from = {:erl_lint, :is_format_function, 2}
 
-      assert module_signs(from, :io) == []
-      assert module_signs(from, :io_lib) == []
+      assert atom_signs(from, :io) == []
+      assert atom_signs(from, :io_lib) == []
 
-      assert module_signs({:erl_lint, :format_function, 5}, :io_lib) == [
+      assert atom_signs({:erl_lint, :format_function, 5}, :io_lib) == [
                option_by_name: :pretty_print
              ]
     end
@@ -409,10 +540,10 @@ defmodule Hologram.Compiler.FixedOptionsTest do
             {:erl_error, :format_fun, 2},
             {:proc_lib, :"-format_exception/5-fun-0-", 3}
           ] do
-        assert {from, module_signs(from, :erl_eval)} == {from, []}
+        assert {from, atom_signs(from, :erl_eval)} == {from, []}
       end
 
-      assert module_signs({:erl_error, :format_fun, 3}, :erl_eval) == [option_by_name: :qlc_query]
+      assert atom_signs({:erl_error, :format_fun, 3}, :erl_eval) == [option_by_name: :qlc_query]
     end
 
     test "in the dispatch of a protocol" do
@@ -462,6 +593,24 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
       assert call_signs(@caller, :unknown, name, List.duplicate(:unknown, 3)) ==
                [option_by_name: :replace_args]
+    end
+
+    test "of a function that takes inspect options" do
+      by_name = [option_by_name: :syntax_colors]
+
+      for {_module, name, arity, index} <- @inspect_functions do
+        args = List.duplicate(:unknown, arity)
+        signs = &call_signs(@caller, :unknown, {:fixed, name}, List.replace_at(args, index, &1))
+
+        for opts <- @light_inspect_opts,
+            do: assert({name, opts, signs.(opts)} == {name, opts, []})
+
+        for opts <- @heavy_inspect_opts,
+            do: assert({name, opts, signs.(opts)} == {name, opts, by_name})
+      end
+
+      assert call_signs(@caller, :unknown, {:fixed, :inspect}, [:unknown]) == []
+      assert call_signs(@caller, :unknown, {:fixed, :inspect}, :unknown) == by_name
     end
 
     test "with another arity or name" do
@@ -515,32 +664,18 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
     assert {:io_lib, :format, 2} in guarded_functions(:pretty_print)
     assert guarded_functions(:replace_args) == [{String, :replace, 3}]
-  end
 
-  describe "module_signs/2" do
-    test "the modules of the rules" do
-      for {module, rule} <- [
-            {:erl_eval, :qlc_query},
-            {:erl_features, :unknown_feature},
-            {:io, :pretty_print},
-            {:io_lib, :pretty_print},
-            {:io_lib_format, :pretty_print}
-          ] do
-        assert {module, module_signs(@caller, module)} == {module, [option_by_name: rule]}
-      end
-    end
+    syntax_colors_mfas =
+      :syntax_colors
+      |> guarded_functions()
+      |> Enum.sort()
 
-    test "other atoms" do
-      assert module_signs(@caller, :io_lib_pretty) == []
-      assert module_signs(@caller, nil) == []
-      assert module_signs(@caller, String) == []
-    end
-
-    test "in a module of the same rule" do
-      assert module_signs({:io_lib, :test_modules_loaded, 3}, :io_lib_format) == []
-      assert module_signs({:io, :format, 2}, :io) == []
-      assert module_signs({String, :my_fun, 1}, :io) == [option_by_name: :pretty_print]
-    end
+    assert syntax_colors_mfas == [
+             {IO, :inspect, 2},
+             {IO, :inspect, 3},
+             {Inspect.Opts, :new, 1},
+             {Kernel, :inspect, 2}
+           ]
   end
 
   describe "named_call_signs/3" do
@@ -574,7 +709,13 @@ defmodule Hologram.Compiler.FixedOptionsTest do
   end
 
   test "rules/0" do
-    assert Enum.sort(rules()) == [:pretty_print, :qlc_query, :replace_args, :unknown_feature]
+    assert Enum.sort(rules()) == [
+             :pretty_print,
+             :qlc_query,
+             :replace_args,
+             :syntax_colors,
+             :unknown_feature
+           ]
   end
 
   test "source_function/2" do

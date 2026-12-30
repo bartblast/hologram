@@ -43,7 +43,7 @@ A change that makes functions of a compiled Erlang or Elixir module work on the 
 
 ## Size rules
 
-Write a special case by hand to save bundle size only when it saves at least 1 KB gzipped. When it depends on internal functions of Elixir or Erlang, like every rule in `FixedOptions`, it must save at least 10 KB. This doesn't apply to functions written by hand for speed or because the compiled version can't work.
+Write a special case by hand to save bundle size only when it saves at least 1 KB gzipped. When it depends on internal functions of Elixir or Erlang, like most rules in `FixedOptions`, it must save at least 10 KB. This doesn't apply to functions written by hand for speed or because the compiled version can't work.
 
 ## Docs
 

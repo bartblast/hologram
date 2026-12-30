@@ -1418,6 +1418,26 @@ export default class Interpreter {
     return left === right || areEqual(left, right, $._isStrictlyEqualStep);
   }
 
+  // Keyword.get/3 with its errors, which accessKeywordListElement() doesn't raise. The key and the
+  // default value are boxed.
+  // Deps: [:lists.keyfind/3]
+  static keywordGet(keywords, key, defaultValue) {
+    if (!Type.isList(keywords) || !Type.isAtom(key)) {
+      Interpreter.raiseFunctionClauseError("Keyword", "get", 3, [
+        keywords,
+        key,
+        defaultValue,
+      ]);
+    }
+
+    const pair = Erlang_Lists["keyfind/3"](key, Type.integer(1), keywords);
+
+    if (!Type.isTuple(pair)) return defaultValue;
+    if (Type.tupleSize(pair) !== 2) Interpreter.raiseCaseClauseError(pair);
+
+    return Type.tupleGet(pair, 1);
+  }
+
   // A set of the literal terms the given function returns. The function runs
   // once, on the set's first lookup.
   static literalSet(build) {
@@ -1962,6 +1982,17 @@ export default class Interpreter {
     ]);
   }
 
+  // Raises UndefinedFunctionError with the message, for a function whose absence needs explaining.
+  static raiseMissingFunctionError(module, functionName, arity, message) {
+    Interpreter.#raiseFieldBearingError("UndefinedFunctionError", [
+      [Type.atom("arity"), Type.integer(arity)],
+      [Type.atom("function"), Type.atom(functionName)],
+      [Type.atom("message"), Type.bitstring(message)],
+      [Type.atom("module"), module],
+      [Type.atom("reason"), Type.atom("function not exported")],
+    ]);
+  }
+
   static raiseMisuseError(message) {
     Interpreter.raiseError("Hologram.MisuseError", message);
   }
@@ -2009,13 +2040,7 @@ export default class Interpreter {
     const callee = `${Interpreter.inspect(module)}.${functionName}/${arity}`;
     const message = `${caller} calls ${callee}, which runs only on the server, so the browser can't run it. Call it from a command or a job instead, and send the client what it needs through an action.`;
 
-    Interpreter.#raiseFieldBearingError("UndefinedFunctionError", [
-      [Type.atom("arity"), Type.integer(arity)],
-      [Type.atom("function"), Type.atom(functionName)],
-      [Type.atom("message"), Type.bitstring(message)],
-      [Type.atom("module"), module],
-      [Type.atom("reason"), Type.atom("function not exported")],
-    ]);
+    Interpreter.raiseMissingFunctionError(module, functionName, arity, message);
   }
 
   // Raises undef, the BEAM's reason for a call to a function that isn't there, which catch clauses

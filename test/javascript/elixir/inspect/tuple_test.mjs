@@ -39,6 +39,25 @@ describe("Elixir_Inspect_Tuple", () => {
       );
     });
 
+    it("colors the delimiters and the items", () => {
+      const opts = inspectOptsFixture({
+        syntax_colors: Type.keywordList([
+          [Type.atom("tuple"), Type.atom("red")],
+          [Type.atom("number"), Type.atom("blue")],
+        ]),
+      });
+
+      const result = inspect(
+        Type.tuple([Type.integer(1), Type.integer(2)]),
+        opts,
+      );
+
+      assert.equal(
+        InspectAlgebra.format(Type.tupleGet(result, 0), 80),
+        "\x1b[31m{\x1b[0m\x1b[34m1\x1b[0m\x1b[31m,\x1b[0m \x1b[34m2\x1b[0m\x1b[31m}\x1b[0m",
+      );
+    });
+
     it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
       const args = [
         Type.tuple([Type.integer(1), Type.integer(2)]),
