@@ -1657,7 +1657,9 @@ defmodule Hologram.Compiler do
       which say which functions are compiled from a BEAM file (required).
     * `:error_bundle` - the MFAs and the JavaScript source of the build's error bundle, as
       `%{js: js, mfas: mfas}` (see `build_error_bundle_js/4`). The runtime's MFAs must have none of
-      them (default: none, for a runtime script that defines the error functions itself).
+      them (default: none, for a runtime script that defines all the given MFAs itself, the error
+      functions included, but not the hand ports of the error bundle). The compile task always gives
+      it.
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the runtime script imports
       from (required).
     * `:module_info_plt` - the module info PLT the bundled modules are classified from; without it
