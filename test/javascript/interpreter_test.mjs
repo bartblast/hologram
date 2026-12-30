@@ -17696,6 +17696,24 @@ describe("Interpreter", () => {
         normalize.restore();
       }
     });
+
+    it("leaves a struct whose __exception__ isn't true to Exception.normalize/3", () => {
+      const wrapped = Type.errorStruct("ErlangError", "wrapped");
+
+      const normalize = sinon
+        .stub(globalThis.Elixir_Exception, "normalize/3")
+        .returns(wrapped);
+
+      try {
+        const struct = Type.struct("MyError", [
+          [Type.atom("__exception__"), Type.boolean(false)],
+        ]);
+
+        assert.strictEqual(Interpreter.normalizeError(struct), wrapped);
+      } finally {
+        normalize.restore();
+      }
+    });
   });
 
   it("raiseArgumentError()", () => {
