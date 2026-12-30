@@ -486,6 +486,7 @@ defmodule Hologram.Component do
   @doc """
   Puts the given command spec to the component's next_command field.
   Next command will be sent asynchronously to the server.
+  When put in `init/2` or `init/3`, it's sent once the component is live in the browser.
   The action the command's reply puts is dropped when the page the command was sent from is left before the reply arrives, so it never runs against the page navigated to; the command itself still runs on the server.
   """
   @spec put_command(Component.t(), atom | keyword) :: Component.t()
@@ -506,6 +507,7 @@ defmodule Hologram.Component do
   @doc """
   Puts the given command spec to the component's next_command field.
   Next command will be sent asynchronously to the server.
+  When put in `init/2` or `init/3`, it's sent once the component is live in the browser.
   The action the command's reply puts is dropped when the page the command was sent from is left before the reply arrives, so it never runs against the page navigated to; the command itself still runs on the server.
   """
   @spec put_command(Component.t(), atom, keyword | map) :: Component.t()
@@ -525,6 +527,7 @@ defmodule Hologram.Component do
   @doc """
   Puts the given page module to the component's next_page field.
   The client will navigate to this page asynchronously after the current action finished executing.
+  When put in `init/2`, the client navigates once the component is live in the browser.
   Raises `Hologram.MisuseError` when put in `init/3` of a page, layout or component. To open another page instead, use `put_redirect` in the page's `init/3` or in middleware. To show the page first, put an action that calls `put_page`.
   """
   @spec put_page(Component.t(), module) :: Component.t()
@@ -539,6 +542,7 @@ defmodule Hologram.Component do
   @doc """
   Puts the given page module and params to the component's next_page field (as a tuple).
   The client will navigate to this page asynchronously after the current action finished executing.
+  When put in `init/2`, the client navigates once the component is live in the browser.
   Raises `Hologram.MisuseError` when put in `init/3` of a page, layout or component. To open another page instead, use `put_redirect` in the page's `init/3` or in middleware. To show the page first, put an action that calls `put_page`.
   """
   @spec put_page(Component.t(), module, keyword) :: Component.t()
