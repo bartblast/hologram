@@ -2311,7 +2311,9 @@ defmodule Hologram.Realtime.SSE do
   # nobody checked yet: one that started before a removal which came after that check, and made the
   # subscription again. So a binding of another user is left out, and so is a key removed since its
   # time. That's checked after the bindings are read, so that it finds the removal behind any of them
-  # that this node knows of.
+  # that this node knows of. One it can miss is a removal of the key under another identity that the
+  # command's node hadn't heard of and that is older than the command's own removal of the key, as
+  # `valid_from` is past the latter. The answer to the command carries a valid receipt then too.
   #
   # Nothing when a stream of another session took the entry over. Checked after the read too, as that
   # can happen before it.
