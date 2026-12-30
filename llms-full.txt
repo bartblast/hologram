@@ -7886,7 +7886,7 @@ Once a migration is finalized, leave its file as it is and make further changes 
 
 Docs, specs and types don't count either. A rewrite of the code does, even one that means the same, like those `mix format --migrate` makes. A missing file isn't reported when its migration is newer than every file the app has, or ran after all of them. That's what an older release finds after a newer one migrated the database, so rolling back doesn't warn about those files.
 
-A migration lists what happens to the data model. Each operation records itself while the file compiles, so every operation in the file runs, even one inside an `if` that's false. Write them one after another, without an `if`, a `case` or a comprehension around them.
+A migration lists what happens to the data model. Every operation in the file runs, so write them one after another. An operation inside an `if`, a `case`, a comprehension or other control flow doesn't compile.
 
 An entity type's module in a migration, like `MyApp.Task` in `update_entity_type MyApp.Task` or in a backfill's query, is only a name. Hologram doesn't call the module. It reads the entity type as the operations before this one left it, in this migration and the earlier ones, with the fields it had then. So when you later change the module, rename it or delete it, the older migrations keep doing what they did.
 
