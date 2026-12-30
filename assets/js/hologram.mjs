@@ -18,6 +18,7 @@ import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageFailureNotice from "./page_failure_notice.mjs";
 import PageMount from "./page_mount.mjs";
 import PageUser from "./page_user.mjs";
 import PortedFunctions from "./ported_functions.mjs";
@@ -109,6 +110,19 @@ export default class Hologram {
         await $.#setUp();
       } catch (error) {
         BootState.fail();
+
+        // The mount is never going to come, so the page's scripts aren't fetched again for it (see
+        // PageCodeRetry), and what was dispatched for the page is dropped.
+        PageEpochs.markDead(PageEpochs.latest());
+        PageFailureNotice.show();
+
+        // The setup raised before it took over the shim, which would go on buffering for good.
+        if (globalThis.Hologram._pendingJsInteropActions) {
+          $.#exposeGlobals();
+        }
+
+        ActionScheduler.giveUpPendingJsInterop();
+
         throw error;
       }
 
@@ -242,8 +256,8 @@ export default class Hologram {
     // and the failure handler are set before the scripts are tracked, which can find some of them
     // failed already.
     MountGate.require(InitialScripts.digests());
-    ScriptRegistry.failureHandler = (digest) =>
-      PageCode.handleScriptFailure(digest);
+    ScriptRegistry.failureHandler = (digest, path, isFetchFailure) =>
+      PageCode.handleScriptFailure(digest, path, isFetchFailure);
 
     ScriptRegistry.markRequested(InitialScripts.list());
     InitialScripts.track();
@@ -273,8 +287,9 @@ export default class Hologram {
       await $.#init();
     }
 
-    // When one of the document's own scripts fails the mount never comes (see
-    // #loadInitialScripts), and the start has failed.
+    // When one of the document's own scripts fails, the start has failed. The mount can still come,
+    // when the script couldn't be fetched and a later fetch gets it (see
+    // PageCode.handleScriptFailure), and its first render then moves the start to rendered.
     ScriptRegistry.whenLoaded(InitialScripts.digests()).catch(() =>
       BootState.fail(),
     );

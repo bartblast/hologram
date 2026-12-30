@@ -31,9 +31,12 @@ import IdentityBroadcast from "../../assets/js/identity_broadcast.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
+import MountedPage from "../../assets/js/mounted_page.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
+import PageCodeRetry from "../../assets/js/page_code_retry.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageFailureNotice from "../../assets/js/page_failure_notice.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
@@ -299,6 +302,23 @@ describe("Hologram", () => {
       userSeal: "seal-1",
     };
 
+    const pageSnapshot = () => ({
+      chunkDigests: [],
+      componentRegistryEntries: Type.map(),
+      identityPeriod: "ended-period",
+      identityTag: "1.tag-1",
+      instanceId: "restored-instance",
+      instanceToken: "restored-instance-token",
+      pageDigest: "document-error-page",
+      pageModule: errorPageModule,
+      pageParams: errorPageParams,
+      requestedPage: requestedPage,
+      runtimeDigest: null,
+      scrollPosition: [0, 0],
+      subscriptionReceipts: [],
+      url: ownUrl(),
+    });
+
     const globalFieldNames = [
       "assetManifest",
       "csrfToken",
@@ -323,7 +343,8 @@ describe("Hologram", () => {
       originalInstanceId,
       originalInstanceToken,
       originalPagePath,
-      sandbox;
+      sandbox,
+      showFailureNoticeStub;
 
     // The document starts once, and a later run() only mounts its page again, from the boot data
     // read here.
@@ -346,8 +367,8 @@ describe("Hologram", () => {
       BackForward.isSessionSnapshotMoveStarted = true;
 
       // The runtime sets it when the document starts, which happens once per file.
-      ScriptRegistry.failureHandler = (digest) =>
-        PageCode.handleScriptFailure(digest);
+      ScriptRegistry.failureHandler = (digest, path, isFetchFailure) =>
+        PageCode.handleScriptFailure(digest, path, isFetchFailure);
 
       originalGlobalFields = Object.fromEntries(
         globalFieldNames.map((name) => [name, globalThis.Hologram[name]]),
@@ -356,6 +377,7 @@ describe("Hologram", () => {
       // The start of a document listens on the window and the document, connects and defines the
       // ported functions for good, none of which is to reach the other tests.
       sandbox = sinon.createSandbox();
+      showFailureNoticeStub = sandbox.stub(PageFailureNotice, "show");
       sandbox.stub(window, "addEventListener");
       sandbox.stub(document, "addEventListener");
       sandbox.stub(window, "scrollTo");
@@ -415,6 +437,7 @@ describe("Hologram", () => {
       BackForward.isPageAtLocation = false;
       BackForward.isPopstateComing = false;
       BackForward.isSessionSnapshotMoveStarted = false;
+      PageMount.hasFailed = false;
       PageMount.isMounting = false;
       PageMount.isServedStateMounted = false;
       PageUser.identityPeriod = null;
@@ -425,6 +448,7 @@ describe("Hologram", () => {
       LiveReload.requestedPageDigests.clear();
       MountGate.require([]);
       MountGate.cancel();
+      PageCodeRetry.reset();
       ScriptRegistry.failureHandler = null;
       ScriptRegistry.paths.clear();
       ScriptRegistry.statuses.clear();
@@ -458,25 +482,7 @@ describe("Hologram", () => {
 
       sessionStorage.setItem(
         snapshotKeyOf("history-document-error-page"),
-        Serializer.serialize(
-          {
-            chunkDigests: [],
-            componentRegistryEntries: Type.map(),
-            identityPeriod: "ended-period",
-            identityTag: "1.tag-1",
-            instanceId: "restored-instance",
-            instanceToken: "restored-instance-token",
-            pageDigest: "document-error-page",
-            pageModule: errorPageModule,
-            pageParams: errorPageParams,
-            requestedPage: requestedPage,
-            runtimeDigest: null,
-            scrollPosition: [0, 0],
-            subscriptionReceipts: [],
-            url: ownUrl(),
-          },
-          "client",
-        ),
+        Serializer.serialize(pageSnapshot(), "client"),
       );
 
       PageMount.isServedStateMounted = true;
@@ -528,6 +534,18 @@ describe("Hologram", () => {
       assert.include(unhandledRejections, error);
     });
 
+    // The mount is never going to come.
+    it("tells the person and records the page's epoch dead when its setup raises", async () => {
+      sandbox
+        .stub(ScriptRegistry, "whenLoaded")
+        .throws(new Error("my setup error"));
+
+      await runDocumentRaising();
+
+      sinon.assert.calledOnce(showFailureNoticeStub);
+      assert.isTrue(PageEpochs.isLeft(PageEpochs.latest()));
+    });
+
     it("fails the start when its mount raises", async () => {
       const error = new Error("my mount error");
       sandbox.stub(ActionScheduler, "queueServerInits").throws(error);
@@ -559,6 +577,435 @@ describe("Hologram", () => {
 
       assert.equal(BootState.state, "failed");
       sinon.assert.calledOnceWithExactly(waiter, "failed");
+    });
+
+    it("mounts the page when one of the document's own scripts loads after it failed", async () => {
+      globalThis.Hologram.pendingScripts = [];
+
+      // What the start does when the document starts, which happens once per file.
+      MountGate.require(["document-error-page"]);
+
+      ScriptRegistry.markRequested([
+        {
+          digest: "document-error-page",
+          path: "/hologram/page-ErrorPage-document-error-page.js",
+        },
+      ]);
+
+      await runDocument();
+
+      assert.lengthOf(
+        errorsRaisedLater(() =>
+          ScriptRegistry.markFailed("document-error-page"),
+        ),
+        1,
+      );
+
+      await waitForEventLoop();
+
+      assert.isFalse(PageMount.isServedStateMounted);
+
+      globalThis.Hologram.pendingScripts = [
+        {define: () => null, digest: "document-error-page"},
+      ];
+
+      PageCode.defineLoadedScripts();
+
+      assert.isTrue(PageMount.isServedStateMounted);
+    });
+
+    // Before the first mount no page can answer for an action.
+    describe("with actions the page's scripts dispatch before the first mount", () => {
+      let executeActionStub;
+
+      const executedActions = () =>
+        executeActionStub
+          .getCalls()
+          .map(({args: [action]}) =>
+            Interpreter.inspect(
+              Erlang_Maps["get/2"](Type.atom("name"), action),
+            ),
+          );
+
+      const assertDropped = (warnStub, actionNames) => {
+        sinon.assert.callCount(warnStub, actionNames.length);
+
+        actionNames.forEach((actionName, index) =>
+          assert.include(warnStub.getCall(index).args.join(" "), actionName),
+        );
+
+        sinon.assert.notCalled(executeActionStub);
+        assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
+        assert.deepStrictEqual(ActionQueue.entries, []);
+      };
+
+      beforeEach(() => {
+        executeActionStub = sandbox.stub(ActionRunner, "execute");
+
+        // The tests before have mounted a page in this document.
+        MountedPage.set({
+          pageModule: null,
+          pageParams: null,
+          requestedPage: null,
+        });
+
+        // The runtime takes the shim's buffer over when the document starts, which happens once per
+        // file.
+        const buffer = [["shim_action", "page", {}]];
+        globalThis.Hologram._pendingJsInteropActions = buffer;
+        ActionScheduler.pendingJsInteropActions = buffer;
+      });
+
+      afterEach(() => {
+        ActionQueue.entries = [];
+        ActionScheduler.pendingJsInteropActions = [];
+      });
+
+      it("runs them once the page mounts, after the ones the shim buffered", async () => {
+        globalThis.Hologram.pendingScripts = [];
+
+        // What the start does when the document starts, which happens once per file.
+        MountGate.require(["document-error-page"]);
+
+        await runDocument();
+
+        ActionScheduler.dispatch("runtime_action_1", "page");
+        ActionScheduler.dispatch("runtime_action_2", "page");
+        await waitForEventLoop();
+
+        sinon.assert.notCalled(executeActionStub);
+
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: "document-error-page"},
+        ];
+
+        PageCode.defineLoadedScripts();
+
+        assert.deepStrictEqual(executedActions(), [
+          ":shim_action",
+          ":runtime_action_1",
+          ":runtime_action_2",
+        ]);
+      });
+
+      it("drops them with a warning when the page's script can't run", async () => {
+        const warnStub = sandbox.stub(console, "warn");
+        globalThis.Hologram.pendingScripts = [];
+        MountGate.require(["document-error-page"]);
+
+        await runDocument();
+
+        ActionScheduler.dispatch("runtime_action", "page");
+
+        PageCode.handleScriptFailure(
+          "document-error-page",
+          "/hologram/page-ErrorPage-document-error-page.js",
+          false,
+        );
+
+        assertDropped(warnStub, ["shim_action", "runtime_action"]);
+      });
+
+      it("drops them with a warning when the start raises before it took over the shim, and those dispatched later", async () => {
+        const warnStub = sandbox.stub(console, "warn");
+        ActionScheduler.pendingJsInteropActions = [];
+
+        sandbox
+          .stub(ScriptRegistry, "whenLoaded")
+          .throws(new Error("my setup error"));
+
+        await runDocumentRaising();
+
+        assertDropped(warnStub, ["shim_action"]);
+
+        globalThis.Hologram.dispatchAction("later_action", "page");
+        await waitForEventLoop();
+
+        assertDropped(warnStub, ["shim_action", "later_action"]);
+      });
+
+      it("drops them with a warning when the start raises after it took over the shim", async () => {
+        const warnStub = sandbox.stub(console, "warn");
+        delete globalThis.Hologram._pendingJsInteropActions;
+
+        sandbox
+          .stub(ScriptRegistry, "whenLoaded")
+          .throws(new Error("my setup error"));
+
+        await runDocumentRaising();
+
+        assertDropped(warnStub, ["shim_action"]);
+      });
+
+      it("drops them with a warning on a Back or Forward after the start failed", async () => {
+        const warnStub = sandbox.stub(console, "warn");
+        const reloadStub = sandbox.stub(BrowserLocation, "reload");
+        globalThis.Hologram.pendingScripts = [];
+        MountGate.require(["document-error-page"]);
+
+        await runDocument();
+
+        errorsRaisedLater(() =>
+          ScriptRegistry.markFailed("document-error-page"),
+        );
+
+        await waitForEventLoop();
+
+        sinon.assert.notCalled(warnStub);
+
+        await BackForward.handlePopstateEvent({state: "history-other"});
+
+        sinon.assert.calledOnce(reloadStub);
+        assertDropped(warnStub, ["shim_action"]);
+      });
+
+      // It can't be converted, which raises.
+      describe("one of them without a target", () => {
+        let errorsRaisedOnTheirOwn, warnStub;
+
+        const assertTargetlessRaised = () => {
+          assert.lengthOf(errorsRaisedOnTheirOwn, 1);
+          assert.instanceOf(errorsRaisedOnTheirOwn[0], TypeError);
+        };
+
+        beforeEach(() => {
+          errorsRaisedOnTheirOwn = [];
+          warnStub = sandbox.stub(console, "warn");
+
+          // An error raised in a microtask would end the test run.
+          sandbox.stub(globalThis, "queueMicrotask").callsFake((callback) =>
+            Promise.resolve()
+              .then(callback)
+              .catch((error) => errorsRaisedOnTheirOwn.push(error)),
+          );
+
+          const buffer = [
+            ["good_action_1", "page", {}],
+            ["targetless_action", undefined, {}],
+            ["good_action_2", "page", {}],
+          ];
+
+          globalThis.Hologram._pendingJsInteropActions = buffer;
+          ActionScheduler.pendingJsInteropActions = buffer;
+        });
+
+        it("mounts the page and runs the others", async () => {
+          await runDocument();
+          await waitForEventLoop();
+
+          assert.isTrue(PageMount.isServedStateMounted);
+
+          assert.deepStrictEqual(executedActions(), [
+            ":good_action_1",
+            ":good_action_2",
+          ]);
+
+          assertTargetlessRaised();
+        });
+
+        it("raises the start's own error when the start raises, and drops the others", async () => {
+          const error = new Error("my setup error");
+          sandbox.stub(ScriptRegistry, "whenLoaded").throws(error);
+
+          const unhandledRejections = await runDocumentRaising();
+
+          assert.include(unhandledRejections, error);
+          assertDropped(warnStub, ["good_action_1", "good_action_2"]);
+          assertTargetlessRaised();
+        });
+
+        it("loads the entry afresh on a Back or Forward after the start failed", async () => {
+          const reloadStub = sandbox.stub(BrowserLocation, "reload");
+          globalThis.Hologram.pendingScripts = [];
+          MountGate.require(["document-error-page"]);
+
+          await runDocument();
+          BootState.fail();
+
+          await BackForward.handlePopstateEvent({state: "history-other"});
+          await waitForEventLoop();
+
+          sinon.assert.calledOnce(reloadStub);
+          assertDropped(warnStub, ["good_action_1", "good_action_2"]);
+          assertTargetlessRaised();
+        });
+
+        it("tells the person when the page's script can't run", async () => {
+          globalThis.Hologram.pendingScripts = [];
+          MountGate.require(["document-error-page"]);
+
+          await runDocument();
+
+          PageCode.handleScriptFailure(
+            "document-error-page",
+            "/hologram/page-ErrorPage-document-error-page.js",
+            false,
+          );
+
+          await waitForEventLoop();
+
+          sinon.assert.calledOnce(showFailureNoticeStub);
+          assertDropped(warnStub, ["good_action_1", "good_action_2"]);
+          assertTargetlessRaised();
+        });
+      });
+
+      // The restore moves the epoch on from the one the actions were dispatched under.
+      it("runs them on the page the start restores from its snapshot", async () => {
+        sandbox
+          .stub(BackForward, "restoreStartSnapshot")
+          .callsFake(async () => {
+            ActionScheduler.dispatch("runtime_action", "page");
+            await waitForEventLoop();
+
+            BackForward.restoreDocumentSnapshot(pageSnapshot());
+          });
+
+        await runDocument();
+        await waitForEventLoop();
+
+        assert.deepStrictEqual(executedActions(), [
+          ":shim_action",
+          ":runtime_action",
+        ]);
+      });
+
+      // The epoch of what is displayed follows the restore's only in the frame of the first render.
+      it("runs one dispatched between the restore from a snapshot and the first render", async () => {
+        const originalVirtualDocument = PageRender.virtualDocument;
+        const frames = [];
+
+        PageRender.virtualDocument = null;
+        window.requestAnimationFrame = (callback) => frames.push(callback);
+
+        sandbox
+          .stub(BackForward, "restoreStartSnapshot")
+          .callsFake(async () =>
+            BackForward.restoreDocumentSnapshot(pageSnapshot()),
+          );
+
+        try {
+          await runDocument();
+
+          ActionScheduler.dispatch("runtime_action", "page");
+          await waitForEventLoop();
+
+          sinon.assert.notCalled(executeActionStub);
+          assert.lengthOf(frames, 1);
+
+          frames[0]();
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(executedActions(), [
+            ":shim_action",
+            ":runtime_action",
+          ]);
+        } finally {
+          PageRender.virtualDocument = originalVirtualDocument;
+        }
+      });
+    });
+
+    // The document is still there until the reload a Back or Forward asks for goes through.
+    describe("on Back or Forward when one of the document's own scripts failed", () => {
+      let reloadStub;
+
+      beforeEach(() => {
+        reloadStub = sandbox.stub(BrowserLocation, "reload");
+        globalThis.Hologram.pendingScripts = [];
+
+        // What the start does when the document starts, which happens once per file.
+        MountGate.require(["document-error-page"]);
+
+        ScriptRegistry.markRequested([
+          {
+            digest: "document-error-page",
+            path: "/hologram/page-ErrorPage-document-error-page.js",
+          },
+        ]);
+      });
+
+      const failScript = () =>
+        errorsRaisedLater(() =>
+          ScriptRegistry.markFailed("document-error-page"),
+        );
+
+      const loadScript = () => {
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: "document-error-page"},
+        ];
+
+        PageCode.defineLoadedScripts();
+      };
+
+      it("doesn't mount the page when the script loads after the start failed", async () => {
+        await runDocument();
+
+        failScript();
+        await waitForEventLoop();
+
+        assert.equal(BootState.state, "failed");
+        assert.isNotNull(MountGate.pendingMount);
+
+        await BackForward.handlePopstateEvent({state: "history-other"});
+
+        sinon.assert.calledOnce(reloadStub);
+
+        loadScript();
+
+        assert.isFalse(PageMount.isServedStateMounted);
+      });
+
+      // The start counts as failed until the first render, which comes a frame after the mount.
+      it("leaves the page its actions when a later fetch got the script and only the first render is to come", async () => {
+        window.requestAnimationFrame = () => null;
+
+        await runDocument();
+
+        failScript();
+        await waitForEventLoop();
+
+        loadScript();
+
+        assert.isTrue(PageMount.isMounting);
+        assert.equal(BootState.state, "failed");
+
+        await BackForward.handlePopstateEvent({state: "history-other"});
+
+        sinon.assert.calledOnce(reloadStub);
+        assert.isFalse(PageEpochs.isLeft(PageEpochs.latest()));
+      });
+
+      it("doesn't mount the page when the popstate waited for the start", async () => {
+        let endSetUp;
+
+        sandbox.stub(BackForward, "restoreStartSnapshot").returns(
+          new Promise((resolve) => {
+            endSetUp = resolve;
+          }),
+        );
+
+        const popstate = BackForward.handlePopstateEvent({
+          state: "history-other",
+        });
+
+        await runDocument();
+        sinon.assert.notCalled(reloadStub);
+
+        failScript();
+        await popstate;
+
+        sinon.assert.calledOnce(reloadStub);
+
+        endSetUp();
+        await waitForEventLoop();
+
+        assert.isNull(MountGate.pendingMount);
+
+        loadScript();
+
+        assert.isFalse(PageMount.isServedStateMounted);
+      });
     });
   });
 });

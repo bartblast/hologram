@@ -30,9 +30,22 @@ const cid1 = Type.bitstring("my_component_1");
 const module7 = Type.alias("Hologram.Test.Fixtures.Module7");
 
 describe("PagePrefetch", () => {
-  let originalCount, originalDomEpoch, originalRegistryEpoch;
+  let originalComponentsEpoch,
+    originalCount,
+    originalDeadEpochs,
+    originalDomEpoch,
+    originalRegistryEpoch;
+
+  // The epochs are level then, and the latest one is dead.
+  const raiseInRestoredPageFirstRender = () => {
+    PageEpochs.beginInRegistry();
+    PageEpochs.show(PageEpochs.mount());
+    PageEpochs.markDead(PageEpochs.latest());
+  };
 
   beforeEach(() => {
+    originalComponentsEpoch = PageEpochs.componentsEpoch;
+    originalDeadEpochs = new Set(PageEpochs.deadEpochs);
     originalCount = Navigation.count;
     originalDomEpoch = PageEpochs.domEpoch;
     originalRegistryEpoch = PageEpochs.registryEpoch;
@@ -40,6 +53,8 @@ describe("PagePrefetch", () => {
 
   afterEach(() => {
     Navigation.count = originalCount;
+    PageEpochs.componentsEpoch = originalComponentsEpoch;
+    PageEpochs.deadEpochs = originalDeadEpochs;
     PageEpochs.domEpoch = originalDomEpoch;
     PageEpochs.registryEpoch = originalRegistryEpoch;
     PagePrefetch.pages = new Map();
@@ -891,6 +906,25 @@ describe("PagePrefetch", () => {
       });
     });
 
+    // The click takes over from the reload that waits then, so if the link's request failed too,
+    // nothing would replace the dead page.
+    it("hands the page to the browser after a restored page's first render raised", async () => {
+      const assignStub = sinon.stub(BrowserLocation, "assign");
+      raiseInRestoredPageFirstRender();
+
+      try {
+        PagePrefetch.load(loadPrefetchedPageAction, eventTargetNode);
+
+        await waitForEventLoop();
+
+        sinon.assert.notCalled(clientFetchPageStub);
+        sinon.assert.notCalled(loadNewPageStub);
+        sinon.assert.calledOnceWithExactly(assignStub, pagePath);
+      } finally {
+        assignStub.restore();
+      }
+    });
+
     it("fetches the page in the app when the page on screen waits for its mount", async () => {
       const assignStub = sinon.stub(BrowserLocation, "assign");
       PageEpochs.beginOnScreen();
@@ -1071,6 +1105,14 @@ describe("PagePrefetch", () => {
 
     it("prefetches nothing when a Back or Forward has left the page on screen", () => {
       PageEpochs.beginInRegistry();
+
+      PagePrefetch.prefetch(prefetchPageAction, eventTargetNode);
+
+      sinon.assert.notCalled(clientFetchPageDataStub);
+    });
+
+    it("prefetches nothing after a restored page's first render raised", () => {
+      raiseInRestoredPageFirstRender();
 
       PagePrefetch.prefetch(prefetchPageAction, eventTargetNode);
 

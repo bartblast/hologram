@@ -14,6 +14,7 @@ import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
+import MountedPage from "../../assets/js/mounted_page.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
@@ -29,7 +30,7 @@ const cid1 = Type.bitstring("my_component_1");
 
 describe("ActionScheduler", () => {
   describe("dispatch()", () => {
-    let clock, executeActionStub;
+    let clock, executeActionStub, pageModuleStub;
 
     beforeEach(() => {
       clock = sinon.useFakeTimers();
@@ -37,11 +38,20 @@ describe("ActionScheduler", () => {
       executeActionStub = sinon
         .stub(ActionRunner, "execute")
         .callsFake((_action) => null);
+
+      pageModuleStub = sinon
+        .stub(MountedPage, "module")
+        .returns(Type.atom("Elixir.Hologram.Test.Fixtures.MountedPage"));
     });
 
     afterEach(() => {
       clock.restore();
       executeActionStub.restore();
+      pageModuleStub.restore();
+
+      ActionQueue.entries = [];
+      ActionScheduler.pendingJsInteropActions = [];
+      PageEpochs.deadEpochs.clear();
     });
 
     // The counterpart of "holds an action the destination's script dispatches before the mount" in
@@ -70,6 +80,111 @@ describe("ActionScheduler", () => {
         Erlang_Maps["get/2"](Type.atom("params"), action),
         Type.map([[Type.atom("a"), Type.integer(1)]]),
       );
+      assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
+    });
+
+    it("buffers an action behind the ones buffered already before the first mount", () => {
+      pageModuleStub.returns(null);
+      ActionScheduler.pendingJsInteropActions = [["shim_action", "page", {}]];
+
+      ActionScheduler.dispatch("my_action", "my_component_1", {a: 1});
+      ActionScheduler.dispatch("my_other_action", "page");
+
+      clock.tick(5000);
+
+      sinon.assert.notCalled(executeActionStub);
+
+      assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, [
+        ["shim_action", "page", {}],
+        Type.actionStruct({
+          name: Type.atom("my_action"),
+          params: Type.map([[Type.atom("a"), Type.integer(1)]]),
+          target: cid1,
+        }),
+        Type.actionStruct({
+          name: Type.atom("my_other_action"),
+          params: Type.map(),
+          target: Type.bitstring("page"),
+        }),
+      ]);
+    });
+
+    it("keeps the params as they were when the action was dispatched before the first mount", () => {
+      ActionQueue.entries = [];
+      pageModuleStub.returns(null);
+
+      const params = {amount: 1};
+      ActionScheduler.dispatch("my_action", "page", params);
+
+      params.amount = 2;
+      ActionScheduler.dispatch("my_action", "page", params);
+
+      ActionScheduler.queuePendingJsInterop();
+
+      assert.deepStrictEqual(
+        ActionQueue.entries.map(({action}) =>
+          Erlang_Maps["get/2"](Type.atom("params"), action),
+        ),
+        [
+          Type.map([[Type.atom("amount"), Type.integer(1)]]),
+          Type.map([[Type.atom("amount"), Type.integer(2)]]),
+        ],
+      );
+    });
+
+    describe("while the registry is ahead of the page on screen", () => {
+      let originalVirtualDocument, scheduleStub;
+
+      beforeEach(() => {
+        originalVirtualDocument = PageRender.virtualDocument;
+        scheduleStub = sinon.stub(ActionScheduler, "schedule");
+
+        PageEpochs.domEpoch = 1;
+        PageEpochs.registryEpoch = 2;
+      });
+
+      afterEach(() => {
+        scheduleStub.restore();
+
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
+        PageRender.virtualDocument = originalVirtualDocument;
+      });
+
+      it("stamps an action with the latest page before the document's first render", () => {
+        PageRender.virtualDocument = null;
+
+        ActionScheduler.dispatch("my_action", "page");
+
+        sinon.assert.calledOnceWithExactly(scheduleStub, sinon.match.any, 2);
+      });
+
+      it("stamps an action with the page on screen once the document has rendered", () => {
+        PageRender.virtualDocument = {};
+
+        ActionScheduler.dispatch("my_action", "page");
+
+        sinon.assert.calledOnceWithExactly(scheduleStub, sinon.match.any, 1);
+      });
+    });
+
+    it("drops an action with a warning when the first mount is never going to come", () => {
+      const warnStub = sinon.stub(console, "warn");
+
+      pageModuleStub.returns(null);
+      PageEpochs.markDead(PageEpochs.latest());
+
+      try {
+        ActionScheduler.dispatch("my_action", "page");
+
+        clock.tick(0);
+
+        sinon.assert.notCalled(executeActionStub);
+        sinon.assert.calledOnce(warnStub);
+        assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
+      } finally {
+        warnStub.restore();
+      }
     });
   });
 
@@ -211,6 +326,69 @@ describe("ActionScheduler", () => {
         0,
       );
       assert.deepStrictEqual(ActionQueue.entries, []);
+    });
+  });
+
+  describe("giveUpPendingJsInterop()", () => {
+    let executeActionStub, runSpy, warnStub;
+
+    beforeEach(() => {
+      ActionQueue.entries = [];
+
+      executeActionStub = sinon.stub(ActionRunner, "execute");
+      runSpy = sinon.spy(ActionRunner, "run");
+      warnStub = sinon.stub(console, "warn");
+    });
+
+    afterEach(() => {
+      executeActionStub.restore();
+      runSpy.restore();
+      warnStub.restore();
+
+      ActionQueue.entries = [];
+      ActionScheduler.pendingJsInteropActions = [];
+      PageEpochs.deadEpochs.clear();
+    });
+
+    it("drops each buffered action with a warning once the epoch is dead", () => {
+      PageEpochs.markDead(PageEpochs.latest());
+
+      ActionScheduler.pendingJsInteropActions = [
+        ["action_1", "page", {a: 1}],
+        ["action_2", "my_component_1", {}],
+      ];
+
+      ActionScheduler.giveUpPendingJsInterop();
+
+      sinon.assert.calledTwice(warnStub);
+      assert.include(warnStub.firstCall.args.join(" "), "action_1");
+      assert.include(warnStub.secondCall.args.join(" "), "action_2");
+
+      sinon.assert.notCalled(executeActionStub);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+      assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
+    });
+
+    it("raises what the queue raises on its own, not to its caller", () => {
+      const error = new Error("my queue error");
+
+      runSpy.restore();
+      runSpy = sinon.stub(ActionRunner, "run").throws(error);
+
+      ActionScheduler.pendingJsInteropActions = [["action_1", "page", {}]];
+
+      const errors = errorsRaisedLater(() =>
+        ActionScheduler.giveUpPendingJsInterop(),
+      );
+
+      sinon.assert.calledOnce(runSpy);
+      assert.deepStrictEqual(errors, [error]);
+    });
+
+    it("does nothing when nothing is buffered", () => {
+      ActionScheduler.giveUpPendingJsInterop();
+
+      sinon.assert.notCalled(runSpy);
     });
   });
 
@@ -400,6 +578,47 @@ describe("ActionScheduler", () => {
           pendingEntry: null,
         },
       ]);
+
+      assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
+    });
+
+    it("gives an action buffered without params an empty map", () => {
+      ActionScheduler.pendingJsInteropActions = [["action_1", "page"]];
+
+      ActionScheduler.queuePendingJsInterop();
+
+      assert.deepStrictEqual(
+        ActionQueue.entries.map(({action}) => action),
+        [
+          Type.actionStruct({
+            name: Type.atom("action_1"),
+            params: Type.map(),
+            target: Type.bitstring("page"),
+          }),
+        ],
+      );
+    });
+
+    it("leaves out an action that can't be converted and raises its error on its own, not to its caller", () => {
+      ActionScheduler.pendingJsInteropActions = [
+        ["action_1", "page", {}],
+        ["targetless_action", undefined, {}],
+        ["action_2", "page", {}],
+      ];
+
+      const errors = errorsRaisedLater(() =>
+        ActionScheduler.queuePendingJsInterop(),
+      );
+
+      assert.lengthOf(errors, 1);
+      assert.instanceOf(errors[0], TypeError);
+
+      assert.deepStrictEqual(
+        ActionQueue.entries.map(({action}) =>
+          Erlang_Maps["get/2"](Type.atom("name"), action),
+        ),
+        [Type.atom("action_1"), Type.atom("action_2")],
+      );
 
       assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
     });

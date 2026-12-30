@@ -15,7 +15,9 @@ import InitialScripts from "../../assets/js/initial_scripts.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
+import PageCodeRetry from "../../assets/js/page_code_retry.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageFailureNotice from "../../assets/js/page_failure_notice.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -55,8 +57,8 @@ describe("InitialScripts", () => {
 
     LiveReload.requestedPageDigests = new Map();
 
-    ScriptRegistry.failureHandler = (digest) =>
-      PageCode.handleScriptFailure(digest);
+    ScriptRegistry.failureHandler = (digest, path, isFetchFailure) =>
+      PageCode.handleScriptFailure(digest, path, isFetchFailure);
   });
 
   // A script a test marked requested keeps its path, which a later test marking the script failed
@@ -69,6 +71,7 @@ describe("InitialScripts", () => {
       globalThis.Hologram[name] = originalFields[name];
     }
 
+    PageCodeRetry.reset();
     ScriptRegistry.failureHandler = originalFailureHandler;
     ScriptRegistry.paths.clear();
   });
@@ -196,6 +199,7 @@ describe("InitialScripts", () => {
     let block,
       documentAddEventListenerStub,
       originalPendingScripts,
+      showFailureNoticeStub,
       windowAddEventListenerStub;
 
     // The capture-phase listener the call adds to the target for the event.
@@ -246,11 +250,13 @@ describe("InitialScripts", () => {
       ScriptRegistry.statuses.set("my_page_digest", "requested");
 
       documentAddEventListenerStub = sinon.stub(document, "addEventListener");
+      showFailureNoticeStub = sinon.stub(PageFailureNotice, "show");
       windowAddEventListenerStub = sinon.stub(window, "addEventListener");
     });
 
     afterEach(() => {
       documentAddEventListenerStub.restore();
+      showFailureNoticeStub.restore();
       windowAddEventListenerStub.restore();
       block.remove();
 
@@ -364,7 +370,7 @@ describe("InitialScripts", () => {
       assert.isFunction(loadListener());
     });
 
-    it("reports the document's own scripts that fail after it, and ends the mount that waits for them", () => {
+    it("reports the document's own scripts that can't be fetched after it, and has them fetched again for the mount that waits for them", () => {
       requireInitialScripts();
       MountGate.mountWhenReady(() => null);
 
@@ -376,8 +382,26 @@ describe("InitialScripts", () => {
         "Failed to load script: /hologram/page-MyPage-my_page_digest.js",
       );
 
+      assert.isNotNull(MountGate.pendingMount);
+      assert.equal(PageEpochs.deadEpochs.size, 0);
+      assert.isTrue(PageCodeRetry.entries.has("my_page_digest"));
+    });
+
+    it("reports the document's own scripts that can't run after it, and ends the mount that waits for them", () => {
+      requireInitialScripts();
+      MountGate.mountWhenReady(() => null);
+
+      InitialScripts.track();
+
+      assertRaisedLater(
+        () => loadListener()({target: scriptWithSrc(pageUrl)}),
+        HologramRuntimeError,
+        "Failed to run script: /hologram/page-MyPage-my_page_digest.js",
+      );
+
       assert.isNull(MountGate.pendingMount);
       assert.deepStrictEqual(Array.from(PageEpochs.deadEpochs), [pageEpoch()]);
+      assert.equal(PageCodeRetry.entries.size, 0);
     });
 
     // The document's own page bundle runs whether or not its first mount does, so a live reload

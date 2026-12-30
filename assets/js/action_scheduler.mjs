@@ -7,8 +7,10 @@ import BackForward from "./back_forward.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Interpreter from "./interpreter.mjs";
 import JsInterop from "./js_interop.mjs";
+import MountedPage from "./mounted_page.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageRender from "./page_render.mjs";
 import PageUser from "./page_user.mjs";
 import PendingActions from "./pending_actions.mjs";
 import ScriptRegistry from "./script_registry.mjs";
@@ -19,25 +21,45 @@ import Type from "./type.mjs";
 // many times the logged-in user had changed, which is what decides later whether it still may run.
 export default class ActionScheduler {
   // Made public to make tests easier
-  // What JavaScript code dispatched before the runtime could answer for it, in order, each as the
-  // arguments of dispatch (see queuePendingJsInterop).
+  // What JavaScript code dispatched before the document's first mount, in order: what the shim
+  // buffered as the arguments of dispatch, and what dispatch did as an action (see
+  // queuePendingJsInterop).
   static pendingJsInteropActions = [];
 
   // Public API for dispatching actions from JavaScript.
   // Converts plain JS values to Hologram types and schedules the action for execution.
   // Example: globalThis.Hologram.dispatchAction("increment", "page", {amount: 5})
+  //
+  // Before the document's first mount no page can answer for the action, so it waits in the buffer
+  // for that mount. Not on the queue under an epoch: a snapshot the start restores moves the epoch
+  // on, and the action would be dropped. When the mount is never going to come, the action goes on,
+  // and the queue drops it with a warning. It is converted before it waits, since the script can
+  // change the params it passed once this returns.
   static dispatch(actionName, target, params = {}) {
-    const action = Type.actionStruct({
-      name: Type.atom(actionName),
-      params: JsInterop.boxActionParam(params),
-      target: Type.bitstring(target),
-    });
+    const action = $.#convertJsInterop(actionName, target, params);
+
+    if (
+      MountedPage.module() === null &&
+      !PageEpochs.isLeft(PageEpochs.latest())
+    ) {
+      $.pendingJsInteropActions.push(action);
+      return;
+    }
 
     // Everything arriving here comes from script the page's own markup carries, so it belongs to
     // the page on screen - which during a transition is not yet the page the registry answers
     // for. The stamp is what lets it wait for that page's mount instead of resolving against the
     // page being left.
-    $.schedule(action, PageEpochs.domEpoch);
+    //
+    // Until the document's first render, that is the latest page: a snapshot the start restored has
+    // moved the epoch on by then, while the epoch of what is displayed follows only in the frame of
+    // that render. The markup on screen is the restored page's own, sent by the server.
+    const epoch =
+      PageRender.virtualDocument === null
+        ? PageEpochs.latest()
+        : PageEpochs.domEpoch;
+
+    $.schedule(action, epoch);
   }
 
   // Forgets what is buffered. The array is replaced, not emptied in place.
@@ -81,6 +103,29 @@ export default class ActionScheduler {
       ActionQueue.enqueue(action, epoch, actorKeyChanges);
     } else {
       $.schedule(action, epoch, actorKeyChanges);
+    }
+  }
+
+  // Drops what is buffered for the document's first mount, each action with the queue's warning, since
+  // that mount is never going to come. Called right after the page's epoch is recorded dead, wherever
+  // that happens, which is what makes the queue drop them. Does nothing once a page has been mounted,
+  // when nothing is buffered.
+  //
+  // What the queue raises is raised on its own, since the callers have a failed page to recover from:
+  // to load the entry afresh, to tell the person, or to raise the error that failed the start.
+  // When it is a warning that raises, the actions behind that one stay on the queue, and are dropped
+  // the next time it runs.
+  static giveUpPendingJsInterop() {
+    if ($.pendingJsInteropActions.length === 0) {
+      return;
+    }
+
+    $.queuePendingJsInterop();
+
+    try {
+      ActionRunner.run();
+    } catch (error) {
+      $.#raiseLater(error);
     }
   }
 
@@ -183,20 +228,32 @@ export default class ActionScheduler {
   }
 
   // A document load leaves a shim that buffers whatever the page's script dispatches before the
-  // runtime exists, since there is nothing yet to dispatch it to. The mount is the first moment
-  // any of it can be answered, so that is where it enters the queue, stamped with the mount's
-  // page. A dispatch made once the runtime is up needs no buffer - it carries the epoch of the
-  // page that made it and waits on that instead.
+  // runtime exists, since there is nothing yet to dispatch it to. The runtime goes on filling that
+  // buffer until the document's first mount (see dispatch), which can be long after it started when
+  // the page's code is slow or has to be fetched again. The mount is the first moment any of it can
+  // be answered, so that is where it enters the queue, stamped with the mount's page. A dispatch
+  // made once a page has been mounted needs no buffer - it carries the epoch of the page that made
+  // it and waits on that instead. When the mount is never going to come, the buffer enters the queue
+  // under the page's dead epoch, to be dropped (see giveUpPendingJsInterop).
+  //
+  // The shim buffers its arguments as they are, in an array, so they are converted here, and params
+  // the script left out get their default. What dispatch buffered is an action already.
+  //
+  // A shim's action that can't be converted, like one dispatched without a target, is left out, and
+  // its error is raised on its own: it must stop neither the other actions nor the mount.
   static queuePendingJsInterop() {
     const actions = $.pendingJsInteropActions;
     $.pendingJsInteropActions = [];
 
-    actions.forEach(([actionName, target, params]) => {
-      const action = Type.actionStruct({
-        name: Type.atom(actionName),
-        params: JsInterop.boxActionParam(params),
-        target: Type.bitstring(target),
-      });
+    actions.forEach((entry) => {
+      let action;
+
+      try {
+        action = Array.isArray(entry) ? $.#convertJsInterop(...entry) : entry;
+      } catch (error) {
+        $.#raiseLater(error);
+        return;
+      }
 
       ActionQueue.enqueue(
         action,
@@ -392,6 +449,15 @@ export default class ActionScheduler {
     delete globalThis.Hologram._pendingJsInteropActions;
   }
 
+  // The action struct for the arguments of dispatch, which are plain JavaScript values.
+  static #convertJsInterop(actionName, target, params = {}) {
+    return Type.actionStruct({
+      name: Type.atom(actionName),
+      params: JsInterop.boxActionParam(params),
+      target: Type.bitstring(target),
+    });
+  }
+
   // The action's delay in milliseconds.
   // Deps: [:maps.get/3]
   static #delayOf(action) {
@@ -428,6 +494,14 @@ export default class ActionScheduler {
       entry.isPushed,
       entry,
     );
+  }
+
+  // Raises the error in a microtask of its own, so that it reaches the error handlers and not the
+  // caller.
+  static #raiseLater(error) {
+    queueMicrotask(() => {
+      throw error;
+    });
   }
 
   // Schedules a pushed action whose chunks are in. When its page has been left, the action goes to

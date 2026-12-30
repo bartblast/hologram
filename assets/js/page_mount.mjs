@@ -24,6 +24,7 @@ import MountGate from "./mount_gate.mjs";
 import Navigation from "./navigation.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageFailureNotice from "./page_failure_notice.mjs";
 import PagePrefetch from "./page_prefetch.mjs";
 import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
@@ -35,6 +36,13 @@ import Sse from "./sse.mjs";
 
 // Mounts a page, or a page restored from a snapshot, once its code is in.
 export default class PageMount {
+  // Whether the page mounted last raised in its mount or first render, and no render of it has
+  // finished since. Its state can be half in place, and the actions it starts with may not have run,
+  // so it isn't saved to be restored later (see BackForward.savePageSnapshot). Set by the failure
+  // handler (see #failureHandler), and cleared when a render finishes and when the registry takes
+  // another page.
+  static hasFailed = false;
+
   // True from the start of a mount to the end of its first render. The registry arrives with every
   // struct's props empty and that render is what writes them, so no action may run before it. Set
   // by #mount and cleared by #renderFirst.
@@ -47,8 +55,13 @@ export default class PageMount {
 
   // The document's first mount, of the snapshot the start restored (see
   // BackForward.restoreStartSnapshot), or of the state the server rendered the page with, which the
-  // document carries.
+  // document carries. Nothing is mounted when the document's page was given up during the start, as
+  // when a Back or Forward found the start failed (see BackForward.handlePopstateEvent).
   static mountDocument() {
+    if (PageEpochs.isLeft(PageEpochs.latest())) {
+      return;
+    }
+
     $.mountWhenReady(false);
   }
 
@@ -73,9 +86,13 @@ export default class PageMount {
         return;
       }
 
+      const handleFailure = $.#failureHandler(navigation);
+
       try {
-        $.#mount(isPageModuleRegistered);
+        $.#mount(isPageModuleRegistered, handleFailure);
       } catch (error) {
+        handleFailure();
+
         Hologram.dataLayer?.reconnectIfFollowed();
         BootState.fail();
 
@@ -130,6 +147,10 @@ export default class PageMount {
     ComponentRegistry.populate(componentRegistryEntries);
     PageEpochs.takeComponents();
 
+    // What it says is about the previous page. The restored one can be saved before its mount, when
+    // the mount gives way to asking for the page again (see mountWhenReady).
+    $.hasFailed = false;
+
     // A snapshot taken before snapshots saved the actions has none.
     const restoredActions = pendingActions ?? [];
 
@@ -174,6 +195,55 @@ export default class PageMount {
     PageUser.takePeriod(identityPeriod);
 
     MountData.holdRestored(scrollPosition);
+  }
+
+  // What the mount about to start does when it, or its first render, raises, as a function. It tells
+  // the person. A page restored in a document that has rendered before is also handed over to the
+  // browser, since the page left is still on screen then, under the entry of the restored one (see
+  // Navigation.recoverEntry). The document that loads mounts the server's state, not the snapshot,
+  // so this can't repeat once the reload goes through.
+  //
+  // Once a later navigation took over, which brings a page of its own, nothing is reloaded. The
+  // restored page is still given up, since a click on the markup of the page left would otherwise
+  // run as an action of the restored one until the later page arrives, or for good if it never does.
+  //
+  // When the mount raised before any page was set, like on boot data that can't be decoded, no page
+  // is ever going to answer for the actions held for the document's first mount, so they are dropped.
+  //
+  // What it goes by is read here, before the mount: the mount moves MountData.isExpected on, and
+  // a document's first render sets the virtual document before it's done. The latest epoch is the
+  // one the mount is about to take (see PageEpochs.mount).
+  static #failureHandler(navigation) {
+    const epoch = PageEpochs.latest();
+
+    const isLeftPageOnScreen =
+      !MountData.isExpected && PageRender.virtualDocument !== null;
+
+    const giveUp = () => {
+      PageEpochs.markDead(epoch);
+      ActionScheduler.giveUpPendingJsInterop();
+    };
+
+    return () => {
+      $.hasFailed = true;
+
+      PageFailureNotice.show();
+
+      if (MountedPage.module() === null) {
+        giveUp();
+        return;
+      }
+
+      if (!isLeftPageOnScreen) {
+        return;
+      }
+
+      if (Navigation.isTakenOver(navigation)) {
+        giveUp();
+      } else {
+        Navigation.recoverEntry(navigation);
+      }
+    };
   }
 
   // Whether what's waiting to mount was made for an identity the tab has moved on from while its
@@ -229,7 +299,7 @@ export default class PageMount {
     }
   }
 
-  static #mount(isPageModuleRegistered) {
+  static #mount(isPageModuleRegistered, handleFailure) {
     // Nothing armed by the page the user left is dropped here. It is dropped at the instant the
     // user leaves instead - in PageTransition.show and BackForward.handlePopstateEvent - which
     // is the last point at which all of it provably belongs to the page being left. Its scheduled
@@ -242,6 +312,8 @@ export default class PageMount {
     // history restore the left page's markup stays up, with its bindings, until then, and a click
     // on it must still carry the left page's epoch.
     const epoch = PageEpochs.mount();
+
+    $.hasFailed = false;
 
     // Nothing runs until the first render (see #renderFirst) has written the props - see the flag.
     $.isMounting = true;
@@ -274,7 +346,7 @@ export default class PageMount {
     // have put its own in place.
     const serverError = MountData.takeServerError();
 
-    $.#renderFirst(epoch, serverError);
+    $.#renderFirst(epoch, serverError, handleFailure);
   }
 
   // Queues what the page starts with: the mount's own actions, or what a restored page was still
@@ -317,8 +389,9 @@ export default class PageMount {
     ActionQueue.append(waitingEntries);
   }
 
-  // Renders the page for the first time, in the next frame, which lets its actions run.
-  static #renderFirst(epoch, serverError) {
+  // Renders the page for the first time, in the next frame, which lets its actions run. The given
+  // function handles a render that raises (see #failureHandler).
+  static #renderFirst(epoch, serverError, handleFailure) {
     window.requestAnimationFrame(() => {
       // The render below is what puts the mounted page's markup on screen (see #mount), so the
       // displayed epoch catches up here. Before the render rather than after it: the patch runs the
@@ -337,6 +410,13 @@ export default class PageMount {
       // done.
       try {
         PageRender.render();
+      } catch (error) {
+        // When a later page has begun since, the notice would say something about that one.
+        if (PageEpochs.latest() === epoch) {
+          handleFailure();
+        }
+
+        throw error;
       } finally {
         // A template expression is app code and can raise, so the flag is cleared on the way out
         // either way. Leaving it set would hold every action from here on.

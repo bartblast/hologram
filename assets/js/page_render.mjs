@@ -12,6 +12,7 @@ import InitialScripts from "./initial_scripts.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
 import MountedPage from "./mounted_page.mjs";
+import PageFailureNotice from "./page_failure_notice.mjs";
 import PageMount from "./page_mount.mjs";
 import PageTransition from "./page_transition.mjs";
 import PerformanceTimer from "./performance_timer.mjs";
@@ -120,10 +121,18 @@ export default class PageRender {
 
     console.log("Hologram: page rendered in", PerformanceTimer.diff(startTime));
 
+    // The page works now, whatever failed before. Before the data layer puts up a notice of its own,
+    // which stands in the same corner.
+    PageFailureNotice.hide();
+
     // Over the page rather than in it: what the data layer puts in front of the person is its own
     // element, which the patch above leaves alone. Reached only when the render finished, like the
     // queue below.
     Hologram.dataLayer?.rendered();
+
+    // Every component has its props now, and the actions the page starts with run below, so the page
+    // is whole. Before they run, since one can navigate, which saves the page.
+    PageMount.hasFailed = false;
 
     // Run after the reconcile above rather than straight after the patch: a waiting action
     // renders, and a render collects the page's <window>/<document> bindings into
@@ -158,8 +167,11 @@ export default class PageRender {
   static #mirrorServerPage(newVirtualDocument, servedVirtualDocument) {
     // Phoenix's live reload iframe and the nodes the runtime renders for the first load only
     // are taken out before the mirror reads the page (see LiveReload.removePhoenixReloader(),
-    // BootData.removeBlock() and InitialScripts.remove()).
+    // BootData.removeBlock() and InitialScripts.remove()). So is the notice that the page's code
+    // couldn't be loaded, whose card an element of the page could otherwise take for its own node.
+    // When this render raises, the notice is put up again (see PageMount.#failureHandler).
     LiveReload.removePhoenixReloader();
+    PageFailureNotice.hide();
     BootData.removeBlock();
     InitialScripts.remove();
 

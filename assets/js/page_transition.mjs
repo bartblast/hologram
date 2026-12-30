@@ -10,6 +10,7 @@ import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageFailureNotice from "./page_failure_notice.mjs";
 import PageMount from "./page_mount.mjs";
 import PageRender from "./page_render.mjs";
 import PageUser from "./page_user.mjs";
@@ -22,7 +23,8 @@ export default class PageTransition {
   // Whether a navigation has put its page on screen under the page's own entry while the registry
   // still holds the page it was left from. Set by show and cleared by end, when the registry takes a
   // page. A history restore waiting for its page leaves it alone: the page being left stays on
-  // screen under its own entry until the restore.
+  // screen under its own entry until the restore. A restore that raises sets it too, since the
+  // registry can hold parts of both pages then.
   static isPageOnItsWay = false;
 
   // Whether the destination of the navigation in progress is on screen already, put there by the
@@ -60,6 +62,9 @@ export default class PageTransition {
     // A page left before it mounted never showed its exception.
     MountData.holdServerError(null);
 
+    // What it says is about the page being left.
+    PageFailureNotice.reset();
+
     // Nothing of the destination is on screen yet, whichever way it arrives.
     $.isPageShown = false;
   }
@@ -73,6 +78,21 @@ export default class PageTransition {
   // Ends the page's arrival: the mount's render is done.
   static endArrival() {
     $.isPageShown = false;
+  }
+
+  // Gives up a page that raised while show was putting it on screen, and tells the person. A mount
+  // still waiting is an earlier navigation's, which this one took over from. The epoch is
+  // recorded dead, so that what belongs to the page is dropped rather than held, unless it was the
+  // mount itself that raised: the registry answers for the page then.
+  static fail() {
+    MountGate.cancel();
+
+    if (!PageEpochs.isSettled()) {
+      PageEpochs.markDead(PageEpochs.latest());
+      ActionScheduler.giveUpPendingJsInterop();
+    }
+
+    PageFailureNotice.show();
   }
 
   // Puts the page the server described on screen, before any of that page's own code has arrived.
@@ -108,6 +128,11 @@ export default class PageTransition {
     // level. What the destination's script dispatches from here on carries that epoch and waits
     // for the mount, while everything armed before this line belongs to the page being left.
     PageEpochs.beginOnScreen();
+
+    // Right after the epoch, so that when anything below raises, the page left, which the registry
+    // still holds, isn't saved under the new page's entry (see BackForward.savePageSnapshot).
+    $.isPageOnItsWay = true;
+
     PageUser.noteMountEpochStart(PageEpochs.domEpoch);
     Client.abortBinding();
 
@@ -117,7 +142,6 @@ export default class PageTransition {
     // Whether or not the tab holds the page's code, a live reload of it before the mount reloads
     // the tab (see LiveReload.handleReload()).
     $.beginLoading(pageModule);
-    $.isPageOnItsWay = true;
 
     $.#requireCode(payload, pageModule, isPageModuleRegistered);
 

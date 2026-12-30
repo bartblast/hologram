@@ -8,6 +8,8 @@ import {
   sinon,
 } from "./support/helpers.mjs";
 
+import {wireElement} from "./support/page_payloads.mjs";
+
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
@@ -21,6 +23,7 @@ import EventListeners from "../../assets/js/event_listeners.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
+import PageFailureNotice from "../../assets/js/page_failure_notice.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageTransition from "../../assets/js/page_transition.mjs";
@@ -170,6 +173,123 @@ describe("PageRender", () => {
       assert.throws(() => PageRender.render(), "template raised");
 
       sinon.assert.notCalled(rendered);
+    });
+
+    describe("the page failure notice", () => {
+      const isNoticeShown = () =>
+        document.getElementById("hologram-page-failure-notice") !== null;
+
+      afterEach(() => PageFailureNotice.reset());
+
+      // The data layer can put its own notice up in the same corner.
+      it("is taken down once a render finishes, before the data layer is told", () => {
+        stubRender(() => null);
+        setDataLayer();
+        PageFailureNotice.show();
+
+        const rendered = sinon
+          .stub(Hologram.dataLayer, "rendered")
+          .callsFake(() => assert.isFalse(isNoticeShown()));
+
+        PageRender.render();
+
+        sinon.assert.calledOnce(rendered);
+        assert.isFalse(isNoticeShown());
+      });
+
+      it("is taken down by a later render too", () => {
+        stubRender(() => null);
+        BootState.state = "rendered";
+        PageFailureNotice.show();
+
+        PageRender.render();
+
+        assert.isFalse(isNoticeShown());
+      });
+
+      it("stays up when the render raises", () => {
+        stubRender(() => {
+          throw new Error("template raised");
+        });
+
+        PageFailureNotice.show();
+
+        assert.throws(() => PageRender.render(), "template raised");
+
+        assert.isTrue(isNoticeShown());
+      });
+
+      // The card is a div of the body too.
+      it("isn't taken for an element of the page that the served body lacks", () => {
+        clock = sinon.useFakeTimers();
+
+        const tree = [
+          wireElement(
+            "html",
+            [],
+            [
+              wireElement("head"),
+              wireElement("body", [], [wireElement("div", ["id", "my_div"])]),
+            ],
+          ),
+        ];
+
+        sinon
+          .stub(Renderer, "renderPage")
+          .callsFake(() => Renderer.renderTree(Renderer.decodeTree(tree)));
+
+        sinon.stub(EventListenerRegistry, "reconcile");
+        sinon.stub(EventListeners, "recheckScrollEdges");
+
+        document.body.replaceChildren();
+        PageFailureNotice.show();
+
+        const card = document.getElementById("hologram-page-failure-notice");
+
+        try {
+          PageRender.render();
+
+          const element = document.getElementById("my_div");
+
+          assert.isNotNull(element);
+          assert.isFalse(element === card);
+          assert.isFalse(isNoticeShown());
+        } finally {
+          document.body.replaceChildren();
+        }
+      });
+    });
+
+    describe("the mark of a page that raised in its mount or first render", () => {
+      beforeEach(() => {
+        PageMount.hasFailed = true;
+      });
+
+      afterEach(() => {
+        PageMount.hasFailed = false;
+      });
+
+      it("is cleared once a render finishes, before the waiting actions run", () => {
+        stubRender(() => null);
+
+        const run = sinon
+          .stub(ActionRunner, "run")
+          .callsFake(() => assert.isFalse(PageMount.hasFailed));
+
+        PageRender.render();
+
+        sinon.assert.calledOnce(run);
+      });
+
+      it("stays when the render raises", () => {
+        stubRender(() => {
+          throw new Error("template raised");
+        });
+
+        assert.throws(() => PageRender.render(), "template raised");
+
+        assert.isTrue(PageMount.hasFailed);
+      });
     });
 
     // A popstate before the first render waits for the start to settle (see

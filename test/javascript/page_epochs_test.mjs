@@ -98,24 +98,6 @@ describe("PageEpochs", () => {
     });
   });
 
-  describe("isPageOnScreenLeft()", () => {
-    it("is false when the registry answers for the page on screen", () => {
-      assert.isFalse(PageEpochs.isPageOnScreenLeft());
-    });
-
-    it("is false when the screen is ahead", () => {
-      PageEpochs.domEpoch = 4;
-
-      assert.isFalse(PageEpochs.isPageOnScreenLeft());
-    });
-
-    it("is true when the registry is ahead", () => {
-      PageEpochs.registryEpoch = 4;
-
-      assert.isTrue(PageEpochs.isPageOnScreenLeft());
-    });
-  });
-
   describe("isSettled()", () => {
     it("is true when the registry answers for the page on screen", () => {
       assert.isTrue(PageEpochs.isSettled());

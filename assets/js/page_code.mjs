@@ -1,5 +1,7 @@
 "use strict";
 
+import ActionScheduler from "./action_scheduler.mjs";
+import AwaitedReplies from "./awaited_replies.mjs";
 import BackForward from "./back_forward.mjs";
 import Bitstring from "./bitstring.mjs";
 import ERTS from "./erts.mjs";
@@ -11,7 +13,9 @@ import Interpreter from "./interpreter.mjs";
 import LiveReload from "./live_reload.mjs";
 import MemoryStorage from "./memory_storage.mjs";
 import MountGate from "./mount_gate.mjs";
+import PageCodeRetry from "./page_code_retry.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageFailureNotice from "./page_failure_notice.mjs";
 import ScriptRegistry from "./script_registry.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
@@ -138,23 +142,53 @@ export default class PageCode {
   }
 
   // A page bundle or a chunk failed, one the document carried from the start or one requested
-  // since (see ScriptRegistry.failureHandler). When the mount waits for it, the mount is never
-  // going to run, so the epoch is recorded dead: what belongs to it is dropped rather than held
-  // (see ActionRunner.run). A script no longer required belongs to a navigation a later one
-  // superseded, and its failure says nothing about the one now in flight.
+  // since (see ScriptRegistry.failureHandler). A script no longer required belongs to a navigation a
+  // later one superseded, and its failure says nothing about the one now in flight.
+  //
+  // When the mount waits for a script that couldn't be fetched, the script is fetched again (see
+  // PageCodeRetry), and the mount and the page's actions go on waiting, as for a slow script. With
+  // any other failure the file is the same each time, so the mount is never going to run, and the
+  // epoch is recorded dead: what belongs to it is dropped rather than held (see ActionRunner.run).
+  // The same goes for a page whose snapshot waits to be restored, since the page being left is still
+  // on screen then: the restore loads the entry afresh instead (see BackForward.restoreEpoch).
+  //
+  // The person is told once the script can't be had a second time, or at once when fetching it again
+  // wouldn't help (see PageFailureNotice). Not of a fetch that failed because the document is being
+  // left (see AwaitedReplies.hasRecentBeforeunload): when the leaving is cancelled, the first fetch
+  // to fail once that beforeunload isn't recent any more tells. And not when a snapshot waits to be
+  // restored, since the entry is loaded afresh.
   //
   // Answers whether the failure is one the tab is prepared for, which is what keeps it from being
   // raised: a chunk that only a snapshot restore waits for, which goes on without the snapshot when
-  // it cannot have it.
-  static handleScriptFailure(digest) {
-    if (MountGate.requires(digest)) {
-      MountGate.cancel();
-      PageEpochs.markDead(PageEpochs.latest());
-
-      return false;
+  // it cannot have it, or a script fetched again that still can't be had while the page waits for
+  // it. The first failure of its fetch is raised, and the later ones would only repeat it.
+  static handleScriptFailure(digest, path, isFetchFailure) {
+    if (!MountGate.requires(digest)) {
+      return BackForward.isRestoreWaitingFor(digest);
     }
 
-    return BackForward.isRestoreWaitingFor(digest);
+    const epoch = PageEpochs.latest();
+    const isRestoreWaiting = BackForward.restoreEpoch === epoch;
+
+    if (isFetchFailure && !PageEpochs.isLeft(epoch) && !isRestoreWaiting) {
+      const isRepeated = PageCodeRetry.schedule(digest, path) > 1;
+
+      if (isRepeated && !AwaitedReplies.hasRecentBeforeunload()) {
+        PageFailureNotice.show();
+      }
+
+      return isRepeated;
+    }
+
+    MountGate.cancel();
+    PageEpochs.markDead(epoch);
+    ActionScheduler.giveUpPendingJsInterop();
+
+    if (!isFetchFailure && !isRestoreWaiting) {
+      PageFailureNotice.show();
+    }
+
+    return false;
   }
 
   static isPageModuleRegistered(pageModule) {
@@ -198,7 +232,7 @@ export default class PageCode {
   }
 
   // Fetches a page's own code, which announces itself when it has run (see ScriptRegistry). A
-  // bundle that cannot be fetched ends the navigation: see handleScriptFailure.
+  // bundle that cannot be fetched is fetched again: see handleScriptFailure.
   static requestPageBundle(pageModule, pageDigest) {
     LiveReload.recordPageBundleRequest(pageModule, pageDigest);
 

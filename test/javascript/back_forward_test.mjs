@@ -34,7 +34,9 @@ import MountGate from "../../assets/js/mount_gate.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
+import PageCodeRetry from "../../assets/js/page_code_retry.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageFailureNotice from "../../assets/js/page_failure_notice.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
@@ -59,8 +61,8 @@ describe("BackForward", () => {
     BackForward.isSessionSnapshotMoveStarted = true;
     BackForward.pageUrl = ownUrl();
 
-    ScriptRegistry.failureHandler = (digest) =>
-      PageCode.handleScriptFailure(digest);
+    ScriptRegistry.failureHandler = (digest, path, isFetchFailure) =>
+      PageCode.handleScriptFailure(digest, path, isFetchFailure);
   });
 
   // A script a test requested keeps its path, which a later test marking the script failed would
@@ -70,7 +72,10 @@ describe("BackForward", () => {
     BackForward.isPopstateComing = false;
     BackForward.isSessionSnapshotMoveStarted = false;
     BackForward.pageUrl = null;
+    BackForward.restoreEpoch = null;
+    PageMount.hasFailed = false;
 
+    PageCodeRetry.reset();
     ScriptRegistry.failureHandler = null;
     ScriptRegistry.paths.clear();
   });
@@ -636,6 +641,9 @@ describe("BackForward", () => {
         sinon.assert.notCalled(restorePageStateStub);
         assertEntryReloaded();
         assert.isTrue(BackForward.wasReloadedForHistoryEntry());
+
+        // The left page is still on screen, so the bundle isn't fetched again in place.
+        assert.equal(PageCodeRetry.entries.size, 0);
       });
 
       it("reloads nothing when a later navigation began before", async () => {
@@ -904,6 +912,39 @@ describe("BackForward", () => {
         await restoring;
 
         sinon.assert.calledOnce(reloadStub);
+      });
+
+      it("gives up the mount that waits for the page being left before the save is waited for", async () => {
+        const mount = sinon.stub();
+
+        ScriptRegistry.statuses.set("stopped-left-page", "requested");
+        MountGate.require(["stopped-left-page"]);
+        MountGate.mountWhenReady(mount);
+
+        try {
+          const restoring = BackForward.handlePopstateEvent({
+            state: "history-stopped-3",
+          });
+
+          await waitForEventLoop();
+
+          sinon.assert.notCalled(reloadStub);
+          assert.isFalse(MountGate.requires("stopped-left-page"));
+
+          ScriptRegistry.statuses.set("stopped-left-page", "loaded");
+          MountGate.settle();
+
+          sinon.assert.notCalled(mount);
+
+          record();
+          await restoring;
+
+          sinon.assert.calledOnce(reloadStub);
+        } finally {
+          MountGate.cancel();
+          MountGate.require([]);
+          ScriptRegistry.statuses.delete("stopped-left-page");
+        }
       });
 
       it("leaves the entry to a navigation that took over while saving", async () => {
@@ -1318,6 +1359,55 @@ describe("BackForward", () => {
           );
         } finally {
           loadNewPageStub.restore();
+        }
+      });
+
+      // The page left is given up by then and still on screen, under the entry of the restored one.
+      it("has the entry reloaded, with the notice, when putting it in place raises", async () => {
+        seedSnapshot("history-chunks-raising");
+
+        // The answer's promise carries the restore's error.
+        fetchStub.callsFake((_pageModule, onSuccess) =>
+          onSuccess("restored-1"),
+        );
+
+        const reloadStub = sinon.stub(BrowserLocation, "reload");
+        const showNoticeStub = sinon.stub(PageFailureNotice, "show");
+
+        const restoreStub = sinon
+          .stub(PageMount, "restorePageState")
+          .throws(new Error("my restore error"));
+
+        let thrownError = null;
+
+        try {
+          const popstate = BackForward.handlePopstateEvent({
+            state: "history-chunks-raising",
+          }).catch((error) => {
+            thrownError = error;
+          });
+
+          await flushPromises();
+          announce("SNAPSHOT");
+          await flushPromises();
+          announce("restored-1");
+          await popstate;
+          await flushPromises();
+
+          // The registry can hold parts of both pages, so nothing of it is saved.
+          assert.isTrue(PageTransition.isPageOnItsWay);
+
+          sinon.assert.calledOnce(restoreStub);
+          assert.equal(thrownError?.message, "my restore error");
+          sinon.assert.calledOnce(reloadStub);
+          assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+          sinon.assert.calledOnce(showNoticeStub);
+        } finally {
+          restoreStub.restore();
+          reloadStub.restore();
+          showNoticeStub.restore();
+          PageTransition.end();
+          PageEpochs.deadEpochs.clear();
         }
       });
 
@@ -2834,6 +2924,45 @@ describe("BackForward", () => {
       }
     });
 
+    // The document is still there until the reload goes through, and the page being left mustn't
+    // mount under the entry's URL meanwhile.
+    it("gives up the mount that waits for the page being left when the entry has no snapshot", async () => {
+      const consoleErrorStub = sinon.stub(console, "error");
+      const reloadStub = sinon.stub(BrowserLocation, "reload");
+      const mount = sinon.stub();
+
+      ScriptRegistry.markRequested([
+        {digest: "left-page", path: "/hologram/page-Left-left-page.js"},
+      ]);
+
+      MountGate.require(["left-page"]);
+      MountGate.mountWhenReady(mount);
+
+      try {
+        await BackForward.handlePopstateEvent({
+          state: "history-without-snapshot",
+        });
+
+        sinon.assert.calledOnce(reloadStub);
+        assert.isNull(MountGate.pendingMount);
+
+        errorsRaisedLater(() => ScriptRegistry.markFailed("left-page"));
+        await waitForEventLoop();
+
+        assert.equal(PageCodeRetry.entries.size, 0);
+        sinon.assert.notCalled(mount);
+      } finally {
+        reloadStub.restore();
+        consoleErrorStub.restore();
+        sessionStorage.clear();
+        MountGate.cancel();
+        MountGate.require([]);
+        ScriptRegistry.statuses.delete("left-page");
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
+      }
+    });
+
     // One corrupt stored snapshot would otherwise break Back for its entry for good.
     it("reloads an entry whose stored snapshot can't be read back", async () => {
       const consoleErrorStub = sinon.stub(console, "error");
@@ -3500,6 +3629,7 @@ describe("BackForward", () => {
         App.instanceId = instanceId;
         App.instanceToken = instanceToken;
         BackForward.historyId = originalHistoryId;
+        PageEpochs.deadEpochs.clear();
         PageEpochs.domEpoch = 0;
         PageEpochs.registryEpoch = 0;
       });
@@ -3593,7 +3723,43 @@ describe("BackForward", () => {
 
         sinon.assert.calledOnce(reloadStub);
         sinon.assert.notCalled(fetchPageDigestStub);
-        assert.equal(Navigation.count, navigationCount);
+        assert.equal(Navigation.count, navigationCount + 1);
+      });
+
+      it("takes over from a page still on its way when the start failed while the page is mounting", async () => {
+        BootState.state = "failed";
+        PageMount.isMounting = true;
+        const navigationCount = Navigation.count;
+
+        try {
+          await BackForward.handlePopstateEvent({
+            state: "history-before-first-render-7",
+          });
+        } finally {
+          PageMount.isMounting = false;
+        }
+
+        assert.equal(Navigation.count, navigationCount + 1);
+      });
+
+      // A link clicked before Back, whose page would be put on screen under the entry gone back to.
+      it("shows nothing of a page still on its way when the start failed", async () => {
+        BootState.state = "failed";
+
+        const loadNewPageStub = sinon.stub(Navigation, "loadNewPage");
+        sinon.stub(Navigation, "pagePath").returns("/clicked");
+
+        await Navigation.goTo(Type.alias("Hologram.Test.Fixtures.Clicked"));
+        const [showPage] = fetchPageStub.firstCall.args;
+
+        await BackForward.handlePopstateEvent({
+          state: "history-before-first-render-6",
+        });
+
+        showPage({type: "page"});
+
+        sinon.assert.calledOnce(reloadStub);
+        sinon.assert.notCalled(loadNewPageStub);
       });
 
       // Without the note the reload would be checked again, and a script's push taken for a press
@@ -5936,6 +6102,29 @@ describe("BackForward", () => {
       await assertRestored(snapshot());
     });
 
+    it("passes over a snapshot when a Back or Forward gave the document's page up while the chunks loaded", async () => {
+      ScriptRegistry.statuses.set("late-chunk", "requested");
+
+      try {
+        const restoring = BackForward.restoreStartSnapshot(
+          snapshot({chunkDigests: ["late-chunk"]}),
+        );
+
+        PageEpochs.markDead(PageEpochs.latest());
+
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: "late-chunk"},
+        ];
+        ScriptRegistry.defineLoaded({});
+
+        await restoring;
+
+        sinon.assert.notCalled(restoreStub);
+      } finally {
+        PageEpochs.deadEpochs.clear();
+      }
+    });
+
     it("passes over a snapshot taken for another identity", async () => {
       await assertPassedOver(snapshot({identityTag: "2.tag-2"}));
     });
@@ -6212,6 +6401,37 @@ describe("BackForward", () => {
       PageEpochs.registryEpoch = 0;
     });
 
+    it("keeps the snapshot saved before when the page raised in its mount or first render", async () => {
+      restoreSavedPage();
+
+      BackForward.historyId = "history-saved-page";
+      Client.switchNumber = 3_000;
+      await BackForward.savePageSnapshot(true);
+
+      PageMount.hasFailed = true;
+      Client.switchNumber = 4_000;
+      await BackForward.savePageSnapshot(true);
+
+      const savedSnapshot = Deserializer.deserialize(
+        sessionStorage.getItem(snapshotKeyOf("history-saved-page")),
+      );
+
+      assert.equal(savedSnapshot.switchNumber, 3_000);
+    });
+
+    // The restored page can be left before its mount, when the page is asked for again.
+    it("saves a page restored after one that raised", async () => {
+      PageMount.hasFailed = true;
+      restoreSavedPage();
+
+      BackForward.historyId = "history-saved-page";
+      await BackForward.savePageSnapshot(true);
+
+      assert.isNotNull(
+        sessionStorage.getItem(snapshotKeyOf("history-saved-page")),
+      );
+    });
+
     it("drops the commands that failed more than 5 seconds ago from the replies the page waits for", async () => {
       restoreSavedPage();
 
@@ -6285,6 +6505,7 @@ describe("BackForward", () => {
       delete globalThis.Hologram._recordPopstate;
       BootState.state = "pending";
       BootState.waiters = [];
+      PageEpochs.deadEpochs.clear();
       history.replaceState(null, null);
       sessionStorage.removeItem("hologram_reload_note");
     });

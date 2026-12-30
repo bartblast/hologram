@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import AwaitedReplies from "./awaited_replies.mjs";
 import BackForward from "./back_forward.mjs";
@@ -221,8 +222,9 @@ export default class Navigation {
   // since the latest epoch is then that navigation's. Callers don't await it, so that they can
   // report their error at once.
   static async recoverEntry(navigation, pagePath = null) {
-    // The mount that would have closed the transition is never going to run.
+    // Nothing is going to answer for the page any more: its mount never comes, or it raised.
     PageEpochs.markDead(PageEpochs.latest());
+    ActionScheduler.giveUpPendingJsInterop();
 
     // Not through loadAfresh, which would wait for the store again: a hung write would hold the entry
     // back twice, and a leaving that starts during the second wait would be cancelled.
@@ -446,6 +448,8 @@ export default class Navigation {
       BackForward.savePageAgainIfActionsChanged();
     }
 
+    const previousHistoryId = BackForward.historyId;
+
     // The entry's id is taken in the frame that shows the page. Until then the page being left
     // is on screen, and a popstate meanwhile saves it under its own entry's id, or takes an
     // entry the browser makes for a jump to a #fragment for it (see
@@ -456,7 +460,27 @@ export default class Navigation {
     // focused element scrolled into view, as on a document load, rather than being scrolled
     // back off screen.
     window.scrollTo(0, 0);
-    PageTransition.show(payload);
+
+    const previousEpoch = PageEpochs.domEpoch;
+
+    try {
+      PageTransition.show(payload);
+    } catch (error) {
+      $.releaseClaimOf(payload);
+
+      if (PageEpochs.domEpoch === previousEpoch) {
+        // The page on screen is still the one that was to be left, and stays under its own entry,
+        // unless the browser has left it already, for the entry the new page was meant for.
+        BackForward.historyId = previousHistoryId;
+        $.#recoverUnlessTakenOver(navigation, pagePath, historyEntryId);
+      } else {
+        // The page left is given up, so the new one stands under its own URL, where a reload gets it.
+        PageTransition.fail();
+        $.#putInHistory(pagePath, historyEntryId);
+      }
+
+      throw error;
+    }
 
     $.#putInHistory(pagePath, historyEntryId);
   }

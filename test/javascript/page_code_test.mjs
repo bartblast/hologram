@@ -9,12 +9,16 @@ import {
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
+import AwaitedReplies from "../../assets/js/awaited_replies.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
+import PageCodeRetry from "../../assets/js/page_code_retry.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageFailureNotice from "../../assets/js/page_failure_notice.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -39,14 +43,15 @@ describe("PageCode", () => {
 
     PageCode.chunkDigests = new Set();
 
-    ScriptRegistry.failureHandler = (digest) =>
-      PageCode.handleScriptFailure(digest);
+    ScriptRegistry.failureHandler = (digest, path, isFetchFailure) =>
+      PageCode.handleScriptFailure(digest, path, isFetchFailure);
   });
 
   afterEach(() => {
     globalThis.Hologram.assetManifest = originalAssetManifest;
     PageCode.chunkDigests = originalChunkDigests;
     globalThis.Hologram.chunksDigest = originalChunksDigest;
+    PageCodeRetry.reset();
     ScriptRegistry.failureHandler = originalFailureHandler;
 
     ScriptRegistry.paths.clear();
@@ -373,9 +378,14 @@ describe("PageCode", () => {
   });
 
   describe("handleScriptFailure()", () => {
-    let isRestoreWaitingForStub, originalDeadEpochs;
+    let clock, isRestoreWaitingForStub, originalDeadEpochs;
+
+    const isNoticeShown = () =>
+      document.getElementById("hologram-page-failure-notice") !== null;
 
     beforeEach(() => {
+      clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
+
       originalDeadEpochs = PageEpochs.deadEpochs;
       PageEpochs.deadEpochs = new Set();
 
@@ -385,21 +395,85 @@ describe("PageCode", () => {
     afterEach(() => {
       isRestoreWaitingForStub.restore();
       PageEpochs.deadEpochs = originalDeadEpochs;
+      AwaitedReplies.beforeunloadAt = null;
+      PageCodeRetry.reset();
+      PageFailureNotice.reset();
+      clock.restore();
+
+      // The one a tick of the clock had fetched again.
+      document.head.querySelector(`script[src="${path}"]`)?.remove();
     });
 
-    it("gives up the mount that waits for the script", () => {
-      isRestoreWaitingForStub.returns(true);
+    const path = "/hologram/chunk-AAAAAAAA.js";
 
-      MountGate.require(["AAAAAAAA"]);
-      MountGate.mountWhenReady(() => {});
-
-      assert.isFalse(PageCode.handleScriptFailure("AAAAAAAA"));
-
+    const assertMountGivenUp = () => {
       assert.isNull(MountGate.pendingMount);
 
       assert.deepStrictEqual(Array.from(PageEpochs.deadEpochs), [
         PageEpochs.latest(),
       ]);
+
+      assert.equal(PageCodeRetry.entries.size, 0);
+    };
+
+    it("has a script the mount waits for fetched again when it couldn't be fetched", () => {
+      const mount = () => {};
+
+      isRestoreWaitingForStub.returns(true);
+
+      MountGate.require(["AAAAAAAA"]);
+      MountGate.mountWhenReady(mount);
+
+      assert.isFalse(PageCode.handleScriptFailure("AAAAAAAA", path, true));
+
+      assert.equal(MountGate.pendingMount, mount);
+      assert.equal(PageEpochs.deadEpochs.size, 0);
+      assert.equal(PageCodeRetry.entries.get("AAAAAAAA").attempts, 1);
+    });
+
+    it("answers true for a script that still couldn't be fetched when fetched again", () => {
+      MountGate.require(["AAAAAAAA"]);
+
+      assert.isFalse(PageCode.handleScriptFailure("AAAAAAAA", path, true));
+      assert.isTrue(PageCode.handleScriptFailure("AAAAAAAA", path, true));
+      assert.isTrue(PageCode.handleScriptFailure("AAAAAAAA", path, true));
+    });
+
+    it("gives up the mount that waits for the script when it couldn't run or be defined", () => {
+      isRestoreWaitingForStub.returns(true);
+
+      MountGate.require(["AAAAAAAA"]);
+      MountGate.mountWhenReady(() => {});
+
+      assert.isFalse(PageCode.handleScriptFailure("AAAAAAAA", path, false));
+
+      assertMountGivenUp();
+    });
+
+    it("gives up the mount that waits for the script when the epoch is dead", () => {
+      PageEpochs.markDead(PageEpochs.latest());
+
+      MountGate.require(["AAAAAAAA"]);
+      MountGate.mountWhenReady(() => {});
+
+      assert.isFalse(PageCode.handleScriptFailure("AAAAAAAA", path, true));
+
+      assertMountGivenUp();
+    });
+
+    it("gives up the mount that waits for the script when a snapshot waits to be restored", () => {
+      BackForward.restoreEpoch = PageEpochs.latest();
+
+      MountGate.require(["AAAAAAAA"]);
+      MountGate.mountWhenReady(() => {});
+
+      try {
+        assert.isFalse(PageCode.handleScriptFailure("AAAAAAAA", path, true));
+      } finally {
+        BackForward.restoreEpoch = null;
+      }
+
+      assertMountGivenUp();
     });
 
     for (const isWaiting of [true, false]) {
@@ -411,12 +485,90 @@ describe("PageCode", () => {
         MountGate.require(["AAAAAAAA"]);
         MountGate.mountWhenReady(mount);
 
-        assert.equal(PageCode.handleScriptFailure("BBBBBBBB"), isWaiting);
+        assert.equal(
+          PageCode.handleScriptFailure(
+            "BBBBBBBB",
+            "/hologram/chunk-BBBBBBBB.js",
+            true,
+          ),
+          isWaiting,
+        );
 
         assert.equal(MountGate.pendingMount, mount);
         assert.equal(PageEpochs.deadEpochs.size, 0);
+        assert.equal(PageCodeRetry.entries.size, 0);
+        assert.isFalse(isNoticeShown());
       });
     }
+
+    it("tells the person when the script couldn't be fetched a second time", () => {
+      MountGate.require(["AAAAAAAA"]);
+
+      PageCode.handleScriptFailure("AAAAAAAA", path, true);
+      assert.isFalse(isNoticeShown());
+
+      PageCode.handleScriptFailure("AAAAAAAA", path, true);
+      assert.isTrue(isNoticeShown());
+    });
+
+    // Firefox fails the requests right after beforeunload.
+    it("tells the person nothing while they are leaving, and tells them at the next failure when they stay", () => {
+      MountGate.require(["AAAAAAAA"]);
+      PageCode.handleScriptFailure("AAAAAAAA", path, true);
+
+      AwaitedReplies.noteBeforeunload();
+
+      assert.isTrue(PageCode.handleScriptFailure("AAAAAAAA", path, true));
+      assert.isFalse(isNoticeShown());
+
+      clock.tick(5001);
+
+      PageCode.handleScriptFailure("AAAAAAAA", path, true);
+      assert.isTrue(isNoticeShown());
+    });
+
+    it("tells the person at once when the script couldn't run or be defined", () => {
+      MountGate.require(["AAAAAAAA"]);
+
+      PageCode.handleScriptFailure("AAAAAAAA", path, false);
+
+      assert.isTrue(isNoticeShown());
+    });
+
+    // The entry is loaded afresh.
+    for (const isFetchFailure of [true, false]) {
+      it(`tells the person nothing when a snapshot waits to be restored and the script couldn't ${isFetchFailure ? "be fetched" : "run or be defined"}`, () => {
+        BackForward.restoreEpoch = PageEpochs.latest();
+        MountGate.require(["AAAAAAAA"]);
+
+        try {
+          PageCode.handleScriptFailure("AAAAAAAA", path, isFetchFailure);
+          PageCode.handleScriptFailure("AAAAAAAA", path, isFetchFailure);
+        } finally {
+          BackForward.restoreEpoch = null;
+        }
+
+        assert.isFalse(isNoticeShown());
+      });
+    }
+
+    it("gives up the actions held for the first mount once the epoch is dead", () => {
+      const giveUpStub = sinon
+        .stub(ActionScheduler, "giveUpPendingJsInterop")
+        .callsFake(() => assert.isTrue(PageEpochs.isLeft(PageEpochs.latest())));
+
+      try {
+        MountGate.require(["AAAAAAAA"]);
+
+        PageCode.handleScriptFailure("AAAAAAAA", path, true);
+        sinon.assert.notCalled(giveUpStub);
+
+        PageCode.handleScriptFailure("AAAAAAAA", path, false);
+        sinon.assert.calledOnce(giveUpStub);
+      } finally {
+        giveUpStub.restore();
+      }
+    });
   });
 
   // The modules registered can't be taken out, so the one used here is used by no other test.

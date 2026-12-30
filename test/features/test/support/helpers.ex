@@ -24,6 +24,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Trip
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTestsWeb.Endpoint
+  alias HologramFeatureTestsWeb.Plugs.FailingPageBundle
   alias HologramFeatureTestsWeb.Plugs.SlowPageBundle
   alias HologramFeatureTestsWeb.Plugs.SlowRuntime
   alias Wallaby.Browser
@@ -2145,6 +2146,22 @@ defmodule HologramFeatureTests.Helpers do
   @spec shown(Wallaby.Session.t()) :: list(list(String.t()))
   def shown(session) do
     script_result(session, "return globalThis.__shown;")
+  end
+
+  @doc """
+  Fails the next `count` page bundle requests of this browser, then returns the `session` so the
+  helper can be piped.
+
+  Once it's called, also with 0, the browser doesn't keep the page bundles it fetches, which it
+  otherwise keeps for good. So a test that needs a bundle fetched a second time calls it with 0
+  before the first fetch.
+
+  Scoped by cookie, so concurrently running test files are unaffected. Sets the cookie on the
+  document the session shows, so the session is on a page of the app, and stays on it.
+  """
+  @spec simulate_failing_page_bundle(Wallaby.Session.t(), non_neg_integer) :: Wallaby.Session.t()
+  def simulate_failing_page_bundle(session, count) do
+    Browser.set_cookie(session, FailingPageBundle.cookie(), to_string(count))
   end
 
   @doc """

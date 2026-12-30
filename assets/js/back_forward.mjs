@@ -22,6 +22,7 @@ import MountedPage from "./mounted_page.mjs";
 import Navigation from "./navigation.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageFailureNotice from "./page_failure_notice.mjs";
 import PageMount from "./page_mount.mjs";
 import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
@@ -80,6 +81,12 @@ export default class BackForward {
   // The path and query string the page on screen stands under, with no fragment. The page is saved
   // under it when the address bar shows another entry's already (see isPageAtLocation).
   static pageUrl = null;
+
+  // The epoch of the last page whose snapshot waited for the page's bundle to be restored, or null.
+  // While it is the latest epoch, a bundle that can't be fetched isn't fetched again in place (see
+  // PageCode.handleScriptFailure): the page being left is still on screen, so the entry is loaded
+  // afresh instead. The next page moves the epoch on, so it needs no clearing.
+  static restoreEpoch = null;
 
   // Made public to make tests easier
   //
@@ -182,7 +189,24 @@ export default class BackForward {
         ? await BootState.whenSettled()
         : BootState.state;
 
+    // The document is still there until the reload goes through, and a script of its own fetched
+    // again meanwhile would mount its page under this entry. So the page is given up: a mount that
+    // waits is forgotten, and the epoch recorded dead keeps the start from mounting it after this
+    // (see PageMount.mountDocument) and its scripts from being fetched again. Not when
+    // the page is mounting already, a later fetch having got the script, and only its first render
+    // is to come: the page is then left like any running one, and keeps its actions.
+    //
+    // The browser has gone back or forward, which takes over from a page still on its way, like the
+    // one of a link clicked before (see Navigation.count).
     if (bootState === "failed") {
+      Navigation.begin();
+
+      if (!PageMount.isMounting) {
+        MountGate.cancel();
+        PageEpochs.markDead(PageEpochs.latest());
+        ActionScheduler.giveUpPendingJsInterop();
+      }
+
       $.#reloadEntry(event.isFoundByAddress);
 
       return;
@@ -283,8 +307,13 @@ export default class BackForward {
     }
 
     // The entry's page is loaded afresh, as any page is in a tab the server stopped (see
-    // Navigation.loadAfresh). The browser shows the entry's URL already.
+    // Navigation.loadAfresh). The browser shows the entry's URL already. The load waits for what the
+    // visitor wrote to be saved, and a page still waiting for its scripts mustn't mount under this
+    // entry meanwhile.
     if (Navigation.isStopped()) {
+      MountGate.cancel();
+      MountGate.require([]);
+
       return Navigation.loadAfresh(navigation, null);
     }
 
@@ -335,6 +364,13 @@ export default class BackForward {
       PageEpochs.beginInRegistry();
       PageUser.noteMountEpochStart(PageEpochs.registryEpoch);
       Client.abortBinding();
+
+      // A mount still waiting belongs to the page being left, and nothing is put in its place until
+      // the snapshot's chunks are in. Given up here, before the paths below that load the document
+      // afresh: that page's script would otherwise count as one the new epoch waits for, be fetched
+      // again when it fails (see PageCode.handleScriptFailure), and mount the page under this entry.
+      MountGate.cancel();
+      MountGate.require([]);
     } finally {
       $.#popstatesDeciding -= 1;
     }
@@ -376,11 +412,6 @@ export default class BackForward {
 
     const pageModule = pageSnapshot.pageModule;
 
-    // A mount still waiting belongs to a navigation this one supersedes, and nothing is put in its
-    // place until the snapshot's chunks are in.
-    MountGate.cancel();
-    MountGate.require([]);
-
     // The page's bundle failed to load, so the snapshot can't be restored in this document, and the
     // page being left can't stay on screen: it runs no actions any more. The entry is loaded again
     // rather than its page asked for, since the snapshot is still good and the next document can
@@ -388,6 +419,7 @@ export default class BackForward {
     const reloadAfterBundleFailure = async () => {
       // The mount that would have closed this transition is never going to run.
       PageEpochs.markDead(epoch);
+      ActionScheduler.giveUpPendingJsInterop();
 
       if (await Navigation.waitToRecover(navigation)) {
         $.#reloadEntry(event.isFoundByAddress);
@@ -458,7 +490,20 @@ export default class BackForward {
           ActionScheduler.dropPendingJsInterop();
           globalThis.Hologram._pendingJsInteropActions?.splice(0);
 
-          $.#restore(pageSnapshot);
+          // The page left is still on screen, and is given up, so the browser loads the entry. The
+          // mount does the same when it raises (see PageMount.mountWhenReady).
+          try {
+            $.#restore(pageSnapshot);
+          } catch (error) {
+            // The registry can hold parts of both pages now, which mustn't be saved under the entry
+            // (see savePageSnapshot).
+            PageTransition.isPageOnItsWay = true;
+
+            PageFailureNotice.show();
+            Navigation.recoverEntry(navigation);
+
+            throw error;
+          }
 
           PageMount.mountWhenReady(isPageModuleRegistered);
         });
@@ -512,6 +557,7 @@ export default class BackForward {
 
           LiveReload.recordPageBundle(pageModule, pageDigest);
 
+          $.restoreEpoch = epoch;
           MountGate.require([pageDigest]);
           PageCode.requestPageBundle(pageModule, pageDigest);
 
@@ -866,13 +912,18 @@ export default class BackForward {
   // is waited for between that check and the mount. Only then is the URL asked about: until then a
   // Back or Forward that makes it not count can still come.
   //
-  // A start one of whose own scripts failed has failed, and restores nothing: its mount never
-  // comes, and the epoch recorded dead for it (see PageCode.handleScriptFailure) is the one it has,
-  // which a restore would move past. Checked before the chunks are asked for, so that a chunk of
-  // the document's that failed is not fetched again for the snapshot, and after the waits, for a
-  // script that failed during them.
+  // While one of the document's own scripts stands failed, nothing is restored. When the script
+  // couldn't be fetched, the page mounts from the served state once a later fetch gets it, and
+  // otherwise its mount never comes (see PageCode.handleScriptFailure). The epoch the script is
+  // fetched again for, or that is recorded dead, is the one the start has, which a restore would
+  // move past. Checked before the chunks are asked for, so that a chunk of the document's that
+  // failed is not fetched for the snapshot, and after the waits, for a script that failed during
+  // them. One that failed during them and was fetched again by their end is in like any other, and
+  // the snapshot is restored. Not when a Back or Forward gave the document's page up meanwhile (see
+  // handlePopstateEvent): the epoch is dead then, and a restore would begin a live one.
   static async restoreStartSnapshot(pageSnapshot) {
     const hasStartFailed = () =>
+      PageEpochs.isLeft(PageEpochs.latest()) ||
       ScriptRegistry.hasFailed(InitialScripts.digests());
 
     const isRefused = (url) =>
@@ -949,6 +1000,12 @@ export default class BackForward {
     // the page on its way. A history restore waiting for its page is not such a case: the page
     // being left is still on screen under its own entry, and is saved there.
     if (PageTransition.isPageOnItsWay) {
+      return;
+    }
+
+    // The page raised while it was put in place, and Back or Forward would show what it left as a
+    // working page. With no snapshot saved the entry is loaded afresh, and an older, whole one stays.
+    if (PageMount.hasFailed) {
       return;
     }
 
@@ -1384,11 +1441,13 @@ export default class BackForward {
 
   // Whether a navigation has begun whose page is not mounted yet: a popstate is deciding what to
   // show, or the page it shows is on screen ahead of the registry, or the registry answers for it
-  // ahead of the screen, or it is mounting.
+  // ahead of the screen, or it is mounting. Or whether the page is dead, like a restored one whose
+  // first render raised: it runs no actions any more, so it isn't a page to stay on.
   static #isNavigationUnderWay() {
     return (
       $.#popstatesDeciding > 0 ||
       !PageEpochs.isSettled() ||
+      PageEpochs.isLeft(PageEpochs.latest()) ||
       PageMount.isMounting
     );
   }
