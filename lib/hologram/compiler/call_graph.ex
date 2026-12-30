@@ -3384,8 +3384,8 @@ defmodule Hologram.Compiler.CallGraph do
     * `:eager_mfas` - the ones of the second walk,
     * `:error_mfas` - the rest, which only error reporting needs,
     * `:shared_mfas` - the ones pages and chunks leave out: the eager ones, and of the error ones
-      the functions that only build error messages and the functions of exception modules, but for
-      the ones that making the struct needs. A page that calls any other error MFA ships its own copy,
+      the functions that only build error messages. A page that calls any other error MFA ships its
+      own copy,
     * `:types` - the struct types the eager code names,
     * `:error_types` - the struct types only the error code names.
 
@@ -5389,36 +5389,6 @@ defmodule Hologram.Compiler.CallGraph do
     |> Enum.map(&vertex_module/1)
   end
 
-  # The runtime's error MFAs that pages and chunks leave out: the functions that only build error
-  # messages, and the functions of exception modules, but for the ones that make the struct, with what
-  # these call (compiled code has a part of __struct__/1 in a function of its own). Pages ship their own
-  # copy of any other error MFA, so that calling it, or raising an exception, doesn't need the runtime's
-  # error code. An exception whose exception/1 builds a message with error functions, like the one of
-  # Inspect.Error, still needs it.
-  defp list_shared_error_mfas(graph, error_mfas, module_info_plt) do
-    {error_functions, other_mfas} =
-      Enum.split_with(error_mfas, &error_function?(&1, module_info_plt))
-
-    exception_mfas =
-      Enum.filter(other_mfas, fn {module, _function, _arity} ->
-        flag?(module_info_plt, module, :exception?)
-      end)
-
-    other_mfa_set = MapSet.new(other_mfas)
-
-    struct_makers =
-      Enum.filter(exception_mfas, fn {_module, function, arity} ->
-        {function, arity} in [__struct__: 0, __struct__: 1, exception: 1]
-      end)
-
-    struct_making_mfas =
-      Digraph.reachable(graph, struct_makers,
-        opaque_vertex?: &(not MapSet.member?(other_mfa_set, &1))
-      )
-
-    error_functions ++ (exception_mfas -- struct_making_mfas)
-  end
-
   # The runtime's MFAs that aren't shared and that the gated calls of its shared ones lead to.
   defp list_unshared_gated_mfas(graph, shared_mfa_set, unshared_mfa_set) do
     for {from, to} <- plain_gated_call_edges(graph, FixedOptions.rules()),
@@ -5980,7 +5950,10 @@ defmodule Hologram.Compiler.CallGraph do
 
     error_mfas = mfas -- eager_mfas
 
-    shared_error_mfas = list_shared_error_mfas(graph, error_mfas, module_info_plt)
+    # The error MFAs that pages and chunks leave out. They ship their own copy of any other one, so that
+    # calling it, or raising an exception, doesn't need the runtime's error code. An exception whose
+    # exception/1 builds a message with error functions, like the one of Inspect.Error, still needs it.
+    shared_error_mfas = Enum.filter(error_mfas, &error_function?(&1, module_info_plt))
 
     types = MapSet.difference(eager_state.types, MapSet.new(@built_in_protocol_types))
 

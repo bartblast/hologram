@@ -12801,40 +12801,42 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {Exception, :message, 1} in page_mfas
     end
 
-    test "what makes an exception only error code names isn't shared, unlike its other functions",
-         %{
-           runtime_analysis: result
-         } do
-      struct_making_mfas =
-        Enum.filter(result.error_mfas, fn {module, function, _arity} ->
-          module == BadArityError and
-            (function in [:__struct__, :exception] or
-               String.starts_with?(to_string(function), "-__struct__/1-"))
-        end)
+    test "of an exception only error code names, only what builds its message is shared", %{
+      runtime_analysis: result
+    } do
+      other_mfas = [
+        {BadArityError, :__struct__, 1},
+        {BadArityError, :exception, 1},
+        {UndefinedFunctionError, :message, 4}
+      ]
 
-      # Compiled code has a part of __struct__/1 in functions of their own.
-      assert length(struct_making_mfas) > 3
-      assert Enum.filter(struct_making_mfas, &(&1 in result.shared_mfas)) == []
-
-      assert {UndefinedFunctionError, :message, 4} in result.error_mfas
-      assert {UndefinedFunctionError, :message, 4} in result.shared_mfas
-    end
-
-    test "a function of an exception module that making an exception leads to through another module isn't shared",
-         %{
-           full_call_graph: call_graph
-         } do
-      result =
-        call_graph
-        |> CallGraph.clone()
-        |> add_edge({BadArityError, :exception, 1}, {Module12, :error_helper, 0})
-        |> add_edge({Module12, :error_helper, 0}, {BadArityError, :error_helper, 0})
-        |> runtime_analysis()
-
-      for mfa <- [{Module12, :error_helper, 0}, {BadArityError, :error_helper, 0}] do
+      for mfa <- other_mfas do
         assert mfa in result.error_mfas
         refute mfa in result.shared_mfas
       end
+
+      assert {BadArityError, :message, 1} in result.shared_mfas
+      assert {UndefinedFunctionError, :message, 1} in result.shared_mfas
+    end
+
+    test "a page calling a helper of an exception's message/1 lists it", %{
+      full_call_graph: call_graph
+    } do
+      helper = {UndefinedFunctionError, :message, 4}
+
+      changed_call_graph =
+        call_graph
+        |> CallGraph.clone()
+        |> add_edge({Module17, :template, 0}, helper)
+
+      %{shared_mfas: shared_mfas} = runtime_analysis(changed_call_graph)
+
+      page_mfas =
+        changed_call_graph
+        |> remove_runtime_mfas!(shared_mfas)
+        |> list_page_mfas_with_analysis(Module17)
+
+      assert helper in page_mfas
     end
 
     test "a struct type only error code names is an error type", %{runtime_analysis: result} do
