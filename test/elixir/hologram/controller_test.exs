@@ -1000,6 +1000,28 @@ defmodule Hologram.ControllerTest do
     |> handle_sse_handshake_request()
   end
 
+  defp handshake_conn_with_seal(instance_id, seal) do
+    parsed_json =
+      instance_id
+      |> handshake_request_body([])
+      |> Jason.encode!()
+      |> Jason.decode!()
+
+    seal_headers = if seal, do: [{"x-hologram-user-seal", seal}], else: []
+
+    :post
+    |> Plug.Test.conn("/hologram/sse/handshake", "")
+    |> Map.put(:body_params, %{"_json" => parsed_json})
+    |> Map.update!(:req_headers, &(seal_headers ++ &1))
+  end
+
+  defp post_handshake_with_seal(session_data, seal) do
+    "test-instance-id"
+    |> handshake_conn_with_seal(seal)
+    |> Plug.Test.init_test_session(session_data)
+    |> handle_sse_handshake_request()
+  end
+
   defp post_handshake_wanting_replica(session_data, {replica_id, token}) do
     parsed_json =
       "test-instance-id"
@@ -1042,6 +1064,16 @@ defmodule Hologram.ControllerTest do
     end)
 
     System.put_env("HOLOGRAM_ENV", env)
+  end
+
+  # Keeps the session in a cookie, as an app's endpoint does, so that a session written is answered
+  # with one.
+  defp put_cookie_session(conn) do
+    opts = Plug.Session.init(store: :cookie, key: "my_session", signing_salt: "my_salt")
+
+    conn
+    |> Map.put(:secret_key_base, String.duplicate("a", 64))
+    |> Plug.Session.call(opts)
   end
 
   defp put_req_cookies(conn, cookies) do
@@ -9488,6 +9520,143 @@ defmodule Hologram.ControllerTest do
       assert conn.state == :sent
       assert conn.status == 401
       assert conn.resp_body == "Unauthorized"
+    end
+
+    test "starts a session for a visitor's tab that came with none" do
+      conn = post_handshake_with_seal(%{}, seal_of(%{}))
+
+      assert conn.status == 200
+
+      session_id = Session.get_session_id(conn)
+      assert {:ok, _info} = UUID.info(session_id)
+
+      assert is_binary(Plug.Conn.get_session(conn, CSRFProtection.session_key()))
+      assert Session.get_session(conn) == %{}
+
+      response = Jason.decode!(conn.resp_body)
+      %{"id" => replica_id, "token" => token} = response["sessionReplica"]
+
+      assert response["actorKey"] == nil
+      assert response["identityTag"] == Session.identity_tag(conn)
+      assert response["sessionStarted"] == true
+      assert ReplicaIdentity.verify(token, replica_id, session_id, nil) == :ok
+      assert ReplicaIdentity.verify(token, replica_id, "other-session-id", nil) != :ok
+
+      assert [{_handshake_id, [], "test-instance-id", ^session_id, nil, _expires_at}] =
+               :ets.tab2list(Handshake.ets_table_name())
+    end
+
+    test "leaves the next refused write no session to start" do
+      handshake_conn =
+        "test-instance-id"
+        |> handshake_conn_with_seal(seal_of(%{}))
+        |> put_cookie_session()
+        |> handle_sse_handshake_request()
+
+      assert [_session_cookie] = Plug.Conn.get_resp_header(handshake_conn, "set-cookie")
+
+      {lost_session_token, _unmasked_token} = CSRFProtection.generate_tokens()
+
+      {write_conn, _log} =
+        with_log(fn ->
+          :post
+          |> Plug.Test.conn("/hologram/write", "{}")
+          |> Plug.Test.recycle_cookies(handshake_conn)
+          |> put_cookie_session()
+          |> Plug.Conn.put_req_header("x-csrf-token", lost_session_token)
+          |> Plug.Conn.put_req_header("x-hologram-user-seal", seal_of(%{}))
+          |> handle_write_request()
+        end)
+
+      assert write_conn.status == 403
+      assert Plug.Conn.get_resp_header(write_conn, "set-cookie") == []
+
+      assert [masked_token] = Plug.Conn.get_resp_header(write_conn, "hologram-csrf-token")
+
+      assert write_conn
+             |> Plug.Conn.get_session(CSRFProtection.session_key())
+             |> CSRFProtection.validate_token(masked_token)
+    end
+
+    test "returns 401 and starts no session unless the seal is a visitor's with no session entries" do
+      seals = [
+        nil,
+        "my_invalid_seal",
+        seal_of(%{hologram_user_id: 7}),
+        seal_of(%{"cart" => [1]})
+      ]
+
+      for seal <- seals do
+        conn = post_handshake_with_seal(%{}, seal)
+
+        assert conn.halted == true
+        assert conn.status == 401
+        assert conn.resp_body == "Unauthorized"
+        assert Plug.Conn.get_session(conn) == %{}
+        assert :ets.tab2list(Handshake.ets_table_name()) == []
+      end
+    end
+
+    test "returns 401 and starts no session when the session holds anything" do
+      sessions = [
+        %{"cart" => [1]},
+        %{"hologram_user_id" => 7},
+        %{"_csrf_token" => "my_token"}
+      ]
+
+      for session <- sessions, seal <- [seal_of(%{}), seal_of(session)] do
+        conn = post_handshake_with_seal(session, seal)
+
+        assert conn.status == 401
+        assert Plug.Conn.get_session(conn) == session
+      end
+    end
+
+    test "starts no session for a visitor's tab when the payload is malformed" do
+      conn =
+        "test-instance-id"
+        |> handshake_conn_with_seal(seal_of(%{}))
+        |> Plug.Test.init_test_session(%{})
+        |> Map.put(:body_params, %{"_json" => [4, %{"t" => "m", "d" => []}]})
+        |> handle_sse_handshake_request()
+
+      assert conn.status == 400
+      assert Plug.Conn.get_session(conn) == %{}
+    end
+
+    test "starts no session for a visitor's tab without the token of the instance" do
+      for token <- wrong_instance_tokens() do
+        parsed_json =
+          "test-instance-id"
+          |> handshake_request_body([])
+          |> replace_instance_token(token)
+
+        {conn, _log} =
+          with_log(fn ->
+            "test-instance-id"
+            |> handshake_conn_with_seal(seal_of(%{}))
+            |> Plug.Test.init_test_session(%{})
+            |> Map.put(:body_params, %{"_json" => parsed_json})
+            |> handle_sse_handshake_request()
+          end)
+
+        assert conn.status == 403
+        assert Plug.Conn.get_session(conn) == %{}
+        assert :ets.tab2list(Handshake.ets_table_name()) == []
+      end
+    end
+
+    test "leaves a session the request came with as it was, whatever the seal" do
+      session = %{"hologram_session_id" => "test-session-id", "hologram_user_id" => 7}
+
+      for seal <- [nil, "my_invalid_seal", seal_of(%{}), seal_of(session)] do
+        conn = post_handshake_with_seal(session, seal)
+
+        assert conn.status == 200
+        assert Plug.Conn.get_session(conn) == session
+
+        assert %{"actorKey" => "i7", "sessionStarted" => false} = Jason.decode!(conn.resp_body)
+      end
     end
 
     test "stashes the handshake with empty bindings under the minted id and the identity tuple" do
