@@ -3,6 +3,7 @@
 import {
   assert,
   defineRuntimeGlobals,
+  hideFormProperties,
   registerWebApis,
   sinon,
   vnode,
@@ -11,7 +12,7 @@ import {
 import App from "../../assets/js/app.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import TrustedTypes from "../../assets/js/trusted_types.mjs";
-import Vdom from "../../assets/js/vdom.mjs";
+import Vdom, {TRUSTED_HTML_SEL} from "../../assets/js/vdom.mjs";
 
 import {init} from "../../assets/js/vendor/snabbdom/build/index.js";
 
@@ -2906,6 +2907,410 @@ describe("Vdom", () => {
           ["scriptUrl", "/app.js"],
           ["script", "go();"],
         ]);
+      });
+    });
+  });
+
+  describe("forms whose fields hide their properties", () => {
+    const patch = init(Vdom.patchModules, Vdom.domApi);
+
+    const fieldVnode = (name) =>
+      vnode("input", {attrs: {name: name}, key: name}, []);
+
+    const formVnode = (children) => vnode("form", {attrs: {}}, children);
+
+    const fieldsHtml = (names) =>
+      names.map((name) => `<input name="${name}">`).join("");
+
+    // Puts the given HTML in a div in the page, with the properties of each form in it hidden.
+    const mount = (html) => {
+      const container = document.createElement("div");
+      container.innerHTML = html;
+      document.body.appendChild(container);
+
+      container.querySelectorAll("form").forEach(hideFormProperties);
+
+      return container;
+    };
+
+    // Takes over the given HTML with the given children, as the first render of a page does, and
+    // returns the div they're in, with a function patching the next children in.
+    const boot = (children, html) => {
+      const container = mount(html);
+      const rendered = vnode("div", {attrs: {}}, children);
+      let current = patch(Vdom.mirror(rendered, container), rendered);
+
+      const update = (nextChildren) => {
+        current = patch(current, vnode("div", {attrs: {}}, nextChildren));
+      };
+
+      return {container, update};
+    };
+
+    describe("taking over the page", () => {
+      for (const name of ["attributes", "childNodes", "nodeType", "tagName"]) {
+        it(`keeps a form with a field named ${name}, and the field`, () => {
+          const html = `<form><input name="${name}"></form>`;
+          const container = mount(html);
+          const form = container.firstChild;
+          const field = form.firstChild;
+
+          const rendered = vnode("div", {attrs: {}}, [
+            formVnode([fieldVnode(name)]),
+          ]);
+
+          patch(Vdom.mirror(rendered, container), rendered);
+
+          assert.equal(container.innerHTML, html);
+          assert.strictEqual(container.firstChild, form);
+          assert.strictEqual(container.firstChild.firstChild, field);
+        });
+      }
+
+      it("removes a form the render doesn't have", () => {
+        const names = ["attributes", "childNodes", "localName", "nodeType"];
+
+        const {container} = boot(
+          [vnode("p", {attrs: {}}, [])],
+          `<form>${fieldsHtml(names)}</form><p></p>`,
+        );
+
+        assert.equal(container.innerHTML, "<p></p>");
+      });
+
+      it("keeps a form directly in the body", () => {
+        const names = [
+          "attributes",
+          "localName",
+          "namespaceURI",
+          "nodeType",
+          "tagName",
+          "textContent",
+        ];
+
+        const doc = document.implementation.createHTMLDocument();
+        doc.body.innerHTML = `<form>${fieldsHtml(names)}</form>`;
+
+        const form = doc.body.firstChild;
+        hideFormProperties(form);
+
+        const rendered = vnode("html", {attrs: {}}, [
+          vnode("head", {attrs: {}}, []),
+          vnode("body", {attrs: {}}, [formVnode(names.map(fieldVnode))]),
+        ]);
+
+        Vdom.patchVirtualDocument(
+          Vdom.mirror(rendered, doc.documentElement),
+          rendered,
+        );
+
+        assert.equal(doc.body.childNodes.length, 1);
+        assert.strictEqual(doc.body.firstChild, form);
+      });
+    });
+
+    describe("later patches", () => {
+      const names = [
+        "appendChild",
+        "insertBefore",
+        "nextSibling",
+        "parentNode",
+        "removeChild",
+      ];
+
+      const fields = () => names.map(fieldVnode);
+
+      it("add children", () => {
+        const {container, update} = boot(
+          [formVnode(fields())],
+          `<form>${fieldsHtml(names)}</form>`,
+        );
+
+        const form = container.firstChild;
+
+        update([
+          formVnode([
+            vnode("b", {attrs: {}, key: "b"}, []),
+            ...fields(),
+            vnode("i", {attrs: {}, key: "i"}, []),
+          ]),
+        ]);
+
+        assert.equal(
+          container.innerHTML,
+          `<form><b></b>${fieldsHtml(names)}<i></i></form>`,
+        );
+
+        assert.strictEqual(container.firstChild, form);
+      });
+
+      it("move children", () => {
+        const {container, update} = boot(
+          [formVnode(fields())],
+          `<form>${fieldsHtml(names)}</form>`,
+        );
+
+        const nodes = Array.from(container.querySelectorAll("input"));
+
+        update([formVnode(fields().reverse())]);
+
+        assert.deepStrictEqual(
+          Array.from(container.querySelectorAll("input")),
+          nodes.reverse(),
+        );
+      });
+
+      it("remove children", () => {
+        const {container, update} = boot(
+          [formVnode([...fields(), vnode("p", {attrs: {}, key: "p"}, ["a"])])],
+          `<form>${fieldsHtml(names)}<p>a</p></form>`,
+        );
+
+        update([formVnode(fields())]);
+
+        assert.equal(container.innerHTML, `<form>${fieldsHtml(names)}</form>`);
+      });
+
+      it("move a sibling past the form", () => {
+        const form = () => vnode("form", {attrs: {}, key: "form"}, fields());
+        const paragraph = () => vnode("p", {attrs: {}, key: "p"}, []);
+        const formHtml = `<form>${fieldsHtml(names)}</form>`;
+
+        const {container, update} = boot(
+          [paragraph(), form()],
+          `<p></p>${formHtml}`,
+        );
+
+        const formNode = container.lastChild;
+
+        update([form(), paragraph()]);
+
+        assert.equal(container.innerHTML, `${formHtml}<p></p>`);
+        assert.strictEqual(container.firstChild, formNode);
+      });
+
+      it("remove the form", () => {
+        const {container, update} = boot(
+          [formVnode(fields())],
+          `<form>${fieldsHtml(names)}</form>`,
+        );
+
+        update([]);
+
+        assert.equal(container.innerHTML, "");
+      });
+
+      it("move and remove a form with a field named hologramRangeEnd", () => {
+        const form = () =>
+          vnode("form", {attrs: {}, key: "form"}, [
+            fieldVnode("hologramRangeEnd"),
+          ]);
+
+        const paragraph = () => vnode("p", {attrs: {}, key: "p"}, []);
+        const formHtml = '<form><input name="hologramRangeEnd"></form>';
+
+        const {container, update} = boot(
+          [form(), paragraph()],
+          `${formHtml}<p></p>`,
+        );
+
+        update([paragraph(), form()]);
+        assert.equal(container.innerHTML, `<p></p>${formHtml}`);
+
+        update([paragraph()]);
+        assert.equal(container.innerHTML, "<p></p>");
+      });
+    });
+
+    describe("trusted HTML inside a form", () => {
+      const names = [
+        "append",
+        "attributes",
+        "childNodes",
+        "insertBefore",
+        "localName",
+        "namespaceURI",
+        "nodeType",
+        "removeChild",
+      ];
+
+      const rangeHtml = (html) =>
+        `<!--hologram-html-->${html}<!--/hologram-html-->`;
+
+      const formHtml = (html) => `<form>${fieldsHtml(names)}${html}</form>`;
+
+      const form = (...children) =>
+        formVnode([...names.map(fieldVnode), ...children]);
+
+      it("is taken over and rewritten", () => {
+        const {container, update} = boot(
+          [form(Vdom.trustedHtmlVnode("<b>a</b>", null))],
+          formHtml(rangeHtml("<b>a</b>")),
+        );
+
+        assert.equal(container.innerHTML, formHtml(rangeHtml("<b>a</b>")));
+
+        update([form(Vdom.trustedHtmlVnode("<i>b</i>", null))]);
+        assert.equal(container.innerHTML, formHtml(rangeHtml("<i>b</i>")));
+      });
+
+      it("is added and removed", () => {
+        const {container, update} = boot([form()], formHtml(""));
+
+        update([form(Vdom.trustedHtmlVnode("<b>a</b>", null))]);
+        assert.equal(container.innerHTML, formHtml(rangeHtml("<b>a</b>")));
+
+        update([form()]);
+        assert.equal(container.innerHTML, formHtml(""));
+      });
+
+      it("is appended", () => {
+        const formNode = mount(formHtml("")).firstChild;
+        const range = Vdom.domApi.createElement(TRUSTED_HTML_SEL);
+
+        Vdom.domApi.appendChild(formNode, range);
+
+        assert.equal(formNode.outerHTML, formHtml(rangeHtml("")));
+      });
+    });
+
+    describe("trusted HTML holding a form", () => {
+      let innerHtml;
+
+      // The HTML is parsed out of the test's reach, so the forms it holds get their properties
+      // hidden as it's set, the form it's set on included.
+      beforeEach(() => {
+        Vdom.trustedHtmlParseCache.clear();
+
+        innerHtml = Object.getOwnPropertyDescriptor(
+          window.Element.prototype,
+          "innerHTML",
+        );
+
+        Object.defineProperty(window.Element.prototype, "innerHTML", {
+          ...innerHtml,
+          set(html) {
+            innerHtml.set.call(this, html);
+
+            this.querySelectorAll("form").forEach(hideFormProperties);
+
+            if (this instanceof HTMLFormElement) {
+              hideFormProperties(this);
+            }
+          },
+        });
+      });
+
+      afterEach(() => {
+        Object.defineProperty(window.Element.prototype, "innerHTML", innerHtml);
+
+        Vdom.trustedHtmlParseCache.clear();
+      });
+
+      it("is taken over, then rewritten", () => {
+        const warnStub = sinon.stub(console, "warn");
+
+        const names = ["isEqualNode", "nextSibling", "nodeType", "remove"];
+
+        const html = `<form>${fieldsHtml(names)}</form><p>a</p>`;
+
+        try {
+          const {container, update} = boot(
+            [Vdom.trustedHtmlVnode(html, null)],
+            `<!--hologram-html-->${html}<!--/hologram-html-->`,
+          );
+
+          sinon.assert.notCalled(warnStub);
+
+          update([Vdom.trustedHtmlVnode("<b>b</b>", null)]);
+
+          assert.equal(
+            container.innerHTML,
+            "<!--hologram-html--><b>b</b><!--/hologram-html-->",
+          );
+        } finally {
+          warnStub.restore();
+        }
+      });
+
+      it("replaces other trusted HTML", () => {
+        const html = `<form>${fieldsHtml(["cloneNode"])}</form>`;
+
+        const {container, update} = boot(
+          [Vdom.trustedHtmlVnode("<b>a</b>", null)],
+          "<!--hologram-html--><b>a</b><!--/hologram-html-->",
+        );
+
+        update([Vdom.trustedHtmlVnode(html, null)]);
+
+        assert.equal(
+          container.innerHTML,
+          `<!--hologram-html-->${html}<!--/hologram-html-->`,
+        );
+      });
+
+      it("moves and is removed", () => {
+        const html = `<form>${fieldsHtml(["nextSibling"])}</form>`;
+        const range = () => Vdom.trustedHtmlVnode(html, null);
+        const rangeHtml = `<!--hologram-html-->${html}<!--/hologram-html-->`;
+        const paragraph = () => vnode("p", {attrs: {}, key: "p"}, []);
+
+        const {container, update} = boot(
+          [range(), paragraph()],
+          `${rangeHtml}<p></p>`,
+        );
+
+        update([paragraph(), range()]);
+        assert.equal(container.innerHTML, `<p></p>${rangeHtml}`);
+
+        update([paragraph()]);
+        assert.equal(container.innerHTML, "<p></p>");
+      });
+
+      it("is parsed for a form whose fields come from the HTML", () => {
+        const names = [
+          "childNodes",
+          "localName",
+          "namespaceURI",
+          "normalize",
+          "querySelectorAll",
+        ];
+
+        const nodes = Vdom.parseTrustedHtml(
+          `${fieldsHtml(names)}a<script>1</script>b`,
+          document.createElement("form"),
+        );
+
+        assert.deepStrictEqual(
+          nodes.map((node) => node.name ?? node.data),
+          [...names, "ab"],
+        );
+      });
+    });
+
+    describe("domApi", () => {
+      let form;
+
+      beforeEach(() => {
+        form = mount(
+          `<form>${fieldsHtml(["nodeType", "tagName", "textContent"])}</form>`,
+        ).firstChild;
+      });
+
+      it("reads the form's kind and tag name", () => {
+        assert.isTrue(Vdom.domApi.isElement(form));
+        assert.isFalse(Vdom.domApi.isComment(form));
+        assert.isFalse(Vdom.domApi.isDocumentFragment(form));
+        assert.isFalse(Vdom.domApi.isText(form));
+        assert.equal(Vdom.domApi.tagName(form), "FORM");
+      });
+
+      it("reads and sets the form's text", () => {
+        assert.equal(Vdom.domApi.getTextContent(form), "");
+
+        Vdom.domApi.setTextContent(form, "a");
+
+        assert.equal(form.innerHTML, "a");
       });
     });
   });
