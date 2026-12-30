@@ -9650,8 +9650,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     # The runtime names other exceptions too, so a blame/2 that a later Elixir adds to one of them
-    # ships on every page unless it's left out like that of KeyError. The blame/2 of FunctionClauseError
-    # ships as a port, which isn't listed.
+    # ships in the error bundle unless it's left out like that of KeyError. The blame/2 of
+    # FunctionClauseError ships as a port, which isn't listed.
     test "includes the blame/2 of ArithmeticError alone, next to the ported one of FunctionClauseError",
          %{bundle_runtime_mfas: result} do
       assert Enum.filter(result, &match?({_module, :blame, 2}, &1)) == [

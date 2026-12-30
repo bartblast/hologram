@@ -9822,8 +9822,9 @@ defmodule Hologram.CompilerTest do
       # The places that take the type from a variable, which the scan can't check. Before adding one
       # here, make sure that every type it can get is registered.
       assert computed == [
-               # exception(), for the types the port of ErlangError.normalize/2 builds. The runtime always
-               # has their __struct__/0, see @mfas_used_by_client_runtime in Hologram.Compiler.CallGraph.
+               # exception(), for the types the port of ErlangError.normalize/2 builds. The runtime or
+               # the error bundle always has their __struct__/0, see @mfas_used_by_error_bundle in
+               # Hologram.Compiler.CallGraph.
                {"elixir/erlang_error.mjs", "aliasStr"},
                # The entity type of a gate check, whose field names come from the model.
                {"elixir/hologram/auth.mjs", "entityType"},

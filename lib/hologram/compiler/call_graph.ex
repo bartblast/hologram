@@ -426,8 +426,8 @@ defmodule Hologram.Compiler.CallGraph do
   # They can't be discovered from static IR analysis, because the target
   # module is read from data - e.g. Exception.blame/3 dispatches on the module
   # of the exception struct it is given. The two exceptions here are the ones
-  # whose blame/2 the runtime always has: see @exceptions_without_blame_edge for
-  # those it leaves out.
+  # whose blame/2 the error bundle always has: see @exceptions_without_blame_edge
+  # for those it leaves out.
   @edges_used_by_client_runtime [
     error_message_derivation: [
       {{Exception, :blame, 3}, {ArithmeticError, :blame, 2}},
@@ -438,8 +438,8 @@ defmodule Hologram.Compiler.CallGraph do
     ]
   ]
 
-  # The exceptions whose module vertex gets no edge to their blame/2. The runtime names both, so the
-  # edge would add about 31 KB gzipped to it, for every page.
+  # The exceptions whose module vertex gets no edge to their blame/2. The runtime's error code names
+  # both, so the edges would add about 37 KB gzipped to the error bundle, more than doubling it.
   @exceptions_without_blame_edge [KeyError, UndefinedFunctionError]
 
   # The exceptions whose blame/2 gets no chunk. For a missing module, the one of UndefinedFunctionError
@@ -1374,10 +1374,10 @@ defmodule Hologram.Compiler.CallGraph do
   ]
 
   # The edges only a build with pausable execution on needs. The error formatter of :io, which is in
-  # every app's runtime, explains a POSIX error with :erl_posix_msg. Only a device process the app
-  # wrote answers with such an error, and :io.execute_request/3 is what waits for its answer. In other
-  # builds only the pages whose code reaches :erl_posix_msg have it, like the ones that can raise a
-  # file error, through :file.format_error/1.
+  # every app's error bundle, explains a POSIX error with :erl_posix_msg. Only a device process the
+  # app wrote answers with such an error, and :io.execute_request/3 is what waits for its answer. In
+  # other builds only the pages whose code reaches :erl_posix_msg have it, like the ones that can
+  # raise a file error, through :file.format_error/1.
   # TODO: in #2305, move these edges to @erlang_mfa_edges once pausable execution is always on.
   @pausable_execution_edges [
     {{:io, :execute_request, 3}, {:erl_posix_msg, :message, 1}}
@@ -1749,10 +1749,11 @@ defmodule Hologram.Compiler.CallGraph do
     # the pages are listed on (see remove_manually_ported_mfas/1). Such a function runs as
     # hand-written JavaScript on the client, so what its Elixir body calls is not what the client
     # can call, and what the JavaScript calls is among the runtime's entries (see
-    # @mfas_used_by_client_runtime) or @manually_ported_elixir_mfa_edges. Kernel.inspect/2 is one:
-    # its port prints every value itself and dispatches no protocol, so Inspect is no client protocol
-    # on its account. A port that dispatches a protocol names the protocol's function among its
-    # dependencies, which makes the protocol a client protocol.
+    # @mfas_used_by_client_runtime and @mfas_used_by_error_bundle) or
+    # @manually_ported_elixir_mfa_edges. Kernel.inspect/2 is one: its port prints every value itself
+    # and dispatches no protocol, so Inspect is no client protocol on its account. A port that
+    # dispatches a protocol names the protocol's function among its dependencies, which makes the
+    # protocol a client protocol.
     client_protocols =
       Agent.get(
         pid,

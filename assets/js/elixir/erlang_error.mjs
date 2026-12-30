@@ -403,8 +403,8 @@ const normalizeKnown = (reason, stacktrace, frame) => {
   }
 };
 
-// Hand-ported, not compiled: with the functions only it needs, the compiled form would add about
-// 1.8 KB (Brotli) to every page.
+// Hand-ported, not compiled: the compiled form would bring the functions only it needs into the error
+// bundle. They took about 1.8 KB (Brotli) when this code was still in the runtime bundle.
 const Elixir_ErlangError = {
   // TODO: in #2996, when the async transform goes and compiled code pauses at Task.await/1 itself,
   // let a formatter named by an error_info await a task. Until then its details are left out, as
