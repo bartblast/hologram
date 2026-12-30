@@ -10360,6 +10360,48 @@ describe("Erlang", () => {
         );
       });
 
+      it("limits only the first ID word of the node's own references, to 18 bits", () => {
+        const node = [119, 15, ...Buffer.from(ERTS.nodeTable.CLIENT_NODE)];
+
+        const decode = (creationBytes, words) =>
+          binary_to_term(
+            Bitstring.fromBytes([
+              ...[131, 90, 0, words.length, ...node, ...creationBytes],
+              ...words.flat(),
+            ]),
+          );
+
+        const largest = [0, 3, 255, 255];
+        const tooLarge = [0, 4, 0, 0];
+        const allBits = [255, 255, 255, 255];
+
+        assert.deepStrictEqual(
+          decode(clientCreationBytes, [largest, allBits, allBits]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [262143, 4294967295, 4294967295],
+          ),
+        );
+
+        for (const words of [[tooLarge], [tooLarge, allBits, allBits]]) {
+          assertBoxedError(
+            () => decode(clientCreationBytes, words),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        }
+
+        // Another creation means another node.
+        assert.deepStrictEqual(
+          decode([0, 0, 0, 1], [tooLarge]),
+          Type.reference(ERTS.nodeTable.CLIENT_NODE, 1, [262144]),
+        );
+      });
+
       it("gives the original object for the reference of an ETS table", () => {
         const ref = ERTS.etsTables.create({
           heir: null,
@@ -27222,7 +27264,7 @@ describe("Erlang", () => {
 
     it("valid textual representation of reference for local node", () => {
       // prettier-ignore
-      // ~c"#Ref<0.1.2.3>"
+      // ~c"#Ref<0.2.1.3>"
       const list = Type.list([
         Type.integer(35),  // #
         Type.integer(82),  // R
@@ -27231,9 +27273,9 @@ describe("Erlang", () => {
         Type.integer(60),  // <
         Type.integer(48),  // 0
         Type.integer(46),  // .
-        Type.integer(49),  // 1
-        Type.integer(46),  // .
         Type.integer(50),  // 2
+        Type.integer(46),  // .
+        Type.integer(49),  // 1
         Type.integer(46),  // .
         Type.integer(51),  // 3
         Type.integer(62),  // >
@@ -27243,7 +27285,7 @@ describe("Erlang", () => {
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
         ERTS.nodeTable.clientCreation,
-        [3, 2, 1],
+        [3, 1, 2],
       );
 
       assert.deepStrictEqual(result, expected);
@@ -27285,47 +27327,47 @@ describe("Erlang", () => {
 
     it("largest numbers", () => {
       const result = list_to_ref(
-        charlist("#Ref<0.4294967295.4294967295.4294967295>"),
+        charlist("#Ref<0.4294967295.4294901761.262143>"),
       );
 
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
         ERTS.nodeTable.clientCreation,
-        [4294967295, 4294967295, 4294967295],
+        [262143, 4294901761, 4294967295],
       );
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("largest first number after the node", () => {
-      const result = list_to_ref(charlist("#Ref<0.4294967295.2.3>"));
+      const result = list_to_ref(charlist("#Ref<0.4294967295.1.3>"));
 
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
         ERTS.nodeTable.clientCreation,
-        [3, 2, 4294967295],
+        [3, 1, 4294967295],
       );
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("numbers that wrap around at 64 bits", () => {
-      const result = list_to_ref(charlist("#Ref<0.18446744073709551617.2.3>"));
+      const result = list_to_ref(charlist("#Ref<0.18446744073709551618.1.3>"));
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
         ERTS.nodeTable.clientCreation,
-        [3, 2, 1],
+        [3, 1, 2],
       );
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("local incarnation ID that wraps around at 64 bits", () => {
-      const result = list_to_ref(charlist("#Ref<18446744073709551616.1.2.3>"));
+      const result = list_to_ref(charlist("#Ref<18446744073709551616.2.1.3>"));
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
         ERTS.nodeTable.clientCreation,
-        [3, 2, 1],
+        [3, 1, 2],
       );
 
       assert.deepStrictEqual(result, expected);
@@ -27335,7 +27377,7 @@ describe("Erlang", () => {
       const ref = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
         ERTS.nodeTable.clientCreation,
-        [4294967295, 4294967295, 4294967295],
+        [262143, 4294901761, 4294967295],
       );
 
       const result = list_to_ref(Erlang["ref_to_list/1"](ref));
@@ -27344,11 +27386,11 @@ describe("Erlang", () => {
     });
 
     it("71 characters", () => {
-      const result = list_to_ref(charlist(`#Ref<0.1.2.${"0".repeat(58)}3>`));
+      const result = list_to_ref(charlist(`#Ref<0.2.1.${"0".repeat(58)}3>`));
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
         ERTS.nodeTable.clientCreation,
-        [3, 2, 1],
+        [3, 1, 2],
       );
 
       assert.deepStrictEqual(result, expected);
@@ -27356,7 +27398,7 @@ describe("Erlang", () => {
 
     it("too large first number after the node", () => {
       assertBoxedError(
-        () => list_to_ref(charlist("#Ref<0.4294967296.2.3>")),
+        () => list_to_ref(charlist("#Ref<0.4294967296.1.3>")),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a textual representation of a reference"),
       );
@@ -27372,15 +27414,51 @@ describe("Erlang", () => {
 
     it("too large third number after the node", () => {
       assertBoxedError(
-        () => list_to_ref(charlist("#Ref<0.1.2.4294967296>")),
+        () => list_to_ref(charlist("#Ref<0.2.1.4294967296>")),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a textual representation of a reference"),
       );
     });
 
+    it("own reference with a last number over 18 bits", () => {
+      for (const text of [
+        "#Ref<0.2.1.262144>",
+        "#Ref<0.2.1.4294967295>",
+        "#Ref<0.11.10.9.0.262144>",
+      ]) {
+        assertBoxedError(
+          () => list_to_ref(charlist(text)),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "not a textual representation of a reference",
+          ),
+        );
+      }
+    });
+
+    it("own reference with a scheduler ID over the scheduler count", () => {
+      // The low 16 bits of the number before the last one, which are 2, 65535, 2 and 2 here
+      for (const text of [
+        "#Ref<0.1.2.3>",
+        "#Ref<0.1.4294967295.3>",
+        "#Ref<0.1.4294901762.3>",
+        "#Ref<0.11.10.9.2.7>",
+      ]) {
+        assertBoxedError(
+          () => list_to_ref(charlist(text)),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "not a textual representation of a reference",
+          ),
+        );
+      }
+    });
+
     it("over 71 characters", () => {
       assertBoxedError(
-        () => list_to_ref(charlist(`#Ref<0.1.2.${"0".repeat(59)}3>`)),
+        () => list_to_ref(charlist(`#Ref<0.2.1.${"0".repeat(59)}3>`)),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a textual representation of a reference"),
       );
@@ -41692,6 +41770,20 @@ describe("Erlang", () => {
       const result = system_info(Type.atom("context_reductions"));
 
       assert.deepEqual(result, Type.integer(4000));
+    });
+
+    it("returns the creation of the client's own identifiers", () => {
+      const result = system_info(Type.atom("creation"));
+
+      assert.deepStrictEqual(
+        result,
+        Type.integer(ERTS.nodeTable.clientCreation),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.integer(Erlang["make_ref/0"]().creation),
+      );
     });
 
     it("returns that the build isn't a debug one", () => {

@@ -5355,6 +5355,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "limits only the first ID word of the node's own references, to 18 bits" do
+      ref = build_ref(:nonode@nohost, 0, [262_143, 4_294_967_295, 4_294_967_295])
+
+      assert :erlang.ref_to_list(ref) == ~c"#Ref<0.4294967295.4294967295.262143>"
+
+      # NEWER_REFERENCE_EXT (90), Creation=0
+      for binary <- [
+            <<131, 90, 1::16, 119, 13, "nonode@nohost", 0::32, 262_144::32>>,
+            <<131, 90, 3::16, 119, 13, "nonode@nohost", 0::32, 262_144::32, 4_294_967_295::32,
+              4_294_967_295::32>>
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary]}
+      end
+
+      # Another creation means another node.
+      other_ref = build_ref(:nonode@nohost, 1, [262_144])
+
+      assert to_string(:erlang.ref_to_list(other_ref)) =~ ~r/^#Ref<\d+\.262144>$/
+    end
+
     test "decodes a first ID word over 18 bits in NEWER_REFERENCE_EXT" do
       binary = <<131, 90, 1::16, 119, 1, ?n, 1::32, 262_144::32>>
       ref = :erlang.binary_to_term(binary)
@@ -14920,42 +14942,50 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "list_to_ref/1" do
     test "valid textual representation of reference for local node" do
-      assert :erlang.list_to_ref(~c"#Ref<0.1.2.3>") == ref("0.1.2.3")
+      assert :erlang.list_to_ref(~c"#Ref<0.2.1.3>") == ref("0.2.1.3")
     end
 
     # Not testable in a practical way
     # test "valid textual representation of reference for remote node"
 
-    # Client-only: the BEAM has lower limits for the last two numbers of its own references
-    # test "largest numbers"
+    test "largest numbers" do
+      ref = :erlang.list_to_ref(~c"#Ref<0.4294967295.4294901761.262143>")
+
+      assert :erlang.ref_to_list(ref) == ~c"#Ref<0.4294967295.4294901761.262143>"
+    end
 
     test "largest first number after the node" do
-      ref = :erlang.list_to_ref(~c"#Ref<0.4294967295.2.3>")
+      ref = :erlang.list_to_ref(~c"#Ref<0.4294967295.1.3>")
 
-      assert :erlang.ref_to_list(ref) == ~c"#Ref<0.4294967295.2.3>"
+      assert :erlang.ref_to_list(ref) == ~c"#Ref<0.4294967295.1.3>"
     end
 
     test "numbers that wrap around at 64 bits" do
-      assert :erlang.list_to_ref(~c"#Ref<0.18446744073709551617.2.3>") == ref("0.1.2.3")
+      assert :erlang.list_to_ref(~c"#Ref<0.18446744073709551618.1.3>") == ref("0.2.1.3")
     end
 
     test "local incarnation ID that wraps around at 64 bits" do
-      assert :erlang.list_to_ref(~c"#Ref<18446744073709551616.1.2.3>") == ref("0.1.2.3")
+      assert :erlang.list_to_ref(~c"#Ref<18446744073709551616.2.1.3>") == ref("0.2.1.3")
     end
 
-    # Client-only: the BEAM has lower limits for the last two numbers of its own references
-    # test "reads back what ref_to_list/1 writes for a reference with the largest numbers"
+    test "reads back what ref_to_list/1 writes for a reference with the largest numbers" do
+      ref = build_ref(:nonode@nohost, 0, [262_143, 4_294_901_761, 4_294_967_295])
+
+      text = :erlang.ref_to_list(ref)
+
+      assert :erlang.list_to_ref(text) == ref
+    end
 
     test "71 characters" do
       zeros = String.duplicate("0", 58)
 
-      assert :erlang.list_to_ref(~c"#Ref<0.1.2.#{zeros}3>") == ref("0.1.2.3")
+      assert :erlang.list_to_ref(~c"#Ref<0.2.1.#{zeros}3>") == ref("0.2.1.3")
     end
 
     test "too large first number after the node" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a reference"),
-                   {:erlang, :list_to_ref, [~c"#Ref<0.4294967296.2.3>"]}
+                   {:erlang, :list_to_ref, [~c"#Ref<0.4294967296.1.3>"]}
     end
 
     test "too large second number after the node" do
@@ -14967,7 +14997,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "too large third number after the node" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a reference"),
-                   {:erlang, :list_to_ref, [~c"#Ref<0.1.2.4294967296>"]}
+                   {:erlang, :list_to_ref, [~c"#Ref<0.2.1.4294967296>"]}
+    end
+
+    test "own reference with a last number over 18 bits" do
+      for text <- [
+            ~c"#Ref<0.2.1.262144>",
+            ~c"#Ref<0.2.1.4294967295>",
+            ~c"#Ref<0.11.10.9.0.262144>"
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a textual representation of a reference"),
+                     {:erlang, :list_to_ref, [text]}
+      end
+    end
+
+    # The JS test uses the client's scheduler count, which is 1.
+    test "own reference with a scheduler ID over the scheduler count" do
+      scheduler_id = :erlang.system_info(:schedulers) + 1
+
+      # The scheduler ID is the low 16 bits of the number before the last one.
+      for text <- [
+            ~c"#Ref<0.1.#{scheduler_id}.3>",
+            ~c"#Ref<0.1.4294967295.3>",
+            ~c"#Ref<0.1.#{0xFFFF0000 + scheduler_id}.3>",
+            ~c"#Ref<0.11.10.9.#{scheduler_id}.7>"
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a textual representation of a reference"),
+                     {:erlang, :list_to_ref, [text]}
+      end
     end
 
     test "over 71 characters" do
@@ -14975,7 +15034,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a reference"),
-                   {:erlang, :list_to_ref, [~c"#Ref<0.1.2.#{zeros}3>"]}
+                   {:erlang, :list_to_ref, [~c"#Ref<0.2.1.#{zeros}3>"]}
     end
 
     # Not testable in a practical way
@@ -23219,6 +23278,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "returns the context reductions" do
       assert :erlang.system_info(:context_reductions) == 4000
+    end
+
+    # Note: JS test is named "returns the creation of the client's own identifiers"
+    # The BEAM gives 0 while it has no distribution, and the client a creation of its page load.
+    test "returns the creation" do
+      result = :erlang.system_info(:creation)
+
+      assert is_integer(result)
+      assert result >= 0
     end
 
     test "returns the endian" do

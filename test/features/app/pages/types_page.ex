@@ -175,7 +175,7 @@ defmodule HologramFeatureTests.TypesPage do
   end
 
   def action(:"reference (client origin)", _params, component) do
-    term = ref("0.1.2.3")
+    term = ref("0.2.1.3")
     put_command(component, :echo, term: term)
   end
 

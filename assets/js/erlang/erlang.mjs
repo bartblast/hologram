@@ -5071,6 +5071,11 @@ const Erlang = {
 
       creation = nodeCreation(nodeResult, creation);
 
+      const isOwn = ERTS.nodeTable.isLocal(nodeResult.name, creation);
+
+      // OTP limits the first ID word of the node's own references to 18 bits in every format.
+      if (isOwn && idWords[0] > 0x3ffff) raiseInvalid();
+
       // OTP gives the node's own references 3 ID words: zeros fill up a shorter
       // one, and the words past the third are dropped.
       const ownIdWords = [0, 1, 2].map((i) => idWords[i] ?? 0);
@@ -5079,9 +5084,7 @@ const Erlang = {
         term: ERTS.copiedReference(
           nodeResult.name,
           creation,
-          ERTS.nodeTable.isLocal(nodeResult.name, creation)
-            ? ownIdWords
-            : idWords,
+          isOwn ? ownIdWords : idWords,
         ),
         newOffset: currentOffset,
       };
@@ -5113,8 +5116,9 @@ const Erlang = {
     // NEW_PORT_EXT creation == 0 is "reserved"). Empirically OTP does not
     // validate any of these - it accepts the full 32-bit / 64-bit values as
     // written and accepts creation == 0 - so we deliberately do not validate
-    // either. What OTP does validate is the 2-bit creation of the old formats and
-    // the size of the node's own ids, see below.
+    // either. What OTP does validate is the 2-bit creation of the old formats, the
+    // first ID word of a reference, see above, and the size of the node's own ids,
+    // see below.
 
     // OTP limits the ID of the node's own PIDs to 28 bits
     const isValidPidId = (node, id, creation) =>
@@ -7776,9 +7780,6 @@ const Erlang = {
       .split(".")
       .map((digits) => Number(BigInt.asUintN(64, BigInt(digits))));
 
-    // For its own references the BEAM also limits the last number to 18 bits, and the low 16 bits
-    // of the one before it to its scheduler count. The browser's own references use all 32 bits of
-    // both, so those limits would refuse the text ref_to_list/1 gives for them.
     if (numbers.some((number) => number > 0xffffffff)) {
       raiseBadarg();
     }
@@ -7800,6 +7801,12 @@ const Erlang = {
     // first 3 of them when there's no such alias. The client's aliases have 3 words, like its other
     // references.
     if (isOwn && idWords.length !== 3 && idWords.length !== 5) {
+      raiseBadarg();
+    }
+
+    // The BEAM limits the first ID word of its own references to 18 bits, and the low 16 bits of the
+    // second one, a scheduler ID, to its scheduler count, which is 1 on the client.
+    if (isOwn && (idWords[0] > 0x3ffff || (idWords[1] & 0xffff) > 1)) {
       raiseBadarg();
     }
 
@@ -9830,6 +9837,11 @@ const Erlang = {
         // The BEAM's fixed budget of reductions per scheduled run
         case "context_reductions":
           return Type.integer(4000);
+
+        // The creation the client's own PIDs, ports and references carry. A BEAM without
+        // distribution gives 0, which is the one its own identifiers carry.
+        case "creation":
+          return Type.integer(ERTS.nodeTable.clientCreation);
 
         case "debug_compiled":
           return Type.boolean(false);
