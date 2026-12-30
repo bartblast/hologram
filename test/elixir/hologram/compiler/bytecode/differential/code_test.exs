@@ -203,6 +203,23 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
            ] == Enum.map(results, fn {{:ok, {value, _binding}}, ""} -> value end)
   end
 
+  test "code that receives messages", context do
+    codes = [
+      "send(self(), :hi); receive do :hi -> 1 end",
+      "send(self(), {:n, 5}); receive do {:n, n} when n > 3 -> n end",
+      "send(self(), :a); send(self(), :b); " <>
+        "{receive do :b -> 1 end, receive do x -> x end}",
+      "send(self(), :hi); receive do :hi -> 1 after 1000 -> 2 end",
+      "send(self(), :a); send(self(), :b); " <>
+        "{receive do :b -> 1 after 1000 -> 2 end, receive do x -> x after 1000 -> 2 end}"
+    ]
+
+    results = assert_evaluates_like_beam(Enum.map(codes, &{:string, [&1]}), context)
+
+    assert Enum.map(results, fn {{:ok, {value, _binding}}, ""} -> value end) ==
+             [1, 5, {1, :a}, 1, {1, :a}]
+  end
+
   test "code with errors and warnings", context do
     calls = [
       string: ["x + 1"],

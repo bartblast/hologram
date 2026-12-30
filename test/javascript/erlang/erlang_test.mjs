@@ -13276,6 +13276,60 @@ describe("Erlang", () => {
     });
   });
 
+  describe("bump_reductions/1", () => {
+    const bump_reductions = Erlang["bump_reductions/1"];
+
+    it("zero", () => {
+      assertBoxedTrue(bump_reductions(Type.integer(0)));
+    });
+
+    it("positive integer", () => {
+      assertBoxedTrue(bump_reductions(Type.integer(134_217_727)));
+    });
+
+    it("largest allowed integer", () => {
+      assertBoxedTrue(bump_reductions(Type.integer(2n ** 59n - 1n)));
+    });
+
+    it("integer that is too large", () => {
+      assertBoxedError(
+        () => bump_reductions(Type.integer(2n ** 59n)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("negative integer", () => {
+      assertBoxedError(
+        () => bump_reductions(Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("not integer", () => {
+      assertBoxedError(
+        () => bump_reductions(Type.float(1.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        bump_reductions(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("bump_reductions", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
   describe("bxor/2", () => {
     const testedFun = Erlang["bxor/2"];
 

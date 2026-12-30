@@ -317,9 +317,10 @@ function deliver(process, message, isPriority = false) {
     process.mailbox.splice(process.mailboxHead + offset, 0, message);
     ++process.priorityCount;
 
-    // A receive that is past the message's place has to look at it too. This is safe because only match
-    // and guard code runs while a receive looks at a message, and it can't send. It would be wrong for
-    // prim_eval:'receive'/2, which calls a fun then, and can't run without erlang:bump_reductions/1.
+    // A receive that is past the message's place has to look at it too. Match and guard code can't
+    // send, so a compiled receive is never in the middle of looking at a message here. The one of
+    // prim_eval:'receive'/2 can be, since it calls a fun to match. It then skips the priority message,
+    // or removes it in place of the one that matched, and the BEAM does the same.
     process.receiveIndex = Math.min(process.receiveIndex, offset);
   } else {
     process.mailbox.push(message);
