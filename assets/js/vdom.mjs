@@ -2,13 +2,12 @@
 "use strict";
 
 import App from "./app.mjs";
+import Dom from "./dom.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import TrustedTypes from "./trusted_types.mjs";
 
 // Imported file by file, since build/index.js brings in modules/style.js, which reads window when it
 // loads, and a web worker has none.
-import {attributesModule} from "./vendor/snabbdom/build/modules/attributes.js";
-import {eventListenersModule} from "./vendor/snabbdom/build/modules/eventlisteners.js";
 import {h} from "./vendor/snabbdom/build/h.js";
 import {htmlDomApi} from "./vendor/snabbdom/build/htmldomapi.js";
 import {init} from "./vendor/snabbdom/build/init.js";
@@ -46,6 +45,11 @@ const NAMESPACE_URIS = {
 // names the render has (see Vdom.#mirroredAttrs).
 const SHARED_ELEMENT_NAMES = new Set(["body", "head", "html"]);
 
+// The namespace URIs of the attributes set with a namespace.
+const XLINK_NAMESPACE_URI = "http://www.w3.org/1999/xlink";
+const XML_NAMESPACE_URI = "http://www.w3.org/XML/1998/namespace";
+const XMLNS_NAMESPACE_URI = "http://www.w3.org/2000/xmlns/";
+
 // How many parses of trusted HTML Vdom.trustedHtmlParseCache keeps.
 const TRUSTED_HTML_PARSE_CACHE_SIZE = 32;
 
@@ -55,17 +59,23 @@ const TRUSTED_HTML_PARSE_CACHE_SIZE = 32;
 // start comment do the same to the whole range, and the next sibling of a range is the node after
 // its end. Snabbdom's own fragments can't stand in for this: a DocumentFragment is empty once it
 // has been inserted, so moving one moves nothing.
-const isTrustedHtmlRangeStart = (node) => node?.hologramRangeEnd !== undefined;
+//
+// Only a comment counts, since a form with a field named hologramRangeEnd has the property too.
+const isTrustedHtmlRangeStart = (node) =>
+  node?.hologramRangeEnd !== undefined &&
+  Dom.wrap(node).nodeType === Node.COMMENT_NODE;
 
 // The node after the given one in a range, which the range's end must follow.
 const nextTrustedHtmlRangeNode = (node) => {
-  if (node.nextSibling === null) {
+  const nextSibling = Dom.wrap(node).nextSibling;
+
+  if (nextSibling === null) {
     throw new HologramRuntimeError(
       "a trusted HTML range lost the comment it ends with, so something outside Hologram changed the page",
     );
   }
 
-  return node.nextSibling;
+  return nextSibling;
 };
 
 const trustedHtmlRangeNodes = (start) => {
@@ -90,14 +100,19 @@ const createTrustedHtmlRange = () => {
   return start;
 };
 
+// Snabbdom's own functions read a node's properties directly, which a form's fields can hide, so
+// each one that takes a node is replaced (see Dom.wrap). They also handle document fragments, which
+// the diff never works with. Snabbdom passes a vnode to isElement and isDocumentFragment too.
 const domApi = {
   ...htmlDomApi,
 
   appendChild: (parentNode, child) => {
+    const parent = Dom.wrap(parentNode);
+
     if (isTrustedHtmlRangeStart(child)) {
-      parentNode.append(...trustedHtmlRangeNodes(child));
+      parent.append(...trustedHtmlRangeNodes(child));
     } else {
-      htmlDomApi.appendChild(parentNode, child);
+      parent.appendChild(child);
     }
   },
 
@@ -111,37 +126,60 @@ const domApi = {
       ? createTrustedHtmlRange()
       : htmlDomApi.createElementNS(namespaceURI, qualifiedName, options),
 
+  getTextContent: (node) => Dom.wrap(node).textContent,
+
   insertBefore: (parentNode, newNode, referenceNode) => {
+    const parent = Dom.wrap(parentNode);
+
     if (isTrustedHtmlRangeStart(newNode)) {
       for (const node of trustedHtmlRangeNodes(newNode)) {
-        parentNode.insertBefore(node, referenceNode);
+        parent.insertBefore(node, referenceNode);
       }
     } else {
-      htmlDomApi.insertBefore(parentNode, newNode, referenceNode);
+      parent.insertBefore(newNode, referenceNode);
     }
   },
+
+  isComment: (node) => Dom.wrap(node).nodeType === Node.COMMENT_NODE,
+
+  isDocumentFragment: (node) =>
+    Dom.wrap(node).nodeType === Node.DOCUMENT_FRAGMENT_NODE,
+
+  isElement: (node) => Dom.wrap(node).nodeType === Node.ELEMENT_NODE,
+
+  isText: (node) => Dom.wrap(node).nodeType === Node.TEXT_NODE,
 
   nextSibling: (node) =>
     isTrustedHtmlRangeStart(node)
       ? node.hologramRangeEnd.nextSibling
-      : htmlDomApi.nextSibling(node),
+      : Dom.wrap(node).nextSibling,
 
-  removeChild: (node, child) => {
+  parentNode: (node) => Dom.wrap(node).parentNode,
+
+  removeChild: (parentNode, child) => {
+    const parent = Dom.wrap(parentNode);
+
     if (isTrustedHtmlRangeStart(child)) {
       for (const rangeNode of trustedHtmlRangeNodes(child)) {
-        node.removeChild(rangeNode);
+        parent.removeChild(rangeNode);
       }
     } else {
-      htmlDomApi.removeChild(node, child);
+      parent.removeChild(child);
     }
   },
+
+  setTextContent: (node, text) => {
+    Dom.wrap(node).textContent = text;
+  },
+
+  tagName: (element) => Dom.wrap(element).tagName,
 };
 
 const removeTrustedHtmlRangeContent = (start) => {
   const end = start.hologramRangeEnd;
 
   while (start.nextSibling !== end) {
-    nextTrustedHtmlRangeNode(start).remove();
+    Dom.wrap(nextTrustedHtmlRangeNode(start)).remove();
   }
 };
 
@@ -177,6 +215,136 @@ const trustedHtmlModule = {
   },
 };
 
+// The namespace URI an attribute is set with, or null for one set without a namespace. A name is told
+// apart by its first letters and the place of its colon, as snabbdom does it.
+const attrNamespaceURI = (name) => {
+  if (name[0] !== "x") {
+    return null;
+  }
+
+  if (name[3] === ":") {
+    return XML_NAMESPACE_URI;
+  }
+
+  if (name[5] === ":") {
+    return name[1] === "m" ? XMLNS_NAMESPACE_URI : XLINK_NAMESPACE_URI;
+  }
+
+  return null;
+};
+
+const updateAttrs = (oldVnode, vnode) => {
+  const oldAttrs = oldVnode.data.attrs ?? {};
+  const attrs = vnode.data.attrs ?? {};
+
+  if (oldAttrs === attrs) {
+    return;
+  }
+
+  const element = Dom.wrap(vnode.elm);
+
+  for (const name in attrs) {
+    const value = attrs[name];
+
+    if (value === oldAttrs[name]) {
+      continue;
+    }
+
+    if (value === true) {
+      element.setAttribute(name, "");
+    } else if (value === false) {
+      element.removeAttribute(name);
+    } else {
+      const namespaceURI = attrNamespaceURI(name);
+
+      if (namespaceURI === null) {
+        element.setAttribute(name, value);
+      } else {
+        element.setAttributeNS(namespaceURI, name, value);
+      }
+    }
+  }
+
+  for (const name in oldAttrs) {
+    if (!(name in attrs)) {
+      element.removeAttribute(name);
+    }
+  }
+};
+
+// Does what snabbdom's own attributes module does, which calls the element's methods directly, so a
+// form's fields can hide them (see Dom.wrap).
+const attributesModule = {
+  create: updateAttrs,
+  update: updateAttrs,
+};
+
+const invokeEventHandler = (handler, vnode, event) => {
+  if (typeof handler === "function") {
+    handler.call(vnode, event, vnode);
+  } else if (typeof handler === "object") {
+    for (const nestedHandler of handler) {
+      invokeEventHandler(nestedHandler, vnode, event);
+    }
+  }
+};
+
+// An element has one listener for all its events, which runs the handlers of the vnode it holds. The
+// diff hands it the next vnode, so a handler that changes needs no change to the DOM.
+const createEventListener = () => {
+  const listener = (event) => {
+    const handler = listener.vnode.data.on?.[event.type];
+
+    if (handler) {
+      invokeEventHandler(handler, listener.vnode, event);
+    }
+  };
+
+  return listener;
+};
+
+// Snabbdom calls the destroy hook with the old vnode only.
+const updateEventListeners = (oldVnode, vnode) => {
+  const oldOn = oldVnode.data.on;
+  const on = vnode?.data.on;
+
+  if (oldOn === on) {
+    return;
+  }
+
+  if (oldOn && oldVnode.listener) {
+    const oldElement = Dom.wrap(oldVnode.elm);
+
+    for (const name in oldOn) {
+      if (!on?.[name]) {
+        oldElement.removeEventListener(name, oldVnode.listener, false);
+      }
+    }
+  }
+
+  if (on) {
+    const element = Dom.wrap(vnode.elm);
+    const listener = oldVnode.listener ?? createEventListener();
+
+    vnode.listener = listener;
+    listener.vnode = vnode;
+
+    for (const name in on) {
+      if (!oldOn?.[name]) {
+        element.addEventListener(name, listener, false);
+      }
+    }
+  }
+};
+
+// Does what snabbdom's own event listeners module does, which calls the element's methods directly,
+// so a form's fields can hide them (see Dom.wrap).
+const eventListenersModule = {
+  create: updateEventListeners,
+  destroy: updateEventListeners,
+  update: updateEventListeners,
+};
+
 // The elements HTML gives a nonce attribute to.
 const NONCED_ELEMENTS = new Set(["link", "script", "style"]);
 
@@ -188,7 +356,10 @@ const NONCED_ELEMENTS = new Set(["link", "script", "style"]);
 // that hiding.
 const cspNonceModule = {
   create: (_emptyVnode, vnode) => {
-    if (App.cspNonce !== null && NONCED_ELEMENTS.has(vnode.elm.localName)) {
+    if (
+      App.cspNonce !== null &&
+      NONCED_ELEMENTS.has(Dom.wrap(vnode.elm).localName)
+    ) {
       vnode.elm.nonce = App.cspNonce;
     }
   },
@@ -232,7 +403,8 @@ const patch = init(patchModules, domApi);
 const warnedDuplicateKeys = new Set();
 
 export default class Vdom {
-  // The DOM API the diff runs with: snabbdom's own, with trusted HTML ranges handled as units.
+  // The DOM API the diff runs with: snabbdom's own, with trusted HTML ranges handled as units and
+  // forms read past their fields.
   static domApi = domApi;
 
   // The modules the diff runs with: attributes, the nonce on created elements, event listeners, a
@@ -259,7 +431,9 @@ export default class Vdom {
   // Returns the nodes parseTrustedHtml() returns for the given trusted HTML on the given parent,
   // without copying them: they're shared with the cache and must not be changed or put in a
   // document.
-  static #parsedTrustedHtmlForParent(html, parent) {
+  static #parsedTrustedHtmlForParent(html, parentNode) {
+    const parent = Dom.wrap(parentNode);
+
     if (parent?.nodeType !== Node.ELEMENT_NODE) {
       return $.#parsedTrustedHtml(html, NAMESPACE_URIS.html, "div", false);
     }
@@ -481,14 +655,16 @@ export default class Vdom {
   // merges the text a removed node separated, as the server's serialized output does. A template's
   // shadowroot* attributes go too: the browser's parser would attach a shadow root to the parent
   // of one it reads on a page, which innerHTML never does.
-  static #dropFromTrustedHtml(root) {
+  static #dropFromTrustedHtml(rootNode) {
+    const root = Dom.wrap(rootNode);
+
     for (const element of root.querySelectorAll(
       TRUSTED_HTML_DROPPED_ELEMENTS,
     )) {
       element.remove();
     }
 
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_COMMENT);
+    const walker = document.createTreeWalker(rootNode, NodeFilter.SHOW_COMMENT);
     const markers = [];
 
     while (walker.nextNode()) {
@@ -522,7 +698,7 @@ export default class Vdom {
   }
 
   static #cloneNodes(nodes) {
-    return nodes.map((node) => node.cloneNode(true));
+    return nodes.map((node) => Dom.wrap(node).cloneNode(true));
   }
 
   // The parsed nodes of the given trusted HTML on a parent of the given namespace and name, taken
@@ -576,14 +752,14 @@ export default class Vdom {
     const root = $.#isHtmlTemplate(context) ? context.content : context;
     $.#dropFromTrustedHtml(root);
 
-    return Array.from(root.childNodes);
+    return Array.from(Dom.wrap(root).childNodes);
   }
 
   // An element's attributes in the vdom convention: a valueless attribute reads as true.
   static #domNodeAttrs(domNode) {
     const attrs = {};
 
-    for (const attr of domNode.attributes) {
+    for (const attr of Dom.wrap(domNode).attributes) {
       // The rendered side carries no nonce attribute: the server stamps it at print time and the
       // diff sets the property on creation. Mirroring it would have the boot patch remove it, and
       // removing the attribute resets the element's nonce.
@@ -599,7 +775,9 @@ export default class Vdom {
 
   // Whether the element is an HTML template element, whose content is a fragment of its own rather
   // than its children. An SVG or MathML element named template is an ordinary element.
-  static #isHtmlTemplate(element) {
+  static #isHtmlTemplate(domNode) {
+    const element = Dom.wrap(domNode);
+
     return (
       element.localName === "template" &&
       element.namespaceURI === NAMESPACE_URIS.html
@@ -682,6 +860,8 @@ export default class Vdom {
 
   // The old-side vnode for one rendered vnode paired with the DOM node it corresponds to.
   static #mirrorNode(renderedVnode, domNode) {
+    const wrappedNode = Dom.wrap(domNode);
+
     // Text is adopted whatever it says: the patch rewrites text in place, which keeps the node,
     // so differing content is not a reason to rebuild.
     if (renderedVnode.sel === undefined) {
@@ -689,7 +869,7 @@ export default class Vdom {
         undefined,
         undefined,
         undefined,
-        domNode.textContent,
+        wrappedNode.textContent,
         domNode,
       );
     }
@@ -697,7 +877,7 @@ export default class Vdom {
     if (renderedVnode.sel === "!") {
       const data = renderedVnode.key ? {key: renderedVnode.key} : {};
 
-      return rawVnode("!", data, undefined, domNode.textContent, domNode);
+      return rawVnode("!", data, undefined, wrappedNode.textContent, domNode);
     }
 
     // Attributes are read from the DOM, not copied from the rendered side, so the patch sees what
@@ -708,16 +888,16 @@ export default class Vdom {
       data.key = renderedVnode.key;
     }
 
-    if (domNode.localName === "script") {
+    if (wrappedNode.localName === "script") {
       return $.#scriptVnodeOfDomNode(renderedVnode.sel, data, domNode);
     }
 
     const renderedChildren = renderedVnode.children ?? [];
 
     const {claims, domNodes} =
-      domNode.localName === "head" || domNode.localName === "body"
+      wrappedNode.localName === "head" || wrappedNode.localName === "body"
         ? $.#claimChildNodes(renderedChildren, domNode)
-        : {claims: null, domNodes: domNode.childNodes};
+        : {claims: null, domNodes: wrappedNode.childNodes};
 
     const cursor = {index: 0};
 
@@ -763,7 +943,9 @@ export default class Vdom {
 
     return (
       parsedNodes.length === content.length &&
-      parsedNodes.every((node, index) => node.isEqualNode(content[index]))
+      parsedNodes.every((node, index) =>
+        Dom.wrap(node).isEqualNode(content[index]),
+      )
     );
   }
 
@@ -828,7 +1010,7 @@ export default class Vdom {
   static #mirroredAttrs(renderedVnode, domNode) {
     const domAttrs = $.#domNodeAttrs(domNode);
 
-    if (!SHARED_ELEMENT_NAMES.has(domNode.localName)) {
+    if (!SHARED_ELEMENT_NAMES.has(Dom.wrap(domNode).localName)) {
       return domAttrs;
     }
 
@@ -858,21 +1040,23 @@ export default class Vdom {
   // the parser corrects the markup's spelling to that. So the two sides can disagree on case
   // alone, and case is the only thing being ignored: no two elements differ by it.
   static #correspondsTo(renderedVnode, domNode) {
+    const wrappedNode = Dom.wrap(domNode);
+
     // A range is found by the comment it starts with. Content can't carry one, since both sides
     // remove comments with a range marker's text from it, so the comment is always a range's start,
     // and an element-like look ahead for it is safe - though not always this range's start, when
     // something outside Hologram removed the comment this one starts with.
     if (renderedVnode.sel === TRUSTED_HTML_SEL) {
       return (
-        domNode.nodeType === Node.COMMENT_NODE &&
-        domNode.data === TRUSTED_HTML_RANGE_START
+        wrappedNode.nodeType === Node.COMMENT_NODE &&
+        wrappedNode.data === TRUSTED_HTML_RANGE_START
       );
     }
 
     if (renderedVnode.sel === undefined) {
       return (
         !Array.isArray(renderedVnode.children) &&
-        domNode.nodeType === Node.TEXT_NODE
+        wrappedNode.nodeType === Node.TEXT_NODE
       );
     }
 
@@ -880,15 +1064,15 @@ export default class Vdom {
     // comments, so a comment with it is a range's and not one to take.
     if (renderedVnode.sel === "!") {
       return (
-        domNode.nodeType === Node.COMMENT_NODE &&
-        domNode.data !== TRUSTED_HTML_RANGE_START &&
-        domNode.data !== TRUSTED_HTML_RANGE_END
+        wrappedNode.nodeType === Node.COMMENT_NODE &&
+        wrappedNode.data !== TRUSTED_HTML_RANGE_START &&
+        wrappedNode.data !== TRUSTED_HTML_RANGE_END
       );
     }
 
     if (
-      domNode.nodeType !== Node.ELEMENT_NODE ||
-      domNode.tagName.toLowerCase() !== renderedVnode.sel.toLowerCase()
+      wrappedNode.nodeType !== Node.ELEMENT_NODE ||
+      wrappedNode.tagName.toLowerCase() !== renderedVnode.sel.toLowerCase()
     ) {
       return false;
     }
@@ -961,7 +1145,10 @@ export default class Vdom {
 
       const node = domChildren[index];
 
-      if (node.nodeType === Node.ELEMENT_NODE && !inRangeIndexes.has(index)) {
+      if (
+        Dom.wrap(node).nodeType === Node.ELEMENT_NODE &&
+        !inRangeIndexes.has(index)
+      ) {
         segments[segmentIndex].domElements.push(node);
       }
     }
@@ -983,7 +1170,7 @@ export default class Vdom {
 
     const domNodes = domChildren.filter(
       (node, index) =>
-        node.nodeType !== Node.ELEMENT_NODE ||
+        Dom.wrap(node).nodeType !== Node.ELEMENT_NODE ||
         claimants.has(node) ||
         inRangeIndexes.has(index),
     );
@@ -1447,15 +1634,16 @@ export default class Vdom {
   // compared with (see #pairScore). Its comparable attributes leave out only what no element
   // compares, since the attributes an exact match skips depend on the rendered element.
   static #domPairInfo(domNode) {
+    const wrappedNode = Dom.wrap(domNode);
     const attrs = $.#domNodeAttrs(domNode);
     const comparableAttrs = $.#comparableAttrs(attrs, {});
     const resourceKey = $.#resourceKey(domNode, attrs);
-    const namespace = domNode.namespaceURI;
-    const tagName = domNode.tagName.toLowerCase();
+    const namespace = wrappedNode.namespaceURI;
+    const tagName = wrappedNode.tagName.toLowerCase();
 
     const exactPairKeys = [
       tagName === "style"
-        ? $.#exactPairStyleKey(namespace, domNode.textContent)
+        ? $.#exactPairStyleKey(namespace, wrappedNode.textContent)
         : $.#exactPairAttrsKey(namespace, tagName, comparableAttrs),
     ];
 
@@ -1468,13 +1656,13 @@ export default class Vdom {
     return {
       comparableAttrs,
       exactPairKeys,
-      localName: domNode.localName,
+      localName: wrappedNode.localName,
       namespace,
       node: domNode,
       resourceKey,
       src: attrs.src,
       tagName,
-      textContent: domNode.textContent,
+      textContent: wrappedNode.textContent,
     };
   }
 
@@ -1674,7 +1862,7 @@ export default class Vdom {
   // The key a link or script element carries by what it loads, or null for anything else. Mirrors
   // what the renderer derives for the same element, so the two sides compare equal.
   static #resourceKey(domNode, attrs) {
-    const tagName = domNode.localName;
+    const tagName = Dom.wrap(domNode).localName;
 
     if (tagName === "link" && typeof attrs.href === "string") {
       return `__hologramLink__:${attrs.href}`;
@@ -1785,7 +1973,7 @@ export default class Vdom {
     for (let index = startIndex + 1; index < domNodes.length; index += 1) {
       const node = domNodes[index];
 
-      if (node.nodeType !== Node.COMMENT_NODE) {
+      if (Dom.wrap(node).nodeType !== Node.COMMENT_NODE) {
         continue;
       }
 
@@ -1813,7 +2001,7 @@ export default class Vdom {
     for (let index = 0; index < domNodes.length; index += 1) {
       const node = domNodes[index];
 
-      if (node.nodeType !== Node.COMMENT_NODE) {
+      if (Dom.wrap(node).nodeType !== Node.COMMENT_NODE) {
         continue;
       }
 
@@ -1852,18 +2040,20 @@ export default class Vdom {
   // names have no case, and verbatim for SVG and MathML, whose do. Lowercasing everything would
   // name an element that does not exist.
   static #vnodeOfDomNode(domNode) {
-    if (domNode.nodeType === Node.TEXT_NODE) {
+    const wrappedNode = Dom.wrap(domNode);
+
+    if (wrappedNode.nodeType === Node.TEXT_NODE) {
       return rawVnode(
         undefined,
         undefined,
         undefined,
-        domNode.textContent,
+        wrappedNode.textContent,
         domNode,
       );
     }
 
-    if (domNode.nodeType === Node.COMMENT_NODE) {
-      return rawVnode("!", {}, undefined, domNode.textContent, domNode);
+    if (wrappedNode.nodeType === Node.COMMENT_NODE) {
+      return rawVnode("!", {}, undefined, wrappedNode.textContent, domNode);
     }
 
     const attrs = $.#domNodeAttrs(domNode);
@@ -1874,17 +2064,17 @@ export default class Vdom {
       data.key = key;
     }
 
-    if (domNode.localName === "script") {
-      return $.#scriptVnodeOfDomNode(domNode.localName, data, domNode);
+    if (wrappedNode.localName === "script") {
+      return $.#scriptVnodeOfDomNode(wrappedNode.localName, data, domNode);
     }
 
     const children = $.finalizeChildren(
-      Array.from(domNode.childNodes).map((childNode) =>
+      Array.from(wrappedNode.childNodes).map((childNode) =>
         $.#vnodeOfDomNode(childNode),
       ),
     );
 
-    return rawVnode(domNode.localName, data, children, undefined, domNode);
+    return rawVnode(wrappedNode.localName, data, children, undefined, domNode);
   }
 
   // The string with each carriage return, alone or before a line feed, turned into a line feed, as

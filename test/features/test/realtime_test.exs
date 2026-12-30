@@ -4,6 +4,7 @@ defmodule HologramFeatureTests.RealtimeTest do
 
   alias Hologram.Realtime
   alias Hologram.Realtime.SSE
+  alias Hologram.Realtime.Tombstone
   alias Hologram.Router
   alias HologramFeatureTests.Realtime.Page1
   alias HologramFeatureTests.Realtime.Page10
@@ -34,7 +35,10 @@ defmodule HologramFeatureTests.RealtimeTest do
   alias HologramFeatureTests.Realtime.Page35
   alias HologramFeatureTests.Realtime.Page36
   alias HologramFeatureTests.Realtime.Page37
+  alias HologramFeatureTests.Realtime.Page38
   alias HologramFeatureTests.Realtime.Page4
+  alias HologramFeatureTests.Realtime.Page40
+  alias HologramFeatureTests.Realtime.Page41
   alias HologramFeatureTests.Realtime.Page5
   alias HologramFeatureTests.Realtime.Page6
   alias HologramFeatureTests.Realtime.Page7
@@ -62,15 +66,13 @@ defmodule HologramFeatureTests.RealtimeTest do
   @channel_40 {:room, 40}
   @channel_41 {:room, 41}
   @channel_42 {:room, 42}
+  @channel_43 {:room, 43}
+  @channel_44 {:room, 44}
+  @channel_46 {:room, 46}
   @channel_9 {:room, 9}
 
-  # Counts the page requests that were answered, since a request is listed once its response is in.
-  @page_fetches_script """
-  return performance
-    .getEntriesByType("resource")
-    .filter((entry) => new URL(entry.name).pathname.startsWith("/hologram/page/"))
-    .length;
-  """
+  # Counts the page requests that were answered.
+  @page_fetches_script "return globalThis.__pageFetches.answered;"
 
   # Counts the requests that switched the tab to the subscriptions of a prefetched page.
   @subscriptions_posts_script """
@@ -92,8 +94,17 @@ defmodule HologramFeatureTests.RealtimeTest do
     |> wait_for_user_id(1)
   end
 
+  # Waits for the stream the logout opens too, so that the next stream to close is a later one.
+  defp log_out_and_await_reconnect(session) do
+    session
+    |> click(button("Log out"))
+    |> await_script(@stream_closed_script)
+    |> await_script(@stream_open_script)
+    |> wait_for_user_id(nil)
+  end
+
   # Presses the link with the given text, which prefetches its page, and waits until the prefetch is
-  # answered. The button stays down.
+  # answered. The button stays down. The tab must count its page fetches by then, with none answered.
   defp press_link(session, text) do
     session
     |> hover(link(text))
@@ -109,11 +120,28 @@ defmodule HologramFeatureTests.RealtimeTest do
     |> assert_page(Page28)
   end
 
-  # Opens the page with a live stream, then holds each later stream for a second before it attaches.
-  defp visit_with_slow_reconnects(session) do
+  # Opens Page 40 and removes its subscription, while the tab's stream holds the event that tells the
+  # tab to drop the receipt.
+  defp visit_and_unsubscribe_with_held_drop(session) do
+    session =
+      session
+      |> hold_receipt_events_on_load()
+      |> visit(Page40)
+      |> wait_for_own_subscription(@channel_46)
+
+    Realtime.unsubscribe({:instance, current_instance_id(session)}, @channel_46, "page")
+
     session
-    |> visit(Page37)
-    |> wait_for_own_subscription(@channel_41)
+    |> await_held_receipt_drop()
+    |> wait_for_no_subscription(@channel_46)
+  end
+
+  # Opens the page, which subscribes to the channel, with a live stream, then holds each later stream
+  # for a second before it attaches.
+  defp visit_with_slow_reconnects(session, page_module, channel) do
+    session
+    |> visit(page_module)
+    |> wait_for_own_subscription(channel)
     |> await_script(@stream_open_script)
     |> set_cookie(SSE.attach_delay_cookie(), "1000")
   end
@@ -752,14 +780,24 @@ defmodule HologramFeatureTests.RealtimeTest do
       |> assert_text(css("#received-echo"), "echoed")
     end
 
-    feature "survive history back from an external page", %{session: session} do
+    # The session runs Chrome with the back/forward cache turned off, so Back loads a new document,
+    # which restores the page's snapshot.
+    @sessions [[capabilities: capabilities_without_back_forward_cache()]]
+    feature "survive history back from an external page, in a new document", %{
+      session: session
+    } do
       session = visit(session, Page1)
 
       instance_id = current_instance_id(session)
       wait_for_connection(instance_id)
+      wait_for_subscription(session, @channel_1)
+
+      Realtime.broadcast_action(@channel_1, :show, message: "delivered before leaving")
 
       session =
         session
+        |> assert_text(css("#received"), "delivered before leaving")
+        |> mark_document()
         |> visit("/external")
         |> assert_text("External Page")
 
@@ -771,13 +809,13 @@ defmodule HologramFeatureTests.RealtimeTest do
         session
         |> go_back()
         |> assert_page(Page1)
-        |> wait_for_subscription(@channel_1)
+        |> wait_for_unmarked_document()
+        |> assert_text(css("#received"), "delivered before leaving")
 
-      # The restored page reuses the preserved client-side instance id rather than
-      # minting a fresh one, so the registry re-attaches under the same key. A
-      # different value here would mean the page was reloaded from scratch instead
-      # of restored (bfcache or page-snapshot path).
-      assert current_instance_id(session) == instance_id
+      # The snapshot brings back the instance id the page had, so the stream reopens under it
+      # instead of the id the new document came with.
+      wait_for_connection(instance_id)
+      wait_for_subscription(session, @channel_1)
 
       Realtime.broadcast_action(@channel_1, :show, message: "delivered after back navigation")
 
@@ -787,6 +825,7 @@ defmodule HologramFeatureTests.RealtimeTest do
     feature "kept when a link is pressed but not clicked", %{session: session} do
       session
       |> visit(Page28)
+      |> count_page_fetches()
       |> wait_for_own_subscription(@channel_30)
       |> press_link("Go to Page 29")
       |> release_off_link()
@@ -800,6 +839,7 @@ defmodule HologramFeatureTests.RealtimeTest do
             %{session: session} do
       session
       |> visit(Page28)
+      |> count_page_fetches()
       |> wait_for_own_subscription(@channel_30)
       |> press_link("Go to Page 29")
       |> release_off_link()
@@ -820,6 +860,7 @@ defmodule HologramFeatureTests.RealtimeTest do
             %{session: session} do
       session
       |> visit(Page28)
+      |> count_page_fetches()
       |> wait_for_own_subscription(@channel_31)
       |> click(button("Unsubscribe slowly"))
       |> press_link("Go to Page 29")
@@ -836,6 +877,7 @@ defmodule HologramFeatureTests.RealtimeTest do
     feature "switched when a prefetched page is shown", %{session: session} do
       session
       |> visit(Page28)
+      |> count_page_fetches()
       |> wait_for_own_subscription(@channel_30)
       |> press_link("Go to Page 29")
       |> button_up(:left)
@@ -858,6 +900,7 @@ defmodule HologramFeatureTests.RealtimeTest do
     feature "added by a command a prefetched page sends as it mounts", %{session: session} do
       session
       |> visit(Page28)
+      |> count_page_fetches()
       |> wait_for_own_subscription(@channel_30)
       |> press_link("Go to Page 29")
       |> button_up(:left)
@@ -879,6 +922,7 @@ defmodule HologramFeatureTests.RealtimeTest do
             %{session: session} do
       session
       |> visit(Page30)
+      |> count_page_fetches()
       |> click(button("Put Page 31"))
       |> click(button("Put Page 32"))
       |> assert_page(Page32)
@@ -899,6 +943,7 @@ defmodule HologramFeatureTests.RealtimeTest do
             %{session: session} do
       session
       |> visit(Page30)
+      |> count_page_fetches()
       |> click(button("Put Page 31"))
       |> press_link("Go to Page 32")
       |> button_up(:left)
@@ -1088,6 +1133,51 @@ defmodule HologramFeatureTests.RealtimeTest do
     end
   end
 
+  # The tab hears of a removal only after it has subscribed again. A command's own broadcast reaches
+  # the tab only when the tab holds a receipt for the subscription. The broadcast from the test comes
+  # over the stream, so once it shows, the stream has sent every event the new subscription causes.
+  describe "late removal messages" do
+    feature "a late removal doesn't end a subscription a command made again", %{session: session} do
+      session =
+        session
+        |> visit_and_unsubscribe_with_held_drop()
+        |> click(button("Resubscribe"))
+        |> assert_text(css("#resubscribed"), "true")
+        |> wait_for_own_subscription(@channel_46)
+
+      Realtime.broadcast_action(@channel_46, :show, message: "from the test")
+
+      session
+      |> assert_text(css("#received"), "from the test")
+      |> release_receipt_events()
+      |> click(button("Broadcast"))
+      |> assert_text(css("#received"), "from the tab's own command")
+    end
+
+    feature "a late removal doesn't end a subscription the page the tab moved to made again",
+            %{session: session} do
+      session = visit_and_unsubscribe_with_held_drop(session)
+      instance_id = current_instance_id(session)
+
+      session =
+        session
+        |> click(link("Go to Page 41"))
+        |> assert_page(Page41)
+        |> wait_for_own_subscription(@channel_46)
+
+      # The same instance id proves that no new document was loaded, so the stream is the same too.
+      assert current_instance_id(session) == instance_id
+
+      Realtime.broadcast_action(@channel_46, :show, message: "from the test")
+
+      session
+      |> assert_text(css("#received"), "from the test")
+      |> release_receipt_events()
+      |> click(button("Broadcast"))
+      |> assert_text(css("#received"), "from the tab's own command")
+    end
+  end
+
   # Page 26 sends a slow command, the tab moves to Page 27 while it runs, and its reply lands
   # there. Both pages share a layout whose #landed shows that the late reply has landed.
   describe "late command replies" do
@@ -1205,6 +1295,61 @@ defmodule HologramFeatureTests.RealtimeTest do
       session
       |> refute_text(css("#received-1"), "blocked", wait_time: 1_000)
       |> assert_text(css("#received-2"), "delivered")
+    end
+
+    feature "removal the tab's server missed holds once the receipts are refreshed", %{
+      session: session
+    } do
+      session =
+        session
+        |> simulate_fast_sse_heartbeat(1_000)
+        |> visit(Page2)
+        |> wait_for_own_subscription(@channel_1)
+        |> wait_for_own_subscription(@channel_2)
+
+      instance_id = current_instance_id(session)
+      session_id = current_session_id(session)
+
+      # The tombstones alone are what a removal leaves on a server that missed its message. They're
+      # 1 ms old, so that the subscribe below can't share their millisecond. The one of @channel_2
+      # is the session's, since a subscribe for the instance purges the instance's own.
+      removed_at = System.system_time(:millisecond) - 1
+
+      {{:instance, instance_id}, @channel_1}
+      |> Tombstone.key()
+      |> Tombstone.insert(removed_at)
+
+      {{:session, session_id}, @channel_2}
+      |> Tombstone.key()
+      |> Tombstone.insert(removed_at)
+
+      # Reaches the stream before the refresh does, since both come from this process.
+      Realtime.subscribe({:instance, instance_id}, @channel_2, "page")
+
+      instance_id
+      |> await_live_sse_pid()
+      |> send(:refresh_receipts)
+
+      session = wait_for_no_subscription(session, @channel_1)
+
+      simulate_sse_disconnect(instance_id)
+
+      # The first wait is for the registry to forget the killed stream, so that the second one
+      # can't match its entry.
+      session =
+        session
+        |> wait_for_no_subscription(@channel_2)
+        |> wait_for_own_subscription(@channel_2)
+
+      # The same instance id proves the tab reconnected in place, with the receipts it holds.
+      assert current_instance_id(session) == instance_id
+
+      Realtime.broadcast_action(@channel_1, :show_1, message: "blocked")
+      Realtime.broadcast_action(@channel_2, :show_2, message: "delivered")
+
+      session
+      |> assert_text(css("#received-2"), "delivered")
+      |> refute_text(css("#received-1"), "blocked", wait_time: 1_000)
     end
 
     feature "reload fail-safe re-establishes the session when no receipt validates", %{
@@ -1470,12 +1615,109 @@ defmodule HologramFeatureTests.RealtimeTest do
       assert_text(session, css("#received"), "delivered after logout")
     end
 
+    # Page 38 subscribes to both channels while anonymous. Only the first one is subscribed again after
+    # the login, so the second one shows that a subscription nobody made again stays.
+    feature "anonymous subscription a command makes again after login ends at the logout", %{
+      session: session
+    } do
+      session =
+        session
+        |> visit_with_slow_reconnects(Page38, @channel_44)
+        |> log_in_and_await_reconnect()
+        |> click(button("Resubscribe"))
+        |> assert_text(css("#resubscribed"), "true")
+
+      instance_id = current_instance_id(session)
+
+      Realtime.broadcast_action(@channel_43, :show_43, message: "delivered after login")
+
+      session =
+        session
+        |> assert_text(css("#received-43"), "delivered after login")
+        |> log_out_and_await_reconnect()
+        |> wait_for_no_subscription(@channel_43)
+        |> wait_for_own_subscription(@channel_44)
+
+      # Same instance id confirms no full page reload happened.
+      assert current_instance_id(session) == instance_id
+
+      Realtime.broadcast_action(@channel_43, :show_43, message: "blocked after logout")
+      Realtime.broadcast_action(@channel_44, :show_44, message: "delivered after logout")
+
+      session
+      |> assert_text(css("#received-44"), "delivered after logout")
+      |> refute_text(css("#received-43"), "blocked after logout", wait_time: 1_000)
+    end
+
+    feature "anonymous subscription made again from outside a handler after login ends at the logout",
+            %{session: session} do
+      session =
+        session
+        |> visit_with_slow_reconnects(Page38, @channel_44)
+        |> log_in_and_await_reconnect()
+
+      instance_id = current_instance_id(session)
+
+      # The stream handles the subscribe before the broadcast, since both come from this process.
+      Realtime.subscribe({:instance, instance_id}, @channel_43, "page")
+      Realtime.broadcast_action(@channel_43, :show_43, message: "delivered after login")
+
+      session =
+        session
+        |> assert_text(css("#received-43"), "delivered after login")
+        |> log_out_and_await_reconnect()
+        |> wait_for_no_subscription(@channel_43)
+        |> wait_for_own_subscription(@channel_44)
+
+      # Same instance id confirms no full page reload happened.
+      assert current_instance_id(session) == instance_id
+
+      Realtime.broadcast_action(@channel_43, :show_43, message: "blocked after logout")
+      Realtime.broadcast_action(@channel_44, :show_44, message: "delivered after logout")
+
+      session
+      |> assert_text(css("#received-44"), "delivered after logout")
+      |> refute_text(css("#received-43"), "blocked after logout", wait_time: 1_000)
+    end
+
+    feature "anonymous subscription made again after login doesn't come back with a reconnect after the logout",
+            %{session: session} do
+      session =
+        session
+        |> simulate_fast_sse_heartbeat(1_000)
+        |> visit_with_slow_reconnects(Page38, @channel_44)
+        |> log_in_and_await_reconnect()
+        |> click(button("Resubscribe"))
+        |> assert_text(css("#resubscribed"), "true")
+        |> log_out_and_await_reconnect()
+
+      instance_id = current_instance_id(session)
+      simulate_sse_disconnect(instance_id)
+
+      # The first wait is for the registry to forget the killed stream, so that the second one
+      # can't match its entry.
+      session =
+        session
+        |> wait_for_no_subscription(@channel_44)
+        |> wait_for_own_subscription(@channel_44)
+
+      # The same instance id proves the tab reconnected in place, with the receipts it holds.
+      assert current_instance_id(session) == instance_id
+
+      Realtime.broadcast_action(@channel_43, :show_43, message: "blocked after reconnect")
+      Realtime.broadcast_action(@channel_44, :show_44, message: "delivered after reconnect")
+
+      session
+      |> assert_text(css("#received-44"), "delivered after reconnect")
+      |> refute_text(css("#received-43"), "blocked after reconnect", wait_time: 1_000)
+    end
+
     # A login and a logout each make the tab open a new stream. These tests hold that stream from
     # attaching for a second and broadcast meanwhile. They wait on the client's own state, since
     # the registry shows the new user only around the time the new stream attaches.
     feature "broadcast sent during a login is delivered once", %{session: session} do
       session
-      |> visit_with_slow_reconnects()
+      |> visit_with_slow_reconnects(Page37, @channel_41)
       |> click(button("Log in"))
       |> await_script(@stream_closed_script)
 
@@ -1495,7 +1737,7 @@ defmodule HologramFeatureTests.RealtimeTest do
 
     feature "broadcast sent during a logout is delivered once", %{session: session} do
       session
-      |> visit_with_slow_reconnects()
+      |> visit_with_slow_reconnects(Page37, @channel_41)
       |> log_in_and_await_reconnect()
       |> click(button("Log out"))
       |> await_script(@stream_closed_script)
@@ -1517,7 +1759,7 @@ defmodule HologramFeatureTests.RealtimeTest do
     feature "broadcast sent during a logout isn't delivered on a user-authorized subscription",
             %{session: session} do
       session
-      |> visit_with_slow_reconnects()
+      |> visit_with_slow_reconnects(Page37, @channel_41)
       |> log_in_and_await_reconnect()
       |> click(button("Subscribe"))
       |> wait_for_own_subscription(@channel_42)

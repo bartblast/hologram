@@ -3050,8 +3050,65 @@ describe("Durability", () => {
       sinon.assert.notCalled(losing);
     });
 
-    // Every batch of that user would be held back for good otherwise, with nothing saying why.
-    it("lets the store go over a batch of the user the tab is back to behind one that aborted", async () => {
+    // Under its own user, although another one is signed in by then.
+    it("stores a batch filed again after its transaction aborted under the next number", async () => {
+      await Durability.open();
+      await Durability.load();
+      await writeMeta({seq: 41});
+
+      let visit = "visit-left";
+
+      sinon.stub(Tabs, "visit").get(() => visit);
+      sinon.stub(Tabs, "isVisit").callsFake((given) => given === visit);
+
+      const starting = sinon.spy(FDBDatabase.prototype, "transaction");
+      const batch = unfiledBatch("u1");
+      const filing = Durability.fileBatch(batch);
+
+      visit = "visit-joined";
+      LocalDatabase.actorKey = "u2";
+
+      starting.lastCall.returnValue.abort();
+
+      assert.isFalse(await filing);
+      assert.isTrue(await Durability.fileBatch(batch));
+      assert.equal(batch.seq, 42);
+      assert.deepStrictEqual(await readAll("queue"), [batch.record()]);
+    });
+
+    it("holds a batch back until the earlier one of its user is stored", async () => {
+      await Durability.open();
+      await Durability.load();
+
+      let visit = "visit-left";
+
+      sinon.stub(Tabs, "visit").get(() => visit);
+      sinon.stub(Tabs, "isVisit").callsFake((given) => given === visit);
+
+      const starting = sinon.spy(FDBDatabase.prototype, "transaction");
+      const first = unfiledBatch("u1");
+      const second = unfiledBatch("u1");
+      const filing = Durability.fileBatch(first);
+
+      visit = "visit-joined";
+
+      starting.lastCall.returnValue.abort();
+
+      assert.isFalse(await filing);
+      assert.isFalse(await Durability.fileBatch(second));
+      assert.isFalse(await Durability.fileBatch(second));
+      assert.isNull(second.seq);
+
+      assert.isTrue(await Durability.fileBatch(first));
+      assert.isTrue(await Durability.fileBatch(second));
+
+      assert.deepStrictEqual(await readAll("queue"), [
+        first.record(),
+        second.record(),
+      ]);
+    });
+
+    it("keeps the store over a batch of the user the tab is back to behind one that aborted", async () => {
       const losing = sinon.stub(Tabs, "storeLost");
 
       await Durability.open();
@@ -3063,25 +3120,33 @@ describe("Durability", () => {
       sinon.stub(Tabs, "isVisit").callsFake((given) => given === visit);
 
       const starting = sinon.spy(FDBDatabase.prototype, "transaction");
-      const first = Durability.fileBatch(unfiledBatch("u1"));
+      const first = unfiledBatch("u1");
+      const second = unfiledBatch("u1");
+      const filings = [Durability.fileBatch(first)];
 
       visit = "visit-back";
       LocalDatabase.actorKey = "u1";
 
-      const second = Durability.fileBatch(unfiledBatch("u1"));
+      filings.push(Durability.fileBatch(second));
 
       starting.firstCall.returnValue.abort();
 
-      assert.deepStrictEqual(await Promise.all([first, second]), [
-        false,
-        false,
+      assert.deepStrictEqual(await Promise.all(filings), [false, false]);
+      assert.equal(Durability.mode, "indexeddb");
+      sinon.assert.notCalled(losing);
+
+      const again = [Durability.fileBatch(first), Durability.fileBatch(second)];
+
+      assert.deepStrictEqual(await Promise.all(again), [true, true]);
+
+      assert.deepStrictEqual(await readAll("queue"), [
+        first.record(),
+        second.record(),
       ]);
-      assert.equal(Durability.mode, "memory");
-      sinon.assert.calledOnce(losing);
     });
 
-    // The filing in between waited in line until the tab was back to its user, while its own visit
-    // was already over.
+    // The one held back waited in line until the tab was back to its user. It's no failure of the
+    // store then either.
     it("stores the next user's batch behind one held back when the tab got back to its user", async () => {
       const losing = sinon.stub(Tabs, "storeLost");
 
@@ -3123,7 +3188,7 @@ describe("Durability", () => {
       sinon.assert.notCalled(losing);
     });
 
-    // The one in between aborted before it read the counter, and never took the line in.
+    // The one right ahead of it aborted too, and is another user's.
     it("stores no batch of the same user behind one that aborted two filings back", async () => {
       sinon.stub(Tabs, "storeLost");
 

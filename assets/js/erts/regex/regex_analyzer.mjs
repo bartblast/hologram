@@ -637,9 +637,12 @@ export default class RegexAnalyzer {
       case "startOption":
         // Match limits require step counting, which only the interpreter
         // does, and ucp semantics aren't implemented in the translator yet.
+        // A JS regexp can't reject an empty match and look for another one.
         // The parser adds the last one, see putLookbehindCaptures()
         return (
           node.name.startsWith("LIMIT_") ||
+          node.name === "NOTEMPTY" ||
+          node.name === "NOTEMPTY_ATSTART" ||
           node.name === "UCP" ||
           node.name === "unsafeLookbehindCapture"
         );

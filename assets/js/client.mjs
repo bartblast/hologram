@@ -3,7 +3,6 @@
 import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import AwaitedReplies from "./awaited_replies.mjs";
-import Bitstring from "./bitstring.mjs";
 import BrowserLocation from "./browser_location.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Config from "./config.mjs";
@@ -139,54 +138,6 @@ export default class Client {
     }
 
     return Type.map(entries);
-  }
-
-  static buildPageQueryString(params) {
-    if (Type.isList(params)) {
-      params = Type.map(
-        Array.from(Type.listItems(params), (param) => [
-          Type.tupleGet(param, 0),
-          Type.tupleGet(param, 1),
-        ]),
-      );
-    }
-
-    let queryParts = [];
-
-    Type.mapEntries(params).forEach(([key, value]) => {
-      if (!Type.isAtom(key)) {
-        throw new HologramRuntimeError(
-          `invalid param key type (only atom type is allowed), got: ${Interpreter.inspect(key)}`,
-        );
-      }
-
-      // A nil value is left out as if not given, so the server takes the param's default again,
-      // rather than sending the string "nil".
-      if (Type.isNil(value)) {
-        return;
-      }
-
-      if (
-        !Type.isAtom(value) &&
-        !Type.isFloat(value) &&
-        !Type.isInteger(value) &&
-        !Type.isBinary(value)
-      ) {
-        throw new HologramRuntimeError(
-          `invalid param value type (only atom, float, integer and string types are allowed), got: ${Interpreter.inspect(value)}`,
-        );
-      }
-
-      const encodedKey = encodeURIComponent(Type.atomToString(key));
-
-      const rawValue = $.#paramValueToString(value);
-
-      const encodedValue = encodeURIComponent(rawValue);
-
-      queryParts.push(`${encodedKey}=${encodedValue}`);
-    });
-
-    return queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
   }
 
   // The build values are the stream greeting's (see SyncStream.buildGreeting): a server of another
@@ -328,6 +279,14 @@ export default class Client {
 
   // Asks the server to describe a page rather than render it, for a client that renders it itself.
   //
+  // The page is asked for at its own address, the one the address bar shows for it, so the server
+  // picks the page the way it does for a full page load. That can be another page than the one the
+  // link named. The header tells the request from a POST of the app's own.
+  //
+  // The URL is absolute, so that a pathname that starts with two slashes once resolved isn't read as a
+  // host, and a base element doesn't change where the request goes. A path the browser resolves to
+  // another origin isn't asked for, and ends in onNotPage.
+  //
   // The answer is a page only when it says so: a page's middleware or init/3 can answer the request
   // instead, with any status it likes including a plain 200, so the marker header rather than the
   // status is what tells the two apart. Anything that is not a page goes to onNotPage, for the
@@ -344,20 +303,16 @@ export default class Client {
   // A request that goes on with the navigation of an earlier one gives the claim of that one, which
   // is let go of here (see SubscriptionReceiptRegistry.claim).
   static async fetchPage(
-    toParam,
     onSuccess,
     onNotPage,
-    {isPrefetch = false, isTakenOver = () => false, previousClaim = null} = {},
+    {
+      isPrefetch = false,
+      isTakenOver = () => false,
+      pagePath,
+      previousClaim = null,
+    },
   ) {
-    let claimedSubReceipts, pageModule, queryString;
-
-    if (Type.isAlias(toParam)) {
-      pageModule = toParam;
-      queryString = "";
-    } else {
-      pageModule = Type.tupleGet(toParam, 0);
-      queryString = $.buildPageQueryString(Type.tupleGet(toParam, 1));
-    }
+    let claimedSubReceipts;
 
     if (!isPrefetch && $.#binding !== null) {
       // Again for a run started meanwhile.
@@ -372,20 +327,33 @@ export default class Client {
     }
 
     try {
-      const pageModuleName = Interpreter.moduleExName(pageModule);
-      const url = `/hologram/page/${pageModuleName}${queryString}`;
-
       // The receipts the request claims, which the page's adds and drops are worked out from. Taken
-      // together with the payload, so that the two hold the same entries.
+      // together with the payload, so that the two hold the same entries, and before anything that can
+      // throw, since it lets go of the earlier claim.
       claimedSubReceipts = App.subscriptionReceiptRegistry.claim(previousClaim);
+
+      const {origin, pathname, search} = new URL(
+        pagePath,
+        window.location.href,
+      );
+
+      if (origin !== window.location.origin) {
+        App.subscriptionReceiptRegistry.releaseClaim(claimedSubReceipts);
+        await onNotPage();
+
+        return;
+      }
 
       // Taken after the wait above, so a navigation that is never sent takes none. A prefetch
       // switches nothing.
       const switchNumber = isPrefetch ? null : $.#nextSwitchNumber();
 
-      const response = await fetch(url, {
+      const response = await fetch(`${origin}${pathname}${search}`, {
         method: "POST",
-        headers: {"Content-Type": "application/json"},
+        headers: {
+          "Content-Type": "application/json",
+          "hologram-page-request": "true",
+        },
         body: Serializer.serialize(
           $.buildPageRequestPayload(
             isPrefetch,
@@ -411,9 +379,6 @@ export default class Client {
         // prefetched page can wait a while before it is shown, and the identity can change
         // meanwhile.
         payload.identityPeriod = identityPeriod;
-
-        // A redirect doesn't name the page it answers for, and a stale one is asked for again.
-        payload.fetchedPage = toParam;
 
         // The mount starts the registry from these (see PageMount.#mount).
         payload.claimedSubReceipts = claimedSubReceipts;
@@ -490,8 +455,8 @@ export default class Client {
   // A command the CSRF check refused because the browser moved to another session of the same user,
   // which another tab loading at the same time can cause, is sent once more after the tab takes the
   // session's token and reattaches its stream under it (see #recoverToken). One whose browser moved
-  // to another user reloads the page instead, so a command never runs as someone else than the user
-  // the page shows.
+  // to another user reloads the page instead, once this tab's writes are saved, so a command never
+  // runs as someone else than the user the page shows.
   //
   // A redirect the reply carries, which the command's middleware ended it with, is followed only
   // when no navigation began since the command was sent, so that what the visitor did last is what
@@ -575,7 +540,7 @@ export default class Client {
   // moves the tab onto that session as a refused command does (see #recoverToken), and answers null,
   // so that LazyQueries asks again: the stream reattached under the session starts a sync session
   // of its own, which is asked for everything. One whose browser moved to another user reloads the
-  // page, and answers null too.
+  // page once this tab's writes are saved, and answers null too.
   static async sendSyncOps(token, {number, replaces}, ops) {
     const controller = new AbortController();
 
@@ -630,7 +595,13 @@ export default class Client {
         return response.status;
       }
 
-      refusal = $.#readRefusal(response, sentToken, sentSeal, identity);
+      refusal = await $.#readRefusal(
+        response,
+        sentToken,
+        true,
+        sentSeal,
+        identity,
+      );
 
       if (refusal === null) {
         return response.status;
@@ -660,15 +631,30 @@ export default class Client {
   // with (see #readRefusal), "reloading" when the browser moved to another user and the page
   // reloads, and "failed" for any other refusal. Only the first refusal of a request may
   // recover: mayRecover is false for the reply to one sent again, which answers "failed" unless it
-  // reloads.
-  static async takeRefusal(response, sentToken, mayRecover, sentSeal) {
+  // reloads. mayReload says whether the page may reload when the browser moved to another user, for a
+  // caller that could lose something to it: while it answers false, the page is left as it is and the
+  // answer is "failed". It's a function, since what it says can change while the page waits to reload.
+  static async takeRefusal(
+    response,
+    sentToken,
+    mayRecover,
+    sentSeal,
+    mayReload = () => true,
+  ) {
     let identity = null;
     let refusal = null;
 
     try {
       identity = $.observeIdentity(response);
 
-      refusal = $.#readRefusal(response, sentToken, sentSeal, identity);
+      refusal = await $.#readRefusal(
+        response,
+        sentToken,
+        mayRecover,
+        sentSeal,
+        identity,
+        mayReload,
+      );
     } finally {
       if (identity !== null) {
         $.catchUpIdentity(identity);
@@ -773,7 +759,13 @@ export default class Client {
         );
 
       if (!response.ok) {
-        const refusal = $.#readRefusal(response, sentToken, sentSeal, identity);
+        const refusal = await $.#readRefusal(
+          response,
+          sentToken,
+          mayRecover,
+          sentSeal,
+          identity,
+        );
 
         if (refusal === $.#RELOADING) {
           return null;
@@ -823,11 +815,19 @@ export default class Client {
   // it moved to another session of the same user, and null for any other refusal. Takes the seal
   // the request went with and what observeIdentity answered for the reply.
   //
-  // The page reloads only while it still holds the seal the request was sent with. One mounted
-  // since, or told of its user by a reply since, holds another seal, which the refusal says nothing
-  // about: it can name the same user, each seal being encrypted anew, or the one the page acts for
-  // now. The request is sent once more with it then, for the server to answer for the page as it
-  // is, as a refusal to recover from with no token to take (see #recoverToken).
+  // The page reloads only if it still holds the seal the request was sent with when the refusal
+  // comes. One mounted since, or told of its user by a reply since, holds another seal, which the
+  // refusal says nothing about: it can name the same user, each seal being encrypted anew, or the
+  // one the page acts for now. The request is sent once more with it then, for the server to answer
+  // for the page as it is, as a refusal to recover from with no token to take (see #recoverToken).
+  //
+  // It reloads once this tab's writes are in the store, which the reload would otherwise cut short,
+  // or after a deadline (see DataLayer.saved). The page is live through that wait and the store can
+  // fail during it, so the seal is compared and mayReload asked again after it. A link clicked during
+  // the wait loses to the reload unless its page is mounted by then. With mayRecover false the
+  // request can't go once more, so a seal that changed during the wait doesn't stop the reload: the
+  // request would fail only because of the wait. Where mayReload answers false nothing reloads, and
+  // a refusal that would is one of the others.
   //
   // A refusal to recover from names the identity the browser's session holds now, the server
   // having made the token for the session the request's cookie carried. Its tag is taken in even
@@ -837,14 +837,35 @@ export default class Client {
   // as made for another identity. The answer of the settlement already under way names the same
   // tag. The identity observeIdentity answered is updated to match, so that the stream catches up
   // with it at once (see catchUpIdentity).
-  static #readRefusal(response, sentToken, sentSeal, identity) {
+  static async #readRefusal(
+    response,
+    sentToken,
+    mayRecover,
+    sentSeal,
+    identity,
+    mayReload = () => true,
+  ) {
     if (response.status !== 403) {
       return null;
     }
 
     if (response.headers.get("hologram-user-changed") === "true") {
-      if (globalThis.Hologram.pageUserSeal !== sentSeal) {
+      const holdsSentSeal = () => globalThis.Hologram.pageUserSeal === sentSeal;
+
+      if (!holdsSentSeal()) {
         return {sentToken, token: null};
+      }
+
+      if (mayReload()) {
+        await Hologram.dataLayer?.saved();
+      }
+
+      if (mayRecover && !holdsSentSeal()) {
+        return {sentToken, token: null};
+      }
+
+      if (!mayReload()) {
+        return null;
       }
 
       BrowserLocation.reload();
@@ -1223,27 +1244,6 @@ export default class Client {
 
   static #handleFetchPageError(message) {
     throw new HologramRuntimeError(`page fetch failed: ${message}`);
-  }
-
-  // The text of an atom, float, integer or string param value, as it goes into the query string.
-  static #paramValueToString(value) {
-    switch (Type.typeOf(value)) {
-      case "atom":
-        return Type.atomToString(value);
-
-      case "float": {
-        const number = Type.floatToNumber(value);
-
-        // JS prints -0 as "0", which the server would read as 0.0.
-        return Object.is(number, -0) ? "-0" : number.toString();
-      }
-
-      case "integer":
-        return Type.integerToBigInt(value).toString();
-
-      default:
-        return Bitstring.toText(value);
-    }
   }
 
   // Compared with an earlier one, tells whether the logged-in user changed since. An app with no

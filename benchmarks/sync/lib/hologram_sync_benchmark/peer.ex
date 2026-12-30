@@ -100,6 +100,34 @@ defmodule HologramSyncBenchmark.Peer do
   def log_path, do: Path.expand(@log_path)
 
   @doc """
+  Returns the ids of the given peer's OS processes: its own, and those of the Postgres backends
+  serving its connections, for `HologramSyncBenchmark.ProcessCost`.
+
+  Every connection to the benchmark's database counts as the peer's, except the given one and those
+  with one of the given application names.
+  """
+  @spec os_processes(t, pid, [String.t()]) :: %{backends: [pos_integer], node: pos_integer}
+  def os_processes(peer, conn, other_names \\ []) do
+    %{rows: rows} =
+      Postgrex.query!(
+        conn,
+        """
+        SELECT pid FROM pg_stat_activity
+        WHERE datname = current_database() AND backend_type = 'client backend'
+          AND pid <> pg_backend_pid() AND application_name <> ALL($1)
+        """,
+        [other_names]
+      )
+
+    node =
+      peer
+      |> rpc(:os, :getpid, [])
+      |> List.to_integer()
+
+    %{backends: List.flatten(rows), node: node}
+  end
+
+  @doc """
   Calls the given function on the given peer and returns its result, raising when the call
   fails there.
   """

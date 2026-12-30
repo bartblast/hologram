@@ -1,6 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
+import {
+  assert,
+  defineRuntimeGlobals,
+  hideFormProperties,
+  sinon,
+} from "../support/helpers.mjs";
 
 import DragEvent from "../../../assets/js/events/drag_event.mjs";
 import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
@@ -569,6 +574,18 @@ describe("DragEvent", () => {
         });
       });
     }
+
+    it("is ignored on a form with a field named contains when the relatedTarget is a child", () => {
+      const form = document.createElement("form");
+      form.innerHTML = '<input name="contains">';
+      hideFormProperties(form);
+
+      assert.isTrue(
+        DragEvent.isEventIgnored(
+          buildCrossing("dragenter", form, form.firstChild),
+        ),
+      );
+    });
 
     for (const type of ["drag", "dragend", "dragover", "dragstart", "drop"]) {
       it(`fires a ${type} whatever its relatedTarget`, () => {
