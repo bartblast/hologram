@@ -42,7 +42,13 @@ defmodule Hologram.Test.StdlibRunnerTest do
         @fixtures_dir
         |> Path.join("stdlib/runner_SUITE.erl")
         |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
-        |> run_suite(tmp_dir, case_timeout: 1_000, log_dir: tmp_dir, not_run: [:not_run])
+        |> run_suite(tmp_dir,
+          case_timeout: 1_000,
+          log_dir: tmp_dir,
+          not_run: [:not_run],
+          # never_settles/1 awaits a task, which the root process can't do.
+          own_process: true
+        )
 
       assert [
                passes: :passed,
