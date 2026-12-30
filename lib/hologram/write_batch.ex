@@ -165,8 +165,8 @@ defmodule Hologram.WriteBatch do
   # still run under the user id itself, which is acting and so judged rather than trusted.
   #
   # A batch rewritten a write at a time can hold a write that has nothing left once it's rewritten as a whole, and
-  # one rewritten as a whole a write that has nothing left once it goes without more of what the oplog says. So a
-  # stamp no write may have doesn't refuse it before that was tried. The last attempt has nothing left to try.
+  # any of them a write that has nothing left once it goes without more of what the oplog says. So a stamp no write
+  # may have doesn't refuse it before that was tried. The last attempt has nothing left to try.
   defp apply_batch(envelope, raw, server_struct, translation, clock_allowance_ms) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
@@ -175,8 +175,7 @@ defmodule Hologram.WriteBatch do
       apply_new_batch(envelope, raw, server_struct, record_actor_id, translation)
     else
       {:rejected, _index, _reason}
-      when translation != nil and translation.fallback != nil and
-             translation.info.ways != %{} ->
+      when translation != nil and translation.fallback != nil ->
         :translate_fallback
 
       {:rejected, index, reason} ->
@@ -892,6 +891,8 @@ defmodule Hologram.WriteBatch do
   # back instead (see `restore_targets/2`). The ways come in the order `Translation.translate/7` tries them in. A
   # batch some write of which was rewritten another way than the others starts over, rewritten as a whole. The
   # last attempt has every write go without the oplog, each given that way by name, so that a resend follows it.
+  # Only a batch rewritten as a whole has those names as the next ways, so one rewritten write by write goes as a
+  # whole first.
   defp fallback(attempt, info) do
     attempt = %{as_whole(attempt) | refused: [], unchanged: info.unchanged}
 
@@ -908,11 +909,14 @@ defmodule Hologram.WriteBatch do
       info.logs_elsewhere? ->
         without_other_rows(attempt)
 
-      info.next_ways != %{} ->
-        %{attempt | isolates?: true, last?: true, ways: info.next_ways}
+      info.next_ways == %{} ->
+        nil
+
+      info.ways == %{} ->
+        attempt
 
       true ->
-        nil
+        %{attempt | isolates?: true, last?: true, ways: info.next_ways}
     end
   end
 
@@ -1451,8 +1455,7 @@ defmodule Hologram.WriteBatch do
         |> apply_batch(arrived, server_struct, translation, clock_allowance_ms)
 
       _refused_or_invalid
-      when translation != nil and translation.fallback != nil and
-             translation.info.ways != %{} ->
+      when translation != nil and translation.fallback != nil ->
         :translate_fallback
 
       {:invalid, message} ->

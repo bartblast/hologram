@@ -12031,6 +12031,54 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert stored_visit(second).title == "B"
   end
 
+  # No write is moved, as each lands with the title the oplog has for it. Only without that has the second update
+  # nothing left, and neither its stamp nor its base revisions are checked. The first one goes without it too.
+  test "lands an old batch no write of which was moved with one that is refused and only holds what the oplog says" do
+    {oslo, _none} = stand_logged_spot()
+
+    for {stamp, given} <- [
+          {stamp_ago(-60), %{}},
+          {stamp_ago(28), %{"base_revisions" => "x"}}
+        ] do
+      [first, second] = for title <- ["A", "B"], do: create_migrated_visit(%{title: title})
+      set_revisions(Visit, first.id, Map.new(["open", "title"], &{&1, stamp_ago(60)}))
+      named = visit_update(second, %{"spot_id" => oslo.id}, stamp: stamp)
+
+      writes = [
+        visit_update(first, %{"open" => false, "spot_id" => oslo.id}, stamp: stamp_ago(30)),
+        Map.merge(named, given)
+      ]
+
+      capture_log(fn ->
+        assert {["Oslo", "Oslo"], ways, _next_ways} = translate_by_ways(writes, [])
+        assert ways == %{}
+      end)
+
+      land_twice(writes)
+
+      assert %{open: false, title: "A"} = stored_visit(first)
+      assert stored_visit(second).title == "B"
+    end
+  end
+
+  # No fill reads another row, so all that's left to try is the batch rewritten as a whole, then without the oplog.
+  test "refuses an old batch no write of which was moved for what each of its rewritings holds" do
+    stand_logged_title({:name, [:city]})
+
+    for {given, reason} <- [
+          {%{"stamp" => stamp_ago(-60)}, :invalid_stamp},
+          {%{"stamp" => 0}, {:untranslatable, "write 0: stamp must be a positive integer"}}
+        ] do
+      visit = create_migrated_visit(%{title: "Oslo"})
+      write = visit_update(visit, %{"city" => "Moss"})
+      batch = envelope([Map.merge(write, given)])
+
+      capture_log(fn -> assert run(batch, server()) == rejected(0, reason) end)
+
+      assert stored_visit(visit).title == "Oslo"
+    end
+  end
+
   # A visit's title is made from its city, a place's street from the title of the visit it saw, and a project's name
   # from the code of its spot. The title the first update settles is too long for the street, so the batch is
   # rewritten as a whole, settling nothing. Only without what the oplog says of other rows has the project nothing
@@ -13881,12 +13929,54 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
     # The two writes alone, so no row is made.
     capture_log(fn ->
-      assert {[nil, "N1"], %{"1" => "log"}, _next_ways} = translate_by_ways(writes, [], "title")
+      assert {[nil, "N1"], %{"1" => "log"}, _next_ways} =
+               translate_by_ways(writes, [ways: %{"1" => "log"}], "title")
     end)
 
     land_twice(writes)
 
     assert %{stop_id: nil, title: "N1"} = EntityOperations.get(Visit, visit)
+  end
+
+  # As above, but the title is from the oplog, which the nil `open` has nothing to do with.
+  test "keeps a deleted value in a write of an old batch whose made row is dropped for a nil it was sent" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:keeper, :title]))
+    optional = &visit_member(&1, &2, &3, optional: true)
+    filled = &visit_member(Visit, &1, &2, backfill: %Value{term: &3}, optional: true)
+    made = {:create, [label: {:name, [:city]}, open: {:name, [:was_open]}]}
+
+    stand_logged(
+      Enum.concat(base, [
+        optional.(Stop, :code, :string),
+        optional.(Visit, :spot, Stop),
+        optional.(Visit, :was_open, :boolean)
+      ]),
+      [
+        filled.(:title, :string, {:name, [:spot, :code]}),
+        filled.(:stop, Stop, made),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        visit_delete(:delete_attribute, Visit, :city, [:stop, :label]),
+        %{op: :delete_attribute, entity_type: Visit, name: :was_open},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+
+    spot = create_removed_stop(%{"code" => "N1"})
+    visit = create_migrated_visit(%{title: "Oslo"})
+    new_data = %{"city" => "Moss", "spot_id" => spot.id, "was_open" => nil}
+
+    for {op, id} <- [{"create", Entity.generate_id()}, {"update", visit.id}] do
+      write = typed_write(op, Visit, id, new_data, stamp: stamp_ago(29))
+
+      capture_log(fn ->
+        assert {["N1"], ways, _next_ways} = translate_by_ways([write], [])
+        assert ways == %{}
+      end)
+
+      land_twice([write])
+
+      assert %{stop_id: nil, title: "N1"} = EntityOperations.get(Visit, id)
+    end
   end
 
   # The `open` of the stop made for the visit is read from a stop that's nowhere, so it isn't made, whatever the oplog

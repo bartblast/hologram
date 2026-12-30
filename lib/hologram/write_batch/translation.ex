@@ -2405,24 +2405,7 @@ defmodule Hologram.WriteBatch.Translation do
         end)
         |> Enum.map_reduce(walked, &take_references(&1, &2, ids, types))
 
-      walked
-      |> put_unsure_of_nils(dropped, types)
-      |> Map.put(:writes, writes)
-      |> drop_partial_rows()
-    end
-  end
-
-  # A row dropped for a nil is gone by the time `judge_nils/1` judges the others. One dropped for a value that couldn't
-  # be read doesn't count, as its write lands without the row and keeps what it has from the oplog.
-  defp put_unsure_of_nils(walked, dropped, types) do
-    for {%{"op" => "create", "new_data" => new_data} = entry, key} <- dropped, reduce: walked do
-      acc ->
-        nil_required? =
-          walked.current
-          |> required_fields(types[type_label(entry)])
-          |> Enum.any?(fn {field, _default} -> Map.fetch(new_data, field) == {:ok, nil} end)
-
-        put_unsure(acc, key, nil_required?)
+      drop_partial_rows(%{walked | writes: writes})
     end
   end
 
@@ -3331,7 +3314,8 @@ defmodule Hologram.WriteBatch.Translation do
   end
 
   # Whether the fill gives a required field a nil the oplog is behind. A later step can fill any other nil, and
-  # `judge_nils/1` judges one that stays, or `drop_partial_rows/1` one of a made row.
+  # `judge_nils/1` judges one that stays. One that stays in a made row only has the row dropped (see
+  # `drop_partial_rows/1`), as its write can land without the row and keep what it has from the oplog.
   defp logged_nil?(value, logged?, fill, context),
     do: value == nil and logged? and Fill.required?(fill, context)
 
