@@ -49,7 +49,9 @@ export function inspectImplResult(term, opts) {
   const modifiers = literalModifiers(regexOpts);
 
   if (modifiers !== null) {
-    return Type.bitstring(`~r/${literalText(source)}/${modifiers}`);
+    const text = `~r/${literalText(source)}/${modifiers}`;
+
+    return Inspector.colorDoc(Type.bitstring(text), "regex", opts);
   }
 
   return Inspector.concatDocs([

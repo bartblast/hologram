@@ -39,6 +39,22 @@ describe("Elixir_Inspect_List", () => {
       );
     });
 
+    it("colors the text", () => {
+      for (const [term, key, text] of [
+        [Type.list(), "list", "[]"],
+        [Type.charlist("abc"), "charlist", '~c"abc"'],
+      ]) {
+        const opts = inspectOptsFixture({
+          syntax_colors: Type.keywordList([[Type.atom(key), Type.atom("red")]]),
+        });
+
+        assert.equal(
+          InspectAlgebra.format(inspect(term, opts), 80),
+          `\x1b[31m${text}\x1b[0m`,
+        );
+      }
+    });
+
     it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
       const args = [Type.list([Type.integer(1), Type.integer(2)]), Type.list()];
 

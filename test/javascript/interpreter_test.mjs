@@ -10444,13 +10444,14 @@ describe("Interpreter", () => {
         }
       };
 
-      const inspectWithThrown = (buildThrown) =>
+      const inspectWithThrown = (buildThrown, options) =>
         inspectWithImplementation(
           MODULE_4,
           () => {
             throw buildThrown();
           },
           module4Fixture(Type.integer(1)),
+          options,
         );
 
       // Prints a struct whose implementation raises or throws deeply nested structs.
@@ -10669,6 +10670,20 @@ describe("Interpreter", () => {
         ]) {
           assert.equal(inspectWithThrown(buildThrown), structAsMap);
         }
+      });
+
+      it("keeps the colors of a struct printed as a map", () => {
+        const text = inspectWithThrown(
+          () => new RangeError("Maximum call stack size exceeded"),
+          Type.keywordList([
+            [
+              Type.atom("syntax_colors"),
+              Type.keywordList([[Type.atom("number"), Type.atom("red")]]),
+            ],
+          ]),
+        );
+
+        assert.equal(text, structAsMap.replace(/\b1\b/, "\x1b[31m1\x1b[0m"));
       });
 
       it("rethrows other JS errors", () => {

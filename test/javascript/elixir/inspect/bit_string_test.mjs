@@ -36,6 +36,57 @@ describe("Elixir_Inspect_BitString", () => {
       );
     });
 
+    it("colors the text", () => {
+      for (const [term, text] of [
+        [Type.bitstring("abc"), '"abc"'],
+        [Type.bitstring(""), '""'],
+      ]) {
+        const opts = inspectOptsFixture({
+          syntax_colors: Type.keywordList([
+            [Type.atom("string"), Type.atom("red")],
+          ]),
+        });
+
+        assert.equal(
+          InspectAlgebra.format(inspect(term, opts), 80),
+          `\x1b[31m${text}\x1b[0m`,
+        );
+      }
+    });
+
+    it("colors an empty binary that isn't printed as a string", () => {
+      const opts = inspectOptsFixture({
+        binaries: Type.atom("as_binaries"),
+        syntax_colors: Type.keywordList([
+          [Type.atom("binary"), Type.atom("red")],
+        ]),
+      });
+
+      assert.equal(
+        InspectAlgebra.format(inspect(Type.bitstring(""), opts), 80),
+        "\x1b[31m<<>>\x1b[0m",
+      );
+    });
+
+    it("colors the delimiters and the numbers", () => {
+      const opts = inspectOptsFixture({
+        syntax_colors: Type.keywordList([
+          [Type.atom("binary"), Type.atom("red")],
+          [Type.atom("number"), Type.atom("blue")],
+        ]),
+      });
+
+      const result = inspect(
+        Type.bitstring([1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1]),
+        opts,
+      );
+
+      assert.equal(
+        InspectAlgebra.format(Type.tupleGet(result, 0), 80),
+        "\x1b[31m<<\x1b[0m\x1b[34m255\x1b[0m, \x1b[34m5\x1b[0m::size(3)\x1b[31m>>\x1b[0m",
+      );
+    });
+
     it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
       const args = [Type.bitstring([1, 0, 1]), Type.list()];
 
