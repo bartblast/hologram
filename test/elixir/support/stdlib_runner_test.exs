@@ -631,6 +631,32 @@ defmodule Hologram.Test.StdlibRunnerTest do
              ]
     end
 
+    test "runs each case of an OTP suite in a process of its own", %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/own_process_SUITE.erl")
+        |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, case_timeout: 1_000, log_dir: tmp_dir, own_process: true)
+
+      assert statuses == [
+               has_own_process: :passed,
+               has_own_process_without_wait: :passed,
+               waits_for_message: :passed,
+               waits_with_timeout: :passed,
+               raises: {:failed, "** (ArgumentError) argument error"},
+               gets_exit_signal: {:failed, "** (exit) :my_reason"},
+               waits_forever: {:failed, {:timeout, 1_000}},
+               passes_after_wait: :passed,
+               not_exported: {:failed, ":own_process_SUITE.not_exported/1 isn't on the client"},
+               leaves_process_and_message: :passed,
+               finds_no_process_or_message: :passed,
+               gets_process_status: :passed,
+               sets_schedulers_online: :passed,
+               gets_no_allocator_info: :passed,
+               gets_time_zone: :passed
+             ]
+    end
+
     test "runs an ExUnit file, each test in a process shared with its setup", %{tmp_dir: tmp_dir} do
       results =
         @fixtures_dir
@@ -703,9 +729,10 @@ defmodule Hologram.Test.StdlibRunnerTest do
     on_exit(fn -> StdlibSuite.unload(suite) end)
 
     static_dir = Path.join(tmp_dir, "static")
-    page = StdlibPage.build!(suite, static_dir)
+    {page_opts, runner_opts} = Keyword.split(opts, [:own_process])
+    page = StdlibPage.build!(suite, static_dir, page_opts)
 
-    run(suite, page, static_dir, opts)
+    run(suite, page, static_dir, runner_opts)
   end
 
   # Runs an ExUnit suite with a hand-written page. Returns the results, each as

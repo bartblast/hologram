@@ -3,6 +3,7 @@ defmodule Hologram.Test.StdlibCaseTest do
 
   import Hologram.Test.StdlibCase,
     only: [
+      assert_suite_passes: 3,
       before_elixir: 2,
       before_otp: 2,
       from_elixir: 2,
@@ -35,6 +36,14 @@ defmodule Hologram.Test.StdlibCaseTest do
     %{module: MyModule2, name: :a, groups: []},
     %{module: MyModule2, name: :c, groups: []}
   ]
+
+  test "assert_suite_passes/3 raises for an ExUnit suite with a process per case" do
+    expected_msg = ":own_process is only for Common Test suites, and my_test is an ExUnit one"
+
+    assert_raise ArgumentError, expected_msg, fn ->
+      assert_suite_passes({:elixir, "my_test"}, "my_dir", own_process: true)
+    end
+  end
 
   test "before_elixir/2" do
     case_list = [{"my reason", [:a]}]

@@ -112,7 +112,8 @@ defmodule Hologram.Compiler do
   ]
 
   # The runtime's classes a page bundle, a chunk or the data model bundle is defined with (see
-  # render_script_deps/1). The keys of PageCode.#deps in assets/js/page_code.mjs.
+  # render_script_deps/1). The keys of PageCode.#deps in assets/js/page_code.mjs, without Inspector,
+  # which only the regex engine's script takes (see build_regex_engine_js/1).
   @script_deps ~w(
     Bitstring
     ERTS
@@ -217,10 +218,12 @@ defmodule Hologram.Compiler do
     Hologram.MisuseError,
     Hologram.PropError,
     Hologram.StateError,
+    Inspect.Opts,
     KeyError,
     MatchError,
     Range,
     Regex,
+    RuntimeError,
     Task,
     UndefinedFunctionError
   ]
@@ -932,7 +935,7 @@ defmodule Hologram.Compiler do
   @spec build_data_model_js(String.t()) :: String.t()
   def build_data_model_js(sync_constants_js) do
     # The function is in parentheses for the same reason as a script's define function (see
-    # render_script_announcement/1).
+    # render_script_announcement/1). A web worker has no document to dispatch the event on.
     """
     "use strict";
 
@@ -944,7 +947,7 @@ defmodule Hologram.Compiler do
       #{sync_constants_js}
     });
 
-    document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
+    globalThis.document?.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
     """
   end
 
@@ -1524,7 +1527,7 @@ defmodule Hologram.Compiler do
   def build_regex_engine_js(js_dir) do
     defs =
       render_block("""
-      RegexEngine.provideDeps({Bitstring, ERTS, Type});
+      RegexEngine.provideDeps({Bitstring, ERTS, Inspector: deps.Inspector, Interpreter, Type});
       ERTS.regex = RegexEngine;
       """)
 
@@ -5097,7 +5100,7 @@ defmodule Hologram.Compiler do
         "--outdir=#{output_dir}",
         "--sourcemap",
         "--sources-content=true",
-        "--target=es2021"
+        "--target=es2022"
       ]
   end
 
@@ -8641,7 +8644,8 @@ defmodule Hologram.Compiler do
   # The part of a page or chunk script that leaves the script's definitions for the runtime to
   # define, with the script's digest, and announces the script (see assets/js/script_registry.mjs).
   # The digest is read from the file name of the script element running the script: both kinds of
-  # file end in a dash, the digest and `.js`.
+  # file end in a dash, the digest and `.js`. A web worker has no document, so there the digest is
+  # undefined and nothing is dispatched: the code that loads the scripts knows which ones ran.
   #
   # The define function is in parentheses, which esbuild keeps, because V8 compiles a parenthesized
   # function while it loads the script. Without them V8 goes through the code twice: it only checks
@@ -8651,13 +8655,13 @@ defmodule Hologram.Compiler do
     globalThis.Hologram.pendingScripts ??= [];
 
     globalThis.Hologram.pendingScripts.push({
-      digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\\.js$/)[1],
+      digest: globalThis.document && new URL(document.currentScript.src).pathname.match(/-([^-]+)\\.js$/)[1],
       define: ((deps) => {
         #{render_script_deps(4)}#{defs}
       }),
     });
 
-    document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));\
+    globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));\
     """
   end
 

@@ -6,6 +6,7 @@ import {
   buildFunctionClauseErrorMsg,
   clauseFunFixture,
   contextFixture,
+  defineInspectFixture,
   defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
@@ -238,6 +239,22 @@ describe("Elixir_IO", () => {
       assert.deepStrictEqual(result, term);
 
       sinon.assert.calledOnceWithExactly(consoleErrorStub, "123");
+    });
+
+    it("prints a struct with its implementation", () => {
+      const undefineInspectFixture = defineInspectFixture();
+
+      try {
+        inspect(
+          Type.atom("stdio"),
+          Type.range(10, 20, 1),
+          Type.keywordList([[Type.atom("base"), Type.atom("hex")]]),
+        );
+      } finally {
+        undefineInspectFixture();
+      }
+
+      sinon.assert.calledOnceWithExactly(consoleLogStub, "0xA..0x14");
     });
 
     describe("label", () => {

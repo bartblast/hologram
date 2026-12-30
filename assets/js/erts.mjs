@@ -73,6 +73,11 @@ export default class ERTS {
   // facade, since their bodies are extracted per-MFA into the bundle and can't carry imports.
   static callStack = CallStack;
 
+  // The milliseconds that Erlang's monotonic time is ahead of performance.now(), which counts from the
+  // start of its own page or worker. 0 in a page. In a worker, how much later than the page the worker
+  // started, so that both give the same monotonic time.
+  static clockOffset = 0;
+
   // Gives the field names of the entity type with the given name, or null for any other type. Set by
   // the data layer, and null in a build without it. See structFieldNames().
   static entityFieldNames = null;
@@ -171,6 +176,14 @@ export default class ERTS {
 
     owner.groupLeader = pid;
   }
+
+  // The offset :erlang.time_offset/0 gives, in nanoseconds, or null before its first call. Kept because
+  // the difference between the two clocks it comes from changes a bit from one reading to the next.
+  static keptTimeOffset = null;
+
+  // The last value :erlang.now/0 gave, in microseconds. Never reset, since its values are unique for the
+  // whole page load.
+  static lastNowMicroseconds = 0n;
 
   // Ties what term_to_binary/2 writes with the local option to this page load, see
   // :erlang._local_term_hash/1.
@@ -317,6 +330,10 @@ export default class ERTS {
     const mfa = Type.mapGet(taskStruct, Type.atom("mfa")) ?? Type.nil();
 
     return Type.encodeMapKey(mfa) === Type.encodeMapKey($.#TASK_MFA);
+  }
+
+  static isRegexLoaded() {
+    return $.#regex !== null;
   }
 
   // Whether regexCompiler can compile, for code that has an answer without the compiler. It takes the

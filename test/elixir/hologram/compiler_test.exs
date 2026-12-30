@@ -211,6 +211,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.Module51
   alias Hologram.Test.Fixtures.Compiler.Module52
   alias Hologram.Test.Fixtures.Compiler.Module9
+  alias Hologram.Test.NodeRunner
 
   @root_dir Reflection.root_dir()
   @js_dir Path.join([@root_dir, "assets", "js"])
@@ -756,6 +757,18 @@ defmodule Hologram.CompilerTest do
   # the imports itself leaves out.
   defp reject_js_import_mfas(mfas) do
     Enum.reject(mfas, fn {module, _function, _arity} -> Reflection.js_imports?(module) end)
+  end
+
+  # Runs the given script in node, which has no document, like a web worker, and returns the value
+  # of the given expression after it.
+  defp run_without_document(js, result_js, tmp_dir) do
+    script_path = Path.join(tmp_dir, "script.mjs")
+    File.write!(script_path, "#{js}\nconsole.log(JSON.stringify(#{result_js}));\n")
+
+    {output, status} = NodeRunner.run([script_path], tmp_dir, "running the script", 30_000)
+    assert status == 0, output
+
+    Jason.decode!(output)
   end
 
   # A copy of Hologram's JavaScript sources, so that a test can edit them.
@@ -1468,10 +1481,12 @@ defmodule Hologram.CompilerTest do
       js_fragment_2 = "globalThis.Hologram.pendingScripts.push({"
 
       js_fragment_3 =
-        ~S"digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
+        ~S"digest: globalThis.document && new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
 
       js_fragment_4 = "define: ((deps) => {"
-      js_fragment_5 = ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+
+      js_fragment_5 =
+        ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
 
       js_fragment_6 =
         ~s/console.debug("Hologram: page script executed in", PerformanceTimer.diff(startTime));/
@@ -5468,10 +5483,12 @@ defmodule Hologram.CompilerTest do
       js_fragment_2 = "globalThis.Hologram.pendingScripts.push({"
 
       js_fragment_3 =
-        ~S"digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
+        ~S"digest: globalThis.document && new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
 
       js_fragment_4 = "define: ((deps) => {"
-      js_fragment_5 = ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+
+      js_fragment_5 =
+        ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
 
       assert String.contains?(result, js_fragment_1)
       assert String.contains?(result, js_fragment_2)
@@ -7682,12 +7699,22 @@ defmodule Hologram.CompilerTest do
         globalThis.Hologram.sync = {model: {}};
       });
 
-      document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
+      globalThis.document?.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
       """
 
       result = build_data_model_js("globalThis.Hologram.sync = {model: {}};")
 
       assert normalize_newlines(result) == normalize_newlines(expected)
+    end
+
+    @tag :tmp_dir
+    test "leaves the function behind in a realm without a document", %{tmp_dir: tmp_dir} do
+      js = build_data_model_js("globalThis.Hologram.sync = {model: {}};")
+
+      result =
+        run_without_document(js, "typeof globalThis.Hologram.pendingDataModel", tmp_dir)
+
+      assert result == "function"
     end
 
     # The runtime calls the function with these deps (see PageCode.defineDataModel() in page_code.mjs).
@@ -7703,7 +7730,9 @@ defmodule Hologram.CompilerTest do
       [_full_match, destructured] =
         Regex.run(~r/const \{(.*?)\} = deps;/s, build_data_model_js(""))
 
-      assert Regex.scan(~r/(\w+),/, destructured, capture: :all_but_first) == runtime_deps
+      # Only the regex engine's script takes Inspector, see build_regex_engine_js/1.
+      assert Regex.scan(~r/(\w+),/, destructured, capture: :all_but_first) ==
+               List.delete(runtime_deps, ["Inspector"])
     end
   end
 
@@ -9020,7 +9049,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.ends_with?(
                result,
-               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
              )
     end
 
@@ -9051,6 +9080,7 @@ defmodule Hologram.CompilerTest do
                "regex_parse_error.mjs",
                "regex_parser.mjs",
                "regex_property_names.mjs",
+               "regex_risky_length.mjs",
                "regex_torn_starts.mjs"
              ]
 
@@ -9072,7 +9102,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                result,
-               "RegexEngine.provideDeps({Bitstring, ERTS, Type});\nERTS.regex = RegexEngine;"
+               "RegexEngine.provideDeps({Bitstring, ERTS, Inspector: deps.Inspector, Interpreter, Type});\nERTS.regex = RegexEngine;"
              )
 
       refute String.contains?(result, "RegexCompiler")
@@ -9086,7 +9116,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.ends_with?(
                result,
-               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
              )
     end
 
@@ -9129,7 +9159,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.ends_with?(
                result,
-               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
              )
     end
   end
@@ -9172,8 +9202,24 @@ defmodule Hologram.CompilerTest do
 
       assert String.ends_with?(
                result,
-               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
              )
+    end
+
+    @tag :tmp_dir
+    test "leaves its code behind in a realm without a document, with no digest", %{
+      tmp_dir: tmp_dir
+    } do
+      js = "globalThis.Hologram = {};\n" <> build_runtime_atoms_js(["put_state"])
+
+      result =
+        run_without_document(
+          js,
+          "globalThis.Hologram.pendingScripts.map(({define, digest}) => [typeof define, typeof digest])",
+          tmp_dir
+        )
+
+      assert result == [["function", "undefined"]]
     end
   end
 
@@ -10539,6 +10585,37 @@ defmodule Hologram.CompilerTest do
 
       assert digest != "STALE222"
       assert File.ls!(output_dir) == []
+    end
+
+    # Rewritten for browsers without them, private members are bigger and several times slower.
+    test "keeps private class members and static blocks" do
+      opts = bundling_opts("bundle_4_private_members")
+
+      entry_file_path = Path.join(opts[:tmp_dir], "runtime.entry.js")
+
+      File.write!(entry_file_path, """
+      class MyClass {
+        static #myField = 1;
+
+        static {
+          globalThis.myVar = MyClass.#myMethod();
+        }
+
+        static #myMethod() {
+          return MyClass.#myField++;
+        }
+      }
+      """)
+
+      assert %{static_bundle_path: static_bundle_path} =
+               bundle(nil, entry_file_path, "runtime", opts)
+
+      js = File.read!(static_bundle_path)
+
+      assert js =~ ~r/static#\w+=1;/
+      assert js =~ "static{globalThis.myVar="
+      assert js =~ ~r/static#\w+\(\)\{return/
+      refute js =~ "WeakMap"
     end
 
     # V8 compiles a parenthesized function while it loads the script, instead of going through its
@@ -12049,6 +12126,33 @@ defmodule Hologram.CompilerTest do
       assert String.Chars.URI in impls
       refute String.Chars.Integer in impls
       refute String.Chars.List in impls
+    end
+
+    test "keeps the implementations a page reaches only without their ported functions", %{
+      module_info_plt: module_info_plt
+    } do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+
+      call_graph =
+        page
+        |> grow_page_graph({Inspect, :inspect, 2}, module_info_plt)
+        |> CallGraph.remove_manually_ported_mfas()
+
+      page_mfas =
+        call_graph
+        |> CallGraph.get_graph()
+        |> CallGraph.list_page_mfas(page, PLT.start(), CallGraph.module_info_plt(call_graph))
+
+      reachable_modules = MapSet.new(page_mfas, fn {module, _function, _arity} -> module end)
+      dropped = dropped_protocol_impls(Inspect, reachable_modules, module_info_plt)
+
+      ported_impls =
+        for type <- CallGraph.built_in_protocol_types(), do: Module.safe_concat(Inspect, type)
+
+      for impl <- ported_impls do
+        refute {impl, :inspect, 2} in page_mfas
+        refute Atom.to_string(impl) in dropped
+      end
     end
   end
 

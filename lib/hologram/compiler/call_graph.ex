@@ -214,6 +214,38 @@ defmodule Hologram.Compiler.CallGraph do
                   function not in [:enabled?, :format, :format_fragment, :syntax_colors],
                   do: {{IO.ANSI, function, arity}, {:io, :_style_ansi_text, 2}}
 
+  # The Elixir compiler's modules that have the texts of its errors and warnings. elixir_errors calls
+  # format_error/1 of the module it's given. Module.Types is left out, since only defmodule reaches it
+  # and it would bring the type checker.
+  @elixir_error_modules [
+    :elixir_aliases,
+    :elixir_bitstring,
+    :elixir_clauses,
+    :elixir_def,
+    :elixir_dispatch,
+    :elixir_env,
+    :elixir_erl,
+    :elixir_expand,
+    :elixir_fn,
+    :elixir_import,
+    :elixir_lexical,
+    :elixir_map,
+    :elixir_module,
+    :elixir_overridable,
+    :elixir_rewrite
+  ]
+
+  @elixir_error_edges for function <- [:file_warn, :print_error],
+                          module <- @elixir_error_modules,
+                          do: {{:elixir_errors, function, 4}, {module, :format_error, 1}}
+
+  # Evaluated code can use any macro of Kernel. The ones that define modules are listed too, but don't
+  # work, since their code calls functions that aren't bundled. The Elixir compiler expands a macro by
+  # a name it reads from the code. The list comes from the module itself, since it differs between
+  # Elixir versions.
+  @kernel_macro_edges for {macro, arity} <- Kernel.__info__(:macros),
+                          do: {{Code, :eval_verify, 2}, {Kernel, :"MACRO-#{macro}", arity + 1}}
+
   # Edges for dynamic dispatch: the caller reads the callee module from data
   # (e.g. a struct's calendar field) or gets it passed in as an argument
   # (e.g. the exception module elixir_errors:raise/3 is given, or the time zone
@@ -228,8 +260,16 @@ defmodule Hologram.Compiler.CallGraph do
   # whole request, and edges would put :io_lib in the bundles of all their
   # callers.
   # For string:equal/4 the module is known, but the name of the normal form
-  # function comes from the argument.
+  # function comes from the argument. So does the name of the evaluator's function
+  # for Code.eval_verify/2, which passes 3 or 4 args, depending on the Elixir
+  # version. Kernel's macros, and the code they return, need the listed functions.
+  # elixir_expand:expand_remote/8 calls the function of elixir_rewrite named like the
+  # context the code is in.
   @dynamic_dispatch_edges [
+    {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 3}},
+    {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 4}},
+    {{Code, :eval_verify, 2}, {:elixir, :eval_quoted, 3}},
+    {{Code, :eval_verify, 2}, {:elixir, :eval_quoted, 4}},
     {{Date, :day_of_era, 1}, {Calendar.ISO, :day_of_era, 3}},
     {{Date, :day_of_week, 2}, {Calendar.ISO, :day_of_week, 4}},
     {{Date, :day_of_year, 1}, {Calendar.ISO, :day_of_year, 3}},
@@ -258,6 +298,23 @@ defmodule Hologram.Compiler.CallGraph do
     {{Inspect.DateTime, :inspect, 2}, {Calendar.ISO, :datetime_to_string, 11}},
     {{Inspect.NaiveDateTime, :inspect, 2}, {Calendar.ISO, :naive_datetime_to_string, 7}},
     {{Inspect.Time, :inspect, 2}, {Calendar.ISO, :time_to_string, 4}},
+    {{Kernel, :"MACRO-..//", 4}, {Range, :new, 3}},
+    {{Kernel, :"MACRO-dbg", 3}, {Macro, :__dbg__, 3}},
+    {{Kernel, :"MACRO-dbg", 3}, {Macro, :dbg, 3}},
+    {{Kernel, :"MACRO-destructure", 3}, {Kernel.Utils, :destructure, 2}},
+    {{Kernel, :"MACRO-get_and_update_in", 3}, {Access, :get_and_update, 3}},
+    {{Kernel, :"MACRO-pop_in", 2}, {Access, :get_and_update, 3}},
+    {{Kernel, :"MACRO-pop_in", 2}, {Access, :pop, 2}},
+    {{Kernel, :"MACRO-put_in", 3}, {Access, :get_and_update, 3}},
+    {{Kernel, :"MACRO-sigil_D", 3}, {Calendar.ISO, :parse_date, 1}},
+    {{Kernel, :"MACRO-sigil_N", 3}, {Calendar.ISO, :parse_naive_datetime, 1}},
+    {{Kernel, :"MACRO-sigil_T", 3}, {Calendar.ISO, :parse_time, 1}},
+    {{Kernel, :"MACRO-sigil_U", 3}, {Calendar.ISO, :parse_utc_datetime, 1}},
+    {{Kernel, :"MACRO-sigil_c", 3}, {List, :to_charlist, 1}},
+    {{Kernel, :"MACRO-sigil_r", 3}, {Regex, :"MACRO-__import_pattern__", 2}},
+    {{Kernel, :"MACRO-sigil_r", 3}, {Regex, :__escape__, 1}},
+    {{Kernel, :"MACRO-sigil_r", 3}, {Regex, :__info__, 1}},
+    {{Kernel, :"MACRO-update_in", 3}, {Access, :get_and_update, 3}},
     {{NaiveDateTime, :beginning_of_day, 1}, {Calendar.ISO, :iso_days_to_beginning_of_day, 1}},
     {{NaiveDateTime, :end_of_day, 1}, {Calendar.ISO, :iso_days_to_end_of_day, 1}},
     {{NaiveDateTime, :from_iso_days, 3}, {Calendar.ISO, :naive_datetime_from_iso_days, 1}},
@@ -281,6 +338,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:elixir_errors, :parse_error, 5}, {MismatchedDelimiterError, :exception, 1}},
     {{:elixir_errors, :parse_error, 5}, {SyntaxError, :exception, 1}},
     {{:elixir_errors, :parse_error, 5}, {TokenMissingError, :exception, 1}},
+    {{:elixir_expand, :expand_remote, 8}, {:elixir_rewrite, :guard, 6}},
+    {{:elixir_expand, :expand_remote, 8}, {:elixir_rewrite, :match, 6}},
     {{:io, :format, 1}, {:io_lib, :format, 2}},
     {{:io, :format, 2}, {:io_lib, :format, 2}},
     {{:io, :format, 3}, {:io_lib, :format, 2}},
@@ -297,6 +356,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:string, :equal_norm_nocase, 3}, {:unicode_util, :nfd, 1}},
     {{:string, :equal_norm_nocase, 3}, {:unicode_util, :nfkc, 1}},
     {{:string, :equal_norm_nocase, 3}, {:unicode_util, :nfkd, 1}}
+    | @elixir_error_edges ++ @kernel_macro_edges
   ]
 
   # Edges for the dynamic calls of OTP's servers, Elixir's supervisors and elixir_config.
@@ -442,7 +502,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:application_controller, :call, 1}, {:application_controller, :_call, 2}},
     {{:application_controller, :call, 2}, {:application_controller, :_call, 2}},
     {{:application_controller, :check_conf_data, 1}, {:io_lib, :write, 2}},
-    {{:application_controller, :check_conf_data, 1}, {:lists, :flatten, 1}},
     {{:application_controller, :check_conf_data, 1}, {:lists, :keymember, 3}},
     {{:atomics, :_get_atomic, 3}, {:atomics, :_get_array, 2}},
     {{:atomics, :add, 3}, {:atomics, :_get_atomic, 3}},
@@ -690,6 +749,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :nodes, 1}, {:erlang, :_select_nodes, 1}},
     {{:erlang, :nodes, 2}, {:erlang, :_is_valid_node_info_opts, 1}},
     {{:erlang, :nodes, 2}, {:erlang, :_select_nodes, 1}},
+    {{:erlang, :now, 0}, {:os, :system_time, 0}},
     {{:erlang, :open_port, 2}, {:erts_internal, :open_port, 2}},
     {{:erlang, :phash, 2}, {:erlang, :_make_hash, 1}},
     {{:erlang, :phash2, 1}, {:erlang, :_make_hash2, 1}},
@@ -863,11 +923,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
     {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
-    {{:lists, :flatten, 1}, {:lists, :_do_flatten, 2}},
-    {{:lists, :flatten, 2}, {:lists, :_do_flatten, 2}},
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysearch, 3}, {:lists, :keyfind, 3}},
-    {{:lists, :keysort, 2}, {:erlang, :element, 2}},
     {{:logger, :_format_gen_server_terminate, 1}, {:logger, :_format_gen_server_reason, 1}},
     {{:logger, :_format_message, 2}, {:io_lib, :format, 2}},
     {{:logger, :_format_message, 2}, {:logger, :_format_gen_server_terminate, 1}},
@@ -1088,7 +1145,24 @@ defmodule Hologram.Compiler.CallGraph do
     {IO, :warn, 1},
     {IO, :warn, 2},
     {IO, :warn_once, 3},
+    {Inspect.Algebra, :color_doc, 3},
     {Inspect.Algebra, :format, 2},
+    {Inspect.Algebra, :to_doc, 2},
+    {Inspect.Algebra, :to_doc_with_opts, 2},
+    {Inspect.Any, :inspect, 2},
+    {Inspect.Atom, :inspect, 2},
+    {Inspect.BitString, :inspect, 2},
+    {Inspect.Float, :inspect, 2},
+    {Inspect.Function, :inspect, 2},
+    {Inspect.Hologram.Query, :inspect, 2},
+    {Inspect.Integer, :inspect, 2},
+    {Inspect.List, :inspect, 2},
+    {Inspect.Map, :inspect, 2},
+    {Inspect.PID, :inspect, 2},
+    {Inspect.Port, :inspect, 2},
+    {Inspect.Reference, :inspect, 2},
+    {Inspect.Regex, :inspect, 2},
+    {Inspect.Tuple, :inspect, 2},
     {Kernel, :inspect, 1},
     {Kernel, :inspect, 2},
     {Macro, :inspect_atom, 3},
@@ -1177,11 +1251,30 @@ defmodule Hologram.Compiler.CallGraph do
       {:erlang, :float_to_binary, 2}
     ],
     inspector_class: [
+      # A page can hold a value of these types without its code naming them, so their Inspect
+      # implementations, which come with the types, are in the runtime.
+      {Hologram.Component.NotComputed, :__struct__, 0},
       {IO, :warn, 1},
+      {Inspect, :impl_for, 1},
+      {Inspect, :inspect, 2},
+      # Wrappers of container_doc_with_opts/6, which the runtime holds. A chunk or page that calls one
+      # the runtime lacks would hold a second copy of everything it calls in Inspect.Algebra.
+      {Inspect.Algebra, :container_doc, 5},
+      {Inspect.Algebra, :container_doc, 6},
+      {Inspect.Algebra, :container_doc_with_opts, 5},
+      {Inspect.Error, :exception, 1},
+      {Inspect.Map, :inspect_as_struct, 4},
+      {MapSet, :__struct__, 0},
+      {Range, :__struct__, 0},
+      {Regex, :__struct__, 0},
+      # The inspector builds this by name for a JS error of an Inspect implementation, so no
+      # client-reachable code has to name it.
+      {RuntimeError, :message, 1},
       {:erlang, :error, 1},
       {:erlang, :float_to_binary, 2},
       {:lists, :keyfind, 3},
-      {:lists, :sort, 1}
+      {:lists, :sort, 1},
+      {:persistent_term, :get, 2}
     ],
     interpreter_class: [
       # Interpreter.raiseMisuseError raises this by name, for the reason given at
@@ -1239,7 +1332,6 @@ defmodule Hologram.Compiler.CallGraph do
         {:erl_stdlib_errors, :format_error, 2},
         {:erlang, :error, 1},
         {:erlang, :length, 1},
-        {:lists, :keydelete, 3},
         {:lists, :keyfind, 3}
       ] ++
         for(
@@ -1287,7 +1379,6 @@ defmodule Hologram.Compiler.CallGraph do
       {String.Chars, :to_string, 1},
       {:erlang, :binary_to_atom, 2},
       {:erlang, :float_to_binary, 2},
-      {:lists, :flatten, 1},
       {:lists, :keyfind, 3},
       {:lists, :keymember, 3},
       {:lists, :member, 2},
@@ -1731,10 +1822,9 @@ defmodule Hologram.Compiler.CallGraph do
     # the pages are listed on (see remove_manually_ported_mfas/1). Such a function runs as
     # hand-written JavaScript on the client, so what its Elixir body calls is not what the client
     # can call, and what the JavaScript calls is among the runtime's entries (see
-    # @mfas_used_by_client_runtime) or @manually_ported_elixir_mfa_edges. Kernel.inspect/2 is one:
-    # its port prints every value itself and dispatches no protocol, so Inspect is no client protocol
-    # on its account. A port that dispatches a protocol names the protocol's function among its
-    # dependencies, which makes the protocol a client protocol.
+    # @mfas_used_by_client_runtime) or @manually_ported_elixir_mfa_edges. A port that dispatches a
+    # protocol names the protocol's function there, which makes the protocol a client protocol.
+    # Kernel.inspect/2 is one: its port prints structs through Inspect.inspect/2.
     client_protocols =
       Agent.get(
         pid,

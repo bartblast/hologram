@@ -20,8 +20,10 @@ import {
   DEEP_TERM_SHAPES,
   deepTermFixture,
   defineFunctionFixture,
+  defineInspectFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
+  raiseWithFrames,
   resetNodeTable,
   sinon,
   waitForEventLoop,
@@ -37,11 +39,16 @@ import {UNICODE_LITERALS} from "./support/unicode_runs.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../assets/js/erts.mjs";
+import Elixir_Exception from "../../assets/js/elixir/exception.mjs";
+import Elixir_Inspect_Hologram_Query from "../../assets/js/elixir/inspect/hologram/query.mjs";
 import Elixir_IO from "../../assets/js/elixir/io.mjs";
 import Erlang from "../../assets/js/erlang/erlang.mjs";
+import Erlang_Re from "../../assets/js/erlang/re.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
+import Inspector from "../../assets/js/inspector.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
+import Model from "../../assets/js/model.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
 import ProcessExit from "../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../assets/js/erts/scheduler.mjs";
@@ -81,6 +88,122 @@ function orderingTermsFixture() {
     Type.bitstring("a"),
     Type.bitstring("b"),
   ];
+}
+
+const ENTITY_MODULE_5 = "Hologram.Test.Fixtures.Entity.Module5";
+
+const MODULE_3 = "Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3";
+
+const MODULE_4 = "Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module4";
+
+const MODULE_5 = "Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module5";
+
+const MODULE_6 = "Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6";
+
+// The struct types of the inspect() tests, with JS versions of the implementations of the Elixir
+// consistency tests' fixtures. The one of Date gives only the text of the default calendar, and the one
+// of Hologram.Entity.Metadata only the text of an empty one.
+const INSPECT_FIXTURE = {
+  implementations: {
+    Date: (term) => {
+      const [year, month, day] = ["year", "month", "day"].map((name) =>
+        Interpreter.inspect(Type.mapGet(term, Type.atom(name))),
+      );
+
+      const paddedMonth = month.padStart(2, "0");
+      const paddedDay = day.padStart(2, "0");
+
+      return Type.bitstring(`~D[${year}-${paddedMonth}-${paddedDay}]`);
+    },
+    "Hologram.Entity.Metadata": () =>
+      Type.bitstring("#Hologram.Entity.Metadata<>"),
+    [MODULE_4]: (term, opts) => {
+      const value = Type.mapGet(term, Type.atom("value"));
+      const result = Inspector.toDocWithOpts(value, opts);
+
+      return Type.tuple([
+        Type.cons(
+          Type.bitstring("#Module4<"),
+          Type.cons(result.doc, Type.bitstring(">")),
+        ),
+        result.opts,
+      ]);
+    },
+    [MODULE_5]: (term, opts) => {
+      const result = Type.mapGet(term, Type.atom("result"));
+
+      if (!Interpreter.isStrictlyEqual(result, Type.atom("hex"))) return result;
+
+      return Type.tuple([
+        Type.bitstring("hex"),
+        Type.mapPut(opts, Type.atom("base"), Type.atom("hex")),
+      ]);
+    },
+    [MODULE_6]: (term) => {
+      const [kind, reason] = ["kind", "reason"].map((name) =>
+        Type.mapGet(term, Type.atom(name)),
+      );
+
+      return Erlang["raise/3"](kind, reason, Type.list());
+    },
+    "Hologram.Query": Elixir_Inspect_Hologram_Query["inspect/2"],
+    "MyApp.NotLoaded": null,
+  },
+  structFields: {
+    Date: ["calendar", "day", "month", "year"],
+    [ENTITY_MODULE_5]: [
+      "__meta__",
+      "a",
+      "a_id",
+      "b",
+      "b_id",
+      "created_at",
+      "id",
+      "server_created_at",
+      "server_created_seq",
+      "server_updated_at",
+      "server_updated_seq",
+      "updated_at",
+    ],
+    "Hologram.Entity.Metadata": [
+      "attribute_ops",
+      "claim",
+      "relationship_ops",
+      "revisions",
+      "stamp",
+      "waiting",
+    ],
+    "Hologram.Entity.NotIncluded": ["__meta__"],
+    RuntimeError: ["__exception__", "message"],
+    [MODULE_3]: ["b", "a"],
+    [MODULE_4]: ["value"],
+    [MODULE_5]: ["result"],
+    [MODULE_6]: ["kind", "nested", "reason"],
+    "MyApp.NotLoaded": ["a"],
+  },
+};
+
+function module3Fixture(b, a = Type.integer(2)) {
+  return Type.struct(MODULE_3, [
+    [Type.atom("a"), a],
+    [Type.atom("b"), b],
+  ]);
+}
+
+function module4Fixture(value = Type.nil()) {
+  return Type.struct(MODULE_4, [[Type.atom("value"), value]]);
+}
+
+function module5Fixture(result) {
+  return Type.struct(MODULE_5, [[Type.atom("result"), result]]);
+}
+
+function module6Fixture(kind, reason, nested = Type.nil()) {
+  return Type.struct(MODULE_6, [
+    [Type.atom("kind"), Type.atom(kind)],
+    [Type.atom("nested"), nested],
+    [Type.atom("reason"), reason],
+  ]);
 }
 
 // A boxed query struct of the MyApp.Task entity type, with the given fields in place of the defaults.
@@ -6741,6 +6864,16 @@ describe("Interpreter", () => {
 
   // Keep Elixir consistency tests in sync: test/elixir/hologram/ex_js_consistency/interpreter_test.exs ("inspect" section).
   describe("inspect()", () => {
+    let undefineInspectFixture;
+
+    before(() => {
+      undefineInspectFixture = defineInspectFixture(INSPECT_FIXTURE);
+    });
+
+    after(() => {
+      undefineInspectFixture();
+    });
+
     describe("anonymous function", () => {
       const context = contextFixture();
 
@@ -7400,6 +7533,324 @@ describe("Interpreter", () => {
               "%{__struct__: Range, first: 1, last: 10, step: 1, extra: 2}",
             );
           });
+        });
+
+        // The keys are sorted, as their order on the server depends on the VM
+        const sortedMaps = Type.keywordList([
+          [
+            Type.atom("custom_options"),
+            Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+          ],
+        ]);
+
+        const atom = Type.atom;
+        const integer = Type.integer;
+        const list = Type.list;
+        const map = Type.map;
+        const tuple = Type.tuple;
+
+        it("struct with an implementation", () => {
+          const term = module4Fixture(tuple([integer(1), Type.bitstring("a")]));
+
+          assert.equal(Interpreter.inspect(term), '#Module4<{1, "a"}>');
+        });
+
+        it("struct without an implementation, prints the fields in the order of defstruct", () => {
+          assert.equal(
+            Interpreter.inspect(module3Fixture(integer(1))),
+            `%${MODULE_3}{b: 1, a: 2}`,
+          );
+        });
+
+        it("exception", () => {
+          const term = Type.struct("RuntimeError", [
+            [atom("__exception__"), Type.boolean(true)],
+            [atom("message"), Type.bitstring("abc")],
+          ]);
+
+          assert.equal(
+            Interpreter.inspect(term),
+            '%RuntimeError{message: "abc"}',
+          );
+        });
+
+        it("struct, missing key", () => {
+          const term = Type.mapDelete(module3Fixture(Type.nil()), atom("b"));
+
+          assert.equal(
+            Interpreter.inspect(term, sortedMaps),
+            `%{__struct__: ${MODULE_3}, a: 2}`,
+          );
+        });
+
+        it("struct, extra key", () => {
+          const term = Type.mapPut(
+            module3Fixture(integer(1)),
+            atom("c"),
+            integer(3),
+          );
+
+          assert.equal(
+            Interpreter.inspect(term, sortedMaps),
+            `%{__struct__: ${MODULE_3}, a: 2, b: 1, c: 3}`,
+          );
+        });
+
+        it("struct of an unknown type", () => {
+          const term = Type.struct("MyApp.Unknown", [[atom("a"), integer(1)]]);
+
+          assert.equal(
+            Interpreter.inspect(term, sortedMaps),
+            "%{__struct__: MyApp.Unknown, a: 1}",
+          );
+        });
+
+        // Client-only: on the server every implementation is loaded.
+        it("struct whose implementation isn't loaded", () => {
+          const term = Type.struct("MyApp.NotLoaded", [
+            [atom("a"), integer(1)],
+          ]);
+
+          assert.equal(
+            Interpreter.inspect(term, sortedMaps),
+            "%{__struct__: MyApp.NotLoaded, a: 1}",
+          );
+        });
+
+        // Client-only, as the test above.
+        it("struct whose implementation is loaded without inspect/2", () => {
+          const term = Type.struct("MyApp.NotLoaded", [
+            [atom("a"), integer(1)],
+          ]);
+
+          Interpreter.defineManuallyPortedFunction(
+            "Inspect.MyApp.NotLoaded",
+            "short/1",
+            "public",
+            () => Type.bitstring("short"),
+          );
+
+          try {
+            assert.equal(
+              Interpreter.inspect(term, sortedMaps),
+              "%{__struct__: MyApp.NotLoaded, a: 1}",
+            );
+          } finally {
+            delete globalThis.Elixir_Inspect_MyApp_NotLoaded;
+          }
+        });
+
+        it("structs in other terms", () => {
+          const struct = module4Fixture(integer(1));
+
+          const term = list([
+            struct,
+            tuple([struct]),
+            map([[atom("a"), struct]]),
+            map([[struct, struct]]),
+            Type.keywordList([[atom("b"), struct]]),
+            Type.improperList([integer(2), struct]),
+          ]);
+
+          assert.equal(
+            Interpreter.inspect(term),
+            "[#Module4<1>, {#Module4<1>}, %{a: #Module4<1>}, %{#Module4<1> => #Module4<1>}, [b: #Module4<1>], [2 | #Module4<1>]]",
+          );
+        });
+
+        it("structs in structs", () => {
+          const term = module3Fixture(
+            module4Fixture(module3Fixture(Type.range(1, 2, 1))),
+            list([module4Fixture()]),
+          );
+
+          assert.equal(
+            Interpreter.inspect(term),
+            `%${MODULE_3}{b: #Module4<%${MODULE_3}{b: 1..2, a: 2}>, a: [#Module4<nil>]}`,
+          );
+        });
+
+        it("struct in a query", () => {
+          const date = Type.struct("Date", [
+            [atom("calendar"), Type.alias("Calendar.ISO")],
+            [atom("day"), integer(2)],
+            [atom("month"), integer(1)],
+            [atom("year"), integer(2026)],
+          ]);
+
+          const term = queryFixture({
+            filter: list([tuple([atom("due_on"), atom(">"), date])]),
+          });
+
+          assert.equal(
+            Interpreter.inspect(term),
+            "%Hologram.Query{entity: MyApp.Task, filter: [{:due_on, :>, ~D[2026-01-02]}]}",
+          );
+        });
+
+        it("entity", () => {
+          const originalSync = globalThis.Hologram.sync;
+
+          globalThis.Hologram.sync = {
+            model: {
+              [ENTITY_MODULE_5]: {
+                attributes: {
+                  created_at: "datetime",
+                  id: "id",
+                  server_created_at: "datetime",
+                  server_created_seq: "integer",
+                  server_updated_at: "datetime",
+                  server_updated_seq: "integer",
+                  updated_at: "datetime",
+                },
+                enumValues: {},
+                relationships: {
+                  a: {
+                    optional: false,
+                    toMany: false,
+                    type: "Hologram.Test.Fixtures.Entity.Module3",
+                  },
+                  b: {optional: true, toMany: false, type: ENTITY_MODULE_5},
+                },
+                serverOnly: [],
+              },
+            },
+          };
+
+          Model.reset();
+
+          try {
+            const term = Model.box(ENTITY_MODULE_5, {
+              a_id: "a1",
+              b_id: null,
+              created_at: null,
+              id: "e1",
+              server_created_at: null,
+              server_created_seq: 1,
+              server_updated_at: null,
+              server_updated_seq: 2,
+              updated_at: null,
+            });
+
+            assert.equal(
+              Interpreter.inspect(term),
+              `%${ENTITY_MODULE_5}{__meta__: #Hologram.Entity.Metadata<>, a: %Hologram.Entity.NotIncluded{__meta__: %{field: :a}}, a_id: "a1", b: %Hologram.Entity.NotIncluded{__meta__: %{field: :b}}, b_id: nil, created_at: nil, id: "e1", server_created_at: nil, server_created_seq: 1, server_updated_at: nil, server_updated_seq: 2, updated_at: nil}`,
+            );
+          } finally {
+            globalThis.Hologram.sync = originalSync;
+            Model.reset();
+          }
+        });
+
+        it("struct whose implementation gives changed options, which what comes next follows", () => {
+          const changing = module5Fixture(atom("hex"));
+          const ten = integer(10);
+
+          for (const [term, expected] of [
+            [list([ten, changing, ten]), "[10, hex, 0xA]"],
+            [tuple([changing, list([integer(1000)])]), "{hex, [0x3E8]}"],
+            [
+              Type.keywordList([
+                [atom("a"), changing],
+                [atom("b"), ten],
+              ]),
+              "[a: hex, b: 0xA]",
+            ],
+            [map([[changing, ten]]), "%{hex => 0xA}"],
+            [list([list([changing]), ten]), "[[hex], 0xA]"],
+            [list([module4Fixture(changing), ten]), "[#Module4<hex>, 0xA]"],
+            [
+              list([queryFixture({entity: changing, take: ten}), ten]),
+              "[%Hologram.Query{entity: hex, take: 10}, 10]",
+            ],
+          ]) {
+            assert.equal(Interpreter.inspect(term), expected);
+          }
+        });
+
+        it("struct whose implementation gives the empty document", () => {
+          const empty = module5Fixture(list());
+          const one = integer(1);
+
+          for (const [term, expected] of [
+            [empty, ""],
+            [list([empty]), "[]"],
+            [list([one, empty, integer(2)]), "[1, 2]"],
+            [list([empty, one]), "[1]"],
+            [list([one, empty]), "[1]"],
+            [list([empty, empty]), "[]"],
+            [Type.improperList([one, empty]), "[1]"],
+            [Type.improperList([empty, one]), "[1]"],
+            [tuple([empty, map(), one]), "{%{}, 1}"],
+            [
+              Type.keywordList([
+                [atom("a"), empty],
+                [atom("b"), one],
+              ]),
+              "[a: , b: 1]",
+            ],
+          ]) {
+            assert.equal(Interpreter.inspect(term), expected);
+          }
+
+          const limitedTerm = list([empty, one, integer(2), integer(3)]);
+
+          assert.equal(
+            Interpreter.inspect(
+              limitedTerm,
+              Type.keywordList([[atom("limit"), integer(2)]]),
+            ),
+            "[1, ...]",
+          );
+        });
+
+        it("struct whose implementation gives something else than a document", () => {
+          const foo = atom("foo");
+          const one = integer(1);
+          const text = Type.bitstring;
+          const wrong = module5Fixture(foo);
+
+          const breakDoc = (breakText, mode) =>
+            tuple([atom("doc_break"), text(breakText), atom(mode)]);
+
+          const inlinedConcat = '"-inlined-concat/2-"/2';
+
+          for (const [term, expectedMfa, expectedArgs] of [
+            [wrong, "group/2", [foo, atom("normal")]],
+            [list([wrong]), "concat/2", [breakDoc("", "strict"), foo]],
+            [tuple([wrong]), "nest/3", [foo, one, atom("always")]],
+            [list([one, wrong]), inlinedConcat, [breakDoc(" ", "strict"), foo]],
+            [list([wrong, one]), inlinedConcat, [foo, text(",")]],
+            [tuple([one, wrong]), inlinedConcat, [breakDoc(" ", "flex"), foo]],
+            [
+              Type.improperList([one, wrong]),
+              inlinedConcat,
+              [breakDoc(" ", "strict"), foo],
+            ],
+            [Type.improperList([wrong, one]), inlinedConcat, [foo, text(" |")]],
+            [
+              Type.keywordList([[atom("a"), wrong]]),
+              "concat/2",
+              [text(" "), foo],
+            ],
+            [
+              map([[one, wrong]]),
+              "concat/2",
+              [Type.improperList([text("1"), text(" => ")]), foo],
+            ],
+            [map([[wrong, one]]), "concat/2", [foo, text(" => ")]],
+            // Raised when the query is printed as a map for the text of an Inspect.Error
+            [queryFixture({entity: wrong}), "concat/2", [text(" "), foo]],
+          ]) {
+            assertBoxedError(
+              () => Interpreter.inspect(term),
+              "FunctionClauseError",
+              buildFunctionClauseErrorMsg(
+                `Inspect.Algebra.${expectedMfa}`,
+                expectedArgs,
+              ),
+            );
+          }
         });
 
         describe("query", () => {
@@ -8156,6 +8607,38 @@ describe("Interpreter", () => {
           "[1, 2, ...]",
         );
       });
+
+      it("counts the fields of a struct without an implementation", () => {
+        const term = Type.list([
+          module3Fixture(Type.integer(1)),
+          Type.integer(3),
+        ]);
+
+        for (const [limit, expected] of [
+          [0, "[...]"],
+          [1, `[%${MODULE_3}{...}, ...]`],
+          [2, `[%${MODULE_3}{b: 1, ...}, ...]`],
+          [3, `[%${MODULE_3}{b: 1, a: 2}, ...]`],
+          [4, `[%${MODULE_3}{b: 1, a: 2}, 3]`],
+        ]) {
+          assert.equal(inspectWithLimit(term, Type.integer(limit)), expected);
+        }
+      });
+
+      it("counts what an implementation took of it", () => {
+        const value = Type.list([Type.integer(1), Type.integer(2)]);
+        const term = Type.list([module4Fixture(value), Type.integer(3)]);
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(3)),
+          "[#Module4<[1, 2]>, ...]",
+        );
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(4)),
+          "[#Module4<[1, 2]>, 3]",
+        );
+      });
     });
 
     describe("pretty and width options", () => {
@@ -8405,6 +8888,23 @@ describe("Interpreter", () => {
           "[1, 2,\n ...]",
         );
       });
+
+      it("structs in structs", () => {
+        const term = module3Fixture(
+          module4Fixture(module3Fixture(Type.integer(1))),
+          Type.list([Type.integer(1), Type.integer(2)]),
+        );
+
+        const opts = Type.keywordList([
+          [Type.atom("pretty"), Type.boolean(true)],
+          [Type.atom("width"), Type.integer(20)],
+        ]);
+
+        assert.equal(
+          Interpreter.inspect(term, opts),
+          `%${MODULE_3}{\n  b: #Module4<%${MODULE_3}{\n    b: 1,\n    a: 2\n  }>,\n  a: [1, 2]\n}`,
+        );
+      });
     });
 
     describe("base option", () => {
@@ -8558,6 +9058,15 @@ describe("Interpreter", () => {
             width: Type.integer(16),
           }),
           "[\n  <<0x61, 0x62,\n    0x63>>,\n  <<0xC8>>\n]",
+        );
+      });
+
+      it("prints the integers of a struct", () => {
+        const opts = Type.keywordList([[Type.atom("base"), Type.atom("hex")]]);
+
+        assert.equal(
+          Interpreter.inspect(module4Fixture(Type.integer(10)), opts),
+          "#Module4<0xA>",
         );
       });
     });
@@ -9500,6 +10009,1243 @@ describe("Interpreter", () => {
           inspectWithStructs(Type.list([Type.range(1, 2, 1)]), true),
           "[1..2]",
         );
+      });
+
+      it("false, prints a struct with an implementation as a map", () => {
+        const term = module4Fixture(module4Fixture(Type.integer(1)));
+
+        assert.equal(
+          inspectWithStructs(term, false),
+          `%{__struct__: ${MODULE_4}, value: %{__struct__: ${MODULE_4}, value: 1}}`,
+        );
+      });
+    });
+
+    describe("safe option", () => {
+      const trapKey = Type.atom("inspect_trap");
+
+      const runtimeError = (message) =>
+        Type.struct("RuntimeError", [
+          [Type.atom("__exception__"), Type.boolean(true)],
+          [Type.atom("message"), Type.bitstring(message)],
+        ]);
+
+      // The keys are sorted, as their order on the server depends on the VM
+      const inspectWith = (term, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList([
+            ...Object.entries(opts).map(([name, value]) => [
+              Type.atom(name),
+              value,
+            ]),
+            [
+              Type.atom("custom_options"),
+              Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+            ],
+          ]),
+        );
+
+      const catchThrown = (fun) => {
+        try {
+          fun();
+        } catch (error) {
+          return error;
+        }
+
+        return assert.fail("nothing was thrown");
+      };
+
+      const thrownValue = (error) =>
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        Interpreter.catchError(error).value;
+
+      const assertNoTrap = () =>
+        assert.isUndefined(ERTS.processDictionary.get(trapKey));
+
+      afterEach(() => ERTS.processDictionary.delete(trapKey));
+
+      it("true, prints the error an implementation raises", () => {
+        const term = Type.list([
+          module6Fixture("error", runtimeError("a\n\nb\n")),
+          Type.integer(1),
+        ]);
+
+        for (const opts of [
+          {},
+          {safe: Type.boolean(true)},
+          {safe: Type.integer(1)},
+        ]) {
+          assert.equal(
+            inspectWith(term, opts),
+            `[#Inspect.Error<\n    got RuntimeError with message:\n\n      """\n      a\n\n      b\n      """\n\n  while inspecting:\n\n      %{\n        __struct__: ${MODULE_6},\n        kind: :error,\n        nested: nil,\n        reason: %RuntimeError{message: "a\\n\\nb\\n"}\n      }\n>, 1]`,
+          );
+        }
+      });
+
+      it("true, prints a reason that isn't an exception as one", () => {
+        assert.equal(
+          inspectWith(module6Fixture("error", Type.atom("badarith")), {
+            width: Type.integer(200),
+          }),
+          `#Inspect.Error<\n    got ArithmeticError with message:\n\n      """\n      bad argument in arithmetic expression\n      """\n\n  while inspecting:\n\n      %{__struct__: ${MODULE_6}, kind: :error, nested: nil, reason: :badarith}\n>`,
+        );
+      });
+
+      it("true, prints a struct that raises inside another that raises as a map", () => {
+        const term = module6Fixture(
+          "error",
+          runtimeError("a"),
+          module6Fixture("error", Type.integer(1)),
+        );
+
+        assert.equal(
+          inspectWith(term, {width: Type.integer(500)}),
+          `#Inspect.Error<\n    got RuntimeError with message:\n\n      """\n      a\n      """\n\n  while inspecting:\n\n      %{__struct__: ${MODULE_6}, kind: :error, nested: %{__struct__: ${MODULE_6}, kind: :error, nested: nil, reason: 1}, reason: %RuntimeError{message: "a"}}\n>`,
+        );
+      });
+
+      it("true, prints the error raised inside a query", () => {
+        // The limit hides the take field in the map
+        assert.equal(
+          inspectWith(queryFixture({take: Type.integer(20)}), {
+            base: Type.atom("abc"),
+            limit: Type.integer(3),
+          }),
+          '#Inspect.Error<\n    got CaseClauseError with message:\n\n      """\n      no case clause matching:\n\n          :abc\n      """\n\n  while inspecting:\n\n      %{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, ...}\n>',
+        );
+      });
+
+      it("true, raises the error raised when the struct is printed as a map", () => {
+        const base = Type.atom("abc");
+
+        assertBoxedError(
+          () => inspectWith(Type.range(1, 2, 1), {base}),
+          "CaseClauseError",
+          buildCaseClauseErrorMsg(base),
+        );
+
+        assertNoTrap();
+      });
+
+      it("false, raises the error", () => {
+        const term = Type.list([module6Fixture("error", runtimeError("a"))]);
+
+        for (const safe of [Type.boolean(false), Type.nil()]) {
+          const error = catchThrown(() =>
+            inspectWith(term, {safe, width: Type.integer(200)}),
+          );
+
+          assert.instanceOf(error, HologramBoxedError);
+
+          assert.deepStrictEqual(
+            thrownValue(error),
+            Type.struct("Inspect.Error", [
+              [Type.atom("__exception__"), Type.boolean(true)],
+              [Type.atom("exception_message"), Type.bitstring("a")],
+              [Type.atom("exception_module"), Type.alias("RuntimeError")],
+              [
+                Type.atom("inspected_struct"),
+                Type.bitstring(
+                  `%{__struct__: ${MODULE_6}, kind: :error, nested: nil, reason: %RuntimeError{message: "a"}}`,
+                ),
+              ],
+              [Type.atom("stacktrace"), Type.list()],
+            ]),
+          );
+        }
+      });
+
+      it("a throw and an exit pass through", () => {
+        for (const kind of ["throw", "exit"]) {
+          const error = catchThrown(() =>
+            inspectWith(Type.list([module6Fixture(kind, Type.atom("abc"))])),
+          );
+
+          const caught = Interpreter.catchError(error);
+
+          assert.deepStrictEqual(caught.kind, Type.atom(kind));
+          assert.deepStrictEqual(thrownValue(error), Type.atom("abc"));
+        }
+      });
+
+      it("the trap is deleted after a raise", () => {
+        const term = module6Fixture("error", runtimeError("a"));
+
+        inspectWith(term);
+        assertNoTrap();
+
+        catchThrown(() => inspectWith(term, {safe: Type.boolean(false)}));
+        assertNoTrap();
+      });
+
+      it("the trap is deleted after a throw", () => {
+        const term = module6Fixture(
+          "error",
+          runtimeError("a"),
+          module6Fixture("throw", Type.atom("abc")),
+        );
+
+        const error = catchThrown(() => inspectWith(term));
+
+        assert.deepStrictEqual(thrownValue(error), Type.atom("abc"));
+
+        assertNoTrap();
+      });
+
+      it("a struct that raises is printed as a map when the trap is set", () => {
+        ERTS.processDictionary.put(trapKey, Type.boolean(true));
+
+        const term = Type.list([
+          module6Fixture("error", Type.integer(1)),
+          Type.integer(2),
+        ]);
+
+        assert.equal(
+          inspectWith(term),
+          `[%{__struct__: ${MODULE_6}, kind: :error, nested: nil, reason: 1}, 2]`,
+        );
+
+        assert.deepStrictEqual(
+          ERTS.processDictionary.get(trapKey),
+          Type.boolean(true),
+        );
+      });
+
+      // On the client only
+      it("the error keeps the stacktrace of the raise when client stacktraces are on", () => {
+        const error = raiseWithFrames(() =>
+          inspectWith(Type.range(1, 2, 1), {
+            base: Type.atom("abc"),
+            limit: Type.integer(0),
+            safe: Type.boolean(false),
+          }),
+        );
+
+        const inspectError = thrownValue(error);
+
+        const stacktrace = Type.listToArray(
+          Type.mapGet(inspectError, Type.atom("stacktrace")),
+        );
+
+        assert.isNotEmpty(stacktrace);
+
+        assert.deepStrictEqual(
+          Type.listToArray(Interpreter.boxStacktrace(error)),
+          stacktrace,
+        );
+      });
+    });
+
+    // On the client only: the server has every function
+    describe("function the client doesn't have", () => {
+      const struct4 = module4Fixture(Type.integer(1));
+      const unportedMessage = "Function :my_module.my_fun/1 is not yet ported";
+
+      const throwUnported = () =>
+        Interpreter.raiseNotYetPortedError("my_module", "my_fun", 1);
+
+      let implementation, stub;
+
+      const catchThrown = (fun) => {
+        try {
+          fun();
+        } catch (error) {
+          return error;
+        }
+
+        return assert.fail("nothing was thrown");
+      };
+
+      const inspectWith = (term, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries({width: Type.integer(200), ...opts}).map(
+              ([name, value]) => [Type.atom(name), value],
+            ),
+          ),
+        );
+
+      // An inspect_fun that calls the implementation of each struct.
+      const customFun = Type.compiledFunction(
+        Type.atom("my_module"),
+        "-my_fun/0-fun-0-",
+        2,
+        0,
+        12345,
+        [],
+        (term, opts) => globalThis.Elixir_Inspect["inspect/2"](term, opts),
+      );
+
+      const assertErrorText = (text, before = "", after = "") => {
+        assert.isTrue(
+          text.startsWith(
+            `${before}#Inspect.Error<\n    got RuntimeError with message:\n\n      """\n      ${unportedMessage}.\n`,
+          ),
+          text,
+        );
+
+        assert.isTrue(
+          text.endsWith(
+            `  while inspecting:\n\n      %{__struct__: ${MODULE_4}, value: 1}\n>${after}`,
+          ),
+          text,
+        );
+      };
+
+      beforeEach(() => {
+        implementation = throwUnported;
+
+        stub = sinon
+          .stub(
+            globalThis[Interpreter.moduleJsName(`Elixir.Inspect.${MODULE_4}`)],
+            "inspect/2",
+          )
+          .callsFake(() => implementation());
+      });
+
+      afterEach(() => stub.restore());
+
+      it("prints an error with the JS error's message", () => {
+        assertErrorText(inspectWith(struct4));
+      });
+
+      it("prints the error inside a list", () => {
+        const term = Type.list([Type.integer(1), struct4, Type.integer(2)]);
+
+        assertErrorText(inspectWith(term), "[1, ", ", 2]");
+      });
+
+      it("prints the error with a custom inspect_fun", () => {
+        assertErrorText(inspectWith(struct4, {inspect_fun: customFun}));
+      });
+
+      it("prints an error for a regex with a part the engine lacks", () => {
+        for (const [pattern, part] of [
+          ["(*sr:a)", "scriptRun"],
+          ["(*asr:a)", "scriptRun"],
+        ]) {
+          implementation = () =>
+            Erlang_Re["run/3"](
+              Type.bitstring("a"),
+              Type.bitstring(pattern),
+              Type.list([Type.atom("unicode")]),
+            );
+
+          const text = inspectWith(struct4);
+
+          assert.isTrue(
+            text.startsWith("#Inspect.Error<\n    got RuntimeError"),
+            text,
+          );
+
+          assert.include(
+            text,
+            `Function :re.run/3 is not yet ported for the ${part} part of a pattern.`,
+          );
+        }
+      });
+
+      it("prints the struct as a map inside the text of another error", () => {
+        const text = inspectWith(
+          module6Fixture("error", Type.atom("badarith"), struct4),
+        );
+
+        assert.include(text, "got ArithmeticError with message:");
+        assert.include(text, `nested: %{__struct__: ${MODULE_4}, value: 1}`);
+        assert.notInclude(text, unportedMessage);
+      });
+
+      it("passes through with safe: false", () => {
+        const error = new HologramInterpreterError("my message", {
+          isUnported: true,
+        });
+
+        implementation = () => {
+          throw error;
+        };
+
+        for (const opts of [{}, {inspect_fun: customFun}]) {
+          const thrown = catchThrown(() =>
+            inspectWith(Type.list([struct4]), {
+              safe: Type.boolean(false),
+              ...opts,
+            }),
+          );
+
+          assert.strictEqual(thrown, error);
+        }
+
+        assert.isUndefined(
+          ERTS.processDictionary.get(Type.atom("inspect_trap")),
+        );
+      });
+
+      it("passes through with safe: false when a nested struct throws another JS error", () => {
+        const errors = [
+          new HologramInterpreterError("my message", {isUnported: true}),
+          new TypeError("my fault"),
+        ];
+
+        const [error] = errors;
+
+        implementation = () => {
+          throw errors.shift();
+        };
+
+        const thrown = catchThrown(() =>
+          inspectWith(module4Fixture(struct4), {safe: Type.boolean(false)}),
+        );
+
+        assert.strictEqual(thrown, error);
+      });
+
+      it("another HologramInterpreterError passes through", () => {
+        const error = new HologramInterpreterError(
+          "my_fun/1 is not yet implemented in Hologram",
+        );
+
+        implementation = () => {
+          throw error;
+        };
+
+        assert.strictEqual(
+          catchThrown(() => inspectWith(struct4)),
+          error,
+        );
+      });
+
+      it("the errors of the ported functions that lack a case count", () => {
+        for (const fun of [
+          () =>
+            Erlang["match_spec_test/3"](
+              Type.list(),
+              Type.list(),
+              Type.atom("trace"),
+            ),
+          () => Erlang["system_info/1"](Type.atom("my_item")),
+          () => Erlang["term_to_binary/1"]({entity: "MyEntity"}),
+          () => Elixir_Exception["format_stacktrace/1"](Type.nil()),
+          () =>
+            Bitstring.decodeSegmentChunk(
+              Type.bitstringSegment(Type.variablePattern("a"), {type: "utf16"}),
+              Bitstring.fromBytes([0, 97]),
+            ),
+        ]) {
+          assert.isTrue(HologramInterpreterError.isUnported(catchThrown(fun)));
+        }
+      });
+    });
+
+    // On the client only: the server doesn't run out of the stack
+    describe("JS stack overflow", () => {
+      const opts = Type.keywordList([
+        [Type.atom("limit"), Type.atom("infinity")],
+      ]);
+
+      // Prints the term with the given implementation of the struct type.
+      const inspectWithImplementation = (
+        type,
+        implementation,
+        term,
+        options = opts,
+      ) => {
+        const moduleName = Interpreter.moduleJsName(`Elixir.Inspect.${type}`);
+
+        const stub = sinon
+          .stub(globalThis[moduleName], "inspect/2")
+          .callsFake(implementation);
+
+        try {
+          return Interpreter.inspect(term, options);
+        } finally {
+          stub.restore();
+        }
+      };
+
+      const inspectWithThrown = (buildThrown) =>
+        inspectWithImplementation(
+          MODULE_4,
+          () => {
+            throw buildThrown();
+          },
+          module4Fixture(Type.integer(1)),
+        );
+
+      // Prints a struct whose implementation raises or throws deeply nested structs.
+      const inspectWithDeepReason = (kind, options) =>
+        inspectWithImplementation(
+          MODULE_5,
+          () =>
+            Erlang["raise/3"](
+              Type.atom(kind),
+              nestedStructs(5_000),
+              Type.list(),
+            ),
+          module5Fixture(Type.integer(1)),
+          options,
+        );
+
+      // Prints a struct that holds the value and whose implementation raises.
+      const inspectWithRaising = (value, options) =>
+        inspectWithImplementation(
+          MODULE_5,
+          () =>
+            Erlang["raise/3"](
+              Type.atom("error"),
+              Type.atom("badarith"),
+              Type.list(),
+            ),
+          module5Fixture(value),
+          options,
+        );
+
+      const catchThrown = (fun) => {
+        try {
+          fun();
+        } catch (error) {
+          return Interpreter.catchError(error);
+        }
+
+        return assert.fail("nothing was thrown");
+      };
+
+      const nestedStructs = (depth) => {
+        let term = Type.integer(1);
+
+        for (let i = 0; i < depth; ++i) {
+          term = module4Fixture(term);
+        }
+
+        return term;
+      };
+
+      const nestedMapsText = (depth) =>
+        `%{__struct__: ${MODULE_4}, value: `.repeat(depth) +
+        "1" +
+        "}".repeat(depth);
+
+      const structAsMap = `%{__struct__: ${MODULE_4}, value: 1}`;
+
+      it("prints deeply nested structs as maps", () => {
+        assert.equal(
+          Interpreter.inspect(nestedStructs(5_000), opts),
+          nestedMapsText(5_000),
+        );
+
+        assert.equal(
+          Interpreter.inspect(nestedStructs(1), opts),
+          "#Module4<1>",
+        );
+      });
+
+      // Each call prints its own term as maps, so the depth where the maps start varies
+      it("prints the inner structs as maps when the implementations call inspect", () => {
+        const depth = 5_000;
+
+        const text = inspectWithImplementation(
+          MODULE_4,
+          (term) =>
+            Type.bitstring(
+              `#N<${Interpreter.inspect(Type.mapGet(term, Type.atom("value")), opts)}>`,
+            ),
+          nestedStructs(depth),
+        );
+
+        const structCount = text.split("#N<").length - 1;
+
+        assert.isAbove(structCount, 0);
+        assert.isBelow(structCount, depth);
+
+        // Not assert.equal(), whose message would hold both texts
+        assert.isTrue(
+          text ===
+            "#N<".repeat(structCount) +
+              nestedMapsText(depth - structCount) +
+              ">".repeat(structCount),
+        );
+      });
+
+      it("keeps an error with deeply nested structs, safe: true", () => {
+        const text = inspectWithDeepReason("error", opts);
+
+        assert.isTrue(
+          text.startsWith(
+            `#Inspect.Error<\n    got ErlangError with message:\n\n      """\n      Erlang error: %{__struct__: ${MODULE_4}, value: %{`,
+          ),
+        );
+
+        assert.isTrue(
+          text.endsWith(
+            `  while inspecting:\n\n      %{\n        __struct__: ${MODULE_5},\n        result: 1\n      }\n>`,
+          ),
+        );
+      });
+
+      it("keeps an error with deeply nested structs, safe: false", () => {
+        const options = Type.keywordList([
+          [Type.atom("safe"), Type.boolean(false)],
+        ]);
+
+        const caught = catchThrown(() =>
+          inspectWithDeepReason("error", options),
+        );
+
+        assert.deepStrictEqual(caught.kind, Type.atom("error"));
+
+        assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.mapGet(caught.value, Type.atom("__struct__")),
+          Type.alias("Inspect.Error"),
+        );
+      });
+
+      it("keeps the error of a struct that holds deeply nested structs, safe: true", () => {
+        // Without the width, the indentation makes a text of 75 million characters
+        const options = Type.keywordList([
+          [Type.atom("limit"), Type.atom("infinity")],
+          [Type.atom("width"), Type.atom("infinity")],
+        ]);
+
+        const text = inspectWithRaising(nestedStructs(5_000), options);
+
+        assert.isTrue(
+          text.startsWith(
+            '#Inspect.Error<\n    got ArithmeticError with message:\n\n      """\n      bad argument in arithmetic expression\n      """\n\n  while inspecting:\n\n      %{',
+          ),
+        );
+
+        // The nested structs are maps too
+        assert.equal(text.split(`__struct__: ${MODULE_4},`).length - 1, 5_000);
+        assert.notInclude(text, "#Module4<");
+      });
+
+      it("keeps the error of a struct that holds deeply nested structs, safe: false", () => {
+        const options = Type.keywordList([
+          [Type.atom("safe"), Type.boolean(false)],
+        ]);
+
+        const caught = catchThrown(() =>
+          inspectWithRaising(nestedStructs(5_000), options),
+        );
+
+        assert.deepStrictEqual(caught.kind, Type.atom("error"));
+
+        assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.mapGet(caught.value, Type.atom("exception_module")),
+          Type.alias("ArithmeticError"),
+        );
+      });
+
+      it("a throw of deeply nested structs passes through", () => {
+        const caught = catchThrown(() => inspectWithDeepReason("throw", opts));
+
+        assert.deepStrictEqual(caught.kind, Type.atom("throw"));
+
+        // The outermost struct of the chain
+        assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.mapGet(caught.value, Type.atom("__struct__")),
+          Type.alias(MODULE_4),
+        );
+      });
+
+      it("leaves no call stack frames and puts the trap back", () => {
+        const trapKey = Type.atom("inspect_trap");
+        const frameCount = CallStack.frames().length;
+
+        for (const trap of [undefined, Type.nil()]) {
+          if (trap !== undefined) ERTS.processDictionary.put(trapKey, trap);
+
+          try {
+            const text = inspectWithThrown(() => {
+              CallStack.push({});
+              ERTS.processDictionary.put(trapKey, Type.boolean(true));
+
+              return new RangeError("Maximum call stack size exceeded");
+            });
+
+            assert.equal(text, structAsMap);
+            assert.equal(CallStack.frames().length, frameCount);
+
+            assert.deepStrictEqual(ERTS.processDictionary.get(trapKey), trap);
+          } finally {
+            ERTS.processDictionary.delete(trapKey);
+          }
+        }
+      });
+
+      it("recognizes the errors of the JS engines", () => {
+        class InternalError extends Error {
+          name = "InternalError";
+        }
+
+        for (const buildThrown of [
+          () => new RangeError("Maximum call stack size exceeded"),
+          () => new RangeError("Maximum call stack size exceeded."),
+          () => new InternalError("too much recursion"),
+        ]) {
+          assert.equal(inspectWithThrown(buildThrown), structAsMap);
+        }
+      });
+
+      it("rethrows other JS errors", () => {
+        for (const thrown of [
+          new RangeError("Invalid array length"),
+          new Error("too much recursion"),
+          new TypeError("Maximum call stack size exceeded"),
+          null,
+        ]) {
+          let caught;
+
+          try {
+            inspectWithThrown(() => thrown);
+            assert.fail("nothing was thrown");
+          } catch (error) {
+            caught = error;
+          }
+
+          assert.strictEqual(caught, thrown);
+        }
+      });
+    });
+
+    describe("inspect_fun option", () => {
+      const raise = () => Interpreter.raiseError("RuntimeError", "a");
+
+      const struct4 = module4Fixture(Type.integer(1));
+
+      // An inspect_fun that calls the given JS function, and passes the terms it returns null for on to
+      // Inspect.inspect/2.
+      const buildFun = (callback) =>
+        Type.compiledFunction(
+          Type.atom("my_module"),
+          "-my_fun/0-fun-0-",
+          2,
+          0,
+          12345,
+          [],
+          (term, opts) =>
+            callback(term, opts) ??
+            globalThis.Elixir_Inspect["inspect/2"](term, opts),
+        );
+
+      const isStructOf = (term, type) => Type.isStruct(term, type);
+
+      const markInteger = (term) =>
+        Type.isInteger(term) ? Type.bitstring(`<${term}>`) : null;
+
+      const markingFun = buildFun(markInteger);
+
+      // The keys are sorted, as their order on the server depends on the VM
+      const inspectWith = (term, inspectFun, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList([
+            ...Object.entries({inspect_fun: inspectFun, ...opts}).map(
+              ([name, value]) => [Type.atom(name), value],
+            ),
+            [
+              Type.atom("custom_options"),
+              Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+            ],
+          ]),
+        );
+
+      it("gets every nested term", () => {
+        const term = Type.list([
+          Type.integer(1),
+          Type.tuple([
+            Type.integer(2),
+            Type.map([
+              [Type.integer(3), Type.range(1, 2, 1)],
+              [
+                Type.atom("a"),
+                Type.keywordList([[Type.atom("b"), Type.integer(4)]]),
+              ],
+            ]),
+          ]),
+          Type.bitstring("a"),
+          module4Fixture(Type.improperList([Type.integer(5), Type.integer(6)])),
+        ]);
+
+        assert.equal(
+          inspectWith(term, markingFun),
+          '[<1>, {<2>, %{<3> => <1>..<2>, :a => [b: <4>]}}, "a", #Module4<[<5> | <6>]>]',
+        );
+      });
+
+      it("gets structs", () => {
+        const fun = buildFun((term) => {
+          if (isStructOf(term, MODULE_4)) return Type.bitstring("hidden");
+          if (isStructOf(term, "Hologram.Query"))
+            return Type.bitstring("query");
+
+          return null;
+        });
+
+        const term = Type.list([
+          struct4,
+          module3Fixture(Type.integer(1), module4Fixture()),
+          filteredQueryFixture(),
+        ]);
+
+        assert.equal(
+          inspectWith(term, fun),
+          `[hidden, %${MODULE_3}{b: 1, a: hidden}, query]`,
+        );
+      });
+
+      it("gets the values of a query", () => {
+        assert.equal(
+          inspectWith(filteredQueryFixture(), markingFun),
+          "%Hologram.Query{entity: MyApp.Task, filter: [{:priority, :in, [<255>]}], take: <20>}",
+        );
+      });
+
+      it("with limit, pretty and width", () => {
+        const term = Type.list([
+          Type.integer(1),
+          Type.tuple([Type.integer(2), Type.integer(3)]),
+          module4Fixture(Type.list([Type.integer(4), Type.integer(5)])),
+          Type.integer(6),
+        ]);
+
+        assert.equal(
+          inspectWith(term, markingFun, {limit: Type.integer(4)}),
+          "[<1>, {<2>, <3>}, ...]",
+        );
+
+        assert.equal(
+          inspectWith(term, markingFun, {
+            pretty: Type.boolean(true),
+            width: Type.integer(20),
+          }),
+          "[\n  <1>,\n  {<2>, <3>},\n  #Module4<[<4>,\n   <5>]>,\n  <6>\n]",
+        );
+      });
+
+      it("gives back options for what comes next", () => {
+        const changes = {
+          default: [
+            "inspect_fun",
+            Interpreter.buildFunctionCapture(
+              Type.alias("Inspect"),
+              Type.atom("inspect"),
+              2,
+            ),
+          ],
+          hex: ["base", Type.atom("hex")],
+          limit: ["limit", Type.integer(1)],
+        };
+
+        const fun = buildFun((term, opts) => {
+          if (!Type.isAtom(term)) return null;
+
+          const name = Type.atomToString(term);
+          const change = changes[name];
+
+          return change
+            ? Type.tuple([
+                Type.bitstring(name),
+                Type.mapPut(opts, Type.atom(change[0]), change[1]),
+              ])
+            : Type.bitstring(`<${name}>`);
+        });
+
+        const int255 = Type.integer(255);
+
+        assert.equal(
+          inspectWith(
+            Type.list([
+              int255,
+              Type.atom("hex"),
+              Type.tuple([int255]),
+              Type.atom("a"),
+              Type.atom("default"),
+              Type.atom("a"),
+              int255,
+            ]),
+            fun,
+          ),
+          "[255, hex, {0xFF}, <a>, default, :a, 0xFF]",
+        );
+
+        assert.equal(
+          inspectWith(
+            Type.list([
+              Type.integer(1),
+              Type.atom("limit"),
+              Type.integer(2),
+              Type.integer(3),
+            ]),
+            fun,
+          ),
+          "[1, limit, 2, ...]",
+        );
+      });
+
+      it("with structs: false", () => {
+        assert.equal(
+          inspectWith(Type.list([struct4]), markingFun, {
+            structs: Type.boolean(false),
+          }),
+          `[%{__struct__: ${MODULE_4}, value: <1>}]`,
+        );
+      });
+
+      it("lets through what it raises for a term that isn't a struct", () => {
+        assertBoxedError(
+          () => inspectWith(Type.list([Type.integer(1)]), buildFun(raise)),
+          "RuntimeError",
+          "a",
+        );
+      });
+
+      it("prints the error it raises for a struct with the default function", () => {
+        const fun = buildFun((term) =>
+          isStructOf(term, MODULE_4) ? raise() : markInteger(term),
+        );
+
+        assert.equal(
+          inspectWith(Type.list([struct4, Type.integer(2)]), fun, {
+            width: Type.integer(200),
+          }),
+          `[#Inspect.Error<\n    got RuntimeError with message:\n\n      """\n      a\n      """\n\n  while inspecting:\n\n      %{__struct__: ${MODULE_4}, value: 1}\n>, <2>]`,
+        );
+
+        try {
+          inspectWith(module4Fixture(), fun, {safe: Type.boolean(false)});
+          assert.fail("nothing was raised");
+        } catch (error) {
+          assert.isTrue(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            isStructOf(Interpreter.catchError(error).value, "Inspect.Error"),
+          );
+        }
+      });
+
+      it("raises BadFunctionError if it isn't a function", () => {
+        assertBoxedError(
+          () => inspectWith(Type.integer(1), Type.atom("abc")),
+          "BadFunctionError",
+          "expected a function, got: :abc",
+        );
+      });
+
+      it("calls another function of Inspect with two params", () => {
+        const fun = Interpreter.buildFunctionCapture(
+          Type.alias("Inspect"),
+          Type.atom("nope"),
+          2,
+        );
+
+        // A missing function of a build's module does the same
+        globalThis.Elixir_Inspect["nope/2"] = (...args) =>
+          Interpreter.raiseUndefinedFunctionError(
+            Type.alias("Inspect"),
+            "nope",
+            args,
+          );
+
+        try {
+          assertBoxedError(
+            () => inspectWith(Type.integer(1), fun),
+            "UndefinedFunctionError",
+            "function Inspect.nope/2 is undefined or private",
+          );
+        } finally {
+          delete globalThis.Elixir_Inspect["nope/2"];
+        }
+      });
+
+      const withDefaultFun = (defaultFun, fun) => {
+        const key = Type.tuple([
+          Type.alias("Inspect.Opts"),
+          Type.atom("inspect_fun"),
+        ]);
+
+        Erlang_Persistent_Term["put/2"](key, defaultFun);
+
+        try {
+          fun();
+        } finally {
+          Erlang_Persistent_Term["erase/1"](key);
+        }
+      };
+
+      it("defaults to the function set with Inspect.Opts.default_inspect_fun/1", () => {
+        const marked = Type.atom("inspect_fun_test");
+
+        const defaultFun = buildFun((term) =>
+          Interpreter.isStrictlyEqual(term, marked)
+            ? Type.bitstring("marked")
+            : null,
+        );
+
+        const protocolFun = Interpreter.buildFunctionCapture(
+          Type.alias("Inspect"),
+          Type.atom("inspect"),
+          2,
+        );
+
+        const term = Type.list([Type.integer(1), marked]);
+
+        withDefaultFun(defaultFun, () => {
+          assert.equal(Interpreter.inspect(term), "[1, marked]");
+          assert.equal(
+            inspectWith(term, protocolFun),
+            "[1, :inspect_fun_test]",
+          );
+
+          const fun = buildFun((term) =>
+            isStructOf(term, MODULE_4) ? raise() : null,
+          );
+
+          assert.include(
+            inspectWith(module4Fixture(marked), fun),
+            "value: marked",
+          );
+        });
+      });
+
+      it("raises what the default function raises", () => {
+        const defaultFun = buildFun((term) =>
+          Interpreter.isStrictlyEqual(term, Type.atom("inspect_fun_test"))
+            ? raise()
+            : null,
+        );
+
+        withDefaultFun(defaultFun, () =>
+          assertBoxedError(
+            () =>
+              Interpreter.inspect(
+                Type.list([Type.integer(1), Type.atom("inspect_fun_test")]),
+              ),
+            "RuntimeError",
+            "a",
+          ),
+        );
+      });
+
+      // On the client only, as on the server the function would break the tests that run at the same time.
+      // The report of the error prints terms too, so it can't use the function, which would raise again.
+      it("raises what a default function that raises for every term raises", () => {
+        const term = Type.list([Type.integer(1)]);
+        let callCount = 0;
+
+        const catchWithDefaultFun = (raiseInFun) => {
+          const defaultFun = buildFun(() => {
+            ++callCount;
+            return raiseInFun();
+          });
+
+          let error;
+
+          withDefaultFun(defaultFun, () => {
+            try {
+              Interpreter.inspect(term);
+            } catch (thrown) {
+              error = thrown;
+            }
+          });
+
+          return error;
+        };
+
+        const raisedError = catchWithDefaultFun(raise);
+
+        assert.isTrue(HologramBoxedError.isError(raisedError));
+        assert.isTrue(isStructOf(raisedError.struct, "RuntimeError"));
+        assert.include(raisedError.message, '%RuntimeError{message: "a"}');
+
+        const thrownError = catchWithDefaultFun(() => Erlang["throw/1"](term));
+
+        assert.isTrue(HologramBoxedError.is(thrownError));
+        assert.deepEqual(thrownError.kind, Type.atom("throw"));
+        assert.include(thrownError.message, "[1]");
+
+        assert.isBelow(callCount, 20);
+      });
+
+      // On the client only
+      it("names the missing function or case that a default function calls", () => {
+        const calls = [
+          [
+            () => Interpreter.raiseNotYetPortedError("aaa_bbb", "my_fun", 2),
+            "Function :aaa_bbb.my_fun/2 is not yet ported.",
+          ],
+          [
+            () => Erlang["process_info/2"](ERTS.INIT_PID, Type.atom("memory")),
+            "Function :erlang.process_info/2 is not yet ported for the :memory item.",
+          ],
+          [
+            () => Erlang["system_info/1"](Type.atom("my_item")),
+            "the :my_item system info item is not yet implemented in Hologram",
+          ],
+        ];
+
+        for (const [call, message] of calls) {
+          withDefaultFun(buildFun(call), () =>
+            assert.throw(
+              () => Interpreter.inspect(Type.integer(1)),
+              HologramInterpreterError,
+              message,
+            ),
+          );
+        }
+      });
+
+      // On the client only
+      it("doesn't get a value that isn't a term", () => {
+        const callback = sinon.fake.returns(null);
+
+        assert.equal(
+          inspectWith(Type.list([{a: 1}]), buildFun(callback)),
+          '[{"a":1}]',
+        );
+
+        sinon.assert.calledOnce(callback);
+      });
+
+      // On the client only
+      it("a struct whose implementation the client doesn't have is printed as a map if the function doesn't print it", () => {
+        const term = Type.struct("MyApp.NotLoaded", [
+          [Type.atom("a"), Type.integer(1)],
+        ]);
+
+        assert.equal(
+          inspectWith(term, markingFun),
+          "%{__struct__: MyApp.NotLoaded, a: <1>}",
+        );
+
+        assert.equal(
+          inspectWith(
+            term,
+            buildFun(() => Type.bitstring("hidden")),
+          ),
+          "hidden",
+        );
+
+        assert.include(
+          inspectWith(term, buildFun(raise)),
+          "got RuntimeError with message",
+        );
+      });
+
+      // On the client only: the server has the implementation of every struct
+      it("shows the error of another missing function than that implementation's inspect/2", () => {
+        const term = Type.struct("MyApp.NotLoaded", [
+          [Type.atom("a"), Type.integer(1)],
+        ]);
+
+        const callMissingFunction = (module, functionName, args) =>
+          buildFun(() =>
+            Interpreter.applySync(
+              Type.alias(module),
+              Type.atom(functionName),
+              Type.list(args),
+            ),
+          );
+
+        for (const [module, functionName, args] of [
+          ["MyApp.Missing", "foo", []],
+          ["MyApp.Missing", "inspect", [term, term]],
+          ["Inspect.MyApp.NotLoaded", "foo", [term, term]],
+          ["Inspect.MyApp.NotLoaded", "inspect", [term]],
+        ]) {
+          const text = inspectWith(
+            term,
+            callMissingFunction(module, functionName, args),
+          );
+
+          assert.include(text, "got UndefinedFunctionError with message");
+          assert.include(text, `${module}.${functionName}/${args.length}`);
+        }
+      });
+
+      // On the client only: the server doesn't run out of the stack
+      describe("JS stack overflow", () => {
+        const nest = (depth, wrap) => {
+          let term = Type.integer(1);
+
+          for (let i = 0; i < depth; ++i) term = wrap(term);
+
+          return term;
+        };
+
+        const assertOverflow = (fun) =>
+          assert.throws(fun, RangeError, "Maximum call stack size exceeded");
+
+        it("lets the error through for deeply nested terms", () => {
+          const wrapInList = (term) => Type.list([term]);
+
+          for (const wrap of [wrapInList, module4Fixture]) {
+            assertOverflow(() =>
+              inspectWith(nest(5_000, wrap), markingFun, {
+                limit: Type.atom("infinity"),
+              }),
+            );
+          }
+        });
+
+        it("lets the error through when an implementation gave back options with the function", () => {
+          const stub = sinon
+            .stub(
+              globalThis[
+                Interpreter.moduleJsName(`Elixir.Inspect.${MODULE_5}`)
+              ],
+              "inspect/2",
+            )
+            .callsFake((_term, opts) =>
+              Type.tuple([
+                Type.bitstring("installed"),
+                Type.mapPut(opts, Type.atom("inspect_fun"), markingFun),
+              ]),
+            );
+
+          const inspectAfterInstall = (depth) =>
+            Interpreter.inspect(
+              Type.list([
+                module5Fixture(Type.integer(1)),
+                nest(depth, module4Fixture),
+              ]),
+              Type.keywordList([[Type.atom("limit"), Type.atom("infinity")]]),
+            );
+
+          try {
+            assert.include(inspectAfterInstall(1), "<1>");
+            assertOverflow(() => inspectAfterInstall(5_000));
+
+            // The next call without the function still falls back to maps
+            assert.include(
+              Interpreter.inspect(
+                nest(5_000, module4Fixture),
+                Type.keywordList([[Type.atom("limit"), Type.atom("infinity")]]),
+              ),
+              `%{__struct__: ${MODULE_4}`,
+            );
+          } finally {
+            stub.restore();
+          }
+        });
+
+        // Printing again at each level would double the time with each one
+        it("lets the error through at once when the function calls inspect without an end", () => {
+          let callCount = 0;
+
+          const fun = buildFun((term) => {
+            // Ends the test when the time doubles
+            if (++callCount > 100_000) throw new Error("too many calls");
+
+            return Type.bitstring(inspectWith(term, fun));
+          });
+
+          assertOverflow(() => inspectWith(Type.integer(1), fun));
+          assertOverflow(() => inspectWith(struct4, fun));
+        });
       });
     });
 

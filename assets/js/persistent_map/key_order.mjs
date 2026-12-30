@@ -48,8 +48,7 @@ export default class KeyOrder {
     return comparer.compare(term1, term2);
   }
 
-  // It isn't a # method, as it runs for every nested term and the es2021 bundle turns a call to a
-  // private static method into a checked one.
+  // It isn't a # method, as the comparer outside the class takes it.
   static _compareStep(term1, term2, depth) {
     if (term1 === term2) return 0;
 
@@ -416,5 +415,4 @@ export default class KeyOrder {
   }
 }
 
-// Private static fields are slow in the es2021 bundle, so it's kept outside the class.
 const comparer = createTermComparer(KeyOrder._compareStep);

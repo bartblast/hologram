@@ -40,8 +40,6 @@ export default class KeyHash {
     return DeepWalk.fold(term, KeyHash._hashStep);
   }
 
-  // _feedTerm and _hashStep aren't # methods, as they run for every nested term and the es2021
-  // bundle turns a call to a private static method into a checked one.
   static _feedTerm(state, term, depth, results) {
     const type = Type.typeOf(term);
 

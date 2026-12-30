@@ -20,7 +20,9 @@ import Erlang_Beam_Lib from "../../../assets/js/erlang/beam_lib.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Code from "../../../assets/js/erlang/code.mjs";
 import Erlang_Crypto from "../../../assets/js/erlang/crypto.mjs";
+import Erlang_Elixir from "../../../assets/js/erlang/elixir.mjs";
 import Erlang_Elixir_Erl_Pass from "../../../assets/js/erlang/elixir_erl_pass.mjs";
+import Erlang_Elixir_Errors from "../../../assets/js/erlang/elixir_errors.mjs";
 import Erlang_Erl_Erts_Errors from "../../../assets/js/erlang/erl_erts_errors.mjs";
 import Erlang_Erl_Kernel_Errors from "../../../assets/js/erlang/erl_kernel_errors.mjs";
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
@@ -47,6 +49,7 @@ import Erlang_Unicode_Util from "../../../assets/js/erlang/unicode_util.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
+import Inspector from "../../../assets/js/inspector.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import RegexCompiler from "../../../assets/js/erts/regex/regex_compiler.mjs";
 import RegexEngine from "../../../assets/js/erts/regex/regex_engine.mjs";
@@ -547,10 +550,12 @@ export function defineRuntimeGlobals() {
   // The runtime bundle sets the version of the server's PCRE2.
   ERTS.pcre2Version = "10.48 2026-08-31";
 
-  // The regex engine's script does this in a browser.
-  RegexEngine.provideDeps({Bitstring, ERTS, Type});
+  // The scripts of the regex engine and the regex compiler do this in a browser. There each has its own
+  // copy of the module that keeps the classes, here they share it.
+  const regexDeps = {Bitstring, ERTS, Inspector, Interpreter, Type};
+  RegexEngine.provideDeps(regexDeps);
   ERTS.regex = RegexEngine;
-  RegexCompiler.provideDeps({Bitstring, ERTS, Type});
+  RegexCompiler.provideDeps(regexDeps);
   RegexCompiler.providePropertyNames(PROPERTY_NAMES);
   ERTS.regexCompiler = RegexCompiler;
 
@@ -568,7 +573,9 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Binary", Erlang_Binary);
   defineGlobalModule("Erlang_Code", Erlang_Code);
   defineGlobalModule("Erlang_Crypto", Erlang_Crypto);
+  defineGlobalModule("Erlang_Elixir", Erlang_Elixir);
   defineGlobalModule("Erlang_Elixir_Erl_Pass", Erlang_Elixir_Erl_Pass);
+  defineGlobalModule("Erlang_Elixir_Errors", Erlang_Elixir_Errors);
   defineGlobalModule("Erlang_Erl_Erts_Errors", Erlang_Erl_Erts_Errors);
   defineGlobalModule("Erlang_Erl_Kernel_Errors", Erlang_Erl_Kernel_Errors);
   defineGlobalModule("Erlang_Erl_Stdlib_Errors", Erlang_Erl_Stdlib_Errors);

@@ -6,6 +6,7 @@ import {
   clauseFunFixture,
   contextFixture,
   deepTermFixture,
+  defineInspectFixture,
   defineRuntimeGlobals,
   narrowedInclude,
 } from "../../../support/helpers.mjs";
@@ -27,6 +28,7 @@ defineRuntimeGlobals();
 describe("Elixir_Hologram_Query_Stage", () => {
   let originalStructFromQueryTerm;
   let originalSync;
+  let undefineInspectFixture;
 
   const BINDER = "MyApp.Binder";
   const BOARD = "MyApp.Board";
@@ -167,6 +169,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
   beforeEach(() => {
     originalStructFromQueryTerm = Inspector.structFromQueryTerm;
     Inspector.structFromQueryTerm = structFromTerm;
+    undefineInspectFixture = defineInspectFixture();
 
     originalSync = globalThis.Hologram.sync;
 
@@ -483,6 +486,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
 
   afterEach(() => {
     Inspector.structFromQueryTerm = originalStructFromQueryTerm;
+    undefineInspectFixture();
     globalThis.Hologram.sync = originalSync;
   });
 

@@ -92,6 +92,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module84
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module85
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module86
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module87
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
@@ -1638,6 +1639,60 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
+    test "adds the edges of the functions that evaluate Elixir code", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      eval_verify = {Code, :eval_verify, 2}
+
+      for function <- [:eval_forms, :eval_quoted], arity <- [3, 4] do
+        assert has_edge?(call_graph, eval_verify, {:elixir, function, arity})
+      end
+
+      assert has_edge?(call_graph, eval_verify, {Kernel, :"MACRO-if", 3})
+      assert has_edge?(call_graph, eval_verify, {Kernel, :"MACRO-|>", 3})
+
+      dbg = {Kernel, :"MACRO-dbg", 3}
+      assert has_edge?(call_graph, dbg, {Macro, :__dbg__, 3})
+      assert has_edge?(call_graph, dbg, {Macro, :dbg, 3})
+
+      sigil_r = {Kernel, :"MACRO-sigil_r", 3}
+      assert has_edge?(call_graph, sigil_r, {Regex, :"MACRO-__import_pattern__", 2})
+      assert has_edge?(call_graph, sigil_r, {Regex, :__escape__, 1})
+      assert has_edge?(call_graph, sigil_r, {Regex, :__info__, 1})
+
+      expand_remote = {:elixir_expand, :expand_remote, 8}
+      assert has_edge?(call_graph, expand_remote, {:elixir_rewrite, :guard, 6})
+      assert has_edge?(call_graph, expand_remote, {:elixir_rewrite, :match, 6})
+    end
+
+    # A module of a later Elixir version that isn't in the list would leave its texts out.
+    test "adds an edge to the texts of the Elixir compiler's errors from the functions that print them",
+         %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      {:ok, modules} = :application.get_key(:elixir, :modules)
+
+      # The parser and the tokenizer have a format_error/1 that elixir_errors isn't given.
+      error_modules =
+        for module <- modules,
+            name = Atom.to_string(module),
+            String.starts_with?(name, "elixir_"),
+            module not in [:elixir_parser, :elixir_tokenizer],
+            Code.ensure_loaded?(module),
+            function_exported?(module, :format_error, 1),
+            do: module
+
+      assert :elixir_expand in error_modules
+
+      for function <- [:file_warn, :print_error], module <- error_modules do
+        from = {:elixir_errors, function, 4}
+        assert has_edge?(call_graph, from, {module, :format_error, 1})
+        refute has_edge?(call_graph, from, {Module.Types, :format_error, 1})
+      end
+    end
+
     test "adds an edge to the port that styles ANSI codes from the IO.ANSI functions that return them",
          %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)
@@ -1997,6 +2052,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert option_edges(call_graph) == [
                {option_by_name_vertex(:pretty_print), option_vertex(:pretty_print)},
+               {option_by_name_vertex(:qlc_query), option_vertex(:qlc_query)},
                {option_by_name_vertex(:replace_args), option_vertex(:replace_args)},
                {option_by_name_vertex(:unknown_feature), option_vertex(:unknown_feature)},
                {{:logger, :_format_message, 2}, option_vertex(:pretty_print)}
@@ -7291,6 +7347,29 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert driver_mfas(mfas) == []
     end
 
+    test "lists the implementation of Inspect for a struct type unless the runtime holds it",
+         %{
+           bundle_runtime_mfas: runtime_mfas,
+           full_call_graph: full_call_graph,
+           module_info_plt: module_info_plt
+         } do
+      call_graph = CallGraph.clone(full_call_graph)
+      remove_manually_ported_mfas(call_graph)
+
+      client_protocols = MapSet.new([Inspect])
+
+      entries_by_type =
+        client_protocols
+        |> list_chunk_entries(module_info_plt)
+        |> Map.take([MapSet, Version])
+
+      result =
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_mfas)
+
+      assert {Inspect.Version, :inspect, 2} in result[Version]
+      refute {Inspect.MapSet, :inspect, 2} in Map.get(result, MapSet, [])
+    end
+
     test "leaves out the functions of ServerOnlyFunctions and what only they call", %{
       full_call_graph: call_graph
     } do
@@ -7724,6 +7803,18 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert Enumerable in result
       assert String.Chars in result
+    end
+
+    # Its port prints structs through the protocol.
+    test "includes Inspect once Kernel.inspect/2 is ported", %{full_call_graph: call_graph} do
+      result =
+        call_graph
+        |> clone()
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+        |> list_client_protocols([], [], module_info_plt_fixture())
+
+      assert Inspect in result
     end
 
     test "returns no protocol for a graph that calls none" do
@@ -8293,6 +8384,18 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute {String.Chars.Hex.Solver.PackageRange, :__impl__, 1} in result
       refute {String.Chars.Hex.Solver.PackageRange, :to_string, 1} in result
+    end
+
+    # The dispatcher of a bundle names only the implementations with a listed function.
+    test "lists the implementation of Inspect for a built-in type whose inspect/2 is ported" do
+      call_graph = start(module_info_plt: module_info_plt_fixture())
+      build_module(call_graph, Module17)
+      remove_manually_ported_mfas(call_graph)
+
+      result = list_page_mfas_with_analysis(call_graph, Module17)
+
+      assert {Inspect.Integer, :__impl__, 1} in result
+      refute {Inspect.Integer, :inspect, 2} in result
     end
 
     test "excludes protocol implementations whose concrete type is not reachable", %{
@@ -9759,7 +9862,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert ported_mfas -- manually_ported_elixir_mfas() == []
     end
 
-    # A port or the interpreter raises these by name, so no edge reaches the error modules and the
+    # Hand-written client code builds these by name, so no edge reaches the error modules and the
     # app's own code may never name them.
     test "includes the message functions of the errors raised by name", %{
       ported_runtime_mfas: result
@@ -9769,6 +9872,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {Hologram.WriteBatchTooLargeError, :message, 1} in result
       assert {Hologram.MisuseError, :message, 1} in result
       assert {Hologram.WriteError, :message, 1} in result
+      assert {RuntimeError, :message, 1} in result
     end
 
     # The port of ErlangError.normalize/2 builds the exceptions by name and reads the formatters from
@@ -9812,12 +9916,37 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {:erl_kernel_errors, :format_error, 2} in result
       assert {:erl_stdlib_errors, :format_error, 2} in result
 
-      assert {:lists, :keydelete, 3} in result
       assert {:lists, :keyfind, 3} in result
       assert {IO, :chardata_to_string, 1} in result
       assert {String.Chars, :to_string, 1} in result
 
       refute {ErlangError, :normalize, 2} in result
+    end
+
+    # The one of Regex is a port, which isn't listed.
+    test "includes the Inspect implementations of the struct types the runtime's entries name, and none of a built-in type",
+         %{bundle_runtime_mfas: result} do
+      assert Enum.filter(result, &match?({_module, :inspect, 2}, &1)) == [
+               {Inspect, :inspect, 2},
+               {Inspect.Hologram.Component.NotComputed, :inspect, 2},
+               {Inspect.Inspect.Error, :inspect, 2},
+               {Inspect.MapSet, :inspect, 2},
+               {Inspect.Range, :inspect, 2}
+             ]
+
+      # The dispatcher names only the implementations with a listed function.
+      for type <- [Regex | built_in_protocol_types()] do
+        assert {Module.safe_concat(Inspect, type), :__impl__, 1} in result
+      end
+    end
+
+    # A chunk or a page that calls one the runtime lacks would hold a second copy of the functions of
+    # Inspect.Algebra it calls.
+    test "includes the container functions of Inspect.Algebra", %{bundle_runtime_mfas: result} do
+      assert {Inspect.Algebra, :container_doc, 5} in result
+      assert {Inspect.Algebra, :container_doc, 6} in result
+      assert {Inspect.Algebra, :container_doc_with_opts, 5} in result
+      assert {Inspect.Algebra, :container_doc_with_opts, 6} in result
     end
 
     test "includes only what the port of Macro.inspect_atom/3 calls", %{
@@ -9873,6 +10002,14 @@ defmodule Hologram.Compiler.CallGraphTest do
           ] do
         refute port in result
       end
+    end
+
+    test "excludes the code that the ports of the Inspect functions replace", %{
+      bundle_runtime_mfas: result
+    } do
+      # Code.Identifier.extract_anonymous_fun_parent/1 is what Exception calls.
+      refute {Code.Identifier, :escape, 4} in result
+      refute Enum.any?(result, fn {module, _function, _arity} -> module in [IO.ANSI, :io_lib] end)
     end
 
     # Only an app whose code reaches a function of :io that takes a format pays for it.
@@ -9933,11 +10070,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {Hex.Registry.Server, :versions, 2} in result
     end
 
-    # The positive artifact is a String.Chars implementation rather than an Inspect one: the
-    # runtime inspects through the JS port (`Kernel.inspect/1,2` is manually ported), so no
-    # Inspect implementation is bundled at all - verified against a built runtime bundle, which
-    # carries String.Chars.Integer and no Inspect.Integer. The Inspect refutes stay as the guard
-    # for a build where that changes.
     test "excludes Hex implementations for Inspect and String.Chars protocols", %{
       ported_runtime_mfas: result
     } do
@@ -9946,6 +10078,9 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute {String.Chars.Hex.Solver.PackageRange, :__impl__, 1} in result
       refute {String.Chars.Hex.Solver.PackageRange, :to_string, 1} in result
+
+      assert {Inspect.MapSet, :__impl__, 1} in result
+      assert {Inspect.MapSet, :inspect, 2} in result
 
       refute {Inspect.Hex.Solver.PackageRange, :__impl__, 1} in result
       refute {Inspect.Hex.Solver.PackageRange, :inspect, 2} in result
@@ -10613,7 +10748,17 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert {String, :trim, 1} in result
 
     assert {FunctionClauseError, :blame, 2} in result
+    assert {Inspect.Algebra, :color_doc, 3} in result
     assert {Inspect.Algebra, :format, 2} in result
+    assert {Inspect.Algebra, :to_doc, 2} in result
+    assert {Inspect.Algebra, :to_doc_with_opts, 2} in result
+
+    for type <- built_in_protocol_types() do
+      assert {Module.safe_concat(Inspect, type), :inspect, 2} in result
+    end
+
+    assert {Inspect.Hologram.Query, :inspect, 2} in result
+    assert {Inspect.Regex, :inspect, 2} in result
 
     assert {Hologram.Auth, :has_role?, 2} in result
     assert {Hologram.Auth, :has_role?, 3} in result
@@ -12076,6 +12221,43 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_edge(call_graph, {Module58, :heavy_format_by_name, 2}, {:io_lib, :format, 2})
       reached_mfas = reached_pretty_printer_mfas(call_graph, :heavy_format_by_name, 2)
       assert gated_mfas -- reached_mfas == []
+    end
+
+    test "includes qlc only for the functions that can evaluate a qlc query", %{
+      empty_call_graph: call_graph
+    } do
+      call_graph
+      |> add_non_discoverable_edges()
+      |> build_module(Module87)
+
+      for module <- [:elixir, :elixir_erl, :erl_eval] do
+        build_compiled_module(call_graph, module)
+      end
+
+      # The module isn't known, so the call itself leads to none of erl_eval's functions. Whatever
+      # makes it erl_eval reaches them.
+      add_edge(call_graph, {Module87, :erlang_eval_by_name, 2}, {:erl_eval, :expr, 2})
+
+      graph = get_graph(call_graph)
+
+      for {function, arity, qlc?} <- [
+            {:elixir_eval, 2, false},
+            {:erlang_eval, 1, true},
+            {:erlang_eval_by_name, 2, true},
+            {:erlang_eval_string, 1, true}
+          ] do
+        mfas =
+          reachable_mfas(
+            graph,
+            [{Module87, function, arity}],
+            MapSet.new(),
+            module_info_plt_fixture()
+          )
+
+        assert {function, {:erl_eval, :expr, 6} in mfas} == {function, true}
+
+        assert {function, {:qlc, :transform_from_evaluator, 2} in mfas} == {function, qlc?}
+      end
     end
 
     test "follows a gated call whichever is reached first, the call or the option vertex" do
