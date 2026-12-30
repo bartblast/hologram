@@ -19,6 +19,7 @@ defmodule Hologram.WriteBatch.Translation do
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Codec
+  alias Hologram.DB.Connection
   alias Hologram.Entity
   alias Hologram.Entity.Validator
   alias Hologram.Job
@@ -1906,7 +1907,29 @@ defmodule Hologram.WriteBatch.Translation do
       fill ->
         context = fill_context(walked, step, before, batch_rows(before, fill))
 
-        update_walked(walked, label, &fill_write(&1, &2, fill, context))
+        update_walked(walked, label, &fill_in_one_snapshot(&1, &2, fill, context))
+    end
+  end
+
+  defp fill_in_one_snapshot(write, walked, fill, context) do
+    in_one_snapshot(walked, write, [fill], context, fn ->
+      fill_write(write, walked, fill, context)
+    end)
+  end
+
+  # What a fill gives and the values that tell whether it's held back (see `holds_back/4`) are read from one
+  # snapshot, as a commit between the reads could let a value made from a replaced one land, or hold back another.
+  # A constant fill reads nothing.
+  defp in_one_snapshot(walked, {_entry, key}, fills, context, fun) do
+    weighed? =
+      context.held_back != %{} or (walked.edits_log != nil and way(walked, key).log == nil)
+
+    if weighed? and Enum.any?(fills, &match?(%{backfill: {:computed, _term}}, &1)) do
+      {:ok, result} = Connection.snapshot(fun)
+
+      result
+    else
+      fun.()
     end
   end
 
@@ -2133,8 +2156,14 @@ defmodule Hologram.WriteBatch.Translation do
          context
        ) do
     made_key = made_key(walked, key, reference.member)
+    fills = Enum.map(created.columns, & &1.fill)
 
-    case made_values(write, walked, made_key, created, context) do
+    made_values =
+      in_one_snapshot(walked, write, fills, context, fn ->
+        made_values(write, walked, made_key, created, context)
+      end)
+
+    case made_values do
       {:none, outdated} ->
         {[write], %{walked | outdated: outdated}}
 
