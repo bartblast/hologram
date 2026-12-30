@@ -94,6 +94,57 @@ defmodule Hologram.WriteBatch.Translation.BatchRowsTest do
     assert of_write(rows(writes), "A", "1", 5) == @untouched
   end
 
+  test "without/2 leaves out the fields of each write, and the links of the relationships" do
+    [create, update] =
+      for op <- ["create", "update"] do
+        op
+        |> write("1")
+        |> Map.put("new_data", %{"a" => 1, "b" => 2})
+      end
+
+    link =
+      "add_relationship"
+      |> write("1")
+      |> Map.put("relationship", "c")
+
+    writes = [create, update, link, link]
+    rows = rows(writes)
+
+    fields = %{
+      0 => MapSet.new(["a", "d"]),
+      1 => MapSet.new(["a", "d"]),
+      2 => MapSet.new([{:links, "c"}])
+    }
+
+    left = [
+      change(%{hd(writes) | "new_data" => %{"a" => nil, "b" => 2}}, 0),
+      change(%{Enum.at(writes, 1) | "new_data" => %{"b" => 2}}, 1),
+      change(link, 3)
+    ]
+
+    assert without(rows, fields) == %{
+             {"A", "1"} => [%{base: :created, changes: left, gone: false}]
+           }
+
+    assert without(rows, %{}) == rows
+  end
+
+  test "without/2 leaves out the values an update sent back unchanged apart from those it sets" do
+    update =
+      "update"
+      |> write("1")
+      |> Map.merge(%{"new_data" => %{"a" => 1, "b" => 2}, unchanged: %{"a" => 3, "c" => 4}})
+
+    for {field, left} <- [
+          {{:unchanged, "a"}, %{update | unchanged: %{"c" => 4}}},
+          {"a", %{update | "new_data" => %{"b" => 2}}}
+        ] do
+      assert without(rows([update]), %{0 => MapSet.new([field])}) == %{
+               {"A", "1"} => [%{base: :rest, changes: [change(left, 0)], gone: false}]
+             }
+    end
+  end
+
   test "of_type/2 returns the last lives of the type's rows" do
     writes = [write("update", "1"), write("update", "1", "B"), write("delete", "2")]
 
