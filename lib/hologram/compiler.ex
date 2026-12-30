@@ -5100,7 +5100,7 @@ defmodule Hologram.Compiler do
         "--outdir=#{output_dir}",
         "--sourcemap",
         "--sources-content=true",
-        "--target=es2021"
+        "--target=es2022"
       ]
   end
 

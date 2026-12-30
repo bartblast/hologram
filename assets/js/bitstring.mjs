@@ -27,8 +27,7 @@ class MatchContext {
 // from bit 0 of byte 0) after which no bitstring's bits reach. The bits past it were never written
 // and are 0, so an append to the bitstring that ends there can write them in place. It counts
 // bits, not bytes: a bitstring that ends mid-byte and a longer one that ends in the same byte
-// mustn't both look like the end. Module-level, not a static private field, so esbuild's es2021
-// target leaves it as is.
+// mustn't both look like the end.
 const WRITABLE_BUFFER_ENDS = new WeakMap();
 
 // What build() throws in place of a construction error while buildInGuard() runs it. Not an

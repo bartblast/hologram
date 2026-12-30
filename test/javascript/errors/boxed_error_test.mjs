@@ -1,5 +1,7 @@
 "use strict";
 
+import inspector from "node:inspector";
+
 import {
   assert,
   boxedErrorMessage,
@@ -26,6 +28,31 @@ const myModuleFrame = {
   file: "lib/my_module.ex",
   line: 11,
   errorInfo: null,
+};
+
+// The names of the properties in V8's preview of the given object.
+const previewedProperties = (object) => {
+  const session = new inspector.Session();
+  session.connect();
+  globalThis.previewedObject = object;
+
+  try {
+    let names;
+
+    // The callback runs before post() returns.
+    session.post(
+      "Runtime.evaluate",
+      {expression: "globalThis.previewedObject", generatePreview: true},
+      (_error, {result}) => {
+        names = result.preview.properties.map(({name}) => name);
+      },
+    );
+
+    return names;
+  } finally {
+    delete globalThis.previewedObject;
+    session.disconnect();
+  }
 };
 
 describe("HologramBoxedError", () => {
@@ -1346,12 +1373,13 @@ describe("HologramBoxedError", () => {
         );
       });
 
-      // ChromeDriver reads the message from a preview of the first five own properties.
-      it("leaves the message among the first five own properties", () => {
+      // ChromeDriver reads the message from this preview, which holds only the first five properties and
+      // counts private fields among them.
+      it("leaves the message in the preview that the browser's debugger gives", () => {
         const error = new HologramBoxedError(struct);
         HologramBoxedError.settle(error, false);
 
-        const names = Object.getOwnPropertyNames(error);
+        const names = previewedProperties(error);
 
         assert.isAtMost(names.length, 5);
         assert.include(names, "message");

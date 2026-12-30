@@ -12,6 +12,7 @@ import {putMinimumLength} from "./regex_minimum_length.mjs";
 import {putNeededCharacter} from "./regex_needed_character.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
 import {canonicalPropertyName} from "./regex_property_names.mjs";
+import {putRiskyLength} from "./regex_risky_length.mjs";
 import {putTornStarts} from "./regex_torn_starts.mjs";
 
 // Alpha assertion names accepted in the (*name:...) form, each mapped to
@@ -371,6 +372,7 @@ export default class RegexParser {
       hasTornStarts || hasReference
         ? putMinimumLength(crlfAst, opts, {
             hasTornStarts,
+            isRisky: false,
             unicode: parser.#unicode,
           })
         : crlfAst;
@@ -390,14 +392,31 @@ export default class RegexParser {
 
     parser.#autoPossessify(ast, opts);
 
-    // Comes after autoPossessify(), since a possessive repeat counts here
+    // This one and putRiskyLength() come after autoPossessify(), since a possessive repeat
+    // counts there
     const markedAst =
       parser.#lookbehindPositions.size > 0
         ? putLookbehindCaptures(ast, opts)
         : ast;
 
+    const riskyAst = putRiskyLength(markedAst, opts, settings);
+
+    // autoPossessify() changes only the modes of repeats that the minimum length doesn't
+    // depend on, so it can be worked out after it too
+    const boundedAst =
+      riskyAst !== markedAst &&
+      !riskyAst.items.some(
+        ({name, type}) => type === "startOption" && name === "minLength",
+      )
+        ? putMinimumLength(riskyAst, opts, {
+            hasTornStarts,
+            isRisky: true,
+            unicode: parser.#unicode,
+          })
+        : riskyAst;
+
     return putLaterCharacter(
-      putNeededCharacter(markedAst, opts),
+      putNeededCharacter(boundedAst, opts, settings),
       opts,
       settings,
     );

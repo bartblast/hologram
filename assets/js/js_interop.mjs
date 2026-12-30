@@ -45,9 +45,6 @@ export default class JsInterop {
 
   // Boxes a value nested the given number of levels deep in what box() or boxActionParam() was
   // given. It's the step of DeepWalk.fold(), with no walk for a value that holds no other values.
-  //
-  // Not a # method, and neither are the helpers box() calls on every value, as the es2021 bundle
-  // turns a call to a private static method into a checked one.
   static _boxStep(value, depth, results, walk) {
     if (value === null) {
       return Type.nil();

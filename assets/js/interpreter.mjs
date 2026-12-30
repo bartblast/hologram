@@ -50,7 +50,6 @@ const CONTAINER_TYPES = new Set([
 const MAX_RECEIVE_TIMEOUT = 2 ** 32 - 1;
 
 // The pairs an equality check has put off, the left and the right term of each, one after another.
-// It's kept outside the class, as private static fields are slow in the es2021 bundle.
 const deferredPairs = [];
 
 export default class Interpreter {
@@ -2222,7 +2221,7 @@ export default class Interpreter {
   // With exact set, numbers compare in map key order: an integer precedes
   // any float, and -0.0 precedes 0.0. Otherwise integers and floats compare
   // by value, so 1 equals 1.0 and -0.0 equals 0.0.
-  // It isn't a # method for the same reason as the steps below.
+  // It isn't a # method, as the comparer outside the class takes it.
   static _compareStep(term1, term2, depth, exact) {
     if (term1 === term2) return 0;
 
@@ -2280,8 +2279,7 @@ export default class Interpreter {
     }
   }
 
-  // The steps of isEqual() and isStrictlyEqual() run for every nested pair. They aren't # methods, as
-  // the es2021 bundle turns a call to a private static method into a checked one.
+  // The steps of isEqual() and isStrictlyEqual() run for every nested pair.
   static _isEqualStep(left, right, depth) {
     if (left === right) return true;
 
@@ -4070,8 +4068,8 @@ export default class Interpreter {
 
 const $ = Interpreter;
 
-// It's kept outside the class, as private static fields are slow in the es2021 bundle. The mode it
-// passes to the step is whether numbers compare exactly. Only keys are sorted, always exactly.
+// The mode it passes to the step is whether numbers compare exactly. Only keys are sorted, always
+// exactly.
 const comparer = createTermComparer(Interpreter._compareStep);
 
 // Runs an equality step on terms nested deeper than the JS stack allows. A pair that the step puts

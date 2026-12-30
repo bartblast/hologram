@@ -10189,9 +10189,9 @@ In an app with a data layer, any entity the browser holds can reach client code,
 
 The regex engine, the code that runs regexes in the browser, is a chunk too. A page loads it when its client code can make a regex, with `~r` or `Regex.compile!/1` for example, or when the server sends it one. If an entity attribute the browser gets has a `format:`, every page loads the engine.
 
-The regex compiler, the code that turns a string into a regex in the browser, is a separate chunk of about 86 KB, 28 KB gzipped. A page loads it, next to the engine, only when its client code can make a regex from a string: with `Regex.compile!/1`, with a `~r` that has interpolation, or with a string pattern passed to `:re.run/2`. Any other `~r`, a regex the server sends and a `format:` reach the browser already parsed, so they don't need the compiler. The browser can't run a few rare regexes that the server can, like one with a callout, `~r/a(?C1)b/`. Using one there raises an error.
+The regex compiler, the code that turns a string into a regex in the browser, is a separate chunk of about 88 KB, 30 KB gzipped. A page loads it, next to the engine, only when its client code can make a regex from a string: with `Regex.compile!/1`, with a `~r` that has interpolation, or with a string pattern passed to `:re.run/2`. Any other `~r`, a regex the server sends and a `format:` reach the browser already parsed, so they don't need the compiler. The browser can't run a few rare regexes that the server can, like one with a callout, `~r/a(?C1)b/`. Using one there raises an error.
 
-Some regexes also need Unicode data in the browser. They are the ones with a Unicode property, like `~r/\p{L}/u`, and the ones with the `u` modifier, or with `(*UCP)` at the start, that use `\w`, `\d`, `\s`, `\b`, their uppercase forms or a POSIX class like `[[:alpha:]]`. Browsers differ in which characters have a property. With the data, such a regex matches the same characters as on the server. The data comes in two chunks. A page that loads the regex compiler, or gets a regex from the server, loads the data of all the properties, about 18 KB, 9 KB gzipped. Other pages with the engine load only the data that the regexes in the app's code need, usually about 9 KB, 4 KB gzipped. If those regexes need no data, that chunk doesn't exist.
+Some regexes also need Unicode data in the browser. They are the ones with a Unicode property, like `~r/\p{L}/u`, and the ones with the `u` modifier, or with `(*UCP)` at the start, that use `\w`, `\d`, `\s`, `\b`, their uppercase forms or a POSIX class like `[[:alpha:]]`. Browsers differ in which characters have a property. With the data, such a regex matches the same characters as on the server. The data comes in two chunks. A page that loads the regex compiler, or gets a regex from the server, loads the data of all the properties, about 17 KB, 9 KB gzipped. Other pages with the engine load only the data that the regexes in the app's code need, usually about 8 KB, 4 KB gzipped. If those regexes need no data, that chunk doesn't exist.
 
 Hologram doesn't detect a call on `:re` through a module known only at runtime, like `module.compile(source)` where `module` is `:re`. If nothing else makes the page load the regex compiler, the call raises "The regex compiler is not loaded", even on a page that has the engine. Write `:re` in the call, or use `Regex.compile!/1`.
 
@@ -10406,6 +10406,21 @@ Two cases differ from the server, and both can show fields that `@derive` hides:
 
 - When structs are nested too deeply for the browser's call stack, every struct in the value prints as a plain map. With a custom `inspect_fun`, the call raises the browser's own stack error instead.
 - When an implementation calls a function the browser doesn't have, the struct prints as `#Inspect.Error<...>`, with the function's name and the struct's fields as a map.
+
+#### Regexes That Backtrack Too Much
+
+Some regexes can match the same text in many ways. In `~r/^(\w+\s?)+$/`, the group can take the word `hello` in one round, or as `hel` and `lo` in two. When a text doesn't match, like a long sentence that ends with `!`, the regex goes back and tries all of those ways, and each letter adds more of them.
+
+The server gives up on such a match after 10,000,000 steps, and so does the browser. On Elixir 1.20 and later, functions like `Regex.match?/2` and `Regex.replace/3` then raise a `SystemLimitError`. On Elixir 1.19 they act as if the regex didn't match. `:re.run/3` returns `:nomatch`, or `{:error, :match_limit}` with the `:report_errors` option.
+
+The page freezes until the browser gives up. That takes about a second in Chrome on a laptop with an M1 Pro, and longer on slower devices. On long texts, these regexes are also slower than others when they do match.
+
+To avoid this, write the regex so that it can match a text in only one way:
+
+- Make the separator between the rounds required: `~r/^\w+(\s\w+)*\s?$/`
+- Or add a `+` after the inner quantifier, so that it never gives back what it took: `~r/^(\w++\s?)+$/`
+
+Both match the same texts as the regex above, and reject the long sentence at once. Only the group's capture differs in the first one: in `hello world` it holds the last word with the space before it, and in `hello` it holds nothing.
 
 #### Time Zones
 

@@ -9045,6 +9045,7 @@ defmodule Hologram.CompilerTest do
                "regex_parse_error.mjs",
                "regex_parser.mjs",
                "regex_property_names.mjs",
+               "regex_risky_length.mjs",
                "regex_torn_starts.mjs"
              ]
 
@@ -10533,6 +10534,37 @@ defmodule Hologram.CompilerTest do
 
       assert digest != "STALE222"
       assert File.ls!(output_dir) == []
+    end
+
+    # Rewritten for browsers without them, private members are bigger and several times slower.
+    test "keeps private class members and static blocks" do
+      opts = bundling_opts("bundle_4_private_members")
+
+      entry_file_path = Path.join(opts[:tmp_dir], "runtime.entry.js")
+
+      File.write!(entry_file_path, """
+      class MyClass {
+        static #myField = 1;
+
+        static {
+          globalThis.myVar = MyClass.#myMethod();
+        }
+
+        static #myMethod() {
+          return MyClass.#myField++;
+        }
+      }
+      """)
+
+      assert %{static_bundle_path: static_bundle_path} =
+               bundle(nil, entry_file_path, "runtime", opts)
+
+      js = File.read!(static_bundle_path)
+
+      assert js =~ ~r/static#\w+=1;/
+      assert js =~ "static{globalThis.myVar="
+      assert js =~ ~r/static#\w+\(\)\{return/
+      refute js =~ "WeakMap"
     end
 
     # V8 compiles a parenthesized function while it loads the script, instead of going through its

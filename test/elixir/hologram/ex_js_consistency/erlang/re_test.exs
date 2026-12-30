@@ -2415,7 +2415,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
             {"eb", "(*LIMIT_MATCH=0)a", []},
             {"e1", "^\\d+$", [{:match_limit, 0}]},
             {"éb", "a", [:unicode, {:match_limit, 0}]},
-            {"e", "ab", [{:match_limit, 0}]}
+            {"e", "ab", [{:match_limit, 0}]},
+            {"e", "[^\\D1]", [{:match_limit, 0}]},
+            {"e", "[^\\w\\s]", [{:match_limit, 0}]},
+            {"é", "[^\\S\\n]", [:unicode, {:match_limit, 0}]},
+            {"é", "\\d", [:unicode, {:match_limit, 0}]},
+            {"é", "\\R", [:unicode, {:match_limit, 0}]},
+            {"é", "[a-c]", [:unicode, :caseless, {:match_limit, 0}]},
+            {"ey", "(?:(?=x)x|z)y", [{:match_limit, 0}]},
+            {"ey", "(?=x)(?i:X)y", [{:match_limit, 0}]},
+            {"e", "(?=[ab])(?:\\d|x)", [{:match_limit, 0}]},
+            {"e1", "(?=.)\\s\\d", [{:match_limit, 0}]},
+            {"e", "(?=a)\\s+", [{:match_limit, 0}]},
+            {"1", "(?=ab)\\d{2}", [{:match_limit, 0}]},
+            {"e", "\\b(?=a)\\s+", [{:match_limit, 0}]}
           ] do
         assert {pattern, :re.run(subject, pattern, [:report_errors | opts])} ==
                  {pattern, :nomatch}
@@ -2424,6 +2437,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       {:ok, compiled} = :re.compile("a")
 
       assert :re.run("eb", compiled, [:report_errors, {:match_limit, 0}]) == :nomatch
+    end
+
+    test "a start where no match can begin doesn't reach the default match limit" do
+      words = "hello wonderful world and more"
+
+      for {subject, pattern, expected, opts} <- [
+            {String.duplicate("a", 30) <> "cb", "(?!(a+)+$)b", {31, 1}, []},
+            {words <> " $", "(?!(?:\\w+\\s?)+$)[^\\w\\s]+", {31, 1}, []},
+            {words <> " xy", "(?!(?:\\w+\\s?)+!)(?:(?=x)x|z)y", {31, 2}, []},
+            {words <> " xy", "(?=(?:\\w+\\s?)+;|x)(?i:X)y", {31, 2}, []},
+            {words <> " $5", "(?=(?:\\w+\\s?)+;|\\$)(?<n>\\$\\d)", {31, 2}, []},
+            {words <> " 5", "(?=(?:\\w+\\s?)+;|\\s)\\s\\d", {30, 2}, []},
+            {words <> " $", "(?!(?:\\w+\\s?)+$)[^\\w\\s]+", {31, 1}, [:unicode]}
+          ] do
+        result = :re.run(subject, pattern, [:report_errors, {:capture, :first, :index} | opts])
+
+        assert {pattern, result} ==
+                 {pattern, {:match, [expected]}}
+      end
     end
 
     test "a start where a match may begin counts towards a match limit" do
@@ -2447,7 +2479,39 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
             {"ae", "(?=a)\\d", []},
             {"eb", "(?i)k?[xy]", [:unicode]},
             {"", ".(*ACCEPT)", []},
-            {"", "\\C", [:unicode]}
+            {"", "\\C", [:unicode]},
+            {"a", "(?=a)\\s+", []},
+            {"a", "(?=[ab])(?:\\d|x)", []},
+            {"a", "(?=a)(?:b){0}\\s", []},
+            {"ab", "(?=a)\\d{2}", []},
+            {"e", "(?!)(?=a)\\S+", []},
+            {"e", "(?=\\S)[^e]", []},
+            {"ł", "[a-z]", [:unicode, :caseless]},
+            {"‰", "\\R", [:unicode]},
+            {"é", "[^\\s]", [:unicode]},
+            {"é1", "\\S1", [:unicode]},
+            {"a", "(?:(?=a)\\d)+", []},
+            {"a", "(?=a|(?i)a)\\d", []},
+            {"a", "(?=(*MARK:x)a)\\d", []},
+            {"a", "(?m)(?=(?i)^)\\d", []},
+            {"a", "(?=[ab])(?=x){0}\\d", []},
+            {"b", "(?=(a|b){0}c)\\s", []},
+            {"1", "(?=[ab])(?!(?i))\\d", []},
+            {"1hello world", "(?=\\x00)\\d(?!(?:\\w+\\s?)+$)", []},
+            {"", "(?=[\\s\\S])", []},
+            {"\f", "\\R", [:bsr_anycrlf]},
+            {"a", "(?=b)[a-aA]", []},
+            {"x", "()\\Ka(?!)\\1?", []},
+            {"c", "(?=(?<n>a)|(?<n>b))\\k<n>?c", [:dupnames]},
+            {"d", String.duplicate("(?:a|b)|", 1_100) <> "c", []},
+            {"c", "(?:a?|){1200}[bd]", []},
+            {"1z!", "(?!(?:\\w+\\s?)+$){2}+(?=a)\\dz", []},
+            {"a", "(?=(?(DEFINE)x)?a)\\d", []},
+            {"a", "(?=(?(VERSION>=99)x)a)\\d", []},
+            {"A", "(?=(?i:x|a){0}b)\\d", []},
+            {"b", "(?=(?(?=x)c|b){0}a)\\d", []},
+            {"az", "(?=b)()a(?!(?i))\\1?z", []},
+            {"1z!", "(?=(?<!x|y){0}a)\\d(*MARK:x)(?!(?:\\w+\\s?)+$)z", []}
           ] do
         assert {pattern, :re.run(subject, pattern, [:report_errors, {:match_limit, 0} | opts])} ==
                  {pattern, {:error, :match_limit}}
@@ -2610,6 +2674,155 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     test "keeps the matches before an exceeded limit of a global run without report_errors" do
       assert :re.run("x aaaaaaaaaaaaaaaaaaaac", "x|(a+)+$", [:global, {:match_limit, 50}]) ==
                {:match, [[{0, 1}]]}
+    end
+
+    test "stops at the default match limit" do
+      cases = [
+        {String.duplicate("a", 24) <> "b", "(a+)+$"},
+        {String.duplicate("a", 24) <> "b", "(a|a)*$"},
+        {String.duplicate("a", 23) <> "xb", "(.*)*x$"}
+      ]
+
+      for {subject, pattern} <- cases do
+        assert {pattern, :re.run(subject, pattern)} == {pattern, :nomatch}
+
+        assert {pattern, :re.run(subject, pattern, [:report_errors])} ==
+                 {pattern, {:error, :match_limit}}
+      end
+    end
+
+    test "stops a global run at the default match limit" do
+      subject = "x " <> String.duplicate("a", 24) <> "b"
+
+      assert :re.run(subject, "x|(a+)+$", [:global]) == {:match, [[{0, 1}]]}
+
+      assert :re.run(subject, "x|(a+)+$", [:global, :report_errors]) == {:error, :match_limit}
+    end
+
+    test "gives no match on a text too short for a pattern that could reach the match limit" do
+      cases = [
+        {String.duplicate("a", 25), "(?:a|aa){30}"},
+        {String.duplicate("a", 25), "(?:a|a){30}"},
+        {String.duplicate("a", 35), "(?:a|aa){36}"}
+      ]
+
+      for {subject, pattern} <- cases do
+        assert {pattern, :re.run(subject, pattern, [:report_errors])} == {pattern, :nomatch}
+      end
+
+      subject = String.duplicate("a", 25)
+
+      assert :re.run(subject, "(*NO_START_OPT)(?:a|a){30}", [:report_errors]) ==
+               {:error, :match_limit}
+    end
+
+    test "gives no match at the end of a text for a pattern that could reach the match limit" do
+      assert :re.run("1", "(?:a?|c?){25}\\d", [:global, :report_errors]) ==
+               {:match, [[{0, 1}]]}
+    end
+
+    test "gives no match or the match limit error in a text without a character that every match has" do
+      group = "([ab]{1,9}){1,9}"
+      subject = String.duplicate("a", 40)
+
+      # The ends of the patterns that PCRE2 knows no character of with each option
+      cases = [
+        {[], []},
+        {[:ucp], ["k", "xk*", "[k]"]},
+        {[:unicode], ["é", "k", "xk*", "[k]", "中"]}
+      ]
+
+      for {opts, unknown_ends} <- cases,
+          pattern_end <- ["é", "k", "xé", "xk", "xk*", "x(?:k)*", "[k]", "中"] do
+        pattern = group <> pattern_end
+        expected = if pattern_end in unknown_ends, do: {:error, :match_limit}, else: :nomatch
+
+        assert {pattern, opts, :re.run(subject, pattern, [:report_errors | opts])} ==
+                 {pattern, opts, :nomatch}
+
+        assert {pattern, opts, :re.run(subject, pattern, [:caseless, :report_errors | opts])} ==
+                 {pattern, opts, expected}
+      end
+
+      # PCRE2 still looks for the é
+      assert :re.run(subject, group <> "é(?i:k)", [:report_errors, :unicode]) == :nomatch
+
+      # PCRE2 still looks for the x
+      assert :re.run(subject <> "x", group <> "xk", [:caseless, :report_errors, :unicode]) ==
+               {:error, :match_limit}
+    end
+
+    test "wants a repeat before a character that every match has only in an anchored pattern" do
+      subject = String.duplicate("a", 40)
+
+      cases = [
+        {"(?:a|a){30}b", [], :nomatch},
+        {"^(?:a|a){30}b", [], {:error, :match_limit}},
+        {"(?(?=^)^|^)(?:a|a){30}b", [], {:error, :match_limit}},
+        {"(?:x|^){0}(?:a|a){30}b", [], {:error, :match_limit}},
+        {"^(?:a|a){30,31}b", [], :nomatch},
+        {"^(?:a|a){30}b", [:multiline], :nomatch},
+        {"(?:a|a){30}b", [:anchored], {:error, :match_limit}}
+      ]
+
+      for {pattern, opts, expected} <- cases do
+        assert {pattern, :re.run(subject, pattern, [:report_errors | opts])} ==
+                 {pattern, expected}
+      end
+    end
+
+    test "tries only the first start when PCRE2 takes the pattern as anchored" do
+      pattern = "(?:x|^){0}a(?:a|a)*b"
+
+      assert :re.run("ab", pattern) == {:match, [{0, 2}]}
+      assert :re.run("cab", pattern) == :nomatch
+      assert :re.run("cab", pattern, [{:offset, 1}]) == {:match, [{1, 2}]}
+    end
+
+    test "looks for a character that every match has only after the first one" do
+      cases = [
+        {"\"(?:[^\"]+)*\"", [], "\"", :nomatch},
+        {"^\"(?:[^\"]+)*\"", [], "\"", :nomatch},
+        {"\"(?:[^\"]+)*\"", [:anchored], "\"", :nomatch},
+        {"x(?:[^x]+)*X", [:caseless], "x", :nomatch},
+        {"(?m)^\"(?:[^\"]+)*\"", [], "\"", {:error, :match_limit}},
+        {"\"?(?:[^\"]+)*\"", [], "\"", {:error, :match_limit}},
+        {"\\*\\*(?:[^*]+)*\\*\\*", [], "**", {:error, :match_limit}},
+        {"é(?:[^é]+)*é", [:unicode], "é", {:error, :match_limit}}
+      ]
+
+      for {pattern, opts, start, expected} <- cases do
+        subject = start <> String.duplicate("a", 44)
+
+        assert {pattern, opts, :re.run(subject, pattern, [:report_errors | opts])} ==
+                 {pattern, opts, expected}
+      end
+    end
+
+    test "doesn't look for a character that every match has in 5,000 bytes when anchored" do
+      cases = [
+        {"^(?:a|a)+b", [], "a", 4_999, :nomatch},
+        {"^(?:a|a)+b", [], "a", 5_000, {:error, :match_limit}},
+        {"\\A(?:a|a)+b", [], "a", 5_000, {:error, :match_limit}},
+        {"(?:a|a)+b", [], "a", 5_000, :nomatch},
+        {"(?:a|a)+b", [:anchored], "a", 5_000, {:error, :match_limit}},
+        {".*(?:a|a)+b", [:dotall], "a", 4_999, :nomatch},
+        {".*(?:a|a)+b", [:dotall], "a", 5_000, {:error, :match_limit}},
+        {".*(?:a|a)+b", [], "a", 5_000, :nomatch},
+        {"(?>.*)(?:a|a)+b", [:dotall], "a", 5_000, :nomatch},
+        {"^(?:é|é)+b", [:unicode], "é", 2_499, :nomatch},
+        {"^(?:é|é)+b", [:unicode], "é", 2_500, {:error, :match_limit}},
+        {"(?:é|é)+b", [:anchored, :unicode], "é", 2_499, :nomatch},
+        {"(?:é|é)+b", [:anchored, :unicode], "é", 2_500, {:error, :match_limit}}
+      ]
+
+      for {pattern, opts, character, count, expected} <- cases do
+        subject = String.duplicate(character, count)
+
+        assert {pattern, opts, count,
+                :re.run(subject, pattern, [:report_errors, {:match_limit, 2_000} | opts])} ==
+                 {pattern, opts, count, expected}
+      end
     end
 
     test "returns nomatch on runaway recursion with report_errors" do

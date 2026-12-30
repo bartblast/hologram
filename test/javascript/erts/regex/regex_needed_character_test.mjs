@@ -8,22 +8,28 @@ import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
 defineRuntimeGlobals();
 
+// Returns all the needed characters of a pattern in the same form, the ones for
+// short texts with "short" in front.
+const allNeeded = (source, opts) =>
+  (RegexParser.parse(source, opts).items ?? [])
+    .filter(({name}) => /^(n|shortN)eeded.*Character$/.test(name))
+    .map(
+      ({name, value}) =>
+        (name.startsWith("short") ? "short " : "") +
+        String.fromCodePoint(value) +
+        (name.includes("Caseless") ? "i" : ""),
+    );
+
+const hasOption = (source, opts, optionName) =>
+  (RegexParser.parse(source, opts).items ?? []).some(
+    ({name, type}) => type === "startOption" && name === optionName,
+  );
+
 // The parser calls putNeededCharacter(), which puts the start option in front.
 // Returns the character, with an i after it when its case variants count too.
-const needed = (source, opts = {}) => {
-  const [first] = RegexParser.parse(source, opts).items ?? [];
-
-  switch (first?.name) {
-    case "neededCaselessCharacter":
-      return String.fromCodePoint(first.value) + "i";
-
-    case "neededCharacter":
-      return String.fromCodePoint(first.value);
-
-    default:
-      return null;
-  }
-};
+const needed = (source, opts = {}) =>
+  allNeeded(source, opts).find((character) => !character.startsWith("short")) ??
+  null;
 
 describe("RegexNeededCharacter", () => {
   describe("putNeededCharacter()", () => {
@@ -119,6 +125,204 @@ describe("RegexNeededCharacter", () => {
       assert.equal(needed("a+(?:c|(?i)d)b"), "b");
       assert.equal(needed("a+(?=(?i)c)b"), "b");
       assert.equal(needed("(?i)a+(?-i:c)b"), "bi");
+    });
+
+    it("finds the character that PCRE2 looks for in a risky pattern", () => {
+      const cases = [
+        ["([ab]{1,9}){1,9}é", {}, ["é"]],
+        ["([ab]{1,9}){1,9}k", {}, ["k"]],
+        ["([ab]{1,9}){1,9}xk", {}, ["k"]],
+        ["([ab]{1,9}){1,9}x(?:k)*", {}, ["x"]],
+        ["([ab]{1,9}){1,9}xk*", {}, ["x"]],
+        ["([ab]{1,9}){1,9}[k]", {}, ["k"]],
+        ["([ab]{1,9}){1,9}é", {unicode: true}, ["é"]],
+        ["([ab]{1,9}){1,9}xé", {unicode: true}, ["é"]],
+        ["([ab]{1,9}){1,9}中", {unicode: true}, ["中"]],
+        ["([ab]{1,9}){1,9}k", {caseless: true}, ["ki"]],
+        ["([ab]{1,9}){1,9}xk", {caseless: true}, ["ki"]],
+        ["([ab]{1,9}){1,9}é", {caseless: true, ucp: true}, ["éi"]],
+        ["([ab]{1,9}){1,9}x(?:k)*", {caseless: true, unicode: true}, ["xi"]],
+        ["([ab]{1,9}){1,9}xé*", {caseless: true, unicode: true}, ["xi"]],
+      ];
+
+      for (const [source, opts, expected] of cases) {
+        assert.deepEqual(allNeeded(source, opts), expected, source);
+      }
+    });
+
+    it("keeps a character that PCRE2 doesn't look for in a pattern that isn't risky", () => {
+      assert.deepEqual(allNeeded("\\w+é", {caseless: true, unicode: true}), [
+        "éi",
+      ]);
+    });
+
+    it("puts in the character that PCRE2 doesn't look for under a name for short texts", () => {
+      const cases = [
+        ["([ab]{1,9}){1,9}k", {caseless: true, unicode: true}, ["short ki"]],
+        ["([ab]{1,9}){1,9}[k]", {caseless: true, unicode: true}, ["short ki"]],
+        [
+          "([ab]{1,9}){1,9}xk",
+          {caseless: true, unicode: true},
+          ["xi", "short ki"],
+        ],
+        ["([ab]{1,9}){1,9}xk*", {caseless: true, unicode: true}, ["short xi"]],
+        ["([ab]{1,9}){1,9}xk?", {caseless: true, unicode: true}, ["short xi"]],
+        [
+          "([ab]{1,9}){1,9}x[k]*",
+          {caseless: true, unicode: true},
+          ["short xi"],
+        ],
+        ["([ab]{1,9}){1,9}k", {caseless: true, ucp: true}, ["short ki"]],
+        ["([ab]{1,9}){1,9}[k]", {caseless: true, ucp: true}, ["short ki"]],
+        ["([ab]{1,9}){1,9}xk", {caseless: true, ucp: true}, ["xi", "short ki"]],
+        ["([ab]{1,9}){1,9}xk*", {caseless: true, ucp: true}, ["short xi"]],
+        ["([ab]{1,9}){1,9}xk?", {caseless: true, ucp: true}, ["short xi"]],
+        ["([ab]{1,9}){1,9}x[k]*", {caseless: true, ucp: true}, ["short xi"]],
+        ["([ab]{1,9}){1,9}é", {caseless: true, unicode: true}, ["short éi"]],
+        ["([ab]{1,9}){1,9}中", {caseless: true, unicode: true}, ["short 中i"]],
+        [
+          "([ab]{1,9}){1,9}xé",
+          {caseless: true, unicode: true},
+          ["xi", "short éi"],
+        ],
+        [
+          "([ab]{1,9}){1,9}xck*",
+          {caseless: true, unicode: true},
+          ["xi", "short ci"],
+        ],
+      ];
+
+      for (const [source, opts, expected] of cases) {
+        assert.deepEqual(allNeeded(source, opts), expected, source);
+      }
+    });
+
+    it("needs a repeat before the character only in an anchored risky pattern", () => {
+      const cases = [
+        ["(?:a|a){30}b", {}, ["b"]],
+        ["(?:a|a){30}é", {unicode: true}, ["é"]],
+        ["^(?:a|a){30}b", {}, []],
+        ["(?:a|a){30}b", {anchored: true}, []],
+        ["\\A(?:a|a){30}b", {}, []],
+        ["\\G(?:a|a){30}b", {}, []],
+        ["(?i)^(?:a|a){30}b", {}, []],
+        ["(?:^|\\A)(?:a|a){30}b", {}, []],
+        ["(?=^)(?:a|a){30}b", {}, []],
+        ["(^){2}(?:a|a){30}b", {}, []],
+        ["(?>^)(?:a|a){30}b", {}, []],
+        ["(?-m:^)(?:a|a){30}b", {multiline: true}, []],
+        ["(?(?=^)^|^)(?:a|a){30}b", {}, []],
+        ["(?(R)^|^)(?:a|a){30}b", {}, []],
+        ["(?:x|^){0}(?:a|a){30}b", {}, []],
+        ["(?-m:x|^){0}(?:a|a){30}b", {multiline: true}, []],
+        ["^(?:a|a){30,31}b", {}, ["b"]],
+        ["(?(?=x)^|^)(?:a|a){30}b", {}, ["b"]],
+        ["(?(?=^)^)(?:a|a){30}b", {}, ["b"]],
+        ["(?:^|x){0}(?:a|a){30}b", {}, ["b"]],
+        ["(?:^){0}(?:a|a){30}b", {}, ["b"]],
+        ["^(?:a|a){30}b", {multiline: true}, ["b"]],
+        ["(?m)^(?:a|a){30}b", {}, ["b"]],
+        ["(?:^|a)(?:a|a){30}b", {}, ["b"]],
+        ["(^)?(?:a|a){30}b", {}, ["b"]],
+        ["(?!c)^(?:a|a){30}b", {}, ["b"]],
+      ];
+
+      for (const [source, opts, expected] of cases) {
+        assert.deepEqual(allNeeded(source, opts), expected, source);
+      }
+    });
+
+    it("gives no case variants to a character above U+007F without unicode and ucp", () => {
+      const cases = [["([ab]{1,9}){1,9}é", {caseless: true}, ["é"]]];
+
+      for (const [source, opts, expected] of cases) {
+        assert.deepEqual(allNeeded(source, opts), expected, source);
+      }
+    });
+
+    it("keeps a longer character only when its last byte is the one that PCRE2 looks for", () => {
+      const cases = [
+        ["(?:a|a){12,40}(?|é)", {unicode: true}, []],
+        ["(?:a|a){12,40}x(?|é)", {unicode: true}, ["short x"]],
+        ["(?:a|a){12,40}é", {unicode: true}, ["é"]],
+        ["(?:a|a){12,40}é(?i:k)", {unicode: true}, ["é", "short ki"]],
+        ["(?:a|a){12,40}é(?i)ü", {unicode: true}, ["é", "short üi"]],
+      ];
+
+      for (const [source, opts, expected] of cases) {
+        assert.deepEqual(allNeeded(source, opts), expected, source);
+      }
+    });
+
+    it("marks a risky pattern that can match only at the start of the text", () => {
+      const cases = [
+        ["^(?:a|a)+b", {}, true],
+        ["\\A(?:a|a)+b", {}, true],
+        ["^(?:a|a)+b", {multiline: true}, false],
+        ["(?:a|a)+b", {}, false],
+        ["(?s).*(?:a|a)+b", {}, true],
+        [".*(?:a|a)+b", {dotall: true}, true],
+        [".*?(?:a|a)+b", {dotall: true}, true],
+        [".*+(?:a|a)+b", {dotall: true}, true],
+        ["(?s:.*)(?:a|a)+b", {}, true],
+        ["[\\s\\S]*(?:a|a)+b", {}, true],
+        ["[\\x{0}-\\x{ff}]*(?:a|a)+b", {}, true],
+        ["\\C*(?:a|a)+b", {}, true],
+        ["\\p{Any}*(?:a|a)+b", {unicode: true}, true],
+        ["(.*)(?:a|a)+b", {dotall: true}, true],
+        ["(?:.*)+(?:a|a)+b", {dotall: true}, true],
+        ["(?:.*|^)(?:a|a)+b", {dotall: true}, true],
+        ["(?(R).*|.*)(?:a|a)+b", {dotall: true}, true],
+        [".*(?:a|a)+b", {}, false],
+        [".+(?:a|a)+b", {dotall: true}, false],
+        ["\\N*(?:a|a)+b", {dotall: true}, false],
+        ["\\C*(?:a|a)+b", {unicode: true}, false],
+        ["[\\w\\W]*(?:a|a)+b", {ucp: true}, false],
+        ["(?>.*)(?:a|a)+b", {dotall: true}, false],
+        ["(?=.*)(?:a|a)+b", {dotall: true}, false],
+        ["(?:.*){2}+(?:a|a)+b", {dotall: true}, false],
+        ["(?:.*)?(?:a|a)+b", {dotall: true}, false],
+        ["(?:.*|x)(?:a|a)+b", {dotall: true}, false],
+        ["(.*)\\1(?:a|a)+b", {dotall: true}, false],
+        [".*(*PRUNE)(?:a|a)+b", {dotall: true}, false],
+        [".*(*SKIP)(?:a|a)+b", {dotall: true}, false],
+        ["(*NO_DOTSTAR_ANCHOR).*(?:a|a)+b", {dotall: true}, false],
+      ];
+
+      for (const [source, opts, expected] of cases) {
+        assert.equal(hasOption(source, opts, "anchored"), expected, source);
+      }
+    });
+
+    it("marks a risky pattern that starts with a known character of one byte", () => {
+      const cases = [
+        ['"(?:[^"]+)*"', {}, true],
+        ['^"(?:[^"]+)*"', {}, true],
+        ['"(?:[^"]+)*"', {anchored: true}, true],
+        ["x(?:[^x]+)*X", {caseless: true}, true],
+        ["é(?:[^é]+)*é", {}, true],
+        ['(?m)^"(?:[^"]+)*"', {}, false],
+        ['"?(?:[^"]+)*"', {}, false],
+        ['(?=")(?:[^b]+)*"', {}, false],
+        ["é(?:[^é]+)*é", {unicode: true}, false],
+      ];
+
+      for (const [source, opts, expected] of cases) {
+        assert.equal(
+          hasOption(source, opts, "neededAfterStart"),
+          expected,
+          source,
+        );
+      }
+    });
+
+    it("doesn't mark a pattern that isn't risky or has no needed character", () => {
+      for (const source of ["^a+b", "^(?:a|a)+[bc]"]) {
+        assert.isFalse(hasOption(source, {}, "anchored"), source);
+        assert.isFalse(hasOption(source, {}, "neededAfterStart"), source);
+      }
+
+      assert.isFalse(hasOption("a+b", {}, "neededAfterStart"));
     });
   });
 });
