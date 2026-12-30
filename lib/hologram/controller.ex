@@ -1403,6 +1403,10 @@ defmodule Hologram.Controller do
 
     maybe_await_page_bundle(page_module)
 
+    # Read before the render: a render that read the registries before a live reload batch and ended
+    # after it names the old bundles, and must not count as current.
+    asset_versions = maybe_read_asset_versions()
+
     # A save during the wait can leave the dev database out of step after the router checked it, so
     # the page waits behind the notice then too (see Hologram.Migrator.DevNotice).
     if DevNotice.paused?() do
@@ -1413,7 +1417,7 @@ defmodule Hologram.Controller do
         page_module,
         params,
         client_claimed_sub_keys,
-        Keyword.put(renderer_opts, :started_at, started_at),
+        Keyword.merge(renderer_opts, asset_versions: asset_versions, started_at: started_at),
         build_response
       )
     end
@@ -2020,11 +2024,7 @@ defmodule Hologram.Controller do
     ensure_no_content_type!(rendered_server_struct)
     ensure_valid_user_id!(rendered_server_struct)
 
-    maybe_note_page_rendered(
-      renderer_opts[:instance_id],
-      page_module,
-      renderer_opts[:initial_page?]
-    )
+    maybe_note_page_rendered(renderer_opts[:instance_id], page_module, renderer_opts)
 
     {subscriptions, sub_receipt_adds, sub_receipt_drops} =
       diff_subscriptions(
@@ -2553,18 +2553,37 @@ defmodule Hologram.Controller do
 
   defp maybe_mint_replica(response, _payload, _session_id, _user_id), do: response
 
-  # In dev a live reload builds the pages open in tabs first, and the page a tab shows is the page
-  # it rendered last. A first page also renders the tab's document, which loads the app's assets, so
-  # live reload can tell the tab about an asset change it missed. The document is noted after the
-  # page: live reload keeps a tab's document only while it keeps the tab's page.
-  defp maybe_note_page_rendered(nil, _page_module, _initial_page?), do: :ok
+  # In dev a live reload builds first the page each tab rendered last, which is most often the page it
+  # shows. The page is noted with the versions read before its render (see maybe_read_asset_versions/0),
+  # so live reload can tell the tab about a rebuild of the page it missed, and an error page with the
+  # page it is shown in place of, whose rebuild can bring that page back.
+  #
+  # A first page also renders the tab's document, which loads the app's assets and Hologram's bundles,
+  # so it is noted for a change to them the tab missed. A later page leaves the tab's document as it is.
+  # The document is noted after the page: live reload keeps a tab's document only while it keeps the
+  # tab's page.
+  defp maybe_note_page_rendered(nil, _page_module, _renderer_opts), do: :ok
 
-  defp maybe_note_page_rendered(instance_id, page_module, initial_page?) do
+  defp maybe_note_page_rendered(instance_id, page_module, renderer_opts) do
     if Hologram.env() == :dev do
-      LiveReload.page_rendered(instance_id, page_module)
+      asset_versions = renderer_opts[:asset_versions]
 
-      if initial_page?, do: LiveReload.document_rendered(instance_id)
+      LiveReload.page_rendered(
+        instance_id,
+        page_module,
+        asset_versions,
+        renderer_opts[:requested_page_module]
+      )
+
+      if renderer_opts[:initial_page?],
+        do: LiveReload.document_rendered(instance_id, asset_versions)
     end
+  end
+
+  # The versions of the app's assets, Hologram's bundles and the pages that the tab's page is noted
+  # with (see maybe_note_page_rendered/3), nil outside dev.
+  defp maybe_read_asset_versions do
+    if Hologram.env() == :dev, do: LiveReload.asset_versions()
   end
 
   # Stamped ahead of the announcement, so that the streams hearing of a change and the response
@@ -3059,7 +3078,7 @@ defmodule Hologram.Controller do
             server_struct,
             rendered_page,
             client_claimed_sub_keys,
-            renderer_opts
+            Keyword.put(renderer_opts, :requested_page_module, page_module)
           )
 
         requested_page = %{module: page_module, params: server_struct.params}

@@ -947,8 +947,8 @@ defmodule Hologram.Realtime.SSE do
 
       # A live reload rebuilt these pages' bundles. Every tab gets the list, and the
       # client decides whether the page it shows is among them. As :all, every tab
-      # reloads: the runtime or chunk bundles were rebuilt, or an asset of the app other
-      # than CSS changed.
+      # reloads: the runtime, data model or chunk bundles were rebuilt, or an asset of the
+      # app other than CSS changed.
       {:reload, pages} ->
         id = System.unique_integer([:positive, :monotonic])
         chunk_data = encode_reload_envelope(id, pages)
@@ -2046,8 +2046,9 @@ defmodule Hologram.Realtime.SSE do
   # The outcome of the last live reload is asked for once subscribed, since a broadcast reaches
   # only the streams attached when it is sent: a tab reloaded while a live reload was still
   # building, or one reconnecting, would otherwise miss the compilation error, or keep one a
-  # later live reload compiled past. A change to the app's assets the tab missed is asked for too,
-  # since the tab would otherwise keep the assets its document loaded.
+  # later live reload compiled past. A change to the app's assets or to the bundles every tab may
+  # hold, or a rebuild of a page the tab rendered, that the tab missed is asked for too,
+  # since the tab would otherwise keep the ones it loaded.
   defp maybe_subscribe_to_live_reload(conn) do
     if Hologram.env() in [:dev, :test] do
       Phoenix.PubSub.subscribe(Hologram.PubSub, "hologram_live_reload")
