@@ -393,6 +393,28 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       assert module_signs(from, :io_lib) == by_name
     end
 
+    test "in the function that compares a module with io and io_lib" do
+      from = {:erl_lint, :is_format_function, 2}
+
+      assert module_signs(from, :io) == []
+      assert module_signs(from, :io_lib) == []
+
+      assert module_signs({:erl_lint, :format_function, 5}, :io_lib) == [
+               option_by_name: :pretty_print
+             ]
+    end
+
+    test "in the functions that compare a module with erl_eval" do
+      for from <- [
+            {:erl_error, :format_fun, 2},
+            {:proc_lib, :"-format_exception/5-fun-0-", 3}
+          ] do
+        assert {from, module_signs(from, :erl_eval)} == {from, []}
+      end
+
+      assert module_signs({:erl_error, :format_fun, 3}, :erl_eval) == [option_by_name: :qlc_query]
+    end
+
     test "in the dispatch of a protocol" do
       from = {MyProtocol, :format, 2}
       args = [:unknown, :unknown]

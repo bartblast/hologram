@@ -223,15 +223,22 @@ defmodule Hologram.Compiler.FixedOptions do
   #     request names, or pass it on. The request comes from a function of :io, whose callers are
   #     checked for the format themselves, or from code that names io_lib in it, which is a sign of
   #     its own. The io_lib they name is only for io_lib:get_until/4, which isn't guarded.
+  #   * erl_error:format_fun/2 and the fun in proc_lib:format_exception/5 only compare erl_eval with the
+  #     module of a fun or a stack frame. Code that prints errors reaches them, evaluated code too.
+  #   * erl_lint:is_format_function/2 only compares io and io_lib with the module of a call in the code
+  #     it checks. Evaluated code reaches it.
   @safe_by_name_callers [
     {Ecto.Type, :format, 1},
+    {:erl_error, :format_fun, 2},
+    {:erl_lint, :is_format_function, 2},
     {:file, :write, 2},
     {:file_io_server, :get_chars_apply, 7},
     {:file_io_server, :get_chars_empty, 6},
     {:file_io_server, :get_chars_notempty, 6},
     {:file_io_server, :invalid_unicode_error, 4},
     {:file_io_server, :io_request, 2},
-    {:file_io_server, :put_chars, 3}
+    {:file_io_server, :put_chars, 3},
+    {:proc_lib, :"-format_exception/5-fun-0-", 3}
   ]
 
   # The control chars of a format that don't print with the pretty printer.

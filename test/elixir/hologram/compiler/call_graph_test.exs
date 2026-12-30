@@ -1614,6 +1614,60 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
+    test "adds the edges of the functions that evaluate Elixir code", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      eval_verify = {Code, :eval_verify, 2}
+
+      for function <- [:eval_forms, :eval_quoted], arity <- [3, 4] do
+        assert has_edge?(call_graph, eval_verify, {:elixir, function, arity})
+      end
+
+      assert has_edge?(call_graph, eval_verify, {Kernel, :"MACRO-if", 3})
+      assert has_edge?(call_graph, eval_verify, {Kernel, :"MACRO-|>", 3})
+
+      dbg = {Kernel, :"MACRO-dbg", 3}
+      assert has_edge?(call_graph, dbg, {Macro, :__dbg__, 3})
+      assert has_edge?(call_graph, dbg, {Macro, :dbg, 3})
+
+      sigil_r = {Kernel, :"MACRO-sigil_r", 3}
+      assert has_edge?(call_graph, sigil_r, {Regex, :"MACRO-__import_pattern__", 2})
+      assert has_edge?(call_graph, sigil_r, {Regex, :__escape__, 1})
+      assert has_edge?(call_graph, sigil_r, {Regex, :__info__, 1})
+
+      expand_remote = {:elixir_expand, :expand_remote, 8}
+      assert has_edge?(call_graph, expand_remote, {:elixir_rewrite, :guard, 6})
+      assert has_edge?(call_graph, expand_remote, {:elixir_rewrite, :match, 6})
+    end
+
+    # A module of a later Elixir version that isn't in the list would leave its texts out.
+    test "adds an edge to the texts of the Elixir compiler's errors from the functions that print them",
+         %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      {:ok, modules} = :application.get_key(:elixir, :modules)
+
+      # The parser and the tokenizer have a format_error/1 that elixir_errors isn't given.
+      error_modules =
+        for module <- modules,
+            name = Atom.to_string(module),
+            String.starts_with?(name, "elixir_"),
+            module not in [:elixir_parser, :elixir_tokenizer],
+            Code.ensure_loaded?(module),
+            function_exported?(module, :format_error, 1),
+            do: module
+
+      assert :elixir_expand in error_modules
+
+      for function <- [:file_warn, :print_error], module <- error_modules do
+        from = {:elixir_errors, function, 4}
+        assert has_edge?(call_graph, from, {module, :format_error, 1})
+        refute has_edge?(call_graph, from, {Module.Types, :format_error, 1})
+      end
+    end
+
     test "adds an edge to the port that styles ANSI codes from the IO.ANSI functions that return them",
          %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)

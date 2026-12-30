@@ -38,6 +38,17 @@ defmodule Hologram.Test.OtpModulesTest do
       assert mfa in CallGraph.manually_ported_elixir_mfas()
       assert reached_mfas([mfa], elixir_modules: [Code]) == [mfa]
     end
+
+    test "follows only the needed gated calls with the option for it" do
+      gated = {:erl_features, :format_error, 2}
+      opts = [gated_calls: :needed]
+
+      assert gated in reached_mfas([{:io_lib, :write_atom, 1}])
+      refute gated in reached_mfas([{:io_lib, :write_atom, 1}], opts)
+
+      # It calls a guarded function in a way that can need the gated one.
+      assert gated in reached_mfas([{:erl_lint, :module, 1}], opts)
+    end
   end
 
   describe "reached_modules/2" do

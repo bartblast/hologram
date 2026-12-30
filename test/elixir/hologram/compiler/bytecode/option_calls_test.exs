@@ -407,6 +407,29 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
       end
     end
 
+    # Code that prints errors reaches them, so one that isn't known as safe would bring qlc.
+    test "the modules that format errors, which only compare names with erl_eval" do
+      for module <- [:erl_error, :proc_lib] do
+        signs =
+          for {function, function_signs} <- module_signs(module),
+              {_kind, :qlc_query} = sign <- function_signs,
+              do: {function, sign}
+
+        assert {module, signs} == {module, []}
+      end
+    end
+
+    # Evaluated code reaches it, so if its check of format calls moved to a function that isn't known as
+    # safe, every page that formats text would get the pretty printer.
+    test "erl_lint, which names io and io_lib only to compare them or call them directly" do
+      signs =
+        for {function, function_signs} <- module_signs(:erl_lint),
+            {:option_by_name, :pretty_print} = sign <- function_signs,
+            do: {function, sign}
+
+      assert signs == []
+    end
+
     test "erl_features" do
       signs = module_signs(:erl_features)
 
