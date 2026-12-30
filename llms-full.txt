@@ -3004,6 +3004,14 @@ After a login or a logout, Back and forward don't restore a page left before it.
 
 Back and forward restore a page only into the code it was left on. A tab keeps the code it loaded until it reloads, so its pages keep restoring after a deploy. Once it has loaded the new code, a page left before the deploy renders fresh when the deploy changed that page's code. A change to the runtime, the data model or any struct makes every such page render fresh. A page the deploy removed or renamed loads its URL from the server, like a full page load.
 
+##### Page Code That Fails to Load
+
+A page's event handlers work once the browser has the page's JavaScript. When the browser can't fetch it, like on a bad connection, Hologram tries again after 1 second. The wait doubles with each failed try, up to 32 seconds, and the tries go on for as long as the visitor stays on the page. Once the code loads, the page works without a reload.
+
+When the second try fails too, the page shows a notice that it didn't finish loading, with a Reload button. The notice goes away once the page works. It also shows right away when the code loads but raises an error before the page is ready.
+
+When Back or Forward restores a page whose code can't be fetched, Hologram loads that page in full from the server instead.
+
 ##### Benefits
 
 This navigation approach combines the best of both worlds:
