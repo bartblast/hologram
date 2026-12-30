@@ -1,11 +1,9 @@
 "use strict";
 
-import Bitstring from "../../bitstring.mjs";
-import Interpreter from "../../interpreter.mjs";
-import Type from "../../type.mjs";
+import {Bitstring, Interpreter, Type} from "../error_deps.mjs";
 
 // Ported rather than transpiled because Elixir indents the inspected value with
-// a regex. The runtime script of every app holds this function, so the regex
+// a regex. The error bundle of every app holds this function, so the regex
 // would make every app need the regex engine.
 const Elixir_Protocol_UndefinedError = {
   // Deps: [Kernel.inspect/2]

@@ -2971,6 +2971,44 @@ describe("Type", () => {
     });
   });
 
+  describe("isException()", () => {
+    const exceptionKey = Type.atom("__exception__");
+    const structKey = Type.atom("__struct__");
+
+    it("exception struct", () => {
+      assert.isTrue(Type.isException(Type.errorStruct("MyError", "abc")));
+    });
+
+    it("exception struct whose marker isn't true", () => {
+      const term = Type.struct("MyError", [[exceptionKey, Type.nil()]]);
+
+      assert.isTrue(Type.isException(term));
+    });
+
+    it("struct that isn't an exception", () => {
+      assert.isFalse(Type.isException(Type.struct("MyStruct", [])));
+    });
+
+    it("map with the marker that isn't a struct", () => {
+      const term = Type.map([[exceptionKey, Type.boolean(true)]]);
+
+      assert.isFalse(Type.isException(term));
+    });
+
+    it("map with the marker whose struct key doesn't hold an atom", () => {
+      const term = Type.map([
+        [exceptionKey, Type.boolean(true)],
+        [structKey, Type.integer(1)],
+      ]);
+
+      assert.isFalse(Type.isException(term));
+    });
+
+    it("not a map", () => {
+      assert.isFalse(Type.isException(Type.atom("abc")));
+    });
+  });
+
   describe("isFalse()", () => {
     it("returns true for boxed false value", () => {
       const arg = Type.atom("false");

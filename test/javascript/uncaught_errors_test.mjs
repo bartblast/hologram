@@ -102,8 +102,8 @@ describe("UncaughtErrors", () => {
       UncaughtErrors.handle(error);
 
       assert.deepStrictEqual(GlobalRegistry.get("lastBoxedError"), {
-        module: "error",
-        message: ":badarg (message derivation failed: my fault)",
+        module: "ArgumentError",
+        message: "argument error (message derivation failed: my fault)",
       });
     });
 

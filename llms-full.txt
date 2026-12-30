@@ -9918,7 +9918,7 @@ Hologram is configured under the `:hologram` key in your config files, and reads
 
 #### Client Diagnostics
 
-Two settings control how much an error raised on the client tells you. Neither of them changes the error itself: error messages and `rescue` semantics are identical in every environment, on the client and on the server alike. They only decide how much diagnostic detail travels with the error, and who gets to see it.
+Two settings control how much an error raised on the client tells you. Neither of them changes the error itself: error messages and `rescue` semantics are identical in every environment, on the client and on the server alike. The one exception is a browser that can't load the code for error messages, where some messages are shorter (see The Error Bundle in the Bundling documentation). The settings only decide how much diagnostic detail travels with the error, and who gets to see it.
 
 ##### client_stacktraces
 
@@ -9968,7 +9968,7 @@ config :hologram, max_bundle_size: 5_000_000
 
 The maximum size of a generated JavaScript bundle, in bytes. A bundle larger than this fails the build, so an accidental dependency that drags a large module into a page is caught before it ships.
 
-The limit applies to the runtime bundle, the data model bundle and each page bundle.
+The limit applies to the runtime bundle, the error bundle, the data model bundle and each page bundle.
 
 #### Security
 
@@ -10152,6 +10152,8 @@ config :hologram, content_security_policy: [
 
 Check the hosts a third-party service needs in its own docs before limiting a directive. An analytics service often sends to several domains.
 
+When you set `connect_src`, or `default_src` without it, keep `:self` in the list. Otherwise the browser blocks the requests Hologram makes to your server, like commands and navigations. It also blocks the request that loads the code for error messages when an error comes early, so that error can have a shorter message (see The Error Bundle in the Bundling documentation).
+
 Most apps never change `script_src`. Every script Hologram renders carries the nonce, and with `'strict-dynamic'` the scripts those load are trusted too. When you do change it, restate the parts of the default you want to keep, since a directive you give replaces the default: `script_src: [:nonce, :strict_dynamic, :unsafe_inline, "https:", ...]`.
 
 Hologram's own forms submit through `$submit` and never post natively, so `form-action 'self'` doesn't affect them. A native `<form>` that posts to another site needs that site in `form_action`. So does a native form whose route answers with a redirect to another site, since browsers check the redirect too. Stripe Checkout's quickstart and some OAuth login buttons work that way. Hologram doesn't need the form for either. For a checkout, a command creates the session and puts an action with its URL, and the action sends the browser there with `JS.set(:window, :location, url)`. For an OAuth login, a plain link to the route works.
@@ -10227,9 +10229,19 @@ To report a security vulnerability in Hologram, see the Reporting Vulnerabilitie
 
 ### Bundling
 
-The compiler builds one runtime bundle, which every page loads, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, another holds the regex compiler, up to two hold Unicode data for regexes, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
+The compiler builds one runtime bundle, which every page loads, an error bundle, which loads after the first page renders, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, another holds the regex compiler, up to two hold Unicode data for regexes, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
 
 The compiler writes the bundles to Hologram's build dir, `_build/<env>/lib/hologram/priv/static`, so each build environment has its own. `Hologram.Router` serves them under `/hologram/`, and sends a gzip copy to browsers that accept one. A bundle's file name carries a hash of its content, so the browser downloads each bundle once and then uses its cached copy. `mix clean` removes the bundles with the rest of Hologram's build, in every environment even when you pass `--only`, so Hologram's next compile is a full one. In `dev` and `test`, that's the next one with `HOLOGRAM_START=1` set, like when you run `mix holo`.
+
+#### The Error Bundle
+
+The code that builds Elixir's error messages is in a file of its own, `runtime-errors-<hash>.js`, about 28 KB gzipped. The browser downloads it in the background after the first page renders, so that page doesn't wait for it.
+
+When an error needs the file before it has arrived, the browser loads it on the spot. The page freezes until the file is there, and the browser may warn in the console that synchronous `XMLHttpRequest` is deprecated. The error then has its full message.
+
+When the file can't be loaded, for example because the user is offline or a deploy replaced it while the tab was open, `rescue` still works, but some messages are shorter. A bad argument then says only "argument error", without telling which argument was wrong. Your own exceptions keep the message their `message/1` builds. Hologram prints a warning in the console when this happens.
+
+A Content Security Policy whose `connect-src` leaves out `'self'` blocks the request an early error makes (see Configuring the Policy in the Security documentation).
 
 #### The Data Model Bundle
 
@@ -10270,7 +10282,7 @@ A module atom counts too. When `init/3` puts `type: User` into the state, or a c
 
 An exception struct the server sent can be raised again with `raise error`, and `Exception.blame/3` runs its `blame/2`. To let client code build a new exception, send the module. When `init/3` puts `error_type: PaymentError` into the state, `raise error_type, code: 42` in an action works, because the browser loads the module's `exception/1` too. A struct alone doesn't bring `exception/1`, so `raise error.__struct__, code: 42` fails unless the server also sent the module or the page's client code names it.
 
-An exception that client code names brings its `exception/1` and `blame/2` with that code. `KeyError` is different, since its `blame/2` would make the runtime bundle larger for every page. `Exception.blame/3` adds the "did you mean" hint to a `KeyError` only after the server sent one to the browser. From then on, it does so on every page the user navigates to, until the next full page load. It never adds hints to an `UndefinedFunctionError`, whose `blame/2` can't run in the browser.
+An exception that client code names brings its `exception/1` and `blame/2` with that code. `KeyError` is different, since its `blame/2` would make the error bundle larger. `Exception.blame/3` adds the "did you mean" hint to a `KeyError` only after the server sent one to the browser. From then on, it does so on every page the user navigates to, until the next full page load. It never adds hints to an `UndefinedFunctionError`, whose `blame/2` can't run in the browser.
 
 A struct that client code builds never passes through the server. A page therefore preloads the chunks of the struct types its own client code names, in its template or in its actions. Every page also preloads the chunks of the few struct types the runtime bundle's own code builds, like `Range` and `MapSet`.
 
@@ -10388,7 +10400,7 @@ A component referenced in broadcast code goes into the shared runtime bundle rat
 
 #### Related
 
-To fail the build when a bundle grows past a size, see `max_bundle_size` in the Configuration documentation. The limit covers the runtime bundle, the data model bundle and the page bundles. It does not cover chunks, since a page loads only the ones it needs.
+To fail the build when a bundle grows past a size, see `max_bundle_size` in the Configuration documentation. The limit covers the runtime bundle, the error bundle, the data model bundle and the page bundles. It does not cover chunks, since a page loads only the ones it needs.
 
 ## Reference
 

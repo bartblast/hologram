@@ -40,6 +40,7 @@ import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
+import ErrorCode from "../../assets/js/error_code.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
@@ -1779,6 +1780,27 @@ describe("PageMount", () => {
         PageTransition.loadingPageModule,
         Deserializer.deserialize(payload.pageModule),
       );
+    });
+
+    it("fetches the code for error messages once the page rendered and its actions ran", async () => {
+      const payload = errorPagePayload();
+      const run = sinon.stub(ActionRunner, "run");
+      const preload = sinon.stub(ErrorCode, "preload");
+
+      try {
+        await showPage(payload);
+        announceBundle(payload);
+
+        sinon.assert.notCalled(preload);
+
+        runFrame();
+
+        sinon.assert.calledOnce(preload);
+        sinon.assert.callOrder(renderStub, run, preload);
+      } finally {
+        preload.restore();
+        run.restore();
+      }
     });
 
     it("is shown over the error page once its first render is done", async () => {

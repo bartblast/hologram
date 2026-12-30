@@ -11082,7 +11082,7 @@ describe("Interpreter", () => {
 
         assert.isTrue(HologramBoxedError.isError(raisedError));
         assert.isTrue(isStructOf(raisedError.struct, "RuntimeError"));
-        assert.include(raisedError.message, '%RuntimeError{message: "a"}');
+        assert.include(raisedError.message, "(RuntimeError) a");
 
         const thrownError = catchWithDefaultFun(() => Erlang["throw/1"](term));
 
@@ -19451,13 +19451,58 @@ describe("Interpreter", () => {
     });
   });
 
-  it("normalizeError()", () => {
-    const result = Interpreter.normalizeError(Type.atom("badarg"));
+  describe("normalizeError()", () => {
+    it("normalizes a bare reason", () => {
+      const result = Interpreter.normalizeError(Type.atom("badarg"));
 
-    assert.deepStrictEqual(
-      result,
-      Type.errorStruct("ArgumentError", "argument error"),
-    );
+      assert.deepStrictEqual(
+        result,
+        Type.errorStruct("ArgumentError", "argument error"),
+      );
+    });
+
+    it("normalizes a struct that isn't an exception", () => {
+      const reason = Type.struct("MyStruct", []);
+      const result = Interpreter.normalizeError(reason);
+
+      assert.isTrue(Type.isStruct(result, "ErlangError"));
+
+      assert.deepStrictEqual(
+        Type.mapGet(result, Type.atom("original")),
+        reason,
+      );
+    });
+
+    it("gives back an exception struct without Exception.normalize/3", () => {
+      const normalize = sinon.spy(globalThis.Elixir_Exception, "normalize/3");
+
+      try {
+        const struct = Type.errorStruct("MyError", "my message");
+
+        assert.strictEqual(Interpreter.normalizeError(struct), struct);
+        sinon.assert.notCalled(normalize);
+      } finally {
+        normalize.restore();
+      }
+    });
+
+    it("leaves a struct whose __exception__ isn't true to Exception.normalize/3", () => {
+      const wrapped = Type.errorStruct("ErlangError", "wrapped");
+
+      const normalize = sinon
+        .stub(globalThis.Elixir_Exception, "normalize/3")
+        .returns(wrapped);
+
+      try {
+        const struct = Type.struct("MyError", [
+          [Type.atom("__exception__"), Type.boolean(false)],
+        ]);
+
+        assert.strictEqual(Interpreter.normalizeError(struct), wrapped);
+      } finally {
+        normalize.restore();
+      }
+    });
   });
 
   it("raiseArgumentError()", () => {
@@ -22222,6 +22267,33 @@ describe("Interpreter", () => {
       );
 
       assert.isDefined(globalThis.Elixir_Aaa_Bbb["my_fun/0"]);
+    });
+
+    it("replaces a binding that already exists", () => {
+      Interpreter.registerJsBindings({"Aaa.Bbb": {my_alias: $1}});
+      Interpreter.registerJsBindings({"Aaa.Bbb": {my_alias: $2}});
+
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb.__jsBindings__,
+        new Map([["my_alias", $2]]),
+      );
+    });
+
+    it("adds only the new bindings when it keeps the existing ones", () => {
+      Interpreter.registerJsBindings({"Aaa.Bbb": {existing_alias: $1}});
+
+      Interpreter.registerJsBindings(
+        {"Aaa.Bbb": {existing_alias: $2, new_alias: $2}},
+        true,
+      );
+
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb.__jsBindings__,
+        new Map([
+          ["existing_alias", $1],
+          ["new_alias", $2],
+        ]),
+      );
     });
   });
 

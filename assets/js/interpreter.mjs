@@ -1622,9 +1622,19 @@ export default class Interpreter {
   // Exception.normalize/3: a struct passes through unchanged, while a bare
   // term (e.g. :badarg) becomes an ArgumentError/ErlangError/... struct. The
   // boxed stacktrace feeds error_info-based message derivation, which reads
-  // the raising frame's args and error_info.
+  // the raising frame's args and error_info. An exception struct is given back
+  // without a call to Exception.normalize/3, which may not be there. That's only
+  // when __exception__ is true, as Elixir below 1.20 wraps any other struct in an
+  // ErlangError.
   // Deps: [Exception.normalize/3]
   static normalizeError(reason, stacktrace = Type.list()) {
+    if (
+      Type.isException(reason) &&
+      Type.isTrue(Type.mapGet(reason, Type.atom("__exception__")))
+    ) {
+      return reason;
+    }
+
     const struct = Elixir_Exception["normalize/3"](
       Type.atom("error"),
       reason,
@@ -2090,7 +2100,9 @@ export default class Interpreter {
     }
   }
 
-  static registerJsBindings(bindingsMap) {
+  // With keepsExisting, an alias that is already bound stays as it is: a script loaded later has its
+  // own copy of the JavaScript module, without the state of the one in use.
+  static registerJsBindings(bindingsMap, keepsExisting = false) {
     for (const [moduleExName, bindings] of Object.entries(bindingsMap)) {
       const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
       Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
@@ -2098,7 +2110,9 @@ export default class Interpreter {
       const jsBindings = globalThis[moduleJsName].__jsBindings__;
 
       for (const [alias, value] of Object.entries(bindings)) {
-        jsBindings.set(alias, value);
+        if (!keepsExisting || !jsBindings.has(alias)) {
+          jsBindings.set(alias, value);
+        }
       }
     }
   }
