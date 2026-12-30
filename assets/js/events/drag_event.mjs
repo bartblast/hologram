@@ -1,5 +1,6 @@
 "use strict";
 
+import Dom from "../dom.mjs";
 import DroppedFileRegistry from "../dropped_file_registry.mjs";
 import MouseEvent from "../events/mouse_event.mjs";
 import Type from "../type.mjs";
@@ -79,7 +80,7 @@ export default class DragEvent {
       return true;
     }
 
-    return currentTarget.contains(relatedTarget);
+    return Dom.wrap(currentTarget).contains(relatedTarget);
   }
 
   // Firefox starts a drag only when a dragstart listener puts data on it (Mozilla bug 725156), so a

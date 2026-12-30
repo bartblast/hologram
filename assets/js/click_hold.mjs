@@ -1,6 +1,7 @@
 "use strict";
 
 import Debouncer from "./debouncer.mjs";
+import Dom from "./dom.mjs";
 
 // Holds what a click that ran a $click_outside binding dispatches, until the click is over. A submit
 // event that flushes a debounced $click_outside binding starts the same hold (see
@@ -148,7 +149,7 @@ export default class ClickHold {
     }
 
     // The document, which a script can click, has no closest().
-    const control = event.target.closest?.("button, input, label");
+    const control = Dom.wrap(event.target).closest?.("button, input, label");
 
     if (!control) {
       return false;
