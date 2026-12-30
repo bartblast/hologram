@@ -4,7 +4,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.RangeTest do
 
   @moduletag :tmp_dir
 
-  test "Range", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(Range, tmp_dir, other_modules: elixir_modules(Range))
+  setup_all do
+    [prepared_other_modules: prepare_other_modules(elixir_modules(Range))]
+  end
+
+  test "Range", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(Range, tmp_dir, prepared_other_modules: prepared_other_modules)
   end
 end

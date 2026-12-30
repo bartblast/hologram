@@ -48,6 +48,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
                passes: :passed,
                logs: :passed,
                sets_timetrap: :passed,
+               gets_timetrap_info: :passed,
                gets_config_default: :passed,
                has_fixed_timezone: :passed,
                fails_match:

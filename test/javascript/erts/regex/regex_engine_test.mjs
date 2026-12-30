@@ -813,6 +813,37 @@ describe("RegexEngine", () => {
       }
     });
 
+    it("reads the characters around \\b and \\B by Unicode with ucp from a start offset", () => {
+      for (const [source, subject, startPosition, expected] of [
+        ["\\bé", "aéé", 1, null],
+        ["\\Bé", "aéé", 1, [1, 2]],
+        ["\\b", "ééa", 1, [3, 3]],
+        ["\\B", "ééa", 1, [1, 1]],
+        ["\\b", "𝒜𝒜𝒜", 2, [6, 6]],
+        ["\\B", "𝒜𝒜𝒜", 4, [4, 4]],
+        ["\\b𝒜", "😀𝒜", 2, [2, 4]],
+        ["\\b𝒜", "é𝒜", 1, null],
+        // From 3 the text begins at the 𝒜, which has nothing before it then
+        ["(?<=\\b𝒜)é", "é𝒜é", 1, null],
+        ["(?<=\\b𝒜)é", "é𝒜é", 3, [3, 4]],
+        ["(?<=\\B𝒜)é", "é𝒜é", 1, [3, 4]],
+        ["(?<=\\B𝒜)é", "é𝒜é", 3, null],
+      ]) {
+        const result = match(
+          source,
+          subject,
+          {ucp: true, unicode: true},
+          {startPosition: startPosition},
+        );
+
+        assert.deepEqual(
+          result && [result.start, result.end],
+          expected,
+          `${source} on ${subject} from ${startPosition}`,
+        );
+      }
+    });
+
     it("doesn't look for a needed character in a long text of an anchored run", () => {
       const compiled = RegexCompiler.compile("\\d+C");
       const {neededCharacter} = compiled.startOptionSettings;

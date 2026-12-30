@@ -77,47 +77,10 @@ const TYPE_EXCLUSIONS = {
   w: "sWRhvZz$m",
 };
 
-// The characters of the POSIX classes with ucp, where PCRE2 reads them as Unicode
-// properties: the ones with any of the properties in names or in the extra content of
-// a JS u-mode class, or all the others when negated. The blank class is \h instead,
-// and the ascii one stays as it is.
-const UCP_POSIX_SETS = {
-  alnum: {names: ["L", "N"]},
-  alpha: {names: ["L"]},
-  cntrl: {names: ["Cc"]},
-  digit: {names: ["Nd"]},
-  graph: {
-    names: ["Z", "Cc", "Cn", "Co", "Cs"],
-    extra: "\\u061c\\u180e\\u2066-\\u2069",
-    negated: true,
-  },
-  lower: {names: ["Ll"]},
-  print: {
-    names: ["Zl", "Zp", "Cc", "Cn", "Co", "Cs"],
-    extra: "\\u061c\\u2066-\\u2069",
-    negated: true,
-  },
-  punct: {names: ["P"], extra: "$+<=>^`|~"},
-  space: {names: ["space"], extra: "\\u180e"},
-  upper: {names: ["Lu"]},
-  word: {names: ["L", "N", "Mn", "Pc"]},
-  xdigit: {
-    names: [],
-    extra: "0-9A-Fa-f\\uff10-\\uff19\\uff21-\\uff26\\uff41-\\uff46",
-  },
-};
-
-// The POSIX classes with the same characters as the shorthands that ucp changes.
-const UCP_SHORTHAND_CLASSES = {d: "digit", s: "space", w: "word"};
-
 // The pairs in TYPE_EXCLUSIONS that do share a character: a dot matches a CR when the
 // newline is LF, \R a CR like the dot and \s do, and \S matches spaces and newlines
 // past ASCII, like U+00A0 and U+0085.
 const MISJUDGED_TYPES = {".": "R", R: ".s", S: "Rhv", h: "S", v: "S"};
-
-// What the ASCII option letters keep from ucp, as their second letters: the
-// shorthands with D, S and W, the POSIX classes with P and the digit ones with T.
-const ASCII_OPTION_KINDS = {a: "DPSTW", aP: "PT"};
 
 // Makes repeats possessive that PCRE2 makes possessive on its own, because it finds
 // that what follows can't match what they repeat, or nothing follows. Changes the
@@ -167,7 +130,7 @@ export function autoPossessify(ast, opts) {
         return node.items.forEach(write);
 
       case "optionSetting":
-        flags = applyOptionSetting(flags, node);
+        flags = ERTS.regex.applyOptionSetting(flags, node);
         return;
 
       case "quantifier":
@@ -204,7 +167,7 @@ export function autoPossessify(ast, opts) {
     steps.push({group, position: "open"});
 
     if (group.setting !== undefined) {
-      flags = applyOptionSetting(flags, group.setting);
+      flags = ERTS.regex.applyOptionSetting(flags, group.setting);
     }
 
     if (group.condition?.kind === "assertion") write(group.condition.assertion);
@@ -502,20 +465,6 @@ export function autoPossessify(ast, opts) {
   }
 }
 
-// Tracks the ASCII option letters too, which elsewhere only affect parsing
-export function applyOptionSetting(flags, node) {
-  const [set, unset] = [node.set, node.unset].map((letters) =>
-    (letters.match(/a[DPSTW]?/g) ?? []).flatMap((option) => [
-      ...(ASCII_OPTION_KINDS[option] ?? option[1]),
-    ]),
-  );
-
-  return {
-    ...ERTS.regex.applyOptionSetting(flags, node),
-    ascii: [...flags.ascii, ...set].filter((kind) => !unset.includes(kind)),
-  };
-}
-
 // Returns true when PCRE2 finds that no character matches both items. False
 // doesn't mean that there is one, only that PCRE2 has no rule for the pair.
 function areDisjoint(base, next) {
@@ -754,7 +703,14 @@ function describeClass({items, negated}, flags) {
 // The ranges are the ones PCRE2 keeps for a member past the low characters, left
 // out for a property
 function describeClassMember(item, flags) {
-  const {posixSet, SHORTHAND_SETS} = ERTS.regex;
+  const {
+    isReadWithUcp,
+    posixSet,
+    SHORTHAND_SETS,
+    UCP_POSIX_SETS,
+    UCP_SHORTHAND_CLASSES,
+  } = ERTS.regex;
+
   const {negated} = item;
 
   if (item.type === "literal" || item.type === "range") {
@@ -841,6 +797,7 @@ export function describeItem(node, flags) {
       return {type: "."};
 
     case "shorthand": {
+      const {isReadWithUcp, UCP_SHORTHAND_CLASSES} = ERTS.regex;
       const {letter, negated} = node;
 
       if (
@@ -944,13 +901,6 @@ function isMisjudged(base, next, newlineType) {
   }
 
   return MISJUDGED_TYPES[base.type]?.includes(next.type) === true;
-}
-
-function isReadWithUcp({letter, name}, {ascii, ucp}) {
-  let kinds = letter?.toUpperCase() ?? "P";
-  if (name === "digit" || name === "xdigit") kinds = "PT";
-
-  return ucp && !ascii.some((kind) => kinds.includes(kind));
 }
 
 // Returns true when an item, as describeItem() describes it, matches the given code point. Also

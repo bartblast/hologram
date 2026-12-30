@@ -6,13 +6,16 @@ import {caseVariants} from "./regex_case_folding.mjs";
 import {ERTS} from "./regex_deps.mjs";
 import {NEWLINE_VERBS} from "./regex_newlines.mjs";
 
-// Returns a copy of the flags updated by an option setting's letters.
-// The x, J, n and ASCII option letters only affect parsing and are already
-// handled by the parser. The ASCII ones are only marked, for the interpreter.
+// What the ASCII option letters keep from ucp, as their second letters: the
+// shorthands with D, S and W, the POSIX classes with P and the digit ones with T.
+const ASCII_OPTION_KINDS = {a: "DPSTW", aP: "PT"};
+
+// Returns a copy of the flags updated by an option setting's letters. The ones
+// that the ASCII option letters keep from ucp are in ascii, which can be missing
+// when there are none, and which (?^ doesn't reset. The x, J and n letters only
+// affect parsing and are already handled by the parser.
 export function applyOptionSetting(flags, node) {
   const next = {...flags};
-
-  if (node.set.includes("a")) next.hasAsciiOption = true;
 
   // (?^ resets i, m, n, s and x to their defaults
   if (node.reset) {
@@ -30,6 +33,16 @@ export function applyOptionSetting(flags, node) {
   if (node.unset.includes("m")) next.multiline = false;
   if (node.unset.includes("s")) next.dotall = false;
   if (node.unset.includes("U")) next.ungreedy = false;
+
+  // This also runs during a match, so the letters are read only when there are any
+  if (node.set.includes("a") || node.unset.includes("a")) {
+    const set = asciiKinds(node.set);
+    const unset = asciiKinds(node.unset);
+
+    next.ascii = [...(flags.ascii ?? []), ...set].filter(
+      (kind) => !unset.includes(kind),
+    );
+  }
 
   return next;
 }
@@ -130,6 +143,12 @@ export function neededCharacterPosition(
   }
 
   return lastStart;
+}
+
+function asciiKinds(letters) {
+  return (letters.match(/a[DPSTW]?/g) ?? []).flatMap((option) => [
+    ...(ASCII_OPTION_KINDS[option] ?? option[1]),
+  ]);
 }
 
 // Returns a regexp that finds the character. For a caseless one it has the case

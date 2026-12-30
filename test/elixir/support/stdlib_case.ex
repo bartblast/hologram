@@ -2,6 +2,17 @@ defmodule Hologram.Test.StdlibCase do
   @moduledoc false
 
   # The case template of the tests that run a test suite of OTP or Elixir on the client runtime.
+  #
+  # CI deals the suites out by file name across several jobs. A suite that takes too long for that
+  # goes to another job with the :ci_job option, which sets the value of the :stdlib tag that
+  # the jobs in ci.yml select by:
+  #
+  #     use Hologram.Test.StdlibCase, async: false, ci_job: :slow
+  #
+  # - :slow - the job that all the slow suites share
+  # - :bs_utf - the job that runs bs_utf_SUITE alone
+  #
+  # `mix test --only stdlib` selects the suites of all the jobs.
 
   use ExUnit.CaseTemplate
 
@@ -18,7 +29,12 @@ defmodule Hologram.Test.StdlibCase do
   # its stdlib.
   @type suite_kind :: :elixir | :erts | :otp
 
-  using do
+  # Each one needs a job in ci.yml that selects it.
+  @ci_jobs [:bs_utf, :slow]
+
+  using opts do
+    stdlib_tag = stdlib_tag!(opts)
+
     quote do
       import Hologram.Test.StdlibCase,
         only: [
@@ -29,7 +45,7 @@ defmodule Hologram.Test.StdlibCase do
           from_otp: 2
         ]
 
-      @moduletag :stdlib
+      @moduletag stdlib: unquote(stdlib_tag)
       # Covers the download, Chrome's slow first start on a fresh machine and the cases.
       @moduletag timeout: 600_000
       @moduletag :tmp_dir
@@ -123,6 +139,26 @@ defmodule Hologram.Test.StdlibCase do
   def from_otp(version, case_list) do
     running_version = StdlibSources.version(:otp)
     if version_parts(running_version) >= version_parts(version), do: case_list, else: []
+  end
+
+  @doc """
+  Returns the value of the `:stdlib` tag for the options given to `use Hologram.Test.StdlibCase`:
+  the `:ci_job` option, or `true` without it. Raises for a job CI doesn't have, since no job would
+  run the suite then, and nothing would fail.
+  """
+  @spec stdlib_tag!(keyword) :: atom
+  def stdlib_tag!(opts) do
+    case Keyword.fetch(opts, :ci_job) do
+      :error ->
+        true
+
+      {:ok, ci_job} when ci_job in @ci_jobs ->
+        ci_job
+
+      {:ok, ci_job} ->
+        raise ArgumentError,
+              "unknown :ci_job #{Macro.to_string(ci_job)}, expected one of: #{inspect(@ci_jobs)}"
+    end
   end
 
   @doc """

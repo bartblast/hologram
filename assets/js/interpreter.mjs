@@ -1951,7 +1951,7 @@ export default class Interpreter {
   }
 
   // Raises in place of a call to a function that runs only on the server, which
-  // no bundle defines (see Hologram.Compiler.CallGraph.server_only_mfas/0). The
+  // no bundle defines (see Hologram.Compiler.CallGraph.server_only_mfas/1). The
   // caller is the Module.function/arity text of the function making the call,
   // named in the message because client stacktraces may be off.
   static raiseServerOnlyCallError(module, functionName, args, caller) {

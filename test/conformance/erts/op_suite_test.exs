@@ -6,12 +6,7 @@ defmodule Hologram.Conformance.ERTS.OpSuiteTest do
       failing: [
         {"compiles code at runtime, and the client doesn't have the compiler",
          [:bsl_bsr, :combined_relops, :complex_relop, :logical, :relop, :t_not]}
-      ],
-      not_run:
-        from_otp(29, [
-          {"compares a bitstring of 512 MB, which can crash the browser's tab",
-           [:huge_bitstring_relop]}
-        ])
+      ]
     )
   end
 end

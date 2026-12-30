@@ -37,10 +37,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   # erlc swaps the operands of > and =<, so it emits only these two ordering comparisons.
   @ordering_bifs [:<, :>=]
 
-  # Read at compile time, so a change in the list changes this module, and with it the digest that
-  # decides whether kept compiled code is still good (see Hologram.Compiler.CompiledErlang.digest/4).
-  @server_only_mfas CallGraph.server_only_mfas()
-
   @doc """
   Returns the instruction keys this family encodes.
   """
@@ -283,7 +279,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   # other function directly. The pausable set can hold a server-only function, since it's worked out
   # from the BEAM files, but no bundle has its entry: a call to one raises in place.
   defp split?(%Context{mode: :pausable} = context, mfa),
-    do: mfa not in @server_only_mfas and Context.pausable?(context, mfa)
+    do: not Context.server_only?(context, mfa) and Context.pausable?(context, mfa)
 
   defp split?(_context, _mfa), do: false
 
@@ -406,12 +402,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   # The BEAM drops the caller's frame on a tail call, but keeps it for a BIF, which runs without a
   # frame of its own, apart from apply/2,3, which call their target as a tail call would. A call to a
   # server-only function raises in the caller itself, so its frame stays too.
-  defp tail_call_js(context, module, name, arity)
-       when {module, name, arity} in @server_only_mfas,
-       do: Context.location_js(context)
-
   defp tail_call_js(context, module, name, arity) do
-    if Context.c_function?(module, name, arity) do
+    if Context.server_only?(context, {module, name, arity}) or
+         Context.c_function?(module, name, arity) do
       Context.location_js(context)
     else
       Context.tail_call_js(context)
@@ -581,12 +574,23 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   defp apply_js(_context, module, name, args_list),
     do: "Interpreter.applySync(#{module}, #{name}, #{args_list})"
 
-  # No bundle defines a server-only function (see CallGraph.server_only_mfas/0), so a call to one
-  # raises an error that names the function making it. The raise is synchronous, so waiting code has
-  # nothing to await. Only the call is recorded, as for any other function: the constant would record
-  # the module as one the code names, which would add an edge to the call graph.
-  defp external_target(context, module, name, arity)
-       when {module, name, arity} in @server_only_mfas do
+  defp external_target(context, module, name, arity) do
+    mfa = {module, name, arity}
+
+    if Context.server_only?(context, mfa),
+      do: server_only_target(context, mfa),
+      else: client_target(context, mfa)
+  end
+
+  # No bundle defines a server-only function (see Context.server_only?/2), so a call to one raises an
+  # error that names the function making it. The raise is synchronous, so waiting code has nothing to
+  # await. Only the call is recorded, as for any other function: the constant would record the module
+  # as one the code names, which would add an edge to the call graph.
+  #
+  # The set of server-only functions isn't in the digest that decides whether a module's kept info is
+  # still good (see Hologram.Compiler.CompiledErlang.digest/4). The info holds the recorded calls,
+  # which are the same with any set, and the JS is kept for one build only, in compiled_erlang_plt.
+  defp server_only_target(context, {module, name, arity} = mfa) do
     {module_js, constant_context} = Context.constant(context, module)
     {args, args_context} = args(%{constant_context | calls: context.calls}, arity)
     name_js = JsCode.encode_as_string("#{name}")
@@ -597,11 +601,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       |> JsCode.encode_as_string()
 
     {"Interpreter.raiseServerOnlyCallError(#{module_js}, #{name_js}, [#{args}], #{caller_js})",
-     put_external_call(args_context, {module, name, arity})}
+     put_external_call(args_context, mfa)}
   end
 
-  defp external_target(context, module, name, arity) do
-    mfa = {module, name, arity}
+  defp client_target(context, {module, name, arity} = mfa) do
     {args, args_context} = external_args(context, mfa)
     new_context = put_external_call(args_context, mfa)
 

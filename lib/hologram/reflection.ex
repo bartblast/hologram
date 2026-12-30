@@ -4,6 +4,7 @@ defmodule Hologram.Reflection do
   alias Hologram.Commons.PLT
   alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler.OtpBehaviours
+  alias Hologram.Compiler.ServerOnlyFunctions
 
   @beam_info_keys [
     :digest,
@@ -36,6 +37,8 @@ defmodule Hologram.Reflection do
     :query_stages?,
     :otp_callbacks,
     :child_spec?,
+    :ecto_repo?,
+    :server_only_functions,
     :time_zone_database?
   ]
 
@@ -145,6 +148,8 @@ defmodule Hologram.Reflection do
   attribute (see `query_stages_attribute/0`), and a module compiled without debug info has no code.
   `otp_callbacks` holds the exported functions that the module's OTP behaviours, like `GenServer`, call
   (see `Hologram.Compiler.OtpBehaviours`), and `child_spec?` says whether it exports `child_spec/1`.
+  `ecto_repo?` says whether the module is an Ecto repo, and `server_only_functions` holds the exported
+  functions that only the server can run (see `Hologram.Compiler.ServerOnlyFunctions`).
   `time_zone_database?` says whether it exports a callback of `Calendar.TimeZoneDatabase`. The declared
   behaviour doesn't matter, since `DateTime` calls the callbacks without checking it.
   The route is recorded as written: a route built at runtime (with interpolation, say) is nil here, and
@@ -190,6 +195,8 @@ defmodule Hologram.Reflection do
         query_stages?: false,
         otp_callbacks: [],
         child_spec?: false,
+        ecto_repo?: false,
+        server_only_functions: [],
         time_zone_database?: false
       }
   """
@@ -233,6 +240,8 @@ defmodule Hologram.Reflection do
             query_stages?: boolean,
             otp_callbacks: list({atom, arity}),
             child_spec?: boolean,
+            ecto_repo?: boolean,
+            server_only_functions: list({atom, arity}),
             time_zone_database?: boolean
           }
           | nil
@@ -244,7 +253,7 @@ defmodule Hologram.Reflection do
     {mtime, size} = beam_mtime_and_size(beam_source)
 
     {:ok,
-     {_module,
+     {module,
       [
         {:exports, exports},
         {~c"Dbgi", dbgi_chunk},
@@ -309,6 +318,9 @@ defmodule Hologram.Reflection do
           |> Keyword.get(:behaviour, [])
           |> OtpBehaviours.callbacks(exports),
         child_spec?: {:child_spec, 1} in exports,
+        ecto_repo?: ServerOnlyFunctions.ecto_repo?(exports, attributes),
+        server_only_functions:
+          ServerOnlyFunctions.list_module_functions(module, exports, attributes),
         time_zone_database?: Enum.any?(@time_zone_database_functions, &(&1 in exports))
       }
     end

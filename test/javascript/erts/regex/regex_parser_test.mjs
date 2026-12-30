@@ -2255,7 +2255,7 @@ describe("RegexParser", () => {
         assert.deepEqual(
           RegexParser.parse("(?(DEFINE)(?<x>a))(?&x)"),
           concat(
-            risky(13),
+            risky(10),
             {
               type: "conditional",
               condition: {kind: "define"},

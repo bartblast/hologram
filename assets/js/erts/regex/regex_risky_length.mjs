@@ -2,11 +2,7 @@
 
 "use strict";
 
-import {
-  applyOptionSetting,
-  describeItem,
-  itemMatches,
-} from "./regex_auto_possessifier.mjs";
+import {describeItem, itemMatches} from "./regex_auto_possessifier.mjs";
 import {isGroup, listItems, startFlags} from "./regex_crlf_starts.mjs";
 import {ERTS} from "./regex_deps.mjs";
 
@@ -322,10 +318,13 @@ function convert(ast, opts, settings) {
         return check(true);
 
       case "optionGroup":
-        return visitGroup(node.content, applyOptionSetting(flags, node));
+        return visitGroup(
+          node.content,
+          ERTS.regex.applyOptionSetting(flags, node),
+        );
 
       case "optionSetting":
-        flags = applyOptionSetting(flags, node);
+        flags = ERTS.regex.applyOptionSetting(flags, node);
         return sequence([]);
 
       case "quantifier":

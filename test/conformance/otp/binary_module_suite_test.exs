@@ -1,6 +1,9 @@
 defmodule Hologram.Conformance.OTP.BinaryModuleSuiteTest do
   use Hologram.Test.StdlibCase, async: false
 
+  # A case that hangs runs again in a new browser, so it takes twice its case_timeout. Without room
+  # for that, the test would time out before it can name the case.
+  @tag timeout: 1_200_000
   test "binary_module_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "binary_module_SUITE"}, tmp_dir,
       # interesting calls the functions of binary and of binref, the suite's own version of them, by a

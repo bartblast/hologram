@@ -27,29 +27,29 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Compiler.DynamicCallGate
   alias Hologram.Reflection
 
   @requirements ["app.config"]
 
   @doc false
-  @impl Mix.Task
-  def run([page_module_name]) do
-    page_module = String.to_existing_atom("Elixir." <> page_module_name)
-    ir_plt = PLT.start()
-
-    {call_graph, gate} = Compiler.build_bundle_pages_graph!(ir_plt)
+  # Prints the sizes of the given page's functions, listed on the graph and with the gate that
+  # Hologram.Compiler.build_bundle_pages_graph!/1 returns.
+  @spec print_sizes(module, CallGraph.t(), DynamicCallGate.t()) :: :ok
+  def print_sizes(page_module, call_graph, gate) do
     graph = CallGraph.get_graph(call_graph)
     analyses = PLT.start()
 
     mfas =
       graph
       |> CallGraph.list_page_mfas(page_module, analyses, CallGraph.module_info_plt(call_graph),
-        gate: gate
+        gate: gate,
+        server_only_functions: call_graph.server_only_functions
       )
       |> filter_elixir_mfas()
 
     mfas
-    |> calculate_fun_sizes(call_graph.erlang_info_plt)
+    |> calculate_fun_sizes(call_graph.erlang_info_plt, CallGraph.server_only_mfas(call_graph))
     |> sort_by_size_and_mfa()
     # credo:disable-for-next-line Credo.Check.Warning.IoInspect
     |> IO.inspect(limit: :infinity)
@@ -57,9 +57,18 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
     :ok
   end
 
+  @doc false
+  @impl Mix.Task
+  def run([page_module_name]) do
+    page_module = String.to_existing_atom("Elixir." <> page_module_name)
+    {call_graph, gate} = Compiler.build_bundle_pages_graph!(PLT.start())
+
+    print_sizes(page_module, call_graph, gate)
+  end
+
   # Each module's BEAM file is read once. The module's other functions are given as ones another bundle
   # has, so the JS of a function doesn't hold the local functions it calls.
-  defp calculate_fun_sizes(mfas, erlang_info_plt) do
+  defp calculate_fun_sizes(mfas, erlang_info_plt, server_only_mfas) do
     mfas
     |> Enum.group_by(
       fn {module, _fun, _arity} -> module end,
@@ -69,30 +78,33 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
       info = PLT.get!(erlang_info_plt, module)
       compiled_functions = Enum.filter(functions, &compiled?(info, &1))
 
-      calculate_module_fun_sizes(module, compiled_functions, info)
+      calculate_module_fun_sizes(module, compiled_functions, info, server_only_mfas)
     end)
   end
 
   # A module with no compiled functions may have no BEAM file to read.
-  defp calculate_module_fun_sizes(_module, [], _info), do: []
+  defp calculate_module_fun_sizes(_module, [], _info, _server_only_mfas), do: []
 
-  defp calculate_module_fun_sizes(module, functions, info) do
+  defp calculate_module_fun_sizes(module, functions, info, server_only_mfas) do
     beam_file =
       info.beam_path
       |> File.read!()
       |> CompiledErlang.beam_file()
 
     Enum.map(functions, fn {fun, arity} = function ->
-      {{module, fun, arity}, compiled_fun_size(beam_file, function, info.skipped)}
+      size = compiled_fun_size(beam_file, function, info.skipped, server_only_mfas)
+
+      {{module, fun, arity}, size}
     end)
   end
 
-  # A manually ported function is listed as compiled and as skipped (see CompiledErlang.info/3).
+  # A manually ported function and one that only the server can run are listed as compiled and as
+  # skipped (see CompiledErlang.info/3).
   defp compiled?(info, function) do
     CompiledErlang.compiled?(info, function) and not MapSet.member?(info.skipped, function)
   end
 
-  defp compiled_fun_size(beam_file, function, skipped) do
+  defp compiled_fun_size(beam_file, function, skipped, server_only_mfas) do
     external =
       for %{name: name, arity: arity} <- beam_file.functions,
           {name, arity} != function,
@@ -103,6 +115,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
     |> Bytecode.compile(Bytecode.families(),
       external: external,
       functions: MapSet.new([function]),
+      server_only_mfas: server_only_mfas,
       skip: skipped,
       stacktraces?: Hologram.client_stacktraces?()
     )
