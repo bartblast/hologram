@@ -113,6 +113,7 @@ import {defineClientOnlyModule7Fixture} from "./support/fixtures/renderer/client
 import {defineClientOnlyModule8Fixture} from "./support/fixtures/renderer/client_only/module_8.mjs";
 import {defineClientOnlyModule9Fixture} from "./support/fixtures/renderer/client_only/module_9.mjs";
 import {defineClientOnlyModule10Fixture} from "./support/fixtures/renderer/client_only/module_10.mjs";
+import {defineClientOnlyModule11Fixture} from "./support/fixtures/renderer/client_only/module_11.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
@@ -245,6 +246,7 @@ defineClientOnlyModule7Fixture();
 defineClientOnlyModule8Fixture();
 defineClientOnlyModule9Fixture();
 defineClientOnlyModule10Fixture();
+defineClientOnlyModule11Fixture();
 
 // Records every value written to a real form element, still passing each write on to the element.
 // The recorder is the element's own property, so it counts only writes to this element, not the
@@ -20238,6 +20240,132 @@ describe("Renderer", () => {
         Erlang_Maps["get/2"](Type.atom("next_action"), struct),
         Type.nil(),
       );
+    });
+
+    const cid = Type.bitstring("my_component");
+
+    const renderPutting = (...puts) => {
+      const node = Type.tuple([
+        Type.atom("component"),
+        Type.alias(
+          "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module11",
+        ),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("cid"),
+            Type.keywordList([[Type.atom("text"), cid]]),
+          ]),
+          Type.tuple([
+            Type.bitstring("puts"),
+            Type.keywordList([
+              [
+                Type.atom("expression"),
+                Type.tuple([Type.list(puts.map((put) => Type.atom(put)))]),
+              ],
+            ]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+    };
+
+    describe("with a command or a page", () => {
+      const command = Type.commandStruct({
+        name: Type.atom("command_from_init"),
+      });
+
+      const page = Type.tuple([
+        Type.alias("MyPage"),
+        Type.keywordList([[Type.atom("a"), Type.integer(1)]]),
+      ]);
+
+      const initResultEntry = (nextCommand, nextPage) => ({
+        action: null,
+        epoch: PageEpochs.registryEpoch,
+        actorKeyChanges: 0,
+        isPushed: false,
+        pendingEntry: null,
+        initResult: {target: cid, nextCommand, nextPage},
+      });
+
+      const assertFieldsCleared = () => {
+        const struct = ComponentRegistry.getComponentStruct(cid);
+
+        for (const field of ["next_action", "next_command", "next_page"]) {
+          assert.deepStrictEqual(
+            Erlang_Maps["get/2"](Type.atom(field), struct),
+            Type.nil(),
+          );
+        }
+      };
+
+      it("queues the command", () => {
+        renderPutting("command");
+
+        assert.deepStrictEqual(ActionQueue.entries, [
+          initResultEntry(command, Type.nil()),
+        ]);
+
+        assertFieldsCleared();
+      });
+
+      it("queues the page", () => {
+        renderPutting("page");
+
+        assert.deepStrictEqual(ActionQueue.entries, [
+          initResultEntry(Type.nil(), page),
+        ]);
+
+        assertFieldsCleared();
+      });
+
+      it("queues the command and the page before the action", () => {
+        renderPutting("action", "command", "page");
+
+        assert.deepStrictEqual(ActionQueue.entries, [
+          initResultEntry(command, page),
+          {
+            action: Type.actionStruct({
+              name: Type.atom("action_from_init"),
+              target: cid,
+            }),
+            epoch: PageEpochs.registryEpoch,
+            actorKeyChanges: 0,
+            isPushed: false,
+            pendingEntry: null,
+          },
+        ]);
+
+        assertFieldsCleared();
+      });
+    });
+
+    describe("during the served state's render", () => {
+      let scheduleStub;
+
+      beforeEach(() => {
+        scheduleStub = sinon.stub(ActionScheduler, "schedule");
+        Renderer.isServedStateRender = true;
+      });
+
+      afterEach(() => {
+        Renderer.isServedStateRender = false;
+        scheduleStub.restore();
+      });
+
+      for (const put of ["action", "command", "delayed_action", "page"]) {
+        it(`queues nothing for the ${put.replace("_", " ")} put in init/2`, () => {
+          renderPutting(put);
+
+          // The component did run its init/2.
+          assert.isNotNull(ComponentRegistry.getComponentStruct(cid));
+
+          assert.deepStrictEqual(ActionQueue.entries, []);
+          sinon.assert.notCalled(scheduleStub);
+        });
+      }
     });
 
     // A delay in init/2 means "this long after the render", and an entry runs as soon as it can.

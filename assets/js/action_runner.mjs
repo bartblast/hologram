@@ -220,6 +220,10 @@ export default class ActionRunner {
   // An action that has to wait for its component goes on that list too, as a scheduled action that is
   // due, so that it isn't lost when its page is left meanwhile.
   //
+  // The command and the page a component's init put wait on the queue as an entry of their own (see
+  // ActionScheduler.queueInitResult), and are dropped for the same reasons as an action. They run no
+  // code of the component, so they don't wait for its awaiting action.
+  //
   // One action is no reason to drop the rest: a single focusout flushes every pending slot on the
   // element at once, so a run of several is the ordinary case, and they have nothing to do with one
   // another. Every one is delivered and the first error is raised once the walk is over - the same
@@ -251,8 +255,14 @@ export default class ActionRunner {
       while (index < ActionQueue.entries.length) {
         const queueEntry = ActionQueue.entries[index];
 
-        const {action, epoch, actorKeyChanges, isPushed, pendingEntry} =
-          queueEntry;
+        const {
+          action,
+          epoch,
+          actorKeyChanges,
+          isPushed,
+          pendingEntry,
+          initResult,
+        } = queueEntry;
 
         if (pendingEntry !== null && !PendingActions.has(epoch, pendingEntry)) {
           ActionQueue.removeAt(index);
@@ -263,7 +273,9 @@ export default class ActionRunner {
         if (PageEpochs.isLeft(epoch)) {
           ActionQueue.removeAt(index);
 
-          if (pendingEntry === null) {
+          if (initResult) {
+            $.#warnInitResultLeft(initResult);
+          } else if (pendingEntry === null) {
             $.#warnLeft(action);
           } else {
             $.dropUnlessSaved(epoch, pendingEntry);
@@ -284,8 +296,25 @@ export default class ActionRunner {
         // wait for then.
         if (!PageUser.isCurrent(epoch, actorKeyChanges, isPushed)) {
           ActionQueue.removeAt(index);
-          PendingActions.remove(epoch, pendingEntry);
-          $.warnUserChanged(action);
+
+          if (initResult) {
+            $.#warnInitResultUserChanged(initResult);
+          } else {
+            PendingActions.remove(epoch, pendingEntry);
+            $.warnUserChanged(action);
+          }
+
+          continue;
+        }
+
+        if (initResult) {
+          ActionQueue.removeAt(index);
+
+          try {
+            $.#applyInitResult(initResult, epoch, actorKeyChanges);
+          } catch (error) {
+            firstError ??= error;
+          }
 
           continue;
         }
@@ -406,6 +435,22 @@ export default class ActionRunner {
     }
 
     return firstError;
+  }
+
+  // Sends the command and opens the page a component's init put. An action queued behind them still
+  // runs, since the page is left only once the next one arrives.
+  static #applyInitResult(
+    {target, nextCommand, nextPage},
+    epoch,
+    actorKeyChanges,
+  ) {
+    if (!Type.isNil(nextCommand)) {
+      $.#sendNextCommand(nextCommand, target, epoch, actorKeyChanges);
+    }
+
+    if (!Type.isNil(nextPage)) {
+      Navigation.goTo(nextPage);
+    }
   }
 
   // Puts what an action returned in effect, once its batch is sealed (see #sealResult). The end time
@@ -768,6 +813,20 @@ export default class ActionRunner {
     console.warn(
       `Hologram: ${message}`,
       Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), action)),
+    );
+  }
+
+  static #warnInitResultLeft({target}) {
+    console.warn(
+      "Hologram: dropped the command or page put in the init of a component on a page that has been left:",
+      Interpreter.inspect(target),
+    );
+  }
+
+  static #warnInitResultUserChanged({target}) {
+    console.warn(
+      "Hologram: dropped the command or page put in the init of a component that was waiting when the logged-in user changed:",
+      Interpreter.inspect(target),
     );
   }
 

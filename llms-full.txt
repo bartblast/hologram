@@ -1380,6 +1380,22 @@ def init(_props, component) do
 end
 ```
 
+###### Commands and Navigation in Initialization
+
+You can also call `put_command` in `init/3` and `init/2`. The browser sends the command once the component is mounted on the client. `init/3` already runs on the server, so use a command there only for slow loading that should start after the page shows:
+
+```elixir
+def init(_props, component, _server) do
+  put_command(component, :load_recommendations)
+end
+```
+
+Don't use it to act on the user's behalf, such as by deleting a post or sending an email: the command runs on every page load, and another site can link to the page. See "CSRF Protection" in the Security documentation.
+
+In `init/2`, you can call `put_page` too. The browser opens the page once the component is mounted.
+
+In `init/3`, `put_page` raises `Hologram.MisuseError`. To open another page instead of the requested one, use `put_redirect` in the page's `init/3` or in middleware. If the requested page should show first, chain an action that calls `put_page`.
+
 ###### Optional Initialization
 
 Both `init/3` and `init/2` functions are optional. If declared defaults cover the starting state and there's nothing else to prepare, you can omit them entirely - Hologram provides default implementations that simply return the `Component` and `Server` structs unchanged.
@@ -1535,6 +1551,20 @@ def init(_params, component, _server) do
   put_action(component, :load_user_data)
 end
 ```
+
+##### Commands and Navigation in Initialization
+
+You can also call `put_command` in `init/3`. The browser sends the command once the page is mounted on the client. Use it for slow loading that should start after the page shows, and load everything else in `init/3` itself:
+
+```elixir
+def init(_params, component, _server) do
+  put_command(component, :load_recommendations)
+end
+```
+
+Don't use it to act on the user's behalf, such as by deleting a post or sending an email: the command runs on every page load, and another site can link to the page. See "CSRF Protection" in the Security documentation.
+
+Calling `put_page` in `init/3` raises `Hologram.MisuseError`. To open another page instead of this one, use `put_redirect` in `init/3`, as Ending the Request below shows, or in middleware. If this page should show first, chain an action that calls `put_page`.
 
 ##### Optional Initialization
 
@@ -2565,6 +2595,8 @@ Command using a `%Command{}` struct:
 put_command(component, %Command{name: :my_command})
 ```
 
+You can also put a command in `init/3` and `init/2`. See "Commands and Navigation in Initialization" in the Components documentation.
+
 See also: Commands.
 
 ##### Navigate to Another Page
@@ -2580,6 +2612,8 @@ Page with params:
 ```elixir
 put_page(component, ProductPage, product_id: 123)
 ```
+
+`put_page` also works in `init/2`, but raises in `init/3`. See "Commands and Navigation in Initialization" in the Components documentation.
 
 ##### Update Emitted Context
 
@@ -2874,7 +2908,7 @@ Many writes don't need a command, since an action can write entities itself.
 
 #### Triggering Commands
 
-Commands can be triggered using event attributes in templates or from actions. For detailed information about event binding syntax and available event types, see the Events documentation.
+Commands can be triggered using event attributes in templates, from actions or from `init/3` and `init/2`. For detailed information about event binding syntax and available event types, see the Events documentation.
 
 ##### From Actions
 
@@ -2889,6 +2923,10 @@ def action(:save_form, params, component) do
   |> put_command(:save_user, user: params.user)
 end
 ```
+
+##### From Initialization
+
+`put_command` also works in `init/3` and `init/2`. The browser sends the command once the component is mounted on the client. In `init/3`, use it only for slow loading that should start after the page shows. See "Commands and Navigation in Initialization" in the Components documentation.
 
 #### Command Targets
 
@@ -2974,6 +3012,10 @@ Navigation with parameters:
 ```elixir
 put_page(component, MyPage, a: 1, b: 2)
 ```
+
+You can also call `put_page` in a component's `init/2`. The browser opens the page once the component is mounted on the client.
+
+In `init/3`, `put_page` raises `Hologram.MisuseError`. Use `put_redirect` in the page's `init/3` or in middleware instead. See Ending the Request in the Pages documentation.
 
 #### Navigation Behavior
 
@@ -9964,7 +10006,7 @@ A cross-site request forgery makes a logged-in user's browser send a request you
 
 A tab can end up holding a token for a session the browser no longer has. When two tabs open at once with no session yet, for example, each page starts its own session, and the browser keeps only the cookie that came last. Hologram recovers such a tab by itself. If the browser's session belongs to the same user, the tab takes that session's token and sends the refused command or query once more. If it belongs to another user, the tab reloads, so it never acts for a user its page doesn't show. With no user recorded through `put_user_id/2`, Hologram compares the sessions' own entries instead. So an anonymous tab whose session holds different entries, like a per-visit ID that middleware or `init/3` wrote, reloads. If your app keeps its login in a cookie of its own, record the user with `put_user_id/2` too, or Hologram can't tell that the user changed. A tab whose browser holds no session at all, because the session cookie expired or was deleted, isn't recovered: its commands and queries get a 403 until the page reloads.
 
-A page load carries no token, whether it's the first one of a visit or a navigation. Another site can link to any of your pages, and the browser loads it as the logged-in user. So don't let middleware or `init/3` act on the user's behalf, such as by deleting a post or sending an email. Do that in a command, which the token protects. A link whose URL carries its own secret, like an email confirmation link, is fine, since another site can't know it.
+A page load carries no token, whether it's the first one of a visit or a navigation. Another site can link to any of your pages, and the browser loads it as the logged-in user. So don't let middleware or `init/3` act on the user's behalf, such as by deleting a post or sending an email. Do that in a command the user triggers, like with a click or a form submit, which the token protects. A command or an action that `init/3` puts is no place for it either: it runs on every page load, with the page's own valid token. A link whose URL carries its own secret, like an email confirmation link, is fine, since another site can't know it.
 
 The realtime stream needs no token either. The server refuses its handshake without a session, and accepts only the subscriptions it signed for that tab and user. In embedded mode, a native form that posts to a Phoenix route gets Phoenix's own CSRF protection.
 
