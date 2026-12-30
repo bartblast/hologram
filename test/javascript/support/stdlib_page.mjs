@@ -5,7 +5,7 @@
 //
 // The page runs the code that ships, except for a few functions (see defineAllocatorInfo(),
 // defineApplicationControl(), defineInternalState(), defineProtocolImpls(), defineRuntimeStatistics(),
-// defineSchedulersOnline(), defineTimeZoneCommand(), defineTimetrapScaleFactor(), defineTraceSessions()
+// defineSystemFlags(), defineTimeZoneCommand(), defineTimetrapScaleFactor(), defineTraceSessions()
 // and the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
@@ -319,25 +319,43 @@ function defineRuntimeStatistics() {
   });
 }
 
-// Replaces erlang:system_flag/2, which the client doesn't have, with one that answers only for
-// schedulers_online, as a BEAM with one scheduler does: the count can only be set to the 1 it already
-// is. timer_bif_SUITE sets it around the timers it tests. To be removed if the function is ported.
-function defineSchedulersOnline() {
-  const count = Type.integer(1);
+// Replaces erlang:system_flag/2, which the client doesn't have, with one that answers only for two
+// flags, as a BEAM with one scheduler and no heap limit does. To be removed once #3199 ports the
+// function:
+// - max_heap_size can only be set to the default it already has, no limit. process_SUITE sets it after
+//   each case.
+// - schedulers_online can only be set to the 1 it already is. timer_bif_SUITE sets it around the timers
+//   it tests.
+function defineSystemFlags() {
+  const schedulersOnline = Type.integer(1);
+
+  const maxHeapSize = Type.map([
+    [Type.atom("error_logger"), Type.boolean(true)],
+    [Type.atom("include_shared_binaries"), Type.boolean(false)],
+    [Type.atom("kill"), Type.boolean(true)],
+    [Type.atom("size"), Type.integer(0)],
+  ]);
 
   replaceFunction("erlang", "system_flag", 2, (flag, value) => {
+    if (
+      Interpreter.isStrictlyEqual(flag, Type.atom("max_heap_size")) &&
+      Interpreter.isStrictlyEqual(value, maxHeapSize)
+    ) {
+      return maxHeapSize;
+    }
+
     if (!Interpreter.isStrictlyEqual(flag, Type.atom("schedulers_online"))) {
       Interpreter.raiseNotYetPortedError("erlang", "system_flag", 2);
     }
 
-    if (!Interpreter.isStrictlyEqual(value, count)) {
+    if (!Interpreter.isStrictlyEqual(value, schedulersOnline)) {
       Interpreter.raiseBifError("badarg", "erlang", "system_flag", [
         flag,
         value,
       ]);
     }
 
-    return count;
+    return schedulersOnline;
   });
 }
 
@@ -800,7 +818,7 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   defineInternalState();
   defineProtocolImpls();
   defineRuntimeStatistics();
-  defineSchedulersOnline();
+  defineSystemFlags();
   defineTimeZoneCommand();
   defineTimetrapScaleFactor();
   defineTraceSessions();
