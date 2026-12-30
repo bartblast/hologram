@@ -5,14 +5,14 @@ import App from "./app.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import TrustedTypes from "./trusted_types.mjs";
 
-import {
-  attributesModule,
-  eventListenersModule,
-  h,
-  htmlDomApi,
-  init,
-  vnode as rawVnode,
-} from "./vendor/snabbdom/build/index.js";
+// Imported file by file, since build/index.js brings in modules/style.js, which reads window when it
+// loads, and a web worker has none.
+import {attributesModule} from "./vendor/snabbdom/build/modules/attributes.js";
+import {eventListenersModule} from "./vendor/snabbdom/build/modules/eventlisteners.js";
+import {h} from "./vendor/snabbdom/build/h.js";
+import {htmlDomApi} from "./vendor/snabbdom/build/htmldomapi.js";
+import {init} from "./vendor/snabbdom/build/init.js";
+import {vnode as rawVnode} from "./vendor/snabbdom/build/vnode.js";
 
 // The selector of the vnode trusted HTML renders to. The leading space keeps it from ever being a
 // tag name a template or a dynamic tag produces, and from starting with the letters the document

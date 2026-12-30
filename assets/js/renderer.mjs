@@ -31,7 +31,8 @@ import Vdom, {
   TRUSTED_HTML_SEL,
 } from "./vdom.mjs";
 
-import {h as vnode} from "./vendor/snabbdom/build/index.js";
+// Not from build/index.js, which reads window when it loads (see vdom.mjs).
+import {h as vnode} from "./vendor/snabbdom/build/h.js";
 
 // The drop effects a $data_transfer drop_effect takes.
 //
