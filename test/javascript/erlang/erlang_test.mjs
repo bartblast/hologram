@@ -42501,7 +42501,8 @@ describe("Erlang", () => {
         offsets.add(Type.integerToBigInt(time_offset()));
       }
 
-      assert.equal(offsets.size, 1);
+      // The offset can change once in between, when the clocks have moved apart
+      assert.isAtMost(offsets.size, 2);
     });
 
     describe("client-only behaviour", () => {

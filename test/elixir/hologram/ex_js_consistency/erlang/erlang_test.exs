@@ -23569,7 +23569,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "returns the same value each time it is called" do
       offsets = Enum.map(1..1_000, fn _index -> :erlang.time_offset() end)
 
-      assert [_offset] = Enum.uniq(offsets)
+      # The offset can change once in between, when the BEAM brings it back in line with the OS clock
+      assert length(Enum.uniq(offsets)) <= 2
     end
   end
 
