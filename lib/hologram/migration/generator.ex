@@ -2,6 +2,7 @@ defmodule Hologram.Migration.Generator do
   @moduledoc false
 
   alias Hologram.Commons.FileUtils
+  alias Hologram.DB.DDL
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Model
   alias Hologram.Job
@@ -76,6 +77,7 @@ defmodule Hologram.Migration.Generator do
       |> spare_draft_born(born)
       |> note_old_tabs(replayed, current_model, born)
       |> lift_requirements(replayed, current_model)
+      |> put_missing_parts(replayed)
       |> note_kept_ids(replayed, current_model, born)
 
     if plan.ops == [] and plan.questions == [] do
@@ -1011,27 +1013,140 @@ defmodule Hologram.Migration.Generator do
     early_blocks = for {block, _late} <- splits, not empty_block?(block), do: block
     fill_blocks = for {_early, block} <- splits, not empty_block?(block), do: block
 
-    {plain_blocks, early_blocks, order_blocks(fill_blocks)}
+    {plain_blocks, early_blocks, order_blocks(fill_blocks, backfill_reads(plan))}
   end
 
   # A create backfill gives its target's members, so the target's block comes above. One reading
   # through a to-one needs its target as it was, so the target's block comes below.
-  defp order_blocks([]), do: []
+  defp order_blocks([], _path_reads), do: []
 
   # With every block left needing another, the next one is in a cycle that needs none outside it, so
   # only blocks that need each other both ways are out of place.
-  defp order_blocks(blocks) do
+  defp order_blocks(blocks, backfill_reads) do
     needs = Map.new(blocks, &{elem(&1, 1), needed_types(&1, blocks)})
 
     next =
       Enum.find(blocks, &(needs[elem(&1, 1)] == [])) ||
-        Enum.find(blocks, fn {:block, entity_type, _ops, _questions} ->
+        blocks
+        |> Enum.find(fn {:block, entity_type, _ops, _questions} ->
           needs
           |> reachable_types(entity_type)
           |> Enum.all?(&(entity_type in reachable_types(needs, &1)))
         end)
+        |> make_way(blocks, backfill_reads)
 
-    [next | order_blocks(List.delete(blocks, next))]
+    [next | order_blocks(List.delete(blocks, next), backfill_reads)]
+  end
+
+  # The block that goes first in place of the given one, picked from a cycle. A temporary to-one's
+  # create is refused when it gives a link back that its target only gets below, so the target's block
+  # goes above it when it can, with what has to stand above that one before it. Otherwise the given
+  # block stays first. A member the developer has to add to a create counts only for what has to stand
+  # above, as moving a block for it alone can get a create refused that works where it is.
+  defp make_way({:block, entity_type, _ops, _questions} = block, blocks, backfill_reads) do
+    late_links = for block <- blocks, name <- late_links(block), do: {elem(block, 1), name}
+
+    late_values =
+      for block <- blocks, name <- late_values(block, backfill_reads), do: {elem(block, 1), name}
+
+    late_members = late_links ++ late_values
+
+    above =
+      Map.new(blocks, fn block ->
+        {elem(block, 1),
+         late_targets(block, late_members, &needed_names/1) ++ readers(block, blocks)}
+      end)
+
+    first_type =
+      block
+      |> late_targets(late_links, &given_names/1)
+      |> Enum.find_value(entity_type, &topmost_type(&1, above, entity_type))
+
+    List.keyfind!(blocks, first_type, 1)
+  end
+
+  # The type to write first for the given one to stand with its temporary to-ones' creates and the
+  # paths reading it working: itself, or one of those that have to stand above it. Nil when they have
+  # to stand above each other in a cycle, or below the waiting type.
+  defp topmost_type(entity_type, above, waiting_type) do
+    reached_types = [entity_type | reachable_types(above, entity_type)]
+
+    if waiting_type not in reached_types and
+         Enum.all?(reached_types, &(&1 not in reachable_types(above, &1))),
+       do: first_above(entity_type, above)
+  end
+
+  defp first_above(entity_type, above) do
+    case above[entity_type] do
+      [] -> entity_type
+      [above_type | _above_types] -> first_above(above_type, above)
+    end
+  end
+
+  # The types that temporary to-ones' creates in the block make rows of, where the names taken from
+  # the create hold one of the late members, each as its type and name.
+  defp late_targets({:block, _entity_type, _ops, questions}, late_members, names_fun) do
+    for question <- questions,
+        %{value: {:create, _pairs}, later_ops: [_op | _ops]} = move <-
+          Map.get(question, :moves, []),
+        names = names_fun.(move),
+        Enum.any?(names, &({move.target, &1} in late_members)),
+        do: move.target
+  end
+
+  # The members the create gives as it's suggested.
+  defp given_names(%{value: {:create, pairs}}), do: Keyword.keys(pairs)
+
+  # The same with the ones the developer has to add to it.
+  defp needed_names(move), do: given_names(move) ++ Keyword.get(move.notes, :gives, [])
+
+  # The to-ones that point to their target only in the block itself: the added ones, and those whose
+  # change of target waits for an answer. Any other change of target goes above a create giving it,
+  # but for a to-many narrowing to a to-one, which is refused wherever it stands.
+  defp late_links({:block, _entity_type, ops, questions}) do
+    withheld_ops = Enum.flat_map(questions, & &1.withheld_ops)
+
+    added = for %{op: :add_relationship, name: name} <- ops ++ withheld_ops, do: name
+
+    retargeted =
+      for %{op: :update_relationship, name: name, changes: changes} <- withheld_ops,
+          Keyword.has_key?(changes, :type),
+          do: name
+
+    added ++ retargeted
+  end
+
+  # The attributes that take what a create gives only in the block itself: the added ones, and those
+  # whose new type or enum values can't go above the create, as they wait for an answer or a suggested
+  # path reads the attribute.
+  defp late_values({:block, entity_type, ops, questions}, backfill_reads) do
+    withheld_ops = Enum.flat_map(questions, & &1.withheld_ops)
+
+    added = for %{op: :add_attribute, name: name} <- ops ++ withheld_ops, do: name
+
+    changed =
+      for op <- ops ++ withheld_ops,
+          name = changed_value(op),
+          op in withheld_ops or {entity_type, name} in backfill_reads,
+          do: name
+
+    added ++ changed
+  end
+
+  defp changed_value(%{op: :add_enum_value, attribute: name}), do: name
+
+  defp changed_value(%{op: :update_attribute, name: name, changes: changes}) do
+    if Keyword.has_key?(changes, :type), do: name
+  end
+
+  defp changed_value(_op), do: nil
+
+  # The types whose suggested paths read the block's type, among the given ones.
+  defp readers({:block, entity_type, _ops, _questions}, blocks) do
+    for {:block, other_type, _other_ops, questions} <- blocks,
+        other_type != entity_type,
+        {:path, entity_type} in all_move_ends(questions),
+        do: other_type
   end
 
   # The types whose blocks, among the given ones, the block comes below.
@@ -1103,8 +1218,8 @@ defmodule Hologram.Migration.Generator do
   # A change making an attribute optional and nothing else, or a to-one, whatever else it changes
   # but its type. A create above it would have to give the member. An attribute changing something
   # else in the same line stays in its block, unless a suggested create needs it lifted, which
-  # lift_requirements/3 finds. A retarget isn't one, an optional one included: a backfill can read
-  # through the old target.
+  # lift_requirements/3 finds. The same goes for a retarget, an optional one included, as a backfill
+  # can read through the old target.
   defp relaxes?(%{op: :update_attribute, changes: [optional: true]}), do: true
 
   defp relaxes?(%{op: :update_relationship, changes: changes}) do
@@ -1165,28 +1280,34 @@ defmodule Hologram.Migration.Generator do
   # or gives it a nil. When the target's block comes below the block asking for the create, what
   # the final model lets the create leave out, or give a nil, is written above it: the whole line,
   # or an added optional: true, with the rest of the change staying in place, so any backfill
-  # still reads the old values. A to-one the create gives needs its new target above it, so there a
-  # retarget making it optional goes whole. So does the delete of a key, as the rows the create makes
-  # can repeat it, and a nil they hold counts as a value there. The ops to go above are put in the
-  # plan's :lifted_ops. Lifting can empty a block, which can change the order of the others, and it
-  # can make a create below give a nil, so it repeats until there's nothing more to lift.
+  # still reads the old values. The delete of a key goes whole, as the rows the create makes can
+  # repeat it, and a nil they hold counts as a value there. What the create gives needs its change
+  # above it: a to-one its new target, an attribute its new type, and an enum the values it gains.
+  # The ops to go above are put in the plan's :lifted_ops. Lifting can empty a block, which can
+  # change the order of the others, and it can make a create below give a nil, so it repeats until
+  # there's nothing more to lift. The order can change which links back a create leaves out too, so
+  # each turn takes them out of the plan's own creates again, and the last one keeps them so.
   defp lift_requirements(plan, replayed, current_model) do
     models = {replayed, current_model}
+    settled = settle_back_links(plan, models)
 
     lifted_members =
       for %{name: name} = op <- Map.get(plan, :lifted_ops, []), do: {op.entity_type, name}
 
-    nil_members = lifted_optional_members(plan)
+    nil_members = optional_members_above(settled, replayed)
+    backfill_reads = backfill_reads(plan)
 
     lifts =
-      for {ops, creates, asks_fill?} <- blocks_below_creates(plan),
+      for {{:block, _entity_type, ops, _questions}, creates} <- blocks_below_creates(settled),
           op <- ops,
-          {op.entity_type, op[:name]} not in lifted_members,
-          lift = find_lift(op, creates, asks_fill?, nil_members, models),
+          lift =
+            find_value_lift(op, creates, backfill_reads, replayed) ||
+              ({op.entity_type, op[:name]} not in lifted_members &&
+                 find_lift(op, creates, nil_members, models)),
           do: lift
 
     if lifts == [] do
-      note_nil_reads(plan, nil_members, models)
+      note_nil_reads(settled, nil_members, models)
     else
       lifts
       |> Enum.reduce(plan, &put_lift(&2, &1, replayed))
@@ -1194,48 +1315,414 @@ defmodule Hologram.Migration.Generator do
     end
   end
 
-  # The members the rows made by a create can hold nil in, as a lift makes them optional above it.
-  defp lifted_optional_members(plan) do
-    for %{changes: changes} = op <- Map.get(plan, :lifted_ops, []),
-        changes[:optional] == true,
-        do: {op.entity_type, op.name}
+  # Puts in each move with a create standing above its target's block what the create is known to need
+  # of that block, for the question to name. It runs after the last lift, as what went up isn't missing.
+  defp put_missing_parts(plan, replayed) do
+    blocks = fill_blocks(plan)
+    context = {backfill_reads(plan), optional_members_above(plan, replayed), replayed}
+
+    questions =
+      Enum.map(plan.questions, fn
+        %{entity_type: entity_type, moves: moves} = question ->
+          [_own | below] = Enum.drop_while(blocks, &(elem(&1, 1) != entity_type))
+
+          put_parts = fn move ->
+            block = List.keyfind(below, move.target, 1)
+
+            Map.put(move, :missing_parts, missing_parts({entity_type, move}, block, context))
+          end
+
+          %{question | moves: Enum.map(moves, put_parts)}
+
+        question ->
+          question
+      end)
+
+    %{plan | questions: questions}
   end
 
-  # The op with what lifting it makes of it and why, or nil when it stays in place. A key delete or a
-  # retarget going up whole gets no reason, as no line is added for it. In a block asking a fill a
-  # retarget isn't lifted for a create giving its to-one, since the block's own backfill can read
-  # through the old target.
-  defp find_lift(%{op: :delete_unique}, [], _asks_fill?, _nil_members, _models), do: nil
+  # What frees the place an added member takes comes before it.
+  defp missing_parts({_source, %{value: {:create, _pairs}}} = create, block, context)
+       when block != nil do
+    {reads, _nil_members, replayed} = context
 
-  defp find_lift(%{op: :delete_unique} = op, _creates, _asks_fill?, _nil_members, _models) do
-    {op, {op, []}, nil}
+    ops = block_ops(block)
+    needed_adds = needed_adds(create, block)
+    freeing_ops = Enum.filter(ops, &frees_place?(&1, needed_adds, replayed))
+
+    {needed_renames, other_renames} =
+      create
+      |> possible_renames(block, context)
+      |> Enum.split_with(&(&1.add_op in needed_adds))
+
+    ordered_adds = order_adds(needed_adds, needed_renames, replayed)
+    add_renames = drop_late_renames(needed_renames, ordered_adds, replayed)
+    freeing_renames = Enum.reject(other_renames, &place_held?(&1, ops, replayed))
+
+    optional_ops = advised_optional_ops(create, block, reads, replayed)
+
+    freeing_parts =
+      for op <- freeing_ops,
+          do: freeing_part(op, freeing_renames, reads, op in optional_ops)
+
+    optional_parts =
+      for %{name: name} <- optional_ops -- freeing_ops,
+          do: "an optional: true on #{inspect(name)}, which is still required there"
+
+    add_parts = Enum.map(ordered_adds, &add_part(&1, add_renames))
+
+    change_parts =
+      for op <- ops, part = missing_change(op, create, reads, replayed), uniq: true, do: part
+
+    freeing_parts ++ optional_parts ++ add_parts ++ change_parts
   end
 
-  defp find_lift(op, creates, asks_fill?, nil_members, models) do
-    if not asks_fill? and retargets_to_optional?(op) and Enum.any?(creates, &gives?(&1, op)) do
-      {op, {op, []}, nil}
-    else
-      reason = lift_reason(op, creates, nil_members, models)
+  defp missing_parts(_move, _block, _context), do: []
 
-      reason && {op, lift(op, models), reason}
+  # The ops of the block, those waiting for an answer included.
+  defp block_ops({:block, _entity_type, ops, questions}),
+    do: ops ++ Enum.flat_map(questions, & &1.withheld_ops)
+
+  # The ops of the block adding the members the create needs.
+  defp needed_adds({_source, move}, block) do
+    needed_names = needed_names(move)
+
+    for %{op: kind, name: name} = op <- block_ops(block),
+        kind in [:add_attribute, :add_relationship] and name in needed_names,
+        do: op
+  end
+
+  # The deletes of the block that wait for an answer while the create leaves out the member, which is
+  # required, so it has to turn optional above the create. A member giving its place to an added one
+  # goes instead, unless a suggested backfill reads it, which it stays for under a spare name.
+  defp advised_optional_ops(
+         create,
+         {:block, entity_type, _ops, questions} = block,
+         reads,
+         replayed
+       ) do
+    needed_adds = needed_adds(create, block)
+
+    for %{withheld_ops: withheld_ops} <- questions,
+        %{op: kind, name: name} = op <- withheld_ops,
+        kind in [:delete_attribute, :delete_relationship] and
+          required?(member(replayed, op, name)) and
+          ({entity_type, name} in reads or not frees_place?(op, needed_adds, replayed)),
+        do: op
+  end
+
+  # Whether the op frees the name or the column one of the added members takes. A to-one turning into
+  # a to-many leaves its column for a join table.
+  defp frees_place?(%{op: kind, name: name} = op, add_ops, replayed)
+       when kind in [:delete_attribute, :delete_relationship, :update_relationship] do
+    {_name, old_type, _opts} = member(replayed, op, name)
+
+    frees_name? = kind != :update_relationship
+    frees_column? = not is_list(old_type) and (frees_name? or is_list(op.changes[:type]))
+
+    Enum.any?(add_ops, fn add_op ->
+      (frees_name? and add_op.name == name) or
+        (frees_column? and member_column(add_op) == member_column(op))
+    end)
+  end
+
+  defp frees_place?(_op, _add_ops, _replayed), do: false
+
+  defp member_column(%{op: kind, name: name}) when kind in [:add_attribute, :delete_attribute],
+    do: Atom.to_string(name)
+
+  defp member_column(%{name: name}), do: Mapper.reference_column_name(name)
+
+  # The adds with each that can be a rename of a member giving its place away before the one taking the
+  # place, as the rename has to come first. Where two members take each other's places, no order fits
+  # both renames, so the first add stays first.
+  defp order_adds([], _renames, _replayed), do: []
+
+  defp order_adds([first_add | _adds] = adds, renames, replayed) do
+    next_add =
+      Enum.find(adds, first_add, fn add_op ->
+        not Enum.any?(renames, fn rename ->
+          rename.add_op != add_op and rename.add_op in adds and
+            frees_place?(rename.delete_op, [add_op], replayed)
+        end)
+      end)
+
+    [next_add | order_adds(adds -- [next_add], renames, replayed)]
+  end
+
+  # The renames without those of a member whose place an earlier add takes.
+  defp drop_late_renames(renames, ordered_adds, replayed) do
+    Enum.reject(renames, fn rename ->
+      earlier_adds = Enum.take_while(ordered_adds, &(&1 != rename.add_op))
+
+      frees_place?(rename.delete_op, earlier_adds, replayed)
+    end)
+  end
+
+  # Whether another member of the block still holds the place the rename takes.
+  defp place_held?(%{delete_op: delete_op, add_op: add_op}, ops, replayed) do
+    Enum.any?(ops, &(&1 != delete_op and frees_place?(&1, [add_op], replayed)))
+  end
+
+  # The renames an answer in the block can make, each with what has to change with it above the
+  # create. A rename keeps the member's type, so the values have to be able to follow, and a member a
+  # suggested backfill reads has to keep its name.
+  defp possible_renames(
+         create,
+         {:block, entity_type, _ops, questions},
+         {reads, nil_members, replayed}
+       ) do
+    for %{kind: kind, withheld_ops: withheld_ops} <- questions,
+        kind in [:attributes, :relationships],
+        %{op: delete_kind, name: name} = delete_op <- withheld_ops,
+        delete_kind in [:delete_attribute, :delete_relationship] and
+          {entity_type, name} not in reads,
+        %{op: add_kind} = add_op <- withheld_ops,
+        add_kind in [:add_attribute, :add_relationship],
+        old_member = member(replayed, delete_op, name),
+        renamable?(old_member, add_op) do
+      models = renamed_models(old_member, add_op, kind, replayed)
+
+      %{
+        delete_op: delete_op,
+        add_op: add_op,
+        changes: rename_changes(models, create, nil_members)
+      }
     end
   end
 
-  defp retargets_to_optional?(%{op: :update_relationship, changes: changes}) do
-    changes[:optional] == true and Keyword.has_key?(changes, :type)
+  # A to-one can't become a to-many by a rename, nor the other way, and its ids stay the old target's.
+  defp renamable?({_name, old_type, _opts}, %{op: :add_relationship, type: type}),
+    do: type == old_type or (is_list(type) and is_list(old_type))
+
+  defp renamable?({_name, type, _opts}, %{type: type}), do: true
+
+  defp renamable?({old_name, old_type, _opts}, %{entity_type: entity_type} = add_op) do
+    old_sql_type = Mapper.attribute_sql_type(entity_type, old_name, old_type)
+    sql_type = Mapper.attribute_sql_type(entity_type, add_op.name, add_op.type)
+
+    DDL.cast_class(old_sql_type, sql_type) != :unsupported
   end
 
-  defp retargets_to_optional?(_op), do: false
+  # The model before the file with the member renamed and nothing else on its type, and the same with
+  # what the file makes of the member.
+  defp renamed_models({_name, old_type, old_opts}, add_op, kind, replayed) do
+    %{entity_type: entity_type, name: name, type: type, opts: opts} = add_op
 
-  # The ops of each block written with the fills, with the creates suggested above it that add rows
-  # of its type, each as the type asking for it and the move, and whether the block asks a fill.
+    [old_model, new_model] =
+      for renamed <- [{name, old_type, old_opts}, {name, type, opts}] do
+        members = Map.put(%{attributes: [], relationships: [], uniques: []}, kind, [renamed])
+
+        update_in(replayed.entity_types[entity_type], &Map.merge(&1, members))
+      end
+
+    {old_model, new_model}
+  end
+
+  # What the lifts would write above the create for the renamed member.
+  defp rename_changes({old_model, new_model} = models, create, nil_members) do
+    plan = Diff.diff(old_model, new_model)
+    ops = plan.ops ++ Enum.flat_map(plan.questions, & &1.withheld_ops)
+
+    changes =
+      for op <- ops,
+          {_op, {lifted_op, _rest}, _reason} <- [
+            find_value_lift(op, [create], [], old_model) ||
+              find_lift(op, [create], nil_members, models)
+          ],
+          change <- change_names(lifted_op),
+          uniq: true,
+          do: change
+
+    if changes == [], do: "", else: part_list(changes)
+  end
+
+  defp change_names(%{op: :add_enum_value}), do: ["its new values"]
+
+  defp change_names(%{changes: changes}) do
+    for {key, value} <- changes,
+        name = change_name(key, value),
+        do: name
+  end
+
+  defp change_name(:type, _type), do: "its new type"
+
+  # The values of an enum come with its type.
+  defp change_name(:values, _values), do: nil
+
+  # What makes the member required can stay below the create.
+  defp change_name(:optional, false), do: nil
+
+  defp change_name(:default, value) when value != nil, do: "its default"
+
+  # An old default or rule that the new type can't take goes as the option taking it away.
+  defp change_name(key, value), do: "#{key}: #{inspect(value)}"
+
+  # What frees the place, which can be a rename to a member the create doesn't need too. A backfill
+  # reading the member can stand below the create with no way up, so the member stays for it under
+  # another name.
+  defp freeing_part(%{op: :update_relationship, name: name}, _renames, _reads, _optional?),
+    do: "the change of #{inspect(name)} to a to-many"
+
+  defp freeing_part(%{op: kind, name: name} = delete_op, renames, reads, optional?) do
+    targets =
+      for %{delete_op: ^delete_op} = rename <- renames,
+          do: "to #{inspect(rename.add_op.name)}#{with_changes(rename)}"
+
+    cond do
+      {delete_op.entity_type, name} in reads ->
+        optional_part = if optional?, do: " with optional: true", else: ""
+
+        "the #{rename_kind(delete_op)} of #{inspect(name)} to a spare name#{optional_part}, for " <>
+          "the backfill reading it"
+
+      targets == [] ->
+        "the #{kind} of #{inspect(name)}"
+
+      true ->
+        "the #{kind} of #{inspect(name)}, or its #{rename_kind(delete_op)} " <>
+          Enum.join(targets, " or ")
+    end
+  end
+
+  # The add, and the renames that can make the member instead, as a delete would drop the values a
+  # rename keeps.
+  defp add_part(%{op: kind, name: name} = add_op, renames) do
+    rename_parts =
+      renames
+      |> Enum.filter(&(&1.add_op == add_op))
+      |> Enum.group_by(&with_changes/1, & &1.delete_op)
+      |> Enum.map(fn {with_changes, [delete_op | _delete_ops] = delete_ops} ->
+        old_names = Enum.map_join(delete_ops, " or ", &inspect(&1.name))
+
+        "or the #{rename_kind(delete_op)} of #{old_names} to #{inspect(name)}#{with_changes}"
+      end)
+
+    if rename_parts == [],
+      do: "the #{kind} of #{inspect(name)}",
+      else: "the #{kind} of #{inspect(name)}, #{Enum.join(rename_parts, ", ")} instead"
+  end
+
+  defp rename_kind(%{op: :delete_attribute}), do: "rename_attribute"
+
+  defp rename_kind(%{op: :delete_relationship}), do: "rename_relationship"
+
+  defp with_changes(%{changes: ""}), do: ""
+
+  defp with_changes(%{changes: changes}), do: " with #{changes}"
+
+  # What a change of a member has to do above the create for it to take what it's given, or nil when
+  # the create doesn't need the change.
+  defp missing_change(%{op: :add_enum_value} = op, create, reads, replayed) do
+    if gives_new_value?(create, op, replayed),
+      do: "the new values of #{inspect(op.attribute)}#{below_read(op, op.attribute, reads)}"
+  end
+
+  defp missing_change(%{op: :update_attribute, name: name} = op, create, reads, _replayed) do
+    if Keyword.has_key?(op.changes, :type) and gives?(create, op),
+      do: "the type change of #{inspect(name)}#{below_read(op, name, reads)}"
+  end
+
+  # A to-many narrowing to a to-one is refused wherever it stands, so moving it wouldn't help.
+  defp missing_change(%{op: :update_relationship, name: name} = op, create, _reads, replayed) do
+    {_name, old_type, _opts} = member(replayed, op, name)
+
+    if Keyword.has_key?(op.changes, :type) and not is_list(old_type) and gives?(create, op),
+      do: "the new target of #{inspect(name)}"
+  end
+
+  defp missing_change(_op, _create, _reads, _replayed), do: nil
+
+  defp below_read(op, name, reads) do
+    if {op.entity_type, name} in reads, do: ", below the backfill reading it", else: ""
+  end
+
+  # The members the rows made by a create can hold nil in, as a lift makes them optional above it, or
+  # the developer does, as its question says.
+  defp optional_members_above(plan, replayed) do
+    reads = backfill_reads(plan)
+
+    lifted_members =
+      for %{changes: changes} = op <- Map.get(plan, :lifted_ops, []),
+          changes[:optional] == true,
+          do: {op.entity_type, op.name}
+
+    advised_members =
+      for {block, creates} <- blocks_below_creates(plan),
+          create <- creates,
+          op <- advised_optional_ops(create, block, reads, replayed),
+          uniq: true,
+          do: {op.entity_type, op.name}
+
+    lifted_members ++ advised_members
+  end
+
+  # The op with what lifting it makes of it and why, or nil when it stays in place. A key delete gets
+  # no reason, as no line is added for it.
+  defp find_lift(%{op: :delete_unique}, [], _nil_members, _models), do: nil
+
+  defp find_lift(%{op: :delete_unique} = op, _creates, _nil_members, _models) do
+    {op, {op, []}, nil}
+  end
+
+  defp find_lift(op, creates, nil_members, models) do
+    reason = lift_reason(op, creates, nil_members, models)
+
+    reason && {op, lift(op, models), reason}
+  end
+
+  # The lift of what a member needs above a create to take the value it's given: an attribute its new
+  # type or the values its enum gains, and a to-one its new target. A suggested path reading
+  # the attribute takes its old type and values, and goes above the target's block where it can, so
+  # the op stays there then. None goes through a to-one that stays, so a retarget goes up in a block
+  # asking a fill too: a backfill the developer writes there is refused where it reads what only the
+  # old target has.
+  defp find_value_lift(%{op: :update_attribute} = op, creates, backfill_reads, replayed) do
+    if Keyword.has_key?(op.changes, :type) and {op.entity_type, op.name} not in backfill_reads and
+         Enum.any?(creates, &gives?(&1, op)),
+       do: {op, lift_type(op, replayed), :new_type}
+  end
+
+  defp find_value_lift(%{op: :add_enum_value} = op, creates, backfill_reads, replayed) do
+    if {op.entity_type, op.attribute} not in backfill_reads and
+         Enum.any?(creates, &gives_new_value?(&1, op, replayed)),
+       do: {op, {op, []}, :new_values}
+  end
+
+  # A to-many narrowing to a to-one is refused wherever it stands, and a job's actor is never given.
+  defp find_value_lift(%{op: :update_relationship} = op, creates, _path_reads, replayed) do
+    {_name, old_type, _opts} = member(replayed, op, op.name)
+
+    if Keyword.has_key?(op.changes, :type) and not is_list(old_type) and
+         Enum.any?(creates, &gives?(&1, op)),
+       do: {op, {op, []}, :new_target}
+  end
+
+  defp find_value_lift(_op, _creates, _backfill_reads, _replayed), do: nil
+
+  # The members the suggested backfills read, each with the type it's on.
+  defp backfill_reads(plan) do
+    for %{moves: moves} = question <- plan.questions,
+        move <- moves,
+        read <- move_reads(question.entity_type, move),
+        do: read
+  end
+
+  defp move_reads(entity_type, %{value: {:create, pairs}}) do
+    for {_name, field} <- pairs, field != :id, do: {entity_type, field}
+  end
+
+  defp move_reads(entity_type, %{value: {:path, [link, name]}, target: target}) do
+    [{entity_type, link}, {target, name}]
+  end
+
+  # Each block written with the fills, with the creates suggested above it that add rows of its type,
+  # each as the type asking for it and the move.
   defp blocks_below_creates(plan) do
-    # A question about a delete is written in place of its op, so it takes no part in the order.
-    questions = Enum.reject(plan.questions, &(&1.kind == :delete))
-    {_plain_blocks, _early_blocks, fill_blocks} = entity_blocks(%{plan | questions: questions})
-
     {blocks, _creates} =
-      Enum.map_reduce(fill_blocks, [], fn {:block, entity_type, ops, questions}, creates ->
+      plan
+      |> fill_blocks()
+      |> Enum.map_reduce([], fn {:block, entity_type, _ops, questions} = block, creates ->
         own_creates =
           for question <- questions,
               %{value: {:create, _pairs}} = move <- Map.get(question, :moves, []),
@@ -1243,10 +1730,168 @@ defmodule Hologram.Migration.Generator do
 
         above = Enum.filter(creates, fn {_source, move} -> move.target == entity_type end)
 
-        {{ops, above, asks_fill?(questions)}, own_creates ++ creates}
+        {{block, above}, own_creates ++ creates}
       end)
 
     blocks
+  end
+
+  # The blocks written with the fills, in their order. A question about a delete is written in place
+  # of its op, so it takes no part in the order.
+  defp fill_blocks(plan) do
+    questions = Enum.reject(plan.questions, &(&1.kind == :delete))
+    {_plain_blocks, _early_blocks, fill_blocks} = entity_blocks(%{plan | questions: questions})
+
+    fill_blocks
+  end
+
+  # Takes the links back that a create can't give where it stands, or that would make rows of nothing
+  # but nils, out of the suggested creates, and says so in their questions. A temporary to-one's
+  # create keeps them all, since nothing else ties the rows it makes to the ones they're made from.
+  defp settle_back_links(plan, models) do
+    blocks = fill_blocks(plan)
+
+    questions =
+      Enum.map(plan.questions, fn
+        %{entity_type: entity_type, moves: moves} = question ->
+          {above, [_own | below]} = Enum.split_while(blocks, &(elem(&1, 1) != entity_type))
+          below_types = Enum.map(below, &elem(&1, 1))
+          above_questions = Enum.flat_map(above, &elem(&1, 3))
+          made_above? = {:create, entity_type} in all_move_ends(above_questions)
+
+          {moves, lines} =
+            moves
+            |> Enum.map(&settle_move(&1, entity_type, below_types, made_above?, plan, models))
+            |> Enum.unzip()
+
+          put_left_out_lines(%{question | moves: moves}, lines)
+
+        question ->
+          question
+      end)
+
+    %{plan | questions: questions}
+  end
+
+  defp put_left_out_lines(question, lines) do
+    left_out_lines =
+      lines
+      |> Enum.concat()
+      |> Enum.uniq()
+
+    if left_out_lines == [],
+      do: question,
+      else: Map.put(question, :order_lines, left_out_lines)
+  end
+
+  # The move with the links back its create gives, and a line on each one it leaves out.
+  defp settle_move(
+         %{value: {:path, _names}} = move,
+         _source,
+         _below,
+         _made_above?,
+         _plan,
+         _models
+       ),
+       do: {move, []}
+
+  defp settle_move(
+         %{later_ops: [_op | _ops]} = move,
+         _source,
+         _below,
+         made_above?,
+         _plan,
+         _models
+       ),
+       do: {Map.put(move, :made_above?, made_above?), []}
+
+  defp settle_move(move, source, below_types, made_above?, plan, models) do
+    {:create, pairs} = move.value
+    links = for {link, :id} <- pairs, do: link
+
+    missing_links =
+      if move.target in below_types,
+        do: Enum.reject(links, &link_above?(&1, move.target, source, plan, models)),
+        else: []
+
+    given_links = links -- missing_links
+
+    empty_row_links =
+      if made_above? and makes_empty_rows?(move, given_links, source, models),
+        do: given_links,
+        else: []
+
+    missing_lines =
+      for link <- missing_links do
+        "It leaves out #{inspect(link)} of #{inspect(move.target)}, which points to " <>
+          "#{inspect(source)} only below it."
+      end
+
+    empty_row_lines =
+      for link <- empty_row_links do
+        "The create leaves out #{inspect(link)} of #{inspect(move.target)}, as with it each " <>
+          "#{inspect(source)} made above, which holds none of the values, would need an empty " <>
+          "#{inspect(move.target)}. The rows it makes have no #{inspect(link)}, but " <>
+          "#{inspect(move.op.name)} of the #{inspect(source)} they're made from points at them."
+      end
+
+    {leave_out_links(move, missing_links ++ empty_row_links), missing_lines ++ empty_row_lines}
+  end
+
+  # Whether the target points to the source through the link above a create standing above its block:
+  # it did before the file, or the change of its target goes above the create, which one of a to-many
+  # doesn't.
+  defp link_above?(link, target, source, plan, {replayed, _current_model}) do
+    case List.keyfind(replayed.entity_types[target].relationships, link, 0) do
+      {_name, ^source, _opts} ->
+        true
+
+      {_name, old_type, _opts} when not is_list(old_type) ->
+        Enum.any?(
+          plan.ops,
+          &(match?(%{op: :update_relationship, entity_type: ^target, name: ^link}, &1) and
+              &1.changes[:type] == source)
+        )
+
+      _none ->
+        false
+    end
+  end
+
+  # Whether the links are all that keeps the create from passing over the rows of its type made above
+  # it, as an id is never nil. No create gives those rows what this one reads, as the type loses it,
+  # so they hold a nil there unless it has a default. A value the developer has to add makes a row for
+  # each of them anyway. A nil the create is refused over doesn't by itself: without the links, only
+  # a row holding some of the values is refused, and only a value replacing its nils makes the others.
+  defp makes_empty_rows?(%{op: op} = move, links, source, {replayed, current_model}) do
+    {:create, pairs} = move.value
+
+    all_nil? =
+      Enum.all?(pairs, fn {name, field} ->
+        field == :id or is_nil(attribute_opts(replayed, source, name)[:default])
+      end)
+
+    all_optional? =
+      Enum.all?(links, fn link ->
+        {_name, _type, opts} =
+          List.keyfind!(current_model.entity_types[move.target].relationships, link, 0)
+
+        opts[:optional] == true
+      end)
+
+    op.op == :add_relationship and op.opts[:optional] == true and
+      not Keyword.has_key?(move.notes, :gives) and all_nil? and all_optional?
+  end
+
+  # A create left with one value can pass over a row holding a nil there, so it isn't refused over it.
+  defp leave_out_links(move, links) do
+    {:create, pairs} = move.value
+    kept_pairs = Enum.reject(pairs, fn {name, field} -> field == :id and name in links end)
+    settled = %{move | value: {:create, kept_pairs}}
+
+    if passes_over_nil?(settled),
+      do: %{settled | notes: Keyword.delete(settled.notes, :nils_refused)},
+      else: settled
   end
 
   # Why the op's member can't stay required above the op: a create there leaves it out, or can give
@@ -1277,13 +1922,23 @@ defmodule Hologram.Migration.Generator do
 
   defp lift_reason(_op, _creates, _nil_members, _models), do: nil
 
-  # Whether the create gives the op's member. It gives an attribute from the source row's one of the
-  # same name, and a to-one from the row's id, so a pair under the name can be for a new member of
-  # the other kind.
-  defp gives?({_source, %{value: {:create, pairs}}}, %{op: kind, name: name}) do
-    if kind in [:delete_attribute, :update_attribute],
-      do: pairs[name] == name,
-      else: pairs[name] == :id
+  # Whether the create gives the member the op changes, on its own or once the developer adds it. A
+  # deleted one it never gives: its name can be there for a new member of the other kind.
+  defp gives?({_source, move}, %{op: kind, name: name}) do
+    kind in [:update_attribute, :update_relationship] and name in needed_names(move)
+  end
+
+  # Whether the create can give the op's enum a value it doesn't have before the file. What the
+  # developer adds can be any of its values.
+  defp gives_new_value?({source, %{value: {:create, pairs}} = move}, op, replayed) do
+    name = op.attribute
+
+    if Keyword.has_key?(pairs, name) do
+      attribute_opts(replayed, source, name)[:values] --
+        attribute_opts(replayed, op.entity_type, name)[:values] != []
+    else
+      name in needed_names(move)
+    end
   end
 
   # Whether the create can give the attribute a nil. One that passes over the row then doesn't count.
@@ -1302,8 +1957,8 @@ defmodule Hologram.Migration.Generator do
     do: not required?(member(current_model, op, op.name))
 
   # Whether the op makes its attribute take a nil. A declared default doesn't step in for a given
-  # nil, so one with a default refuses it too. With a new type the create is refused above the op
-  # whether the attribute takes a nil or not, as it gives a value of the new type.
+  # nil, so one with a default refuses it too. An op with a new type stays only where a suggested path
+  # reads the attribute, and the create is refused above it whether the attribute takes a nil or not.
   defp turns_nilable?(%{op: :update_attribute, changes: changes} = op, {replayed, current_model}) do
     {_name, _old_type, old_opts} = member(replayed, op, op.name)
     {_name, _new_type, new_opts} = member(current_model, op, op.name)
@@ -1343,6 +1998,33 @@ defmodule Hologram.Migration.Generator do
       }
 
       {relaxation, lift_rest(op, models)}
+    end
+  end
+
+  # The type change going above the create, and the value rules staying in its place, since the values
+  # the create gives would be checked against them. An old rule or default may not suit the new type,
+  # so what takes one away goes with the type, as does the new default. So does a length or
+  # min_length of 0, which lets a string be empty, while one with neither option can't be. A rule
+  # that changes is taken away above and set below.
+  defp lift_type(%{changes: changes} = op, replayed) do
+    {rules, type_changes} =
+      Enum.split_with(changes, fn {key, value} ->
+        key not in [:default, :optional, :type, :values] and
+          {key, value} not in [length: 0, min_length: 0] and
+          value != Model.neutral_value(key)
+      end)
+
+    old_opts = attribute_opts(replayed, op.entity_type, op.name)
+
+    dropped_rules =
+      for {key, _value} <- rules,
+          Keyword.has_key?(old_opts, key),
+          do: {key, Model.neutral_value(key)}
+
+    if rules == [] do
+      {op, []}
+    else
+      {%{op | changes: Enum.sort(type_changes ++ dropped_rules)}, [%{op | changes: rules}]}
     end
   end
 
@@ -1399,26 +2081,38 @@ defmodule Hologram.Migration.Generator do
       end)
 
     noted = Map.get(plan, :old_tab_lines, %{})
+    lifted_ops = Map.get(plan, :lifted_ops, [])
 
     old_tab_lines =
-      if rest == [] do
-        noted
-      else
-        noted
-        |> move_old_tab_lines(op, lifted_op, rest, replayed)
-        |> Map.update!(lifted_op, &[lift_line(lifted_op, reason) | &1])
+      cond do
+        # One line covers all the values the enum gains, which go up in their order.
+        reason == :new_values ->
+          if Enum.any?(lifted_ops, &(noted_change(&1) == noted_change(op))),
+            do: noted,
+            else: Map.update(noted, op, [lift_line(op, reason)], &[lift_line(op, reason) | &1])
+
+        reason == :new_target ->
+          Map.update(noted, op, [lift_line(op, reason)], &[lift_line(op, reason) | &1])
+
+        rest == [] ->
+          noted
+
+        true ->
+          noted
+          |> move_old_tab_lines(op, lifted_op, rest, reason, replayed)
+          |> Map.update!(lifted_op, &[lift_line(lifted_op, reason) | &1])
       end
 
     Map.merge(plan, %{
       ops: ops,
       questions: questions,
-      lifted_ops: [lifted_op | Map.get(plan, :lifted_ops, [])],
+      lifted_ops: [lifted_op | lifted_ops],
       old_tab_lines: old_tab_lines
     })
   end
 
-  # Why the added optional: true is there. The create can have a pair under the same name for a new
-  # member of the other kind, so what it leaves out is named with its kind.
+  # Why the lifted line is there. The create can have a pair under the same name for a new member of
+  # the other kind, so what it leaves out is named with its kind.
   defp lift_line(%{op: op, name: name}, :left_out) do
     kind = if op == :update_attribute, do: "attribute", else: "to-one"
 
@@ -1429,6 +2123,21 @@ defmodule Hologram.Migration.Generator do
   defp lift_line(%{name: name}, :given_nil) do
     "The create(...) suggested below can give #{inspect(name)} a nil, so #{inspect(name)} can't " <>
       "be required above it."
+  end
+
+  defp lift_line(%{name: name}, :new_type) do
+    "The create(...) suggested below needs #{inspect(name)} to have its new type, so the " <>
+      "type changes above it."
+  end
+
+  defp lift_line(%{attribute: attribute}, :new_values) do
+    "The create(...) suggested below can give #{inspect(attribute)} values it doesn't have yet, so " <>
+      "they're added above it."
+  end
+
+  defp lift_line(%{name: name, changes: changes}, :new_target) do
+    "The create(...) suggested below needs #{inspect(name)} to point to " <>
+      "#{inspect(changes[:type])}, so its target changes above it."
   end
 
   # The rows a create makes without a member lifted to optional hold nil in it. A backfill of their
@@ -1513,13 +2222,15 @@ defmodule Hologram.Migration.Generator do
       not Keyword.has_key?(notes, :gives)
   end
 
-  # What the notes say of an op written as an added optional: true and the rest. Advice about nil
-  # alone goes with the added line, and any other stays with the change it's about.
-  defp move_old_tab_lines(noted, op, lifted_op, [rest_op | _rest_ops], replayed) do
+  # What the notes say of an op written as a lifted line and the rest. Advice about a new type goes
+  # with the type. Beside an added optional: true, advice about nil alone goes with the added line, and
+  # any other stays with the change it's about.
+  defp move_old_tab_lines(noted, op, lifted_op, [rest_op | _rest_ops], reason, replayed) do
     {lines, other_noted} = Map.pop(noted, op, [])
 
     {lifted_lines, rest_lines} =
       cond do
+        reason == :new_type -> {lines, []}
         lines == [] or not nil_advice?(op, replayed) -> {[], lines}
         op.op == :update_attribute -> {turned_optional_lines(lifted_op), []}
         true -> {lines, []}
@@ -1573,9 +2284,11 @@ defmodule Hologram.Migration.Generator do
   # What the given draft created is skipped, since the draft's add takes the new target. A job's
   # actor, which follows the user entity type, gets a note of its own: the jobs keep the user they
   # act as until the app deletes them. A to-many turned to-one is refused whatever the rows hold,
-  # which its own refusal says.
+  # which its own refusal says. A retarget lift_requirements/3 lifted says first why it's there, which
+  # is all its other lines say, as old tabs miss nothing when the new target was there before.
   defp note_kept_ids(plan, replayed, current_model, born) do
     models = {replayed, current_model}
+    lifted_ops = Map.get(plan, :lifted_ops, [])
 
     op_lines =
       for op <- plan.ops,
@@ -1584,8 +2297,10 @@ defmodule Hologram.Migration.Generator do
           do: {op, lines}
 
     noted =
-      Map.merge(op_lines, Map.get(plan, :old_tab_lines, %{}), fn _op, kept_lines, old_tab_lines ->
-        kept_lines ++ old_tab_lines
+      Map.merge(op_lines, Map.get(plan, :old_tab_lines, %{}), fn op, kept_lines, old_tab_lines ->
+        if op in lifted_ops,
+          do: old_tab_lines ++ kept_lines,
+          else: kept_lines ++ old_tab_lines
       end)
 
     questions = Enum.map(plan.questions, &put_kept_id_lines(&1, models, born))
@@ -1708,21 +2423,43 @@ defmodule Hologram.Migration.Generator do
     lines =
       question
       |> move_ends()
-      |> Enum.flat_map(&order_lines(&1, above, below))
+      |> Enum.flat_map(&order_lines(&1, question, above, below))
 
-    if lines == [], do: question, else: Map.put(question, :order_lines, lines)
+    # What settle_back_links/2 says of the creates comes below what they need.
+    if lines == [],
+      do: question,
+      else: Map.update(question, :order_lines, lines, &(lines ++ &1))
   end
 
-  defp order_lines({:create, target}, _above, below) do
+  defp order_lines({:create, target}, question, _above, below) do
+    missing_parts =
+      for %{value: {:create, _pairs}, target: ^target} = move <- question.moves,
+          part <- Map.get(move, :missing_parts, []),
+          uniq: true,
+          do: part
+
+    named_parts = if missing_parts == [], do: "", else: ": #{part_list(missing_parts)}"
+
     if target in below,
-      do: ["Write what the create needs of #{inspect(target)} above it."],
+      do: ["Write what the create needs of #{inspect(target)} above it#{named_parts}."],
       else: []
   end
 
-  defp order_lines({:path, target}, above, _below) do
+  defp order_lines({:path, target}, _question, above, _below) do
     if target in above,
       do: ["Write what takes away what it reads of #{inspect(target)} below it."],
       else: []
+  end
+
+  # A part can hold a comma of its own, which needs another one to close it.
+  defp part_list([part]), do: part
+
+  defp part_list(parts) do
+    {first_parts, [last_part]} = Enum.split(parts, -1)
+
+    last_separator = if List.last(first_parts) =~ ",", do: ", and ", else: " and "
+
+    Enum.join(first_parts, ", ") <> last_separator <> last_part
   end
 
   # An answer deleting an entity type a suggested backfill reads can't stand where it's asked.
@@ -1846,8 +2583,13 @@ defmodule Hologram.Migration.Generator do
         op.op == :update_relationship ->
           "each row holding nil"
 
-        op.opts[:optional] == true and not List.keymember?(pairs, :id, 1) ->
+        # A value to be added by hand makes the row whatever the others hold.
+        op.opts[:optional] == true and not List.keymember?(pairs, :id, 1) and
+            not Keyword.has_key?(move.notes, :gives) ->
           "each row holding a value"
+
+        move[:made_above?] ->
+          "each row, those made above included,"
 
         true ->
           "each row"
