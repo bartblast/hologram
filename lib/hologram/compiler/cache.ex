@@ -42,7 +42,7 @@ defmodule Hologram.Compiler.Cache do
   # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
   # it's also bumped when the new code can't use the bundles that the old one built, like when a list
   # moves from one bundle to another.
-  @dump_version 8
+  @dump_version 9
 
   # What the chunk bundles were built from: the bundle info of each chunk on disk and the MFAs of
   # each chunk as bundled, folded (see Hologram.Compiler.fold_chunks/4), by signature, the modules
@@ -55,14 +55,16 @@ defmodule Hologram.Compiler.Cache do
   # Hologram.Compiler.CallGraph.add_chunk_reflection_mfas/6). The option rules that were off for the
   # chunks and for the pages are kept here too (see
   # Hologram.Compiler.CallGraph.list_chunk_mfas_with_off_rules/5), since both are listed again
-  # exactly when the chunks are. A chunk with MFAs and no bundle info is one still to build. The
-  # regex engine's chunk and the regex compiler's are among them, with the signatures :regex_engine
-  # and :regex_compiler and no MFAs, and so are the ones with their Unicode data, :regex_unicode and,
-  # when the app's fixed regexes use a property, :regex_used_unicode, which was built with the used
-  # regex properties (see Hologram.Compiler.put_regex_chunks/2). So is the chunk with the runtime's
-  # atoms, with the signature :runtime_atoms, unless the runtime looks up atoms (see
-  # Hologram.Compiler.put_runtime_atoms_chunk/2). The chunks of the exception callbacks are among them
-  # too, with signatures of their own (see Hologram.Compiler.CallGraph.chunk_key).
+  # exactly when the chunks are, and so is whether the chunks need the file system in the runtime
+  # bundle, which can't be told from the folded chunks. A chunk with MFAs and no bundle info is one
+  # still to build. The regex engine's chunk and the regex compiler's are among them, with the
+  # signatures :regex_engine and :regex_compiler and no MFAs, and so are the ones with their Unicode
+  # data, :regex_unicode and, when the app's fixed regexes use a property, :regex_used_unicode,
+  # which was built with the used regex properties (see Hologram.Compiler.put_regex_chunks/2). So is
+  # the chunk with the runtime's atoms, with the signature :runtime_atoms, unless the runtime looks
+  # up atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2). The chunks of the exception
+  # callbacks are among them too, with signatures of their own (see
+  # Hologram.Compiler.CallGraph.chunk_key).
   @type chunks_state :: %{
           bundle_infos: %{CallGraph.chunk_signature() => map},
           gate_held_types: MapSet.t(module),
@@ -72,6 +74,7 @@ defmodule Hologram.Compiler.Cache do
           modules: MapSet.t(module),
           off_rules: CallGraph.off_rules(),
           own_types: MapSet.t(module),
+          reads_files?: boolean,
           sizes: %{[mfa] => non_neg_integer},
           used_regex_properties: [String.t()]
         }

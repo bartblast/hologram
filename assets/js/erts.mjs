@@ -17,7 +17,6 @@ import StringUnicode from "./erts/unicode/string_unicode.mjs";
 import Sequence from "./common/sequence.mjs";
 import ErlangTermPrinter from "./erlang_term_printer.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
-import FileSystem from "./file_system.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
 
@@ -83,11 +82,11 @@ export default class ERTS {
     return EtsTables;
   }
 
-  // The client's files, behind the ports of the file module.
-  // Lazy getter for the same reason as regex: file system -> bitstring -> erts is a module cycle.
-  static get fileSystem() {
-    return FileSystem;
-  }
+  // The class for the client's files (see file_system.mjs), behind the ports of the file module. Set by
+  // the runtime entry file of a build with pausable execution on whose client code reaches one of the
+  // ports that wait for a promise, and null otherwise. Public because the entry file sets it. Not
+  // imported in this file, which would put it in every build.
+  static fileSystem = null;
 
   // Entries are released once no ref for them is in memory (see RefTable).
   static matchSpecRegistry = MatchSpecRegistry;

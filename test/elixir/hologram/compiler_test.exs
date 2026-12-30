@@ -2238,49 +2238,62 @@ defmodule Hologram.CompilerTest do
   end
 
   test "optional_runtime_subsystems/0" do
-    assert optional_runtime_subsystems() == [
-             data_layer: %{
-               class: "DataLayer",
-               file: "data_layer.mjs",
-               handle: "dataLayer",
-               owner: "Hologram",
-               ported_modules: [
-                 Hologram.Auth,
-                 Hologram.DB,
-                 Hologram.Entity,
-                 Hologram.Job,
-                 Hologram.Query.Stage
-               ],
-               struct_modules: [
-                 Date,
-                 DateTime,
-                 Hologram.AccessDeniedError,
-                 Hologram.Entity.Metadata,
-                 Hologram.Entity.NotIncluded,
-                 Hologram.Entity.ServerOnly,
-                 Hologram.Query,
-                 Hologram.WriteBatchTooLargeError,
-                 Hologram.WriteError,
-                 Time
-               ]
-             },
-             dev_tools: %{
-               class: "DevTools",
-               file: "dev_tools.mjs",
-               handle: "devTools",
-               owner: "Hologram",
-               ported_modules: [],
-               struct_modules: []
-             },
-             scheduler: %{
-               class: "Scheduler",
-               file: "erts/scheduler.mjs",
-               handle: "scheduler",
-               owner: "ERTS",
-               ported_modules: [],
-               struct_modules: []
-             }
-           ]
+    subsystems = optional_runtime_subsystems()
+
+    assert Keyword.keys(subsystems) == [:data_layer, :dev_tools, :file_system, :scheduler]
+
+    assert subsystems[:data_layer] == %{
+             class: "DataLayer",
+             file: "data_layer.mjs",
+             handle: "dataLayer",
+             owner: "Hologram",
+             ported_modules: [
+               Hologram.Auth,
+               Hologram.DB,
+               Hologram.Entity,
+               Hologram.Job,
+               Hologram.Query.Stage
+             ],
+             struct_modules: [
+               Date,
+               DateTime,
+               Hologram.AccessDeniedError,
+               Hologram.Entity.Metadata,
+               Hologram.Entity.NotIncluded,
+               Hologram.Entity.ServerOnly,
+               Hologram.Query,
+               Hologram.WriteBatchTooLargeError,
+               Hologram.WriteError,
+               Time
+             ]
+           }
+
+    assert subsystems[:dev_tools] == %{
+             class: "DevTools",
+             file: "dev_tools.mjs",
+             handle: "devTools",
+             owner: "Hologram",
+             ported_modules: [],
+             struct_modules: []
+           }
+
+    assert subsystems[:file_system] == %{
+             class: "FileSystem",
+             file: "file_system.mjs",
+             handle: "fileSystem",
+             owner: "ERTS",
+             ported_modules: [],
+             struct_modules: []
+           }
+
+    assert subsystems[:scheduler] == %{
+             class: "Scheduler",
+             file: "erts/scheduler.mjs",
+             handle: "scheduler",
+             owner: "ERTS",
+             ported_modules: [],
+             struct_modules: []
+           }
   end
 
   describe "pages_checking_permissions/2" do
@@ -10012,7 +10025,7 @@ defmodule Hologram.CompilerTest do
         |> build_runtime_js(PLT.start(), @mfa_sets, [],
           erlang_info_plt: PLT.start(),
           js_dir: @js_dir,
-          subsystems: [:data_layer, :dev_tools, :scheduler]
+          subsystems: [:data_layer, :dev_tools, :file_system, :scheduler]
         )
         |> normalize_newlines()
 
@@ -10020,7 +10033,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "\n\nHologram.dataLayer = DataLayer;\nHologram.devTools = DevTools;\nERTS.scheduler = Scheduler;\n\nHologram.run();\n\n"
+               "\n\nHologram.dataLayer = DataLayer;\nHologram.devTools = DevTools;\nERTS.fileSystem = FileSystem;\nERTS.scheduler = Scheduler;\n\nHologram.run();\n\n"
              )
     end
 

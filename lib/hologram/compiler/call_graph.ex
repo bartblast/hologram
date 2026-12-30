@@ -1880,7 +1880,8 @@ defmodule Hologram.Compiler.CallGraph do
   have such a PLT. The graph must hold the broadcast callers already, since the edges of one tell
   which of its functions broadcast. So the reach never holds code that nothing calls any more,
   though the graph can until prune/2 drops it. What the walk reached is kept in the agent, and dumped
-  with the graph, for narrow_diff/3, build_chunk_reach/4 and prune/2 to read.
+  with the graph, for narrow_diff/3, build_chunk_reach/4, client_reaches_any?/2, reached_types/1 and
+  prune/2 to read.
   """
   @spec build_reach(t, ([module] -> any)) :: [module]
   def build_reach(%{pid: pid, module_info_plt: module_info_plt} = call_graph, build_modules) do
@@ -1894,6 +1895,20 @@ defmodule Hologram.Compiler.CallGraph do
       )
 
     build_reach_rounds(call_graph, entries, build_modules, [])
+  end
+
+  @doc """
+  Whether the client code of the app reaches any of the given vertices, by the last walk of
+  build_reach/2: the code of every page, layout and component and of the runtime. The code only a
+  chunk holds isn't in it.
+  """
+  @spec client_reaches_any?(t, [vertex]) :: boolean
+  def client_reaches_any?(%{pid: pid}, vertices) do
+    Agent.get(
+      pid,
+      fn %{reach: reach} -> Enum.any?(vertices, &MapSet.member?(reach.reached_vertices, &1)) end,
+      :infinity
+    )
   end
 
   @doc """
@@ -3335,6 +3350,15 @@ defmodule Hologram.Compiler.CallGraph do
   def reachable_mfas(graph, entry_vertices, extra_types, module_info_plt, opts \\ []) do
     state = start_reachable_state(graph, entry_vertices, extra_types, module_info_plt, opts)
     finalize_reachable_mfas(graph, state, module_info_plt)
+  end
+
+  @doc """
+  Returns the types the client code of the app can hold, by the last walk of build_reach/2: the struct
+  types that client or server code names, and the built-in types with a protocol implementation.
+  """
+  @spec reached_types(t) :: MapSet.t(module)
+  def reached_types(%{pid: pid}) do
+    Agent.get(pid, & &1.reach.types, :infinity)
   end
 
   @doc """

@@ -46,6 +46,7 @@ import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Unicode_Util from "../../../assets/js/erlang/unicode_util.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import FileSystem from "../../../assets/js/file_system.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Inspector from "../../../assets/js/inspector.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -544,6 +545,9 @@ export function defineRuntimeGlobals() {
     liveReload: false,
     stacktraces: false,
   };
+
+  // The runtime bundle sets it in a build whose client code uses files.
+  ERTS.fileSystem = FileSystem;
 
   // The runtime bundle sets the version of the server's PCRE2.
   ERTS.pcre2Version = "10.48 2026-08-31";

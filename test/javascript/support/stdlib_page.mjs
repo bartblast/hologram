@@ -10,6 +10,7 @@
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../assets/js/element_ref_registry.mjs";
+import FileSystem from "../../../assets/js/file_system.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Inspector from "../../../assets/js/inspector.mjs";
@@ -538,6 +539,7 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   }
 
   ERTS.appVersions = appVersions;
+  ERTS.fileSystem = FileSystem;
   ERTS.pcre2Version = pcre2Version;
 
   PortedFunctions.define();

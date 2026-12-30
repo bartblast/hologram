@@ -1230,6 +1230,17 @@ export default class Interpreter {
     return fun(context, Type, Interpreter);
   }
 
+  // Returns the file system's class (see file_system.mjs), or throws in a build that doesn't ship it.
+  static fileSystem() {
+    if (ERTS.fileSystem === null) {
+      throw new HologramInterpreterError(
+        "the client's file system isn't in this build, which found no client code that reads files",
+      );
+    }
+
+    return ERTS.fileSystem;
+  }
+
   // Renders a boxed error the way the server renders an uncaught one: the
   // banner naming the exception and what it says about itself, then the stacktrace, which
   // the ported Exception.format_stacktrace/1 renders so the frames read as

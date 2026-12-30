@@ -19,6 +19,7 @@ import {
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import Erlang_File from "../../../assets/js/erlang/file.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import FileSystem from "../../../assets/js/file_system.mjs";
@@ -607,11 +608,72 @@ describe("Erlang_File", () => {
     });
   });
 
+  // Client-only, with no Elixir consistency twin.
+  describe("ports that need the file system, in a build without it", () => {
+    const path = Type.bitstring("/a.txt");
+
+    beforeEach(() => {
+      ERTS.fileSystem = null;
+    });
+
+    afterEach(() => {
+      ERTS.fileSystem = FileSystem;
+    });
+
+    for (const [name, args] of [
+      ["list_dir/1", [path]],
+      ["list_dir_all/1", [path]],
+      ["read_file/1", [path]],
+      ["read_file/2", [path, Type.list()]],
+      ["read_file_info/1", [path]],
+      ["read_file_info/2", [path, Type.list()]],
+      ["read_link_info/1", [path]],
+      ["read_link_info/2", [path, Type.list()]],
+      ["set_cwd/1", [path]],
+    ]) {
+      it(name, async () => {
+        let thrown = null;
+
+        try {
+          await Erlang_File[name](...args);
+        } catch (error) {
+          thrown = error;
+        }
+
+        assert.instanceOf(thrown, HologramInterpreterError);
+
+        assert.include(
+          thrown.message,
+          "the client's file system isn't in this build",
+        );
+      });
+    }
+  });
+
   describe("get_cwd/0", () => {
     it("working directory", () => {
       const result = Erlang_File["get_cwd/0"]();
 
       assert.deepStrictEqual(result, ok(Type.charlist("/")));
+    });
+
+    it("working directory another call set", () => {
+      FileSystem.workingDirectory = "/dir";
+      const result = Erlang_File["get_cwd/0"]();
+
+      assert.deepStrictEqual(result, ok(Type.charlist("/dir")));
+    });
+
+    it("build without the file system", () => {
+      ERTS.fileSystem = null;
+
+      try {
+        const result = Erlang_File["get_cwd/0"]();
+
+        assert.deepStrictEqual(result, ok(Type.charlist("/")));
+      } finally {
+        ERTS.fileSystem = FileSystem;
+      }
     });
   });
 

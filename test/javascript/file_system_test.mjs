@@ -3,7 +3,6 @@
 import {assert, defineRuntimeGlobals, installOpfs} from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
-import ERTS from "../../assets/js/erts.mjs";
 import FileSystem from "../../assets/js/file_system.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -48,10 +47,6 @@ describe("FileSystem", () => {
     } else {
       delete navigator.storage;
     }
-  });
-
-  it("is what ERTS gives the ports", () => {
-    assert.equal(ERTS.fileSystem, FileSystem);
   });
 
   describe("paths", () => {

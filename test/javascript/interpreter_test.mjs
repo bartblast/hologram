@@ -6710,6 +6710,31 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("fileSystem()", () => {
+    const initialFileSystem = ERTS.fileSystem;
+
+    afterEach(() => {
+      ERTS.fileSystem = initialFileSystem;
+    });
+
+    it("returns the file system when the build ships it", () => {
+      const fileSystem = class {};
+      ERTS.fileSystem = fileSystem;
+
+      assert.strictEqual(Interpreter.fileSystem(), fileSystem);
+    });
+
+    it("throws when the build doesn't ship the file system", () => {
+      ERTS.fileSystem = null;
+
+      assert.throw(
+        () => Interpreter.fileSystem(),
+        HologramInterpreterError,
+        "the client's file system isn't in this build, which found no client code that reads files",
+      );
+    });
+  });
+
   describe("formatBoxedError()", () => {
     beforeEach(() => {
       CallStack.reset();

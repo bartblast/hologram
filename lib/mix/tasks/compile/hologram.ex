@@ -900,6 +900,16 @@ defmodule Mix.Tasks.Compile.Hologram do
           runtime_mfas: runtime_mfas
         })
 
+      # Whether the chunks need the file system, one of the optional runtime subsystems (see
+      # runtime_subsystems/3). Kept when the analysis is.
+      chunks_read_files? =
+        chunks_read_files?(cache.chunks, chunk_reach, %{
+          call_graph: call_graph,
+          gate_held_types: gate_held_types,
+          mfas_by_signature: chunk_mfas_by_signature,
+          own_types: own_types
+        })
+
       # What the runtime's dynamic calls open for every page, taken while the runtime graph still
       # holds the runtime's MFAs (build_pages_graph/3 below takes them out), and kept when they are.
       runtime_dynamic_calls =
@@ -941,9 +951,9 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Compiler.list_js_import_modules(ir_plt, new_module_info_plt)
         |> MapSet.new()
 
-      # The optional runtime subsystems this build ships (see runtime_subsystems/1), rendered into
+      # The optional runtime subsystems this build ships (see runtime_subsystems/3), rendered into
       # the runtime entry file and kept with its bundle as one of its inputs.
-      subsystems = runtime_subsystems(entity_types)
+      subsystems = runtime_subsystems(call_graph, chunks_read_files?, entity_types)
 
       # The runtime bundle is kept like a page's: rebuilt when its inputs differ from the ones it
       # was built from, when a module it carries was edited or had its waiting functions or copies
@@ -1206,6 +1216,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         impl_types: impl_types,
         off_rules: off_rules,
         own_types: own_types,
+        reads_files?: chunks_read_files?,
         used_regex_properties: used_regex_properties
       }
 
@@ -1795,6 +1806,35 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   defp chunk_built_modules(nil), do: []
   defp chunk_built_modules(chunk_reach), do: chunk_reach.built_modules
+
+  # Whether a chunk with a port of the file module that waits for a promise is for a type the client can
+  # hold: one that client or server code names, one any page can hold, or one of the app's own.
+  # Most apps have a chunk for File.Stream, whose Enumerable implementation reads the file's info, and
+  # other types of Elixir can share it, so the rest of the types don't count. A value of one of those
+  # can still come from the server, when only a callback of a process or an implementation of a protocol
+  # builds it, and its code then gets the error of Interpreter.fileSystem() when it reads a file.
+  #
+  # The kept chunks are folded, so their signatures can have types that don't need all of the chunk's
+  # code. That's why the answer is kept with them.
+  defp chunks_read_files?(kept_chunks, nil, _context), do: kept_chunks.reads_files?
+
+  defp chunks_read_files?(_kept_chunks, _chunk_reach, context) do
+    file_mfas = CallGraph.waiting_ported_mfas()
+
+    types =
+      context.call_graph
+      |> CallGraph.reached_types()
+      |> MapSet.union(context.gate_held_types)
+      |> MapSet.union(context.own_types)
+
+    Enum.any?(context.mfas_by_signature, fn {signature, mfas} ->
+      Enum.any?(mfas, &(&1 in file_mfas)) and Enum.any?(signature, &(chunk_key_type(&1) in types))
+    end)
+  end
+
+  # The struct type a chunk key is for (see Hologram.Compiler.CallGraph.chunk_key).
+  defp chunk_key_type({_callback, type}), do: type
+  defp chunk_key_type(type), do: type
 
   # Every chunk's MFAs.
   defp chunk_mfas(chunk_mfas_by_signature) do
@@ -2768,6 +2808,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       modules: modules,
       off_rules: chunk_analysis.off_rules,
       own_types: chunk_analysis.own_types,
+      reads_files?: chunk_analysis.reads_files?,
       sizes: chunk_sizes,
       used_regex_properties: chunk_analysis.used_regex_properties
     })
@@ -3175,18 +3216,32 @@ defmodule Mix.Tasks.Compile.Hologram do
   # the sync handshake and the sync constants statement, and decides whether the build serves a
   # data model bundle (see Hologram.Compiler.data_model_bundle/3), the dev tools when live reload or
   # the client error overlay is on (see Hologram.Compiler.live_reload?/0 and
-  # Hologram.client_error_overlay?/0), since nothing calls them with both off, and the scheduler when
-  # pausable execution is on (see Hologram.pausable_execution?/0), a setting the bundle inputs carry,
-  # so that flipping it rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1).
-  defp runtime_subsystems(entity_types) do
+  # Hologram.client_error_overlay?/0), since nothing calls them with both off, the file system when
+  # client code reaches a port of the file module that waits for a promise and pausable execution is
+  # on, since such a port only raises with it off, and the scheduler when pausable execution is on
+  # (see Hologram.pausable_execution?/0), a setting the bundle inputs carry, so that flipping it
+  # rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1).
+  #
+  # The file system is app-wide, since a copy in each page's bundle would have its own working
+  # directory. The walk that grows the graph starts from every page, kept ones too, and from the
+  # runtime. It doesn't enter code only chunks hold, so the chunks are checked on their own (see
+  # chunks_read_files?/3).
+  defp runtime_subsystems(call_graph, chunks_read_files?, entity_types) do
     data_layer = if entity_types == [], do: [], else: [:data_layer]
 
     dev_tools =
       if Compiler.live_reload?() or Hologram.client_error_overlay?(), do: [:dev_tools], else: []
 
+    file_system =
+      if Hologram.pausable_execution?() and
+           (chunks_read_files? or
+              CallGraph.client_reaches_any?(call_graph, CallGraph.waiting_ported_mfas())),
+         do: [:file_system],
+         else: []
+
     scheduler = if Hologram.pausable_execution?(), do: [:scheduler], else: []
 
-    data_layer ++ dev_tools ++ scheduler
+    data_layer ++ dev_tools ++ file_system ++ scheduler
   end
 
   defp compiler_enabled? do

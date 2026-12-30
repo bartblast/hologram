@@ -1521,6 +1521,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
     |> Map.fetch!("sources")
   end
 
+  # Whether the runtime bundle has the file system's class, which must agree with what the runtime
+  # entry file was rendered with.
+  defp file_system_shipped? do
+    bundled? = Enum.any?(runtime_sources(), &String.ends_with?(&1, "/assets/js/file_system.mjs"))
+    assert bundled? == :file_system in cache_state().runtime.subsystems
+
+    bundled?
+  end
+
   # Compiles, and returns the entries of the bundles it built.
   defp run_recording_built(opts) do
     {record_built, recorded_built} = record_calls()
@@ -12188,6 +12197,136 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert IncrementalBuild.WaitingPage in built_entries
 
       assert list_changed_bundles(record, build_from_scratch(opts)) == []
+    end
+
+    @tag timeout: 600_000
+    test "bundle the file system into the runtime only while the client code of a page reads files",
+         %{opts: opts} do
+      on_exit(fn -> unload(IncrementalBuild.WaitingPage) end)
+
+      put_page = fn text_code ->
+        edit_incremental_source(
+          IncrementalBuild.WaitingPage,
+          waiting_page_source("WaitingPage", "page", text_code)
+        )
+      end
+
+      put_page.("params.path")
+      page_opts = put_incremental_pages(opts)
+
+      initial_record = build_from_scratch(page_opts)
+      refute file_system_shipped?()
+
+      put_page.("File.read(params.path)")
+      added_record = build_incrementally(page_opts)
+      assert file_system_shipped?()
+      assert added_record.bundles.runtime != initial_record.bundles.runtime
+
+      # The page is kept, in the same VM and in a new one.
+      edit_incremental_source(IncrementalBuild.Page1, page_source("Page1", "edited"))
+      kept_record = build_incrementally(page_opts)
+      assert kept_record.built == expected_built([{:page, IncrementalBuild.Page1}])
+      assert file_system_shipped?()
+
+      Cache.reset()
+      edit_incremental_source(IncrementalBuild.Page1, page_source("Page1", "edited again"))
+      restarted_record = build_incrementally(page_opts)
+      assert restarted_record.built == expected_built([{:page, IncrementalBuild.Page1}])
+      assert file_system_shipped?()
+
+      put_page.("params.path")
+      removed_record = build_incrementally(page_opts)
+      refute file_system_shipped?()
+      assert removed_record.bundles.runtime == initial_record.bundles.runtime
+    end
+
+    # Without pausable execution a port that waits for a promise only raises.
+    @tag timeout: 600_000
+    test "bundle no file system into the runtime when pausable execution is off", %{opts: opts} do
+      on_exit(fn ->
+        Application.delete_env(:hologram, :pausable_execution)
+        unload(IncrementalBuild.WaitingPage)
+      end)
+
+      Application.put_env(:hologram, :pausable_execution, false)
+
+      edit_incremental_source(
+        IncrementalBuild.WaitingPage,
+        waiting_page_source("WaitingPage", "page", "File.read(params.path)")
+      )
+
+      build_from_scratch(put_incremental_pages(opts))
+
+      assert CallGraph.client_reaches_any?(cache_state().call_graph, [{:file, :read_file, 2}])
+      refute file_system_shipped?()
+    end
+
+    # The chunk with File.Stream's implementation of Enumerable is in every build here, and only a page
+    # that names the type can bring a stream to the client.
+    @tag timeout: 600_000
+    test "bundle the file system into the runtime when a page's server code makes a file stream",
+         %{opts: opts} do
+      build_from_scratch(opts)
+
+      file_stream_mfas = cache_state().chunks.mfas_by_signature[MapSet.new([File.Stream])]
+      assert {:file, :read_file_info, 2} in file_stream_mfas
+      refute file_system_shipped?()
+
+      edit_incremental_source(
+        IncrementalBuild.Page1,
+        page_source("Page1", "page", """
+        def init(_params, component, _server) do
+          put_state(component, :lines, File.stream!("my_file"))
+        end
+        """)
+      )
+
+      build_incrementally(opts)
+
+      assert file_system_shipped?()
+    end
+
+    # No page names the struct, so only its chunk holds the implementation.
+    @tag timeout: 600_000
+    test "bundle the file system into the runtime when only the chunk of a struct of the app's own reads files",
+         %{opts: opts} do
+      own_opts = Keyword.put(opts, :own_apps, [@incremental_app])
+      restore_initial_build(opts)
+
+      edit_struct_impl(~s|File.read!("my_file")|)
+      build_incrementally(opts)
+      refute file_system_shipped?()
+
+      # The same struct as the app's own, on an unchanged graph.
+      build_incrementally(own_opts)
+      refute CallGraph.client_reaches_any?(cache_state().call_graph, [{:file, :read_file, 2}])
+      assert file_system_shipped?()
+
+      # The chunks are kept.
+      edit_incremental_source(IncrementalBuild.Page1, page_source("Page1", "edited"))
+      build_incrementally(own_opts)
+      assert file_system_shipped?()
+    end
+
+    @tag timeout: 600_000
+    test "bundle no file system into the runtime when only a page's server code reads files", %{
+      opts: opts
+    } do
+      restore_initial_build(opts)
+
+      edit_incremental_source(
+        IncrementalBuild.Page1,
+        page_source("Page1", "page", """
+        def init(_params, component, _server) do
+          put_state(component, :text, File.read!("my_file"))
+        end
+        """)
+      )
+
+      build_incrementally(opts)
+
+      assert {:file, :read_file, 2} in CallGraph.vertices(cache_state().call_graph)
+      refute file_system_shipped?()
     end
 
     # The page in the build doesn't name the schema, so only its chunk can hold the function.

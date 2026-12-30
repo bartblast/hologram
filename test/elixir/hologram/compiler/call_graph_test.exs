@@ -5462,6 +5462,32 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert calling_vertex(Module1) == Module1
   end
 
+  test "client_reaches_any?/2" do
+    modules = %{
+      ReachTest.Page =>
+        {%{page?: true, layout_module: ReachTest.Layout},
+         [
+           {:init, 3, [{:my_module, :server_fun, 0}]},
+           {:template, 0, [{:my_module, :client_fun, 0}]}
+         ]},
+      ReachTest.Layout => {%{component?: true}, [{:template, 0, []}]}
+    }
+
+    call_graph = start(module_info_plt: reach_module_info_plt(modules))
+    client_vertex = {:my_module, :client_fun, 0}
+    server_vertex = {:my_module, :server_fun, 0}
+
+    reach_build(call_graph, modules, [ReachTest.Page])
+    refute client_reaches_any?(call_graph, [client_vertex])
+
+    build_reach(call_graph, &reach_build(call_graph, modules, &1))
+
+    assert client_reaches_any?(call_graph, [client_vertex])
+    assert client_reaches_any?(call_graph, [server_vertex, client_vertex])
+    refute client_reaches_any?(call_graph, [server_vertex])
+    refute client_reaches_any?(call_graph, [])
+  end
+
   test "clone/1", %{full_call_graph: call_graph} do
     call_graph = %{
       call_graph
@@ -12728,6 +12754,32 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute Enum.any?(result, &is_atom/1)
     end
+  end
+
+  test "reached_types/1" do
+    modules = %{
+      ReachTest.Page =>
+        {%{page?: true, layout_module: ReachTest.Layout},
+         [
+           {:init, 3, [{ReachTest.ServerStruct, :__struct__, 0}]},
+           {:template, 0, [{ReachTest.ClientStruct, :__struct__, 0}]}
+         ]},
+      ReachTest.Layout => {%{component?: true}, [{:template, 0, []}]},
+      ReachTest.ClientStruct => {%{struct?: true}, [{:__struct__, 0, []}]},
+      ReachTest.OtherStruct => {%{struct?: true}, [{:__struct__, 0, []}]},
+      ReachTest.ServerStruct => {%{struct?: true}, [{:__struct__, 0, []}]}
+    }
+
+    call_graph = start(module_info_plt: reach_module_info_plt(modules))
+    reach_build(call_graph, modules, [ReachTest.Page, ReachTest.OtherStruct])
+    build_reach(call_graph, &reach_build(call_graph, modules, &1))
+
+    types = reached_types(call_graph)
+
+    assert Integer in types
+    assert ReachTest.ClientStruct in types
+    assert ReachTest.ServerStruct in types
+    refute ReachTest.OtherStruct in types
   end
 
   test "records_vertex/1" do
