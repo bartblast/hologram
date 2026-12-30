@@ -14,10 +14,13 @@ defmodule HologramFeatureTests.Components.JavaScriptInterop.StoredFunctionCompon
     <p>
       <button $click="call_stored_fun"> Call stored fun </button>
     </p>
+    <p>
+      Stored fun result: <strong id="stored_fun_result"><code>{inspect(@result)}</code></strong>
+    </p>
     """
   end
 
-  # Nothing here awaits, so this action can't wait for a stored function that does.
+  # Nothing here awaits, but the stored function can.
   def action(:call_stored_fun, _params, component) do
     put_state(component, :result, component.props.fun.())
   end

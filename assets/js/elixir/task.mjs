@@ -1,13 +1,12 @@
 "use strict";
 
-import {box} from "../js_interop.mjs";
-
-import ActionLock from "../action_lock.mjs";
-import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
 const Elixir_Task = {
+  // For code that can't pause, which can't wait for the task either, so it only raises. It takes nothing
+  // from the task, which can still be awaited elsewhere. Code that can pause enters the scheduler's block
+  // for await/1 instead, which waits for the promise of the task.
   // TODO: this is a minimal port for JS interop only, will be replaced
   // when the full Elixir process model is ported.
   "await/1": (taskStruct) => {
@@ -18,11 +17,7 @@ const Elixir_Task = {
       ]);
     }
 
-    const taskPromise = ERTS.takePromise(taskStruct);
-
-    // Awaiting a task is where an action stops running and another may run in full before this
-    // one comes back, holding the lock and its batch again (see ActionLock).
-    return ActionLock.suspend(taskPromise).then(box);
+    Interpreter.raiseCantWaitHereError("await a task with Task.await/1");
   },
 };
 

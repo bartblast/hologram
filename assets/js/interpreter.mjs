@@ -1583,6 +1583,22 @@ export default class Interpreter {
     return globalThis[Interpreter.moduleJsName(alias)];
   }
 
+  // Returns the function callNamedFunction() would call, raising as it does when there is none. The name
+  // is a string and the args are a JS array.
+  static namedFunction(module, functionNameStr, args, context) {
+    const functionArityStr = `${functionNameStr}/${args.length}`;
+
+    const moduleProxy = Interpreter.#namedFunctionModuleProxy(
+      module,
+      functionNameStr,
+      args,
+      functionArityStr,
+      context,
+    );
+
+    return moduleProxy[functionArityStr];
+  }
+
   // Returns the entry defineNativeRecord() registered for the given module and record name (atom
   // texts), or undefined when there is none.
   static nativeRecordEntry(module, name) {
@@ -1769,6 +1785,16 @@ export default class Interpreter {
     );
   }
 
+  // Raises where code that waits runs but can't wait, like in a template. The action is what it can't do
+  // there. Unlike raiseCantWaitError(), it's raised where the wait is, so there's no promise to give up.
+  static raiseCantWaitHereError(action) {
+    Interpreter.raiseMisuseError(
+      `can't ${action} here, because it was called from code that can't wait. ` +
+        "Code can't wait in a template, init/2, a derived field or a callback JavaScript calls. " +
+        "Do it in an action instead.",
+    );
+  }
+
   static raiseCaseClauseError(term) {
     Interpreter.#raiseFieldBearingError("CaseClauseError", [
       [Type.atom("term"), term],
@@ -1868,7 +1894,7 @@ export default class Interpreter {
   // call's args in the raising frame), or the bare arity when the server-side
   // args are not representable on the client. It stands in place of the port
   // function's own dispatch frame, which also lets it carry a different
-  // identity (e.g. :lists.foldr/3 reporting :lists.foldr_1/3). A capitalized module
+  // identity (e.g. :lists.sort/1 reporting :lists.split_1/5). A capitalized module
   // names an Elixir module and becomes an alias, like in CallStack.boxFrame().
   // The error report gets the args and the attempted clauses back from
   // FunctionClauseError.blame/2, which reads the args from the raising frame

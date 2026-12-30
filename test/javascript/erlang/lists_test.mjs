@@ -3,24 +3,15 @@
 import {
   assert,
   assertBoxedError,
-  assertBoxedErrorAsync,
   assertBoxedFalse,
   assertBoxedTrue,
-  assertCallbackCantWaitError,
-  asyncFunFixture,
-  clauseFunFixture,
-  waitingFunFixture,
   buildArgumentErrorMsg,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMultiArgumentErrorMsg,
-  callsInOrder,
-  catchAsync,
-  contextFixture,
   DEEP_NESTING,
   deepCharDataFixture,
   defineRuntimeGlobals,
-  syncFunFixture,
 } from "../support/helpers.mjs";
 
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
@@ -64,8 +55,6 @@ const properList = Type.list([
   Type.integer(3),
 ]);
 
-const list2 = Type.list([Type.integer(1), Type.integer(2)]);
-
 const tupleX = Type.tuple([atomX]);
 
 // IMPORTANT!
@@ -82,8 +71,6 @@ function errorFrame(module, functionName, args, errorInfo = null) {
     errorInfo,
   };
 }
-
-const funArity1 = syncFunFixture(["x"], (context) => context.vars.x);
 
 const ertsErrorInfo = () =>
   Type.map([[Type.atom("module"), Type.atom("erl_erts_errors")]]);
@@ -487,305 +474,6 @@ describe("Erlang_Lists", () => {
           "do_flatten",
           Type.list([integer2, Type.list([integer3])]),
         ),
-      ]);
-    });
-  });
-
-  describe("foldr/3", () => {
-    const foldr = Erlang_Lists["foldr/3"];
-
-    const fun = clauseFunFixture(
-      2,
-      [
-        {
-          params: (_context) => [
-            Type.variablePattern("elem"),
-            Type.variablePattern("acc"),
-          ],
-          guards: [],
-          body: (context) => {
-            return Type.list([
-              context.vars.elem,
-              ...Type.listToArray(context.vars.acc),
-            ]);
-          },
-        },
-      ],
-      contextFixture(),
-    );
-
-    const acc = Type.list();
-
-    it("reduces empty list", () => {
-      const result = foldr(fun, acc, emptyList);
-
-      assert.deepStrictEqual(result, emptyList);
-    });
-
-    it("reduces non-empty list", () => {
-      const list = Type.list([
-        Type.integer(1),
-        Type.integer(2),
-        Type.integer(3),
-      ]);
-
-      const result = foldr(fun, acc, list);
-
-      const expected = Type.list([
-        Type.integer(1),
-        Type.integer(2),
-        Type.integer(3),
-      ]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("raises FunctionClauseError if the first argument is not an anonymous function", () => {
-      const expectedMessage = buildFunctionClauseErrorMsg(":lists.foldr/3", [
-        Type.atom("abc"),
-        acc,
-        emptyList,
-      ]);
-
-      assertBoxedError(
-        () => foldr(Type.atom("abc"), acc, emptyList),
-        "FunctionClauseError",
-        expectedMessage,
-      );
-    });
-
-    it("raises FunctionClauseError if the first argument is an anonymous function with arity different than 2", () => {
-      const fun = clauseFunFixture(
-        1,
-        [
-          {
-            params: (_context) => [Type.variablePattern("x")],
-            guards: [],
-            body: (context) => {
-              return context.vars.x;
-            },
-          },
-        ],
-        contextFixture(),
-      );
-
-      const expectedMessage = buildFunctionClauseErrorMsg(":lists.foldr/3", [
-        fun,
-        acc,
-        emptyList,
-      ]);
-
-      assertBoxedError(
-        () => foldr(fun, acc, emptyList),
-        "FunctionClauseError",
-        expectedMessage,
-      );
-    });
-
-    it("raises FunctionClauseError if the third argument is not a list", () => {
-      assertBoxedError(
-        () => foldr(fun, acc, Type.atom("abc")),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg(":lists.foldr_1/3", [
-          fun,
-          acc,
-          Type.atom("abc"),
-        ]),
-      );
-    });
-
-    it("raises FunctionClauseError if the third argument is an improper list", () => {
-      const improperList = Type.improperList([
-        Type.integer(1),
-        Type.integer(2),
-        Type.integer(3),
-      ]);
-
-      assertBoxedError(
-        () => foldr(fun, acc, improperList),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg(":lists.foldr_1/3", [
-          fun,
-          acc,
-          Type.integer(3),
-        ]),
-      );
-    });
-
-    it("error frame carries args", () => {
-      let caught;
-
-      try {
-        foldr(atomAbc, acc, emptyList);
-      } catch (e) {
-        caught = e;
-      }
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        errorFrame("lists", "foldr", Type.list([atomAbc, acc, emptyList])),
-      ]);
-    });
-
-    it("error frame carries the improper tail in args", () => {
-      let caught;
-
-      try {
-        foldr(fun, acc, Type.improperList([integer1, integer2, integer3]));
-      } catch (e) {
-        caught = e;
-      }
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        errorFrame("lists", "foldr_1", Type.list([fun, acc, integer3])),
-      ]);
-    });
-
-    // Client-only, with no Elixir consistency twin - nothing on the server waits.
-    it("raises when the fun waits", () => {
-      const fun = waitingFunFixture(["elem", "acc"], (_context) =>
-        Type.integer(0),
-      );
-
-      assertCallbackCantWaitError(() =>
-        Erlang_Lists["foldr/3"](
-          fun,
-          Type.integer(0),
-          Type.list([Type.integer(1)]),
-        ),
-      );
-    });
-  });
-
-  // The server has no async version, so these have no Elixir consistency
-  // tests: the sync version's tests cover the behavior the two share.
-  describe("foldr@async/3", () => {
-    const foldr = Erlang_Lists["foldr@async/3"];
-    const calls = [];
-    const acc = Type.list();
-
-    const prepend = (context) =>
-      Type.list([context.vars.elem, ...Type.listToArray(context.vars.acc)]);
-
-    const fun = syncFunFixture(["elem", "acc"], prepend);
-    const asyncFun = asyncFunFixture(["elem", "acc"], prepend, calls);
-
-    beforeEach(() => {
-      calls.length = 0;
-    });
-
-    it("reduces empty list", async () => {
-      assert.deepStrictEqual(await foldr(asyncFun, acc, emptyList), acc);
-    });
-
-    it("reduces non-empty list with a callback that returns a value", async () => {
-      assert.deepStrictEqual(await foldr(fun, acc, list2), list2);
-    });
-
-    it("waits for each callback that returns a promise, from the last element", async () => {
-      assert.deepStrictEqual(
-        await foldr(asyncFun, acc, properList),
-        properList,
-      );
-
-      assert.deepStrictEqual(
-        calls,
-        callsInOrder([integer3, integer2, integer1]),
-      );
-    });
-
-    // OTP's version recurses to the end of the list before it calls the fun, so
-    // compiled as waiting code it would run out of the JS stack here.
-    it("waits for the callbacks on a list of 50,000 items", async () => {
-      const items = Array.from({length: 50_000}, (_item, index) =>
-        Type.integer(index),
-      );
-
-      const lastSeenFun = clauseFunFixture(
-        2,
-        [
-          {
-            params: (_context) => [
-              Type.variablePattern("elem"),
-              Type.variablePattern("acc"),
-            ],
-            guards: [],
-            body: async (context) => {
-              await null;
-              return context.vars.elem;
-            },
-          },
-        ],
-        contextFixture(),
-      );
-
-      const result = await foldr(lastSeenFun, acc, Type.list(items));
-
-      assert.deepStrictEqual(result, integer0);
-    });
-
-    it("raises FunctionClauseError if the first argument is not an anonymous function", async () => {
-      await assertBoxedErrorAsync(
-        () => foldr(atomAbc, acc, properList),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg(":lists.foldr/3", [
-          atomAbc,
-          acc,
-          properList,
-        ]),
-      );
-    });
-
-    it("raises FunctionClauseError if the first argument is an anonymous function with arity different than 2", async () => {
-      await assertBoxedErrorAsync(
-        () => foldr(funArity1, acc, properList),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg(":lists.foldr/3", [
-          funArity1,
-          acc,
-          properList,
-        ]),
-      );
-    });
-
-    it("raises FunctionClauseError if the third argument is not a list", async () => {
-      await assertBoxedErrorAsync(
-        () => foldr(asyncFun, acc, atomAbc),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg(":lists.foldr_1/3", [
-          asyncFun,
-          acc,
-          atomAbc,
-        ]),
-      );
-    });
-
-    it("raises FunctionClauseError without calling the callback if the third argument is an improper list", async () => {
-      await assertBoxedErrorAsync(
-        () => foldr(asyncFun, acc, improperList),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg(":lists.foldr_1/3", [
-          asyncFun,
-          acc,
-          integer3,
-        ]),
-      );
-
-      assert.deepStrictEqual(calls, []);
-    });
-
-    it("error frame carries args", async () => {
-      const caught = await catchAsync(() => foldr(atomAbc, acc, properList));
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        errorFrame("lists", "foldr", Type.list([atomAbc, acc, properList])),
-      ]);
-    });
-
-    it("error frame carries the initial accumulator and the improper tail in args", async () => {
-      const caught = await catchAsync(() => foldr(asyncFun, acc, improperList));
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        errorFrame("lists", "foldr_1", Type.list([asyncFun, acc, integer3])),
       ]);
     });
   });

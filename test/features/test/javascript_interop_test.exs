@@ -285,38 +285,26 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
     end
 
     feature "callback that awaits passed to code that can't wait", %{session: session} do
-      expected_msg =
-        "the anonymous function in HologramFeatureTests.JavaScriptInterop.AsyncPage.action/3 awaits a task with Task.await/1, but it was called from IO.warn_once/3, which can't wait for it. " <>
-          can_not_wait_hint()
-
-      assert_client_error session, MisuseError, expected_msg, fn ->
+      assert_client_error session, MisuseError, can_not_wait_message(), fn ->
         session
         |> visit(AsyncPage)
         |> click(button("Callback IO.warn_once"))
       end
     end
 
-    feature "stored function that awaits called from an action that can't wait",
-            %{session: session} do
-      expected_msg =
-        "the anonymous function in HologramFeatureTests.JavaScriptInterop.AsyncPage.action/3 awaits a task with Task.await/1, but it was called from code that can't wait for it. " <>
-          can_not_wait_hint()
-
-      assert_client_error session, MisuseError, expected_msg, fn ->
-        session
-        |> visit(AsyncPage)
-        |> click(button("Store waiting fun"))
-        |> click(button("Call stored fun"))
-      end
+    feature "stored function that awaits", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Store waiting fun"))
+      |> click(button("Call stored fun"))
+      |> assert_text(css("#stored_fun_result"), "42")
     end
 
     feature "template that awaits", %{session: session} do
-      expected_msg =
-        "the template of HologramFeatureTests.JavaScriptInterop.AsyncTemplatePage awaits a task with Task.await/1, but a template can't wait for it. " <>
-          can_not_wait_hint()
-
-      assert_client_error session, MisuseError, expected_msg, fn ->
-        visit(session, AsyncTemplatePage)
+      assert_client_error session, MisuseError, can_not_wait_message(), fn ->
+        session
+        |> visit(AsyncTemplatePage)
+        |> click(button("Show sum"))
       end
     end
   end
@@ -707,8 +695,8 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
     end
   end
 
-  defp can_not_wait_hint do
-    "Code can't wait in a template, init/2, a derived field, a callback JavaScript calls or a function called in a way the compiler can't follow, like apply/3 or a function capture passed around. Await the task in an action instead, or use a for comprehension in place of the callback."
+  defp can_not_wait_message do
+    "can't await a task with Task.await/1 here, because it was called from code that can't wait. Code can't wait in a template, init/2, a derived field or a callback JavaScript calls. Do it in an action instead."
   end
 
   # Collects twice, in scripts of their own: a WeakRef target stays alive until the script that

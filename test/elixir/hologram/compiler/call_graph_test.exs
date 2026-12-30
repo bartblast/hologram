@@ -5815,7 +5815,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph =
         start()
         |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, {:lists, :foldr, 3})
+        |> add_edge({MyModule, :helper, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
         |> add_non_discoverable_edges()
 
       assert list_async_copy_mfas(call_graph, async_mfas) == MapSet.new([{MyModule, :helper, 1}])
@@ -5828,13 +5828,13 @@ defmodule Hologram.Compiler.CallGraphTest do
         start()
         |> add_edge({MyModule, :action, 3}, {MyModule, :plain_port_caller, 1})
         |> add_edge({MyModule, :plain_port_caller, 1}, {:my_erlang_module, :fun, 1})
-        |> add_edge({:my_erlang_module, :fun, 1}, {:lists, :foldr, 3})
-        |> add_edge({MyModule, :action, 3}, {MyModule, :foldr_caller, 1})
-        |> add_edge({MyModule, :foldr_caller, 1}, {:lists, :foldr, 3})
+        |> add_edge({:my_erlang_module, :fun, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :async_port_caller, 1})
+        |> add_edge({MyModule, :async_port_caller, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
         |> add_non_discoverable_edges()
 
       assert list_async_copy_mfas(call_graph, async_mfas) ==
-               MapSet.new([{MyModule, :foldr_caller, 1}])
+               MapSet.new([{MyModule, :async_port_caller, 1}])
     end
 
     test "lists a compiled Erlang function that calls an async ported Erlang function" do
@@ -5846,7 +5846,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         [erlang_info_plt: erlang_info_plt]
         |> start()
         |> add_edge({MyModule, :action, 3}, {:my_erlang_module, :fun, 1})
-        |> add_edge({:my_erlang_module, :fun, 1}, {:lists, :foldr, 3})
+        |> add_edge({:my_erlang_module, :fun, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
         |> add_non_discoverable_edges()
         |> list_async_copy_mfas(async_mfas)
 
@@ -5899,7 +5899,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       result =
         start()
-        |> add_edge({MyModule, :action, 3}, {:lists, :foldr, 3})
+        |> add_edge({MyModule, :action, 3}, {:elixir_erl_pass, :no_parens_remote, 2})
         |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
         |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
         |> add_non_discoverable_edges()
@@ -6222,7 +6222,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> add_edge({MyModule, :helper, 1}, {MyProtocol, :fun, 1})
         |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Atom, :fun, 1})
         |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Integer, :fun, 1})
-        |> add_edge({MyProtocol.Atom, :fun, 1}, {:lists, :foldr, 3})
+        |> add_edge({MyProtocol.Atom, :fun, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
         |> add_non_discoverable_edges()
         |> list_async_copy_mfas(async_mfas)
 
@@ -9679,6 +9679,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       # at run time reaches the scheduler only when its port is there. file:format_error/1 ships
       # file:_join_line/2, which it calls.
       called_for_blocks = [
+        {"erts/scheduler.mjs", "elixir_erl_pass.no_parens_remote/2"},
         {"erts/scheduler.mjs", "erlang.apply/2"},
         {"erts/scheduler.mjs", "erlang.hibernate/3"},
         {"erts/scheduler.mjs", "erlang.yield/0"},
@@ -10597,8 +10598,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     result = async_ported_erlang_mfas()
 
     assert {:erlang, :apply, 2} in result
-    assert {:lists, :foldr, 3} in result
-    refute {:lists, :map, 2} in result
+    assert {:elixir_erl_pass, :no_parens_remote, 2} in result
+    refute {:lists, :foldr, 3} in result
     refute {:file, :format_error, 1} in result
   end
 

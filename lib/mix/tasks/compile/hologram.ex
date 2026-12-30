@@ -721,15 +721,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       query_shapes =
         list_query_shapes(cache.data_layer, new_module_info_plt, ir_plt, module_digests_diff)
 
-      # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
-      async_mfas = list_async_mfas(cache.encoding_inputs, call_graph, graph_unchanged?)
-
-      # The functions that get a waiting copy, listed on the same graph. The copy MFAs are a forward
-      # walk, so an edit can add or remove copies in modules that don't reach the edited ones: the
-      # bundles that hold those modules are rebuilt, as if they were edited (see
-      # copy_changed_modules/2).
-      async_copy_mfas =
-        list_async_copy_mfas(cache.encoding_inputs, call_graph, async_mfas, graph_unchanged?)
+      # Code that waits runs in the scheduler's blocks, so no function is compiled as an async one and
+      # none gets a waiting copy.
+      # Made with Enum.into/2, because Dialyzer reports the MapSet calls on a set it knows is empty.
+      # TODO: in #2996, remove the two sets, with all that reads them.
+      async_mfas = Enum.into([], MapSet.new())
+      async_copy_mfas = Enum.into([], MapSet.new())
 
       mfa_sets = %{
         async_mfas: async_mfas,
@@ -746,8 +743,9 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # The modules whose JavaScript can differ from what the kept bundles hold, which the bundle
       # keep checks below read. The edit's reach stops at protocol functions, so it misses the
-      # functions that start or stop waiting for a task through a protocol, and the waiting code
-      # that calls them (see async_changed_modules/3).
+      # functions that enter or leave the async set through a protocol, and the ones that call them
+      # (see async_changed_modules/3). The set is empty, so that happens only in the first build after
+      # one that had functions in it.
       bundle_reaching_modules =
         reaching_modules
         |> MapSet.union(async_changed_modules)
@@ -3230,36 +3228,14 @@ defmodule Mix.Tasks.Compile.Hologram do
     Enum.any?(@ls_build_dirs, fn dir -> dir in path_components end)
   end
 
-  # The copy MFAs are a walk of the graph from the async MFAs, kept and listed like them.
-  defp list_async_copy_mfas(
-         %{async_copy_mfas: async_copy_mfas},
-         _call_graph,
-         _async_mfas,
-         true
-       ),
-       do: async_copy_mfas
-
-  defp list_async_copy_mfas(_kept_inputs, call_graph, async_mfas, _graph_unchanged?) do
-    CallGraph.list_async_copy_mfas(call_graph, async_mfas)
-  end
-
-  # The async MFAs are a walk of the graph, so a compile that left the graph as it was finds the ones
-  # the last finished compile kept with its encoding inputs. The first compile in a VM has none kept.
-  defp list_async_mfas(%{async_mfas: async_mfas}, _call_graph, true), do: async_mfas
-
-  defp list_async_mfas(_kept_inputs, call_graph, _graph_unchanged?) do
-    CallGraph.list_async_mfas(call_graph)
-  end
-
   # A function can enter or leave the set with no edit of its module, when an edit of a function it
-  # calls, directly or not, changes whether that one can pause or waits for a task. When no protocol
-  # call is between them, its own module and its callers' reach that edit too, so their bundles are
-  # rebuilt with the ones the edit reaches (see CallGraph.list_modules_reaching/2). That walk stops
-  # at protocol functions, but a protocol's dispatcher always counts as able to pause, also one with
-  # its only implementation hard-coded (see Hologram.Compiler.Bytecode.PauseTargets), so through a
-  # protocol the set changes only as functions start or stop waiting for a task, and the bundles
-  # with those are rebuilt too (see async_changed_modules/3). Turning the setting on or off rebuilds
-  # every bundle (see Hologram.Compiler.build_bundle_inputs/1).
+  # calls, directly or not, changes whether that one can pause. When no protocol call is between them,
+  # its own module and its callers' reach that edit too, so their bundles are rebuilt with the ones the
+  # edit reaches (see CallGraph.list_modules_reaching/2). That walk stops at protocol functions, but a
+  # protocol's dispatcher always counts as able to pause, also one with its only implementation
+  # hard-coded (see Hologram.Compiler.Bytecode.PauseTargets), so the set never changes through a
+  # protocol. Turning the setting on or off rebuilds every bundle (see
+  # Hologram.Compiler.build_bundle_inputs/1).
   defp list_pausable_mfas(erlang_info_plt, async_mfas) do
     if Hologram.pausable_execution?(),
       do: PausableFunctions.list(erlang_info_plt, async_mfas),

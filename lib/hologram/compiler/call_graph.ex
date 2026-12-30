@@ -932,11 +932,7 @@ defmodule Hologram.Compiler.CallGraph do
     # Stays a port for the bundle size.
     {:elixir_erl_pass, :no_parens_remote, 2},
     # Stays a port because pausable code doesn't go through it.
-    {:erlang, :apply, 2},
-    # TODO: in #2996, compile foldr/3 instead of using this port, once waiting code doesn't run on
-    # the JS stack. OTP's version recurses to the end of the list before it calls the fun, so its
-    # waiting copy would overflow the stack on a long list.
-    {:lists, :foldr, 3}
+    {:erlang, :apply, 2}
   ]
 
   # Ported Erlang functions that call callbacks, so a function that calls one can pause: a callback can

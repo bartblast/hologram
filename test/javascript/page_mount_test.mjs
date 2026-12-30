@@ -27,7 +27,6 @@ import {
   serializedNoParams,
 } from "./support/page_payloads.mjs";
 
-import ActionLock from "../../assets/js/action_lock.mjs";
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
@@ -3089,7 +3088,7 @@ describe("PageMount", () => {
           settling.reject = reject;
         });
 
-        bodies.awaiting_action = () => ActionLock.suspend(promise);
+        bodies.awaiting_action = () => promise;
 
         ActionQueue.enqueue(
           actionNamed("awaiting_action"),
@@ -3302,36 +3301,6 @@ describe("PageMount", () => {
           logStub.restore();
           nowStub.restore();
         }
-      });
-
-      // The other action pauses without stopping at Task.await/1, so it keeps the lock.
-      it("land their result only once no other action holds the lock", async () => {
-        const historyId = await mountPage("PageA");
-        const action = await startAwaiting();
-        await mountPage("PageB");
-        await action.resolve(resultWith("late"));
-
-        let endOther;
-
-        bodies.other_action = () =>
-          new Promise((resolve) => (endOther = resolve));
-
-        ActionScheduler.enqueue(actionNamed("other_action"));
-
-        await goToAndRender(historyId);
-        assert.isTrue(PageEpochs.isSettled());
-        assert.isFalse(PageMount.isMounting);
-        assert.isTrue(ActionLock.isHeld());
-
-        ActionRunner.run();
-        assert.notDeepEqual(pageState(), stateWith("late"));
-
-        endOther(resultWith("other"));
-        await clock.tickAsync(0);
-
-        assert.isFalse(ActionLock.isHeld());
-        assert.deepStrictEqual(pageState(), stateWith("late"));
-        sinon.assert.notCalled(warnStub);
       });
 
       it("land their result on their own page when they settle while a restore waits for its chunks", async () => {

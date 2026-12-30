@@ -668,8 +668,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
                pausable: :all
              ) == [
                {:ok, [1]},
-               {:crash,
-                "HologramInterpreterError: a function JS code calls can't wait for a message"}
+               {:error, :error,
+                %Hologram.MisuseError{
+                  message:
+                    "can't wait for a message here, because it was called from code that can't wait. " <>
+                      "Code can't wait in a template, init/2, a derived field or a callback JavaScript calls. " <>
+                      "Do it in an action instead."
+                }}
              ]
     end
   end

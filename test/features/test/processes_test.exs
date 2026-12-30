@@ -43,9 +43,7 @@ defmodule HologramFeatureTests.ProcessesTest do
     session
     |> visit(ProcessesPage)
     |> click(button("Use dictionary"))
-    |> await_result({nil, :from_process})
-    |> click(button("Read own dictionary"))
-    |> assert_text(css("#result"), "{:own, :from_action}")
+    |> assert_text(css("#result"), "{nil, :from_process, :from_action}")
   end
 
   feature "a waiting process gets the DOWN message of a monitor", %{session: session} do
@@ -72,12 +70,11 @@ defmodule HologramFeatureTests.ProcessesTest do
     |> await_printed_text("processes_page_results processes_page_results set   0 ")
   end
 
-  feature "an action can't wait for a message", %{session: session} do
-    session = visit(session, ProcessesPage)
-
-    assert_js_error(session, "the root process can't wait for a message", fn ->
-      click(session, button("Receive in action"))
-    end)
+  feature "an action waits for a message", %{session: session} do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Receive in action"))
+    |> assert_text(css("#result"), "{:received, 123}")
   end
 
   feature "a process can't write to the database", %{session: session} do

@@ -22,12 +22,9 @@ Benchee.run(
     call_graph = Compiler.build_bundle_call_graph!(ir_plt, Reflection.list_pages())
     module_info_plt = CallGraph.module_info_plt(call_graph)
 
-    # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
-    async_mfas = CallGraph.list_async_mfas(call_graph)
-
     mfa_sets = %{
-      async_mfas: async_mfas,
-      copy_mfas: CallGraph.list_async_copy_mfas(call_graph, async_mfas),
+      async_mfas: MapSet.new(),
+      copy_mfas: MapSet.new(),
       pausable_mfas: MapSet.new(),
       server_only_mfas: CallGraph.server_only_mfas(call_graph)
     }

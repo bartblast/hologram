@@ -15,7 +15,6 @@ defmodule HologramFeatureTests.SpawnedFunctionTest do
     session
     |> visit(SpawnedFunctionPage)
     |> click(button("Start"))
-    |> click(button("Read result"))
     |> assert_text(css("#result"), "[{:work, 1, 2}]")
   end
 end

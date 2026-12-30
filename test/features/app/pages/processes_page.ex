@@ -6,7 +6,8 @@ defmodule HologramFeatureTests.ProcessesPage do
   alias HologramFeatureTests.Components.ActionWrites.Todos
   alias HologramFeatureTests.Entities.Todo
 
-  # The spawned processes leave their results here, and a later action reads them.
+  # The spawned processes leave their results here, and a later action reads them. A process of its own
+  # owns the table, since each action is a process and the tables it makes go when it ends.
   @table :processes_page_results
 
   route "/processes"
@@ -31,7 +32,6 @@ defmodule HologramFeatureTests.ProcessesPage do
       <button $click="list_tables"> List tables </button>
       <button $click="monitor_process"> Monitor process </button>
       <button $click="puts_to_process"> Puts to process </button>
-      <button $click="read_own_dictionary"> Read own dictionary </button>
       <button $click="read_result"> Read result </button>
       <button $click="receive_in_action"> Receive in action </button>
       <button $click="receive_with_timeout"> Receive with timeout </button>
@@ -122,18 +122,17 @@ defmodule HologramFeatureTests.ProcessesPage do
     component
   end
 
-  def action(:read_own_dictionary, _params, component) do
-    put_state(component, :result, {:own, Process.get(:my_key)})
-  end
-
   def action(:read_result, _params, component) do
     put_state(component, :result, :ets.lookup(@table, :result))
   end
 
-  # No message ever comes, so the receive has to wait, which an action can't do.
+  # The process runs only once the action waits, so the message isn't there yet when it gets to receive.
   def action(:receive_in_action, _params, component) do
+    owner = self()
+    spawn(fn -> send(owner, {:my_message, 123}) end)
+
     receive do
-      :my_message -> put_state(component, :result, :received)
+      {:my_message, value} -> put_state(component, :result, {:received, value})
     end
   end
 
@@ -169,15 +168,18 @@ defmodule HologramFeatureTests.ProcessesPage do
   end
 
   def action(:use_dictionary, _params, component) do
+    owner = self()
     Process.put(:my_key, :from_action)
 
-    run_in_process(fn ->
+    spawn(fn ->
       previous_value = Process.put(:my_key, :from_process)
-
-      {previous_value, Process.get(:my_key)}
+      send(owner, {:in_process, previous_value, Process.get(:my_key)})
     end)
 
-    component
+    receive do
+      {:in_process, previous_value, value} ->
+        put_state(component, :result, {previous_value, value, Process.get(:my_key)})
+    end
   end
 
   defp ask(pid, request) do
@@ -205,9 +207,20 @@ defmodule HologramFeatureTests.ProcessesPage do
     end
   end
 
-  # The action owns the table, so it outlives the process.
-  defp run_in_process(fun) do
+  defp own_table(creator) do
     :ets.new(@table, [:named_table, :public])
+    send(creator, :table_created)
+
+    Process.sleep(:infinity)
+  end
+
+  defp run_in_process(fun) do
+    creator = self()
+    spawn(fn -> own_table(creator) end)
+
+    receive do
+      :table_created -> :ok
+    end
 
     spawn(fn -> :ets.insert(@table, {:result, fun.()}) end)
   end

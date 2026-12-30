@@ -163,10 +163,7 @@ defmodule Hologram.Framework do
 
   @stdlib_status_opts [
     in_progress_erlang_funs: [],
-    overrides: %{
-      # TODO: in #2995, remove this override. Until then a receive that has to wait raises in an action.
-      {Kernel.SpecialForms, :receive, 1} => {:todo, 0}
-    }
+    overrides: %{}
   ]
 
   @doc """
@@ -760,7 +757,7 @@ defmodule Hologram.Framework do
       iex> stdlib_status_opts()
       [
         in_progress_erlang_funs: [],
-        overrides: %{{Kernel.SpecialForms, :receive, 1} => {:todo, 0}}
+        overrides: %{}
       ]
   """
   @spec stdlib_status_opts :: keyword()

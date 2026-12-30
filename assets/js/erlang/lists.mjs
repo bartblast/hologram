@@ -8,16 +8,10 @@ import Type from "../type.mjs";
 // If the given ported Erlang function calls other Erlang functions, then list such dependencies in the "Deps" comment (see :erlang./=/2 for an example).
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
-// A ported function that calls callbacks may have an async version, keyed "<fun>@async/<arity>" between
-// "// Start async <fun>/<arity>" and "// End async <fun>/<arity>" markers (see :lists.foldr/3 for an example).
-// It awaits each callback, so a callback that awaits a task is waited for, and otherwise mirrors the port's checks and raises.
-// It calls nothing the port doesn't, so it has no "Deps" comment. List it in Hologram.Compiler.CallGraph.async_ported_erlang_mfas/0.
-
 // OTP writes most of the functions ported here in Erlang, all but the C functions keyfind/3, keymember/3, keysearch/3,
 // member/2 and reverse/2. The ones that call callbacks are compiled from bytecode, since a callback a port calls can't
 // pause. The other ports stay for these reasons:
 // - sort/1: the browser's array sort is faster than the compiled version
-// - foldr/3: see the TODO above it
 // - flatten/1, flatten/2, keydelete/3, keyreplace/4, keysort/2 and keystore/4: they call no callbacks, so they work as
 //   ports too
 // TODO: in #2602, compile flatten/1, flatten/2, keydelete/3, keyreplace/4, keysort/2 and keystore/4 instead of using
@@ -99,83 +93,6 @@ const Erlang_Lists = {
   },
   // End flatten/2
   // Deps: [:lists._do_flatten/2]
-
-  // TODO: in #2996, compile foldr/3 instead of using this port, once waiting code doesn't run on the JS stack. OTP's
-  // version recurses to the end of the list before it calls the fun, so its waiting copy would overflow the stack on a
-  // long list. Until then a callback of it can't wait for a message in a spawned process.
-  // Start foldr/3
-  "foldr/3": (fun, initialAcc, list) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 2) {
-      Interpreter.raiseFunctionClauseError("lists", "foldr", 3, [
-        fun,
-        initialAcc,
-        list,
-      ]);
-    }
-
-    // The server recurses to the end of the list before folding, so a bad
-    // list fails with the initial accumulator and the offending term, and no
-    // fun application happens.
-    if (!Type.isList(list)) {
-      Interpreter.raiseFunctionClauseError("lists", "foldr_1", 3, [
-        fun,
-        initialAcc,
-        list,
-      ]);
-    }
-
-    if (!Type.isProperList(list)) {
-      Interpreter.raiseFunctionClauseError("lists", "foldr_1", 3, [
-        fun,
-        initialAcc,
-        Type.listToArray(list).at(-1),
-      ]);
-    }
-
-    return Type.listToArray(list).reduceRight(
-      (acc, elem) => Interpreter.callAnonymousFunctionSync(fun, [elem, acc]),
-      initialAcc,
-    );
-  },
-  // End foldr/3
-  // Deps: []
-
-  // Start async foldr/3
-  "foldr@async/3": async (fun, initialAcc, list) => {
-    if (!Type.isAnonymousFunction(fun) || fun.arity !== 2) {
-      Interpreter.raiseFunctionClauseError("lists", "foldr", 3, [
-        fun,
-        initialAcc,
-        list,
-      ]);
-    }
-
-    if (!Type.isList(list)) {
-      Interpreter.raiseFunctionClauseError("lists", "foldr_1", 3, [
-        fun,
-        initialAcc,
-        list,
-      ]);
-    }
-
-    if (!Type.isProperList(list)) {
-      Interpreter.raiseFunctionClauseError("lists", "foldr_1", 3, [
-        fun,
-        initialAcc,
-        Type.listToArray(list).at(-1),
-      ]);
-    }
-
-    const data = Type.listToArray(list);
-    let acc = initialAcc;
-
-    for (let i = data.length - 1; i >= 0; i--) {
-      acc = await Interpreter.asyncCallAnonymousFunction(fun, [data[i], acc]);
-    }
-
-    return acc;
-  },
-  // End async foldr/3
 
   // Start keydelete/3
   "keydelete/3": (key, index, tuples) => {

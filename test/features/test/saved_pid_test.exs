@@ -7,7 +7,7 @@ defmodule HologramFeatureTests.SavedPidTest do
   # A PID is saved only by the button, so Back shows it as saved only by restoring page 1 as it was
   # left.
 
-  feature "a PID in the state is still the current one after a client-side navigation and back",
+  feature "a PID in the state is still of a live process after a client-side navigation and back",
           %{
             session: session
           } do
@@ -22,11 +22,12 @@ defmodule HologramFeatureTests.SavedPidTest do
     |> assert_page(Page1)
     |> assert_text(css("#pid_saved"), "true")
     |> click(button("Compare PIDs"))
-    |> assert_text(css("#result"), ~s({true, "#PID<0.0.0>"}))
+    |> assert_text(css("#result"), "{true, false}")
   end
 
-  # The reload starts a new page load, whose root process has the same number as the saved PID.
-  feature "a PID in the state isn't the current one after a page load and back", %{
+  # The reload starts a new page load, which numbers its processes from the start, so the new process has
+  # the number of the saved PID.
+  feature "a PID in the state is of no live process after a page load and back", %{
     session: session
   } do
     session
@@ -44,6 +45,6 @@ defmodule HologramFeatureTests.SavedPidTest do
     |> assert_page(Page1)
     |> assert_text(css("#pid_saved"), "true")
     |> click(button("Compare PIDs"))
-    |> assert_text(css("#result"), ~s({false, "#PID<0.0.0>"}))
+    |> assert_text(css("#result"), "{false, true}")
   end
 end

@@ -18,7 +18,6 @@ defmodule HologramFeatureTests.CallGraph.SpawnedFunctionPage do
   def template do
     ~HOLO"""
     <p>
-      <button $click="read_result"> Read result </button>
       <button $click={:start, args: [1, 2]}> Start </button>
     </p>
     <p>
@@ -27,17 +26,21 @@ defmodule HologramFeatureTests.CallGraph.SpawnedFunctionPage do
     """
   end
 
-  def action(:read_result, _params, component) do
-    put_state(component, :result, :ets.tab2list(:spawned_function_results))
-  end
-
-  # The spawned process leaves its result in the table, which the action owns.
+  # The spawned process leaves its result in the table, which the action owns, so the action waits
+  # until the process ends.
   def action(:start, params, component) do
     :ets.new(:spawned_function_results, [:named_table, :public])
 
-    start(params.args)
+    ref =
+      params.args
+      |> start()
+      |> Process.monitor()
 
-    component
+    receive do
+      {:DOWN, ^ref, :process, _pid, _reason} -> :ok
+    end
+
+    put_state(component, :result, :ets.tab2list(:spawned_function_results))
   end
 
   # The args list equals the one the function got, so erlc passes on that one and builds no new list

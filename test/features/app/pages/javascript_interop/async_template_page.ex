@@ -14,15 +14,21 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncTemplatePage do
     put_state(component, :show_sum, false)
   end
 
-  # The server can't wait for the sum, so it renders the page without it. The template still
-  # calls a function that awaits, which makes it wait on the client whichever branch runs, so the
-  # client's first render raises.
+  # The server can't wait for the sum, so it renders the page without it. The render after the action
+  # gets to the function that awaits.
   def template do
     ~HOLO"""
+    <p>
+      <button $click="show_sum"> Show sum </button>
+    </p>
     {%if @show_sum}
       <p>Sum: {await_sum(1, 2)}</p>
     {/if}
     """
+  end
+
+  def action(:show_sum, _params, component) do
+    put_state(component, :show_sum, true)
   end
 
   defp await_sum(a, b) do

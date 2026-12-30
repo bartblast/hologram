@@ -458,7 +458,7 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     put_state(component, :result, result)
   end
 
-  # IO.warn_once/3 is ported by hand and calls the callback without waiting for it.
+  # IO.warn_once/3 is ported by hand, so the callback it calls can't wait.
   def action(:callback_warn_once, _params, component) do
     result = IO.warn_once(:my_key, fn -> "sum: #{await_sum(1, 2)}" end, 0)
 
