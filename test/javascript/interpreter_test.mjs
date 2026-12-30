@@ -20459,6 +20459,33 @@ describe("Interpreter", () => {
 
       assert.isDefined(globalThis.Elixir_Aaa_Bbb["my_fun/0"]);
     });
+
+    it("replaces a binding that already exists", () => {
+      Interpreter.registerJsBindings({"Aaa.Bbb": {my_alias: $1}});
+      Interpreter.registerJsBindings({"Aaa.Bbb": {my_alias: $2}});
+
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb.__jsBindings__,
+        new Map([["my_alias", $2]]),
+      );
+    });
+
+    it("adds only the new bindings when it keeps the existing ones", () => {
+      Interpreter.registerJsBindings({"Aaa.Bbb": {existing_alias: $1}});
+
+      Interpreter.registerJsBindings(
+        {"Aaa.Bbb": {existing_alias: $2, new_alias: $2}},
+        true,
+      );
+
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb.__jsBindings__,
+        new Map([
+          ["existing_alias", $1],
+          ["new_alias", $2],
+        ]),
+      );
+    });
   });
 
   describe("reraise()", () => {

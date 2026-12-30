@@ -983,7 +983,7 @@ defmodule Hologram.Compiler do
         error_mfas,
         ir_plt,
         mfa_sets,
-        Keyword.put(opts, :struct_fields?, false)
+        Keyword.merge(opts, keep_js_bindings?: true, struct_fields?: false)
       )
 
     """
@@ -8837,7 +8837,8 @@ defmodule Hologram.Compiler do
   # the JavaScript its modules bind (none for the modules whose bindings the runtime script
   # registers, the `runtime_js_binding_modules:` opt), and the definitions, each a block of its
   # own: the modules' stack trace metadata, the field names of the struct types (none with a false
-  # `struct_fields?:` opt), the JS bindings and the functions.
+  # `struct_fields?:` opt), the JS bindings (only the ones not registered yet with a true
+  # `keep_js_bindings?:` opt) and the functions.
   defp render_script_parts(mfas, ir_plt, mfa_sets, opts) do
     runtime_js_binding_modules = Keyword.get(opts, :runtime_js_binding_modules, MapSet.new())
 
@@ -8851,7 +8852,7 @@ defmodule Hologram.Compiler do
 
     js_bindings_registration_call =
       bindings
-      |> render_js_bindings_registration_call()
+      |> render_js_bindings_registration_call(Keyword.get(opts, :keep_js_bindings?, false))
       |> render_block()
 
     copy_mfas = Keyword.get(opts, :copy_mfas, mfa_sets.copy_mfas)
@@ -8988,9 +8989,12 @@ defmodule Hologram.Compiler do
     "ErrorCode.defineStubs({#{entries}});"
   end
 
-  defp render_js_bindings_registration_call(bindings) when bindings == %{}, do: ""
+  defp render_js_bindings_registration_call(bindings, keep_existing? \\ false)
 
-  defp render_js_bindings_registration_call(bindings) do
+  defp render_js_bindings_registration_call(bindings, _keep_existing?) when bindings == %{},
+    do: ""
+
+  defp render_js_bindings_registration_call(bindings, keep_existing?) do
     modules_arg =
       bindings
       |> Enum.sort()
@@ -9005,7 +9009,9 @@ defmodule Hologram.Compiler do
         "#{JsCode.encode_as_string(module_name)}: {#{entries}}"
       end)
 
-    ~s'Interpreter.registerJsBindings({#{modules_arg}});'
+    keep_existing_arg = if keep_existing?, do: ", true", else: ""
+
+    ~s'Interpreter.registerJsBindings({#{modules_arg}}#{keep_existing_arg});'
   end
 
   defp render_js_import_statements(imports) do

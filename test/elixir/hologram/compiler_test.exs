@@ -7513,6 +7513,12 @@ defmodule Hologram.CompilerTest do
       refute js =~ "pendingScripts"
     end
 
+    # A page can hold the same module, with a JavaScript module whose state is already in use.
+    test "keeps the JavaScript bindings that are already registered", %{render: render} do
+      assert render.([{Module18, :my_fun, 0}]) =~
+               ~s'Interpreter.registerJsBindings({"Hologram.Test.Fixtures.Compiler.Module18": {"alias_1a": $1}}, true);'
+    end
+
     test "leaves the field names of its structs to the runtime script", %{render: render} do
       refute render.([{Hologram.Component, :__struct__, 0}]) =~ "registerStructFields"
     end

@@ -2054,7 +2054,9 @@ export default class Interpreter {
     }
   }
 
-  static registerJsBindings(bindingsMap) {
+  // With keepsExisting, an alias that is already bound stays as it is: a script loaded later has its
+  // own copy of the JavaScript module, without the state of the one in use.
+  static registerJsBindings(bindingsMap, keepsExisting = false) {
     for (const [moduleExName, bindings] of Object.entries(bindingsMap)) {
       const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
       Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
@@ -2062,7 +2064,9 @@ export default class Interpreter {
       const jsBindings = globalThis[moduleJsName].__jsBindings__;
 
       for (const [alias, value] of Object.entries(bindings)) {
-        jsBindings.set(alias, value);
+        if (!keepsExisting || !jsBindings.has(alias)) {
+          jsBindings.set(alias, value);
+        }
       }
     }
   }
