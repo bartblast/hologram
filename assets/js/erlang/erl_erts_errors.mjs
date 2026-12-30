@@ -1558,6 +1558,15 @@ const Erlang_Erl_Erts_Errors = {
           : [];
       }
 
+      case "system_flag":
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        return isCause("badopt")
+          ? ["invalid system flag"]
+          : ["", "invalid value for this system flag"];
+
       case "system_info":
         return ["invalid system info item"];
 

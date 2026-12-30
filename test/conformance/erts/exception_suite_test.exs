@@ -9,11 +9,12 @@ defmodule Hologram.Conformance.ERTS.ExceptionSuiteTest do
         {"expects the suite's file name without its folder in a stack trace, and past that " <>
            "asks for its current location with process_info/2, which the client can't do yet " <>
            "(#2312)", [:line_numbers]},
-        {"sets the depth of the BEAM's stack traces with system_flag/2, which the client " <>
-           "doesn't have", [:backtrace_depth, :raise]},
-        {"wait for a message, which a case can't do until it runs in its own process (#2996)",
-         [:error_info, :pending_errors]}
-      ]
+        {"expects as many entries in a stack trace as the depth it sets, up to 8, but a case has " <>
+           "fewer callers on the page", [:backtrace_depth]},
+        {"asks for the BEAM's memory allocators, which the client doesn't have, and past that " <>
+           "starts another node, which the client can't do", [:error_info]}
+      ],
+      own_process: true
     )
   end
 end

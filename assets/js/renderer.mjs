@@ -2830,6 +2830,7 @@ export default class Renderer {
       );
 
       misuseError.stacktrace = error.stacktrace;
+      misuseError.maxTraceDepth = error.maxTraceDepth;
       misuseError.rederive();
 
       throw misuseError;

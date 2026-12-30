@@ -111,8 +111,9 @@ defmodule Hologram.Compiler.FixedOptions do
       ],
       modules: [:io, :io_lib, :io_lib_format]
     },
-    # Evaluating qlc:q/1,2 on a list comprehension in Erlang's abstract code compiles it, which needs
-    # Erlang's compiler. Of the Elixir code that is evaluated only a for over a bitstring gets there, and
+    # Evaluating qlc:q/1,2 on a list comprehension in Erlang's abstract code transforms it first, which
+    # needs qlc, qlc_pt and code only they call, over 130 KB gzipped on a page that calls
+    # Code.eval_string/1. Of the Elixir code that is evaluated only a for over a bitstring gets there, and
     # it raises anyway, since qlc needs the bindings as a list and Elixir has them in a map. Elixir gives
     # a list only in elixir_erl:definition_to_anonymous/5, which only defmodule needs. In Elixir 1.19
     # elixir:eval_forms/4 calls erl_eval itself, and in 1.20 elixir:erl_eval/3 does.

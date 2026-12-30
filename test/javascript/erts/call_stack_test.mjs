@@ -264,6 +264,34 @@ describe("CallStack", () => {
       sinon.assert.callCount(boxFrame, 8);
     });
 
+    it("gives as many entries as the backtrace depth", () => {
+      CallStack.backtraceDepth = 3;
+
+      const result = CallStack.boxFrames(numberedFrames(10));
+
+      assert.deepStrictEqual(functionNames(result), [
+        "fun_1",
+        "fun_2",
+        "fun_3",
+      ]);
+    });
+
+    it("gives no entries when the backtrace depth is 0", () => {
+      CallStack.backtraceDepth = 0;
+
+      const result = CallStack.boxFrames(numberedFrames(10));
+
+      assert.deepStrictEqual(result, Type.list());
+    });
+
+    it("gives as many entries as the given depth, whatever the backtrace depth is", () => {
+      CallStack.backtraceDepth = 3;
+
+      const result = CallStack.boxFrames(numberedFrames(10), 2);
+
+      assert.deepStrictEqual(functionNames(result), ["fun_1", "fun_2"]);
+    });
+
     it("gives one entry for equal frames in a row, before it counts the entries", () => {
       const recursive = Array.from({length: 20}, () => ({...myModuleFrame}));
 

@@ -7320,6 +7320,40 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang system_flag: invalid flag", () => {
+      const stacktrace = erlangStacktrace(
+        "system_flag",
+        Type.list([Type.atom("bad"), Type.integer(1)]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid system flag")]]),
+      );
+    });
+
+    it("erlang system_flag: invalid value", () => {
+      const stacktrace = erlangStacktrace(
+        "system_flag",
+        Type.list([Type.atom("backtrace_depth"), Type.integer(-1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("invalid value for this system flag"),
+          ],
+        ]),
+      );
+    });
+
     it("erlang system_info: invalid item", () => {
       const stacktrace = erlangStacktrace(
         "system_info",

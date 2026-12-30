@@ -212,8 +212,20 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     assert compiler_modules == []
   end
 
+  # qlc_pt checks the query with the Erlang compiler, or with erl_lint when there's no compiler.
+  test "qlc:string_to_handle/1 is reached without the Erlang compiler" do
+    reached_mfas = reached_mfas([{:qlc, :string_to_handle, 1}])
+
+    compile_mfas = Enum.filter(reached_mfas, &(elem(&1, 0) == :compile))
+    assert compile_mfas == [{:compile, :noenv_forms, 2}]
+
+    assert {:erl_lint, :module, 2} in reached_mfas
+
+    refute Enum.any?(reached_mfas, &(elem(&1, 0) in [:beam_asm, :sys_core_fold, :v3_core]))
+  end
+
   # Elixir's Module.ParallelChecker.verify/1 leads to the type checker, which is large.
-  # Only the needed gated calls are followed, since Erlang's compiler reaches beam_lib too.
+  # Only the needed gated calls are followed, like in a build.
   test "Code.eval_string/1 is reached without Elixir's type checker" do
     checker_modules = [Module.ParallelChecker, Module.Types]
 

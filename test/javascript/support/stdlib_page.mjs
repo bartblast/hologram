@@ -4,8 +4,8 @@
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
 //
 // The page runs the code that ships, except for a few functions (see defineAllocatorInfo(),
-// defineApplicationControl(), defineInternalState(), defineProtocolImpls(), defineRuntimeStatistics(),
-// defineSchedulersOnline(), defineTimeZoneCommand(), defineTimetrapScaleFactor(), defineTraceSessions()
+// defineApplicationControl(), defineInternalState(), defineMemoryInfo(), defineProtocolImpls(),
+// defineRuntimeStatistics(), defineTimeZoneCommand(), defineTimetrapScaleFactor(), defineTraceSessions()
 // and the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
@@ -43,6 +43,7 @@ export const deps = {
 };
 
 const AVAILABLE_INTERNAL_STATE = Type.atom("available_internal_state");
+const ETS_FORCE_TRAP = Type.atom("ets_force_trap");
 const REDUCTIONS_LEFT = Type.atom("reds_left");
 const REGEX_YIELD_COVERAGE = Type.atom("re_yield_coverage");
 
@@ -56,11 +57,17 @@ const TIME_ZONE = "Europe/Warsaw";
 //
 // With pausable execution on it also ends every other process, with its tables and its registered name.
 // The BEAM keeps the ones an init callback left running on purpose, so a case that needs such a process
-// fails here. No suite that runs today has one (ets_SUITE would).
+// fails here. No suite that runs today has one (the benchmark group of ets_SUITE would, but OTP leaves
+// it out of the suite's cases).
 //
 // With it off there is nothing but the dictionary and the tables to clear, since the functions that
 // would leave anything else raise without a scheduler, and the root process is the only one.
+//
+// The depth of stacktraces is reset too. The BEAM keeps it for the whole node, so there a case that
+// changes it changes it for the cases after it.
 function clearProcessState() {
+  ERTS.callStack.backtraceDepth = ERTS.callStack.DEFAULT_BACKTRACE_DEPTH;
+
   if (ERTS.scheduler !== null) {
     ERTS.scheduler.reset();
     return;
@@ -148,12 +155,13 @@ function defineApplicationControl() {
 
 // Replaces the two functions behind the BEAM's debug switch, which only OTP's tests use, so they aren't
 // ported. A case turns the switch on and then sets things the client doesn't have, like the reductions
-// a process has left, while what it checks can still hold. So setting always succeeds and does
-// nothing, and the switch always reads as on. The reductions left always read as 4000, a full slice on
-// the BEAM, since the client never pauses in the middle of a function to use them up. The count of the
-// places where a regex yields always reads as undefined, as on a regular build of the BEAM, since only a
-// debug build keeps it. The status of a process is the one the scheduler has, or undefined once the
-// process has ended. Any other state raises, since the client has no answer.
+// a process has left, while what it checks can still hold. So setting succeeds and does nothing, and the
+// switch always reads as on. Only forcing the functions of ets to pause answers that it isn't supported,
+// as on a regular build of the BEAM, since only a debug build can do it. The reductions left always read
+// as 4000, a full slice on the BEAM, since the client never pauses in the middle of a function to use
+// them up. The count of the places where a regex yields always reads as undefined, as on a regular build
+// of the BEAM, since only a debug build keeps it. The status of a process is the one the scheduler has,
+// or undefined once the process has ended. Any other state raises, since the client has no answer.
 function defineInternalState() {
   replaceFunction("erts_debug", "get_internal_state", 1, (item) => {
     if (Interpreter.isStrictlyEqual(item, REDUCTIONS_LEFT)) {
@@ -184,8 +192,23 @@ function defineInternalState() {
     return Type.boolean(true);
   });
 
-  replaceFunction("erts_debug", "set_internal_state", 2, (_item, _value) =>
-    Type.boolean(true),
+  replaceFunction("erts_debug", "set_internal_state", 2, (item, _value) =>
+    Interpreter.isStrictlyEqual(item, ETS_FORCE_TRAP)
+      ? Type.atom("notsup")
+      : Type.boolean(true),
+  );
+}
+
+// Replaces the two functions ets_SUITE reads the memory of the BEAM's tables with, which the client
+// doesn't have. They answer as a BEAM that runs without its own allocators, so the cases compare only
+// what ets:info/2 tells about the tables.
+function defineMemoryInfo() {
+  replaceFunction("erts_debug", "alloc_blocks_size", 1, (_allocator) =>
+    Type.atom("undefined"),
+  );
+
+  replaceFunction("erlang", "memory", 1, (type) =>
+    Interpreter.raiseBifError("notsup", "erlang", "memory", [type], null),
   );
 }
 
@@ -238,28 +261,6 @@ function defineRuntimeStatistics() {
     lastTime = time;
 
     return Type.tuple([Type.integer(time), Type.integer(timeSinceLastCall)]);
-  });
-}
-
-// Replaces erlang:system_flag/2, which the client doesn't have, with one that answers only for
-// schedulers_online, as a BEAM with one scheduler does: the count can only be set to the 1 it already
-// is. timer_bif_SUITE sets it around the timers it tests. To be removed if the function is ported.
-function defineSchedulersOnline() {
-  const count = Type.integer(1);
-
-  replaceFunction("erlang", "system_flag", 2, (flag, value) => {
-    if (!Interpreter.isStrictlyEqual(flag, Type.atom("schedulers_online"))) {
-      Interpreter.raiseNotYetPortedError("erlang", "system_flag", 2);
-    }
-
-    if (!Interpreter.isStrictlyEqual(value, count)) {
-      Interpreter.raiseBifError("badarg", "erlang", "system_flag", [
-        flag,
-        value,
-      ]);
-    }
-
-    return count;
   });
 }
 
@@ -377,6 +378,16 @@ async function callInOwnProcess(proxy, name, args) {
   }
 }
 
+// Calls the function in a process of its own or in the root process, and returns the outcome as callRaw
+// does.
+function callStep(module, name, args, ownProcess) {
+  const proxy = moduleProxy(module);
+
+  return ownProcess
+    ? callInOwnProcess(proxy, name, args)
+    : callRaw(proxy, name, args, true);
+}
+
 // Calls the function and returns its result, or throws what it throws.
 async function callOrThrow(module, name, args) {
   const outcome = await callRaw(moduleProxy(module), name, args, true);
@@ -402,12 +413,12 @@ const SCOPE_FAILURE_TAGS = ["EXIT", "fail", "failed"];
 
 // Calls the end callback when the suite has it. Returns its result as JSON when it raised, or
 // returned a pair with one of the tags or a value that isn't a term, and undefined otherwise.
-async function runEnd(callbacks, module, name, args, failureTags) {
+async function runEnd(callbacks, module, name, args, failureTags, ownProcess) {
   if (!callbacks.includes(`${name}/${args.length}`)) {
     return undefined;
   }
 
-  const outcome = await callRaw(moduleProxy(module), name, args, true);
+  const outcome = await callStep(module, name, args, ownProcess);
   const result = encodeOutcome(outcome);
 
   // Checked first, since isRecordTuple can throw on a value that isn't a term.
@@ -421,12 +432,12 @@ async function runEnd(callbacks, module, name, args, failureTags) {
 // Calls the init callback, whose last arg is the config, when the suite has it. Returns the config
 // to go on with, which is the given one without the callback, or the callback's result as JSON when
 // it returned no config.
-async function runInit(callbacks, module, name, args) {
+async function runInit(callbacks, module, name, args, ownProcess) {
   if (!callbacks.includes(`${name}/${args.length}`)) {
     return {config: args.at(-1)};
   }
 
-  const outcome = await callRaw(moduleProxy(module), name, args, true);
+  const outcome = await callStep(module, name, args, ownProcess);
 
   return "thrown" in outcome || !isConfig(outcome.returned, name)
     ? {result: resultJson(encodeOutcome(outcome))}
@@ -571,7 +582,8 @@ async function runExUnitCase({configs}, module, name) {
 //   scope is the suite itself or one of its groups. For an ExUnit suite a scope is a module, which
 //   gives a context, and there's nothing before it.
 // - kind: "elixir" for an ExUnit suite, "otp" for a Common Test one.
-// - ownProcess: whether each case of a Common Test suite runs in a process of its own.
+// - ownProcess: whether each case of a Common Test suite, its init_per_testcase and its
+//   end_per_testcase run in a process of their own each.
 //
 // They return a JSON object with a key for each step that has something to tell, with the step's
 // result as JSON in the format of Hologram.Test.BytecodeRunner:
@@ -580,8 +592,8 @@ async function runExUnitCase({configs}, module, name) {
 // - end: only when the end callback raised, or returned a failure or a value that isn't a term.
 //
 // The steps are awaited, since they can be compiled as async. They run in the root process, where a
-// step that has to wait for a message fails. Only a case runs in a process of its own, and only with
-// ownProcess, until #2996 makes that the default.
+// step that has to wait for a message fails. Only a case and the callbacks around it run in processes of
+// their own, and only with ownProcess, until #2996 makes that the default.
 
 // Calls end_per_group with the config of the innermost open scope, or end_per_suite when the group
 // is null, and closes the scope. An ExUnit module has no end callback.
@@ -599,7 +611,14 @@ export async function closeScope({callbacks, configs, kind}, module, group) {
       ? ["end_per_suite", [config]]
       : ["end_per_group", [Type.atom(group), config]];
 
-  const end = await runEnd(callbacks, module, name, args, SCOPE_FAILURE_TAGS);
+  const end = await runEnd(
+    callbacks,
+    module,
+    name,
+    args,
+    SCOPE_FAILURE_TAGS,
+    false,
+  );
 
   return JSON.stringify({end});
 }
@@ -620,7 +639,7 @@ export async function openScope(run, module, group) {
       ? ["init_per_suite", [configs.at(-1)]]
       : ["init_per_group", [Type.atom(group), configs.at(-1)]];
 
-  const {config, result} = await runInit(callbacks, module, name, args);
+  const {config, result} = await runInit(callbacks, module, name, args, false);
 
   if (result === undefined) {
     configs.push(config);
@@ -631,7 +650,8 @@ export async function openScope(run, module, group) {
 
 // Runs the case as Common Test does, between init_per_testcase, which gets the config of the
 // innermost open scope, and end_per_testcase. The case and end_per_testcase get the config
-// init_per_testcase returned, and don't run without one.
+// init_per_testcase returned, and don't run without one. Common Test runs all three in one process. With
+// ownProcess each gets a new one here, so what a callback leaves in its process is gone in the next step.
 export async function runCase(run, module, name) {
   if (run.kind === "elixir") {
     return runExUnitCase(run, module, name);
@@ -639,7 +659,7 @@ export async function runCase(run, module, name) {
 
   clearProcessState();
 
-  const {callbacks, configs} = run;
+  const {callbacks, configs, ownProcess} = run;
   const nameAtom = Type.atom(name);
 
   const {config, result} = await runInit(
@@ -647,18 +667,14 @@ export async function runCase(run, module, name) {
     module,
     "init_per_testcase",
     [nameAtom, configs.at(-1)],
+    ownProcess,
   );
 
   if (result !== undefined) {
     return JSON.stringify({init: result});
   }
 
-  const proxy = moduleProxy(module);
-
-  const outcome = run.ownProcess
-    ? await callInOwnProcess(proxy, name, [config])
-    : await callRaw(proxy, name, [config], true);
-
+  const outcome = await callStep(module, name, [config], ownProcess);
   const caseResult = resultJson(encodeOutcome(outcome));
 
   const end = await runEnd(
@@ -667,6 +683,7 @@ export async function runCase(run, module, name) {
     "end_per_testcase",
     [nameAtom, config],
     CASE_FAILURE_TAGS,
+    ownProcess,
   );
 
   return JSON.stringify({case: caseResult, end});
@@ -720,9 +737,9 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   defineAllocatorInfo();
   defineApplicationControl();
   defineInternalState();
+  defineMemoryInfo();
   defineProtocolImpls();
   defineRuntimeStatistics();
-  defineSchedulersOnline();
   defineTimeZoneCommand();
   defineTimetrapScaleFactor();
   defineTraceSessions();
