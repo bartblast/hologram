@@ -2822,6 +2822,139 @@ describe("Vdom", () => {
       assert.equal(create("script").nonce, "");
     });
 
+    describe("attributes", () => {
+      const render = (attrs) =>
+        vnode("div", {attrs: {}}, [vnode("p", {attrs: attrs}, [])]);
+
+      const mount = (attrs) => {
+        const container = document.createElement("div");
+        document.body.appendChild(container);
+
+        const current = patch(container, render(attrs));
+
+        return {current, element: container.firstChild};
+      };
+
+      it("are set, changed and removed", () => {
+        const {current, element} = mount({
+          class: "a",
+          hidden: true,
+          id: false,
+          title: "b",
+        });
+
+        assert.equal(
+          element.outerHTML,
+          '<p class="a" hidden="" title="b"></p>',
+        );
+
+        patch(current, render({class: "c", hidden: false, id: "d"}));
+        assert.equal(element.outerHTML, '<p class="c" id="d"></p>');
+      });
+
+      it("that didn't change aren't set again", () => {
+        const {current, element} = mount({class: "a", id: "b"});
+        const setSpy = sinon.spy(element, "setAttribute");
+
+        patch(current, render({class: "a", id: "c"}));
+
+        sinon.assert.calledOnceWithExactly(setSpy, "id", "c");
+      });
+
+      it("get the namespace their name asks for", () => {
+        const {element} = mount({
+          "x-data": "a",
+          "xlink:href": "b",
+          "xml:lang": "c",
+          "xmlns:xlink": "http://www.w3.org/1999/xlink",
+        });
+
+        assert.deepStrictEqual(
+          Array.from(element.attributes).map(({name, namespaceURI}) => [
+            name,
+            namespaceURI,
+          ]),
+          [
+            ["x-data", null],
+            ["xlink:href", "http://www.w3.org/1999/xlink"],
+            ["xml:lang", "http://www.w3.org/XML/1998/namespace"],
+            ["xmlns:xlink", "http://www.w3.org/2000/xmlns/"],
+          ],
+        );
+      });
+    });
+
+    describe("event listeners", () => {
+      const render = (on) =>
+        vnode("div", {attrs: {}}, [vnode("p", {attrs: {}, on: on}, [])]);
+
+      const mount = (on) => {
+        const container = document.createElement("div");
+        document.body.appendChild(container);
+
+        const current = patch(container, render(on));
+
+        return {current, element: container.firstChild};
+      };
+
+      it("call the handler with the event and the vnode", () => {
+        const handler = sinon.spy();
+        const {current, element} = mount({click: handler});
+        const event = new window.Event("click");
+
+        element.dispatchEvent(event);
+
+        sinon.assert.calledOnceWithExactly(handler, event, current.children[0]);
+        sinon.assert.calledOn(handler, current.children[0]);
+      });
+
+      it("call each handler of a list", () => {
+        const handlers = [sinon.spy(), sinon.spy()];
+        const {element} = mount({click: handlers});
+
+        element.dispatchEvent(new window.Event("click"));
+
+        sinon.assert.calledOnce(handlers[0]);
+        sinon.assert.calledOnce(handlers[1]);
+      });
+
+      it("call the latest handler without being added again", () => {
+        const handler = sinon.spy();
+        const nextHandler = sinon.spy();
+        const {current, element} = mount({click: handler});
+        const addSpy = sinon.spy(element, "addEventListener");
+
+        patch(current, render({click: nextHandler}));
+        element.dispatchEvent(new window.Event("click"));
+
+        sinon.assert.notCalled(addSpy);
+        sinon.assert.notCalled(handler);
+        sinon.assert.calledOnce(nextHandler);
+      });
+
+      it("are added and removed one by one", () => {
+        const handler = sinon.spy();
+        const {current, element} = mount({click: handler, focus: handler});
+        const addSpy = sinon.spy(element, "addEventListener");
+        const removeSpy = sinon.spy(element, "removeEventListener");
+
+        patch(current, render({blur: handler, click: handler}));
+
+        sinon.assert.calledOnceWithMatch(addSpy, "blur");
+        sinon.assert.calledOnceWithMatch(removeSpy, "focus");
+      });
+
+      it("are removed with their element", () => {
+        const handler = sinon.spy();
+        const {current, element} = mount({click: handler});
+
+        patch(current, vnode("div", {attrs: {}}, []));
+        element.dispatchEvent(new window.Event("click"));
+
+        sinon.assert.notCalled(handler);
+      });
+    });
+
     describe("a created script", () => {
       const createScript = (hologramScript) => {
         const container = document.createElement("div");
@@ -3098,6 +3231,103 @@ describe("Vdom", () => {
         update([]);
 
         assert.equal(container.innerHTML, "");
+      });
+
+      it("change, add and remove attributes", () => {
+        const names = ["removeAttribute", "setAttribute", "setAttributeNS"];
+
+        const form = (attrs) =>
+          vnode("form", {attrs: attrs}, names.map(fieldVnode));
+
+        const {container, update} = boot(
+          [form({class: "a", hidden: true, title: "b"})],
+          `<form class="a" hidden="" title="b">${fieldsHtml(names)}</form>`,
+        );
+
+        const formNode = container.firstChild;
+
+        update([
+          form({class: "c", hidden: false, id: "d", "xlink:title": "e"}),
+        ]);
+
+        assert.strictEqual(container.firstChild, formNode);
+
+        assert.equal(
+          container.innerHTML,
+          `<form class="c" id="d" xlink:title="e">${fieldsHtml(names)}</form>`,
+        );
+
+        update([form({"xlink:title": "f"})]);
+
+        assert.equal(
+          container.innerHTML,
+          `<form xlink:title="f">${fieldsHtml(names)}</form>`,
+        );
+
+        update([form({})]);
+        assert.equal(container.innerHTML, `<form>${fieldsHtml(names)}</form>`);
+      });
+
+      it("add, change and remove listeners", () => {
+        const names = ["addEventListener", "removeEventListener"];
+
+        const form = (on) =>
+          vnode("form", {attrs: {}, on: on}, names.map(fieldVnode));
+
+        const {container, update} = boot(
+          [form({})],
+          `<form>${fieldsHtml(names)}</form>`,
+        );
+
+        const formNode = container.firstChild;
+        const handler = sinon.spy();
+        const nextHandler = sinon.spy();
+
+        update([form({submit: handler})]);
+        formNode.dispatchEvent(new window.Event("submit"));
+        sinon.assert.calledOnce(handler);
+
+        update([form({submit: nextHandler})]);
+        formNode.dispatchEvent(new window.Event("submit"));
+        sinon.assert.calledOnce(handler);
+        sinon.assert.calledOnce(nextHandler);
+
+        const removeSpy = sinon.spy(
+          window.EventTarget.prototype,
+          "removeEventListener",
+        );
+
+        try {
+          update([form({})]);
+          sinon.assert.calledOnceWithMatch(removeSpy, "submit");
+          assert.strictEqual(removeSpy.firstCall.thisValue, formNode);
+        } finally {
+          removeSpy.restore();
+        }
+
+        formNode.dispatchEvent(new window.Event("submit"));
+        sinon.assert.calledOnce(nextHandler);
+      });
+
+      it("remove a form with a listener", () => {
+        const handler = sinon.spy();
+
+        const {container, update} = boot(
+          [
+            vnode("form", {attrs: {}, on: {submit: handler}}, [
+              fieldVnode("removeEventListener"),
+            ]),
+          ],
+          `<form>${fieldsHtml(["removeEventListener"])}</form>`,
+        );
+
+        const formNode = container.firstChild;
+
+        update([]);
+        assert.equal(container.innerHTML, "");
+
+        formNode.dispatchEvent(new window.Event("submit"));
+        sinon.assert.notCalled(handler);
       });
 
       it("move and remove a form with a field named hologramRangeEnd", () => {

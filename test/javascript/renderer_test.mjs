@@ -138,11 +138,7 @@ import Type from "../../assets/js/type.mjs";
 import UiEvents from "../../assets/js/ui_events.mjs";
 import Vdom, {TRUSTED_HTML_SEL} from "../../assets/js/vdom.mjs";
 
-import {
-  attributesModule,
-  eventListenersModule,
-  init,
-} from "../../assets/js/vendor/snabbdom/build/index.js";
+import {init} from "../../assets/js/vendor/snabbdom/build/index.js";
 
 defineRuntimeGlobals();
 
@@ -5335,7 +5331,7 @@ describe("Renderer", () => {
         });
 
         describe("select value handling across patches", () => {
-          const patch = init([attributesModule, eventListenersModule]);
+          const patch = init(Vdom.patchModules, Vdom.domApi);
 
           const textAttribute = (name, value) =>
             Type.tuple([
@@ -9890,7 +9886,7 @@ describe("Renderer", () => {
     });
 
     describe("with the markup in the document", () => {
-      const patch = init([attributesModule, eventListenersModule]);
+      const patch = init(Vdom.patchModules, Vdom.domApi);
 
       let clock, container, executeActionStub, vdom;
 
@@ -16939,7 +16935,7 @@ describe("Renderer", () => {
         ),
       );
 
-      const patch = init([attributesModule, eventListenersModule]);
+      const patch = init(Vdom.patchModules, Vdom.domApi);
       patch(document.createElement("div"), result);
 
       assert.deepStrictEqual(

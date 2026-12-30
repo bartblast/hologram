@@ -6,8 +6,6 @@ import HologramRuntimeError from "./errors/runtime_error.mjs";
 import TrustedTypes from "./trusted_types.mjs";
 
 import {
-  attributesModule,
-  eventListenersModule,
   h,
   htmlDomApi,
   init,
@@ -45,6 +43,11 @@ const NAMESPACE_URIS = {
 // The elements other tools share with Hologram, whose attributes the boot mirror reads only for the
 // names the render has (see Vdom.#mirroredAttrs).
 const SHARED_ELEMENT_NAMES = new Set(["body", "head", "html"]);
+
+// The namespace URIs of the attributes set with a namespace.
+const XLINK_NAMESPACE_URI = "http://www.w3.org/1999/xlink";
+const XML_NAMESPACE_URI = "http://www.w3.org/XML/1998/namespace";
+const XMLNS_NAMESPACE_URI = "http://www.w3.org/2000/xmlns/";
 
 // How many parses of trusted HTML Vdom.trustedHtmlParseCache keeps.
 const TRUSTED_HTML_PARSE_CACHE_SIZE = 32;
@@ -209,6 +212,136 @@ const trustedHtmlModule = {
     removeTrustedHtmlRangeContent(vnode.elm);
     fillTrustedHtmlRange(vnode);
   },
+};
+
+// The namespace URI an attribute is set with, or null for one set without a namespace. A name is told
+// apart by its first letters and the place of its colon, as snabbdom does it.
+const attrNamespaceURI = (name) => {
+  if (name[0] !== "x") {
+    return null;
+  }
+
+  if (name[3] === ":") {
+    return XML_NAMESPACE_URI;
+  }
+
+  if (name[5] === ":") {
+    return name[1] === "m" ? XMLNS_NAMESPACE_URI : XLINK_NAMESPACE_URI;
+  }
+
+  return null;
+};
+
+const updateAttrs = (oldVnode, vnode) => {
+  const oldAttrs = oldVnode.data.attrs ?? {};
+  const attrs = vnode.data.attrs ?? {};
+
+  if (oldAttrs === attrs) {
+    return;
+  }
+
+  const element = Dom.wrap(vnode.elm);
+
+  for (const name in attrs) {
+    const value = attrs[name];
+
+    if (value === oldAttrs[name]) {
+      continue;
+    }
+
+    if (value === true) {
+      element.setAttribute(name, "");
+    } else if (value === false) {
+      element.removeAttribute(name);
+    } else {
+      const namespaceURI = attrNamespaceURI(name);
+
+      if (namespaceURI === null) {
+        element.setAttribute(name, value);
+      } else {
+        element.setAttributeNS(namespaceURI, name, value);
+      }
+    }
+  }
+
+  for (const name in oldAttrs) {
+    if (!(name in attrs)) {
+      element.removeAttribute(name);
+    }
+  }
+};
+
+// Does what snabbdom's own attributes module does, which calls the element's methods directly, so a
+// form's fields can hide them (see Dom.wrap).
+const attributesModule = {
+  create: updateAttrs,
+  update: updateAttrs,
+};
+
+const invokeEventHandler = (handler, vnode, event) => {
+  if (typeof handler === "function") {
+    handler.call(vnode, event, vnode);
+  } else if (typeof handler === "object") {
+    for (const nestedHandler of handler) {
+      invokeEventHandler(nestedHandler, vnode, event);
+    }
+  }
+};
+
+// An element has one listener for all its events, which runs the handlers of the vnode it holds. The
+// diff hands it the next vnode, so a handler that changes needs no change to the DOM.
+const createEventListener = () => {
+  const listener = (event) => {
+    const handler = listener.vnode.data.on?.[event.type];
+
+    if (handler) {
+      invokeEventHandler(handler, listener.vnode, event);
+    }
+  };
+
+  return listener;
+};
+
+// Snabbdom calls the destroy hook with the old vnode only.
+const updateEventListeners = (oldVnode, vnode) => {
+  const oldOn = oldVnode.data.on;
+  const on = vnode?.data.on;
+
+  if (oldOn === on) {
+    return;
+  }
+
+  if (oldOn && oldVnode.listener) {
+    const oldElement = Dom.wrap(oldVnode.elm);
+
+    for (const name in oldOn) {
+      if (!on?.[name]) {
+        oldElement.removeEventListener(name, oldVnode.listener, false);
+      }
+    }
+  }
+
+  if (on) {
+    const element = Dom.wrap(vnode.elm);
+    const listener = oldVnode.listener ?? createEventListener();
+
+    vnode.listener = listener;
+    listener.vnode = vnode;
+
+    for (const name in on) {
+      if (!oldOn?.[name]) {
+        element.addEventListener(name, listener, false);
+      }
+    }
+  }
+};
+
+// Does what snabbdom's own event listeners module does, which calls the element's methods directly,
+// so a form's fields can hide them (see Dom.wrap).
+const eventListenersModule = {
+  create: updateEventListeners,
+  destroy: updateEventListeners,
+  update: updateEventListeners,
 };
 
 // The elements HTML gives a nonce attribute to.
