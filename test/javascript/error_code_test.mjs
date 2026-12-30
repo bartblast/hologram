@@ -91,7 +91,7 @@ describe("ErrorCode", () => {
     scripts = [];
 
     globalThis.document = {
-      createElement: (tagName) => ({tagName}),
+      createElement: (tagName) => ({remove: sinon.spy(), tagName}),
       head: {appendChild: (script) => scripts.push(script)},
     };
 
@@ -668,7 +668,8 @@ describe("ErrorCode", () => {
 
       assert.equal(scripts.length, 1);
 
-      const [{onerror: _onerror, onload: _onload, ...attrs}] = scripts;
+      const [{onerror: _onerror, onload: _onload, remove: _remove, ...attrs}] =
+        scripts;
 
       assert.deepStrictEqual(attrs, {
         async: true,
@@ -680,6 +681,15 @@ describe("ErrorCode", () => {
 
       assert.isTrue(ErrorCode.isPreloading);
       assert.isEmpty(requests);
+    });
+
+    it("takes the script's element out of the page once the fetch has started", () => {
+      const appendChild = sinon.spy(document.head, "appendChild");
+      ErrorCode.preload();
+
+      const [{remove}] = scripts;
+      sinon.assert.calledOnce(remove);
+      sinon.assert.callOrder(appendChild, remove);
     });
 
     it("sets no nonce when the document has none", () => {

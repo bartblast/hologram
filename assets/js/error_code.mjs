@@ -151,6 +151,9 @@ export default class ErrorCode {
     };
 
     document.head.appendChild(script);
+
+    // The script keeps loading without its element, which would otherwise stay among the page's own.
+    script.remove();
   }
 
   // What a stub gives when the functions can't be loaded. Rescuing an error, reading its message and
