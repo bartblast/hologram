@@ -10156,7 +10156,7 @@ Outside `dev` and `test`, the compiler also leaves the code of live reload and t
 
 #### Struct Types
 
-Client code that works with a struct needs the struct's code: its protocol implementations, like `String.Chars` to interpolate it in a template, and its `__struct__` functions, which build it. Neither the runtime bundle nor a page bundle holds them. The compiler writes them to chunks, which are separate files, and the browser loads a type's chunks when a struct of that type reaches it: in the state `init/3` sets, in an action a command returns, or in an action the server broadcasts. An exception type's chunks also hold its `message/1`, so `Exception.message/1` works on an exception the server sent.
+Client code that works with a struct needs the struct's code: its protocol implementations, like `String.Chars` to interpolate it in a template or `Inspect` to print it, and its `__struct__` functions, which build it. Neither the runtime bundle nor a page bundle holds them. The compiler writes them to chunks, which are separate files, and the browser loads a type's chunks when a struct of that type reaches it: in the state `init/3` sets, in an action a command returns, or in an action the server broadcasts. An exception type's chunks also hold its `message/1`, so `Exception.message/1` works on an exception the server sent.
 
 ```elixir
 state :every, :string
@@ -10185,7 +10185,7 @@ An exception that client code names brings its `exception/1` and `blame/2` with 
 
 A struct that client code builds never passes through the server. A page therefore preloads the chunks of the struct types its own client code names, in its template or in its actions. Every page also preloads the chunks of the few struct types the runtime bundle's own code builds, like `Range` and `MapSet`.
 
-In an app with a data layer, any entity the browser holds can reach client code, so every page loads the protocol implementations of every entity type, and of `Date`, `DateTime` and `Time` for the fields that hold them, in one chunk. Every entity has `DateTime` fields, so client code that calls a protocol like `String.Chars` loads `DateTime`'s implementation. The three date and time types add about 31 KB, 4.5 KB gzipped.
+In an app with a data layer, any entity the browser holds can reach client code, so every page loads the protocol implementations of every entity type, and of `Date`, `DateTime` and `Time` for the fields that hold them, in one chunk. The `Inspect` implementations always load. Those of another protocol, like `String.Chars`, load only when client code calls it. In production, the three date and time types add about 22 KB, 5 KB gzipped, when client code calls `String.Chars`.
 
 The regex engine, the code that runs regexes in the browser, is a chunk too. A page loads it when its client code can make a regex, with `~r` or `Regex.compile!/1` for example, or when the server sends it one. If an entity attribute the browser gets has a `format:`, every page loads the engine.
 
@@ -10398,7 +10398,14 @@ Under its message, `IO.warn` shows the location or stacktrace you give it, or wi
 
 Each line you finish with a newline shows up right away. An unfinished one, like the text of `IO.write("Loading")`, waits a moment for the rest, so several `IO.write` calls in a row can make up one line. Colors from `IO.ANSI` and `dbg` show as console styles in every browser.
 
-There's no input to read in the browser, so `IO.gets` and `IO.read` return `:eof`. `inspect`, `IO.inspect` and `dbg` take the same options there as on the server, except `syntax_colors`, `inspect_fun` and `safe`, which do nothing in the browser. Structs other than ranges and queries print as plain maps.
+There's no input to read in the browser, so `IO.gets` and `IO.read` return `:eof`.
+
+`inspect`, `IO.inspect` and `dbg` print structs with their `Inspect` implementations, as on the server. They also take the same options, except `syntax_colors`, which does nothing in the browser. To set a default `inspect_fun` for the browser, call `Inspect.Opts.default_inspect_fun/1` in client code.
+
+Two cases differ from the server, and both can show fields that `@derive` hides:
+
+- When structs are nested too deeply for the browser's call stack, every struct in the value prints as a plain map. With a custom `inspect_fun`, the call raises the browser's own stack error instead.
+- When an implementation calls a function the browser doesn't have, the struct prints as `#Inspect.Error<...>`, with the function's name and the struct's fields as a map.
 
 #### Time Zones
 

@@ -1927,7 +1927,9 @@ export default class Interpreter {
     arity,
     unportedCase = null,
   ) {
-    const module = Interpreter.inspect(Type.atom(moduleExName));
+    // Without the default inspect_fun, which may be what called the function: it would be called again
+    // for the name, without an end.
+    const module = Inspector.inspectAtom(Type.atom(moduleExName));
     const forCase = unportedCase === null ? "" : ` for ${unportedCase}`;
 
     const message =
@@ -1935,7 +1937,7 @@ export default class Interpreter {
       `  * Check implementation status: https://hologram.page/reference/client-runtime\n` +
       `  * If the function is not marked 'in progress' and is critical for your project, you may request it here: https://github.com/bartblast/hologram/issues`;
 
-    throw new HologramInterpreterError(message);
+    throw new HologramInterpreterError(message, {isUnported: true});
   }
 
   // For compiled receive: called when no message matches and the process would have to wait for one

@@ -93,6 +93,17 @@ function assertNoClause(doc, width, functionName) {
 
 // The documents and the formatted texts in these tests are the ones Elixir's Inspect.Algebra gives.
 describe("InspectAlgebra", () => {
+  it("breakDoc()", () => {
+    assert.deepStrictEqual(
+      InspectAlgebra.breakDoc(" ", "flex"),
+      Type.tuple([
+        Type.atom("doc_break"),
+        Type.bitstring(" "),
+        Type.atom("flex"),
+      ]),
+    );
+  });
+
   it("concat()", () => {
     assert.deepStrictEqual(
       concat(text("a"), text("b")),
@@ -830,6 +841,28 @@ describe("InspectAlgebra", () => {
       group(text("a")),
       Type.tuple([Type.atom("doc_group"), text("a"), Type.atom("normal")]),
     );
+  });
+
+  it("isDoc()", () => {
+    const docs = [
+      text("a"),
+      Type.list(),
+      Type.list([Type.integer(1)]),
+      Type.atom("doc_line"),
+      InspectAlgebra.group(text("a")),
+    ];
+
+    const others = [
+      Type.atom("abc"),
+      Type.integer(1),
+      Type.nil(),
+      Type.bitstring([1, 0, 1]),
+      Type.tuple([]),
+      Type.tuple([Type.atom("abc"), text("a")]),
+    ];
+
+    for (const doc of docs) assert.isTrue(InspectAlgebra.isDoc(doc));
+    for (const term of others) assert.isFalse(InspectAlgebra.isDoc(term));
   });
 
   it("isSimple()", () => {

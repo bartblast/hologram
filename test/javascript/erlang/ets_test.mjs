@@ -1627,6 +1627,12 @@ describe("Erlang_Ets", () => {
         HologramInterpreterError,
         "the :data ETS info item is not yet implemented in Hologram",
       );
+
+      try {
+        info(newTable(), "data");
+      } catch (error) {
+        assert.isTrue(HologramInterpreterError.isUnported(error));
+      }
     });
 
     it("a private table of another process", () => {

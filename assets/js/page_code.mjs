@@ -7,6 +7,7 @@ import ElementRefRegistry from "./element_ref_registry.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
+import Inspector from "./inspector.mjs";
 import Interpreter from "./interpreter.mjs";
 import LiveReload from "./live_reload.mjs";
 import MemoryStorage from "./memory_storage.mjs";
@@ -24,14 +25,16 @@ export default class PageCode {
   static chunkDigests = new Set();
 
   // The runtime's classes every script is defined with (see @script_deps in
-  // lib/hologram/compiler.ex). Read while this module loads, so none of them may import this module
-  // or hologram.mjs, not even through another one.
+  // lib/hologram/compiler.ex), and Inspector, which only the regex engine's script takes. Read while
+  // this module loads, so none of them may import this module or hologram.mjs, not even through
+  // another one.
   static #deps = {
     Bitstring: Bitstring,
     ERTS: ERTS,
     ElementRefRegistry: ElementRefRegistry,
     HologramBoxedError: HologramBoxedError,
     HologramInterpreterError: HologramInterpreterError,
+    Inspector: Inspector,
     Interpreter: Interpreter,
     MemoryStorage: MemoryStorage,
     Type: Type,

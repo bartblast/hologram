@@ -58,9 +58,8 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
          ]},
         {"defines a module, which waits for a message, and a case can't do that until it " <>
            "runs in its own process (#2996), and past that loads the module's code (#2318), " <>
-           "writes it to a file (#1532), looks it up through the code server (#2318) and " <>
-           "prints structs through their own Inspect implementation (#2972), which the " <>
-           "client can't do yet either",
+           "writes it to a file (#1532) and looks it up through the code server (#2318), which " <>
+           "the client can't do yet either",
          [:"test blaming reverts is_struct macro on guards for blaming"]},
         {"evaluates code, which the client can't do yet (#2330), and the code defines a " <>
            "module, which waits for a message, and a case can't do that until it runs in " <>
@@ -70,11 +69,6 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
            "evaluates code (#2330) that defines a module (#2318), which the client can't do " <>
            "yet",
          [:"test blaming annotates undefined function clause error with callback hints"]},
-        {"the client doesn't print structs through their own Inspect implementation yet (#2972)",
-         [
-           :"test binary constructor error info on binary concatenation",
-           :"test blaming annotates key error with suggestions for structs"
-         ]},
         {"expects the BEAM's order of a small map's atom keys, which Elixir doesn't promise, and " <>
            "the client orders them differently on purpose",
          [:"test blaming annotates key error with suggestions if keys are atoms"]}

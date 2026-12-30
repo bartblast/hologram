@@ -4,9 +4,7 @@ defmodule Hologram.Conformance.Elixir.VersionTest do
   test "version_test.exs", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:elixir, "version_test"}, tmp_dir,
       failing: [
-        {"calls ExUnit's capture server, which the page doesn't start", [:"test !="]},
-        {"the client doesn't print structs through their own Inspect implementation yet (#2972)",
-         [:"test inspect/1", :"test requirement inspect/1"]}
+        {"calls ExUnit's capture server, which the page doesn't start", [:"test !="]}
       ]
     )
   end

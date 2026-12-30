@@ -15,4 +15,34 @@ describe("HologramInterpreterError", () => {
       assert.deepStrictEqual(error.message, "my message");
     }
   });
+
+  describe("isUnported()", () => {
+    it("an error with the mark", () => {
+      const error = new HologramInterpreterError("my message", {
+        isUnported: true,
+      });
+
+      assert.isTrue(HologramInterpreterError.isUnported(error));
+    });
+
+    it("an error without the mark", () => {
+      const error = new HologramInterpreterError("my message");
+
+      assert.isFalse(HologramInterpreterError.isUnported(error));
+    });
+
+    it("other thrown values", () => {
+      const {proxy, revoke} = Proxy.revocable({}, {});
+      revoke();
+
+      for (const value of [
+        Object.assign(new Error("my message"), {isUnported: true}),
+        null,
+        undefined,
+        proxy,
+      ]) {
+        assert.isFalse(HologramInterpreterError.isUnported(value));
+      }
+    });
+  });
 });

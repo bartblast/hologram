@@ -157,6 +157,7 @@ export default class Dispatch {
       if (!Interpreter.isStrictlyEqual(delay, Type.integer(0))) {
         throw new HologramInterpreterError(
           "Command delay is not yet implemented in Hologram",
+          {isUnported: true},
         );
       }
 

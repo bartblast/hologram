@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
+  inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
 import Elixir_Inspect_Algebra from "../../../../assets/js/elixir/inspect/algebra.mjs";
@@ -17,6 +18,37 @@ defineRuntimeGlobals();
 // test/elixir/hologram/compiler/bytecode/differential/inspect_algebra_test.exs.
 
 describe("Elixir_Inspect_Algebra", () => {
+  describe("color_doc/3", () => {
+    const colorDoc = Elixir_Inspect_Algebra["color_doc/3"];
+    const key = Type.atom("atom");
+
+    it("returns the document as it is", () => {
+      const doc = Type.bitstring("a");
+
+      assert.strictEqual(colorDoc(doc, key, inspectOptsFixture()), doc);
+    });
+
+    it("raises FunctionClauseError for a term that isn't a document", () => {
+      const args = [Type.integer(1), key, inspectOptsFixture()];
+
+      assertBoxedError(
+        () => colorDoc(...args),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Inspect.Algebra.color_doc/3", args),
+      );
+    });
+
+    it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
+      const args = [Type.bitstring("a"), key, Type.list()];
+
+      assertBoxedError(
+        () => colorDoc(...args),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Inspect.Algebra.color_doc/3", args),
+      );
+    });
+  });
+
   describe("format/2", () => {
     const format = Elixir_Inspect_Algebra["format/2"];
     const {concat, glue, group} = InspectAlgebra;
@@ -48,6 +80,57 @@ describe("Elixir_Inspect_Algebra", () => {
         () => format(...args),
         "FunctionClauseError",
         buildFunctionClauseErrorMsg("Inspect.Algebra.format/2", args),
+      );
+    });
+  });
+
+  describe("to_doc/2", () => {
+    const toDoc = Elixir_Inspect_Algebra["to_doc/2"];
+
+    it("gives the document of the term", () => {
+      const opts = inspectOptsFixture({base: Type.atom("hex")});
+
+      assert.deepStrictEqual(
+        toDoc(Type.integer(255), opts),
+        Type.bitstring("0xFF"),
+      );
+    });
+  });
+
+  describe("to_doc_with_opts/2", () => {
+    const toDocWithOpts = Elixir_Inspect_Algebra["to_doc_with_opts/2"];
+
+    it("gives the given options back when nothing counts against the limit", () => {
+      const opts = inspectOptsFixture();
+      const result = toDocWithOpts(Type.integer(1), opts);
+
+      assert.deepStrictEqual(Type.tupleGet(result, 0), Type.bitstring("1"));
+      assert.strictEqual(Type.tupleGet(result, 1), opts);
+    });
+
+    it("gives the options with what is left of the limit", () => {
+      const opts = inspectOptsFixture({limit: Type.integer(10)});
+      const term = Type.list([Type.integer(1), Type.integer(2)]);
+
+      assert.deepStrictEqual(
+        Type.tupleGet(toDocWithOpts(term, opts), 1),
+        inspectOptsFixture({limit: Type.integer(8)}),
+      );
+
+      // The options given stay as they were
+      assert.deepStrictEqual(
+        opts,
+        inspectOptsFixture({limit: Type.integer(10)}),
+      );
+    });
+
+    it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
+      const args = [Type.integer(1), Type.list()];
+
+      assertBoxedError(
+        () => toDocWithOpts(...args),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Inspect.Algebra.to_doc_with_opts/2", args),
       );
     });
   });
