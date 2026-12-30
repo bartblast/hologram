@@ -23052,6 +23052,49 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises SystemLimitError if there are 257 arguments", () => {
+      assertBoxedError(
+        () => hibernate(module, fun, Type.list(Array(257).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if an improper list has 255 elements before the tail", () => {
+      assertBoxedError(
+        () =>
+          hibernate(module, fun, Type.improperList(Array(256).fill(integer1))),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises SystemLimitError if an improper list has 256 elements before the tail", () => {
+      assertBoxedError(
+        () =>
+          hibernate(module, fun, Type.improperList(Array(257).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not an atom and there are 257 arguments", () => {
+      assertBoxedError(
+        () => hibernate(integer123, fun, Type.list(Array(257).fill(integer1))),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not an atom and there are 257 arguments", () => {
+      assertBoxedError(
+        () =>
+          hibernate(module, integer123, Type.list(Array(257).fill(integer1))),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       const args = [Type.atom("m"), Type.atom("f"), Type.atom("bad")];
       let caught;
@@ -23065,6 +23108,15 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("hibernate", Type.list(args)),
       ]);
+    });
+
+    // Client-only: the port can't put a process to sleep, so it throws where the BEAM sleeps.
+    it("takes 256 arguments", () => {
+      assert.throw(
+        () => hibernate(module, fun, Type.list(Array(256).fill(integer1))),
+        HologramInterpreterError,
+        ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
+      );
     });
 
     // Client-only: on the BEAM the process sleeps, or runs the function when a message is waiting.

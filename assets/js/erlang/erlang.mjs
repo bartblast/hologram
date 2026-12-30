@@ -6961,12 +6961,25 @@ const Erlang = {
   // For code that can't pause, where the process can't sleep. It throws also when a message is
   // waiting, since the port can't drop the JS calls above it, as running the function would need.
   "hibernate/3": (module, fun, args) => {
-    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
-      Interpreter.raiseBifError("badarg", "erlang", "hibernate", [
+    const raise = (reason) =>
+      Interpreter.raiseBifError(reason, "erlang", "hibernate", [
         module,
         fun,
         args,
       ]);
+
+    if (!Type.isAtom(module) || !Type.isAtom(fun)) {
+      raise("badarg");
+    }
+
+    // The BEAM counts the args as it walks the list, so a list that is too long raises this also
+    // when it's improper.
+    if (Interpreter.hasTooManyArgs(args, Interpreter.MAX_HIBERNATE_ARGS)) {
+      raise("system_limit");
+    }
+
+    if (!Type.isProperList(args)) {
+      raise("badarg");
     }
 
     Interpreter.raiseHibernateWouldWait();

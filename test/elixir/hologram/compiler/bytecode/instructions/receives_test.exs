@@ -958,6 +958,32 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       assert_runs_like_beam(source, calls, tmp_dir)
     end
 
+    # The function doesn't exist with 256 args, so the process that sleeps is ended before it wakes.
+    test "raises system_limit in the caller for more than 256 args", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_hibernate3_system_limit).
+      -export([f/1]).
+      f(Args) ->
+        Parent = self(),
+        Pid = spawn(fun() ->
+          X = try erlang:hibernate(receives_test_hibernate3_system_limit, woken, Args)
+              catch C:E -> {C, E}
+              end,
+          Parent ! {returned, X}
+        end),
+        Result = receive M -> M after 500 -> sleeps end,
+        exit(Pid, kill),
+        Result.
+      """
+
+      calls =
+        for {count, tail} <- [{256, []}, {257, []}, {255, :b}, {256, :b}] do
+          {:f, [List.duplicate(:a, count) ++ tail]}
+        end
+
+      assert_waits_like_beam(source, calls, tmp_dir)
+    end
+
     test "stacktraces hold the caller's frames for a badarg", %{tmp_dir: tmp_dir} do
       source = """
       -module(receives_test_hibernate3_badarg_frames).

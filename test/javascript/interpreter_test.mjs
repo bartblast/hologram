@@ -6842,6 +6842,30 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("hasTooManyArgs()", () => {
+    const a = Type.atom("a");
+
+    it("returns false for a list with as many items as the limit", () => {
+      assert.isFalse(Interpreter.hasTooManyArgs(Type.list([a, a]), 2));
+    });
+
+    it("returns true for a list with more items than the limit", () => {
+      assert.isTrue(Interpreter.hasTooManyArgs(Type.list([a, a, a]), 2));
+    });
+
+    it("counts the tail of an improper list", () => {
+      assert.isFalse(Interpreter.hasTooManyArgs(Type.improperList([a, a]), 2));
+
+      assert.isTrue(
+        Interpreter.hasTooManyArgs(Type.improperList([a, a, a]), 2),
+      );
+    });
+
+    it("returns false for a term that isn't a list", () => {
+      assert.isFalse(Interpreter.hasTooManyArgs(Type.tuple([a, a, a]), 2));
+    });
+  });
+
   // Keep Elixir consistency tests in sync: test/elixir/hologram/ex_js_consistency/interpreter_test.exs ("inspect" section).
   describe("inspect()", () => {
     let undefineInspectFixture;

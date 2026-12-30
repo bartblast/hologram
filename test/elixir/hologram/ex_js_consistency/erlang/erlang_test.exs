@@ -12326,7 +12326,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "hibernate/3" do
-    # The client-only test has no counterpart here:
+    # The client-only tests have no counterpart here:
+    # "takes 256 arguments"
     # "throws for valid arguments, also when a message is waiting"
 
     test "raises ArgumentError if the first argument is not an atom" do
@@ -12362,6 +12363,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         ])
 
       assert_error ArgumentError, expected_msg, {:erlang, :hibernate, [1, 2, 3]}
+    end
+
+    test "raises SystemLimitError if there are 257 arguments" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :hibernate, [Module1, :fun_0, List.duplicate(1, 257)]}
+    end
+
+    test "raises ArgumentError if an improper list has 255 elements before the tail" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :hibernate, [Module1, :fun_0, List.duplicate(1, 255) ++ 1]}
+    end
+
+    test "raises SystemLimitError if an improper list has 256 elements before the tail" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :hibernate, [Module1, :fun_0, List.duplicate(1, 256) ++ 1]}
+    end
+
+    test "raises ArgumentError if the first argument is not an atom and there are 257 arguments" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :hibernate, [123, :fun_0, List.duplicate(1, 257)]}
+    end
+
+    test "raises ArgumentError if the second argument is not an atom and there are 257 arguments" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an atom"),
+                   {:erlang, :hibernate, [Module1, 123, List.duplicate(1, 257)]}
     end
 
     test "error frame carries args and error_info" do

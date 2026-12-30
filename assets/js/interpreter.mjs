@@ -53,6 +53,9 @@ const MAX_RECEIVE_TIMEOUT = 2 ** 32 - 1;
 const deferredPairs = [];
 
 export default class Interpreter {
+  // The most arguments erlang:hibernate/3 takes, as on the BEAM since OTP 28.
+  static MAX_HIBERNATE_ARGS = 256;
+
   // The lambda of a compiled fun restored before its code was there. Calling the fun looks the code
   // up (see canCallFun()).
   static PENDING_LAMBDA = Symbol("pending lambda");
@@ -1311,6 +1314,12 @@ export default class Interpreter {
       case "tuple":
         return 7;
     }
+  }
+
+  // Whether the term is a list of more args than the limit. An improper list's tail counts as one.
+  // It's O(1), since a list knows its length.
+  static hasTooManyArgs(args, limit) {
+    return Type.isList(args) && Type.listLength(args) > limit;
   }
 
   // Returns the JS text Kernel.inspect/2 gives for the term, see Inspector.

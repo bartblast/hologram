@@ -1695,9 +1695,10 @@ export default class Scheduler {
       !canPause() ||
       !Type.isAtom(module) ||
       !Type.isAtom(name) ||
+      Interpreter.hasTooManyArgs(argsList, Interpreter.MAX_HIBERNATE_ARGS) ||
       !Type.isProperList(argsList)
     ) {
-      // The port raises the badarg, or throws that the process can't sleep here.
+      // The port raises the error, or throws that the process can't sleep here.
       return finishPlainCall(Erlang["hibernate/3"](module, name, argsList));
     }
 
