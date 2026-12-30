@@ -456,6 +456,12 @@ export function listItems(node) {
   return node.type === "concatenation" ? node.items : [node];
 }
 
+// Returns true for a lookbehind, except for one of no characters, which PCRE2 takes for a
+// lookahead.
+export function looksBack({direction, lengths}) {
+  return direction === "behind" && !lengths?.every((length) => length === 0);
+}
+
 // Returns the given tree, with a start option in front when a match can't start
 // between the CR and LF of a CRLF pair, except at the position where the run
 // starts, or another one when it can't only after a (*SKIP). It's worked out here so
@@ -664,12 +670,6 @@ function listsNewline(items) {
   return items.some(({codePoint, from, to}) =>
     [codePoint, from, to].some(isNewlineCodePoint),
   );
-}
-
-// Returns true for a lookbehind, except for one of no characters, which PCRE2 takes for a
-// lookahead.
-function looksBack({direction, lengths}) {
-  return direction === "behind" && !lengths?.every((length) => length === 0);
 }
 
 // Returns the flags in effect after a branch. An option setting in it also applies

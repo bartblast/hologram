@@ -2690,6 +2690,46 @@ describe("RegexInterpreter", () => {
         ]);
       });
 
+      it("looks into an optional lookahead like into a group", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?=a)*a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?=a)?a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?=a)?+a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?=a){0,3}a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?=a)?a?b", "acbb", [2, 3]],
+          ["(?<=(*COMMIT)c)(?=a)*a?b", "acbb", [2, 3]],
+        ]);
+      });
+
+      it("looks into a repeated lookahead that has to match", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?=[ad])+\\w", "bcab", [2, 3]],
+          ["(?<=(*COMMIT)c)(?=[ad]){1,3}\\w", "bcab", [2, 3]],
+          ["(?<=(*COMMIT)c)(?=[ad]){2}+\\w", "bcab", [2, 3]],
+        ]);
+      });
+
+      it("passes over a lookahead repeated a fixed number of times like over a single one", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?=[a ])\\s", "xac ", [3, 4]],
+          ["(?<=(*COMMIT)c)(?=[a ]){2}\\s", "xac ", [3, 4]],
+          ["(?<=(*COMMIT)c)(?=[a ])\\s+", "xac ", null],
+          ["(?<=(*COMMIT)c)(?=[a ]){2}\\s+", "xac ", null],
+          // It puts a possessive repeat in an atomic group
+          ["(?<=(*COMMIT)c)(?=[a ]){2}+\\s", "xac ", null],
+          ["(?<=(*COMMIT)c)(?=z){0}[ab]", "bcab", [2, 3]],
+        ]);
+      });
+
+      it("looks into an optional lookbehind only when every branch has no characters", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?<=(?i))?a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?<=\\b|)?a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?<!(?i))*a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?<=\\b|a)?a?b", "bcab", null],
+        ]);
+      });
+
       it("tries the starts when an optional lookbehind comes first", () => {
         assertMatches([["(?<=(*COMMIT)c|b)(?<!z)?+(?:a|b)", "bcab", null]]);
       });

@@ -20,7 +20,11 @@ import {
   SHORTHAND_SETS,
 } from "./regex_char_sets.mjs";
 
-import {isEmptyNegativeLookahead, startLetters} from "./regex_crlf_starts.mjs";
+import {
+  isEmptyNegativeLookahead,
+  looksBack,
+  startLetters,
+} from "./regex_crlf_starts.mjs";
 
 import {ERTS, Interpreter} from "./regex_deps.mjs";
 
@@ -3396,14 +3400,24 @@ export default class RegexInterpreter {
         let next;
 
         for (const [index, item] of node.items.entries()) {
+          // PCRE2 compiles a fixed number of copies to lookaheads in a row, but it puts a
+          // possessive repeat in an atomic group
+          const copy =
+            item.type === "quantifier" &&
+            item.min === item.max &&
+            item.max > 0 &&
+            item.mode !== "possessive"
+              ? item.item
+              : item;
+
           let result;
 
-          if (isPositiveLookahead(item)) {
+          if (isPositiveLookahead(copy)) {
             if (next === undefined || next?.index <= index) {
               next = $.#nextItem(node.items, index + 1, state);
             }
 
-            result = $.#startStateOfLookahead(item, next, state, position);
+            result = $.#startStateOfLookahead(copy, next, state, position);
           } else {
             result = $.#startState(item, state, position);
           }
@@ -3437,23 +3451,11 @@ export default class RegexInterpreter {
 
         if (max === 0) return "empty";
 
-        // PCRE2 passes over the copies of a negated lookaround or a lookbehind that have to match,
-        // but it looks into an optional one like into a group, and gives up on a lookbehind there
-        if (item.type === "lookaround" && !isPositiveLookahead(item)) {
-          if (min === max) return "empty";
-          if (item.direction === "behind") return "can";
-
-          return $.#startState(item.content, state, position) === "can"
-            ? "can"
-            : "empty";
+        if (item.type === "lookaround") {
+          return $.#startStateOfRepeatedLookaround(node, state, position);
         }
 
-        if (
-          item.type === "lookaround" ||
-          (min === 0 && $.#isCaseSet(item, state))
-        ) {
-          return "can";
-        }
+        if (min === 0 && $.#isCaseSet(item, state)) return "can";
 
         const result = $.#startState(item, state, position);
 
@@ -3493,6 +3495,20 @@ export default class RegexInterpreter {
       (state.multiline || hasNode(content, ({set}) => set?.includes("m")));
 
     return hasMultilineStart ? "can" : "empty";
+  }
+
+  // Returns the start state of a repeated lookaround. PCRE2 passes over the copies of a negated
+  // lookaround or a lookbehind that have to match, and looks into an optional copy like into an
+  // optional group, where it gives up on a lookbehind.
+  static #startStateOfRepeatedLookaround({item, max, min}, state, position) {
+    const isAhead = isPositiveLookahead(item);
+
+    if (min === max && !isAhead) return "empty";
+    if (looksBack(item)) return "can";
+
+    const result = $.#startState(item.content, state, position);
+
+    return result === "cannot" && !(isAhead && min > 0) ? "empty" : result;
   }
 
   // Returns true when the pattern begins with an anchor that makes PCRE2 try only the first start.
