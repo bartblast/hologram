@@ -235,14 +235,16 @@ defmodule Hologram.Test.BytecodeRunner do
       function name ends in `@async`, like `{:"f@async", [1]}`, calls the waiting copy of f. The
       result of a call to a function of the async set or to a copy is awaited, so it gives the value
       the function waits for. Any other function returning a promise crashes its call
+    * `:drops_frames?` - the option of `Hologram.Compiler.Bytecode.compile/3`, for the main module
+      and the other modules (default: `false`)
     * `:stacktraces?` - the option of `Hologram.Compiler.Bytecode.compile/3`, for the main module
       and the other modules (default: `true`). `:stacktraces` turns on the runtime's own
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
       compiled with the same families and put before the main module's JS (default: none)
     * `:prepared_other_modules` - what `prepare_other_modules/3` gives for the other modules and the
       run's `:families`, in place of `:other_modules`. The ported functions it was given count as
-      given in `:ported`. Raises together with `:copy_mfas`, `:other_modules`, `:pausable`,
-      `:ported` or `:stacktraces?` (default: none)
+      given in `:ported`. Raises together with `:copy_mfas`, `:drops_frames?`, `:other_modules`,
+      `:pausable`, `:ported` or `:stacktraces?` (default: none)
     * `:ported` - `{module, function, arity}` functions of the main module and the other modules to
       leave out of their compiled JS, so the runtime's hand ports of them run, as in a build. The
       ones of the main module count as given in `:skip` too. With `:prepared_other_modules`, give
@@ -361,7 +363,7 @@ defmodule Hologram.Test.BytecodeRunner do
     if opts[:prepared_other_modules] do
       given =
         Enum.filter(
-          [:copy_mfas, :other_modules, :ported, :stacktraces?],
+          [:copy_mfas, :drops_frames?, :other_modules, :ported, :stacktraces?],
           &Keyword.has_key?(opts, &1)
         ) ++
           if(Enum.any?(pausables), do: [:pausable], else: [])
@@ -396,7 +398,8 @@ defmodule Hologram.Test.BytecodeRunner do
     pausable_mfas = pausable_mfas(pausable, beam_files, opts)
 
     other_opts = [
-      {:pausable_mfas, pausable_mfas} | Keyword.take(opts, [:copy_mfas, :stacktraces?])
+      {:pausable_mfas, pausable_mfas}
+      | Keyword.take(opts, [:copy_mfas, :drops_frames?, :stacktraces?])
     ]
 
     main_opts = other_opts ++ Keyword.take(opts, [:functions, :skip, :async_mfas])

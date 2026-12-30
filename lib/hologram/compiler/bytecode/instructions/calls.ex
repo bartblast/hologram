@@ -403,11 +403,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   # frame of its own, apart from apply/2,3, which call their target as a tail call would. A call to a
   # server-only function raises in the caller itself, so its frame stays too.
   defp tail_call_js(context, module, name, arity) do
-    if Context.server_only?(context, {module, name, arity}) or
-         Context.c_function?(module, name, arity) do
-      Context.location_js(context)
-    else
-      Context.tail_call_js(context)
+    cond do
+      Context.server_only?(context, {module, name, arity}) or
+          Context.c_function?(module, name, arity) ->
+        Context.location_js(context)
+
+      context.drops_frames? and context.mode == :pausable ->
+        "$.dropFrame();\n"
+
+      true ->
+        Context.tail_call_js(context)
     end
   end
 

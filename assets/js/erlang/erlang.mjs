@@ -5927,7 +5927,7 @@ const Erlang = {
 
   // Deleting a module that came with the page gives true and changes nothing, since calls to it have to
   // keep working, as on the server, where the code server loads it again. So it has no old code, and
-  // deleting it again gives true too.
+  // deleting it again gives true too. So does deleting a module once its code was deleted and purged.
   // Start delete_module/1
   "delete_module/1": (module) => {
     const name = Type.isAtom(module) ? Type.atomToString(module) : null;

@@ -166,6 +166,115 @@ const Erlang_Erts_Internal = {
   // End binary_to_integer/2
   // Deps: []
 
+  // Start check_process_code/1
+  "check_process_code/1": (module) => {
+    if (!Type.isAtom(module)) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erts_internal",
+        "check_process_code",
+        [module],
+      );
+    }
+
+    return Type.boolean(
+      ERTS.codeTable.isInOldCode(
+        ERTS.scheduler?.current(),
+        Type.atomToString(module),
+      ),
+    );
+  },
+  // End check_process_code/1
+  // Deps: []
+
+  // The process is checked at once, also with the async option, which sends the result to the caller
+  // before the function returns. The allow_gc option changes nothing, since a check never needs
+  // garbage collection here.
+  // Start check_process_code/3
+  "check_process_code/3": (pid, module, options) => {
+    let requestId = null;
+
+    const isValidOption = (option) => {
+      if (!Type.isTupleOfSize(option, 2)) {
+        return false;
+      }
+
+      const [key, value] = Type.tupleToArray(option);
+
+      if (Interpreter.isStrictlyEqual(key, Type.atom("async"))) {
+        requestId = value;
+        return true;
+      }
+
+      return (
+        Interpreter.isStrictlyEqual(key, Type.atom("allow_gc")) &&
+        Type.isBoolean(value)
+      );
+    };
+
+    if (
+      !Type.isProperList(options) ||
+      !Type.listToArray(options).every(isValidOption)
+    ) {
+      Interpreter.raiseBifError(
+        "bad_option",
+        "erts_internal",
+        "check_process_code",
+        [pid, module, options],
+        null,
+      );
+    }
+
+    const self = Erlang["self/0"]();
+
+    if (requestId === null && Interpreter.isStrictlyEqual(pid, self)) {
+      return Erlang_Erts_Internal["check_process_code/1"](module);
+    }
+
+    if (
+      !Type.isPid(pid) ||
+      !ERTS.nodeTable.isLocal(pid.node, pid.segments[2]) ||
+      !Type.isAtom(module)
+    ) {
+      // The function that sends the request to the process on the BEAM.
+      Interpreter.raiseBifError(
+        "badarg",
+        "erts_internal",
+        "request_system_task",
+        [
+          pid,
+          Type.atom("inherit"),
+          Type.tuple([
+            Type.atom("check_process_code"),
+            requestId ?? ERTS.uniqueReference(),
+            module,
+          ]),
+        ],
+      );
+    }
+
+    // No process, so false, when it has ended.
+    const result = Type.boolean(
+      ERTS.codeTable.isInOldCode(
+        ERTS.scheduler?.lookup(pid),
+        Type.atomToString(module),
+      ),
+    );
+
+    if (requestId === null) {
+      return result;
+    }
+
+    Interpreter.scheduler().send(
+      self,
+      Type.tuple([Type.atom("check_process_code"), requestId, result]),
+    );
+
+    return Type.atom("async");
+  },
+  // End check_process_code/3
+  // Deps: [:erlang.self/0, :erts_internal.check_process_code/1]
+
   // Start cmp_term/2
   "cmp_term/2": (term1, term2) => {
     return Type.integer(Interpreter.compareTermsExactly(term1, term2));
@@ -1061,6 +1170,18 @@ const Erlang_Erts_Internal = {
     return oldValue;
   },
   // End process_flag/3
+  // Deps: []
+
+  // On the BEAM only the code purger's process can call it. The client has no such process (see
+  // erts_code_purger.mjs), so no caller can.
+  // Start purge_module/2
+  "purge_module/2": (module, operation) => {
+    Interpreter.raiseBifError("notsup", "erts_internal", "purge_module", [
+      module,
+      operation,
+    ]);
+  },
+  // End purge_module/2
   // Deps: []
 
   // The answer is a message to the caller. It's sent before the function returns, and before the new

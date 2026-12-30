@@ -237,6 +237,12 @@ defmodule Hologram.Compiler.Bytecode do
       scheduler loop (default: none). A function of the module in it is compiled in pausable mode
       (see "Pausable functions" in the module docs), with its waiting copy when it's in the copy
       set too.
+    * `:drops_frames?` - whether a pausable function takes its frame off the process's stack also
+      before a tail call of a function that can't pause (default: `false`). The code of a module
+      loaded at run time needs it, so that the client can tell which processes run the module (see
+      `assets/js/erts/code_table.mjs`). Every function of the module that this call compiles must
+      be in `:pausable_mfas` then, since a process isn't found while it runs a plain function that
+      was tail-called or that it started with.
     * `:server_only_mfas` - the functions that only the server can run (default: the ones of
       `Hologram.Compiler.CallGraph.server_only_mfas/0`). A call to one raises an error that names
       the function and its caller. One that the module itself defines must be in `:skip` too, or
@@ -256,6 +262,7 @@ defmodule Hologram.Compiler.Bytecode do
           async_mfas: MapSet.t(mfa),
           copy_mfas: MapSet.t(mfa),
           pausable_mfas: MapSet.t(mfa),
+          drops_frames?: boolean,
           server_only_mfas: MapSet.t(mfa),
           stacktraces?: boolean
         ) :: String.t()
@@ -378,7 +385,8 @@ defmodule Hologram.Compiler.Bytecode do
 
     %{
       context
-      | stacktraces?: Keyword.get(opts, :stacktraces?, true),
+      | drops_frames?: Keyword.get(opts, :drops_frames?, false),
+        stacktraces?: Keyword.get(opts, :stacktraces?, true),
         unicode_lookups: UnicodeTables.lookups(beam_file)
     }
   end

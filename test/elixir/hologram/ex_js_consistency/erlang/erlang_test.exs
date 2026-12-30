@@ -8494,6 +8494,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.module_loaded(:erlang_test_delete_module_1) == false
     end
 
+    test "returns true for a module whose code was deleted and purged" do
+      load_module(:erlang_test_delete_module_3)
+      :erlang.delete_module(:erlang_test_delete_module_3)
+      :erts_code_purger.purge(:erlang_test_delete_module_3)
+
+      assert :erlang.delete_module(:erlang_test_delete_module_3) == true
+      assert :erlang.check_old_code(:erlang_test_delete_module_3) == false
+    end
+
     test "raises ArgumentError if the module has old code" do
       load_module(:erlang_test_delete_module_2)
       :erlang.delete_module(:erlang_test_delete_module_2)

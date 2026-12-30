@@ -8,8 +8,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   use Hologram.Test.BasicCase, async: true
 
   import ExUnit.CaptureLog
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
 
   @moduletag :consistency
+
+  # The module whose old code the process code checks look for.
+  @loaded_module :erts_internal_test_module
 
   @missing_program {:spawn_executable, "/nosuch_hologram"}
 
@@ -55,6 +59,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     assert :erts_internal.counters_get(ref, 1) == 5
   end
 
+  # Returns what the given function gives when old code of the loaded module calls it.
+  defp call_from_old_code(fun) do
+    load_module()
+    test_pid = self()
+
+    spawn_link(@loaded_module, :call, [
+      fn ->
+        :erlang.delete_module(@loaded_module)
+        send(test_pid, {:result, fun.()})
+      end
+    ])
+
+    assert_receive {:result, result}
+
+    result
+  end
+
   defp closed_port, do: port("0.99999")
 
   defp counters_array(_context) do
@@ -66,6 +87,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
 
     pid
+  end
+
+  # The module's wait/0 waits, and its call/1 calls the given fun, but not as a tail call.
+  defp load_module do
+    binary =
+      compile_erlang("""
+      -module(#{@loaded_module}).
+      -export([call/1, wait/0]).
+      call(Fun) -> Fun(), done.
+      wait() -> receive stop -> ok end.
+      """)
+
+    on_exit(fn ->
+      :code.purge(@loaded_module)
+      :code.delete(@loaded_module)
+      :code.purge(@loaded_module)
+    end)
+
+    {:module, @loaded_module} = :erlang.load_module(@loaded_module, binary)
   end
 
   # A PID of another node
@@ -91,6 +131,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     :erlang.binary_to_term(
       <<131, 90, 3::16, 119, byte_size(name), name::binary, 7::32, 3::32, 2::32, 1::32>>
     )
+  end
+
+  # Returns the PID of a process that waits in the old code of the loaded module.
+  defp spawn_in_old_code do
+    load_module()
+    pid = spawn(@loaded_module, :wait, [])
+    wait_until(fn -> Process.info(pid, :status) == {:status, :waiting} end)
+    :erlang.delete_module(@loaded_module)
+
+    pid
   end
 
   # For a process other than the caller, the BEAM returns a reference and sends the answer. The client
@@ -287,6 +337,126 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
       text = "x" <> String.duplicate("1", 4_194_304)
 
       assert :erts_internal.binary_to_integer(text, 2) == :big
+    end
+  end
+
+  describe "check_process_code/1" do
+    test "tells whether the caller runs old code of the module" do
+      assert call_from_old_code(fn -> :erts_internal.check_process_code(@loaded_module) end) ==
+               true
+
+      assert :erts_internal.check_process_code(@loaded_module) == false
+    end
+
+    test "module that was never loaded" do
+      assert :erts_internal.check_process_code(:nosuch_hologram) == false
+    end
+
+    test "raises ArgumentError if the argument is not an atom" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :check_process_code, [1]}
+    end
+  end
+
+  describe "check_process_code/3" do
+    test "process that waits in old code" do
+      assert :erts_internal.check_process_code(spawn_in_old_code(), @loaded_module, []) == true
+    end
+
+    test "process that doesn't run old code of the module" do
+      pid = spawn_in_old_code()
+
+      assert :erts_internal.check_process_code(pid, :nosuch_hologram, []) == false
+    end
+
+    test "caller" do
+      check_self = fn -> :erts_internal.check_process_code(self(), @loaded_module, []) end
+
+      assert call_from_old_code(check_self) == true
+      assert check_self.() == false
+    end
+
+    test "process that has ended" do
+      pid = spawn_in_old_code()
+      ref = Process.monitor(pid)
+      send(pid, :stop)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+
+      assert :erts_internal.check_process_code(pid, @loaded_module, []) == false
+    end
+
+    test "allow_gc option" do
+      pid = spawn_in_old_code()
+
+      for value <- [true, false] do
+        assert :erts_internal.check_process_code(pid, @loaded_module, allow_gc: value) == true
+      end
+    end
+
+    test "async option sends the result" do
+      pid = spawn_in_old_code()
+
+      for {checked, result} <- [{pid, true}, {self(), false}] do
+        assert :erts_internal.check_process_code(checked, @loaded_module, async: :my_ref) ==
+                 :async
+
+        assert_receive {:check_process_code, :my_ref, ^result}
+      end
+    end
+
+    test "the last of several async options counts" do
+      :erts_internal.check_process_code(spawn_in_old_code(), @loaded_module,
+        async: 1,
+        async: :my_ref
+      )
+
+      assert_receive {:check_process_code, :my_ref, true}
+      refute_received {:check_process_code, _id, _result}
+    end
+
+    test "raises bad_option for invalid options, also when the other arguments are invalid" do
+      for options <- [:abc, [:async], [allow_gc: 1], [abc: 1], [{:async, :my_ref} | 1]],
+          pid <- [self(), 1] do
+        assert catch_error(
+                 :erts_internal.check_process_code(pid, @loaded_module, wrap_term(options))
+               ) == :bad_option
+      end
+
+      refute_received {:check_process_code, _id, _result}
+    end
+
+    test "raises ArgumentError for a PID that isn't one of a local process, and a module that is not an atom" do
+      for args <- [
+            [1, @loaded_module, []],
+            [remote_pid(), @loaded_module, []],
+            [remote_pid(), @loaded_module, [async: :my_ref]],
+            [self(), 1, []],
+            [self(), 1, [async: :my_ref]],
+            [spawn_in_old_code(), 1, []]
+          ] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:erts_internal, :check_process_code, args}
+      end
+
+      refute_received {:check_process_code, _id, _result}
+    end
+
+    test "error frame carries the request to the process" do
+      pid = wrap_term(1)
+
+      top_frame =
+        try do
+          :erts_internal.check_process_code(pid, @loaded_module, async: :my_ref)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erts_internal, :request_system_task,
+                [1, :inherit, {:check_process_code, :my_ref, @loaded_module}],
+                [error_info: %{module: :erl_erts_errors}]}
     end
   end
 
@@ -2027,6 +2197,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
     test "process that has ended, with a bad flag and value" do
       assert :erts_internal.process_flag(dead_pid(), :priority, -1) == :badtype
+    end
+  end
+
+  describe "purge_module/2" do
+    test "raises ErlangError, since the caller isn't the code purger" do
+      assert_error ErlangError,
+                   "Erlang error: :notsup",
+                   {:erts_internal, :purge_module, [:lists, :prepare]}
     end
   end
 

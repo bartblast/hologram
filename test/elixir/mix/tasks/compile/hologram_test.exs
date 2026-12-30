@@ -9472,8 +9472,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       for info <- [cache_state().runtime.bundle_info, runtime_atoms_info] do
         refute File.read!(info.static_bundle_path) =~
-                 ~r/check_old_code|delete_module|module_loaded/
+                 ~r/check_old_code|check_process_code|delete_module|module_loaded|purge/
       end
+
+      # The scheduler compares exit reasons with "kill", so only the list can be checked for it.
+      refute File.read!(runtime_atoms_info.static_bundle_path) =~ ~s/"kill"/
 
       keys_with_it =
         for {key, digests} <- load_chunk_registry_items(opts),

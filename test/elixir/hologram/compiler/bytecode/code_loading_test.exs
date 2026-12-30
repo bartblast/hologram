@@ -2,7 +2,38 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.BytecodeRunner
 
+  alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.SharedNames
+
   @moduletag :tmp_dir
+
+  # Returns the :setup_js that defines erlang:load_module/2, which loads the given BEAM binary with all
+  # its functions pausable, whatever binary it gets. Calls to the given MFAs can pause too.
+  defp load_module_js(binary, outside_pausable_mfas, stacktraces?) do
+    %BeamFile{module: module} = beam_file = BeamFile.read(binary)
+    own_mfas = Enum.map(beam_file.functions, &{module, &1.name, &1.arity})
+
+    {js, names} =
+      beam_file
+      |> Bytecode.compile(families(),
+        drops_frames?: true,
+        pausable_mfas: MapSet.new(own_mfas ++ outside_pausable_mfas),
+        stacktraces?: stacktraces?
+      )
+      |> SharedNames.extract()
+
+    """
+    globalThis.Erlang["load_module/2"] = (module, _binary) => {
+      ERTS.codeTable.loadModule(Type.atomToString(module), () => {
+        #{SharedNames.declarations_js(names)}
+        #{js}
+      });
+
+      return Type.tuple([Type.atom("module"), module]);
+    };
+    """
+  end
 
   test "the functions that tell which modules are loaded run like on the BEAM", %{
     tmp_dir: tmp_dir
@@ -63,5 +94,120 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
     ]
 
     assert_runs_like_beam(source, calls, tmp_dir, other_modules: [deleted])
+  end
+
+  test "purging old code and checking processes for it run like on the BEAM", %{tmp_dir: tmp_dir} do
+    loaded =
+      compile_erlang("""
+      -module(code_loading_test_purged).
+      -export([
+        calls/1, waits/1, tail_applies/1, tail_calls/1, tail_calls_fun/1,
+        checks/1, purges/1, soft_purges/1, tail_checks/1, tail_purges/1, tail_soft_purges/1
+      ]).
+
+      waits(Parent) -> Parent ! {ready, self()}, receive stop -> ok end.
+      calls(Parent) -> ok = code_loading_test_purge:wait(Parent), ok.
+      tail_calls(Parent) -> code_loading_test_purge:wait(Parent).
+      tail_applies(Parent) -> {Module, Name, Args} = target(Parent), apply(Module, Name, Args).
+      tail_calls_fun(Parent) -> Fun = target_fun(), Fun(Parent).
+
+      target(Parent) -> {code_loading_test_purge, wait, [Parent]}.
+      target_fun() -> fun code_loading_test_purge:wait/1.
+
+      checks(Module) ->
+        erlang:delete_module(Module),
+        {erlang:check_process_code(self(), Module), erts_internal:check_process_code(Module)}.
+      tail_checks(Module) ->
+        erlang:delete_module(Module),
+        erlang:check_process_code(self(), Module).
+      purges(Module) ->
+        erlang:delete_module(Module),
+        {erlang:purge_module(Module)}.
+      tail_purges(Module) ->
+        erlang:delete_module(Module),
+        erlang:purge_module(Module).
+      soft_purges(Module) ->
+        erlang:delete_module(Module),
+        {erts_code_purger:soft_purge(Module)}.
+      tail_soft_purges(Module) ->
+        erlang:delete_module(Module),
+        erts_code_purger:soft_purge(Module).
+      """)
+
+    # checks_process/2 returns what the checks and purges give while a process runs the given function
+    # of the loaded module, and runs/2 what the given function gives, or the reason its process ends
+    # with.
+    source = """
+    -module(code_loading_test_purge).
+    -export([checks_process/2, runs/2, wait/1]).
+
+    wait(Parent) -> Parent ! {ready, self()}, receive stop -> ok end.
+
+    checks_process(Binary, Name) ->
+      {module, _} = erlang:load_module(code_loading_test_purged, Binary),
+      {Pid, Monitor} = spawn_monitor(code_loading_test_purged, Name, [self()]),
+      receive {ready, Pid} -> ok end,
+      Current = check(Pid),
+      Deleted = erlang:delete_module(code_loading_test_purged),
+      Old = check(Pid),
+      SoftPurged = erts_code_purger:soft_purge(code_loading_test_purged),
+      Purged = erts_code_purger:purge(code_loading_test_purged),
+      Pid ! stop,
+      Reason = down_reason(Monitor),
+      {Current, Deleted, Old, SoftPurged, Purged, Reason, erlang:check_old_code(code_loading_test_purged)}.
+
+    runs(Binary, Name) ->
+      {module, _} = erlang:load_module(code_loading_test_purged, Binary),
+      {_, Monitor} = spawn_monitor(fun() -> exit({result, code_loading_test_purged:Name(code_loading_test_purged)}) end),
+      Reason = down_reason(Monitor),
+      {Reason, erts_code_purger:purge(code_loading_test_purged)}.
+
+    down_reason(Monitor) -> receive {'DOWN', Monitor, process, _, Reason} -> Reason end.
+
+    check(Pid) ->
+      Async = erlang:check_process_code(Pid, code_loading_test_purged, [{async, my_id}]),
+      Result = receive {check_process_code, my_id, Answer} -> Answer end,
+      {erlang:check_process_code(Pid, code_loading_test_purged), Async, Result}.
+    """
+
+    on_exit(fn ->
+      :code.purge(:code_loading_test_purged)
+      :code.delete(:code_loading_test_purged)
+      :code.purge(:code_loading_test_purged)
+    end)
+
+    calls =
+      for {runner, names} <- [
+            checks_process: [:calls, :tail_applies, :tail_calls, :tail_calls_fun, :waits],
+            runs: [
+              :checks,
+              :purges,
+              :soft_purges,
+              :tail_checks,
+              :tail_purges,
+              :tail_soft_purges
+            ]
+          ],
+          name <- names,
+          do: {runner, [loaded, name]}
+
+    main = compile_erlang(source)
+    beam_results = run_beam(main, calls)
+
+    erlang_opts =
+      [:erlang]
+      |> otp_module_opts()
+      |> Keyword.update!(:ported, &[{:erlang, :load_module, 2} | &1])
+
+    for stacktraces? <- [true, false] do
+      opts = [
+        pausable: :all,
+        setup_js: load_module_js(loaded, [{:code_loading_test_purge, :wait, 1}], stacktraces?),
+        stacktraces: stacktraces?,
+        stacktraces?: stacktraces?
+      ]
+
+      assert run_js(main, calls, tmp_dir, opts ++ erlang_opts) == beam_results
+    end
   end
 end

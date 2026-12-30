@@ -11,9 +11,9 @@
 // A module is loaded when its proxy is a global. Compiled code reads the global on each call, so taking
 // the proxy away deletes the module, and code already running in it goes on. takeModule() takes a module
 // out with everything else the runtime keeps of its code and returns it as an instance: {proxy, lambdas,
-// info, records, clauseHeads, structFields}, each undefined when the module has none. putModule() puts an
-// instance back. ERTS.moduleMetadata isn't part of it, since the application that a module belongs to
-// doesn't change with its code.
+// info, records, clauseHeads, structFields, marker}, each undefined when the module has none.
+// putModule() puts an instance back. ERTS.moduleMetadata isn't part of it, since the application that a
+// module belongs to doesn't change with its code.
 //
 // A module that came with the page can't be deleted: deleteModule() leaves it as it is, as if the
 // server's next call had already loaded it again. When a version loaded at run time replaces it, the
@@ -23,7 +23,21 @@
 // the page's instances: while a script's functions are defined, the page's instances are in place, and
 // the loaded versions after that.
 //
+// To find the processes that run old code, each function of a version loaded at run time that can
+// pause puts the version's marker on the stack of its process below its own entries, as it does with
+// the call stack's marker (see frameMarker in scheduler.mjs). It stays there until the function
+// returns, ends with an error or makes a tail call, so a process runs the version when its stack has
+// the marker, or when it goes on at the marker after a yield. install() and loadModule() put this into
+// the scheduler and the interpreter, whose own code knows nothing of it. A function that can't pause
+// has no marker, since no process waits in it. A tail call of one takes the caller's marker away only
+// in code compiled with the :drops_frames? option of Hologram.Compiler.Bytecode.compile/3, so the
+// versions loaded at run time need it.
+//
 // Modules are named by their atom text here.
+
+// Not written inside Type.atom(), which would put the atom on the list that the runtime of every page
+// has (see Hologram.Compiler.BodyAtoms.list_literals/1).
+const KILL = "kill";
 
 let ERTS = null;
 let Interpreter = null;
@@ -36,8 +50,45 @@ const oldModules = new Map();
 // module's name. The instance is empty when the page doesn't have the module.
 const pageModules = new Map();
 
+// The modules that had a version loaded at run time.
+const knownModules = new Set();
+
+// The marker of each module's current version, by the module's name. The page's own versions have none.
+const versionMarkers = new Map();
+
+// All the markers, to tell them from the other entries of a stack.
+const markers = new WeakSet();
+
 // The current versions of the modules in pageModules while the page's instances are in place.
 const setAsideModules = new Map();
+
+// Takes the marker of the running function off the stack before a tail call. Does nothing when the
+// function has none. The marker is below the function's call stack marker, or on top with client
+// stacktraces off. The function has nothing else on the stack at a tail call, except in code that runs
+// as a call inside another function of its module, which has a return address there. That function goes
+// on, so its marker stays.
+function dropMarker() {
+  const stack = ERTS.scheduler.state.stack;
+  const offset = globalThis.Hologram.config.stacktraces ? 2 : 1;
+  const index = stack.length - offset;
+
+  if (markers.has(stack[index])) {
+    stack.splice(index, 1);
+  }
+}
+
+// Returns the live processes that run the module's old code.
+function processesInOldCode(name) {
+  if (ERTS.scheduler === null || !oldModules.has(name)) {
+    return [];
+  }
+
+  // The scheduler's table doesn't have the root process.
+  return [
+    ERTS.scheduler.lookup(ERTS.INIT_PID),
+    ...ERTS.scheduler.processTable.values(),
+  ].filter((process) => CodeTable.isInOldCode(process, name));
+}
 
 function putPageModules() {
   for (const [name, instance] of pageModules) {
@@ -96,11 +147,11 @@ export default class CodeTable {
   static preLoadedNames = [];
 
   // Deletes the current version of the given module: it becomes the module's old code. A module that
-  // came with the page stays. Returns whether the module was loaded. The caller checks that the module
-  // has no old code.
+  // came with the page stays. Returns whether the module was ever loaded. The caller checks that the
+  // module has no old code.
   static deleteModule(name) {
     if (!pageModules.has(name)) {
-      return CodeTable.isLoaded(name);
+      return knownModules.has(name) || CodeTable.isLoaded(name);
     }
 
     oldModules.set(name, CodeTable.takeModule(name));
@@ -151,7 +202,24 @@ export default class CodeTable {
         CodeTable.reset();
         resetScheduler.call(ERTS.scheduler);
       };
+
+      // What the blocks call for a tail call.
+      for (const functionName of [
+        "applyFunLast",
+        "applyLast",
+        "callFunLast",
+        "dropFrame",
+      ]) {
+        const original = ERTS.scheduler[functionName];
+
+        ERTS.scheduler[functionName] = (...args) => {
+          dropMarker();
+          return original.apply(ERTS.scheduler, args);
+        };
+      }
     }
+
+    const mustBeAtom = (term) => (Type.isAtom(term) ? "" : "not_atom");
 
     for (const functionName of ["check_old_code", "delete_module"]) {
       ERTS.argErrors.set(functionName, (args) =>
@@ -159,7 +227,53 @@ export default class CodeTable {
       );
     }
 
+    ERTS.argErrors.set("purge_module", (args) =>
+      args?.length === 1 ? [mustBeAtom(args[0])] : [],
+    );
+
+    ERTS.argErrors.set("check_process_code", (args, cause) => {
+      if (args?.length !== 2 && args?.length !== 3) {
+        return [];
+      }
+
+      const [pid, module] = args;
+      let pidError = "";
+
+      if (!Type.isPid(pid)) {
+        pidError = "not_pid";
+      } else if (pid.node !== ERTS.nodeTable.CLIENT_NODE) {
+        pidError = "not_local_pid";
+      }
+
+      const fragments = [pidError, mustBeAtom(module)];
+
+      if (args.length === 3) {
+        const isBadOption =
+          Type.isAtom(cause) && Type.atomToString(cause) === "bad_option";
+
+        fragments.push(isBadOption ? "bad_option" : "");
+      }
+
+      return fragments;
+    });
+
     ERTS.codeTable = CodeTable;
+  }
+
+  // Whether the given process, undefined or null for none, runs the old code of the given module.
+  //
+  // A process that runs the page's original code of a module that was replaced isn't found, since the
+  // page's functions have no marker: marking them would make every page larger. The original code isn't
+  // old code here either, so nothing purges it, and the process goes on running it.
+  static isInOldCode(process, name) {
+    const marker = oldModules.get(name)?.marker;
+
+    // A process that has ended has no stack. One that yielded in a tail call goes on at the entry that
+    // yield took off its stack, which can be the marker.
+    return (
+      marker !== undefined &&
+      (process?.next === marker || process?.stack?.includes(marker) === true)
+    );
   }
 
   static isLoaded(name) {
@@ -191,8 +305,67 @@ export default class CodeTable {
   static loadModule(name, define) {
     const formerModules = pageModules.has(name) ? oldModules : pageModules;
     formerModules.set(name, CodeTable.takeModule(name));
+    knownModules.add(name);
 
-    define();
+    // The continuation of what the function returns to is below it.
+    const marker = (stack) => stack.pop();
+    markers.add(marker);
+    versionMarkers.set(name, marker);
+
+    const definePausableFunction = Interpreter.definePausableFunction;
+
+    Interpreter.definePausableFunction = (...args) => {
+      const fun = definePausableFunction.apply(Interpreter, args);
+      const entry = fun.entry;
+
+      fun.entry = (stack) => {
+        stack.push(marker);
+        return entry(stack);
+      };
+
+      return fun;
+    };
+
+    try {
+      define();
+    } finally {
+      Interpreter.definePausableFunction = definePausableFunction;
+    }
+  }
+
+  // Drops the old code of the given module, whose funs still work, and kills the processes that run it.
+  // Returns whether there were any. Throws a ProcessExit when the running process is one of them, once
+  // the others are killed.
+  static purge(name) {
+    const processes = processesInOldCode(name);
+    oldModules.delete(name);
+
+    if (processes.length === 0) {
+      return false;
+    }
+
+    const callerPid = ERTS.scheduler.current().pid;
+    let ownExit = null;
+
+    for (const process of processes) {
+      // An earlier one can have ended it through a link.
+      if (process.exitReason !== null) {
+        continue;
+      }
+
+      try {
+        ERTS.scheduler.exitSignal(callerPid, process, Type.atom(KILL), "exit");
+      } catch (error) {
+        // Only the exit of the running process gets here, directly or through a link.
+        ownExit = error;
+      }
+    }
+
+    if (ownExit !== null) {
+      throw ownExit;
+    }
+
+    return true;
   }
 
   // Puts back an instance that takeModule() returned. The module must have no current version.
@@ -225,6 +398,10 @@ export default class CodeTable {
       structFieldsKey(name),
       instance.structFields,
     );
+
+    if (instance.marker !== undefined) {
+      versionMarkers.set(name, instance.marker);
+    }
   }
 
   // Drops everything loaded at run time and puts back the page's own modules.
@@ -234,8 +411,21 @@ export default class CodeTable {
       CodeTable.putModule(name, instance);
     }
 
+    knownModules.clear();
     oldModules.clear();
     pageModules.clear();
+  }
+
+  // Drops the old code of the given module, unless a process runs it. Returns whether the module has no
+  // old code now.
+  static softPurge(name) {
+    if (processesInOldCode(name).length > 0) {
+      return false;
+    }
+
+    oldModules.delete(name);
+
+    return true;
   }
 
   // Takes the current version of the given module out of the runtime and returns it as an instance (see
@@ -251,6 +441,7 @@ export default class CodeTable {
       records: takeEntry(nativeRecords, name),
       clauseHeads: takeProperty(functionClauseHeads, clauseHeadsKey(name)),
       structFields: takeProperty(ERTS.structFields, structFieldsKey(name)),
+      marker: takeEntry(versionMarkers, name),
     };
   }
 }

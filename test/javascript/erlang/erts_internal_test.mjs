@@ -3,6 +3,7 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedFalse,
   assertBoxedTrue,
   clauseFunFixture,
   contextFixture,
@@ -12,12 +13,14 @@ import {
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -331,6 +334,228 @@ describe("Erlang_Erts_Internal", () => {
 
     it("the most characters in base 2, with an invalid one", () => {
       assert.deepStrictEqual(call("x" + "1".repeat(4_194_303), 2), badarg);
+    });
+  });
+
+  describe("process code checks", () => {
+    const checkOwn = Erlang_Erts_Internal["check_process_code/1"];
+    const check = Erlang_Erts_Internal["check_process_code/3"];
+    const myRef = Type.atom("my_ref");
+    const async = (id) => Type.tuple([Type.atom("async"), id]);
+    const NAME = "erts_internal_test_module";
+    const module = Type.atom(NAME);
+    const noOptions = Type.list();
+
+    const self = () => Scheduler.current().pid;
+    const takeMessages = () => Scheduler.current().mailbox.splice(0);
+
+    const answer = (id, result) =>
+      Type.tuple([Type.atom("check_process_code"), id, Type.boolean(result)]);
+
+    // The module's wait/0 waits, and its call/1 calls the given fun, but not as a tail call.
+    const loadModule = () =>
+      CodeTable.loadModule(NAME, () => {
+        Interpreter.definePausableFunction(NAME, "wait", 0, () =>
+          Scheduler.pause((stack) => stack.pop()),
+        );
+
+        Interpreter.definePausableFunction(NAME, "call", 1, (stack) => {
+          Scheduler.state.x[0]();
+          return stack.pop();
+        });
+      });
+
+    const functionEntry = (name) => Interpreter.moduleProxy(NAME)[name].entry;
+
+    // Returns the PID of a process that waits in the old code of the module.
+    const spawnInOldCode = () => {
+      loadModule();
+      const process = Scheduler.spawn(functionEntry("wait/0"), []);
+      Scheduler.run();
+      CodeTable.deleteModule(NAME);
+
+      return process.pid;
+    };
+
+    // Returns what the given function gives when old code of the module calls it.
+    const callFromOldCode = (fun) => {
+      let result = null;
+      loadModule();
+
+      Scheduler.spawn(functionEntry("call/1"), [
+        () => {
+          CodeTable.deleteModule(NAME);
+          result = fun();
+        },
+      ]);
+
+      Scheduler.run();
+
+      return result;
+    };
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+      CodeTable.reset();
+    });
+
+    describe("check_process_code/1", () => {
+      it("tells whether the caller runs old code of the module", () => {
+        assertBoxedTrue(callFromOldCode(() => checkOwn(module)));
+        assertBoxedFalse(checkOwn(module));
+      });
+
+      it("module that was never loaded", () => {
+        assertBoxedFalse(checkOwn(Type.atom("nosuch_hologram")));
+      });
+
+      it("raises ArgumentError if the argument is not an atom", () => {
+        assertBoxedError(
+          () => checkOwn(Type.integer(1)),
+          "ArgumentError",
+          "argument error",
+        );
+      });
+    });
+
+    describe("check_process_code/3", () => {
+      it("process that waits in old code", () => {
+        assertBoxedTrue(check(spawnInOldCode(), module, noOptions));
+      });
+
+      it("process that doesn't run old code of the module", () => {
+        const pid = spawnInOldCode();
+        const other = Type.atom("nosuch_hologram");
+
+        assertBoxedFalse(check(pid, other, noOptions));
+      });
+
+      it("caller", () => {
+        const checkSelf = () => check(self(), module, noOptions);
+
+        assertBoxedTrue(callFromOldCode(checkSelf));
+        assertBoxedFalse(checkSelf());
+      });
+
+      it("process that has ended", () => {
+        const pid = spawnInOldCode();
+        const process = Scheduler.lookup(pid);
+        Scheduler.resume(process, []);
+        Scheduler.run();
+
+        assertBoxedFalse(check(pid, module, noOptions));
+      });
+
+      it("allow_gc option", () => {
+        const pid = spawnInOldCode();
+
+        for (const value of [true, false]) {
+          const option = Type.tuple([
+            Type.atom("allow_gc"),
+            Type.boolean(value),
+          ]);
+
+          assertBoxedTrue(check(pid, module, Type.list([option])));
+        }
+      });
+
+      it("async option sends the result", () => {
+        const pid = spawnInOldCode();
+
+        for (const [checked, result] of [
+          [pid, true],
+          [self(), false],
+        ]) {
+          assert.deepStrictEqual(
+            check(checked, module, Type.list([async(myRef)])),
+            Type.atom("async"),
+          );
+
+          assert.deepStrictEqual(takeMessages(), [answer(myRef, result)]);
+        }
+      });
+
+      it("the last of several async options counts", () => {
+        const options = Type.list([async(Type.integer(1)), async(myRef)]);
+
+        check(spawnInOldCode(), module, options);
+
+        assert.deepStrictEqual(takeMessages(), [answer(myRef, true)]);
+      });
+
+      it("raises bad_option for invalid options, also when the other arguments are invalid", () => {
+        for (const options of [
+          Type.atom("abc"),
+          Type.list([Type.atom("async")]),
+          Type.list([Type.tuple([Type.atom("allow_gc"), Type.integer(1)])]),
+          Type.list([Type.tuple([Type.atom("abc"), Type.integer(1)])]),
+          Type.improperList([async(myRef), Type.integer(1)]),
+        ]) {
+          for (const pid of [self(), Type.integer(1)]) {
+            assertBoxedError(
+              () => check(pid, module, options),
+              "ErlangError",
+              "Erlang error: :bad_option",
+            );
+          }
+        }
+
+        assert.deepStrictEqual(takeMessages(), []);
+      });
+
+      it("raises ArgumentError for a PID that isn't one of a local process, and a module that is not an atom", () => {
+        const remotePid = Type.pid("a@host", [5, 0, 7]);
+
+        for (const args of [
+          [Type.integer(1), module, noOptions],
+          [remotePid, module, noOptions],
+          [remotePid, module, Type.list([async(myRef)])],
+          [self(), Type.integer(1), noOptions],
+          [self(), Type.integer(1), Type.list([async(myRef)])],
+          [spawnInOldCode(), Type.integer(1), noOptions],
+        ]) {
+          assertBoxedError(
+            () => check(...args),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+
+        assert.deepStrictEqual(takeMessages(), []);
+      });
+
+      it("error frame carries the request to the process", () => {
+        let caught;
+
+        try {
+          check(Type.integer(1), module, Type.list([async(myRef)]));
+        } catch (e) {
+          caught = e;
+        }
+
+        assert.deepStrictEqual(caught.stacktrace, [
+          {
+            module: "erts_internal",
+            function: "request_system_task",
+            arityOrArgs: Type.list([
+              Type.integer(1),
+              Type.atom("inherit"),
+              Type.tuple([Type.atom("check_process_code"), myRef, module]),
+            ]),
+            file: null,
+            line: null,
+            errorInfo: Type.map([
+              [Type.atom("module"), Type.atom("erl_erts_errors")],
+            ]),
+          },
+        ]);
+      });
     });
   });
 
@@ -3489,6 +3714,20 @@ describe("Erlang_Erts_Internal", () => {
       );
 
       assert.deepStrictEqual(result, badtype);
+    });
+  });
+
+  describe("purge_module/2", () => {
+    it("raises ErlangError, since the caller isn't the code purger", () => {
+      assertBoxedError(
+        () =>
+          Erlang_Erts_Internal["purge_module/2"](
+            Type.atom("lists"),
+            Type.atom("prepare"),
+          ),
+        "ErlangError",
+        "Erlang error: :notsup",
+      );
     });
   });
 

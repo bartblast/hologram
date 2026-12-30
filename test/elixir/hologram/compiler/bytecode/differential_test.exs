@@ -686,6 +686,27 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # Only the args listed here run, since whether a module has old code depends on what ran in this VM.
+  # The calls that succeed need a PID or old code, so they're in code_loading_test.exs.
+  test ":erlang.check_process_code/2,3 and :erlang.purge_module/1", %{tmp_dir: tmp_dir} do
+    module = :nosuch_hologram
+
+    assert_module_runs_like_beam(:erlang, tmp_dir,
+      args: %{
+        {:check_process_code, 2} => [[1, module], [:abc, 1]],
+        {:check_process_code, 3} => [
+          [1, module, []],
+          [:abc, 1, [async: 1]],
+          [1, module, [:abc]],
+          [1, 1, [allow_gc: 1]]
+        ],
+        {:purge_module, 1} => [[module], [1], ["lists"]]
+      },
+      calls: 0,
+      only: [check_process_code: 2, check_process_code: 3, purge_module: 1]
+    )
+  end
+
   test ":binary", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:binary, tmp_dir,
       args: binary_args(),

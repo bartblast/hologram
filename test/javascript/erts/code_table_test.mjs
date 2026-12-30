@@ -16,6 +16,15 @@ import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
+// The functions of the scheduler that install() replaces.
+const SCHEDULER_HOOKS = [
+  "applyFunLast",
+  "applyLast",
+  "callFunLast",
+  "dropFrame",
+  "reset",
+];
+
 const NAME = "code_table_test_module";
 const OTHER_NAME = "code_table_test_other_module";
 
@@ -32,6 +41,26 @@ const call = (name, functionName = "version") =>
 const load = (name, value) =>
   CodeTable.loadModule(name, () => define(name, value));
 
+// Defines a function that waits, and then returns.
+const defineWaiting = (name) =>
+  Interpreter.definePausableFunction(name, "wait", 0, () =>
+    Scheduler.pause((stack) => stack.pop()),
+  );
+
+const loadWaiting = (name) =>
+  CodeTable.loadModule(name, () => defineWaiting(name));
+
+const entryOf = (name, functionName = "wait") =>
+  Interpreter.moduleProxy(name)[`${functionName}/0`].entry;
+
+// Returns a new process that runs the given block, once it waits or has ended.
+const spawnRunning = (entry) => {
+  const process = Scheduler.spawn(entry, []);
+  Scheduler.run();
+
+  return process;
+};
+
 // Runs the given function as a script of the page.
 const definePageScript = (fun) => {
   globalThis.Hologram.pendingScripts = [{define: fun, digest: "AAAAAAAA"}];
@@ -45,7 +74,14 @@ const definePageScript = (fun) => {
 };
 
 describe("CodeTable", () => {
+  beforeEach(() => {
+    Scheduler.reset();
+    ERTS.scheduler = Scheduler;
+  });
+
   afterEach(() => {
+    Scheduler.reset();
+    ERTS.scheduler = null;
     CodeTable.reset();
     CodeTable.takeModule(NAME);
     CodeTable.takeModule(OTHER_NAME);
@@ -83,6 +119,17 @@ describe("CodeTable", () => {
 
       assert.equal(call(NAME), "page");
       assert.isTrue(CodeTable.hasOldCode(NAME));
+    });
+
+    it("returns true for a module whose code was deleted and purged", () => {
+      load(NAME, "v1");
+      CodeTable.deleteModule(NAME);
+      CodeTable.purge(NAME);
+
+      assert.isTrue(CodeTable.deleteModule(NAME));
+
+      assert.isFalse(CodeTable.isLoaded(NAME));
+      assert.isFalse(CodeTable.hasOldCode(NAME));
     });
 
     it("lets code that already runs in the deleted module go on", () => {
@@ -177,7 +224,9 @@ describe("CodeTable", () => {
       const {default: Copy} =
         await import("../../../assets/js/erts/code_table.mjs?scheduler");
 
-      const originalReset = Scheduler.reset;
+      const originals = Object.fromEntries(
+        SCHEDULER_HOOKS.map((name) => [name, Scheduler[name]]),
+      );
 
       Copy.install({
         ERTS: {argErrors: new Map(), scheduler: Scheduler, structFields: {}},
@@ -194,7 +243,7 @@ describe("CodeTable", () => {
 
         assert.equal(call(NAME), "page");
       } finally {
-        Scheduler.reset = originalReset;
+        Object.assign(Scheduler, originals);
         Scheduler.reset();
       }
     });
@@ -219,6 +268,101 @@ describe("CodeTable", () => {
       }
 
       assert.deepStrictEqual(calls, [["table"], ["scheduler", scheduler]]);
+    });
+  });
+
+  describe("isInOldCode()", () => {
+    it("finds a process that waits in the old code", () => {
+      loadWaiting(NAME);
+      const process = spawnRunning(entryOf(NAME));
+
+      assert.isFalse(CodeTable.isInOldCode(process, NAME));
+
+      loadWaiting(NAME);
+
+      assert.isTrue(CodeTable.isInOldCode(process, NAME));
+      assert.isFalse(CodeTable.isInOldCode(process, OTHER_NAME));
+    });
+
+    it("finds a process that waits in the code of a deleted module", () => {
+      loadWaiting(NAME);
+      const process = spawnRunning(entryOf(NAME));
+      CodeTable.deleteModule(NAME);
+
+      assert.isTrue(CodeTable.isInOldCode(process, NAME));
+    });
+
+    it("doesn't find a process that waits in the current code", () => {
+      loadWaiting(NAME);
+      loadWaiting(NAME);
+      const process = spawnRunning(entryOf(NAME));
+
+      assert.isFalse(CodeTable.isInOldCode(process, NAME));
+    });
+
+    it("finds a process whose old code waits for a function of another module", () => {
+      defineWaiting(OTHER_NAME);
+
+      CodeTable.loadModule(NAME, () =>
+        Interpreter.definePausableFunction(NAME, "wait", 0, (stack) => {
+          stack.push((nextStack) => nextStack.pop());
+          return entryOf(OTHER_NAME);
+        }),
+      );
+
+      const process = spawnRunning(entryOf(NAME));
+      CodeTable.deleteModule(NAME);
+
+      assert.isTrue(CodeTable.isInOldCode(process, NAME));
+    });
+
+    it("doesn't find a process once the old code has returned to its caller", () => {
+      CodeTable.loadModule(NAME, () =>
+        Interpreter.definePausableFunction(NAME, "wait", 0, (stack) =>
+          stack.pop(),
+        ),
+      );
+
+      const process = spawnRunning((stack) => {
+        stack.push(() => Scheduler.pause((nextStack) => nextStack.pop()));
+        return entryOf(NAME);
+      });
+
+      CodeTable.deleteModule(NAME);
+
+      assert.equal(process.status, "waiting");
+      assert.isFalse(CodeTable.isInOldCode(process, NAME));
+    });
+
+    it("doesn't find a process that hasn't started or has ended", () => {
+      loadWaiting(NAME);
+      const ended = spawnRunning(entryOf(NAME));
+      Scheduler.resume(ended, []);
+      Scheduler.run();
+      const notStarted = Scheduler.spawn(entryOf(NAME), []);
+      CodeTable.deleteModule(NAME);
+
+      assert.equal(ended.status, "done");
+      assert.isFalse(CodeTable.isInOldCode(ended, NAME));
+      assert.isFalse(CodeTable.isInOldCode(notStarted, NAME));
+    });
+
+    it("is false for no process", () => {
+      loadWaiting(NAME);
+      CodeTable.deleteModule(NAME);
+
+      assert.isFalse(CodeTable.isInOldCode(null, NAME));
+      assert.isFalse(CodeTable.isInOldCode(undefined, NAME));
+    });
+
+    it("doesn't find a process that runs the page's code of a replaced module", () => {
+      defineWaiting(NAME);
+      const process = spawnRunning(entryOf(NAME));
+      loadWaiting(NAME);
+      loadWaiting(NAME);
+
+      assert.isTrue(CodeTable.hasOldCode(NAME));
+      assert.isFalse(CodeTable.isInOldCode(process, NAME));
     });
   });
 
@@ -317,6 +461,20 @@ describe("CodeTable", () => {
       assert.equal(call(NAME), "page");
     });
 
+    it("leaves the functions that the page defines later unmarked, also when the version's code raises", () => {
+      const definePausableFunction = Interpreter.definePausableFunction;
+
+      assert.throws(
+        () =>
+          CodeTable.loadModule(NAME, () => {
+            throw new Error("my error");
+          }),
+        "my error",
+      );
+
+      assert.equal(Interpreter.definePausableFunction, definePausableFunction);
+    });
+
     it("puts the loaded version back when a script of the page raises", () => {
       define(NAME, "page");
       load(NAME, "v1");
@@ -352,6 +510,114 @@ describe("CodeTable", () => {
     });
   });
 
+  describe("purge()", () => {
+    it("returns false for a module without old code, and leaves its current code", () => {
+      load(NAME, "v1");
+
+      assert.isFalse(CodeTable.purge(NAME));
+      assert.equal(call(NAME), "v1");
+    });
+
+    it("drops old code that no process runs", () => {
+      loadWaiting(NAME);
+      loadWaiting(NAME);
+      const process = spawnRunning(entryOf(NAME));
+
+      assert.isFalse(CodeTable.purge(NAME));
+
+      assert.isFalse(CodeTable.hasOldCode(NAME));
+      assert.isTrue(CodeTable.isLoaded(NAME));
+      assert.equal(process.status, "waiting");
+    });
+
+    it("kills the processes that run the old code, and no others", () => {
+      loadWaiting(NAME);
+      loadWaiting(OTHER_NAME);
+      const process1 = spawnRunning(entryOf(NAME));
+      const process2 = spawnRunning(entryOf(NAME));
+      const otherProcess = spawnRunning(entryOf(OTHER_NAME));
+      CodeTable.deleteModule(NAME);
+
+      assert.isTrue(CodeTable.purge(NAME));
+
+      assert.deepStrictEqual(process1.exitReason, Type.atom("killed"));
+      assert.deepStrictEqual(process2.exitReason, Type.atom("killed"));
+      assert.isNull(otherProcess.exitReason);
+      assert.isFalse(CodeTable.hasOldCode(NAME));
+    });
+
+    it("goes on when an earlier process ended another one through a link", () => {
+      loadWaiting(NAME);
+      const process1 = spawnRunning(entryOf(NAME));
+      const process2 = spawnRunning(entryOf(NAME));
+      Scheduler.link(process1, process2);
+      CodeTable.deleteModule(NAME);
+
+      assert.isTrue(CodeTable.purge(NAME));
+
+      assert.deepStrictEqual(process1.exitReason, Type.atom("killed"));
+      assert.deepStrictEqual(process2.exitReason, Type.atom("killed"));
+    });
+
+    it("kills the running process too when it runs the old code, after the others", () => {
+      let isAfterPurge = false;
+
+      CodeTable.loadModule(NAME, () => {
+        defineWaiting(NAME);
+
+        Interpreter.definePausableFunction(NAME, "purge", 0, () =>
+          Scheduler.pause((stack) => {
+            CodeTable.purge(NAME);
+            isAfterPurge = true;
+
+            return stack.pop();
+          }),
+        );
+      });
+
+      const caller = spawnRunning(entryOf(NAME, "purge"));
+      const process = spawnRunning(entryOf(NAME));
+      CodeTable.deleteModule(NAME);
+
+      Scheduler.resume(caller, []);
+      Scheduler.run();
+
+      assert.isFalse(isAfterPurge);
+      assert.deepStrictEqual(caller.exitReason, Type.atom("killed"));
+      assert.deepStrictEqual(process.exitReason, Type.atom("killed"));
+      assert.isFalse(CodeTable.hasOldCode(NAME));
+    });
+
+    it("leaves a fun of the old code working", () => {
+      load(NAME, "v1");
+      const fun = Interpreter.buildFunctionCapture(
+        Type.atom(NAME),
+        Type.atom("version"),
+        0,
+      );
+      const proxy = Interpreter.moduleProxy(NAME);
+      const compiledFun = Type.compiledFunction(
+        Type.atom(NAME),
+        "-my_fun/0-fun-0-",
+        0,
+        0,
+        12345,
+        [],
+        proxy["version/0"],
+      );
+
+      CodeTable.deleteModule(NAME);
+      CodeTable.purge(NAME);
+
+      assert.deepStrictEqual(
+        Interpreter.callAnonymousFunction(compiledFun, []),
+        Type.atom("v1"),
+      );
+
+      assert.throws(() => Interpreter.callAnonymousFunction(fun, []));
+    });
+  });
+
   describe("reset()", () => {
     it("drops what was loaded at run time and puts back the page's modules", () => {
       define(NAME, "page");
@@ -365,6 +631,222 @@ describe("CodeTable", () => {
       assert.isFalse(CodeTable.hasOldCode(NAME));
       assert.isFalse(CodeTable.isLoaded(OTHER_NAME));
     });
+  });
+
+  describe("softPurge()", () => {
+    it("returns true for a module without old code, and leaves its current code", () => {
+      load(NAME, "v1");
+
+      assert.isTrue(CodeTable.softPurge(NAME));
+      assert.equal(call(NAME), "v1");
+    });
+
+    it("drops old code that no process runs", () => {
+      load(NAME, "v1");
+      load(NAME, "v2");
+
+      assert.isTrue(CodeTable.softPurge(NAME));
+
+      assert.isFalse(CodeTable.hasOldCode(NAME));
+      assert.equal(call(NAME), "v2");
+    });
+
+    it("keeps old code that a process runs, until the process is done with it", () => {
+      loadWaiting(NAME);
+      const process = spawnRunning(entryOf(NAME));
+      CodeTable.deleteModule(NAME);
+
+      assert.isFalse(CodeTable.softPurge(NAME));
+
+      assert.isTrue(CodeTable.hasOldCode(NAME));
+      assert.isNull(process.exitReason);
+
+      Scheduler.resume(process, []);
+      Scheduler.run();
+
+      assert.isTrue(CodeTable.softPurge(NAME));
+      assert.isFalse(CodeTable.hasOldCode(NAME));
+    });
+  });
+
+  describe("tail calls out of a version loaded at run time", () => {
+    const other = Type.atom(OTHER_NAME);
+    const wait = Type.atom("wait");
+
+    // A copy of the table hooked into the scheduler, since the test one was installed without it.
+    let Copy;
+    let InterpreterCopy;
+    let originals;
+
+    before(async () => {
+      ({default: Copy} =
+        await import("../../../assets/js/erts/code_table.mjs?tail_calls"));
+    });
+
+    beforeEach(() => {
+      InterpreterCopy = Object.create(Interpreter);
+
+      originals = Object.fromEntries(
+        SCHEDULER_HOOKS.map((name) => [name, Scheduler[name]]),
+      );
+
+      Copy.install({
+        ERTS: {
+          argErrors: new Map(),
+          INIT_PID: ERTS.INIT_PID,
+          scheduler: Scheduler,
+          structFields: {},
+        },
+        Interpreter: InterpreterCopy,
+        Type,
+      });
+    });
+
+    // The copy keeps the deps of its first install, which only sets the table on its own ERTS.
+    afterEach(() => {
+      Copy.reset();
+      Object.assign(Scheduler, originals);
+      globalThis.Hologram.config.stacktraces = false;
+    });
+
+    // Runs a version's function with the given code, then turns the version into old code, and
+    // tells whether the waiting process still runs it.
+    const isFoundAfter = (code) => {
+      defineWaiting(OTHER_NAME);
+
+      Copy.loadModule(NAME, () =>
+        InterpreterCopy.definePausableFunction(NAME, "run", 0, code),
+      );
+
+      const process = spawnRunning(entryOf(NAME, "run"));
+      assert.equal(process.status, "waiting");
+      Copy.deleteModule(NAME);
+
+      return Copy.isInOldCode(process, NAME);
+    };
+
+    const waitFun = () => Interpreter.buildFunctionCapture(other, wait, 0);
+
+    for (const stacktraces of [false, true]) {
+      describe(`with client stacktraces ${stacktraces ? "on" : "off"}`, () => {
+        beforeEach(() => {
+          globalThis.Hologram.config.stacktraces = stacktraces;
+        });
+
+        it("a tail call to a function known when compiling", () => {
+          const isFound = isFoundAfter(() => {
+            Scheduler.dropFrame();
+            return entryOf(OTHER_NAME);
+          });
+
+          assert.isFalse(isFound);
+        });
+
+        it("applyLast()", () => {
+          const isFound = isFoundAfter(() => {
+            Interpreter.markTailCall();
+            return Scheduler.applyLast(other, wait, Type.list());
+          });
+
+          assert.isFalse(isFound);
+        });
+
+        it("applyFunLast()", () => {
+          const isFound = isFoundAfter(() => {
+            Interpreter.markTailCall();
+            return Scheduler.applyFunLast(waitFun(), Type.list());
+          });
+
+          assert.isFalse(isFound);
+        });
+
+        it("callFunLast()", () => {
+          const isFound = isFoundAfter(() => {
+            Interpreter.markTailCall();
+            return Scheduler.callFunLast(waitFun(), []);
+          });
+
+          assert.isFalse(isFound);
+        });
+
+        it("a call that isn't a tail call keeps the function's marker", () => {
+          const isFound = isFoundAfter((stack) => {
+            stack.push((nextStack) => nextStack.pop());
+            return entryOf(OTHER_NAME);
+          });
+
+          assert.isTrue(isFound);
+        });
+
+        it("a tail call of code that runs as a call inside its function keeps the function's marker", () => {
+          const isFound = isFoundAfter((stack) => {
+            stack.push((nextStack) => nextStack.pop());
+            Scheduler.dropFrame();
+            return entryOf(OTHER_NAME);
+          });
+
+          assert.isTrue(isFound);
+        });
+
+        it("yield() in a tail call keeps the function's marker until the process goes on", () => {
+          Copy.loadModule(NAME, () =>
+            InterpreterCopy.definePausableFunction(
+              NAME,
+              "run",
+              0,
+              () => Scheduler.yield,
+            ),
+          );
+
+          // Ready before the process yields, so it runs between the yield and what comes after it.
+          let isFound = null;
+          const process = Scheduler.spawn((stack) => {
+            stack.push(() => Scheduler.pause((nextStack) => nextStack.pop()));
+            return entryOf(NAME, "run");
+          }, []);
+
+          Scheduler.spawn((stack) => {
+            Copy.deleteModule(NAME);
+            isFound = Copy.isInOldCode(process, NAME);
+
+            return stack.pop();
+          }, []);
+
+          Scheduler.run();
+
+          assert.isTrue(isFound);
+          assert.equal(process.status, "waiting");
+          assert.isFalse(Copy.isInOldCode(process, NAME));
+        });
+
+        it("the process returns to the caller of the version's function", () => {
+          defineWaiting(OTHER_NAME);
+          let hasReturned = false;
+
+          Copy.loadModule(NAME, () =>
+            InterpreterCopy.definePausableFunction(NAME, "run", 0, () => {
+              Scheduler.dropFrame();
+              return entryOf(OTHER_NAME);
+            }),
+          );
+
+          const process = spawnRunning((stack) => {
+            stack.push((nextStack) => {
+              hasReturned = true;
+              return nextStack.pop();
+            });
+
+            return entryOf(NAME, "run");
+          });
+
+          Scheduler.resume(process, []);
+          Scheduler.run();
+
+          assert.isTrue(hasReturned);
+          assert.equal(process.status, "done");
+        });
+      });
+    }
   });
 
   describe("takeModule() and putModule()", () => {
@@ -419,6 +901,7 @@ describe("CodeTable", () => {
         records: undefined,
         clauseHeads: undefined,
         structFields: undefined,
+        marker: undefined,
       });
 
       CodeTable.putModule(NAME, instance);

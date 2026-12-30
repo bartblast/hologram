@@ -1503,6 +1503,32 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                ~s/Interpreter.markTailCall("m.erl", 5);\nX[0] = #{@aaa}["bbb\/1"](x0); return S.pop();\n/
     end
 
+    test "tail calls to any other function drop the frame first with the :drops_frames? option" do
+      compile = fn body, opts ->
+        :m
+        |> beam_file([function(:f, 1, 2, body, {~c"m.erl", 5}), function(:g, 1, 4, [:return])])
+        |> Bytecode.compile(@families, [{:drops_frames?, true} | opts])
+      end
+
+      pausable_opts = [pausable_mfas: MapSet.new([{:m, :f, 1}])]
+
+      for stacktraces? <- [true, false] do
+        opts = [{:stacktraces?, stacktraces?} | pausable_opts]
+
+        assert compile.([{:call_only, 1, {:m, :g, 1}}], opts) =~
+                 "$.dropFrame();\nX[0] = f1(x0); return S.pop();\n"
+
+        assert compile.([{:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}], opts) =~
+                 ~s/$.dropFrame();\nX[0] = #{@aaa}["bbb\/1"](x0); return S.pop();\n/
+      end
+
+      # A C function runs in the frame of its caller, and a plain function has no frame.
+      refute compile.([{:call_ext_only, 1, {:extfunc, :erlang, :hd, 1}}], pausable_opts) =~
+               "dropFrame"
+
+      refute compile.([{:call_only, 1, {:m, :g, 1}}], []) =~ "dropFrame"
+    end
+
     test "a self tail call jumps to the entry label" do
       js = compile_pausable([{:call_only, 1, {:m, :f, 1}}])
 

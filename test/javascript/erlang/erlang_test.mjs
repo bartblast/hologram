@@ -16908,6 +16908,15 @@ describe("Erlang", () => {
       assertBoxedFalse(Erlang["module_loaded/1"](module));
     });
 
+    it("returns true for a module whose code was deleted and purged", () => {
+      load();
+      delete_module(module);
+      CodeTable.purge("erlang_test_loaded");
+
+      assertBoxedTrue(delete_module(module));
+      assertBoxedFalse(Erlang["check_old_code/1"](module));
+    });
+
     it("raises ArgumentError if the module has old code", () => {
       load();
       delete_module(module);

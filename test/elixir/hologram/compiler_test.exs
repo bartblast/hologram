@@ -16353,8 +16353,17 @@ defmodule Hologram.CompilerTest do
 
   describe "needs_code_table?/1" do
     test "is true when one of the MFAs reads the table" do
-      for {name, arity} <- [check_old_code: 1, delete_module: 1, loaded: 0, pre_loaded: 0] do
-        assert needs_code_table?([{Module22, :my_fun, 0}, {:erlang, name, arity}])
+      for mfa <- [
+            {:erlang, :check_old_code, 1},
+            {:erlang, :delete_module, 1},
+            {:erlang, :loaded, 0},
+            {:erlang, :pre_loaded, 0},
+            {:erts_code_purger, :purge, 1},
+            {:erts_code_purger, :soft_purge, 1},
+            {:erts_internal, :check_process_code, 1},
+            {:erts_internal, :check_process_code, 3}
+          ] do
+        assert needs_code_table?([{Module22, :my_fun, 0}, mfa])
       end
     end
 

@@ -1647,7 +1647,7 @@ const Erlang_Erl_Erts_Errors = {
         return ["not_tuple"];
 
       default:
-        return ERTS.argErrors.get(funName)?.(args) ?? [];
+        return ERTS.argErrors.get(funName)?.(args, cause) ?? [];
     }
   },
   // End _format_erlang_error/3

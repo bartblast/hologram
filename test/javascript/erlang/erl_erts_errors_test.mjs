@@ -1407,6 +1407,79 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("erlang check_process_code: arity instead of args", () => {
+      for (const arity of [2, 3]) {
+        const stacktrace = erlangStacktrace(
+          "check_process_code",
+          Type.integer(arity),
+        );
+
+        const result = format_error(Type.atom("badarg"), stacktrace);
+
+        assert.deepStrictEqual(result, Type.map());
+      }
+    });
+
+    it("erlang check_process_code: wrong PID and module", () => {
+      const pid = Type.pid("hologram_client", [0, 1, 2]);
+      const remotePid = Type.pid("a@host", [5, 0, 7]);
+      const module = Type.atom("a");
+      const one = Type.integer(1);
+      const notAtom = [Type.integer(2), Type.bitstring("not an atom")];
+      const notPid = [one, Type.bitstring("not a pid")];
+      const notLocal = [one, Type.bitstring("not a local pid")];
+
+      for (const [checked, name, errors] of [
+        [pid, module, []],
+        [one, module, [notPid]],
+        [remotePid, module, [notLocal]],
+        [pid, one, [notAtom]],
+        [one, one, [notPid, notAtom]],
+      ]) {
+        for (const options of [[], [Type.list()]]) {
+          const stacktrace = erlangStacktrace(
+            "check_process_code",
+            Type.list([checked, name, ...options]),
+          );
+
+          const result = format_error(Type.atom("badarg"), stacktrace);
+
+          assert.deepStrictEqual(result, Type.map(errors));
+        }
+      }
+    });
+
+    it("erlang check_process_code: wrong options", () => {
+      const pid = Type.pid("hologram_client", [0, 1, 2]);
+
+      const stacktrace = erlangStacktrace(
+        "check_process_code",
+        Type.list([pid, Type.integer(1), Type.atom("a")]),
+        "bad_option",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not an atom")],
+          [Type.integer(3), Type.bitstring("invalid option in list")],
+        ]),
+      );
+    });
+
+    it("erlang check_process_code: wrong arg count", () => {
+      const stacktrace = erlangStacktrace(
+        "check_process_code",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang delete_module: arity instead of args", () => {
       const stacktrace = erlangStacktrace("delete_module", Type.integer(1));
 

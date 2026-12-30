@@ -704,6 +704,16 @@ function finishPlainCall(result) {
   return state.stack.pop();
 }
 
+// Takes away the running function's call stack frame when its tail call enters the given block, null
+// when the called function can't pause. Returns the block.
+function enterLast(entry) {
+  if (entry !== null) {
+    Scheduler.dropFrame();
+  }
+
+  return entry;
+}
+
 // The block tracedEntry() puts below everything a function pushes: pops the function's call stack
 // frame when the function returns, and returns to its caller. All functions share it, so that the
 // stack shows where a frame starts.
@@ -1060,13 +1070,11 @@ function startOnDemand(nameText) {
     return null;
   }
 
-  const lastProcess = onDemandProcesses.get(nameText);
-
-  if (lastProcess !== undefined && lastProcess.exitReason === null) {
+  if (onDemandProcesses.get(nameText)?.exitReason === null) {
     return null;
   }
 
-  const module = globalThis[Interpreter.moduleJsName("hologram_kernel")];
+  const module = Interpreter.moduleProxy("hologram_kernel");
 
   if (module === undefined || !Object.hasOwn(module, startKey)) {
     return null;
@@ -1127,6 +1135,9 @@ function unwind(process, error, base) {
 }
 
 export default class Scheduler {
+  // For the code table (see erts/code_table.mjs), which looks for the processes that run old code.
+  static processTable = processTable;
+
   static state = state;
 
   // Makes the reference ref an alias of a live process. See the header for the modes. priority is
@@ -1193,26 +1204,18 @@ export default class Scheduler {
 
   // For blocks: the applyFun() of a tail call. The block calls Interpreter.markTailCall() first.
   static applyFunLast(fun, argsList) {
-    const entry = Scheduler.applyFunEntry(fun, argsList);
-
-    if (entry !== null) {
-      Scheduler.dropFrame();
-      return entry;
-    }
-
-    return finishPlainCall(Erlang["apply/2"](fun, argsList));
+    return (
+      enterLast(Scheduler.applyFunEntry(fun, argsList)) ??
+      finishPlainCall(Erlang["apply/2"](fun, argsList))
+    );
   }
 
   // For blocks: the apply() of a tail call. The block calls Interpreter.markTailCall() first.
   static applyLast(module, name, argsList) {
-    const entry = Scheduler.applyEntry(module, name, argsList);
-
-    if (entry !== null) {
-      Scheduler.dropFrame();
-      return entry;
-    }
-
-    return finishPlainCall(Interpreter.applySync(module, name, argsList));
+    return (
+      enterLast(Scheduler.applyEntry(module, name, argsList)) ??
+      finishPlainCall(Interpreter.applySync(module, name, argsList))
+    );
   }
 
   // For JS code: calls the function with the given entry block with the args (a JS array of terms, for
@@ -1310,10 +1313,9 @@ export default class Scheduler {
       Interpreter.raiseFunCallError(fun, args);
     }
 
-    const entry = callableFunEntry(fun, args);
+    const entry = enterLast(callableFunEntry(fun, args));
 
     if (entry !== null) {
-      Scheduler.dropFrame();
       return entry;
     }
 
