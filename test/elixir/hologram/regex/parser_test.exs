@@ -63,6 +63,18 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("(*UCP)a", []) == {:ok, concat([{:start_option, "UCP", nil}, lit(?a)])}
     end
 
+    test "with the largest limit" do
+      assert parse("(*LIMIT_MATCH=4294967289)a", []) ==
+               {:ok, concat([{:start_option, "LIMIT_MATCH", 4_294_967_289}, lit(?a)])}
+    end
+
+    test "with a wrong limit" do
+      assert parse("(*LIMIT_MATCH=4294967290)a", []) == :error
+      assert parse("(*LIMIT_MATCH=x)a", []) == :error
+      assert parse("(*LIMIT_MATCH=)a", []) == :error
+      assert parse("(*LIMIT_MATCH=12", []) == :error
+    end
+
     test "in front when a match can't start inside a CRLF pair" do
       option = {:start_option, "skipsStartInsideCrlf", nil}
 
@@ -1684,6 +1696,27 @@ defmodule Hologram.Regex.ParserTest do
     test "a quantified (*ACCEPT)" do
       assert parse("(*ACCEPT)?", []) ==
                {:ok, quantifier(0, 1, "greedy", {:non_capturing_group, {:verb, "accept", nil}})}
+    end
+
+    test "a name of 255 code units" do
+      name = String.duplicate("a", 255)
+
+      assert parse("(*MARK:#{name})", []) == {:ok, {:verb, "mark", name}}
+    end
+
+    test "a name longer than 255 code units" do
+      name = String.duplicate("a", 256)
+
+      for verb <- ["", "MARK", "ACCEPT", "COMMIT", "F", "FAIL", "PRUNE", "SKIP", "THEN"] do
+        assert parse("(*#{verb}:#{name})", []) == :error
+      end
+    end
+
+    test "a name longer than 255 code units with unicode" do
+      assert parse("(*MARK:#{String.duplicate("é", 127)}a)", [:unicode]) ==
+               {:ok, {:verb, "mark", String.duplicate("é", 127) <> "a"}}
+
+      assert parse("(*MARK:#{String.duplicate("é", 128)})", [:unicode]) == :error
     end
   end
 

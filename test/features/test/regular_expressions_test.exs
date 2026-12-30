@@ -2,6 +2,26 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
   use HologramFeatureTests.TestCase, async: true
   alias HologramFeatureTests.RegularExpressionsPage
 
+  feature "backtracking verbs", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='backtracking verbs']"))
+    |> assert_text(
+      css("#result"),
+      inspect([
+        ["ac"],
+        ["ac"],
+        ["ac"],
+        ["ac"],
+        ["ab"],
+        ["ab"],
+        ["a"],
+        ["a"],
+        {:error, {~c"(*VERB) not recognized or malformed", 23}}
+      ])
+    )
+  end
+
   feature "character classes", %{session: session} do
     session
     |> visit(RegularExpressionsPage)

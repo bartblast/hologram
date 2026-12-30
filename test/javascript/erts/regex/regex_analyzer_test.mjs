@@ -344,6 +344,11 @@ describe("RegexAnalyzer", () => {
       assert.equal(route("(*LIMIT_MATCH=100)a"), "interpreted");
     });
 
+    it("routes start options that reject empty matches to interpreted", () => {
+      assert.equal(route("(*NOTEMPTY)a"), "interpreted");
+      assert.equal(route("(*NOTEMPTY_ATSTART)a"), "interpreted");
+    });
+
     it("routes option setting leaking across alternation branches to interpreted", () => {
       assert.equal(route("a(?i)b|c"), "interpreted");
     });

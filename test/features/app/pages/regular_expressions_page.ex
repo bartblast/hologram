@@ -23,6 +23,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
   def template do
     ~HOLO"""
     <p>
+      <button id="backtracking verbs" $click="backtracking verbs"> backtracking verbs </button>
       <button id="character classes" $click="character classes"> character classes </button>
       <button id="client run options" $click="client run options"> client run options </button>
       <button id="client-sent regex" $click="client-sent regex"> client-sent regex </button>
@@ -58,6 +59,46 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
     </p>
     """
+  end
+
+  # The page's compiler parses the literals, the client parses the patterns made at runtime. A
+  # literal with a limit that's too large would fail the build.
+  def action(:"backtracking verbs", _params, component) do
+    runtime_skip_without_mark =
+      "(*:x)a(*SKIP:x)(*SKIP:y)b|ac"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    runtime_commit_in_assertion =
+      "(?!(?=a(*COMMIT)b)|a)ac"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    runtime_then_after_group =
+      "(?:a|ab)(*THEN)c|ab"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    runtime_notempty =
+      "(*NOTEMPTY)a*?"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    too_large_limit = wrap_term("(*LIMIT_MATCH=4294967296)a")
+
+    result = [
+      Regex.run(~r/(*:x)a(*SKIP:x)(*SKIP:y)b|ac/, "ac"),
+      Regex.run(runtime_skip_without_mark, "ac"),
+      Regex.run(~r/(?!(?=a(*COMMIT)b)|a)ac/, "ac"),
+      Regex.run(runtime_commit_in_assertion, "ac"),
+      Regex.run(~r/(?:a|ab)(*THEN)c|ab/, "abc"),
+      Regex.run(runtime_then_after_group, "abc"),
+      Regex.run(~r/(*NOTEMPTY)a*?/, "a"),
+      Regex.run(runtime_notempty, "a"),
+      Regex.compile(too_large_limit)
+    ]
+
+    put_state(component, :result, result)
   end
 
   # The page's compiler parses the literals, the client parses the patterns made at runtime.

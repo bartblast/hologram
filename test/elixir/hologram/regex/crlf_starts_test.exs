@@ -21,11 +21,18 @@ defmodule Hologram.Regex.CrlfStartsTest do
 
   # The parser calls put/3, which puts the start option in front, but the needed character can come
   # before it.
-  defp skips?(source, opts \\ [newline: :crlf]) do
+  defp option?(name, source, opts) do
     {:ok, ast} = Parser.parse(source, opts)
 
-    match?({:concatenation, _items}, ast) and
-      {:start_option, "skipsStartInsideCrlf", nil} in elem(ast, 1)
+    match?({:concatenation, _items}, ast) and {:start_option, name, nil} in elem(ast, 1)
+  end
+
+  defp skips?(source, opts \\ [newline: :crlf]) do
+    option?("skipsStartInsideCrlf", source, opts)
+  end
+
+  defp skips_after_skip?(source, opts \\ [newline: :crlf]) do
+    option?("skipsLfAfterSkip", source, opts)
   end
 
   describe "put/3" do
@@ -453,6 +460,38 @@ defmodule Hologram.Regex.CrlfStartsTest do
     test "doesn't look at what a match can start with without start optimizations" do
       assert skips?("(*NO_START_OPT)[\\t-\\f]b")
       assert skips?("[\\t-\\f]b", [:no_start_optimize, newline: :crlf])
+    end
+
+    test "puts another option for a (*SKIP) when a match can start with LF but not with CR" do
+      for newline <- [:any, :anycrlf, :crlf] do
+        assert skips_after_skip?("[\\t-\\f](*SKIP)b", newline: newline)
+      end
+
+      assert skips_after_skip?("[\\t-\\f](*SKIP:x)b")
+      assert skips_after_skip?("[\\t-\\f](?:a|(*SKIP)b)")
+      refute skips?("[\\t-\\f](*SKIP)b")
+    end
+
+    test "puts no other option without a (*SKIP), with an explicit newline or without a CR LF newline" do
+      refute skips_after_skip?("[\\t-\\f]b")
+      refute skips_after_skip?("[\\t-\\f](*PRUNE)b")
+      refute skips_after_skip?("[\\t-\\f](*SKIP)\\n")
+      refute skips_after_skip?("\\n(*SKIP)b")
+
+      for newline <- [:cr, :lf, :nul] do
+        refute skips_after_skip?("[\\t-\\f](*SKIP)b", newline: newline)
+      end
+    end
+
+    test "puts only the first option when a match can't start inside a CRLF pair at all" do
+      for {source, opts} <- [
+            {"[^a](*SKIP)b", [newline: :crlf]},
+            {"[\\t-\\f](*SKIP)b", [:no_start_optimize, newline: :crlf]},
+            {"^[\\t-\\f](*SKIP)b", [newline: :crlf]}
+          ] do
+        assert skips?(source, opts)
+        refute skips_after_skip?(source, opts)
+      end
     end
   end
 end
