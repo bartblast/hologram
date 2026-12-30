@@ -424,6 +424,31 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
     end
   end
 
+  describe "list/2, option names" do
+    test "atom in any place of the code" do
+      for code <- [
+            "f(\#{syntax_colors := Colors}) -> Colors.",
+            "f() -> \#{limit => 5, syntax_colors => []}.",
+            "f(Colors) -> \#{syntax_colors => Colors}.",
+            "f(Opts, Colors) -> Opts\#{syntax_colors := Colors}.",
+            "f(Opts, Colors) -> maps:put(syntax_colors, Colors, Opts).",
+            "f(Colors) -> [{syntax_colors, Colors}].",
+            "f(Opts) -> fun(Colors) -> Opts\#{syntax_colors := Colors} end."
+          ] do
+        assert {code, erlang_signs(code)} == {code, [option: :syntax_colors]}
+      end
+    end
+
+    test "other terms" do
+      code = ~S"""
+      f() -> {"syntax_colors", <<"syntax_colors">>, syntax_color}.
+      syntax_colors() -> ok.
+      """
+
+      assert erlang_signs(code) == []
+    end
+  end
+
   describe "list/2, protocols" do
     # The code erlc makes of a protocol, with the given body of format/2.
     defp protocol_signs(body, other_code \\ "'__protocol__'(module) -> ok.") do

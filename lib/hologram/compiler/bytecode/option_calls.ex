@@ -3,7 +3,7 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
 
   # Finds the signs that a compiled function can need the code only some option values need (see
   # Hologram.Compiler.FixedOptions): its calls of guarded functions, the funs of them it holds or
-  # makes, and the modules of the rules it names.
+  # makes, and the modules and the options of the rules it names.
   #
   # The scan goes through the instructions in order, keeping which registers are known to hold a term
   # written in the code, or a list or a tuple built at run time, whose elements can be unknown. An
@@ -129,7 +129,7 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
   defp function_signs(function, {own_atoms, funs}, atoms, module, protocol) do
     from = {module, function.name, function.arity}
 
-    module_signs = Enum.flat_map(own_atoms, &FixedOptions.module_signs(from, &1))
+    atom_signs = Enum.flat_map(own_atoms, &FixedOptions.atom_signs(from, &1))
     fun_signs = list_fun_signs(funs, from)
 
     {call_signs, _known} =
@@ -137,7 +137,7 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
         {signs(instruction, known, atoms, from), track(instruction, known, protocol)}
       end)
 
-    Enum.uniq(module_signs ++ fun_signs ++ call_signs)
+    Enum.uniq(atom_signs ++ fun_signs ++ call_signs)
   end
 
   # The signs of the functions whose code is written in one function.

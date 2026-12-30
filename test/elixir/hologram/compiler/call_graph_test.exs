@@ -93,6 +93,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module85
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module86
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module87
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module88
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
@@ -123,6 +124,29 @@ defmodule Hologram.Compiler.CallGraphTest do
     {Module84, :heavy_pattern, 2}
   ]
   @light_replace_mfas [{Module84, :light_apply, 1}, {Module84, :light_literals, 1}]
+
+  # The functions of Module88 that print a term or make inspect options, by whether they can pass
+  # syntax_colors.
+  @heavy_inspect_mfas [
+    {Module88, :heavy_by_name, 3},
+    {Module88, :heavy_capture, 0},
+    {Module88, :heavy_colors, 1},
+    {Module88, :heavy_empty_colors, 1},
+    {Module88, :heavy_io_inspect, 2},
+    {Module88, :heavy_io_inspect, 3},
+    {Module88, :heavy_new_opts, 1},
+    {Module88, :heavy_new_opts_by_name, 2},
+    {Module88, :heavy_opts, 2},
+    {Module88, :heavy_struct_update, 2}
+  ]
+  @light_inspect_mfas [
+    {Module88, :light_by_name, 2},
+    {Module88, :light_computed_label, 2},
+    {Module88, :light_computed_limit, 2},
+    {Module88, :light_label, 1},
+    {Module88, :light_no_opts, 1},
+    {Module88, :light_opts, 1}
+  ]
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
@@ -1693,11 +1717,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
-    test "adds an edge to the port that styles ANSI codes from the IO.ANSI functions that return them",
+    test "adds an edge to the port that styles ANSI codes from the functions that return them",
          %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)
 
       port = {:io, :_style_ansi_text, 2}
+
+      assert has_edge?(call_graph, {:io, :_format_ansi_fragment, 1}, port)
 
       for {function, arity} <- [
             clear: 0,
@@ -2043,6 +2069,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_non_discoverable_edges(call_graph)
 
       assert has_edge?(call_graph, option_vertex(:replace_args), {String, :replace, 4})
+
+      assert has_edge?(
+               call_graph,
+               option_vertex(:syntax_colors),
+               {:io, :_format_ansi_fragment, 1}
+             )
     end
 
     test "adds edges to the option vertices from the by-name ones and the logger", %{
@@ -2054,6 +2086,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                {option_by_name_vertex(:pretty_print), option_vertex(:pretty_print)},
                {option_by_name_vertex(:qlc_query), option_vertex(:qlc_query)},
                {option_by_name_vertex(:replace_args), option_vertex(:replace_args)},
+               {option_by_name_vertex(:syntax_colors), option_vertex(:syntax_colors)},
                {option_by_name_vertex(:unknown_feature), option_vertex(:unknown_feature)},
                {{:logger, :_format_message, 2}, option_vertex(:pretty_print)}
              ]
@@ -6576,6 +6609,36 @@ defmodule Hologram.Compiler.CallGraphTest do
                ])
     end
 
+    # IO.ANSI.format_fragment/2 would be async here. The port of the color codes calls no compiled code.
+    test "excludes the functions that print with syntax_colors when a String.Chars implementation awaits",
+         %{full_call_graph: full_call_graph} do
+      impl = {String.Chars.MyModule, :to_string, 1}
+
+      result =
+        full_call_graph
+        |> clone()
+        |> build_compiled_module(Module88)
+        |> add_edge({String.Chars, :to_string, 1}, impl)
+        |> add_edge(impl, {Task, :await, 1})
+        |> list_async_mfas()
+
+      assert {IO.ANSI, :format_fragment, 2} in result
+
+      # The calls by a name alone can call any function, and Inspect.Opts.new/1 is compiled and has
+      # its own way to String.Chars.
+      for mfa <- [
+            {Module88, :heavy_capture, 0},
+            {Module88, :heavy_colors, 1},
+            {Module88, :heavy_empty_colors, 1},
+            {Module88, :heavy_io_inspect, 2},
+            {Module88, :heavy_io_inspect, 3},
+            {Module88, :heavy_opts, 2},
+            {Module88, :heavy_struct_update, 2}
+          ] do
+        assert {mfa, mfa in result} == {mfa, false}
+      end
+    end
+
     # String.replace/4 goes over a list pattern with Enum.
     test "includes a caller of String.replace/3 when an Enumerable implementation awaits, unless its args are string literals",
          %{full_call_graph: full_call_graph} do
@@ -8337,6 +8400,59 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert Enum.filter(mfas, &includes?.({Module39, :template, 0}, &1)) == @heavy_replace_mfas
     end
 
+    test "includes the code of syntax_colors only when a call can pass the option", %{
+      bundle_runtime_mfas: runtime_mfas,
+      full_call_graph: full_call_graph
+    } do
+      base_call_graph =
+        full_call_graph
+        |> clone()
+        |> build_compiled_module(Module88)
+        |> add_edge({Module14, :template, 0}, Module39)
+        |> remove_manually_ported_mfas()
+
+      color_mfas = [{:io, :_format_ansi_fragment, 1}, {:io, :_style_ansi_text, 2}]
+
+      included = fn vertex, mfa ->
+        page_mfas =
+          base_call_graph
+          |> clone()
+          |> add_edge(vertex, mfa)
+          |> remove_runtime_mfas!(runtime_mfas)
+          |> list_page_mfas_with_analysis(Module14)
+
+        Enum.filter(color_mfas, &(&1 in page_mfas))
+      end
+
+      # The page's own calls, then those of a component it renders.
+      for vertex <- [{Module14, :action, 3}, {Module39, :template, 0}] do
+        for mfa <- @heavy_inspect_mfas,
+            do: assert({vertex, mfa, included.(vertex, mfa)} == {vertex, mfa, color_mfas})
+
+        for mfa <- @light_inspect_mfas,
+            do: assert({vertex, mfa, included.(vertex, mfa)} == {vertex, mfa, []})
+      end
+    end
+
+    # Evaluated code can pass syntax_colors, and no rule sees it. The code of the option comes with the
+    # formatter that prints code in the compile errors.
+    test "includes the code of syntax_colors when the page evaluates code", %{
+      bundle_runtime_mfas: runtime_mfas,
+      full_call_graph: full_call_graph
+    } do
+      for mfa <- [{Code, :eval_string, 1}, {Code, :eval_quoted, 3}] do
+        page_mfas =
+          full_call_graph
+          |> clone()
+          |> add_edge({Module14, :action, 3}, mfa)
+          |> remove_manually_ported_mfas()
+          |> remove_runtime_mfas!(runtime_mfas)
+          |> list_page_mfas_with_analysis(Module14)
+
+        assert {:io, :_format_ansi_fragment, 1} in page_mfas
+      end
+    end
+
     test "excludes Hex MFAs" do
       call_graph = start(module_info_plt: module_info_plt_fixture())
       build_module(call_graph, Module17)
@@ -9989,13 +10105,15 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {String, :replace, 4} in result
     end
 
-    # Only an app whose code reaches a function of IO.ANSI that returns escape codes pays for it.
-    test "excludes the port that styles ANSI codes", %{ported_runtime_mfas: result} do
+    # Only an app whose code reaches a function of IO.ANSI that returns escape codes, or that can
+    # color the text of inspect, pays for them.
+    test "excludes the ports that return and style ANSI codes", %{ported_runtime_mfas: result} do
       refute Enum.any?(result, fn {module, _function, _arity} -> module == IO.ANSI end)
 
       for port <- [
             {:io, :_ansi_style_to_css, 1},
             {:io, :_apply_ansi_codes, 2},
+            {:io, :_format_ansi_fragment, 1},
             {:io, :_read_ansi_sequence, 2},
             {:io, :_style_ansi_text, 2}
           ] do

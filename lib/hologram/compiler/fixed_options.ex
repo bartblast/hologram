@@ -25,17 +25,21 @@ defmodule Hologram.Compiler.FixedOptions do
   #   * modules: a function that names one of them as a value may call its guarded functions in a way
   #     that can't be followed, like apply(mod, fun, args). The rule's own modules are left out, as
   #     they name themselves and each other only in tags and in lists of modules to load.
+  #   * options: names of options. A function that names one of them as an atom at all, also only in a
+  #     pattern, can put the option in a struct or a map itself, with no call of a guarded function, so
+  #     it can need the rule's code, unless it's one of the rule's forwarders.
   #
   # The rules are exact MFAs, since a rule that guesses could drop code a page needs. An arg that
   # isn't known counts as one that needs all the code, which only costs size. So does the name of a
   # called function, when the definition that calls it holds the name of a guarded function as an
   # atom. A call is not seen when the definition holds no such atom, even if it makes the name from
-  # a string, and no code names one of the rule's modules. A rule without modules, like :replace_args,
-  # doesn't see such a call at all.
+  # a string, and no code names one of the rule's modules or options. A rule without modules and
+  # options, like :replace_args, doesn't see such a call at all, and one with only options, like
+  # :syntax_colors, sees it only when the code names an option.
   #
   # A rule must save at least 10 KB gzipped on a page when it names internal functions of Elixir or
-  # Erlang, which any release can change. A rule that names only public functions, like :replace_args,
-  # must save at least 1 KB.
+  # Erlang, which any release can change. A rule that names only public functions, like :replace_args
+  # and :syntax_colors, must save at least 1 KB.
   #
   # Two kinds of calls by name don't count, since they add nothing to what other code is checked for:
   # the dispatch of a protocol's function to the implementation, and the calls of
@@ -109,7 +113,8 @@ defmodule Hologram.Compiler.FixedOptions do
         {:io_lib, :write, 2},
         {:io_lib_format, :all}
       ],
-      modules: [:io, :io_lib, :io_lib_format]
+      modules: [:io, :io_lib, :io_lib_format],
+      options: []
     },
     # Evaluating qlc:q/1,2 on a list comprehension in Erlang's abstract code compiles it, which needs
     # Erlang's compiler. Of the Elixir code that is evaluated only a for over a bitstring gets there, and
@@ -141,7 +146,8 @@ defmodule Hologram.Compiler.FixedOptions do
         {:elixir_erl, :definition_to_anonymous, 5},
         {:erl_eval, :all}
       ],
-      modules: [:erl_eval]
+      modules: [:erl_eval],
+      options: []
     },
     # The port of String.replace/3 calls String.replace/4 for any args but strings with a non-empty
     # pattern. A subject that isn't a string doesn't count, since the port raises that error itself.
@@ -151,7 +157,27 @@ defmodule Hologram.Compiler.FixedOptions do
       gated: [],
       guarded: %{{String, :replace, 3} => :literal_replace},
       forwarders: [],
-      modules: []
+      modules: [],
+      options: []
+    },
+    # The port of Inspect.Algebra.color_doc/3 calls :io._format_ansi_fragment/1, a private port, when the
+    # options have a color. An empty syntax_colors counts too, since the option's name is a sign by itself.
+    syntax_colors: %{
+      gated: [],
+      guarded: %{
+        {IO, :inspect, 2} => {1, :no_syntax_colors},
+        {IO, :inspect, 3} => {2, :no_syntax_colors},
+        {Inspect.Opts, :new, 1} => {0, :no_syntax_colors},
+        {Kernel, :inspect, 2} => {1, :no_syntax_colors}
+      },
+      forwarders: [
+        {Inspect.Opts, :all},
+        {IO, :inspect, 2},
+        {IO, :inspect, 3},
+        {Kernel, :inspect, 2}
+      ],
+      modules: [],
+      options: [:syntax_colors]
     },
     # The error for an unknown feature has a formatter that uses ~p. Writing any atom reaches the
     # functions that raise it, but only with the features OTP itself lists. collect_features/1 does
@@ -172,7 +198,8 @@ defmodule Hologram.Compiler.FixedOptions do
         {:erl_features, :collect_features, 1},
         {:erl_features, :configurable, 0}
       ],
-      modules: [:erl_features]
+      modules: [:erl_features],
+      options: []
     }
   }
 
@@ -201,6 +228,11 @@ defmodule Hologram.Compiler.FixedOptions do
                     module <- modules,
                     into: %{},
                     do: {module, rule}
+
+  @option_rules for {rule, %{options: options}} <- @rules,
+                    option <- options,
+                    into: %{},
+                    do: {option, rule}
 
   # The functions that make a fun of the function their args name: the module, the function and its
   # arity.
@@ -244,7 +276,7 @@ defmodule Hologram.Compiler.FixedOptions do
   # The control chars of a format that don't print with the pretty printer.
   @light_control_chars ~c"wWsefgbBxX+#c~ni"
 
-  @type rule :: :pretty_print | :qlc_query | :replace_args | :unknown_feature
+  @type rule :: :pretty_print | :qlc_query | :replace_args | :syntax_colors | :unknown_feature
 
   # What a call's args, its module or its function name are known to be: a term written in the code,
   # a list or a tuple with a known number of elements, the module a protocol's impl_for!/1 returned,
@@ -255,10 +287,16 @@ defmodule Hologram.Compiler.FixedOptions do
   # The module, the function name and the args of a function that the args of another call name.
   @type named_call :: {value, value, [value] | :unknown}
 
-  # A sign that a function can need the gated code of a rule: it calls a guarded function, or it
-  # calls one by a name alone or names one of the rule's modules, and then the guarded function may
-  # not be in the function's own bundle.
+  # A sign that a function can need the gated code of a rule: it calls a guarded function or names one
+  # of the rule's options, or it calls a guarded function by a name alone or names one of the rule's
+  # modules, and then the guarded function may not be in the function's own bundle.
   @type sign :: {:option, rule} | {:option_by_name, rule}
+
+  @doc """
+  Returns the signs of an atom the given function names: as a module of a rule, or as an option of one.
+  """
+  @spec atom_signs(mfa, atom) :: [sign]
+  def atom_signs(from, atom), do: module_signs(from, atom) ++ option_signs(from, atom)
 
   @doc """
   Returns the signs of a call the given function makes, with what's known of the called module, the
@@ -314,22 +352,6 @@ defmodule Hologram.Compiler.FixedOptions do
   def guarded_functions(rule), do: Map.keys(@rules[rule].guarded)
 
   @doc """
-  Returns the signs of an atom the given function names as a value.
-  """
-  @spec module_signs(mfa, atom) :: [sign]
-  def module_signs(from, _atom) when from in @safe_by_name_callers, do: []
-
-  def module_signs({from_module, _function, _arity}, atom) do
-    case @module_rules do
-      %{^atom => rule} ->
-        if @module_rules[from_module] == rule, do: [], else: [{:option_by_name, rule}]
-
-      _no_rule ->
-        []
-    end
-  end
-
-  @doc """
   Returns the signs of a call of a function that the args of another call name, as `split_named/2`
   returns it. When its name isn't known, it's checked with each of the given names.
   """
@@ -377,7 +399,7 @@ defmodule Hologram.Compiler.FixedOptions do
 
   A function that runs another one is known only by its written module: in
   `Task.start(mod, :tc, [:io, :format, args])` the call of `:tc` is returned, but not the one it makes.
-  A rule's module named as a value, like `:io` here, is still a sign (see `module_signs/2`).
+  A rule's module named as a value, like `:io` here, is still a sign (see `atom_signs/2`).
   """
   @spec split_named(mfa, [value]) :: [named_call, ...] | nil
   def split_named(mfa, args) do
@@ -418,6 +440,15 @@ defmodule Hologram.Compiler.FixedOptions do
     do: is_binary(pattern) and pattern != "" and is_binary(replacement)
 
   defp light_args?(:literal_replace, _args), do: false
+
+  defp light_args?({index, :no_syntax_colors}, args) do
+    options = Enum.at(args, index)
+
+    case shape(options) do
+      {:list, items} -> Enum.all?(items, &other_option?(&1, :syntax_colors))
+      _unknown -> false
+    end
+  end
 
   defp light_args?({index, test}, args) do
     case Enum.at(args, index) do
@@ -473,6 +504,18 @@ defmodule Hologram.Compiler.FixedOptions do
     end
   end
 
+  defp module_signs(from, _atom) when from in @safe_by_name_callers, do: []
+
+  defp module_signs({from_module, _function, _arity}, atom) do
+    case @module_rules do
+      %{^atom => rule} ->
+        if @module_rules[from_module] == rule, do: [], else: [{:option_by_name, rule}]
+
+      _no_rule ->
+        []
+    end
+  end
+
   # The calls the args of the given function name, without those that the named functions name.
   defp named_calls({:erlang, :apply, 3}, [module, function, args_list]),
     do: [{module, function, list_values(args_list)}]
@@ -502,6 +545,22 @@ defmodule Hologram.Compiler.FixedOptions do
         if calls == [] or (mfa == {:rpc, :parallel_eval, 1} and other_args != []),
           do: [{:unknown, :unknown, :unknown} | calls],
           else: calls
+    end
+  end
+
+  defp option_signs(from, atom) do
+    case @option_rules do
+      %{^atom => rule} -> if forwarder?(rule, from), do: [], else: [{:option, rule}]
+      _no_rule -> []
+    end
+  end
+
+  # Whether an item of an options list is a pair with a known key other than the given one. Its value
+  # can be unknown.
+  defp other_option?(item, option) do
+    case shape(item) do
+      {:tuple, [{:fixed, key}, _value]} -> key != option
+      _unknown -> false
     end
   end
 
