@@ -525,6 +525,7 @@ defmodule Hologram.Component do
   @doc """
   Puts the given page module to the component's next_page field.
   The client will navigate to this page asynchronously after the current action finished executing.
+  Raises `Hologram.MisuseError` when put in `init/3` of a page, layout or component. To open another page instead, use `put_redirect` in the page's `init/3` or in middleware. To show the page first, put an action that calls `put_page`.
   """
   @spec put_page(Component.t(), module) :: Component.t()
   def put_page(component, page_module)
@@ -538,6 +539,7 @@ defmodule Hologram.Component do
   @doc """
   Puts the given page module and params to the component's next_page field (as a tuple).
   The client will navigate to this page asynchronously after the current action finished executing.
+  Raises `Hologram.MisuseError` when put in `init/3` of a page, layout or component. To open another page instead, use `put_redirect` in the page's `init/3` or in middleware. To show the page first, put an action that calls `put_page`.
   """
   @spec put_page(Component.t(), module, keyword) :: Component.t()
   def put_page(component, page_module, params)
