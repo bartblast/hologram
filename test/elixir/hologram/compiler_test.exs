@@ -7712,15 +7712,15 @@ defmodule Hologram.CompilerTest do
       assert normalize_newlines(result) == normalize_newlines(expected)
     end
 
-    # The runtime calls the function with these deps (see PageCode.defineDataModel() in page_code.mjs).
+    # The runtime calls the function with these deps (see scriptDeps() in script_deps.mjs).
     test "takes from the deps the classes the runtime hands every script" do
       [_full_match, deps_body] =
         Regex.run(
-          ~r/static #deps = \{(.*?)\};/s,
-          File.read!(Path.join([@root_dir, "assets", "js", "page_code.mjs"]))
+          ~r/return \{(.*?)\};/s,
+          File.read!(Path.join([@root_dir, "assets", "js", "script_deps.mjs"]))
         )
 
-      runtime_deps = Regex.scan(~r/(\w+):/, deps_body, capture: :all_but_first)
+      runtime_deps = Regex.scan(~r/(\w+),/, deps_body, capture: :all_but_first)
 
       [_full_match, destructured] =
         Regex.run(~r/const \{(.*?)\} = deps;/s, build_data_model_js(""))
