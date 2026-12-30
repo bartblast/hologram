@@ -12,8 +12,8 @@ defmodule Hologram.Conformance.Elixir.Kernel.QuoteTest do
            :"test unquote call"
          ]},
         {"define a module, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996), and past that load the module's code, which the " <>
-           "client can't do yet either (#2318)",
+           "in its own process (#2996), and past that compile it, which the client can't do " <>
+           "yet either (#2330)",
          [
            :"test nested bind quoted",
            :"test nested quoted",

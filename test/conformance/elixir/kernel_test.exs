@@ -12,8 +12,8 @@ defmodule Hologram.Conformance.Elixir.KernelTest do
        :"doctest Kernel.spawn_monitor/1 (77)"
      ]},
     {"define a module, which waits for a message, and a case can't do that until it runs in " <>
-       "its own process (#2996), and past that load the module's code, which the client " <>
-       "can't do yet either (#2318)",
+       "its own process (#2996), and past that compile it, which the client can't do yet " <>
+       "either (#2330)",
      [
        :"test @ matching attribute",
        :"test @ setting attribute with do-block",
@@ -23,10 +23,9 @@ defmodule Hologram.Conformance.Elixir.KernelTest do
        :"test in/2 inside and/2",
        :"test in/2 too large list in guards"
      ]},
-    {"evaluate code, which the client can't do yet (#2330), and the code defines a module, " <>
-       "which waits for a message, and a case can't do that until it runs in its own " <>
-       "process (#2996), and loads the module's code, which the client can't do yet either " <>
-       "(#2318)",
+    {"evaluate code that defines a module, which waits for a message, and a case can't do " <>
+       "that until it runs in its own process (#2996), and past that compile the module, " <>
+       "which the client can't do yet either (#2330)",
      [
        :"test defdelegate raises with non-variable arguments",
        :"test in/2 with a compile-time non-list in tail in guards",
@@ -49,8 +48,8 @@ defmodule Hologram.Conformance.Elixir.KernelTest do
        "that yet (#2312), and past that evaluate code, which it can't do yet either (#2330)",
      [:"test use/2 multi-call", :"test use/2 multi-call with options"]},
     {"captures IO, which reads the group leader with process_info/2, and the client can't do " <>
-       "that yet (#2312), and past that evaluates code (#2330) that defines a module " <>
-       "(#2318), which it can't do yet either", [:"test use/2 multi-call with unquote"]},
+       "that yet (#2312), and past that evaluates code that defines a module, which it can't " <>
+       "do yet either (#2330)", [:"test use/2 multi-call with unquote"]},
     {"evaluates code that uses dbg/2, which reads a setting only the compiler needs, so the " <>
        "client leaves it out until it can evaluate code (#2330)",
      [:"test dbg/2 is not allowed in pattern matches"]},

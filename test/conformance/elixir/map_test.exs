@@ -2,8 +2,7 @@ defmodule Hologram.Conformance.Elixir.MapTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [
-    {"evaluate code, which the client can't do yet (#2330), and the code defines a module, " <>
-       "which it can't do yet either (#2318)",
+    {"evaluate code that defines a module, which the client can't do yet (#2330)",
      [
        :"test defstruct allows keys to be enforced",
        :"test defstruct can only be used once in a module",
@@ -11,11 +10,11 @@ defmodule Hologram.Conformance.Elixir.MapTest do
      ]},
     {"sets a compiler option, which calls a process and waits for its answer, and a case " <>
        "can't do that until it runs in its own process (#2996), and past that defines " <>
-       "modules, whose code the client can't load yet (#2318)",
+       "modules, which the client can't do yet either (#2330)",
      [:"test struct always expands context module"]},
-    {"define a module, which waits for a message, and a case can't do that until it runs " <>
-       "in its own process (#2996), and past that load the module's code, which the client " <>
-       "can't do yet either (#2318)",
+    {"define a module, which waits for a message, and a case can't do that until it runs in " <>
+       "its own process (#2996), and past that compile it, which the client can't do yet " <>
+       "either (#2330)",
      [:"test structs when using dynamic modules", :"test structs with bitstring defaults"]}
   ]
 

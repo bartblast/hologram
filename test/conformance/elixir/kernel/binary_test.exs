@@ -8,11 +8,9 @@ defmodule Hologram.Conformance.Elixir.Kernel.BinaryTest do
            "code, which the client can't do yet (#2330)",
          [
            :"test bitsyntax macro is expanded with a warning",
-           :"test bitsyntax with extra parentheses warns"
+           :"test bitsyntax with extra parentheses warns",
+           :"test literal errors"
          ]},
-        {"calls ExUnit's capture server, which the page doesn't start, and past that " <>
-           "evaluates code (#2330) that defines a module (#2318), which the client can't do yet",
-         [:"test literal errors"]},
         {"evaluates code, which the client can't do yet (#2330)",
          [:"test invalid string concatenation arguments"]}
       ]

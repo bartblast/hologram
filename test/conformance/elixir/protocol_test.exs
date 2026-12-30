@@ -11,8 +11,8 @@ defmodule Hologram.Conformance.Elixir.ProtocolTest do
         ProtocolTest.WithAny.ProtocolTest.ImplStruct
       ],
       failing: [
-        {"ask the code server, which the client doesn't have (#2318), for the folder of a " <>
-           "library, and past that read the files in it, which the client can't do yet (#1532)",
+        {"look for the folder of a library to read the files in it, and the client has no " <>
+           "files yet (#1532)",
          [
            :"doctest Protocol.extract_impls/2 (2)",
            :"doctest Protocol.extract_protocols/1 (1)"
@@ -22,8 +22,8 @@ defmodule Hologram.Conformance.Elixir.ProtocolTest do
            "client leaves out on purpose",
          [:"test derived implementation keeps local file/line info"]},
         {"define a module, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996), and past that load the module's code, which the " <>
-           "client can't do yet either (#2318)",
+           "in its own process (#2996), and past that compile it, which the client can't do " <>
+           "yet either (#2330)",
          [
            :"test defimpl with multiple for",
            :"test derive protocol explicitly via API",
@@ -31,14 +31,13 @@ defmodule Hologram.Conformance.Elixir.ProtocolTest do
            :"test errors cannot derive without any implementation"
          ]},
         {"defines modules, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996), and past that loads the modules' code (#2318), " <>
-           "writes it to files (#1532) and asks the code server for the modules' docs " <>
-           "(#2318), which the client can't do yet either",
-         [:"test protocol documentation and deprecated"]},
+           "in its own process (#2996), and past that compiles them (#2330), writes them to " <>
+           "files (#3180) and reads their docs from there (#1532), which the client can't do " <>
+           "yet either", [:"test protocol documentation and deprecated"]},
         {"evaluates code, which the client can't do yet (#2330)",
          [:"test defimpl without :for option when outside a module"]},
         {"call ExUnit's capture server, which the page doesn't start, and past that define a " <>
-           "module, which the client can't do yet (#2318)",
+           "module, which the client can't do yet (#2330)",
          [
            :"test warnings when @callbacks and friends are defined inside a protocol",
            :"test warnings when deriving after struct",
@@ -47,7 +46,7 @@ defmodule Hologram.Conformance.Elixir.ProtocolTest do
          ]},
         {"sets a compiler option, which calls a process and waits for its answer, and a case " <>
            "can't do that until it runs in its own process (#2996), and past that defines a " <>
-           "module, whose code the client can't load yet (#2318)",
+           "module, which the client can't do yet either (#2330)",
          [:"test protocols always keep debug_info"]}
       ]
     )
