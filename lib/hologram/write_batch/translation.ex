@@ -1633,8 +1633,8 @@ defmodule Hologram.WriteBatch.Translation do
   # fill it, and once the fields and made rows that don't stay are out. Nothing after it takes a nil out. It
   # doesn't matter what left it so, as the write can't be saved either way. A create a fill couldn't give the field
   # is unfillable already when the op was one that makes the field required, but not when a later one does and
-  # fills nothing. Only where each write goes its own way is it asked for.
-  defp judge_nils(%{placed: nil} = walked), do: walked
+  # fills nothing.
+  defp judge_nils(%{current: nil} = walked), do: walked
 
   defp judge_nils(walked) do
     types = types_by_label(walked.current)
@@ -2230,7 +2230,7 @@ defmodule Hologram.WriteBatch.Translation do
               Map.update!(
                 acc,
                 :walked,
-                &put_unsure(&1, made_key, value == nil and Fill.required?(fill, context))
+                &put_unsure(&1, made_key, logged_nil?(value, logged?, fill, context))
               )
 
             held = held_by(walked, write, fill, fields, context)
@@ -2382,7 +2382,24 @@ defmodule Hologram.WriteBatch.Translation do
         end)
         |> Enum.map_reduce(walked, &take_references(&1, &2, ids, types))
 
-      drop_partial_rows(%{walked | writes: writes})
+      walked
+      |> put_unsure_of_nils(dropped, types)
+      |> Map.put(:writes, writes)
+      |> drop_partial_rows()
+    end
+  end
+
+  # A row dropped for a nil is gone by the time `judge_nils/1` judges the others. One dropped for a value that couldn't
+  # be read doesn't count, as its write lands without the row and keeps what it has from the oplog.
+  defp put_unsure_of_nils(walked, dropped, types) do
+    for {%{"op" => "create", "new_data" => new_data} = entry, key} <- dropped, reduce: walked do
+      acc ->
+        nil_required? =
+          walked.current
+          |> required_fields(types[type_label(entry)])
+          |> Enum.any?(fn {field, _default} -> Map.fetch(new_data, field) == {:ok, nil} end)
+
+        put_unsure(acc, key, nil_required?)
     end
   end
 
@@ -3097,8 +3114,13 @@ defmodule Hologram.WriteBatch.Translation do
   defp put_settled(walked, index, field, {result, nil}),
     do: if(is_tuple(result), do: put_member(walked, :unsettled, index, field), else: walked)
 
-  defp put_settled(walked, index, field, {_result, settled}),
-    do: update_in(walked.settled[index], &Map.put(&1 || %{}, field, settled))
+  # A settled value counts as one from the oplog, even one that would be the same without it, as the batch can be
+  # refused for settling it, and the write then has to go the way that doesn't.
+  defp put_settled(walked, index, field, {_result, settled}) do
+    walked = put_logged(walked, index, field, true)
+
+    update_in(walked.settled[index], &Map.put(&1 || %{}, field, settled))
+  end
 
   # On the way without the oplog, a value made from one a newer edit had replaced is there for the other fills to
   # read, as the batch may not land without them, but doesn't land itself (see `take_held_back/1`). Neither does
@@ -3270,15 +3292,11 @@ defmodule Hologram.WriteBatch.Translation do
   defp put_result({entry, index} = write, walked, {fill, new_data, result}, context) do
     case result do
       {:ok, value, read, hidden?, logged?} ->
-        # A later step can fill a nil not marked as from the oplog, and `judge_nils/1` judges one that stays.
-        judged_later? = walked.placed != nil and is_integer(index)
-        nil_unsure? = value == nil and Fill.required?(fill, context)
-
         walked =
           walked
           |> put_hidden(index, fill.field, hidden?)
           |> put_logged(index, fill.field, logged?)
-          |> put_unsure(index, nil_unsure? and (logged? or not judged_later?))
+          |> put_unsure(index, logged_nil?(value, logged?, fill, context))
 
         put_fill(write, walked, {fill, new_data, value, read}, context)
 
@@ -3293,6 +3311,11 @@ defmodule Hologram.WriteBatch.Translation do
         {write, put_failed_fill(walked, index, failed, fill, context)}
     end
   end
+
+  # Whether the fill gives a required field a nil the oplog is behind. A later step can fill any other nil, and
+  # `judge_nils/1` judges one that stays, or `drop_partial_rows/1` one of a made row.
+  defp logged_nil?(value, logged?, fill, context),
+    do: value == nil and logged? and Fill.required?(fill, context)
 
   # What the oplog says may be wrong for the write with the given key, or for the one it came of.
   defp put_unsure(walked, _key, false), do: walked

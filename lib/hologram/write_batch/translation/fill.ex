@@ -648,16 +648,16 @@ defmodule Hologram.WriteBatch.Translation.Fill do
 
       if result == :not_filled,
         do: {:not_filled, [], nil},
-        else: {mark(result, settled, {fill, entry}, context), found.replaced, settled}
+        else: {mark(result, {fill, entry}, context), found.replaced, settled}
     else
       :skip -> {if(refill?(fill, entry, context), do: :not_filled, else: :skip), [], nil}
     end
   end
 
-  defp mark({:ok, value, read, hidden?}, settled, write, context),
-    do: {:ok, value, read, hidden?, settled != nil or logged?(value, write, context)}
+  defp mark({:ok, value, read, hidden?}, write, context),
+    do: {:ok, value, read, hidden?, logged?(value, write, context)}
 
-  defp mark(failed, _settled, _write, _context), do: failed
+  defp mark(failed, _write, _context), do: failed
 
   # Whether the fill gives something else than the given value without the log. Only one that reads a field the
   # log can tell, or one of the batch made from it, has to be asked.
