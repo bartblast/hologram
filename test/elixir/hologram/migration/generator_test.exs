@@ -1169,8 +1169,8 @@ defmodule Hologram.Migration.GeneratorTest do
 
     # Trip gives Zone's :city a value of the type it only gets in this file.
     gives_new_type =
-      "    # The create(...) suggested below gives :city a value of its new type, so the type changes\n" <>
-        "    # above it.\n"
+      "    # The create(...) suggested below needs :city to have its new type, so the type changes above\n" <>
+        "    # it.\n"
 
     lifted_type_cases =
       for {label, dir, trip_city, zone_city, city, draft_lines} <- [
@@ -1235,7 +1235,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
     # Trip gives Zone's :city a value its enum only gains in this file.
     gives_new_values =
-      "    # The create(...) suggested below gives :city values it doesn't have yet, so they're added\n" <>
+      "    # The create(...) suggested below can give :city values it doesn't have yet, so they're added\n" <>
         "    # above it.\n"
 
     lifted_value_cases =
@@ -1323,8 +1323,8 @@ defmodule Hologram.Migration.GeneratorTest do
 
     # Trip gives Zone's :boss the row it's made from, which it only points to in this file.
     gives_new_target = fn source ->
-      "    # The create(...) suggested below gives :boss the row it's made from, so :boss points to\n" <>
-        "    # #{source} above it.\n"
+      "    # The create(...) suggested below needs :boss to point to #{source}, so its target changes\n" <>
+        "    # above it.\n"
     end
 
     both_ways_linked =
@@ -1350,6 +1350,36 @@ defmodule Hologram.Migration.GeneratorTest do
              "    update_relationship :boss, #{changes}\n  end\n\n" <>
              "  update_entity_type MyApp.Trip do\n"
          ], both_ways_linked}
+      end
+
+    # The create doesn't give Zone's member, which the developer adds with what the file changes it to.
+    lifted_added_cases =
+      for {label, dir, member, attributes, relationships, reason, line, given} <- [
+            {"changing the type of an attribute", "type", "add_attribute :kind, :string",
+             [{:kind, :integer, [min: 1]}], [],
+             "needs :kind to have its new type, so the type changes above\n    # it.\n",
+             "update_attribute :kind, type: :integer", "kind: 7"},
+            {"whose enum gains a value", "value", "add_attribute :kind, :enum, values: [:a]",
+             [{:kind, :enum, [values: [:a, :b]]}], [],
+             "can give :kind values it doesn't have yet, so they're added\n    # above it.\n",
+             "add_enum_value :kind, :b, after: :a", "kind: :b"},
+            {"changing the target of a to-one", "target", "add_relationship :boss, MyApp.Order",
+             [], [{:boss, MyApp.Depot, []}],
+             "needs :boss to point to MyApp.Depot, so its target changes\n    # above it.\n",
+             "update_relationship :boss, type: MyApp.Depot",
+             "boss_id: \"0000000000000000000001\""}
+          ] do
+        {"an extract into a target #{label} the developer adds to its create",
+         "extract_lifted_added_#{dir}", [create_city_trip, both_ways_zone.(member)],
+         both_ways_current.([city | attributes], relationships),
+         [
+           "  update_entity_type MyApp.Zone do\n" <>
+             "    # The create(...) suggested below " <> reason,
+           "    #{line}\n  end\n\n  update_entity_type MyApp.Trip do\n"
+         ],
+         Enum.map(both_ways, fn {from, to} ->
+           {from, String.replace(to, "create(city: city)", "create(city: city, #{given})")}
+         end)}
       end
 
     # Neither type gains a to-one, so both creates stand on temporary ones.
@@ -1524,6 +1554,54 @@ defmodule Hologram.Migration.GeneratorTest do
           "add_relationship :tmp_zone, MyApp.Zone, optional: true, " <>
             "backfill: create(p: p, boss_id: id)\n" <>
             "    delete_relationship :tmp_zone\n    delete_attribute :p\n"}
+       ]}
+
+    # Trip's create needs Zone's :carrier, which the developer adds to it, so Zone's block goes above
+    # Trip's, which goes above Carrier's for the :trip Carrier's create gives.
+    temporary_added_case =
+      {"an extract through a temporary to-one into a target whose create needs a to-one added to it",
+       "extract_temporary_added",
+       [
+         """
+         create_entity_type MyApp.Carrier do
+           add_attribute :q, :string
+           add_attribute :w, :string, optional: true
+         end
+
+         create_entity_type MyApp.Trip do
+           add_attribute :q, :string
+           add_attribute :v, :string
+         end
+
+         create_entity_type MyApp.Zone do
+           add_attribute :v, :string
+           add_attribute :w, :string, optional: true
+           add_relationship :r, MyApp.Carrier, optional: true
+         end
+         """
+       ],
+       %{
+         MyApp.Carrier => %{attributes: [{:w, :string, [optional: true]}]},
+         MyApp.Trip => %{
+           attributes: [{:q, :string, []}],
+           relationships: [{:s, MyApp.Carrier, [optional: true]}]
+         },
+         MyApp.Zone => %{
+           attributes: [{:v, :string, []}],
+           relationships: [{:carrier, MyApp.Carrier, []}, {:r, MyApp.Trip, [optional: true]}]
+         }
+       }, [],
+       [
+         {"resolve! :fill, attributes: [:carrier]\n",
+          "add_relationship :carrier, MyApp.Carrier, backfill: create(w: w)\n"},
+         {"resolve! :move, attributes: [:v], to: MyApp.Zone\n",
+          "add_relationship :tmp_zone, MyApp.Zone, optional: true, " <>
+            "backfill: create(v: v, r_id: id, carrier_id: \"0000000000000000000001\")\n" <>
+            "    delete_relationship :tmp_zone\n"},
+         {"resolve! :move, attributes: [:q], to: MyApp.Trip\n",
+          "add_relationship :tmp_trip, MyApp.Trip, optional: true, " <>
+            "backfill: create(q: coalesce(q, \"none\"), s_id: id)\n" <>
+            "    delete_relationship :tmp_trip\n"}
        ]}
 
     # Trip gives Zone's members values that can be nil, beside one that makes the row anyway.
@@ -2227,9 +2305,10 @@ defmodule Hologram.Migration.GeneratorTest do
               lifted_value_cases ++
               [lifted_two_creates_case] ++
               lifted_retarget_cases ++
+              lifted_added_cases ++
               [lifted_retarget_each_other_case] ++
               temporary_link_cases ++
-              [temporary_withheld_case, temporary_read_case] ++
+              [temporary_withheld_case, temporary_read_case, temporary_added_case] ++
               lifted_nil_cases ++ lifted_ring_cases
         ] do
       @tag :database
@@ -2773,7 +2852,7 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert above =~
                normalize_newlines("""
-                   # The create(...) suggested below gives :rating a value of its new type, so the type changes
+                   # The create(...) suggested below needs :rating to have its new type, so the type changes
                    # above it.
                    # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't
                    # fit it are missing there.
@@ -3078,6 +3157,106 @@ defmodule Hologram.Migration.GeneratorTest do
       assert above =~ "add_relationship :tmp_zone, MyApp.Zone, optional: true, backfill: create("
     end
 
+    # A temporary to-one's create needs a to-one the developer adds to it. The order holds a type twice
+    # when lines of it go above the others.
+    for {label, dir, body, current, order, lifted_line} <- [
+          # Address's create needs Depot's :zone, and Depot's own create needs the :p Zone only gets below.
+          {"keeps the first block of a cycle when its temporary to-one's create lacks only a to-one to add",
+           "temporary_only_added",
+           """
+           create_entity_type MyApp.Order
+
+           create_entity_type MyApp.Address do
+             add_attribute :q, :string
+           end
+
+           create_entity_type MyApp.Depot do
+             add_attribute :p, :string, optional: true
+             add_attribute :q, :string, optional: true
+             add_relationship :y, MyApp.Order
+             add_relationship :zone, MyApp.Address, optional: true
+           end
+
+           create_entity_type MyApp.Zone do
+             add_attribute :v, :string
+           end
+           """,
+           %{
+             MyApp.Address => %{
+               attributes: [{:v, :string, [optional: true]}],
+               relationships: [{:r, MyApp.Zone, [optional: true]}]
+             },
+             MyApp.Depot => %{
+               attributes: [{:q, :string, []}],
+               relationships: [{:y, MyApp.Address, [optional: true]}, {:zone, MyApp.Zone, []}]
+             },
+             MyApp.Order => %{},
+             MyApp.Zone => %{attributes: [{:p, :string, []}]}
+           }, ~w(Depot Address Zone Depot),
+           "update_relationship :y, optional: true, type: MyApp.Address"},
+          # Trip's create gives Zone's :zone an id of its new target, so the change stands above it.
+          {"writes a change of target above a temporary to-one's create needing the to-one added",
+           "temporary_added_retarget",
+           """
+           create_entity_type MyApp.Order
+
+           create_entity_type MyApp.Address do
+             add_attribute :q, :string
+             add_attribute :w, :string, optional: true
+           end
+
+           create_entity_type MyApp.Trip do
+             add_attribute :q, :string
+             add_attribute :v, :string
+           end
+
+           create_entity_type MyApp.Zone do
+             add_attribute :v, :string
+             add_attribute :w, :string, optional: true
+             add_relationship :r, MyApp.Address, optional: true
+             add_relationship :zone, MyApp.Order
+           end
+           """,
+           %{
+             MyApp.Address => %{attributes: [{:w, :string, [optional: true]}]},
+             MyApp.Order => %{},
+             MyApp.Trip => %{
+               attributes: [{:q, :string, []}],
+               relationships: [{:s, MyApp.Address, [optional: true]}]
+             },
+             MyApp.Zone => %{
+               attributes: [{:v, :string, []}],
+               relationships: [
+                 {:r, MyApp.Trip, [optional: true]},
+                 {:z, MyApp.Address, [optional: true]},
+                 {:zone, MyApp.Address, []}
+               ]
+             }
+           }, ~w(Zone Trip Address Zone), "update_relationship :zone, type: MyApp.Address"}
+        ] do
+      test label do
+        opts = opts!(unquote(dir))
+        migrations = history([{"20260813091521000", unquote(body)}])
+        current = model(unquote(Macro.escape(current)))
+
+        assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+        draft = File.read!(path)
+
+        written =
+          ~r/^  update_entity_type MyApp\.(\w+) do$/m
+          |> Regex.scan(draft, capture: :all_but_first)
+          |> Enum.concat()
+
+        assert written == unquote(order)
+        assert String.replace(draft, ~r/\s+(# *)?/, " ") =~ "giving :zone too"
+
+        # The first block is the lifted one.
+        [_module, first_block | _blocks] = String.split(draft, "  update_entity_type ")
+        assert first_block =~ unquote(lifted_line)
+      end
+    end
+
     test "lifts nothing over a nil given by a create that leaves out its link back" do
       opts = opts!("unlinked_lone_nil")
 
@@ -3294,8 +3473,8 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert above =~
                normalize_newlines("""
-                   # The create(...) suggested below gives :boss the row it's made from, so :boss points to
-                   # MyApp.Trip above it.
+                   # The create(...) suggested below needs :boss to point to MyApp.Trip, so its target changes
+                   # above it.
                    # The rows keep the ids they hold in :boss, so this works only when :boss is empty or each id
                    # is also a MyApp.Trip's - otherwise the migration is refused.
                    # To drop the values instead, write delete_relationship :boss and add_relationship :boss,

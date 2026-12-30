@@ -1012,7 +1012,7 @@ defmodule Hologram.Migration.Generator do
     early_blocks = for {block, _late} <- splits, not empty_block?(block), do: block
     fill_blocks = for {_early, block} <- splits, not empty_block?(block), do: block
 
-    {plain_blocks, early_blocks, order_blocks(fill_blocks, path_reads(plan))}
+    {plain_blocks, early_blocks, order_blocks(fill_blocks, backfill_reads(plan))}
   end
 
   # A create backfill gives its target's members, so the target's block comes above. One reading
@@ -1021,7 +1021,7 @@ defmodule Hologram.Migration.Generator do
 
   # With every block left needing another, the next one is in a cycle that needs none outside it, so
   # only blocks that need each other both ways are out of place.
-  defp order_blocks(blocks, path_reads) do
+  defp order_blocks(blocks, backfill_reads) do
     needs = Map.new(blocks, &{elem(&1, 1), needed_types(&1, blocks)})
 
     next =
@@ -1032,58 +1032,72 @@ defmodule Hologram.Migration.Generator do
           |> reachable_types(entity_type)
           |> Enum.all?(&(entity_type in reachable_types(needs, &1)))
         end)
-        |> make_way(blocks, path_reads)
+        |> make_way(blocks, backfill_reads)
 
-    [next | order_blocks(List.delete(blocks, next), path_reads)]
+    [next | order_blocks(List.delete(blocks, next), backfill_reads)]
   end
 
   # The block that goes first in place of the given one, picked from a cycle. A temporary to-one's
   # create is refused when it gives a link back that its target only gets below, so the target's block
   # goes above it when it can, with what has to stand above that one before it. Otherwise the given
-  # block stays first.
-  defp make_way({:block, entity_type, _ops, _questions} = block, blocks, path_reads) do
+  # block stays first. A member the developer has to add to a create counts only for what has to stand
+  # above, as moving a block for it alone can get a create refused that works where it is.
+  defp make_way({:block, entity_type, _ops, _questions} = block, blocks, backfill_reads) do
     late_links = for block <- blocks, name <- late_links(block), do: {elem(block, 1), name}
 
     late_values =
-      for block <- blocks, name <- late_values(block, path_reads), do: {elem(block, 1), name}
+      for block <- blocks, name <- late_values(block, backfill_reads), do: {elem(block, 1), name}
+
+    late_members = late_links ++ late_values
 
     above =
       Map.new(blocks, fn block ->
-        {elem(block, 1), late_targets(block, late_links ++ late_values) ++ readers(block, blocks)}
+        {elem(block, 1),
+         late_targets(block, late_members, &needed_names/1) ++ readers(block, blocks)}
       end)
 
     first_type =
       block
-      |> late_targets(late_links)
-      |> Enum.find_value(entity_type, &topmost_type(&1, above, [entity_type]))
+      |> late_targets(late_links, &given_names/1)
+      |> Enum.find_value(entity_type, &topmost_type(&1, above, entity_type))
 
     List.keyfind!(blocks, first_type, 1)
   end
 
   # The type to write first for the given one to stand with its temporary to-ones' creates and the
-  # paths reading it working: itself, or one of those that have to stand above it. Nil when one of
-  # them has to stand below a type waiting for it.
-  defp topmost_type(entity_type, above, waiting_types) do
-    waiting_types = [entity_type | waiting_types]
+  # paths reading it working: itself, or one of those that have to stand above it. Nil when they have
+  # to stand above each other in a cycle, or below the waiting type.
+  defp topmost_type(entity_type, above, waiting_type) do
+    reached_types = [entity_type | reachable_types(above, entity_type)]
 
-    if Enum.any?(above[entity_type], &(&1 in waiting_types)) do
-      nil
-    else
-      topmost_types = Enum.map(above[entity_type], &topmost_type(&1, above, waiting_types))
+    if waiting_type not in reached_types and
+         Enum.all?(reached_types, &(&1 not in reachable_types(above, &1))),
+       do: first_above(entity_type, above)
+  end
 
-      if nil in topmost_types, do: nil, else: List.first(topmost_types, entity_type)
+  defp first_above(entity_type, above) do
+    case above[entity_type] do
+      [] -> entity_type
+      [above_type | _above_types] -> first_above(above_type, above)
     end
   end
 
-  # The types that temporary to-ones' creates in the block make rows of, giving one of the late
-  # members, each as its type and name.
-  defp late_targets({:block, _entity_type, _ops, questions}, late_members) do
+  # The types that temporary to-ones' creates in the block make rows of, where the names taken from
+  # the create hold one of the late members, each as its type and name.
+  defp late_targets({:block, _entity_type, _ops, questions}, late_members, names_fun) do
     for question <- questions,
-        %{value: {:create, pairs}, later_ops: [_op | _ops]} = move <-
+        %{value: {:create, _pairs}, later_ops: [_op | _ops]} = move <-
           Map.get(question, :moves, []),
-        Enum.any?(pairs, fn {name, _field} -> {move.target, name} in late_members end),
+        names = names_fun.(move),
+        Enum.any?(names, &({move.target, &1} in late_members)),
         do: move.target
   end
+
+  # The members the create gives as it's suggested.
+  defp given_names(%{value: {:create, pairs}}), do: Keyword.keys(pairs)
+
+  # The same with the ones the developer has to add to it.
+  defp needed_names(move), do: given_names(move) ++ Keyword.get(move.notes, :gives, [])
 
   # The to-ones that point to their target only in the block itself: the added ones, and those whose
   # change of target waits for an answer. Any other change of target goes above a create giving it,
@@ -1104,7 +1118,7 @@ defmodule Hologram.Migration.Generator do
   # The attributes that take what a create gives only in the block itself: the added ones, and those
   # whose new type or enum values can't go above the create, as they wait for an answer or a suggested
   # path reads the attribute.
-  defp late_values({:block, entity_type, ops, questions}, path_reads) do
+  defp late_values({:block, entity_type, ops, questions}, backfill_reads) do
     withheld_ops = Enum.flat_map(questions, & &1.withheld_ops)
 
     added = for %{op: :add_attribute, name: name} <- ops ++ withheld_ops, do: name
@@ -1112,7 +1126,7 @@ defmodule Hologram.Migration.Generator do
     changed =
       for op <- ops ++ withheld_ops,
           name = changed_value(op),
-          op in withheld_ops or {entity_type, name} in path_reads,
+          op in withheld_ops or {entity_type, name} in backfill_reads,
           do: name
 
     added ++ changed
@@ -1280,13 +1294,13 @@ defmodule Hologram.Migration.Generator do
       for %{name: name} = op <- Map.get(plan, :lifted_ops, []), do: {op.entity_type, name}
 
     nil_members = lifted_optional_members(plan)
-    path_reads = path_reads(plan)
+    backfill_reads = backfill_reads(plan)
 
     lifts =
       for {ops, creates} <- blocks_below_creates(settled),
           op <- ops,
           lift =
-            find_value_lift(op, creates, path_reads, replayed) ||
+            find_value_lift(op, creates, backfill_reads, replayed) ||
               ({op.entity_type, op[:name]} not in lifted_members &&
                  find_lift(op, creates, nil_members, models)),
           do: lift
@@ -1304,7 +1318,7 @@ defmodule Hologram.Migration.Generator do
   # of that block, for the question to name. It runs after the last lift, as what went up isn't missing.
   defp put_missing_parts(plan, replayed) do
     blocks = fill_blocks(plan)
-    path_reads = path_reads(plan)
+    backfill_reads = backfill_reads(plan)
 
     questions =
       Enum.map(plan.questions, fn
@@ -1313,7 +1327,7 @@ defmodule Hologram.Migration.Generator do
 
           put_parts = fn move ->
             block = List.keyfind(below, move.target, 1)
-            parts = missing_parts({entity_type, move}, block, path_reads, replayed)
+            parts = missing_parts({entity_type, move}, block, backfill_reads, replayed)
 
             Map.put(move, :missing_parts, parts)
           end
@@ -1327,7 +1341,12 @@ defmodule Hologram.Migration.Generator do
     %{plan | questions: questions}
   end
 
-  defp missing_parts({_source, %{value: {:create, _pairs}}} = create, block, path_reads, replayed)
+  defp missing_parts(
+         {_source, %{value: {:create, _pairs}}} = create,
+         block,
+         backfill_reads,
+         replayed
+       )
        when block != nil do
     {:block, _target, ops, questions} = block
 
@@ -1335,17 +1354,17 @@ defmodule Hologram.Migration.Generator do
 
     parts =
       for op <- ops ++ withheld_ops,
-          part = missing_part(op, create, path_reads, replayed),
+          part = missing_part(op, create, backfill_reads, replayed),
           do: part
 
     # One part covers all the values an enum gains.
     Enum.uniq(parts)
   end
 
-  defp missing_parts(_move, _block, _path_reads, _replayed), do: []
+  defp missing_parts(_move, _block, _backfill_reads, _replayed), do: []
 
   # What the create standing above the op lacks without it, or nil when it doesn't need the op.
-  defp missing_part(%{op: kind, name: name}, {_source, move}, _path_reads, _replayed)
+  defp missing_part(%{op: kind, name: name}, {_source, move}, _backfill_reads, _replayed)
        when kind in [:add_attribute, :add_relationship] do
     {:create, pairs} = move.value
 
@@ -1353,28 +1372,29 @@ defmodule Hologram.Migration.Generator do
       do: "the #{kind} of #{inspect(name)}"
   end
 
-  defp missing_part(%{op: :add_enum_value} = op, create, path_reads, replayed) do
+  defp missing_part(%{op: :add_enum_value} = op, create, backfill_reads, replayed) do
     if gives_new_value?(create, op, replayed),
-      do: "the new values of #{inspect(op.attribute)}#{below_path(op, op.attribute, path_reads)}"
+      do:
+        "the new values of #{inspect(op.attribute)}#{below_path(op, op.attribute, backfill_reads)}"
   end
 
-  defp missing_part(%{op: :update_attribute, name: name} = op, create, path_reads, _replayed) do
+  defp missing_part(%{op: :update_attribute, name: name} = op, create, backfill_reads, _replayed) do
     if Keyword.has_key?(op.changes, :type) and gives?(create, op),
-      do: "the type change of #{inspect(name)}#{below_path(op, name, path_reads)}"
+      do: "the type change of #{inspect(name)}#{below_path(op, name, backfill_reads)}"
   end
 
   # A to-many narrowing to a to-one is refused wherever it stands, so moving it wouldn't help.
-  defp missing_part(%{op: :update_relationship} = op, create, _path_reads, replayed) do
+  defp missing_part(%{op: :update_relationship} = op, create, _backfill_reads, replayed) do
     {name, old_type, _opts} = member(replayed, op, op.name)
 
     if Keyword.has_key?(op.changes, :type) and not is_list(old_type) and gives?(create, op),
       do: "the new target of #{inspect(name)}"
   end
 
-  defp missing_part(_op, _create, _path_reads, _replayed), do: nil
+  defp missing_part(_op, _create, _backfill_reads, _replayed), do: nil
 
-  defp below_path(op, name, path_reads) do
-    if {op.entity_type, name} in path_reads, do: ", below the backfill reading it", else: ""
+  defp below_path(op, name, backfill_reads) do
+    if {op.entity_type, name} in backfill_reads, do: ", below the backfill reading it", else: ""
   end
 
   # The members the rows made by a create can hold nil in, as a lift makes them optional above it.
@@ -1399,19 +1419,19 @@ defmodule Hologram.Migration.Generator do
   end
 
   # The lift of what a member needs above a create to take the value it's given: an attribute its new
-  # type or the values its enum gains, and a to-one the source as its target. A suggested path reading
+  # type or the values its enum gains, and a to-one its new target. A suggested path reading
   # the attribute takes its old type and values, and goes above the target's block where it can, so
   # the op stays there then. None goes through a to-one that stays, so a retarget goes up in a block
   # asking a fill too: a backfill the developer writes there is refused where it reads what only the
   # old target has.
-  defp find_value_lift(%{op: :update_attribute} = op, creates, path_reads, replayed) do
-    if Keyword.has_key?(op.changes, :type) and {op.entity_type, op.name} not in path_reads and
+  defp find_value_lift(%{op: :update_attribute} = op, creates, backfill_reads, replayed) do
+    if Keyword.has_key?(op.changes, :type) and {op.entity_type, op.name} not in backfill_reads and
          Enum.any?(creates, &gives?(&1, op)),
        do: {op, lift_type(op, replayed), :new_type}
   end
 
-  defp find_value_lift(%{op: :add_enum_value} = op, creates, path_reads, replayed) do
-    if {op.entity_type, op.attribute} not in path_reads and
+  defp find_value_lift(%{op: :add_enum_value} = op, creates, backfill_reads, replayed) do
+    if {op.entity_type, op.attribute} not in backfill_reads and
          Enum.any?(creates, &gives_new_value?(&1, op, replayed)),
        do: {op, {op, []}, :new_values}
   end
@@ -1425,13 +1445,22 @@ defmodule Hologram.Migration.Generator do
        do: {op, {op, []}, :new_target}
   end
 
-  defp find_value_lift(_op, _creates, _path_reads, _replayed), do: nil
+  defp find_value_lift(_op, _creates, _backfill_reads, _replayed), do: nil
 
-  # The attributes the suggested paths read, each with the type it's on.
-  defp path_reads(plan) do
-    for question <- plan.questions,
-        %{value: {:path, [_link, name]}, target: target} <- Map.get(question, :moves, []),
-        do: {target, name}
+  # The members the suggested backfills read, each with the type it's on.
+  defp backfill_reads(plan) do
+    for %{moves: moves} = question <- plan.questions,
+        move <- moves,
+        read <- move_reads(question.entity_type, move),
+        do: read
+  end
+
+  defp move_reads(entity_type, %{value: {:create, pairs}}) do
+    for {_name, field} <- pairs, field != :id, do: {entity_type, field}
+  end
+
+  defp move_reads(entity_type, %{value: {:path, [link, name]}, target: target}) do
+    [{entity_type, link}, {target, name}]
   end
 
   # The ops of each block written with the fills, with the creates suggested above it that add rows
@@ -1640,22 +1669,23 @@ defmodule Hologram.Migration.Generator do
 
   defp lift_reason(_op, _creates, _nil_members, _models), do: nil
 
-  # Whether the create gives the op's member. It gives an attribute from the source row's one of the
-  # same name, and a to-one from the row's id, so a pair under the name can be for a new member of
-  # the other kind.
-  defp gives?({_source, %{value: {:create, pairs}}}, %{op: kind, name: name}) do
-    if kind in [:delete_attribute, :update_attribute],
-      do: pairs[name] == name,
-      else: pairs[name] == :id
+  # Whether the create gives the member the op changes, on its own or once the developer adds it. A
+  # deleted one it never gives: its name can be there for a new member of the other kind.
+  defp gives?({_source, move}, %{op: kind, name: name}) do
+    kind in [:update_attribute, :update_relationship] and name in needed_names(move)
   end
 
-  # Whether the create can give the op's enum a value it doesn't have before the file.
-  defp gives_new_value?({source, %{value: {:create, pairs}}}, op, replayed) do
+  # Whether the create can give the op's enum a value it doesn't have before the file. What the
+  # developer adds can be any of its values.
+  defp gives_new_value?({source, %{value: {:create, pairs}} = move}, op, replayed) do
     name = op.attribute
 
-    pairs[name] == name and
+    if Keyword.has_key?(pairs, name) do
       attribute_opts(replayed, source, name)[:values] --
         attribute_opts(replayed, op.entity_type, name)[:values] != []
+    else
+      name in needed_names(move)
+    end
   end
 
   # Whether the create can give the attribute a nil. One that passes over the row then doesn't count.
@@ -1843,18 +1873,18 @@ defmodule Hologram.Migration.Generator do
   end
 
   defp lift_line(%{name: name}, :new_type) do
-    "The create(...) suggested below gives #{inspect(name)} a value of its new type, so the type " <>
-      "changes above it."
+    "The create(...) suggested below needs #{inspect(name)} to have its new type, so the " <>
+      "type changes above it."
   end
 
   defp lift_line(%{attribute: attribute}, :new_values) do
-    "The create(...) suggested below gives #{inspect(attribute)} values it doesn't have yet, so " <>
+    "The create(...) suggested below can give #{inspect(attribute)} values it doesn't have yet, so " <>
       "they're added above it."
   end
 
   defp lift_line(%{name: name, changes: changes}, :new_target) do
-    "The create(...) suggested below gives #{inspect(name)} the row it's made from, so " <>
-      "#{inspect(name)} points to #{inspect(changes[:type])} above it."
+    "The create(...) suggested below needs #{inspect(name)} to point to " <>
+      "#{inspect(changes[:type])}, so its target changes above it."
   end
 
   # The rows a create makes without a member lifted to optional hold nil in it. A backfill of their
