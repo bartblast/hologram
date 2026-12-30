@@ -64,6 +64,12 @@ defmodule Hologram.MigrationTest do
     |> then(& &1.__hologram_migration__().ops)
   end
 
+  defp spliced_unquote_msg(line) do
+    "an op can't unquote where the function it's compiled into may splice the code in, like " <>
+      "outside a quote, in a body piped into one or in a quote's separate options (line #{line}) " <>
+      "- write @x for a value of the file, or put a quote's body in its parentheses"
+  end
+
   test "exports no add_role, which is read only in entity type blocks" do
     macros = Hologram.Migration.__info__(:macros)
 
@@ -576,6 +582,188 @@ defmodule Hologram.MigrationTest do
           compile_migration("20260813091522000", body)
         end
       end)
+    end
+
+    unquotes = [
+      {"a field name",
+       """
+       for value <- [:title, :status] do
+         update_entity_type MyApp.Task do
+           delete_attribute unquote(value)
+         end
+       end
+       """},
+      {"an entity type",
+       """
+       for value <- [MyApp.Task, MyApp.Project] do
+         create_entity_type unquote(value)
+       end
+       """},
+      {"an option's value",
+       """
+       for value <- ["a", "b"] do
+         update_entity_type MyApp.Task do
+           add_attribute :title, :string, default: unquote(value)
+         end
+       end
+       """},
+      {"a backfill",
+       """
+       for value <- ["a", "b"] do
+         update_entity_type MyApp.Task do
+           add_attribute :title, :string, backfill: unquote(value)
+         end
+       end
+       """},
+      {"what old clients get of an attribute",
+       """
+       for value <- ["a", "b"] do
+         update_entity_type MyApp.Task do
+           delete_attribute :title, old_clients_get: unquote(value)
+         end
+       end
+       """},
+      {"what old clients get of an entity type",
+       """
+       for value <- [[], nil] do
+         delete_entity_type MyApp.Task, old_clients_get: unquote(value)
+       end
+       """},
+      {"a part of a key's condition",
+       """
+       for value <- [:title, :status] do
+         update_entity_type MyApp.Task do
+           add_unique [:title], when: unquote(value) != nil
+         end
+       end
+       """},
+      {"a key's options",
+       """
+       for value <- [[], []] do
+         update_entity_type MyApp.Task do
+           add_unique [:title], unquote(value)
+         end
+       end
+       """},
+      {"an option create_role doesn't take",
+       """
+       for value <- ["a", "b"] do
+         create_role MyApp.Admin, old_clients_get: unquote(value)
+       end
+       """},
+      {"a role renamed to a name",
+       """
+       for value <- [MyApp.Admin, MyApp.Owner] do
+         rename_role unquote(value), :editor
+       end
+       """},
+      {"an option update_role doesn't take",
+       """
+       for value <- ["a", "b"] do
+         update_role MyApp.Admin, old_clients_get: unquote(value)
+       end
+       """}
+    ]
+
+    for {name, body} <- unquotes do
+      test "refuses an op unquoting a comprehension's variable as #{name} as one in control flow" do
+        # Elixir warns that the variable is unused.
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          assert_error Hologram.CompileError, control_flow_msg([5]), fn ->
+            compile_migration("20260813091522000", unquote(body))
+          end
+        end)
+      end
+    end
+
+    test "refuses an unquote at the top level as one the function may splice in" do
+      body = """
+      update_entity_type MyApp.Task do
+        delete_attribute unquote(:title)
+      end
+      """
+
+      assert_error Hologram.CompileError, spliced_unquote_msg(5), fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "refuses an unquote in a backfill at the top level as no backfill word" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :title, :string, backfill: unquote("a")
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:5: unquote/1 is no backfill word - the words are <>, split, at, coalesce, count and most_common, and a value from the surrounding code is pinned with ^"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "refuses a bare field name before an error of a statement after it" do
+      body = """
+      update_entity_type MyApp.Task do
+        delete_attribute status
+        add_attribute :title, :string, backfill: foo(1)
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:5: delete_attribute names a field with an atom, got: status - write :status"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "refuses an unquote written before a bare field name first" do
+      bodies = [
+        """
+        update_entity_type MyApp.Task do
+
+          delete_attribute unquote(:title)
+          delete_attribute status
+        end
+        """,
+        """
+        update_entity_type MyApp.Task do
+
+          delete_attribute(unquote(:title)); delete_attribute(status)
+        end
+        """,
+        """
+
+
+        update_entity_type unquote(MyApp.Task) do
+          delete_attribute status
+        end
+        """
+      ]
+
+      for body <- bodies do
+        assert_error Hologram.CompileError, spliced_unquote_msg(6), fn ->
+          compile_migration("20260813091522000", body)
+        end
+      end
+    end
+
+    test "refuses a bare field name written before an unquote first" do
+      body = """
+      update_entity_type MyApp.Task do
+        delete_attribute status
+        delete_attribute unquote(:title)
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:5: delete_attribute names a field with an atom, got: status - write :status"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
     end
 
     test "refuses a bare field name before the options beside it" do
@@ -2610,7 +2798,19 @@ defmodule Hologram.MigrationTest do
        """
        true &&
          delete_attribute(:title)
-       """, 6}
+       """, 6},
+      {"a capture",
+       """
+       Enum.each([:title, :status], &delete_attribute/1)
+       """, 5},
+      {"an if in parentheses",
+       """
+       (
+         :ok
+         if true, do: delete_attribute(:title)
+       )
+       :ok
+       """, 7}
     ]
 
     for {name, code, line} <- control_flows do
@@ -2647,6 +2847,43 @@ defmodule Hologram.MigrationTest do
 
       assert_error Hologram.CompileError, control_flow_msg([8, 9, 11, 15]), fn ->
         compile_migration("20260813091522000", body)
+      end
+    end
+
+    misplaced_ops = [
+      {"in parentheses",
+       """
+       (
+         delete_attribute :title
+         delete_attribute :status
+       )
+       :ok
+       """, "__block__/2", 5},
+      {"in a pipe", ":title |> delete_attribute()", "|>/2", 5},
+      {"on the right of =", "result = delete_attribute(:title)", "=/2", 5},
+      {"on the left of &&", "delete_attribute(:title) && true", "&&/2", 5},
+      {"in the block of a mistyped op",
+       """
+       update_entity MyApp.Project do
+         delete_attribute :name
+       end
+       """, "update_entity/2", 5}
+    ]
+
+    for {name, code, call, line} <- misplaced_ops do
+      test "rejects an op #{name} inside the block as an unknown op" do
+        body = """
+        update_entity_type MyApp.Task do
+        #{unquote(code)}
+        end
+        """
+
+        expected_msg =
+          "unknown migration op #{unquote(call)} at line #{unquote(line)} - see Hologram.Migration for the vocabulary"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          compile_migration("20260813091522000", body)
+        end
       end
     end
 
