@@ -442,7 +442,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:application_controller, :call, 1}, {:application_controller, :_call, 2}},
     {{:application_controller, :call, 2}, {:application_controller, :_call, 2}},
     {{:application_controller, :check_conf_data, 1}, {:io_lib, :write, 2}},
-    {{:application_controller, :check_conf_data, 1}, {:lists, :flatten, 1}},
     {{:application_controller, :check_conf_data, 1}, {:lists, :keymember, 3}},
     {{:atomics, :_get_atomic, 3}, {:atomics, :_get_array, 2}},
     {{:atomics, :add, 3}, {:atomics, :_get_atomic, 3}},
@@ -863,11 +862,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
     {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
-    {{:lists, :flatten, 1}, {:lists, :_do_flatten, 2}},
-    {{:lists, :flatten, 2}, {:lists, :_do_flatten, 2}},
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysearch, 3}, {:lists, :keyfind, 3}},
-    {{:lists, :keysort, 2}, {:erlang, :element, 2}},
     {{:logger, :_format_gen_server_terminate, 1}, {:logger, :_format_gen_server_reason, 1}},
     {{:logger, :_format_message, 2}, {:io_lib, :format, 2}},
     {{:logger, :_format_message, 2}, {:logger, :_format_gen_server_terminate, 1}},
@@ -1279,7 +1275,6 @@ defmodule Hologram.Compiler.CallGraph do
         {:erl_stdlib_errors, :format_error, 2},
         {:erlang, :error, 1},
         {:erlang, :length, 1},
-        {:lists, :keydelete, 3},
         {:lists, :keyfind, 3}
       ] ++
         for(
@@ -1327,7 +1322,6 @@ defmodule Hologram.Compiler.CallGraph do
       {String.Chars, :to_string, 1},
       {:erlang, :binary_to_atom, 2},
       {:erlang, :float_to_binary, 2},
-      {:lists, :flatten, 1},
       {:lists, :keyfind, 3},
       {:lists, :keymember, 3},
       {:lists, :member, 2},

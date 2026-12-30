@@ -104,9 +104,20 @@ defmodule HologramFeatureTests.DeepRecursionPage do
 
   def list_result do
     list = List.duplicate(1, @count)
+    nested = Enum.reduce(1..@count, [], &[&1, &2, -&1])
+    pairs = for number <- 1..@count, do: {number, -number}
+
+    # 7919 is coprime with the count, so each key comes up once, in a mixed order.
+    shuffled_pairs = for number <- 1..@count, do: {rem(number * 7919, @count), number}
 
     digests(
       duplicate: list,
+      flatten: List.flatten(nested),
+      flatten_with_tail: List.flatten(nested, [0]),
+      keydelete: List.keydelete(pairs, @count, 0),
+      keyreplace: List.keyreplace(pairs, @count, 0, {:new, 0}),
+      keysort: List.keysort(shuffled_pairs, 0),
+      keystore: List.keystore(pairs, :missing, 0, {:new, 0}),
       last: List.last(list),
       update_at: List.update_at(list, @count - 1, &(&1 + 1))
     )
