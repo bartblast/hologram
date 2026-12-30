@@ -19,11 +19,6 @@ defmodule Hologram.Conformance.OTP.SuitesTest do
 
   # The suites that later issues add or leave out, by the issue.
   @to_add [
-    {"#2807, ETS, digraph and QLC",
-     [
-       "digraph_SUITE",
-       "ets_SUITE"
-     ]},
     {"#2808, processes",
      [
        "dict_SUITE",
