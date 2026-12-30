@@ -2176,6 +2176,17 @@ describe("Elixir_Hologram_DB", () => {
         assertSent(put({count: Type.integer(9007199254740993n)}));
       });
 
+      it("judges a whole float past 2^64 by its value", () => {
+        defineCard({
+          "update:rating": [
+            exact([[newName("rating"), "!=", 6.853704104479601e19]]),
+          ],
+        });
+
+        assertDenied({rating: Type.float(6.853704104479601e19)}, ":rating");
+        assertSent(put({rating: Type.float(6.8537041044796015e19)}));
+      });
+
       it("sends a change another line allows", () => {
         defineCard({
           "update:status": [
@@ -2508,16 +2519,6 @@ describe("Elixir_Hologram_DB", () => {
         });
 
         assertSent(put(status("rejected")));
-      });
-
-      it("leaves a big whole float, which the server can read back as the next one", () => {
-        defineCard({
-          "update:rating": [
-            exact([[newName("rating"), "!=", 6.853704104479601e19]]),
-          ],
-        });
-
-        assertSent(put({rating: Type.float(6.853704104479601e19)}));
       });
 
       it("leaves a value with a format, which the two regex engines can judge differently", () => {
