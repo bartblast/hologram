@@ -516,6 +516,15 @@ export default class HologramBoxedError extends Error {
           ["term", term2 ?? Type.nil()],
         ]);
 
+      // Elixir 1.20 has neither the exception nor the clause.
+      case "badstruct/2":
+        return Interpreter.moduleProxy(Type.alias("BadStructError"))
+          ? $.#exceptionStruct("BadStructError", [
+              ["struct", term1],
+              ["term", term2],
+            ])
+          : null;
+
       case "badfun/1":
         return $.#exceptionStruct("BadFunctionError", [["term", term1]]);
 

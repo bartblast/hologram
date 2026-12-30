@@ -200,7 +200,9 @@ defmodule Hologram.Compiler do
   # runtime script registers, since it can be that no script the page loads defines their
   # __struct__/0. KeyError is here for the {:badkey, key} reasons the runtime modules raise, which
   # become that struct when rescued. The types that only an optional subsystem builds are in its
-  # :struct_modules, except for Regex, which is here.
+  # :struct_modules, except for Regex, which is here. BadStructError isn't in every Elixir version
+  # Hologram supports: 1.20 has none.
+  @version_dependent_struct_modules Enum.filter([BadStructError], &Code.ensure_loaded?/1)
   @runtime_struct_modules [
     ArgumentError,
     ArithmeticError,
@@ -1731,7 +1733,8 @@ defmodule Hologram.Compiler do
       |> render_block()
 
     hand_built_struct_modules =
-      @runtime_struct_modules ++ Enum.flat_map(subsystems, & &1.struct_modules)
+      @runtime_struct_modules ++
+        @version_dependent_struct_modules ++ Enum.flat_map(subsystems, & &1.struct_modules)
 
     struct_fields_registration =
       runtime_mfas

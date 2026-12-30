@@ -799,6 +799,42 @@ describe("HologramBoxedError", () => {
       });
     }
 
+    describe("{:badstruct, struct, term}", () => {
+      const reason = tagged("badstruct", Type.alias("MyStruct"), one);
+
+      afterEach(() => {
+        delete globalThis.Elixir_BadStructError;
+      });
+
+      it("with an Elixir that has BadStructError", () => {
+        globalThis.Elixir_BadStructError = {};
+
+        const result = HologramBoxedError.rawStruct(reason, Type.list());
+
+        assert.deepStrictEqual(
+          result,
+          exception("BadStructError", {
+            struct: Type.alias("MyStruct"),
+            term: one,
+          }),
+        );
+
+        assert.isTrue(
+          Interpreter.isStrictlyEqual(
+            result,
+            Elixir_ErlangError["normalize/2"](reason, Type.list()),
+          ),
+        );
+      });
+
+      it("with an Elixir that doesn't have it", () => {
+        assert.deepStrictEqual(
+          HologramBoxedError.rawStruct(reason, Type.list()),
+          erlangError(reason),
+        );
+      });
+    });
+
     it("leaves out the message about a key read from a term that isn't a map", () => {
       const result = HologramBoxedError.rawStruct(
         tagged("badkey", one, two),

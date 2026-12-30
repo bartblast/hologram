@@ -9807,8 +9807,14 @@ defmodule Hologram.CompilerTest do
       assert {"errors/boxed_error.mjs", ~s/"BadMapError"/} in literal
       assert {"model.mjs", ~s/"Date"/} in literal
 
+      # Elixir 1.20 has no BadStructError.
+      missing_in_elixir =
+        if Code.ensure_loaded?(BadStructError),
+          do: [],
+          else: [{"errors/boxed_error.mjs", ~s/"BadStructError"/}]
+
       missing =
-        Enum.reject(literal, fn {file, type} ->
+        Enum.reject(literal -- missing_in_elixir, fn {file, type} ->
           registered =
             if file in @data_layer_js_files,
               do: registered_with_data_layer,
