@@ -154,7 +154,8 @@ defmodule Hologram.Reflection do
   behaviour doesn't matter, since `DateTime` calls the callbacks without checking it.
   The route is recorded as written: a route built at runtime (with interpolation, say) is nil here, and
   `Hologram.Compiler.validate_page_modules/2` checks that every page other than an error page has a route,
-  that it is a string and that it has no empty segment (a leading slash and one trailing slash are fine).
+  that it is a string, that it has no empty segment (a leading slash and one trailing slash are fine) and
+  that it has no "." or ".." segment, percent-encoded or not.
   The digest is taken of the raw `Dbgi` chunk bytes, except for a protocol, where it is taken of the
   decoded term: when Mix consolidates a protocol again, the bytes can change with nothing edited.
   Returns nil when the BEAM is not an Elixir module (no `__info__/1` in its export table, as for an Erlang

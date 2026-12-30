@@ -14,8 +14,11 @@ How many connected clients one node can keep in sync, how long a committed write
 8. `backlog`: a backlog of committed writes the dispatcher delivers in one window, as after it fell behind or restarted, or after one huge save, with how long it takes to reach every client and how much memory it takes (`--backlog-rows`, `--replicas`).
 9. `big_set`: one write touching a row with a very big set, like linking a post to a tag with 300,000 posts (`--set-sizes`).
 10. `lock`: whether the lock Postgres takes when a transaction that called `pg_notify` commits caps how many writes per second get through.
+11. `save_cost`: what the server sequence numbers add to the cost of an update and of a create, with 50 writers at once and the readers of 1 and of 4 server nodes (`--save-cycles`, `--save-slice`).
+12. `read_cost`: what a query sorted by a server sequence number costs against the same query sorted by an integer attribute, over 100,000 rows (`--entries`, `--read-cycles`), and what the numbers add to a load of the board page with 50 and with 2,000 cards (`--page-cards`, `--page-cycles`), both in slices of `--read-slice` seconds.
+13. `number_delivery`: what working out how far the server sequence numbers are final adds to a frame, and whether a transaction outside Hologram that stays open holds the numbers back, with 10 clients on the board and 20 card updates a second (`--delivery-rate`, `--delivery-writers`), in pairs of phases (`--delivery-pairs`, `--delivery-phase`). It also records how long a save that stays open for 10 s holds the numbers back (`--delivery-saves`), and how many frames are sent for the numbers alone, with no row changes in them, and their share of the bytes.
 
-Each takes options for its sizes, limits and client counts, like `--clients 1,10,100`, `--cards`, `--docs`, `--refill-limit` or `--lock-duration`, listed with their defaults at the top of `lib/hologram_sync_benchmark/driver.ex`. For `lock`, `--clients` gives how many writers write at once. `lock` measures the lock for the whole Postgres server, so run it with nothing else writing to that server, or give it one of its own with `BENCH_PG_PORT=<port>`.
+Each takes options for its sizes, limits and client counts, like `--clients 1,10,100`, `--cards`, `--docs`, `--refill-limit` or `--lock-duration`, listed with their defaults at the top of `lib/hologram_sync_benchmark/driver.ex`. For `lock` and `save_cost`, `--clients` gives how many writers write at once. Both sample a lock that's one for the whole Postgres server, so run them with nothing else writing to that server, or give them one of its own with `BENCH_PG_PORT=<port>`. `read_cost` and `number_delivery` count every connection to the benchmark's database as the server node's, and a save still running there holds up the numbers they wait for, so run them with nothing else connected to that database.
 
 `boot` only starts and stops the server node, `seed` seeds the board, and `smoke` also connects a few clients to it, to check the setup.
 
@@ -61,6 +64,17 @@ HOLOGRAM_START=1 mix run --no-start bench.exs --case boot
 16. `big_set` hides nearly all its posts from the clients with their read rule, so they hold the tag and a few posts, and what's measured is the server reading the set rather than clients downloading it. "Read of the set" is the read each batch touching the tag makes, called by hand on the node, the median of three, and "set MB" what it returns. "Write into it" links a post to the tag, against "write outside it", a write to a post in no set, and "memory rise" is the node's highest reading over the writes into it. Those writes make the dispatcher read the set, but a session scans it only when it drops the tag or is handed it, so the case then hides the tag from every client ("tag dropped") and shows it again ("tag handed back"), each timed from its commit to the last client. Its two entity types join every case's synced types, so every fill and catch-up reads them too, empty outside this case.
 17. With `--fill-group`, the `board` and `tenants` cases fill that many clients at a time, each group once the one before is done, and record in a section of their own whose name ends in `_groups`. Without it every client downloads at once, so a step can stop at the memory limit before live sync is measured. Each fill time runs from that client's own connect to its last row, so it shows a group's load and doesn't compare with a fill of every client at once. The fill's CPU shows a dash.
 18. A section dated before 2026-11-19 measured sync as it was before it moved to read access (#1601).
+19. `save_cost` traces the statements of one `DB.update!` and of one `DB.create!` on the server node, stops the node, and replays them over connections of its own, first the updates and then the creates, so it measures the ones the library runs. Each variant writes to a copy of the table of its own. "Base" is the same statements with the numbers edited out, on a copy without their columns, and its log entries take theirs straight from the sequence, without the locks the numbers brought. "Base again" is a second base, so how far it lands from 1 shows how far apart two equal variants come out. The variants take turns in short slices, and a ratio compares slices of one cycle. A comparison drops a cycle when the processes of its variant, of the base or of "base again" waited for a core unevenly: when their CPU time and wait together, per CPU time and against what's usual for each, differ by more than 20% between the three. So each comparison has its own dropped cycles, and figures of "base again" over the cycles it kept. "Mean over all cycles" shows what dropping them changed. The means of the ratios are geometric, since a plain mean of ratios leans above 1. Instructions vary less with the load than CPU time, though "shipped" also counts the readers', whose rounds per save depend on it. They miss waiting on locks and disk too, so they're only shown and no verdict rests on them. Take at least 10 cycles, more on a busy machine, and a multiple of 8, so every variant runs equally early and late in its cycles. Neighbouring cycles' wall time can drift together there, which makes its interval too narrow, while their CPU time showed no such link. Under load wall time also leans to 1, since the wait for a core is the same for every variant, and CPU time leaves out waiting altogether, so read both. The table by variant covers every cycle, dropped ones too, so its rows don't give the ratios above it.
+20. `save_cost` leaves out the work Hologram does in Elixir, which is the same with and without the numbers, so the share they add to a whole save is smaller than the one shown. "Shipped" also pays for 1 or 4 readers, each of which works the final limit out as a server node does after a commit, but doesn't read the new entries as a node would. The 4 nodes' connections listen for the writes in every variant, base included, so the ratios show what the numbers add and not what more nodes cost by themselves. With fewer nodes listening a save costs a bit less on both sides, so the share the numbers add with 1 reader would come out slightly higher. The readers' own Elixir work runs in the driver, so it isn't in the CPU time, but it takes cores from Postgres and can slow the wall time of "shipped", most with 4 readers. "Notify lock held" is the lock of the `lock` case: where writers queue on it, part of the added work hides in that queue and doesn't show in wall time. The WAL writer and the checkpointer work for every variant at once, so their CPU is shown apart and isn't in the ratios, and a checkpoint counts for whichever variant's slice it fell in.
+21. `save_cost` runs on macOS only, on a Postgres run by the same OS user, since it reads the CPU time of Postgres's processes, with a small C program it compiles, so it needs `cc`. The machine also has to count the instructions processes run, and the case stops before seeding on one that doesn't. It opens four connections per writer and a few more, so 50 writers need a `max_connections` of about 220, above the default of 100.
+22. For the sorted queries, `read_cost` times `DB.read` on the server node, in one process, on a query taking the first 50 rows by a sort key. Each key has an index, made by the build from the queries of `EntriesPage`, and the case checks that every plan reads it and that no index holds more than its key. Every query sorts by the id last, to break ties, so each plan also sorts the rows it reads again, a few at a time, the same way for all three keys. The rows are written one after another, so the position and both numbers follow the order the rows are stored in and no index has it easier. A query sorted by a number also filters by the final limit, which the ratios include. "Position again" is the sort by position run a second time in every cycle, so how far it lands from 1 shows how far apart two equal variants come out. Slices, dropped cycles and the number of cycles to take are as in item 19. There's no target for them, so the case gives the ratios and no verdict.
+23. `read_cost` counts the CPU time of the server node and of its Postgres connections, so it runs on macOS only, on a Postgres run by the same OS user, and needs `cc` and a machine that counts instructions, as `save_cost` does. Without the count it stops before seeding too. On a busy machine a wall time ratio leans toward 1, since every variant waits for a core the same way. CPU time leaves the waiting out, but still varies with the kind of core the work lands on. The ratios carry over to another machine, the CPU time per read only roughly, and the wall times don't.
+24. For the page loads, `read_cost` requests `/board` over and over on one kept-alive connection, with every card's numbers final, and compares the page the library makes ("shipped") with one made without the numbers read ("base"). For the base, the case takes the two columns out of the server node's entity mapping during the slice, so the queries don't select them and the rows don't decode or mask them. Some of what the numbers cost stays in the base, so the ratios leave it out: reading the final limit, once per render, and checking around each query that it's still sure, the two keys of every card, which the base page spells as null, the pass over each row that looks for numbers to hide, and the 16 bytes the numbers take in each stored row, which Postgres reads past. The case loads every module on the server node first, as a release does at boot, since a page takes many times as long while the module of a struct in its rows isn't loaded. It checks every page after its slice, and raises when a shipped page misses a number or a base page has one. A load's time runs until the benchmark's own client has read the page, which takes the same on both sides and pulls the wall time ratio a little toward 1. The CPU time leaves the client out. "Page bytes" is the size uncompressed, since the case doesn't ask for compression, as a browser would. A number has as many digits as its place in the change log, so on a young log it can be shorter than the null it stands against, which makes the shipped page the smaller one, and an old log adds a few bytes per card. "Base again", slices and dropped cycles are as in item 19, but the order of the three variants repeats after six cycles, so take a multiple of six. The target is at most 5% more, for wall time and CPU time both.
+25. `number_delivery` takes its clients' times from a write's commit: "to arrive" until the write reached a client, "to be final" until a frame told the client that the write's number is final. The commit's time is read right after `DB.update!` returns, so a write can arrive a little before it. Before sync reads and sends new writes it works out the final limit, how far the numbers are final, and the case traces each of those rounds in the dispatcher. A frame waits for its own round, and a write that commits while a round is under way can need the next one too before its number is final. So the case takes twice the p99 of a round for what the numbers add, which leans high for the frame itself, and the target is under 5 ms. One round in a hundred takes longer than that p99. What the dispatcher does with the limit after a round isn't timed. A busy machine only makes a round longer, so a pass holds there too. A miss is looked at again over the seconds when the server node and its Postgres connections hardly waited for a core, and is "over" only when a round's mean CPU time is above half the target. That CPU time comes from rounds run back to back after the pairs, and holds what else the server node did meanwhile, so it's a rough figure. A verdict takes at least 1,000 rounds.
+26. The outside write of `number_delivery` is a transaction on a connection of the benchmark's own, which wrote to a table Hologram doesn't know. It opens before a phase's first write and ends once every number of the phase is final in every client, or 10 s after the last write if one isn't. "Numbers held back" counts the ones that became final only after it ended, and one is enough for "delays the numbers". "No delay seen" also needs at least 5 kept pairs and the 95% intervals of both differences to include 0. The wider the intervals, the bigger a delay it could have missed, so take at least 10 pairs. Phases take turns in pairs, and a pair is dropped when the server node and its Postgres connections waited for a core unevenly between its phases, by the rule of item 19. The clients' own wait isn't in that. `--cards` has to cover the writes of a phase, and of the 10 s of a long save, so no card is written twice in one. The case needs macOS, a Postgres run by the same OS user, and `cc`, as `read_cost` does, but not a machine that counts instructions. The times depend on the machine and its load, and of the figures here only the CPU time per round, roughly, and the traffic carry over to another one.
+27. A long save of `number_delivery` is a `DB.transaction` on the server node that creates a card before the first of 10 s of writes and commits after the last. Its card has the lowest number of them all, so no later number is final until it ends, while the writes themselves still go out right away. The long saves run after the pairs. "The last of those numbers being final" and "the arrival of its card" are taken once per client and save, 50 times by default, and a save's clients get theirs at nearly the same moment, so their p99 is just the slowest one. Times from the save's commit start when `DB.transaction` returned, so they can come out a little below 0. A write waits for as long as the save still has to run after it, so the waits spread evenly from 0 to 10 s, and their p50 says little more than how long the save was open. There's no target for any of it.
+28. "Frames with no deltas" of `number_delivery` carry no row changes and are sent only because the final limit moved, so all their bytes count as the numbers' cost, though the frame also names the client's place in the log and a few digests. On the board every client sees every card write, and the write's own frame carries its number, so expect next to none for the plain load and under a long save, only the odd one when a write commits while a round is under way. The case ends with 10 s of the same rate of writes to rows no client may read, where these frames are all a client is sent, as in an app where most writes are someone else's. Unless writes share a round, that's one frame per write for every client, so the figure to take from there is the bytes. "Bytes" are all the client's stream got, heartbeats included, and the rates divide by the seconds from a load's first write to its last commit. There's no target for the traffic either.
+29. What `save_cost`, `read_cost` and `number_delivery` say about the targets of #1784, and why the figures over a target or without a verdict were accepted, is in [What the sequence numbers cost](#what-the-sequence-numbers-cost), below the results.
 
 ## Results
 
@@ -626,4 +640,241 @@ Verdict: **Notifying commits peak at 6694 per second, with 32 writers and the lo
 | 16 | 13148 | 5831 | 97% | 37% | 3246 | 55% | 9% | 0% |
 | 32 | 12298 | 6694 | 99% | 74% | 2650 | 84% | 34% | 0% |
 <!-- /case:lock -->
+
+<!-- case:save_cost -->
+### The cost of the sequence numbers in a save
+
+Run 2026-12-29 16:31 UTC on commit 9d24bf93d1, Apple M1 Pro, 10 cores, 16 GB, macOS 26.6.2, load average 21.33 when the run started, PostgreSQL 15.14 (Homebrew), synchronous_commit on, fsync on, wal_sync_method open_datasync, Elixir 1.20.5 on OTP 29.
+
+- 50 writers at once, replaying the statements of one `DB.update!`, each on 10 cards of its own, then those of one `DB.create!`
+- 40 cycles of one 4 s slice per variant for each
+- cycles dropped from a comparison because the wait for a core differed between the slices it compares: update 11 of 40 for "shipped, 1 reader" and 14 of 40 for "shipped, 4 readers", create 17 of 40 for "shipped, 1 reader" and 12 of 40 for "shipped, 4 readers"
+- "base" saves without the numbers, "base again" is the same on connections and a table of its own, and "shipped" is what the library runs, with 1 or 4 readers working the final limit out as that many nodes do
+- 4 connections listen for the writes in every variant, as 4 nodes do
+- the target is at most 5% more, for wall time and CPU time both
+
+Verdict: **An update with the numbers (shipped, 1 reader), against one without: over 5.0%: CPU time +8.7% (+7.4% to +10.1%). An update with the numbers (shipped, 4 readers), against one without: over 5.0%: CPU time +21.6% (+19.9% to +23.4%). A create with the numbers (shipped, 1 reader), against one without: not settled against 5.0%: wall time can't tell, base against base came out +6.2% (-0.7% to +13.7%), CPU time can't tell, base against base came out +1.4% (-0.1% to +3.0%). A create with the numbers (shipped, 4 readers), against one without: not settled against 5.0%: wall time can't tell, base against base came out +5.7% (-0.4% to +12.1%), CPU time can't tell, base against base came out +1.4% (+0.1% to +2.7%).**
+
+#### An update against base
+
+| Figure | Median | Mean | 95% interval of the mean | Mean over all cycles |
+|---|---|---|---|---|
+| shipped, 1 reader, wall time | 1.025 | 1.035 | 0.989 to 1.083 | 1.051 |
+| shipped, 1 reader, CPU time | 1.084 | 1.087 | 1.074 to 1.101 | 1.093 |
+| shipped, 1 reader, instructions (shown only) | 1.102 | 1.103 | 1.100 to 1.107 | 1.105 |
+| base again (beside shipped, 1 reader), wall time | 1.030 | 1.003 | 0.955 to 1.052 | 0.992 |
+| base again (beside shipped, 1 reader), CPU time | 1.004 | 0.998 | 0.984 to 1.013 | 0.998 |
+| base again (beside shipped, 1 reader), instructions (shown only) | 0.999 | 1.000 | 0.997 to 1.004 | 1.001 |
+| shipped, 4 readers, wall time | 1.159 | 1.131 | 1.060 to 1.207 | 1.164 |
+| shipped, 4 readers, CPU time | 1.211 | 1.216 | 1.199 to 1.234 | 1.220 |
+| shipped, 4 readers, instructions (shown only) | 1.297 | 1.299 | 1.292 to 1.306 | 1.298 |
+| base again (beside shipped, 4 readers), wall time | 1.005 | 0.971 | 0.905 to 1.042 | 0.992 |
+| base again (beside shipped, 4 readers), CPU time | 0.997 | 0.995 | 0.980 to 1.011 | 0.998 |
+| base again (beside shipped, 4 readers), instructions (shown only) | 0.999 | 0.999 | 0.996 to 1.003 | 1.001 |
+
+#### An update by variant
+
+| Variant | Saves/s | p50 ms | p99 ms | CPU ms per save | Thousand instructions per save | Wait for a core per CPU time | Notify lock held | Writers queued on it | Limit rounds/s, all readers | WAL writer CPU µs per save | Checkpointer CPU µs per save |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| base | 3634 | 11.8 | 43.7 | 0.951 | 3470 | 2.14 | 46% | 4% | 0.00 | 0.11 | 0.25 |
+| shipped, 1 reader | 3489 | 12.3 | 47.1 | 1.039 | 3833 | 2.12 | 46% | 3% | 125 | 0.14 | 0.21 |
+| base again | 3685 | 11.6 | 46.1 | 0.949 | 3472 | 2.13 | 44% | 2% | 0.00 | 0.14 | 0.26 |
+| shipped, 4 readers | 3146 | 13.5 | 56.8 | 1.160 | 4505 | 2.22 | 45% | 2% | 456 | 0.18 | 0.40 |
+
+#### A create against base
+
+| Figure | Median | Mean | 95% interval of the mean | Mean over all cycles |
+|---|---|---|---|---|
+| shipped, 1 reader, wall time | 1.114 | 1.144 | 1.079 to 1.213 | 1.129 |
+| shipped, 1 reader, CPU time | 1.145 | 1.150 | 1.137 to 1.163 | 1.153 |
+| shipped, 1 reader, instructions (shown only) | 1.157 | 1.157 | 1.150 to 1.163 | 1.158 |
+| base again (beside shipped, 1 reader), wall time | 1.052 | 1.062 | 0.993 to 1.137 | 1.009 |
+| base again (beside shipped, 1 reader), CPU time | 1.008 | 1.014 | 0.999 to 1.030 | 1.007 |
+| base again (beside shipped, 1 reader), instructions (shown only) | 1.003 | 1.003 | 0.999 to 1.008 | 1.001 |
+| shipped, 4 readers, wall time | 1.175 | 1.177 | 1.109 to 1.248 | 1.154 |
+| shipped, 4 readers, CPU time | 1.271 | 1.279 | 1.263 to 1.295 | 1.266 |
+| shipped, 4 readers, instructions (shown only) | 1.341 | 1.346 | 1.330 to 1.363 | 1.339 |
+| base again (beside shipped, 4 readers), wall time | 1.048 | 1.057 | 0.996 to 1.121 | 1.009 |
+| base again (beside shipped, 4 readers), CPU time | 1.009 | 1.014 | 1.001 to 1.027 | 1.007 |
+| base again (beside shipped, 4 readers), instructions (shown only) | 1.004 | 1.003 | 1.000 to 1.007 | 1.001 |
+
+#### A create by variant
+
+| Variant | Saves/s | p50 ms | p99 ms | CPU ms per save | Thousand instructions per save | Wait for a core per CPU time | Notify lock held | Writers queued on it | Limit rounds/s, all readers | WAL writer CPU µs per save | Checkpointer CPU µs per save |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| base | 4848 | 8.74 | 33.5 | 0.668 | 2571 | 1.85 | 61% | 8% | 0.00 | 0.11 | 0.12 |
+| shipped, 1 reader | 4306 | 9.79 | 41.2 | 0.771 | 2977 | 1.95 | 60% | 7% | 129 | 0.16 | 0.22 |
+| base again | 4757 | 9.00 | 33.6 | 0.673 | 2575 | 2.00 | 61% | 7% | 0.00 | 0.13 | 0.15 |
+| shipped, 4 readers | 4202 | 10.1 | 39.8 | 0.847 | 3444 | 1.92 | 56% | 5% | 485 | 0.14 | 0.11 |
+<!-- /case:save_cost -->
+
+<!-- case:read_cost -->
+### The cost of the sequence numbers in reads
+
+Run 2026-12-29 16:57 UTC on commit 9d24bf93d1, Apple M1 Pro, 10 cores, 16 GB, macOS 26.6.2, load average 38.21 when the run started, PostgreSQL 15.14 (Homebrew), synchronous_commit on, fsync on, wal_sync_method open_datasync, Elixir 1.20.5 on OTP 29.
+
+- sorted queries: 100000 rows, each query taking the first 50 by its sort key, from an index on it, read with `DB.read` by one process on the server node
+- 24 cycles of one 4 s slice per sort key
+- cycles dropped from a comparison because the wait for a core differed between the slices it compares: 19 of 24 for "server_created_seq" and 13 of 24 for "server_updated_seq"
+- "position again" is a second run of the sort by position in every cycle
+- there's no target for the sorted queries, so no verdict
+- page loads: `/board` with 50 and 2000 cards, loaded one after another on a kept-alive connection
+- 36 cycles of one 4 s slice per variant for each, dropped for the same reason: 25 of 36 with 50 cards and 16 of 36 with 2000 cards
+- "base" is the page without the numbers read, "base again" a second run of it in every cycle, and "shipped" what the library runs
+- the target for a page load is at most 5% more, for wall time and CPU time both
+- no client is connected and nothing is written during the slices
+
+Difference: **Sorted by `server_created_seq`, against by `position`: not settled: in 19 of 24 cycles the measured processes waited for a core unevenly, behind other programs or each other. Sorted by `server_updated_seq`, against by `position`: not settled: in 13 of 24 cycles the measured processes waited for a core unevenly, behind other programs or each other. A page with 50 cards, against one without the numbers: not settled: in 25 of 36 cycles the measured processes waited for a core unevenly, behind other programs or each other. A page with 2000 cards, against one without the numbers: not settled against 5.0%: wall time can't tell, base against base came out -0.6% (-3.7% to +2.6%).**
+
+#### Against the sort by position
+
+| Figure | Median | Mean | 95% interval of the mean | Mean over all cycles |
+|---|---|---|---|---|
+| server_created_seq, wall time | 1.259 | 1.200 | 1.015 to 1.418 | 0.999 |
+| server_created_seq, CPU time | 1.119 | 1.108 | 1.048 to 1.171 | 1.036 |
+| server_created_seq, instructions (shown only) | 1.030 | 1.028 | 1.022 to 1.033 | 1.028 |
+| position again (beside server_created_seq), wall time | 0.935 | 0.953 | 0.836 to 1.085 | 0.937 |
+| position again (beside server_created_seq), CPU time | 0.996 | 0.985 | 0.915 to 1.059 | 0.984 |
+| position again (beside server_created_seq), instructions (shown only) | 1.005 | 1.002 | 0.994 to 1.010 | 1.002 |
+| server_updated_seq, wall time | 0.972 | 1.032 | 0.936 to 1.137 | 0.946 |
+| server_updated_seq, CPU time | 1.001 | 1.032 | 0.989 to 1.077 | 1.016 |
+| server_updated_seq, instructions (shown only) | 1.026 | 1.027 | 1.020 to 1.034 | 1.028 |
+| position again (beside server_updated_seq), wall time | 0.914 | 0.934 | 0.851 to 1.025 | 0.937 |
+| position again (beside server_updated_seq), CPU time | 0.968 | 0.969 | 0.922 to 1.019 | 0.984 |
+| position again (beside server_updated_seq), instructions (shown only) | 1.005 | 1.005 | 0.995 to 1.014 | 1.002 |
+
+#### By sort key
+
+| Sorted by | Reads/s | p50 ms | p99 ms | CPU ms per read | Of which Postgres | Thousand instructions per read | Wait for a core per CPU time |
+|---|---|---|---|---|---|---|---|
+| position | 1197 | 0.60 | 5.34 | 0.652 | 0.186 | 4762 | 0.50 |
+| server_created_seq | 1188 | 0.62 | 4.72 | 0.675 | 0.203 | 4897 | 0.59 |
+| position again | 1274 | 0.57 | 4.54 | 0.641 | 0.180 | 4771 | 0.49 |
+| server_updated_seq | 1221 | 0.61 | 4.54 | 0.661 | 0.197 | 4896 | 0.57 |
+
+#### A page with 50 cards, against base
+
+| Figure | Median | Mean | 95% interval of the mean | Mean over all cycles |
+|---|---|---|---|---|
+| shipped, wall time | 0.934 | 0.952 | 0.883 to 1.026 | 1.052 |
+| shipped, CPU time | 0.983 | 0.966 | 0.902 to 1.036 | 1.022 |
+| shipped, instructions (shown only) | 1.011 | 0.997 | 0.966 to 1.029 | 1.017 |
+| base again, wall time | 1.073 | 1.072 | 0.963 to 1.193 | 1.039 |
+| base again, CPU time | 1.035 | 1.017 | 0.934 to 1.107 | 1.029 |
+| base again, instructions (shown only) | 1.016 | 1.001 | 0.967 to 1.036 | 1.010 |
+
+#### A page with 50 cards, by variant
+
+| Variant | Loads/s | p50 ms | p99 ms | CPU ms per load | Of which Postgres | Thousand instructions per load | Wait for a core per CPU time | Page bytes |
+|---|---|---|---|---|---|---|---|---|
+| base | 80.4 | 8.73 | 68.9 | 13.347 | 0.446 | 87419 | 0.38 | 25697 |
+| shipped | 78.7 | 8.63 | 82.6 | 13.787 | 0.463 | 89028 | 0.40 | 25479 |
+| base again | 75.5 | 9.16 | 77.5 | 13.746 | 0.458 | 88346 | 0.57 | 25697 |
+
+#### A page with 2000 cards, against base
+
+| Figure | Median | Mean | 95% interval of the mean | Mean over all cycles |
+|---|---|---|---|---|
+| shipped, wall time | 0.996 | 0.996 | 0.968 to 1.024 | 1.046 |
+| shipped, CPU time | 1.003 | 1.003 | 0.989 to 1.016 | 1.018 |
+| shipped, instructions (shown only) | 1.012 | 1.012 | 1.010 to 1.013 | 1.013 |
+| base again, wall time | 0.987 | 0.994 | 0.963 to 1.026 | 1.009 |
+| base again, CPU time | 0.998 | 0.997 | 0.983 to 1.012 | 1.002 |
+| base again, instructions (shown only) | 1.000 | 1.000 | 0.998 to 1.001 | 1.000 |
+
+#### A page with 2000 cards, by variant
+
+| Variant | Loads/s | p50 ms | p99 ms | CPU ms per load | Of which Postgres | Thousand instructions per load | Wait for a core per CPU time | Page bytes |
+|---|---|---|---|---|---|---|---|---|
+| base | 11.3 | 78.6 | 193 | 86.880 | 1.847 | 1015987 | 0.27 | 801751 |
+| shipped | 10.9 | 79.4 | 225 | 88.572 | 2.059 | 1029556 | 0.25 | 799537 |
+| base again | 11.2 | 77.0 | 228 | 87.174 | 1.834 | 1015499 | 0.23 | 801751 |
+<!-- /case:read_cost -->
+
+<!-- case:number_delivery -->
+### What the sequence numbers add to a frame
+
+Run 2026-12-29 17:22 UTC on commit 9d24bf93d1, Apple M1 Pro, 10 cores, 16 GB, macOS 26.6.2, load average 13.18 when the run started, PostgreSQL 15.14 (Homebrew), synchronous_commit on, fsync on, wal_sync_method open_datasync, Elixir 1.20.5 on OTP 29.
+
+- 10 clients on the board page with 2000 cards
+- 20 card updates a second, evenly spaced, from 4 writers
+- 20 pairs of one 30 s phase per load, 12 dropped because the wait for a core differed between their phases
+- the dropped pairs count only in the tables by load, in the verdict on what the numbers add, and in the numbers held back
+- "with the outside write" is the same load while a connection outside Hologram holds a transaction open that wrote to a table of its own, from before the phase's first write until every number of the phase is final in every client, or for 10 s after the last write
+- what the numbers add is taken as twice the p99 of a round of the final limit, which leans high for the frame itself, with a target of under 5 ms
+- a round takes 1.674 ms of CPU time, the server node's and Postgres's, over rounds run back to back for 2 s
+- a quiet second is one when the server's processes waited for a core at most 0.25 of their CPU time
+- 5 long saves after the pairs, each a transaction on the server node that creates a card before the first write of the same load and commits after its last, 10 s later
+- "writes no client may read" is the same rate for 10 s after the long saves, on rows of another type that none of the clients may read
+
+Verdict: **What the numbers add to a frame: not settled against 5 ms: 61.0 ms, twice the p99 of 12247 rounds, but a round takes only 1.67 ms of CPU time, with 384 rounds in quiet seconds. An outside write: not settled: in 12 of 20 cycles the measured processes waited for a core unevenly, behind other programs or each other. A long save: 1000 of the 1000 numbers written while one was open became final only after it ended, the last of them 10.7 ms after its commit at the median.**
+
+#### From a write's commit, by load
+
+| Load | Writes/s | To arrive p50 ms | p99 ms | To be final p50 ms | p99 ms | Numbers held back | Wait for a core per CPU time |
+|---|---|---|---|---|---|---|---|
+| plain | 20.0 | 6.32 | 75.1 | 6.36 | 86.6 | 0 | 4.71 |
+| with the outside write | 20.0 | 5.79 | 60.5 | 5.80 | 71.6 | 0 | 3.43 |
+
+#### The outside write against the plain load
+
+| Difference of the phases' p50, ms | Median | Mean | 95% interval of the mean | Mean over all pairs |
+|---|---|---|---|---|
+| To arrive | -1.64 | -1.88 | -3.39 to -0.37 | -1.17 |
+| To be final | -1.67 | -2.00 | -3.61 to -0.39 | -1.37 |
+
+#### Rounds of the final limit
+
+| Load | Rounds | p50 ms | p99 ms | Twice the p99 ms |
+|---|---|---|---|---|
+| plain | 12247 | 2.14 | 30.5 | 61.0 |
+| plain, quiet seconds | 384 | 1.43 | 2.09 | 4.18 |
+| with the outside write | 12186 | 2.02 | 24.5 | 49.0 |
+
+#### Under a long save
+
+| From | To | p50 ms | p99 ms | Slowest ms |
+|---|---|---|---|---|
+| a write's commit | its arrival | 3.38 | 16.5 | 36.5 |
+| a write's commit | its number being final | 5019 | 9918 | 10013 |
+| the save's commit | the last of those numbers being final | 10.7 | 20.0 | 20.0 |
+| the save's commit | the arrival of its card | 10.7 | 20.0 | 20.0 |
+
+#### Frames with no deltas
+
+| Load | Frames | With no deltas | Those per client and second | Bytes per client and second | In frames with no deltas | Share of the bytes |
+|---|---|---|---|---|---|---|
+| plain | 118170 | 1050 | 0.18 | 12758 | 43.7 | 0.34% |
+| with a long save | 10040 | 0 | 0.00 | 13072 | 0.00 | 0.00% |
+| writes no client may read | 2000 | 2000 | 20.1 | 7597 | 7595 | 100.0% |
+<!-- /case:number_delivery -->
 <!-- /results -->
+
+## What the sequence numbers cost
+
+These notes are written by hand, about the runs of 2026-12-29 on commit 9d24bf93d1. A new run of a case replaces its tables above but not the notes here, so update them with it. The Mac was busy with other work during all three runs, with a load average of 21.33, 38.21 and 13.18 at their starts. No quiet machine was available, and the results that came out without a verdict were accepted without a longer run.
+
+1. **Saves are over the 5% target, and accepted.** The extra CPU time per save, against saves without the numbers:
+
+   | Save | 1 reader | 4 readers | Base again, beside either |
+   |---|---|---|---|
+   | Update | +8.7% | +21.6% | -0.2% and -0.5% |
+   | Create | +15.0% | +27.9% | +1.4% and +1.4% |
+
+   The verdict on creates reads "not settled", because the interval of "base again" reached past 2%. In substance they're over the target, since +15.0% is far more than the +1.4% between two equal variants.
+
+   Part of this is the check of which numbers are final. Its cost is per node and second, not per save: about 0.12 of a core for each node here, at 114 to 129 rounds a second and about 1 ms of Postgres CPU time a round. So the share per save depends on how many nodes check and how many saves they share the check with. The core share and the time per round are worked out from the tables by variant, not measured by themselves.
+
+   The figures cover only Postgres's work on the save's SQL. The app's own work comes on top on both sides, so the share in a whole save is smaller, but nobody has measured by how much.
+
+   #3144 covers a cheaper and less frequent check, but it won't bring creates under 5% by itself. With no check at all, an update would still cost about 5% more and a create about 11% more, so most of what the numbers add to a create with 1 reader is in the save itself. That's worked out from the CPU time and the rounds in the tables by variant, taking a round to cost the same with 1 and 4 readers, and not measured.
+
+2. **A page with 2,000 cards has no verdict, and is accepted.** The numbers added 0.3% of CPU time over the compared cycles (-1.1% to +1.6%), 1.8% over all cycles, and 1.2% of instructions (+1.0% to +1.3%). All of these are under 2%, against a target of 5%. Wall time is what couldn't tell. It came out at -0.4% over the compared cycles and +4.6% over all of them, with "base again" at -0.6% and +0.9%.
+
+3. **A page with 50 cards has no verdict, and is accepted.** The case dropped 25 of the 36 cycles, and more cycles can't fix that on a machine this busy. Over all cycles the numbers added 2.2% of CPU time, no more than the 2.9% between the two bases, and 1.7% of instructions, against 1.0% between the bases. Wall time came out at +5.2% there, with "base again" at +3.9%, so it says little about a difference this small.
+
+4. **An outside write has no verdict on its timing, and is accepted.** It held back 0 numbers. The long save shows that the case does see numbers being held back, since it held back 1,000 of 1,000. The timing got no verdict because 12 of the 20 pairs were dropped. In the kept ones, writes arrived 1.88 ms sooner with the outside write open. That isn't a gain. It's noise that the interval (-3.39 to -0.37 ms) doesn't cover.
+
+5. **That sync adds under 5 ms to a frame is not shown.** Twice the p99 of a round was 61.0 ms over all 12,247 rounds of the plain load. In the quiet seconds it was 4.18 ms, but that rests on 384 rounds, and a verdict takes at least 1,000. Don't read it as a target met. It gets measured again with #3144.
+
+6. **Sorted queries have no target**, so there's nothing to accept or reject. Neither comparison settled, with 19 and 13 of the 24 cycles dropped.

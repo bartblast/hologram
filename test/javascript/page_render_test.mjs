@@ -107,6 +107,7 @@ describe("PageRender", () => {
       BootState.waiters = [];
       ElementRefRegistry.clear();
       Renderer.isPageArrival = false;
+      Renderer.isServedStateRender = false;
       Renderer.listenerBindings = [];
       Renderer.resetFocusCandidates();
       Hologram.dataLayer = null;
@@ -691,6 +692,44 @@ describe("PageRender", () => {
         );
 
         assert.strictEqual(ComponentRegistry.entries, mountedRegistry);
+      });
+
+      it("is rendered with the flag that keeps what init/2 puts off the queue, the mounted state without it", () => {
+        const {renderPageStub} = stubFirstRender();
+        const flags = [];
+
+        renderPageStub.callsFake((pageModule) => {
+          flags.push([
+            isServedPageModule(pageModule),
+            Renderer.isServedStateRender,
+          ]);
+
+          return mountedVirtualDocument;
+        });
+
+        PageRender.render();
+
+        assert.deepStrictEqual(flags, [
+          [true, true],
+          [false, false],
+        ]);
+
+        assert.isFalse(Renderer.isServedStateRender);
+      });
+
+      it("clears the flag when its render raises", () => {
+        const {renderPageStub} = stubFirstRender();
+        const error = new Error("my error");
+        let flagDuringRender = null;
+
+        renderPageStub.callsFake(() => {
+          flagDuringRender = Renderer.isServedStateRender;
+          throw error;
+        });
+
+        assert.throws(() => PageRender.render(), error);
+        assert.isTrue(flagDuringRender);
+        assert.isFalse(Renderer.isServedStateRender);
       });
 
       it("puts the mounted registry back when its render raises", () => {

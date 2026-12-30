@@ -17,10 +17,9 @@ defmodule Hologram.Regex.ParityTest do
   # depends on the version.
   @pcre2_10_48? String.starts_with?(:re.version(), "10.48 ")
 
-  # Patterns the server and the client's engine disagree on accepting, on PCRE2 10.48: a match limit
-  # that is too big and a callout. Each kind waits for its own fix in the client's engine.
+  # The patterns of the file above that the server and the client's engine disagree on accepting, on
+  # PCRE2 10.48: a callout, which waits for its own fix in the client's engine.
   @known_differences [
-    {"(*LIMIT_MATCH=4294967296)a", []},
     {"a(?C1)b", []}
   ]
 

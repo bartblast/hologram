@@ -90,11 +90,10 @@ let unicodeMatchersData = null;
 // The item whose characters are the word characters of \b and \B.
 const WORD_SHORTHAND = {letter: "w", negated: false, type: "shorthand"};
 
-// The signals of the backtracking control verbs that make a match fail. The call and the
-// assertion are the innermost ones open at the verb, or null.
+// The signals of the backtracking control verbs that make a match fail. The call is the
+// innermost one open at the verb, or null.
 class VerbSignal {
-  constructor(call, assertion, position) {
-    this.assertion = assertion;
+  constructor(call, position) {
     this.call = call;
     this.position = position;
   }
@@ -115,9 +114,23 @@ class PruneSignal extends VerbSignal {}
 // Thrown when a subroutine call would repeat itself forever
 class RecursionLoopSignal {}
 
+// The signal of a named (*SKIP) until it reaches the mark with its name
+class SkipArgSignal extends VerbSignal {
+  constructor(call, name) {
+    super(call);
+    this.name = name;
+  }
+}
+
 class SkipSignal extends VerbSignal {}
 
-class ThenSignal extends VerbSignal {}
+// The address tells which branches the (*THEN) is in, see #numberNodes()
+class ThenSignal extends VerbSignal {
+  constructor(call, address) {
+    super(call);
+    this.address = address;
+  }
+}
 
 // The Regional Indicators, two of which make a flag
 const isFlagHalf = (codePoint) => codePoint >= 0x1f1e6 && codePoint <= 0x1f1ff;
@@ -125,6 +138,9 @@ const isFlagHalf = (codePoint) => codePoint >= 0x1f1e6 && codePoint <= 0x1f1ff;
 // Returns the state inside a group.
 const applyGroupOptions = (state, node) =>
   node.type === "optionGroup" ? applyOptionSetting(state, node) : state;
+
+// The branches of an assertion end every (*THEN), wherever it is, see #matchBranches()
+const catchAnyThen = () => isThen;
 
 // Returns how many groups PCRE2 enters at most to find what the node can start with. A group
 // repeated up to n times is compiled as n copies, with each optional one but the last in one
@@ -159,6 +175,10 @@ const hasNode = (node, predicate) => {
 
   return isFound;
 };
+
+// Tells the signals that decide a negative assertion or a condition at once. The one of
+// a named (*SKIP) goes on, since its mark can be outside.
+const isDeciding = (signal) => !(signal instanceof SkipArgSignal);
 
 // Returns true for (?!), which PCRE2 makes a (*FAIL). For one with only option settings, like
 // (?!(?i)), that depends on the settings, see hasUnclearStart().
@@ -200,6 +220,10 @@ const hasUnclearStart = (node) => {
 const isPositiveLookahead = ({direction, negated, type}) =>
   type === "lookaround" && direction === "ahead" && !negated;
 
+// PCRE2 compares the names of verbs as C strings, which end at a NUL
+const isSameVerbName = (name1, name2) =>
+  name1.split("\0", 1)[0] === name2.split("\0", 1)[0];
+
 const isThen = (signal) => signal instanceof ThenSignal;
 
 const isWordBoundary = ({kind}) =>
@@ -223,6 +247,9 @@ export default class RegexInterpreter {
   // and at least 1 with a \b, \B or \A. looksBehindInLookbehind tells whether
   // a lookbehind has another one, a \b or a \B inside, so that together they can look
   // back further than that. See RegexEngine.checkStart().
+  //
+  // addresses is null without a (*THEN), see #numberNodes(). assertionAccepts has the
+  // (*ACCEPT) nodes written inside an assertion, see #acceptAssertion().
   static buildPatternData(ast, opts = {}) {
     const patternFlags = {
       ascii: [],
@@ -233,8 +260,11 @@ export default class RegexInterpreter {
     };
 
     const subroutines = new Map([[0, {flags: patternFlags, node: ast}]]);
+    const assertionAccepts = new Set();
+    let hasNamedSkip = false;
     let hasSubroutine = false;
     let hasThen = false;
+    let isInAssertion = false;
     let isInLookbehind = false;
     let looksBehindInLookbehind = false;
     let maxLookbehind = 0;
@@ -277,7 +307,10 @@ export default class RegexInterpreter {
           break;
 
         case "lookaround": {
+          const wasInAssertion = isInAssertion;
           const wasInLookbehind = isInLookbehind;
+
+          isInAssertion = true;
 
           if (node.direction === "behind") {
             looksBehindInLookbehind ||= isInLookbehind;
@@ -292,6 +325,7 @@ export default class RegexInterpreter {
           }
 
           visit(flags, node.content);
+          isInAssertion = wasInAssertion;
           isInLookbehind = wasInLookbehind;
 
           return flags;
@@ -313,7 +347,13 @@ export default class RegexInterpreter {
           return flags;
 
         case "verb":
+          hasNamedSkip ||= node.verb === "skip" && node.name !== null;
           hasThen ||= node.verb === "then";
+
+          if (node.verb === "accept" && isInAssertion) {
+            assertionAccepts.add(node);
+          }
+
           return flags;
       }
 
@@ -325,6 +365,9 @@ export default class RegexInterpreter {
     visit(patternFlags, ast);
 
     return {
+      addresses: hasThen ? $.#numberNodes(ast) : null,
+      assertionAccepts,
+      hasNamedSkip,
       hasSubroutine,
       hasThen,
       looksBehindInLookbehind,
@@ -338,7 +381,7 @@ export default class RegexInterpreter {
   // or null. captures[n] holds {start, end} of group n, or null when the
   // group didn't participate (index 0 is unused).
   //
-  // opts.maxStartPosition bounds the scan: positions past it are not
+  // opts.firstline ends the scan at the first newline, which is still
   // attempted. notbol and noteol make the subject boundaries not count as
   // line boundaries, and notempty/notemptyAtStart reject empty matches
   // (everywhere or at the start position only) during backtracking, so a
@@ -362,10 +405,11 @@ export default class RegexInterpreter {
   // is true. A recursion loop always returns null, as PCRE has a separate
   // error for it, which Erlang reports as no match.
   //
-  // A match that starts before the start position or after its own end returns
-  // {internalError: true}, as PCRE2 fails on it. A repeat after \C can give back
-  // the start of the character it started inside of, which moves the end or a \K
-  // back, and \K can run inside a lookaround through a group call.
+  // An (*ACCEPT) written in an assertion that runs when no assertion can end returns
+  // {internalError: true}, as PCRE2 fails on it. So does a match that starts before the
+  // start position or after its own end. A repeat after \C can give back the start of the
+  // character it started inside of, which moves the end or a \K back, and \K can run inside
+  // a lookaround through a group call.
   //
   // Each node matcher gets a continuation to run at the position after itself. It
   // doesn't call it, but returns it as the next step for the loop below to run, and
@@ -383,13 +427,13 @@ export default class RegexInterpreter {
     const startPosition = opts.startPosition ?? 0;
     const checkStart = opts.checkStart ?? 0;
 
-    const maxStartPosition = Math.min(
-      subject.length,
-      opts.maxStartPosition ?? Infinity,
-    );
-
     let matchEnd = null;
     let start = startPosition;
+
+    const notempty = opts.notempty === true || settings.notempty === true;
+
+    const notemptyAtStart =
+      opts.notemptyAtStart === true || settings.notemptyAtStart === true;
 
     // An empty match is one whose reported region has zero length. The start
     // that notemptyAtStart looks at is the reported one too, so with \K an
@@ -399,8 +443,7 @@ export default class RegexInterpreter {
 
       return (
         position === reportedStart &&
-        (opts.notempty === true ||
-          (opts.notemptyAtStart === true && reportedStart === startPosition))
+        (notempty || (notemptyAtStart && reportedStart === startPosition))
       );
     };
 
@@ -419,25 +462,29 @@ export default class RegexInterpreter {
       choices: [],
       depth: 0,
       furthestPosition: 0,
-      marks: null,
+      // How many of the first named (*SKIP) verbs that run do nothing
+      ignoredSkipArgCount: 0,
+      // Whether an (*ACCEPT) had no assertion to end, see #acceptAssertion()
+      isAcceptUncaught: false,
       openGroups: null,
       position: 0,
       reportedStart: null,
       signal: null,
+      // How many named (*SKIP) verbs have run at this start
+      skipArgCount: 0,
       steps: 0,
     };
 
     const state = {
-      // Runs at an (*ACCEPT), set by the innermost open call or assertion
-      accept: (position) => {
-        if (!isRejected(position)) matchEnd = position;
-
-        return null;
-      },
+      // Runs at an (*ACCEPT) written outside of assertions, set by the innermost open call
+      accept: finish,
+      // Where each node is in PCRE2's compiled pattern, see #numberNodes()
+      addresses: patternData.addresses,
+      // How far the copies of repeated items that run now are from the first ones
+      addressShift: 0,
       // What the ASCII option letters keep from ucp, see applyOptionSetting()
       ascii: [],
-      // The innermost open assertion
-      assertion: null,
+      assertionAccepts: patternData.assertionAccepts,
       bsrAnycrlf: (settings.bsr_anycrlf ?? opts.bsr_anycrlf) === true,
       caseless: opts.caseless === true,
       checkStart: checkStart,
@@ -482,20 +529,23 @@ export default class RegexInterpreter {
 
     // PCRE2 passes over the starts where no match can begin before it counts any step or
     // runs any call. That shows only when a limit is given, when a match can reach the default
-    // one, see putRiskyLength(), or when a call at such a start would end the search with
-    // a recursion loop, like the one of (?=(a|(?1)c))a on "ba". With firstline it does that
-    // only up to the first newline, which is always tried.
+    // one, see putRiskyLength(), when a call at such a start would end the search with
+    // a recursion loop, like the one of (?=(a|(?1)c))a on "ba", or when there's a named (*SKIP),
+    // since a failed start resets the number of ignored ones and a start passed over doesn't.
+    // With firstline it does that only up to the first newline, which is always tried.
     const skipsStarts =
       (hasLimit ||
         patternData.hasSubroutine ||
+        patternData.hasNamedSkip ||
         subject.length >= settings.riskyLength) &&
       opts.no_start_optimize !== true &&
       settings.noStartOptimize !== true;
 
-    // maxStartPosition is the first newline with firstline, which anchored matching ignores
-    const skippedStartsEnd = isAnchored
-      ? Infinity
-      : (opts.maxStartPosition ?? Infinity);
+    // Returns true at a newline with firstline, which is the last start then. Anchored
+    // matching ignores the option. A (*SKIP) can go past a newline without a start at it,
+    // and then the next one counts.
+    const isLastInLine = (position) =>
+      opts.firstline === true && !isAnchored && $.#isAtNewline(state, position);
 
     const knownStarts = skipsStarts
       ? $.#findKnownStarts(ast, state, settings)
@@ -508,14 +558,14 @@ export default class RegexInterpreter {
 
     let neededPosition = -1;
 
-    while (start <= maxStartPosition) {
+    while (start <= subject.length) {
       // A start is inside a character when the last match ended there, when a global run stepped
       // there by a byte after an empty match, or after a (*SKIP) to there. PCRE2 skips it when
       // it knows what a match can start with, see putTornStarts().
       if (settings.skipsTornStart && isTorn(start)) {
         if (isAnchored) return null;
 
-        if (start < maxStartPosition) start = characterEnd(subject, start);
+        if (!isLastInLine(start)) start = characterEnd(subject, start);
       }
 
       // PCRE2 compares the least number of characters with the number of bytes left, see
@@ -543,16 +593,16 @@ export default class RegexInterpreter {
       shared.choices.length = 0;
       shared.depth = 0;
       shared.furthestPosition = start;
-      shared.marks = null;
       shared.openGroups = null;
       shared.reportedStart = null;
       shared.signal = null;
+      shared.skipArgCount = 0;
       // PCRE2 applies match_limit to each start position on its own
       shared.steps = 0;
 
       const isSkipped =
         skipsStarts &&
-        start < skippedStartsEnd &&
+        !isLastInLine(start) &&
         !$.#canStart(ast, state, start, knownStarts);
 
       try {
@@ -570,6 +620,8 @@ export default class RegexInterpreter {
 
         throw signal;
       }
+
+      if (shared.isAcceptUncaught) return {internalError: true};
 
       if (matchEnd !== null) {
         if (
@@ -596,19 +648,33 @@ export default class RegexInterpreter {
       // (*COMMIT) abandons the whole match, the other verbs only this start
       if (signal instanceof CommitSignal) return null;
 
-      // Anchored matching attempts only the start position
-      if (isAnchored) return null;
+      // Anchored matching attempts only the start position, and firstline none after
+      // a newline
+      if (isAnchored || isLastInLine(start)) return null;
 
-      if (signal instanceof SkipSignal && signal.position > start) {
+      let skipsLf = settings.skipsStartInsideCrlf;
+
+      if (signal instanceof SkipArgSignal) {
+        // Without a mark that has its name, a named (*SKIP) does nothing. PCRE2 finds that
+        // out only here, so it tries the same start again without the ones run so far.
+        shared.ignoredSkipArgCount = shared.skipArgCount;
+        skipsLf ||= settings.skipsLfAfterSkip;
+      } else if (signal instanceof SkipSignal && signal.position > start) {
+        // PCRE2 goes on ignoring as many named (*SKIP) verbs at the new start
         start = signal.position;
+        skipsLf ||= settings.skipsLfAfterSkip;
       } else {
+        // A start that PCRE2 passes over leaves the count as it is
+        if (!isSkipped) shared.ignoredSkipArgCount = 0;
+
         start =
           state.unicode && start < subject.length
             ? characterEnd(subject, start)
             : start + 1;
       }
 
-      if (settings.skipsStartInsideCrlf && isInsideCrlf(subject, start)) {
+      // The first start can be there, also when it's tried again
+      if (skipsLf && start > startPosition && isInsideCrlf(subject, start)) {
         start++;
       }
     }
@@ -631,6 +697,33 @@ export default class RegexInterpreter {
     }
 
     return major === condition.major && minor === condition.minor;
+  }
+
+  // Ends an assertion at an (*ACCEPT) written in one. PCRE2 decides that when it compiles the
+  // pattern, so in a group called from elsewhere the verb doesn't end the call, but goes
+  // back to the last choice of an assertion. That can be an assertion that has finished
+  // already, which then ends once more. Without any the whole match fails with an error.
+  static #acceptAssertion(state, position) {
+    const {shared} = state;
+    const {captures, choices} = shared;
+
+    $.#lookAt(state, position);
+
+    while (choices.length > 0) {
+      const choice = choices.pop();
+
+      if (choice.accept !== null) {
+        $.#resume(state, choice);
+        // The assertion keeps the captures, also the ones set in the call
+        shared.captures = captures;
+
+        return choice.accept();
+      }
+    }
+
+    shared.isAcceptUncaught = true;
+
+    return null;
   }
 
   // Returns true when multiline ^ matches at the position because of a newline
@@ -1245,6 +1338,30 @@ export default class RegexInterpreter {
     return $.#continueAt(state, position, continuation);
   }
 
+  // Returns how many copies of the item PCRE2 writes out for a repeat. Without a maximum
+  // the last one loops. One that never runs is still there, since it can be called.
+  static #copyCount({item, max, min}) {
+    if (max !== null) return Math.max(max, 1);
+
+    return item.type === "lookaround" ? min + 1 : Math.max(min, 1);
+  }
+
+  // Returns the state for the copy of a repeated item that a round runs, from the number
+  // of rounds before it.
+  static #copyState(node, state, count) {
+    if (!state.hasThen) return state;
+
+    const index = Math.min(count, $.#copyCount(node) - 1);
+    if (index === 0) return state;
+
+    const {end, start} = state.addresses.get(node.item);
+
+    return {
+      ...state,
+      addressShift: state.addressShift + index * (end - start),
+    };
+  }
+
   // Returns the lower of a run limit and a start limit verb's value, either
   // possibly undefined, or the default limit when neither is set.
   static #effectiveLimit(runLimit, verbLimit) {
@@ -1589,7 +1706,6 @@ export default class RegexInterpreter {
     const {shared} = state;
 
     shared.choices.length = entry.height;
-    shared.marks = entry.marks;
     shared.openGroups = entry.openGroups;
   }
 
@@ -1640,7 +1756,6 @@ export default class RegexInterpreter {
   static #markEntry({shared}) {
     return {
       height: shared.choices.length,
-      marks: shared.marks,
       openGroups: shared.openGroups,
     };
   }
@@ -1732,8 +1847,9 @@ export default class RegexInterpreter {
   }
 
   // Tries the branches of an alternation in order. The matcher receives a branch,
-  // the state it runs with and its index.
-  static #matchBranches(branches, state, position, matcher) {
+  // the state it runs with and its index. The catcher returns the function that tells
+  // which signals of a (*THEN) end at the branch it receives.
+  static #matchBranches(branches, state, position, catcher, matcher) {
     let branchState = state;
     let index = -1;
 
@@ -1746,15 +1862,22 @@ export default class RegexInterpreter {
 
       index++;
 
-      // (*THEN) skips to the next branch of the innermost alternation
+      const branch = branches[index];
+
+      // (*THEN) skips to the next branch of the innermost alternation it's in
       if (index < branches.length - 1) {
-        $.#pushChoice(state, position, matchNext, isThen);
+        $.#pushChoice(state, position, matchNext, catcher(branch));
       } else if (state.hasThen) {
         // After the last branch the alternation fails
-        $.#pushChoice(state, position, () => $.#backtrack(state), isThen);
+        $.#pushChoice(
+          state,
+          position,
+          () => $.#backtrack(state),
+          catcher(branch),
+        );
       }
 
-      return matcher(branches[index], branchState, index);
+      return matcher(branch, branchState, index);
     };
 
     return matchNext();
@@ -1961,7 +2084,8 @@ export default class RegexInterpreter {
     const {depth, reportedStart} = shared;
     const entry = $.#markEntry(state);
 
-    $.#pushChoice(state, position, () => matchBranch(negated));
+    // The choice is below the ones of the assertion, whose branches (*THEN) tries first
+    $.#pushChoice(state, position, () => matchBranch(negated), isDeciding);
 
     return $.#matchNode(assertion, state, position, () => {
       $.#leave(state, entry);
@@ -1976,13 +2100,15 @@ export default class RegexInterpreter {
 
   // Matches the content of a group, a subroutine call or the whole pattern. PCRE2
   // starts a frame for each branch, but without a (*THEN) in the pattern the last
-  // branch of a non-capturing group runs in the frame around it.
+  // branch of a non-capturing group runs in the frame around it. See #matchBranches()
+  // for the catcher.
   static #matchGroupContent(
     content,
     state,
     position,
     continuation,
     isLastFramed = true,
+    catcher = (branch) => $.#thenCatcher(content, branch, state),
   ) {
     if (content.type !== "alternation") {
       // After start options the branches of the pattern are an item of their own
@@ -1999,6 +2125,7 @@ export default class RegexInterpreter {
       branches,
       state,
       position,
+      catcher,
       (branch, branchState, index) => {
         if (isLastFramed || index < branches.length - 1) $.#enterFrame(state);
 
@@ -2023,51 +2150,58 @@ export default class RegexInterpreter {
       return $.#continueAt(state, position, continuation);
     };
 
-    // Verb signals act only within the assertion: (*ACCEPT) makes it succeed,
-    // the other verbs make it fail. In a non-atomic one the rest of the pattern
-    // runs with the choices of the assertion still there. Of its verbs only
-    // (*THEN) makes the assertion try its next branch or fail, matching PCRE2
-    // behavior.
+    // Runs when an (*ACCEPT) ends the assertion, which keeps its captures, but no \K start
+    const accept = () => {
+      if (node.negated) return fail();
+
+      shared.depth = depth;
+      shared.reportedStart = reportedStart;
+
+      return proceed();
+    };
+
+    // In PCRE2 only (*THEN) ends at a positive assertion, which then fails. The other verbs
+    // go on through it. A negative one succeeds with any verb but a named (*SKIP), also when
+    // it comes from an assertion in the negative one.
     $.#pushChoice(
       state,
       position,
       node.negated ? proceed : fail,
-      (signal) =>
-        signal.assertion === assertionState || signal instanceof ThenSignal,
+      node.negated ? isDeciding : isThen,
+      {accept},
     );
 
     // An (*ACCEPT) in the assertion captures only the groups opened in it
     shared.openGroups = null;
-
-    const assertionState = {
-      ...state,
-      // An assertion that (*ACCEPT) ends keeps its captures, but no \K start
-      accept: (endPosition) => {
-        $.#lookAt(state, endPosition);
-        $.#leave(state, entry);
-
-        if (node.negated) return fail();
-
-        shared.depth = depth;
-        shared.reportedStart = reportedStart;
-
-        return proceed();
-      },
-    };
-
-    assertionState.assertion = assertionState;
 
     const succeed = (endPosition) => {
       $.#lookAt(state, endPosition);
 
       if (node.negated || node.atomic) $.#leave(state, entry);
 
-      return node.negated ? fail() : proceed();
+      if (node.negated) return fail();
+
+      // A later (*THEN) or (*ACCEPT) still ends at an atomic assertion, unless (*ACCEPT)
+      // ended it. In a non-atomic one the choices that catch them are still there.
+      if (node.atomic && (state.hasThen || state.assertionAccepts.size > 0)) {
+        $.#pushChoice(state, position, () => $.#backtrack(state), isThen, {
+          accept,
+        });
+      }
+
+      return proceed();
     };
 
     return node.direction === "ahead"
-      ? $.#matchGroupContent(node.content, assertionState, position, succeed)
-      : $.#matchLookbehind(node, assertionState, position, succeed);
+      ? $.#matchGroupContent(
+          node.content,
+          state,
+          position,
+          succeed,
+          true,
+          catchAnyThen,
+        )
+      : $.#matchLookbehind(node, state, position, succeed);
   }
 
   // Matches the content of a lookbehind. Each of its top-level branches goes
@@ -2158,6 +2292,7 @@ export default class RegexInterpreter {
       branches,
       state,
       position,
+      catchAnyThen,
       (branch, branchState, index) => {
         $.#enterFrame(state);
 
@@ -2187,7 +2322,22 @@ export default class RegexInterpreter {
               matcherContinuation,
             ),
           state,
-          continuation,
+          (endPosition) => {
+            const {content} = node;
+
+            // The end of the last branch still catches a (*THEN) after the group has ended.
+            // That matters in a repeat, where an earlier part of the pattern can run later.
+            if (state.hasThen && content.type === "alternation") {
+              $.#pushChoice(
+                state,
+                endPosition,
+                () => $.#backtrack(state),
+                $.#thenCatcher(content, content.branches.at(-1), state),
+              );
+            }
+
+            return $.#continueAt(state, endPosition, continuation);
+          },
         );
 
       case "backreference": {
@@ -2362,9 +2512,12 @@ export default class RegexInterpreter {
     const {item} = node;
     const {depth} = shared;
     const entry = $.#markEntry(state);
+    const itemState = $.#copyState(node, state, Infinity);
 
     const roundState =
-      item.type === "optionGroup" ? applyOptionSetting(state, item) : state;
+      item.type === "optionGroup"
+        ? applyOptionSetting(itemState, item)
+        : itemState;
 
     const matchRound = (start, canStopAtStart) => {
       if (canStopAtStart) $.#pushChoice(state, start, continuation);
@@ -2387,7 +2540,7 @@ export default class RegexInterpreter {
       if (!GROUP_TYPES.has(item.type)) {
         $.#enterFrame(state);
 
-        return $.#matchNode(item, state, start, endRound);
+        return $.#matchNode(item, itemState, start, endRound);
       }
 
       // Track the open group so (*ACCEPT) can capture it mid-content
@@ -2518,8 +2671,10 @@ export default class RegexInterpreter {
 
     if (!canContinue) return $.#continueAt(state, position, continuation);
 
-    const matchItem = () =>
-      $.#matchNode(item, state, position, (nextPosition) => {
+    const matchItem = () => {
+      const itemState = $.#copyState(node, state, count);
+
+      return $.#matchNode(item, itemState, position, (nextPosition) => {
         // Without a maximum PCRE2 loops over the last required round, or over an optional
         // one when none is required. An empty round would repeat forever there, so it ends
         // the repeat, but it counts and keeps its captures. With a maximum an empty round
@@ -2537,6 +2692,7 @@ export default class RegexInterpreter {
           continuation,
         );
       });
+    };
 
     if (!canStop) return matchItem();
 
@@ -2638,17 +2794,29 @@ export default class RegexInterpreter {
       return $.#continueAt(state, endPosition, continuation);
     };
 
+    let {content} = target;
+
+    if (number === 0) {
+      // After start options the branches of the pattern are an item of their own
+      const lastItem = target.items?.at(-1);
+      content = lastItem?.type === "alternation" ? lastItem : target;
+    }
+
     const callState = {
       ...state,
       ...flags,
-      // (*ACCEPT) ends the call successfully at its position
+      // (*ACCEPT) ends the call successfully at its position, unless it's written in an
+      // assertion
       accept: (endPosition) => {
         $.#leave(state, entry);
         shared.depth = depth;
 
         return finishCall(endPosition);
       },
+      // PCRE2 calls the first copy of a repeated group
+      addressShift: 0,
       openCall: {
+        content: content,
         furthestPosition: furthestPosition,
         number: number,
         outerCall: state.openCall,
@@ -2688,24 +2856,24 @@ export default class RegexInterpreter {
       return $.#continueInFrame(state, position, continuation);
     };
 
-    const signalWith = (SignalClass, skipPosition) =>
-      $.#unwind(
-        state,
-        new SignalClass(state.openCall, state.assertion, skipPosition),
-      );
+    const signalWith = (SignalClass, argument) =>
+      $.#unwind(state, new SignalClass(state.openCall, argument));
 
     switch (node.verb) {
       case "accept":
-        // Groups still open at this point are captured up to here
+        // Groups still open at this point are captured up to here, but not in a call, which
+        // doesn't pass its captures out
         for (
-          let openGroup = shared.openGroups;
+          let openGroup = state.openCall === null ? shared.openGroups : null;
           openGroup !== null;
           openGroup = openGroup.outer
         ) {
           $.#setCapture(state, openGroup.number, openGroup.start, position);
         }
 
-        return state.accept(position);
+        return state.assertionAccepts.has(node)
+          ? $.#acceptAssertion(state, position)
+          : state.accept(position);
 
       case "commit":
         return matchRest(() => signalWith(CommitSignal));
@@ -2714,9 +2882,11 @@ export default class RegexInterpreter {
         return $.#failAt(state, position);
 
       case "mark":
-        // Like the frame PCRE2 has for the mark, it's gone once an atomic group or
-        // lookaround around it has ended, or a verb signal has passed it
-        shared.marks = {name: node.name, outer: shared.marks, position};
+        // Like the frame PCRE2 has for the mark, the choice is gone once an atomic group
+        // or lookaround around it has ended, or a verb signal has passed it
+        $.#pushChoice(state, position, () => $.#backtrack(state), null, {
+          markName: node.name,
+        });
 
         return matchRest();
 
@@ -2724,21 +2894,23 @@ export default class RegexInterpreter {
         return matchRest(() => signalWith(PruneSignal));
 
       case "skip":
-        return matchRest(() => {
-          if (node.name === null) return signalWith(SkipSignal, position);
+        if (node.name === null) {
+          return matchRest(() => signalWith(SkipSignal, position));
+        }
 
-          let mark = shared.marks;
+        if (++shared.skipArgCount <= shared.ignoredSkipArgCount) {
+          return $.#continueAt(state, position, continuation);
+        }
 
-          while (mark !== null && mark.name !== node.name) mark = mark.outer;
-
-          // Without a matching mark, a named (*SKIP) is ignored
-          return mark === null
-            ? $.#backtrack(state)
-            : signalWith(SkipSignal, mark.position);
-        });
+        return matchRest(() => signalWith(SkipArgSignal, node.name));
 
       case "then":
-        return matchRest(() => signalWith(ThenSignal));
+        return matchRest(() =>
+          signalWith(
+            ThenSignal,
+            state.addresses.get(node).start + state.addressShift,
+          ),
+        );
 
       default:
         throw new Error(`unsupported verb for interpretation: ${node.verb}`);
@@ -2891,6 +3063,55 @@ export default class RegexInterpreter {
       : characterEnd(state.subject, position);
   }
 
+  // Returns a map with a start and an end for each node, which say where it is in PCRE2's
+  // compiled pattern: they are in the same order there, but they aren't PCRE2's offsets. A
+  // repeated item has room for all its copies, and what's in it holds the numbers of the
+  // first one, see #copyState().
+  static #numberNodes(ast) {
+    const addresses = new Map();
+    let next = 0;
+
+    const visit = (node) => {
+      const start = next++;
+
+      switch (node.type) {
+        case "alternation":
+          node.branches.forEach(visit);
+          break;
+
+        case "concatenation":
+          node.items.forEach(visit);
+          break;
+
+        case "conditional":
+          if (node.condition.kind === "assertion") {
+            visit(node.condition.assertion);
+          }
+
+          visit(node.yes);
+          if (node.no !== null) visit(node.no);
+          break;
+
+        case "quantifier": {
+          const itemStart = next;
+
+          visit(node.item);
+          next = itemStart + (next - itemStart) * $.#copyCount(node);
+          break;
+        }
+
+        default:
+          if (node.content !== undefined) visit(node.content);
+      }
+
+      addresses.set(node, {end: next, start});
+    };
+
+    visit(ast);
+
+    return addresses;
+  }
+
   // Counts what trying the next literal of a repeat counts at a position without it: one
   // step and what was looked at. The depth doesn't change, since the frame ends.
   static #passOver(state, position) {
@@ -2972,13 +3193,21 @@ export default class RegexInterpreter {
 
   // Keeps a choice to go back to when what's tried first fails: the function to run
   // then and all that a match changes on its way. The catches function tells which
-  // verb signals end at the choice.
-  static #pushChoice({shared}, position, resume, catches = null) {
+  // verb signals end at the choice. The mark name is the one of a (*MARK), and accept is what
+  // an assertion runs when an (*ACCEPT) ends it.
+  static #pushChoice(
+    {shared},
+    position,
+    resume,
+    catches = null,
+    {accept = null, markName = null} = {},
+  ) {
     shared.choices.push({
+      accept,
       captures: shared.captures,
       catches,
       depth: shared.depth,
-      marks: shared.marks,
+      markName,
       openGroups: shared.openGroups,
       position,
       reportedStart: shared.reportedStart,
@@ -3057,7 +3286,6 @@ export default class RegexInterpreter {
   static #resume({shared}, choice) {
     shared.captures = choice.captures;
     shared.depth = choice.depth;
-    shared.marks = choice.marks;
     shared.openGroups = choice.openGroups;
     shared.position = choice.position;
     shared.reportedStart = choice.reportedStart;
@@ -3285,6 +3513,22 @@ export default class RegexInterpreter {
     }
   }
 
+  // Returns the function that tells which signals of a (*THEN) end at a branch of the
+  // content of a group. PCRE2 only looks whether the verb is in front of the branch's end.
+  // At the branches of a called group the verb also has to be in a call of that group.
+  static #thenCatcher(content, branch, state) {
+    if (!state.hasThen) return isThen;
+
+    const {addresses, addressShift, openCall} = state;
+    const end = addresses.get(branch).end + addressShift;
+    const isCalled = openCall?.content === content;
+
+    return (signal) =>
+      isThen(signal) &&
+      signal.address < end &&
+      (!isCalled || signal.call?.number === openCall.number);
+  }
+
   // Returns the end of the extended grapheme cluster that starts inside a
   // character, where the byte's value stands for the character.
   static #tornClusterEnd(subject, position) {
@@ -3342,12 +3586,21 @@ export default class RegexInterpreter {
   }
 
   // Goes back to the last choice that the verb signal ends at. Without one the
-  // signal is the outcome of this start position.
+  // signal is the outcome of this start position. A mark on the way with the name of
+  // a named (*SKIP) turns its signal into the one of a (*SKIP) at the mark.
   static #unwind(state, signal) {
     const {choices} = state.shared;
 
     while (choices.length > 0) {
       const choice = choices.pop();
+
+      if (
+        signal instanceof SkipArgSignal &&
+        choice.markName !== null &&
+        isSameVerbName(choice.markName, signal.name)
+      ) {
+        signal = new SkipSignal(signal.call, choice.position);
+      }
 
       if (choice.catches?.(signal)) return $.#resume(state, choice);
     }

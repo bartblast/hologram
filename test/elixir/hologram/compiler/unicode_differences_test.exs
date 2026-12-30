@@ -192,7 +192,6 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     script_path = Path.join(tmp_dir, "run.mjs")
 
     File.write!(script_path, """
-    import "#{BytecodeRunner.import_url("test/javascript/support/minimal_window.mjs")}";
     import Bitstring from "#{BytecodeRunner.import_url("assets/js/bitstring.mjs")}";
     import Type from "#{BytecodeRunner.import_url("assets/js/type.mjs")}";
     import port from "#{BytecodeRunner.import_url("assets/js/elixir/string/unicode.mjs")}";
@@ -272,7 +271,6 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     script_path = Path.join(tmp_dir, "run.mjs")
 
     File.write!(script_path, """
-    import "#{BytecodeRunner.import_url("test/javascript/support/minimal_window.mjs")}";
     import Bitstring from "#{BytecodeRunner.import_url("assets/js/bitstring.mjs")}";
     import Type from "#{BytecodeRunner.import_url("assets/js/type.mjs")}";
     import port from "#{BytecodeRunner.import_url("assets/js/elixir/string.mjs")}";

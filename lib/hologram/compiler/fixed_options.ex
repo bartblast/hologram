@@ -111,6 +111,39 @@ defmodule Hologram.Compiler.FixedOptions do
       ],
       modules: [:io, :io_lib, :io_lib_format]
     },
+    # Evaluating qlc:q/1,2 on a list comprehension in Erlang's abstract code transforms it first, which
+    # needs qlc, qlc_pt and code only they call, over 130 KB gzipped on a page that calls
+    # Code.eval_string/1. Of the Elixir code that is evaluated only a for over a bitstring gets there, and
+    # it raises anyway, since qlc needs the bindings as a list and Elixir has them in a map. Elixir gives
+    # a list only in elixir_erl:definition_to_anonymous/5, which only defmodule needs. In Elixir 1.19
+    # elixir:eval_forms/4 calls erl_eval itself, and in 1.20 elixir:erl_eval/3 does.
+    qlc_query: %{
+      gated: [
+        {{:erl_eval, :expr, 6}, {:qlc, :transform_from_evaluator, 2}}
+      ],
+      guarded: %{
+        {:erl_eval, :eval_str, 1} => :heavy,
+        {:erl_eval, :expr, 2} => :heavy,
+        {:erl_eval, :expr, 3} => :heavy,
+        {:erl_eval, :expr, 4} => :heavy,
+        {:erl_eval, :expr, 5} => :heavy,
+        {:erl_eval, :expr_list, 2} => :heavy,
+        {:erl_eval, :expr_list, 3} => :heavy,
+        {:erl_eval, :expr_list, 4} => :heavy,
+        {:erl_eval, :exprs, 2} => :heavy,
+        {:erl_eval, :exprs, 3} => :heavy,
+        {:erl_eval, :exprs, 4} => :heavy
+      },
+      # Exception evaluates only the patterns and guards of a function's clauses.
+      forwarders: [
+        {Exception, :all},
+        {:elixir, :erl_eval, 3},
+        {:elixir, :eval_forms, 4},
+        {:elixir_erl, :definition_to_anonymous, 5},
+        {:erl_eval, :all}
+      ],
+      modules: [:erl_eval]
+    },
     # The port of String.replace/3 calls String.replace/4 for any args but strings with a non-empty
     # pattern. A subject that isn't a string doesn't count, since the port raises that error itself.
     # Naming String isn't a sign: Elixir's own code that every app runs names it, so the runtime would
@@ -191,21 +224,28 @@ defmodule Hologram.Compiler.FixedOptions do
   #     request names, or pass it on. The request comes from a function of :io, whose callers are
   #     checked for the format themselves, or from code that names io_lib in it, which is a sign of
   #     its own. The io_lib they name is only for io_lib:get_until/4, which isn't guarded.
+  #   * erl_error:format_fun/2 and the fun in proc_lib:format_exception/5 only compare erl_eval with the
+  #     module of a fun or a stack frame. Code that prints errors reaches them, evaluated code too.
+  #   * erl_lint:is_format_function/2 only compares io and io_lib with the module of a call in the code
+  #     it checks. Evaluated code reaches it.
   @safe_by_name_callers [
     {Ecto.Type, :format, 1},
+    {:erl_error, :format_fun, 2},
+    {:erl_lint, :is_format_function, 2},
     {:file, :write, 2},
     {:file_io_server, :get_chars_apply, 7},
     {:file_io_server, :get_chars_empty, 6},
     {:file_io_server, :get_chars_notempty, 6},
     {:file_io_server, :invalid_unicode_error, 4},
     {:file_io_server, :io_request, 2},
-    {:file_io_server, :put_chars, 3}
+    {:file_io_server, :put_chars, 3},
+    {:proc_lib, :"-format_exception/5-fun-0-", 3}
   ]
 
   # The control chars of a format that don't print with the pretty printer.
   @light_control_chars ~c"wWsefgbBxX+#c~ni"
 
-  @type rule :: :pretty_print | :replace_args | :unknown_feature
+  @type rule :: :pretty_print | :qlc_query | :replace_args | :unknown_feature
 
   # What a call's args, its module or its function name are known to be: a term written in the code,
   # a list or a tuple with a known number of elements, the module a protocol's impl_for!/1 returned,

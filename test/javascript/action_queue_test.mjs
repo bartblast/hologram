@@ -166,6 +166,33 @@ describe("ActionQueue", () => {
     });
   });
 
+  it("enqueueInitResult()", () => {
+    ActionQueue.enqueue(action1, 3, 1);
+    ActionQueue.enqueueInitResult("my_target", "my_command", "my_page", 4, 2);
+
+    assert.deepStrictEqual(ActionQueue.entries, [
+      {
+        action: action1,
+        epoch: 3,
+        actorKeyChanges: 1,
+        isPushed: false,
+        pendingEntry: null,
+      },
+      {
+        action: null,
+        epoch: 4,
+        actorKeyChanges: 2,
+        isPushed: false,
+        pendingEntry: null,
+        initResult: {
+          target: "my_target",
+          nextCommand: "my_command",
+          nextPage: "my_page",
+        },
+      },
+    ]);
+  });
+
   describe("removeAt()", () => {
     it("removes and returns the entry at the position", () => {
       ActionQueue.enqueue(action1, 3, 1);

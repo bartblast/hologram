@@ -226,6 +226,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # Sets the given backtrace depths one after another on a fresh node, and returns what each call
+  # gave. The depth holds for the whole node, so on this one it would cut the stacktraces of the tests
+  # that run at the same time.
+  defp set_backtrace_depths_on_peer(depths) do
+    {:ok, peer, _node} = :peer.start_link(%{connection: :standard_io, wait_boot: 45_000})
+
+    try do
+      for depth <- depths do
+        :peer.call(peer, :erlang, :system_flag, [:backtrace_depth, depth])
+      end
+    after
+      :peer.stop(peer)
+    end
+  end
+
   # The texts are UTF-8 bytes, cut at 99 even in the middle of a character.
   defp term_error_result(texts) do
     errors =
@@ -6978,6 +6993,52 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :bsr, [1, -(2 ** 64)], @erts_info}
+    end
+  end
+
+  describe "bump_reductions/1" do
+    test "zero" do
+      assert :erlang.bump_reductions(0) == true
+    end
+
+    test "positive integer" do
+      assert :erlang.bump_reductions(134_217_727) == true
+    end
+
+    test "largest allowed integer" do
+      assert :erlang.bump_reductions(Integer.pow(2, 59) - 1) == true
+    end
+
+    test "integer that is too large" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :bump_reductions, [Integer.pow(2, 59)]}
+    end
+
+    test "negative integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :bump_reductions, [-1]}
+    end
+
+    test "not integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:erlang, :bump_reductions, [1.0]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.bump_reductions(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :bump_reductions, [:abc], [error_info: %{module: :erl_erts_errors}]}
     end
   end
 
@@ -23267,6 +23328,107 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "system_flag/2" do
+    # The tests of backtrace_depth boot a node, which on a busy machine can take most of the default 60
+    # seconds a test has.
+    @tag timeout: 120_000
+    test "returns the previous backtrace_depth and sets the given one" do
+      assert set_backtrace_depths_on_peer([20, 8]) == [8, 20]
+    end
+
+    @tag timeout: 120_000
+    test "sets a backtrace_depth above 64 to 64" do
+      assert set_backtrace_depths_on_peer([65, 8]) == [8, 64]
+    end
+
+    @tag timeout: 120_000
+    test "takes the largest small integer as the backtrace_depth" do
+      assert set_backtrace_depths_on_peer([Bitwise.bsl(1, 59) - 1, 8]) == [8, 64]
+    end
+
+    @tag timeout: 120_000
+    test "gives a backtrace_depth of 0 back as 0" do
+      assert set_backtrace_depths_on_peer([0, 8]) == [8, 0]
+    end
+
+    # Note: JS test is named "returns 1 for a schedulers_online of 1"
+    # The BEAM's number depends on the machine, while the client has one.
+    test "returns the previous schedulers_online" do
+      count = :erlang.system_info(:schedulers_online)
+
+      assert :erlang.system_flag(:schedulers_online, count) == count
+    end
+
+    test "raises ArgumentError on a negative backtrace_depth" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid value for this system flag"),
+                   {:erlang, :system_flag, [:backtrace_depth, -1]}
+    end
+
+    test "raises ArgumentError on a non-integer backtrace_depth" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid value for this system flag"),
+                   {:erlang, :system_flag, [:backtrace_depth, :abc]}
+    end
+
+    test "raises ArgumentError on a float backtrace_depth" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid value for this system flag"),
+                   {:erlang, :system_flag, [:backtrace_depth, 1.0]}
+    end
+
+    test "raises ArgumentError on a backtrace_depth that isn't a small integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid value for this system flag"),
+                   {:erlang, :system_flag, [:backtrace_depth, Bitwise.bsl(1, 59)]}
+    end
+
+    test "raises ArgumentError on a schedulers_online of 0" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid value for this system flag"),
+                   {:erlang, :system_flag, [:schedulers_online, 0]}
+    end
+
+    test "raises ArgumentError on a non-integer schedulers_online" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid value for this system flag"),
+                   {:erlang, :system_flag, [:schedulers_online, :abc]}
+    end
+
+    test "raises ArgumentError on an unknown flag" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid system flag"),
+                   {:erlang, :system_flag, [:abc, 1]}
+    end
+
+    test "raises ArgumentError on a non-atom flag" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid system flag"),
+                   {:erlang, :system_flag, [123, 1]}
+    end
+
+    test "raises ArgumentError on time_offset with a value other than finalize" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid system flag"),
+                   {:erlang, :system_flag, [:time_offset, :abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.system_flag(arg, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :system_flag, [:abc, 1],
+                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+  end
+
   describe "system_info/1" do
     test "returns the build type" do
       assert :erlang.system_info(:build_type) == :opt
@@ -23289,14 +23451,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result >= 0
     end
 
+    test "returns the emulator type" do
+      assert :erlang.system_info(:emu_type) == :opt
+    end
+
     test "returns the endian" do
       assert :erlang.system_info(:endian) == :little
+    end
+
+    test "returns that ETS tables aren't always compressed" do
+      assert :erlang.system_info(:ets_always_compress) == false
     end
 
     # Note: JS test is named "returns no details of a thread library"
     # The BEAM describes its thread library, which the client doesn't have.
     test "returns the details of the thread library" do
       assert [_detail | _rest] = :erlang.system_info(:ethread_info)
+    end
+
+    test "returns the heap type" do
+      assert :erlang.system_info(:heap_type) == :private
     end
 
     test "returns the max integer" do
@@ -23338,6 +23512,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert is_integer(result)
       assert result >= 1
+    end
+
+    test "returns that SMP is supported" do
+      assert :erlang.system_info(:smp_support) == true
+    end
+
+    test "returns the time warp mode" do
+      assert :erlang.system_info(:time_warp_mode) == :multi_time_warp
     end
 
     test "returns the word size" do

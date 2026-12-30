@@ -1250,6 +1250,13 @@ describe("RegexEngine", () => {
       assert.isNull(match("b\\K", "a\nb", {}, {firstline: true}));
     });
 
+    it("firstline goes on to the next newline after a (*SKIP) past the first one", () => {
+      assert.deepEqual(
+        match("a\\na(*SKIP)b|c", "a\na c\nc", {}, {firstline: true}),
+        {start: 4, end: 5, captures: [null]},
+      );
+    });
+
     it("firstline uses the newline convention", () => {
       assert.isNull(
         match("b", "a\rb", {newline: "anycrlf"}, {firstline: true}),
@@ -3085,6 +3092,21 @@ describe("RegexEngine", () => {
         {start: 0.25, end: 0.25, captures: [null]},
         {start: 1, end: 1, captures: [null]},
         {start: 2, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("(*NOTEMPTY) applies to every attempt", () => {
+      assert.deepEqual(matchGlobal("(*NOTEMPTY)a??", "aa"), [
+        {start: 0, end: 1, captures: [null]},
+        {start: 1, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("(*NOTEMPTY_ATSTART) looks at the start position of each attempt", () => {
+      assert.deepEqual(matchGlobal("(*NOTEMPTY_ATSTART)a??", "aab"), [
+        {start: 0, end: 1, captures: [null]},
+        {start: 1, end: 2, captures: [null]},
+        {start: 3, end: 3, captures: [null]},
       ]);
     });
 

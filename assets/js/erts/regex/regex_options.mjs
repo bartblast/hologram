@@ -219,7 +219,8 @@ function lastStartBeforeByte(subject, position, byte, isAfterStart) {
 // the start of the text (see putNeededCharacter()), newline and bsr_anycrlf hold the last
 // verb's value and beat the matching compile option, unicode is true when a
 // UTF verb is present, ucp is true when a UCP verb is, skipsStartInsideCrlf is
-// true when the parser put it there (see putCrlfStarts()), laterCharacter is a
+// true when the parser put it there and so is skipsLfAfterSkip, which matters only
+// to the interpreter (see putCrlfStarts() for both), laterCharacter is a
 // regexp for what has to come after the first character of a match (see
 // putLaterCharacter()), skipsTornStart is true when the parser found that PCRE2
 // skips the starts inside a character (see putTornStarts()), minLength is the
@@ -277,12 +278,18 @@ export function startOptionSettings(ast) {
       if (item.value >= 0x80) settings.neededByte = 0x80 | (item.value & 0x3f);
     } else if (item.name === "NO_START_OPT") {
       settings.noStartOptimize = true;
+    } else if (item.name === "NOTEMPTY") {
+      settings.notempty = true;
+    } else if (item.name === "NOTEMPTY_ATSTART") {
+      settings.notemptyAtStart = true;
     } else if (item.name === "riskyLength") {
       settings.riskyLength = item.value;
     } else if (item.name === "shortNeededCaselessCharacter") {
       settings.shortNeededCharacter = characterRegexp(item.value, true);
     } else if (item.name === "shortNeededCharacter") {
       settings.shortNeededCharacter = characterRegexp(item.value, false);
+    } else if (item.name === "skipsLfAfterSkip") {
+      settings.skipsLfAfterSkip = true;
     } else if (item.name === "skipsStartInsideCrlf") {
       settings.skipsStartInsideCrlf = true;
     } else if (item.name === "skipsTornStart") {

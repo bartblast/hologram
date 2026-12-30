@@ -18,6 +18,10 @@ defmodule Hologram.Test.DatabasesTest do
   alias Hologram.Job
   alias Hologram.MisuseError
   alias Hologram.Realtime
+  alias Hologram.Realtime.Handshake
+  alias Hologram.Realtime.SSE
+  alias Hologram.Realtime.SubscriptionRegistry
+  alias Hologram.Realtime.Tombstone
   alias Hologram.Sync.Sessions
   alias Hologram.Test.DatabaseBootstrap
   alias Hologram.Test.Databases
@@ -68,6 +72,8 @@ defmodule Hologram.Test.DatabasesTest do
     count
   end
 
+  # Without Postgrex's timeout, since a DROP DATABASE can take longer on a busy server. ExUnit's own
+  # still bounds the cleanup.
   defp drop_copies(scratch_opts) do
     {:ok, maintenance} =
       scratch_opts
@@ -78,7 +84,8 @@ defmodule Hologram.Test.DatabasesTest do
       Postgrex.query!(
         maintenance,
         "DROP DATABASE IF EXISTS #{Mapper.quote_identifier(copy)} WITH (FORCE)",
-        []
+        [],
+        timeout: :infinity
       )
     end
 
@@ -1097,6 +1104,87 @@ defmodule Hologram.Test.DatabasesTest do
       refute Process.alive?(session)
     end
 
+    test "waits for a stream that is still opening, which ends without an error", %{run: run} do
+      for module <- [Hologram.PubSub, Handshake, SubscriptionRegistry, Tombstone] do
+        wait_for_process_cleanup(module)
+      end
+
+      start_supervised!({Phoenix.PubSub, name: Hologram.PubSub})
+      start_supervised!(Handshake)
+      start_supervised!(SubscriptionRegistry)
+      start_supervised!(Tombstone)
+
+      start_databases!(run)
+      instance = lease()
+      test_pid = self()
+
+      conn =
+        :get
+        |> Plug.Test.conn("/?instance_id=my-instance&handshake_id=my-handshake")
+        |> Plug.Test.init_test_session(%{hologram_session_id: "my-session"})
+
+      log =
+        capture_log(fn ->
+          {stream, ref} =
+            spawn_monitor(fn ->
+              Instance.put_current(instance)
+              SSE.stream(conn, server_wait_ms: @timeout_ms)
+              send(test_pid, {:stream_ended, pool_running?(instance)})
+            end)
+
+          on_exit(fn -> Process.exit(stream, :kill) end)
+          wait_until(fn -> :sys.get_state(Handshake).waiters != %{} end)
+
+          # Stashed once the release waits for the stream, well within the time it waits.
+          stashing =
+            Task.async(fn ->
+              Process.sleep(500)
+              expires_at = System.system_time(:millisecond) + Handshake.stash_ttl_ms()
+
+              Handshake.insert(
+                "my-handshake",
+                [],
+                {"my-instance", "my-session", nil},
+                expires_at
+              )
+            end)
+
+          release(self())
+          Task.await(stashing)
+
+          assert_receive {:DOWN, ^ref, :process, ^stream, reason}, @timeout_ms
+          assert reason == :normal
+        end)
+
+      assert log == ""
+      assert_received {:stream_ended, true}
+    end
+
+    test "marks the lease as ending before its streams are told to close", %{run: run} do
+      wait_for_process_cleanup(Hologram.PubSub)
+      start_supervised!({Phoenix.PubSub, name: Hologram.PubSub})
+      start_databases!(run)
+      instance = lease()
+      test_pid = self()
+
+      spawn(fn ->
+        Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.streams_topic(instance))
+        send(test_pid, :subscribed)
+
+        receive do
+          {:close, :lease_ended} ->
+            send(test_pid, {:closed, Store.ending?(instance.id), Store.ended?(instance.id)})
+        end
+      end)
+
+      assert_receive :subscribed
+      refute Store.ending?(instance.id)
+
+      release(self())
+
+      assert_received {:closed, true, false}
+    end
+
     test "ends every lease of the process", %{run: run} do
       start_databases!(run)
 
@@ -1698,6 +1786,34 @@ defmodule Hologram.Test.DatabasesTest do
 
       refute Process.alive?(supervisor)
       refute Store.running?()
+    end
+
+    test "closes the streams before the units stop when it's stopped", %{run: run} do
+      wait_for_process_cleanup(Hologram.PubSub)
+      start_supervised!({Phoenix.PubSub, name: Hologram.PubSub})
+      start_databases!(run)
+      instance = lease()
+      test_pid = self()
+
+      stream =
+        spawn(fn ->
+          Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.streams_topic(instance))
+          send(test_pid, :subscribed)
+
+          receive do
+            {:close, _reason} = message ->
+              # The unit has to wait for the stream, not only tell it.
+              Process.sleep(100)
+              send(test_pid, {message, pool_running?(instance)})
+          end
+        end)
+
+      on_exit(fn -> Process.exit(stream, :kill) end)
+      assert_receive :subscribed
+
+      stop_supervised!(Databases)
+
+      assert_received {{:close, :lease_ended}, true}
     end
 
     test "ends the sandboxes and stops their pool when it's stopped", %{run: run} do

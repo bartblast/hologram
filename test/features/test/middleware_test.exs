@@ -8,12 +8,41 @@ defmodule HologramFeatureTests.MiddlewareTest do
   alias HologramFeatureTests.Middleware.Page16
   alias HologramFeatureTests.Middleware.Page17
   alias HologramFeatureTests.Middleware.Page18
+  alias HologramFeatureTests.Middleware.Page19
+  alias HologramFeatureTests.Middleware.Page20
+  alias HologramFeatureTests.Middleware.Page23
   alias HologramFeatureTests.Middleware.Page3
   alias HologramFeatureTests.Middleware.Page5
   alias HologramFeatureTests.Middleware.Page6
   alias HologramFeatureTests.Middleware.Page7
   alias HologramFeatureTests.Middleware.Page8
   alias HologramFeatureTests.Middleware.Page9
+  alias HologramFeatureTestsWeb.Endpoint
+
+  # Counts the page requests that were answered. A new document starts with no counts.
+  @page_fetches_script "return globalThis.__pageFetches?.answered ?? null;"
+
+  # Asserts that the middleware and init/3 of page 23 got a GET request for its URL.
+  defp assert_clashing_page_request(session) do
+    path = "/middleware/22/stats"
+
+    assert_request(session, {:get, path, "", "#{Endpoint.url()}#{path}"})
+  end
+
+  # Asserts that the middleware and init/3 of page 20 got a GET request for its URL.
+  defp assert_page_request(session, raw_query) do
+    path = "/middleware/20/1"
+
+    assert_request(session, {:get, path, raw_query, "#{Endpoint.url()}#{path}?#{raw_query}"})
+  end
+
+  defp assert_request(session, expected_request) do
+    request = inspect(expected_request)
+
+    session
+    |> assert_text(css("#middleware_request"), request)
+    |> assert_text(css("#init_request"), request)
+  end
 
   describe "page middleware" do
     feature "enriches the server struct before rendering", %{session: session} do
@@ -238,6 +267,85 @@ defmodule HologramFeatureTests.MiddlewareTest do
       |> click(link("Rendered link"))
       |> assert_page(Page15, a: 4, b: "link_stash")
       |> assert_text(css("#result"), inspect(%{a: 4, b: "link_stash"}))
+    end
+  end
+
+  describe "page URL in page middleware and init/3" do
+    feature "on a full page load", %{session: session} do
+      session
+      |> visit(Page20, a: 1, b: "my value")
+      |> assert_page_request("b=my%20value")
+    end
+
+    feature "after a link click", %{session: session} do
+      session
+      |> visit(Page19)
+      |> click(link("Page link"))
+      |> assert_page(Page20, a: 1, b: "my value")
+      |> assert_page_request("b=my%20value")
+    end
+
+    feature "after put_page", %{session: session} do
+      session
+      |> visit(Page19)
+      |> click(css("#put_page"))
+      |> assert_page(Page20, a: 1, b: "my value")
+      |> assert_page_request("b=my%20value")
+    end
+
+    # Visit by explicit path: a redirect mounts a different page, so the page-module
+    # form of visit would wait for this page to mount (it never does) until it times out.
+    feature "after a redirect on a full page load", %{session: session} do
+      session
+      |> visit("/middleware/21")
+      |> assert_page(Page20, a: 1, b: "my value")
+      |> assert_page_request("b=my+value&c=undeclared")
+    end
+
+    feature "after a redirect on navigation", %{session: session} do
+      session
+      |> visit(Page19)
+      |> click(link("Redirecting link"))
+      |> assert_page(Page20, a: 1, b: "my value")
+      |> assert_page_request("b=my+value&c=undeclared")
+    end
+  end
+
+  # The link names page 22, with the param value that makes its address the one of page 23.
+  describe "link to an address that belongs to another page" do
+    # element.click() fires click with no pointerdown before it, so nothing is prefetched.
+    feature "opens the page a reload opens", %{session: session} do
+      session
+      |> visit(Page19)
+      |> count_page_fetches()
+      |> execute_script("""
+      Array.from(document.querySelectorAll("a"))
+        .find((link) => link.textContent === "Clashing link")
+        .click();
+      """)
+      |> assert_page(Page23)
+      |> assert_clashing_page_request()
+      |> assert_script_result(@page_fetches_script, 1)
+      |> mark_document()
+      |> reload()
+      |> wait_for_unmarked_document()
+      |> assert_page(Page23)
+      |> assert_clashing_page_request()
+    end
+
+    # The press prefetches the page, and the click waits until the prefetch has finished.
+    feature "opens the page a reload opens when it was prefetched", %{session: session} do
+      session
+      |> visit(Page19)
+      |> count_page_fetches()
+      |> hover(link("Clashing link"))
+      |> button_down(:left)
+      |> await_script_result(@page_fetches_script, 1)
+      |> assert_text("Middleware / Page 19")
+      |> button_up(:left)
+      |> assert_page(Page23)
+      |> assert_clashing_page_request()
+      |> assert_script_result(@page_fetches_script, 1)
     end
   end
 

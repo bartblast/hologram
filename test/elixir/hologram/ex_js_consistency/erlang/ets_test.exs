@@ -4455,6 +4455,23 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
       end
     end
 
+    # The key is out of the range, but only past the wildcard that is the tail of a list in one end.
+    test "a range with a wildcard as a list tail in one end in an ordered set" do
+      lowest = {[0], 1}
+      highest = {[2], 1}
+
+      # The last key is the stored one.
+      for keys <- [
+            [{[1.0 | :_], 3}, highest, {[1 | :_], 1}],
+            [{[1.0 | :_], 1}, lowest, {[1 | :_], 3}]
+          ] do
+        table = new_table_with(:ordered_set, [{List.last(keys), :a}])
+        spec = for key <- keys, do: {{key, :_}, [], [:"$_"]}
+
+        assert :ets.select(table, spec) === []
+      end
+    end
+
     # Its number wraps to a negative one, so it isn't a variable, but the BEAM scans the table for it.
     test "an atom like a variable as a head turns the range off" do
       object = {{1.0, 1}, :a}

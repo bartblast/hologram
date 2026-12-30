@@ -1807,4 +1807,164 @@ describe("OldDatabases", () => {
       assert.deepStrictEqual(await queuedIds(), ["b4"]);
     });
   });
+
+  // The browser moved to another session, as when two tabs that load at once each start one.
+  describe("drain(), a 403 of the CSRF check", () => {
+    const FORBIDDEN = {httpStatus: 403, refusal: "failed", status: "failed"};
+    const RELOADING = {httpStatus: 403, refusal: "reloading", status: "failed"};
+    const RESEND = {httpStatus: 403, refusal: "resend", status: "failed"};
+    const SPARE = {id: "r-spare", token: "statement-spare"};
+
+    // What each send carried: the batch's id, its number, the id of its pair and whether it may
+    // recover.
+    const sends = () =>
+      sendStub.args.map(([batch, {replica}, {mayRecover}]) => [
+        batch.id,
+        batch.seq,
+        replica.id,
+        mayRecover,
+      ]);
+
+    // Answers the sends in order, and confirms the ones after them.
+    const answerInOrder = (...answers) =>
+      sendStub.callsFake(async () => answers.shift() ?? confirmed());
+
+    beforeEach(async () => {
+      Replica.keepFresh(SPARE);
+
+      await holdOpen();
+    });
+
+    it("sends the batch again under its own pair, and keeps the spare one", async () => {
+      await seed(OLD_NAME, [record("b4", 4)]);
+      answerInOrder(RESEND);
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [
+        ["b4", 4, "r-old", true],
+        ["b4", 4, "r-old", false],
+      ]);
+
+      assert.deepStrictEqual(await queuedIds(), []);
+      assert.deepStrictEqual(Replica.takeSpare(), SPARE);
+      sinon.assert.notCalled(delayStub);
+    });
+
+    it("sends the batch again under the spare pair with the same number", async () => {
+      await seed(OLD_NAME, [record("b4", 4), record("b5", 5)], {});
+      answerInOrder(RESEND);
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [
+        ["b4", 1, "r-spare", true],
+        ["b4", 1, "r-spare", false],
+        ["b5", 2, "r-spare", true],
+      ]);
+
+      assert.deepStrictEqual(await queuedIds(), []);
+      sinon.assert.notCalled(delayStub);
+    });
+
+    it("recovers under the spare pair when it didn't under the batch's own", async () => {
+      await seed(OLD_NAME, [record("b4", 4)]);
+      answerInOrder(FORBIDDEN, RESEND);
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [
+        ["b4", 4, "r-old", true],
+        ["b4", 1, "r-spare", true],
+        ["b4", 1, "r-spare", false],
+      ]);
+
+      assert.deepStrictEqual(await queuedIds(), []);
+    });
+
+    it("sends the batch under the spare pair when its own is refused after the recovery", async () => {
+      await seed(OLD_NAME, [record("b4", 4)]);
+      answerInOrder(RESEND, FORBIDDEN);
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [
+        ["b4", 4, "r-old", true],
+        ["b4", 4, "r-old", false],
+        ["b4", 1, "r-spare", false],
+      ]);
+
+      assert.deepStrictEqual(await queuedIds(), []);
+    });
+
+    it("recovers once for a batch, then waits out the backoff", async () => {
+      await seed(OLD_NAME, [record("b4", 4)]);
+
+      sendStub.callsFake(async (_batch, _origin, {mayRecover}) =>
+        mayRecover ? RESEND : FORBIDDEN,
+      );
+
+      await OldDatabases.drain();
+
+      assert.deepStrictEqual(sends(), [
+        ["b4", 4, "r-old", true],
+        ["b4", 4, "r-old", false],
+        ["b4", 1, "r-spare", false],
+      ]);
+
+      assert.deepStrictEqual(await queuedIds(), ["b4"]);
+      sinon.assert.calledOnceWithExactly(delayStub, 1);
+    });
+
+    [
+      ["its own pair", {"replica:u1": OLD_PAIR}],
+      ["the spare pair", {}],
+    ].forEach(([what, meta]) => {
+      // The batch would be written in the new user's name.
+      it(`ends the run when the user changed during the recovery under ${what}`, async () => {
+        await seed(OLD_NAME, [record("b4", 4)], meta);
+        await seedOther();
+
+        sendStub.callsFake(async () => {
+          LocalDatabase.actorKey = "u2";
+
+          return RESEND;
+        });
+
+        await OldDatabases.drain();
+
+        sinon.assert.calledOnce(sendStub);
+        sinon.assert.notCalled(delayStub);
+        assert.deepStrictEqual(await queuedIds(), ["b4"]);
+      });
+
+      it(`ends the run with no retry when the page reloads over a send under ${what}`, async () => {
+        await seed(OLD_NAME, [record("b4", 4)], meta);
+        await seedOther();
+        sendStub.resolves(RELOADING);
+
+        await OldDatabases.drain();
+
+        sinon.assert.calledOnce(sendStub);
+        sinon.assert.notCalled(delayStub);
+        assert.deepStrictEqual(await queuedIds(), ["b4"]);
+      });
+    });
+
+    it("ends the run when the tab may no longer send after the recovery", async () => {
+      await seed(OLD_NAME, [record("b4", 4)]);
+
+      sendStub.callsFake(async () => {
+        SyncStream.stopReason = "protocol_version";
+
+        return RESEND;
+      });
+
+      await OldDatabases.drain();
+
+      sinon.assert.calledOnce(sendStub);
+      assert.deepStrictEqual(Replica.takeSpare(), SPARE);
+      assert.deepStrictEqual(await queuedIds(), ["b4"]);
+    });
+  });
 });

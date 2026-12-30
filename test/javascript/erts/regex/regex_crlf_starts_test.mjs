@@ -8,11 +8,17 @@ import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 defineRuntimeGlobals();
 
 // The parser calls putCrlfStarts(), which puts the start option in front.
-const skips = (source, opts = {}) => {
+const hasOption = (option, source, opts) => {
   const {items = []} = RegexParser.parse(source, {newline: "crlf", ...opts});
 
-  return items.some(({name}) => name === "skipsStartInsideCrlf");
+  return items.some(({name}) => name === option);
 };
+
+const skips = (source, opts = {}) =>
+  hasOption("skipsStartInsideCrlf", source, opts);
+
+const skipsAfterSkip = (source, opts = {}) =>
+  hasOption("skipsLfAfterSkip", source, opts);
 
 // The trees are built by hand from the ones of the classes in them
 const operation = (operator, ...operands) => ({
@@ -482,6 +488,40 @@ describe("RegexCrlfStarts", () => {
     it("doesn't look at what a match can start with without start optimizations", () => {
       assert.isTrue(skips("(*NO_START_OPT)[\\t-\\f]b"));
       assert.isTrue(skips("[\\t-\\f]b", {no_start_optimize: true}));
+    });
+
+    it("puts another option for a (*SKIP) when a match can start with LF but not with CR", () => {
+      for (const newline of ["any", "anycrlf", "crlf"]) {
+        assert.isTrue(skipsAfterSkip("[\\t-\\f](*SKIP)b", {newline}));
+      }
+
+      assert.isTrue(skipsAfterSkip("[\\t-\\f](*SKIP:x)b"));
+      assert.isTrue(skipsAfterSkip("[\\t-\\f](?:a|(*SKIP)b)"));
+      assert.isFalse(skips("[\\t-\\f](*SKIP)b"));
+    });
+
+    it("puts no other option without a (*SKIP), with an explicit newline or without a CR LF newline", () => {
+      assert.isFalse(skipsAfterSkip("[\\t-\\f]b"));
+      assert.isFalse(skipsAfterSkip("[\\t-\\f](*PRUNE)b"));
+      assert.isFalse(skipsAfterSkip("[\\t-\\f](*SKIP)\\n"));
+      assert.isFalse(skipsAfterSkip("\\n(*SKIP)b"));
+
+      for (const newline of ["cr", "lf", "nul"]) {
+        assert.isFalse(skipsAfterSkip("[\\t-\\f](*SKIP)b", {newline}));
+      }
+    });
+
+    it("puts only the first option when a match can't start inside a CRLF pair at all", () => {
+      const cases = [
+        ["[^a](*SKIP)b", {}],
+        ["[\\t-\\f](*SKIP)b", {no_start_optimize: true}],
+        ["^[\\t-\\f](*SKIP)b", {}],
+      ];
+
+      for (const [source, opts] of cases) {
+        assert.isTrue(skips(source, opts), source);
+        assert.isFalse(skipsAfterSkip(source, opts), source);
+      }
     });
   });
 });

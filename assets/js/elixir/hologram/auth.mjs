@@ -1403,16 +1403,6 @@ function statedOperand(value, stated) {
   return value;
 }
 
-// A float this large is a whole number, which a write spells as bare digits, and the server can read
-// those back as the float next to it. An integer past 2^53 is a BigInt here, and travels exactly.
-function isBigWholeFloat(value) {
-  return Array.isArray(value)
-    ? value.some(isBigWholeFloat)
-    : typeof value === "number" &&
-        Number.isInteger(value) &&
-        !Number.isSafeInteger(value);
-}
-
 // Whether a triple holds by the call alone: it compares names the call states with each other or
 // with a value written in the rule. Anything else reads what only the server knows for certain.
 function statedTripleHolds(entityType, [name, operator, value], stated) {
@@ -1420,10 +1410,6 @@ function statedTripleHolds(entityType, [name, operator, value], stated) {
   const operand = statedOperand(value, stated);
 
   if (subject === UNKNOWN || operand === UNKNOWN) {
-    return UNKNOWN;
-  }
-
-  if (isBigWholeFloat(subject) || isBigWholeFloat(operand)) {
     return UNKNOWN;
   }
 

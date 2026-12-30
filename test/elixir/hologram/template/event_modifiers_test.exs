@@ -247,6 +247,12 @@ defmodule Hologram.Template.EventModifiersTest do
                    "an event binding may include at most one stop_propagation modifier",
                    fn -> parse("$click", ["stop_propagation", "stop_propagation"]) end
     end
+
+    test "raises on the click_outside event" do
+      assert_raise TemplateSyntaxError,
+                   "the stop_propagation modifier isn't valid on $click_outside: it listens on the document before the click reaches any element, so it would keep the click from the whole page",
+                   fn -> parse("$click_outside", ["stop_propagation"]) end
+    end
   end
 
   describe "parse/2 throttle modifier" do
@@ -361,6 +367,14 @@ defmodule Hologram.Template.EventModifiersTest do
   end
 
   describe "parse/2 modifier combinations" do
+    test "the other universal modifiers are valid on the click_outside event" do
+      assert parse("$click_outside", ["debounce(300)", "once", "prevent_default"]) ==
+               %{debounce: 300, once: true, prevent_default: true}
+
+      assert parse("$click_outside", ["allow_default", "throttle(100)"]) ==
+               %{allow_default: true, throttle: 100}
+    end
+
     test "allow_default composes with another modifier" do
       assert parse("$key_down", ["allow_default", "enter"]) ==
                %{allow_default: true, key: [["enter"]]}

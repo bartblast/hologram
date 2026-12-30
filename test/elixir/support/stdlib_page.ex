@@ -40,8 +40,8 @@ defmodule Hologram.Test.StdlibPage do
 
   ## Options
 
-    * `:own_process` - whether `runCase` runs each case of a Common Test suite in a process of its own
-      (default: false)
+    * `:own_process` - whether `runCase` runs each case of a Common Test suite, and each of the case
+      callbacks around it, in a process of its own (default: false)
   """
   @spec build!(StdlibSuite.t(), Path.t(), keyword) :: String.t()
   def build!(suite, static_dir, opts \\ []) do

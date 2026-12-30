@@ -58,7 +58,7 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
           {"counts the reductions a process uses, which the client doesn't do yet (#2311)",
            [:bump_reductions]},
           {"blocks all but one of the BEAM's schedulers with system_flag/2, which the " <>
-             "client doesn't have yet (#3199)", [:low_prio]},
+             "client can\'t do yet (#3199)", [:low_prio]},
           {"traces processes, which the client can't do yet (#2329)", [:yield2]},
           {"asks for system info that the client doesn't have yet (#3199)",
            [:processes_iter, :processes_this_tab, :system_task_failed_enqueue, :yield]},

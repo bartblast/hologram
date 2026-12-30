@@ -630,7 +630,9 @@ defmodule Hologram.Test.StdlibRunnerTest do
              ]
     end
 
-    test "runs each case of an OTP suite in a process of its own", %{tmp_dir: tmp_dir} do
+    test "runs each case of an OTP suite and its callbacks in processes of their own", %{
+      tmp_dir: tmp_dir
+    } do
       statuses =
         @fixtures_dir
         |> Path.join("stdlib/own_process_SUITE.erl")
@@ -650,8 +652,12 @@ defmodule Hologram.Test.StdlibRunnerTest do
                leaves_process_and_message: :passed,
                finds_no_process_or_message: :passed,
                gets_process_status: :passed,
-               sets_schedulers_online: :passed,
+               sets_backtrace_depth: :passed,
+               finds_default_backtrace_depth: :passed,
                gets_no_allocator_info: :passed,
+               gets_no_blocks_size: :passed,
+               gets_no_memory: :passed,
+               doesnt_force_ets_traps: :passed,
                gets_time_zone: :passed
              ]
     end
