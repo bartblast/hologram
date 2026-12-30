@@ -17,8 +17,6 @@ import Type from "../type.mjs";
 // compiled from bytecode, except these, which OTP writes in Erlang:
 // - sort/1: the browser's array sort is faster than the compiled version
 // - foldr/3: see the TODO above it
-// - keysort/2: it calls no callbacks, so it works as a port too
-// TODO: in #2602, compile keysort/2 instead of using its port.
 
 const Erlang_Lists = {
   // TODO: in #2996, compile foldr/3 instead of using this port, once waiting code doesn't run on the JS stack. OTP's
@@ -194,57 +192,6 @@ const Erlang_Lists = {
   },
   // End keysearch/3
   // Deps: [:lists.keyfind/3]
-
-  // Start keysort/2
-  "keysort/2": (index, tuples) => {
-    if (!Type.isInteger(index) || Type.integerToBigInt(index) <= 0n) {
-      Interpreter.raiseFunctionClauseError("lists", "keysort", 2, [
-        index,
-        tuples,
-      ]);
-    }
-
-    if (!Type.isList(tuples)) {
-      Interpreter.raiseCaseClauseError(tuples);
-    }
-
-    const data = Type.listToArray(tuples);
-
-    if (Type.isImproperList(tuples)) {
-      if (data.length === 2) {
-        Interpreter.raiseCaseClauseError(tuples);
-      } else if (data.every((item) => Type.isTuple(item))) {
-        // The server's keysplit frame args carry the sort's in-progress
-        // state, which the client doesn't mirror, so the frame carries the
-        // bare arity.
-        Interpreter.raiseFunctionClauseError("lists", "keysplit_1", 8);
-      } else {
-        // The server fails reading the sort key from the first non-tuple
-        // element, so its badarg reports :erlang.element/2.
-        const badItem = data.find((item) => !Type.isTuple(item));
-
-        Interpreter.raiseBifError("badarg", "erlang", "element", [
-          index,
-          badItem,
-        ]);
-      }
-    }
-
-    if (data.length < 2) {
-      return tuples;
-    }
-
-    const sorted = data.toSorted((tuple1, tuple2) =>
-      Interpreter.compareTerms(
-        Erlang["element/2"](index, tuple1),
-        Erlang["element/2"](index, tuple2),
-      ),
-    );
-
-    return Type.list(sorted);
-  },
-  // End keysort/2
-  // Deps: [:erlang.element/2]
 
   // Start member/2
   "member/2": (elem, list) => {

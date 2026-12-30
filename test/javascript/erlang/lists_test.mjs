@@ -11,7 +11,6 @@ import {
   clauseFunFixture,
   waitingFunFixture,
   buildArgumentErrorMsg,
-  buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMultiArgumentErrorMsg,
   callsInOrder,
@@ -26,7 +25,6 @@ import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-const atomA = Type.atom("a");
 const atomAbc = Type.atom("abc");
 const atomX = Type.atom("x");
 
@@ -69,9 +67,6 @@ function errorFrame(module, functionName, args, errorInfo = null) {
 }
 
 const funArity1 = syncFunFixture(["x"], (context) => context.vars.x);
-
-const ertsErrorInfo = () =>
-  Type.map([[Type.atom("module"), Type.atom("erl_erts_errors")]]);
 
 const stdlibErrorInfo = () =>
   Type.map([[Type.atom("module"), Type.atom("erl_stdlib_errors")]]);
@@ -939,247 +934,6 @@ describe("Erlang_Lists", () => {
           "keysearch",
           Type.list([atomAbc, Type.atom("xyz"), emptyList]),
           stdlibErrorInfo(),
-        ),
-      ]);
-    });
-  });
-
-  describe("keysort/2", () => {
-    const keysort = Erlang_Lists["keysort/2"];
-
-    it("returns the empty list if the input is the empty list", () => {
-      const result = keysort(Type.integer(3), emptyList);
-
-      assert.deepStrictEqual(result, emptyList);
-    });
-
-    it("returns the unchanged one-element list", () => {
-      const input = Type.list([Type.tuple([Type.atom("a"), Type.integer(2)])]);
-      const result = keysort(Type.integer(1), input);
-
-      assert.deepStrictEqual(result, input);
-    });
-
-    it("returns the unchanged one-element list even if the index is out of range of the tuple", () => {
-      const input = Type.list([Type.tuple([Type.atom("a")])]);
-      const result = keysort(Type.integer(3), input);
-
-      assert.deepStrictEqual(result, input);
-    });
-
-    it("returns the unchanged one-element list even if the element is not a tuple", () => {
-      const input = Type.list([Type.atom("a")]);
-      const result = keysort(Type.integer(3), input);
-
-      assert.deepStrictEqual(result, input);
-    });
-
-    it("sorts the list by the first element of each tuple", () => {
-      const tuple1 = Type.tuple([Type.atom("b"), Type.integer(1)]);
-      const tuple2 = Type.tuple([Type.atom("a"), Type.integer(2)]);
-      const result = keysort(Type.integer(1), Type.list([tuple1, tuple2]));
-      const expected = Type.list([tuple2, tuple1]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("sorts the list by the middle element of each tuple", () => {
-      const tuple1 = Type.tuple([
-        Type.atom("a"),
-        Type.integer(2),
-        Type.atom("c"),
-      ]);
-
-      const tuple2 = Type.tuple([
-        Type.atom("b"),
-        Type.integer(1),
-        Type.atom("d"),
-      ]);
-
-      const result = keysort(Type.integer(2), Type.list([tuple1, tuple2]));
-      const expected = Type.list([tuple2, tuple1]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("sorts the list by the last element of each tuple", () => {
-      const tuple1 = Type.tuple([Type.atom("a"), Type.integer(2)]);
-      const tuple2 = Type.tuple([Type.atom("b"), Type.integer(1)]);
-      const result = keysort(Type.integer(2), Type.list([tuple1, tuple2]));
-      const expected = Type.list([tuple2, tuple1]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("is stable (preserves order of elements)", () => {
-      const tuple1 = Type.tuple([Type.integer(1), Type.atom("a")]);
-      const tuple2 = Type.tuple([Type.integer(1), Type.atom("b")]);
-      const tuple3 = Type.tuple([Type.integer(1), Type.atom("c")]);
-      const tuple4 = Type.tuple([Type.integer(1), Type.atom("d")]);
-      const tuple5 = Type.tuple([Type.integer(2), Type.atom("e")]);
-      const tuple6 = Type.tuple([Type.integer(3), Type.atom("f")]);
-      const tuple7 = Type.tuple([Type.integer(3), Type.atom("g")]);
-      const tuple8 = Type.tuple([Type.integer(4), Type.atom("h")]);
-
-      const tuples = Type.list([
-        tuple8,
-        tuple1,
-        tuple2,
-        tuple6,
-        tuple7,
-        tuple3,
-        tuple4,
-        tuple5,
-      ]);
-
-      const result = keysort(Type.integer(1), tuples);
-
-      const expected = Type.list([
-        tuple1,
-        tuple2,
-        tuple3,
-        tuple4,
-        tuple5,
-        tuple6,
-        tuple7,
-        tuple8,
-      ]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("raises FunctionClauseError if the first argument is not an integer", () => {
-      assertBoxedError(
-        () => keysort(Type.float(1.0), emptyList),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg(":lists.keysort/2", [
-          Type.float(1.0),
-          emptyList,
-        ]),
-      );
-    });
-
-    it("raises FunctionClauseError if the first argument is zero integer", () => {
-      assertBoxedError(
-        () => keysort(Type.integer(0), emptyList),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg(":lists.keysort/2", [
-          Type.integer(0),
-          emptyList,
-        ]),
-      );
-    });
-
-    it("raises FunctionClauseError if the first argument is a negative integer", () => {
-      assertBoxedError(
-        () => keysort(Type.integer(-1), emptyList),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg(":lists.keysort/2", [
-          Type.integer(-1),
-          emptyList,
-        ]),
-      );
-    });
-
-    it("raises CaseClauseError if the second argument is not a list", () => {
-      assertBoxedError(
-        () => keysort(Type.integer(1), Type.atom("a")),
-        "CaseClauseError",
-        buildCaseClauseErrorMsg(Type.atom("a")),
-      );
-    });
-
-    it("raises CaseClauseError if the second argument is a two-element improper list", () => {
-      assertBoxedError(
-        () =>
-          keysort(
-            Type.integer(1),
-            Type.improperList([Type.integer(1), Type.integer(2)]),
-          ),
-        "CaseClauseError",
-        buildCaseClauseErrorMsg(
-          Type.improperList([Type.integer(1), Type.integer(2)]),
-        ),
-      );
-    });
-
-    // Client-side error message is intentionally simplified.
-    it("raises FunctionClauseError if the second argument is a larger improper list of tuples", () => {
-      const index = Type.integer(1);
-
-      const input = Type.improperList([
-        Type.tuple([Type.atom("a")]),
-        Type.tuple([Type.atom("b")]),
-        Type.tuple([Type.atom("c")]),
-      ]);
-
-      assertBoxedError(
-        () => keysort(index, input),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg(":lists.keysplit_1/8"),
-      );
-    });
-
-    it("raises ArgumentError if the second argument is a larger improper list of non tuples", () => {
-      assertBoxedError(
-        () => keysort(Type.integer(1), improperList),
-        "ArgumentError",
-        buildArgumentErrorMsg(2, "not a tuple"),
-      );
-    });
-
-    it("raises ArgumentError if an element of the list is not a tuple", () => {
-      const input = Type.list([Type.tuple([Type.atom("a")]), Type.atom("b")]);
-
-      assertBoxedError(
-        () => keysort(Type.integer(1), input),
-        "ArgumentError",
-        buildArgumentErrorMsg(2, "not a tuple"),
-      );
-    });
-
-    it("raises ArgumentError if the index is out of range for any tuple in the list", () => {
-      const input = Type.list([Type.tuple([Type.atom("a")]), Type.tuple()]);
-
-      assertBoxedError(
-        () => keysort(Type.integer(1), input),
-        "ArgumentError",
-        buildArgumentErrorMsg(1, "out of range"),
-      );
-    });
-
-    it("error frame carries args", () => {
-      let caught;
-
-      try {
-        keysort(atomAbc, emptyList);
-      } catch (e) {
-        caught = e;
-      }
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        errorFrame("lists", "keysort", Type.list([atomAbc, emptyList])),
-      ]);
-    });
-
-    it("error frame carries args and error_info for a non-tuple element", () => {
-      let caught;
-
-      try {
-        keysort(
-          integer1,
-          Type.improperList([Type.tuple([atomA]), atomX, integer3]),
-        );
-      } catch (e) {
-        caught = e;
-      }
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        errorFrame(
-          "erlang",
-          "element",
-          Type.list([integer1, atomX]),
-          ertsErrorInfo(),
         ),
       ]);
     });

@@ -862,7 +862,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysearch, 3}, {:lists, :keyfind, 3}},
-    {{:lists, :keysort, 2}, {:erlang, :element, 2}},
     {{:logger, :_format_gen_server_terminate, 1}, {:logger, :_format_gen_server_reason, 1}},
     {{:logger, :_format_message, 2}, {:io_lib, :format, 2}},
     {{:logger, :_format_message, 2}, {:logger, :_format_gen_server_terminate, 1}},

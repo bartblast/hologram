@@ -4172,7 +4172,9 @@ const Erlang = {
   // Deps: []
 
   // Private in OTP. The functions that turn a text into an integer call it when erts_internal returns
-  // big. The OTP code combines the digits with a recursion too deep for the JS stack.
+  // big. The erts_internal port parses every integer that fits the size limit and returns big only
+  // past it, so the OTP code could only return system_limit too. Compiling it would add about 2 KB
+  // gzipped to every page that turns a text into an integer.
   // Start big_binary_to_int/2
   "big_binary_to_int/2": (binary, base) => {
     const result = Erlang_Erts_Internal["binary_to_integer/2"](binary, base);
