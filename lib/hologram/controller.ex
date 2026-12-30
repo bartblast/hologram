@@ -1184,6 +1184,10 @@ defmodule Hologram.Controller do
   that its replica id is one the session presenting it was given, applies the batch on behalf of
   the session, and answers with what became of it as JSON.
 
+  A batch the CSRF check refuses is answered as a refused command is: a tab whose browser moved to
+  another session of the same user gets that session's token, and one whose browser moved to another
+  user is told the user changed. No other refusal carries either.
+
   ## Parameters
 
     * `initial_conn` - The Plug.Conn struct representing the HTTP request, its body not read yet
@@ -1202,12 +1206,13 @@ defmodule Hologram.Controller do
 
     maybe_await_model()
 
+    initialized_conn = PlugConnUtils.init_conn(conn_after_read)
+
     # Every reply names the identity, since a tab that only saves learns of a change here (a save
     # never changes it). Named after Session.init/1, which mints a session for a browser that lost
     # its own.
     conn =
-      conn_after_read
-      |> PlugConnUtils.init_conn()
+      initialized_conn
       |> Session.init()
       |> put_identity_tag_header()
 
@@ -1217,7 +1222,7 @@ defmodule Hologram.Controller do
         DevNotice.refuse(conn)
 
       not validate_csrf_token(conn) ->
-        forbid(conn, "CSRF token validation failed")
+        refuse_csrf(conn, Session.get_session_id(initialized_conn) != nil)
 
       outcome == :error ->
         send_write_body_error(conn, body_or_reason)
