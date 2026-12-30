@@ -661,6 +661,111 @@ defmodule Hologram.LiveReloadTest do
     end
   end
 
+  describe "replaced_bundle?/2" do
+    setup :set_mox_global
+
+    setup do
+      setup_asset_path_registry(AssetPathRegistryStub)
+      setup_chunk_registry(ChunkRegistryStub)
+      setup_page_digest_registry(PageDigestRegistryStub)
+
+      AssetPathRegistry.register("hologram/data-model.js", "/hologram/data-model-AAAAAAAA.js")
+      AssetPathRegistry.register("hologram/runtime.js", "/hologram/runtime-AAAAAAAA.js")
+      ETS.put(PageDigestRegistryStub.ets_table_name(), __MODULE__, "AAAAAAAA")
+
+      :ok
+    end
+
+    test "chunk the registry doesn't name" do
+      assert LiveReload.replaced_bundle?("chunk-ZZZZZZZZ.js", 0)
+    end
+
+    test "chunk the registry names" do
+      refute LiveReload.replaced_bundle?("chunk-BBBBBBBB.js", 0)
+    end
+
+    # A pass that builds no bundle deletes the chunks and pages gone before the registries reload.
+    test "chunk the registry lets go of during the wait" do
+      task = Task.async(fn -> LiveReload.replaced_bundle?("chunk-BBBBBBBB.js", 5_000) end)
+
+      refute Task.yield(task, 100)
+      ETS.delete(ChunkRegistryStub.ets_table_name(), {:type, Date})
+
+      assert Task.await(task)
+    end
+
+    test "data model the registry doesn't name" do
+      assert LiveReload.replaced_bundle?("data-model-ZZZZZZZZ.js", 0)
+    end
+
+    test "data model the registry still names after the wait" do
+      refute LiveReload.replaced_bundle?("data-model-AAAAAAAA.js", 0)
+    end
+
+    test "data model of a build that has none any more" do
+      ETS.delete(AssetPathRegistryStub.ets_table_name(), "hologram/data-model.js")
+
+      assert LiveReload.replaced_bundle?("data-model-AAAAAAAA.js", 0)
+    end
+
+    test "page with another digest" do
+      assert LiveReload.replaced_bundle?("page-Hologram.LiveReloadTest-ZZZZZZZZ.js", 0)
+    end
+
+    test "page with the digest the registry names" do
+      refute LiveReload.replaced_bundle?("page-Hologram.LiveReloadTest-AAAAAAAA.js", 0)
+    end
+
+    test "page the registry doesn't know" do
+      assert LiveReload.replaced_bundle?("page-Hologram.LiveReload-ZZZZZZZZ.js", 0)
+    end
+
+    test "page the registry lets go of during the wait" do
+      file_name = "page-Hologram.LiveReloadTest-AAAAAAAA.js"
+      task = Task.async(fn -> LiveReload.replaced_bundle?(file_name, 5_000) end)
+
+      refute Task.yield(task, 100)
+      ETS.delete(PageDigestRegistryStub.ets_table_name(), __MODULE__)
+
+      assert Task.await(task)
+    end
+
+    test "page whose module name is no existing atom" do
+      module_name = "Unknown#{System.unique_integer([:positive])}"
+
+      refute LiveReload.replaced_bundle?("page-#{module_name}-ZZZZZZZZ.js", 0)
+
+      assert_raise ArgumentError, fn -> String.to_existing_atom("Elixir." <> module_name) end
+    end
+
+    test "runtime the registry doesn't name" do
+      assert LiveReload.replaced_bundle?("runtime-ZZZZZZZZ.js", 0)
+    end
+
+    test "runtime the registry still names after the wait" do
+      refute LiveReload.replaced_bundle?("runtime-AAAAAAAA.js", 0)
+    end
+
+    test "runtime the registry lets go of during the wait" do
+      task = Task.async(fn -> LiveReload.replaced_bundle?("runtime-AAAAAAAA.js", 5_000) end)
+
+      refute Task.yield(task, 100)
+      AssetPathRegistry.register("hologram/runtime.js", "/hologram/runtime-BBBBBBBB.js")
+
+      assert Task.await(task)
+    end
+
+    test "source map" do
+      refute LiveReload.replaced_bundle?("runtime-ZZZZZZZZ.js.map", 0)
+    end
+
+    test "other file names" do
+      refute LiveReload.replaced_bundle?("other-ZZZZZZZZ.js", 0)
+      refute LiveReload.replaced_bundle?("runtime.js", 0)
+      refute LiveReload.replaced_bundle?("runtime-ZZZZZZZZ.js\n", 0)
+    end
+  end
+
   describe "replay_asset_change/2" do
     test "does nothing when live reload is not running" do
       wait_for_process_cleanup(LiveReload)

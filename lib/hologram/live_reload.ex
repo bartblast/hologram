@@ -59,6 +59,14 @@ defmodule Hologram.LiveReload do
   # files users upload, as in Phoenix's default live reload patterns.
   @ignored_static_subdirs ~w(hologram uploads)
 
+  # The names of the bundles' files, by kind: a bundle's hash is the 8 chars of esbuild's content hash.
+  @bundle_file_name_regex ~r"\A(?:(runtime|data-model|chunk)|page-(.+))-([A-Z2-7]{8})\.js\z"
+
+  # How long a request for a deleted bundle waits for the registries to let go of it, and how often it
+  # looks, in milliseconds.
+  @replaced_bundle_timeout 5_000
+  @replaced_bundle_poll_interval 50
+
   @doc """
   Starts live reload process, registered under its module name.
 
@@ -743,6 +751,38 @@ defmodule Hologram.LiveReload do
   end
 
   @doc """
+  Returns true if the given file name, that of a file missing from the bundles dir, is a bundle's a
+  live reload replaced: a page, chunk, runtime or data model bundle's which the registries don't name.
+  Returns false for one they name, since a document rendered now would ask for it again, and for any
+  other file name, a source map's included.
+
+  A live reload can delete a bundle before the registries learn that it is gone, so while they name the
+  file, it is waited for, up to the given timeout in milliseconds. It runs out when they aren't told, as
+  when the pass fails in between, or when a compile outside the dev server deleted the bundle.
+  """
+  @spec replaced_bundle?(String.t(), non_neg_integer) :: boolean
+  def replaced_bundle?(file_name, timeout \\ @replaced_bundle_timeout) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    case Regex.run(@bundle_file_name_regex, file_name, capture: :all_but_first) do
+      ["chunk", "", digest] ->
+        await_unnamed_bundle(fn -> ChunkRegistry.chunk?(digest) end, deadline)
+
+      ["", module_name, digest] ->
+        replaced_page_bundle?(module_name, digest, deadline)
+
+      [kind, "", _digest] ->
+        static_path = "hologram/#{kind}.js"
+        entry = {:ok, "/hologram/#{file_name}"}
+
+        await_unnamed_bundle(fn -> PathRegistry.lookup(static_path) == entry end, deadline)
+
+      nil ->
+        false
+    end
+  end
+
+  @doc """
   Sends the given process the change to the app's assets or to the bundles every tab may hold that the
   tab with the given instance id missed since its document rendered, as the message the change was
   broadcast as: `{:reload, :all}` when an asset other than CSS changed or the runtime, the data model
@@ -832,6 +872,23 @@ defmodule Hologram.LiveReload do
     Mix.Project.in_project(app, app_path, fn _module ->
       Mix.Project.config()[:elixirc_paths]
     end)
+  end
+
+  # Returns true once the given function, which tells whether a registry names the bundle, returns
+  # false, or false when it still returns true at the deadline. Polled, since the registries tell no one
+  # when they reload.
+  defp await_unnamed_bundle(named?, deadline) do
+    cond do
+      not named?.() ->
+        true
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        false
+
+      true ->
+        Process.sleep(@replaced_bundle_poll_interval)
+        await_unnamed_bundle(named?, deadline)
+    end
   end
 
   # The tabs' SSE streams forward it, and each tab reloads when its page is among the pages, or
@@ -1004,6 +1061,26 @@ defmodule Hologram.LiveReload do
     PageDigestRegistry.reload()
     PageTypes.reload()
     QueryCache.reload()
+  end
+
+  # The name comes from a request, so it makes no new atom.
+  defp existing_module(module_name) do
+    {:ok, String.to_existing_atom("Elixir." <> module_name)}
+  rescue
+    ArgumentError -> :error
+  end
+
+  # A module name that is no atom yet is no page's. A page the registry doesn't know, such as one that
+  # was removed, has no bundle any more.
+  defp replaced_page_bundle?(module_name, digest, deadline) do
+    case existing_module(module_name) do
+      {:ok, page_module} ->
+        named? = fn -> PageDigestRegistry.fetch(page_module) == {:ok, digest} end
+        await_unnamed_bundle(named?, deadline)
+
+      :error ->
+        false
+    end
   end
 
   defp reply_to_model_waiters(state) do

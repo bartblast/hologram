@@ -33,6 +33,31 @@ defmodule Hologram.Assets.ChunkRegistryTest do
     assert ETS.get_all(ets_table_name) == @items
   end
 
+  describe "chunk?/1" do
+    setup do
+      init(nil)
+      :ok
+    end
+
+    test "chunk a page preloads" do
+      ETS.put(ChunkRegistryStub.ets_table_name(), {:page, :module_b}, ["DDDDDDDD"])
+
+      assert chunk?("DDDDDDDD")
+    end
+
+    test "chunk a type needs" do
+      assert chunk?("BBBBBBBB")
+    end
+
+    test "digest of no chunk" do
+      refute chunk?("ZZZZZZZZ")
+    end
+
+    test "digest of the build's chunks" do
+      refute chunk?("fedcba9876543210fedcba9876543210")
+    end
+  end
+
   describe "lookup_chunks_digest/0" do
     setup do
       init(nil)

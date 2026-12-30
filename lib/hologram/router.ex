@@ -35,6 +35,12 @@ defmodule Hologram.Router do
     gzip: true,
     only_matching: ~w(chunk- data-model- page- runtime-)
 
+  # Answers a request for a bundle a live reload replaced. It reloads only while the document loads,
+  # since a script missing then can keep the page from mounting. Once it has loaded, only the runtime
+  # adds scripts, and it takes one that ran without announcing itself as failed (see
+  # ScriptRegistry.markFailedUnlessAnnounced in assets/js/script_registry.mjs), as it does a 404.
+  @reload_script ~s|if (document.readyState !== "complete") location.reload();|
+
   plug :match
   plug :dispatch
 
@@ -144,8 +150,14 @@ defmodule Hologram.Router do
   # The digested copy of a file at the root of the app's static dir, such as favicon-<md5>.ico, is
   # served here: asset_path/1 links it, but the app's Plug.Static lists the root files by their plain
   # names and passes a request for the copy on. A copy gone from the disk is handled as any other path.
+  #
+  # In dev, a script of a page that asks for a bundle a live reload replaced is answered here too (see
+  # maybe_reload_replaced_bundle/1). It reads no data model, so it doesn't wait for one.
   match _ do
-    conn = maybe_serve_root_copy(conn)
+    conn =
+      conn
+      |> maybe_serve_root_copy()
+      |> maybe_reload_replaced_bundle()
 
     if conn.halted do
       conn
@@ -194,6 +206,21 @@ defmodule Hologram.Router do
     :ok
   end
 
+  # In dev, a live reload deletes the bundles it replaced, and a document rendered before that can ask
+  # for one afterwards. A document missing one of its scripts never mounts, so it opens no stream to be
+  # told to reload through. The script it gets in place of the bundle reloads it instead.
+  defp maybe_reload_replaced_bundle(conn) do
+    if not conn.halted and Hologram.env() == :dev and replaced_bundle_request?(conn) do
+      conn
+      |> put_resp_content_type("text/javascript")
+      |> put_resp_header("cache-control", "no-store")
+      |> send_resp(200, @reload_script)
+      |> halt()
+    else
+      conn
+    end
+  end
+
   defp maybe_serve_root_copy(conn) do
     if root_copy_request?(conn), do: Plug.Static.call(conn, @root_copy_opts), else: conn
   end
@@ -218,6 +245,15 @@ defmodule Hologram.Router do
     |> send_resp(status, "")
     |> halt()
   end
+
+  # The file name is decoded, since a page module's name can hold non-ASCII letters.
+  defp replaced_bundle_request?(%{method: "GET", path_info: ["hologram", segment]}) do
+    segment
+    |> URI.decode()
+    |> LiveReload.replaced_bundle?()
+  end
+
+  defp replaced_bundle_request?(_conn), do: false
 
   # The path is decoded to match a file name. The router has decoded it once to match the route, so
   # a malformed percent-encoding was already refused.
