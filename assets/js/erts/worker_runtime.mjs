@@ -25,9 +25,9 @@ import Utils from "../utils.mjs";
 //   * assets - the asset manifest, after a live reload of the CSS
 //   * call - a function to run, as the serialized tuple {module, function, args}, and the call's id
 //
-// The worker answers start with ready, and an error in start or load with failed, which has the digests
-// of the scripts it was loading, none when the error came before them. It answers a call with its id and
-// one of:
+// The worker answers start with ready, and an error in start or load with failed, which has the reason
+// as text, the digests of the scripts it was loading, none when the error came before them, and the ids
+// of the calls it has started and not answered yet. It answers a call with its id and one of:
 //
 //   * result - what the function returned, serialized
 //   * raised - what it raised, threw or exited with, as the serialized tuple {kind, value}
@@ -159,12 +159,30 @@ export default class WorkerRuntime {
       globalThis.postMessage({
         type: "failed",
         digests: digests,
-        reason: String(error),
+        reason: $.#failureReason(error),
         startedCalls: [...$.startedCalls],
       });
 
       return false;
     }
+  }
+
+  // The text of an error in loading the worker's code. Never throws, since the page would then count the
+  // worker as live. A boxed error's own message isn't used, as it ends with a heading for the JS frames
+  // that a browser prints below it.
+  static #failureReason(error) {
+    if (HologramBoxedError.is(error)) {
+      try {
+        return `** (${error.type}) ${error.text}`;
+      } catch {
+        // Working out the text runs Elixir code, which can raise.
+        return "an Elixir error whose message can't be worked out";
+      }
+    }
+
+    const {name, message} = Utils.jsErrorParts(error);
+
+    return `${name}: ${message}`;
   }
 
   // Imports the scripts, each given as {digest, path}, and defines their functions. A script can't tell

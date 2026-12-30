@@ -3,9 +3,16 @@
 "use strict";
 
 import AssetPathRegistry from "../asset_path_registry.mjs";
+import Deserializer from "../deserializer.mjs";
 import ERTS from "../erts.mjs";
+import HologramBoxedError from "../errors/boxed_error.mjs";
+import HologramRuntimeError from "../errors/runtime_error.mjs";
 import NodeTable from "./node_table.mjs";
+import Serializer from "../serializer.mjs";
 import TrustedTypes from "../trusted_types.mjs";
+import Type from "../type.mjs";
+import Utils from "../utils.mjs";
+import WorkerLostError from "../errors/worker_lost_error.mjs";
 import WorkerRuntime from "./worker_runtime.mjs";
 
 // The page's web workers. Each one runs the page's own runtime script and loads the scripts the page
@@ -15,6 +22,8 @@ import WorkerRuntime from "./worker_runtime.mjs";
 // same scripts and fail the same way. Once a live reload releases one of those scripts, a new worker
 // doesn't load the same ones any more, so workers are started again. The workers that run already have
 // their scripts, so they stay.
+//
+// The app goes on without a lost worker, only slower, so a warning in the console is all that tells why.
 export default class WorkerPool {
   // The failures that stop new workers, each as the digests of the scripts that the lost worker was
   // loading. One without digests has nothing to do with the scripts, and is never taken off.
@@ -24,6 +33,11 @@ export default class WorkerPool {
 
   // How many workers can live at the same time.
   static maxSize = globalThis.navigator?.hardwareConcurrency || 1;
+
+  // The id of the next call, unique among all the workers.
+  //
+  // Made public to make tests easier
+  static nextCallId = 0;
 
   // The id of the next worker. An id isn't used again after its worker is lost.
   //
@@ -44,8 +58,9 @@ export default class WorkerPool {
   // Made public to make tests easier
   static scripts = [];
 
-  // The live workers by id, each as {worker, state}. The state is "starting" until the worker has
-  // loaded the scripts it was started with, and "ready" from then on.
+  // The live workers by id, each as {worker, state, calls}. The state is "starting" until the worker
+  // has loaded the scripts it was started with, and "ready" from then on. The calls are the ones not
+  // answered yet, each as its promise's {resolve, reject} by the call's id.
   //
   // Made public to make tests easier
   static workers = new Map();
@@ -60,6 +75,30 @@ export default class WorkerPool {
 
     $.scripts.push(script);
     $.#postToAll({type: "load", script: script});
+  }
+
+  // Calls the function in the worker with the given id. The function's name is an atom, and args an
+  // Erlang list. Returns a promise of the result, which rejects with what the function raised, threw or
+  // exited with, or with WorkerLostError when the worker was lost before it started the call.
+  static call(id, module, fun, args) {
+    // What the function below throws rejects the promise, also when a term can't be serialized.
+    return new Promise((resolve, reject) => {
+      const entry = $.workers.get(id);
+
+      if (entry === undefined) {
+        throw new WorkerLostError(`worker ${id} isn't running`);
+      }
+
+      const call = Serializer.serialize(
+        Type.tuple([module, fun, args]),
+        "client",
+      );
+
+      const callId = $.nextCallId++;
+      entry.calls.set(callId, {resolve: resolve, reject: reject});
+
+      entry.worker.postMessage({type: "call", id: callId, call: call});
+    });
   }
 
   // Whether work can be given to a worker: one is live, or one can be started.
@@ -93,27 +132,31 @@ export default class WorkerPool {
       return null;
     }
 
+    const path = globalThis.Hologram.assetManifest["hologram/runtime.js"];
     let worker;
 
     try {
-      worker = new Worker(
-        TrustedTypes.scriptUrl(
-          globalThis.Hologram.assetManifest["hologram/runtime.js"],
-        ),
-      );
-    } catch {
+      worker = new Worker(TrustedTypes.scriptUrl(path));
+    } catch (error) {
       // For example, Trusted Types refused the URL.
       $.failures.push([]);
+
+      const {name, message} = Utils.jsErrorParts(error);
+      $.#warn("can't create a web worker", `${name}: ${message}`);
+
       return null;
     }
 
     const id = $.nextId++;
-    $.workers.set(id, {worker: worker, state: "starting"});
+    const entry = {worker: worker, state: "starting", calls: new Map()};
+    $.workers.set(id, entry);
 
-    worker.addEventListener("error", () => $.#handleError(id));
+    worker.addEventListener("error", (event) =>
+      $.#handleError(id, path, event),
+    );
 
     worker.addEventListener("message", (event) =>
-      $.#handleMessage(id, event.data),
+      $.#handleMessage(id, entry, event.data),
     );
 
     // Makes sure there is an offset to send, and that it's up to date.
@@ -143,25 +186,48 @@ export default class WorkerPool {
   // An error of a starting worker means that its script couldn't be fetched, was blocked by the
   // Content Security Policy or threw. A ready worker has all its code and goes on after an error, which
   // the browser reports in the console.
-  static #handleError(id) {
-    if ($.workers.get(id)?.state === "starting") {
-      $.#loseWorker(id, []);
-    }
-  }
-
-  static #handleMessage(id, message) {
-    // A message can already be on its way when its worker is lost.
-    if (!$.workers.has(id)) {
+  //
+  // Browsers deliver a worker's errors and messages in the order they came up, though no spec says so.
+  // So a worker that is starting here hasn't said it's ready before the error, and has started no call.
+  static #handleError(id, path, event) {
+    if ($.workers.get(id)?.state !== "starting") {
       return;
     }
 
+    // The event has a message only when the script threw.
+    const details = event.message ? `: ${event.message}` : "";
+
+    $.#loseWorker(id, {
+      digests: [],
+      reason: `${path} couldn't be fetched, was blocked by the Content Security Policy or threw an error${details}`,
+      startedCalls: [],
+    });
+  }
+
+  // Takes the worker's entry as well, since a lost worker still answers the calls it has started.
+  static #handleMessage(id, entry, message) {
     switch (message.type) {
+      case "errored":
+      case "raised":
+      case "result":
+        $.#settleCall(entry, message);
+
+        if (!$.workers.has(id)) {
+          $.#terminateIfDone(entry);
+        }
+
+        break;
+
       case "failed":
-        $.#loseWorker(id, message.digests);
+        // The worker can be lost already, with this message on its way.
+        if ($.workers.has(id)) {
+          $.#loseWorker(id, message);
+        }
+
         break;
 
       case "ready":
-        $.workers.get(id).state = "ready";
+        entry.state = "ready";
         break;
     }
   }
@@ -170,21 +236,85 @@ export default class WorkerPool {
     return digests.some((digest) => $.releasedDigests.has(digest));
   }
 
-  // Takes the digests of the scripts the worker was loading.
-  static #loseWorker(id, digests) {
-    const {worker} = $.workers.get(id);
+  // Takes the digests of the scripts the worker was loading, the reason as text and the ids of the
+  // calls that the worker had started. Those have all their code and can have had effects already, so
+  // they finish. The other ones never run.
+  static #loseWorker(id, {digests, reason, startedCalls}) {
+    const entry = $.workers.get(id);
+    $.workers.delete(id);
 
-    // The worker can fail to load a script before or after the page hears that it was released.
-    if (!$.#hasReleased(digests)) {
-      $.failures.push(digests);
+    for (const [callId, {reject}] of entry.calls) {
+      if (!startedCalls.includes(callId)) {
+        entry.calls.delete(callId);
+        reject(new WorkerLostError(reason));
+      }
     }
 
-    $.workers.delete(id);
-    worker.terminate();
+    $.#terminateIfDone(entry);
+
+    // The worker can fail to load a script before or after the page hears that it was released. When
+    // it's released already, a new worker can be started, so there is nothing to warn about.
+    if (!$.#hasReleased(digests)) {
+      $.failures.push(digests);
+      $.#warn("lost a web worker", reason);
+    }
   }
 
   static #postToAll(message) {
     $.workers.forEach(({worker}) => worker.postMessage(message));
+  }
+
+  // Settles the promise of the call that the message answers.
+  static #settleCall({calls}, message) {
+    const call = calls.get(message.id);
+
+    // Only a guard: a call is answered once, and one rejected with its worker never ran, as the runtime
+    // script has nothing left to throw once it listens for messages.
+    if (call === undefined) {
+      return;
+    }
+
+    const {resolve, reject} = call;
+    calls.delete(message.id);
+
+    // Reading the answer can raise too, and the call must be settled all the same.
+    try {
+      switch (message.type) {
+        case "errored":
+          reject(
+            new HologramRuntimeError(`${message.name}: ${message.message}`),
+          );
+          break;
+
+        case "raised": {
+          const [kind, value] = Type.tupleToArray(
+            Deserializer.deserialize(message.error),
+          );
+
+          reject(new HologramBoxedError(value, kind));
+          break;
+        }
+
+        case "result":
+          resolve(Deserializer.deserialize(message.result));
+          break;
+      }
+    } catch (error) {
+      reject(error);
+    }
+  }
+
+  // Ends a lost worker once it has answered the calls it had started.
+  static #terminateIfDone({calls, worker}) {
+    if (calls.size === 0) {
+      worker.terminate();
+    }
+  }
+
+  // The text has no worker id, so the console collapses the equal lines of workers that fail over the
+  // same script.
+  static #warn(what, reason) {
+    console.warn(`Hologram: ${what}, the app goes on without it: ${reason}`);
   }
 }
 

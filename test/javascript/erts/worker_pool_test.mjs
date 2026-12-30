@@ -7,12 +7,22 @@ import {
   defineRuntimeGlobals,
   registerWebApis,
   sinon,
+  waitForEventLoop,
 } from "../support/helpers.mjs";
 
 import AssetPathRegistry from "../../../assets/js/asset_path_registry.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
+import HologramRuntimeError from "../../../assets/js/errors/runtime_error.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
+import PortedFunctions from "../../../assets/js/ported_functions.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import ScriptRegistry from "../../../assets/js/script_registry.mjs";
+import Serializer from "../../../assets/js/serializer.mjs";
 import TrustedTypes from "../../../assets/js/trusted_types.mjs";
+import Type from "../../../assets/js/type.mjs";
+import WorkerLostError from "../../../assets/js/errors/worker_lost_error.mjs";
 import WorkerPool from "../../../assets/js/erts/worker_pool.mjs";
 import WorkerRuntime from "../../../assets/js/erts/worker_runtime.mjs";
 
@@ -30,24 +40,34 @@ describe("WorkerPool", () => {
   const scriptA = {digest: "AAAAAAAA", path: "/hologram/page-A-AAAAAAAA.js"};
   const scriptB = {digest: "BBBBBBBB", path: "/hologram/chunk-BBBBBBBB.js"};
 
-  // Statics and globals that the pool or a test sets, all of them shared with the other test files.
+  const module = Type.atom("worker_pool_test");
+  const fun = Type.atom("my_fun");
+  const a = Type.atom("a");
+  const b = Type.atom("b");
+  const args = Type.list([a, b]);
+
+  // Statics and globals that the pool, the worker's side or a test sets, all of them shared with the other test files.
   const SAVED = [
     [AssetPathRegistry, ["entries", "manifest"]],
-    [ERTS, ["keptTimeOffset"]],
+    [ERTS, ["clockOffset", "keptTimeOffset", "localTermHashSeed", "scheduler"]],
+    [NodeTable, ["clientCreation"]],
+    [ScriptRegistry, ["paths", "statuses"]],
     [TrustedTypes, ["cachedPolicy"]],
     [
       WorkerPool,
       [
         "failures",
         "maxSize",
+        "nextCallId",
         "nextId",
         "releasedDigests",
         "scripts",
         "workers",
       ],
     ],
-    [globalThis, ["Worker"]],
-    [globalThis.Hologram, ["assetManifest"]],
+    [WorkerRuntime, ["dataLayer", "hasFailed", "startedCalls"]],
+    [globalThis, ["Worker", "importScripts", "postMessage"]],
+    [globalThis.Hologram, ["assetManifest", "pendingScripts", "sync"]],
   ];
 
   // The workers created, in order.
@@ -78,17 +98,17 @@ describe("WorkerPool", () => {
 
     // What the worker does, called by the tests.
 
-    fail(digests = []) {
+    fail(digests = [], startedCalls = []) {
       this.send({
         type: "failed",
         digests: digests,
         reason: "my_reason",
-        startedCalls: [],
+        startedCalls: startedCalls,
       });
     }
 
-    raiseError() {
-      this.listeners.error({message: "my_message"});
+    raiseError(message = "my_message") {
+      this.listeners.error({message: message});
     }
 
     send(message) {
@@ -106,6 +126,44 @@ describe("WorkerPool", () => {
 
     return created;
   };
+
+  const call = (id = 0) => WorkerPool.call(id, module, fun, args);
+
+  const result = (id, term) => ({
+    type: "result",
+    id: id,
+    result: Serializer.serialize(term, "client"),
+  });
+
+  // What the promise rejects with.
+  const rejection = (promise) =>
+    promise.then(
+      () => assert.fail("the promise should have rejected"),
+      (error) => error,
+    );
+
+  const assertNeverRan = async (promise, reason) => {
+    const error = await rejection(promise);
+
+    assert.instanceOf(error, WorkerLostError);
+    assert.equal(error.name, "WorkerLostError");
+
+    assert.equal(
+      error.message,
+      `The work never ran, because its web worker was lost: ${reason}`,
+    );
+  };
+
+  const assertWarned = (...messages) =>
+    assert.deepStrictEqual(
+      console.warn.args,
+      messages.map((message) => [message]),
+    );
+
+  const LOST_WARNING =
+    "Hologram: lost a web worker, the app goes on without it: my_reason";
+
+  const START_ERROR = `${RUNTIME_PATH} couldn't be fetched, was blocked by the Content Security Policy or threw an error`;
 
   const assertLost = (id) => {
     assert.isTrue(created[id].isTerminated);
@@ -139,6 +197,7 @@ describe("WorkerPool", () => {
 
     WorkerPool.failures = [];
     WorkerPool.maxSize = 3;
+    WorkerPool.nextCallId = 0;
     WorkerPool.nextId = 0;
     WorkerPool.releasedDigests = new Set();
     WorkerPool.scripts = [];
@@ -146,6 +205,8 @@ describe("WorkerPool", () => {
 
     globalThis.Worker = FakeWorker;
     globalThis.Hologram.assetManifest = assetManifest;
+
+    sinon.stub(console, "warn");
   });
 
   afterEach(() => {
@@ -184,6 +245,319 @@ describe("WorkerPool", () => {
       assert.deepStrictEqual(postedAfterStart(worker), [
         {type: "release", digests: [scriptA.digest]},
       ]);
+    });
+  });
+
+  describe("call()", () => {
+    it("posts the call and resolves with the result", async () => {
+      const [worker] = startWorkers(1);
+      worker.send({type: "ready"});
+
+      const promise = call();
+      const [message] = postedAfterStart(worker);
+
+      assert.deepStrictEqual(message, {
+        type: "call",
+        id: 0,
+        call: Serializer.serialize(Type.tuple([module, fun, args]), "client"),
+      });
+
+      worker.send(result(0, Type.tuple([a, b])));
+
+      assert.deepStrictEqual(await promise, Type.tuple([a, b]));
+      assert.equal(WorkerPool.workers.get(0).calls.size, 0);
+      assert.isFalse(worker.isTerminated);
+    });
+
+    it("gives each answer to its own call", async () => {
+      const workers = startWorkers(2);
+      const promises = [call(0), call(0), call(1)];
+
+      workers[1].send(result(2, Type.integer(2)));
+      workers[0].send(result(1, Type.integer(1)));
+      workers[0].send(result(0, Type.integer(0)));
+
+      assert.deepStrictEqual(
+        await Promise.all(promises),
+        [0, 1, 2].map((number) => Type.integer(number)),
+      );
+    });
+
+    it("posts to a starting worker at once, after its start and scripts", () => {
+      const [worker] = startWorkers(1);
+
+      WorkerPool.addScript(scriptA);
+      call();
+
+      assert.deepStrictEqual(
+        worker.posted.map(({type}) => type),
+        ["start", "load", "call"],
+      );
+    });
+
+    for (const [kind, value] of [
+      ["error", Type.errorStruct("ArgumentError", "my_message")],
+      ["exit", a],
+      ["throw", a],
+    ]) {
+      it(`rejects with a boxed error of kind ${kind}`, async () => {
+        const [worker] = startWorkers(1);
+        const promise = call();
+
+        worker.send({
+          type: "raised",
+          id: 0,
+          error: Serializer.serialize(
+            Type.tuple([Type.atom(kind), value]),
+            "client",
+          ),
+        });
+
+        const error = await rejection(promise);
+
+        assert.instanceOf(error, HologramBoxedError);
+        assert.deepStrictEqual(error.kind, Type.atom(kind));
+        assert.deepStrictEqual(error.value, value);
+      });
+    }
+
+    it("rejects with the name and message of any other error", async () => {
+      const [worker] = startWorkers(1);
+      const promise = call();
+
+      worker.send({
+        type: "errored",
+        id: 0,
+        name: "TypeError",
+        message: "my_message",
+      });
+
+      const error = await rejection(promise);
+
+      assert.instanceOf(error, HologramRuntimeError);
+      assert.equal(error.message, "TypeError: my_message");
+    });
+
+    it("rejects when the answer can't be read", async () => {
+      const [worker] = startWorkers(1);
+      const promise = call();
+
+      worker.send({type: "result", id: 0, result: "["});
+
+      assert.instanceOf(await rejection(promise), SyntaxError);
+      assert.equal(WorkerPool.workers.get(0).calls.size, 0);
+    });
+
+    it("rejects, posting nothing, when an argument can't be serialized", async () => {
+      const [worker] = startWorkers(1);
+
+      const error = await rejection(
+        WorkerPool.call(0, module, fun, Type.list([Symbol("my_symbol")])),
+      );
+
+      assert.instanceOf(error, HologramRuntimeError);
+
+      assert.equal(
+        error.message,
+        'type "symbol" is not supported by the serializer',
+      );
+
+      assert.deepStrictEqual(postedAfterStart(worker), []);
+      assert.equal(WorkerPool.workers.get(0).calls.size, 0);
+    });
+
+    it("rejects when there's no such worker, or no more", async () => {
+      await assertNeverRan(call(7), "worker 7 isn't running");
+
+      const [worker] = startWorkers(1);
+      worker.fail();
+
+      await assertNeverRan(call(0), "worker 0 isn't running");
+      assert.deepStrictEqual(postedAfterStart(worker), []);
+    });
+
+    it("rejects the calls of a worker lost while starting", async () => {
+      const [worker] = startWorkers(1);
+      const promises = [call(), call()];
+
+      worker.raiseError();
+
+      for (const promise of promises) {
+        await assertNeverRan(promise, `${START_ERROR}: my_message`);
+      }
+
+      assert.isTrue(worker.isTerminated);
+    });
+
+    it("rejects all the calls of a failed worker that had started none", async () => {
+      const [worker] = startWorkers(1);
+      const promises = [call(), call()];
+
+      worker.fail();
+
+      for (const promise of promises) {
+        await assertNeverRan(promise, "my_reason");
+      }
+
+      assert.isTrue(worker.isTerminated);
+    });
+
+    it("lets a failed worker finish the calls it had started", async () => {
+      const [worker] = startWorkers(1);
+      worker.send({type: "ready"});
+
+      const promises = [call(), call(), call()];
+      worker.fail([], [0, 2]);
+
+      await assertNeverRan(promises[1], "my_reason");
+      assert.isFalse(WorkerPool.workers.has(0));
+      assert.isFalse(worker.isTerminated);
+
+      worker.send(result(2, b));
+      assert.deepStrictEqual(await promises[2], b);
+      assert.isFalse(worker.isTerminated);
+
+      worker.send({
+        type: "errored",
+        id: 0,
+        name: "TypeError",
+        message: "my_message",
+      });
+
+      assert.instanceOf(await rejection(promises[0]), HologramRuntimeError);
+      assert.isTrue(worker.isTerminated);
+    });
+
+    it("leaves the calls of the other workers alone", async () => {
+      const workers = startWorkers(2);
+      const promise = call(1);
+
+      workers[0].fail();
+      workers[1].send(result(0, a));
+
+      assert.deepStrictEqual(await promise, a);
+    });
+  });
+
+  // Both sides run here, in one realm. What they post is copied, and delivered later and in order, as
+  // a browser does.
+  describe("call() with the worker's side", () => {
+    class JoinedWorker extends FakeWorker {
+      constructor(url) {
+        super(url);
+
+        globalThis.postMessage = (message) => {
+          const copy = structuredClone(message);
+          queueMicrotask(() => this.send(copy));
+        };
+      }
+
+      postMessage(message) {
+        super.postMessage(message);
+
+        const copy = structuredClone(message);
+        queueMicrotask(() => WorkerRuntime.handleMessage({data: copy}));
+      }
+    }
+
+    const define = (name, arity, jsFunction) =>
+      Interpreter.defineErlangFunction(
+        "worker_pool_test",
+        name,
+        arity,
+        jsFunction,
+      );
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+
+      ScriptRegistry.paths = new Map();
+      ScriptRegistry.statuses = new Map();
+
+      WorkerRuntime.dataLayer = null;
+      WorkerRuntime.hasFailed = false;
+      WorkerRuntime.startedCalls = new Set();
+
+      globalThis.Hologram.pendingScripts = [];
+      globalThis.Hologram.sync = null;
+      globalThis.Worker = JoinedWorker;
+
+      sinon.stub(PortedFunctions, "define");
+
+      // Any other function of the module is missing, not the whole module.
+      define("pair", 2, (left, right) => Type.tuple([left, right]));
+
+      WorkerPool.startWorker();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      delete globalThis.Erlang_Worker_Pool_Test;
+    });
+
+    it("returns", async () => {
+      const promise = WorkerPool.call(0, module, Type.atom("pair"), args);
+
+      assert.deepStrictEqual(await promise, Type.tuple([a, b]));
+      assert.equal(WorkerPool.workers.get(0).state, "ready");
+    });
+
+    it("raises", async () => {
+      const struct = Type.errorStruct("ArgumentError", "my_message");
+
+      define("my_fun", 2, () => {
+        throw new HologramBoxedError(struct);
+      });
+
+      const error = await rejection(call());
+
+      assert.instanceOf(error, HologramBoxedError);
+      assert.deepStrictEqual(error.struct, struct);
+      assert.include(error.message, "** (ArgumentError) my_message");
+    });
+
+    it("tells which function is missing", async () => {
+      const error = await rejection(call());
+
+      assert.instanceOf(error, HologramBoxedError);
+      assert.isTrue(Type.isStruct(error.struct, "UndefinedFunctionError"));
+
+      assert.include(error.text, ":worker_pool_test.my_fun/2 is undefined");
+    });
+
+    it("finds a function of a script added just before", async () => {
+      globalThis.importScripts = sinon.spy(() =>
+        globalThis.Hologram.pendingScripts.push({
+          define: () => define("my_fun", 2, (_left, right) => right),
+          digest: undefined,
+        }),
+      );
+
+      WorkerPool.addScript(scriptA);
+
+      assert.deepStrictEqual(await call(), b);
+      sinon.assert.calledOnceWithExactly(
+        globalThis.importScripts,
+        scriptA.path,
+      );
+    });
+
+    it("never runs behind a script that can't be loaded", async () => {
+      const spy = sinon.spy(() => a);
+      define("my_fun", 2, spy);
+
+      globalThis.importScripts = () => {
+        throw new Error("my_error");
+      };
+
+      WorkerPool.addScript(scriptA);
+
+      await assertNeverRan(call(), "Error: my_error");
+      await waitForEventLoop();
+
+      sinon.assert.notCalled(spy);
+      assertLost(0);
     });
   });
 
@@ -320,6 +694,10 @@ describe("WorkerPool", () => {
       sinon.assert.calledOnce(constructor);
       assert.deepStrictEqual([...WorkerPool.workers.keys()], [0]);
       assert.isFalse(worker.isTerminated);
+
+      assertWarned(
+        "Hologram: can't create a web worker, the app goes on without it: TypeError: my_message",
+      );
     });
   });
 
@@ -353,6 +731,21 @@ describe("WorkerPool", () => {
       worker.raiseError();
 
       assertLost(0);
+
+      assertWarned(
+        `Hologram: lost a web worker, the app goes on without it: ${START_ERROR}: my_message`,
+      );
+    });
+
+    it("are lost on an error without a message, like for a blocked script", () => {
+      const [worker] = startWorkers(1);
+      worker.raiseError("");
+
+      assertLost(0);
+
+      assertWarned(
+        `Hologram: lost a web worker, the app goes on without it: ${START_ERROR}`,
+      );
     });
 
     it("stay on an error when ready", () => {
@@ -363,6 +756,7 @@ describe("WorkerPool", () => {
       assert.isFalse(worker.isTerminated);
       assert.isTrue(WorkerPool.workers.has(0));
       assert.deepStrictEqual(WorkerPool.failures, []);
+      assertWarned();
     });
 
     for (const state of ["starting", "ready"]) {
@@ -376,6 +770,7 @@ describe("WorkerPool", () => {
         worker.fail();
 
         assertLost(0);
+        assertWarned(LOST_WARNING);
       });
     }
 
@@ -435,6 +830,7 @@ describe("WorkerPool", () => {
         worker.fail([scriptA.digest, scriptB.digest]);
 
         assert.isTrue(worker.isTerminated);
+        assertWarned();
         assertStartsAgain();
       });
 
@@ -476,15 +872,19 @@ describe("WorkerPool", () => {
       });
     });
 
-    it("are ignored after they're lost", () => {
+    it("are ignored after they're lost", async () => {
       const [worker] = startWorkers(1);
+      const promise = call();
       worker.fail();
 
       worker.raiseError();
       worker.send({type: "ready"});
+      worker.send(result(0, a));
       worker.fail();
 
       assert.equal(WorkerPool.workers.size, 0);
+      assertWarned(LOST_WARNING);
+      await assertNeverRan(promise, "my_reason");
     });
   });
 });

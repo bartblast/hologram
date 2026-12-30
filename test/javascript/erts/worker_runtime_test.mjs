@@ -387,6 +387,49 @@ describe("WorkerRuntime", () => {
       assertFailed("Error: my_error", ["AAAAAAAA", "BBBBBBBB"]);
     });
 
+    it("fails with what an Elixir error says about itself", () => {
+      scriptBodies[scriptA.path] = () =>
+        announce(() => {
+          throw new HologramBoxedError(
+            Type.errorStruct("ArgumentError", "my_message"),
+          );
+        });
+
+      start({scripts: [scriptA]});
+
+      assertFailed("** (ArgumentError) my_message", ["AAAAAAAA"]);
+    });
+
+    it("fails with a fixed reason when an Elixir error's text can't be worked out", () => {
+      const error = new HologramBoxedError(Type.atom("a"));
+
+      sinon.stub(error, "text").get(() => {
+        throw new HologramBoxedError(Type.atom("b"));
+      });
+
+      scriptBodies[scriptA.path] = () =>
+        announce(() => {
+          throw error;
+        });
+
+      start({scripts: [scriptA]});
+
+      assertFailed("an Elixir error whose message can't be worked out", [
+        "AAAAAAAA",
+      ]);
+    });
+
+    it("fails with a thrown value that can't be turned into a string", () => {
+      scriptBodies[scriptA.path] = () => {
+        throw Object.create(null);
+      };
+
+      start({scripts: [scriptA]});
+
+      assert.lengthOf(posted(), 1);
+      assertFailed("throw: unprintable JavaScript value", ["AAAAAAAA"]);
+    });
+
     it("fails, defining nothing, when a script doesn't announce itself", () => {
       scriptBodies[scriptA.path] = () => {};
 
@@ -542,7 +585,7 @@ describe("WorkerRuntime", () => {
 
     afterEach(() => {
       Scheduler.reset();
-      delete globalThis.Erlang_Worker_runtime_test;
+      delete globalThis.Erlang_Worker_Runtime_Test;
     });
 
     it("answers with the result", async () => {
