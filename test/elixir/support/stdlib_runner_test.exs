@@ -639,6 +639,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
       assert statuses == [
                has_own_process: :passed,
+               has_own_process_without_wait: :passed,
                waits_for_message: :passed,
                waits_with_timeout: :passed,
                raises: {:failed, "** (ArgumentError) argument error"},

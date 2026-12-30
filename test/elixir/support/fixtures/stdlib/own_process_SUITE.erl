@@ -2,15 +2,16 @@
 
 %% Not export_all, since not_exported/1 has to stay out.
 -export([all/0, init_per_testcase/2, end_per_testcase/2]).
--export([has_own_process/1, waits_for_message/1, waits_with_timeout/1, raises/1, gets_exit_signal/1,
-         waits_forever/1, passes_after_wait/1, leaves_process_and_message/1,
-         finds_no_process_or_message/1, gets_process_status/1, sets_schedulers_online/1,
-         gets_no_allocator_info/1, gets_time_zone/1]).
+-export([has_own_process/1, has_own_process_without_wait/1, waits_for_message/1,
+         waits_with_timeout/1, raises/1, gets_exit_signal/1, waits_forever/1, passes_after_wait/1,
+         leaves_process_and_message/1, finds_no_process_or_message/1, gets_process_status/1,
+         sets_schedulers_online/1, gets_no_allocator_info/1, gets_time_zone/1]).
 
 all() ->
-    [has_own_process, waits_for_message, waits_with_timeout, raises, gets_exit_signal, waits_forever,
-     passes_after_wait, not_exported, leaves_process_and_message, finds_no_process_or_message,
-     gets_process_status, sets_schedulers_online, gets_no_allocator_info, gets_time_zone].
+    [has_own_process, has_own_process_without_wait, waits_for_message, waits_with_timeout, raises,
+     gets_exit_signal, waits_forever, passes_after_wait, not_exported, leaves_process_and_message,
+     finds_no_process_or_message, gets_process_status, sets_schedulers_online,
+     gets_no_allocator_info, gets_time_zone].
 
 init_per_testcase(Case, Config) ->
     undefined = put(case_name, Case),
@@ -27,6 +28,13 @@ has_own_process(Config) ->
     undefined = get(case_name),
     false = proplists:get_value(init_pid, Config) =:= self(),
     none = receive Message -> Message after 0 -> none end.
+
+%% Can't pause, so it's compiled to a plain function. A call of proplists:get_value/2 would make it
+%% pausable.
+has_own_process_without_wait([{init_pid, InitPid} | _]) ->
+    undefined = get(case_name),
+    false = InitPid =:= self(),
+    ok.
 
 waits_for_message(_Config) ->
     Case = self(),

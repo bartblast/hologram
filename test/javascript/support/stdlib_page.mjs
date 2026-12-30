@@ -288,7 +288,12 @@ function defineTimetrapScaleFactor() {
 // Gives the plain function an entry block, since pausable code enters a function it takes for a pausable
 // one through its entry, with the args in the registers (see Interpreter.definePausableFunction()).
 function addEntry(fun, arity) {
-  fun.entry = (stack) => {
+  fun.entry = plainEntry(fun, arity);
+}
+
+// Returns an entry block that calls the plain function.
+function plainEntry(fun, arity) {
+  return (stack) => {
     const x = ERTS.scheduler.state.x;
     x[0] = fun(...x.slice(0, arity));
 
@@ -342,16 +347,18 @@ function defineTraceSessions() {
 
 // Calls the function as callRaw does, but in a new process, which can wait for a message, and returns
 // once that process has ended. One that waits forever never returns, so the runner's time limit ends it.
-// A function that can't pause has no entry, so it runs in the root process.
+// A function that can't pause has no entry, so it gets one here. The page's function stays without it,
+// since compiled code that can't pause calls it directly.
 async function callInOwnProcess(proxy, name, args) {
   const key = `${name}/${args.length}`;
 
   // Asked first, since the proxy gives a stub with an entry for a function it doesn't have.
-  const entry = key in proxy ? proxy[key].entry : undefined;
-
-  if (entry === undefined) {
+  if (!(key in proxy)) {
     return callRaw(proxy, name, args, true);
   }
+
+  const fun = proxy[key];
+  const entry = fun.entry ?? plainEntry(fun, args.length);
 
   const process = Scheduler.spawn(entry, args);
   Scheduler.run();
@@ -361,7 +368,8 @@ async function callInOwnProcess(proxy, name, args) {
   }
 
   try {
-    return {returned: finishedResult(process)};
+    // An async function has no entry of its own, and its process ends with a promise.
+    return {returned: await finishedResult(process)};
   } catch (error) {
     return {thrown: error};
   }
