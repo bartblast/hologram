@@ -49,6 +49,7 @@ describe("ActionScheduler", () => {
       executeActionStub.restore();
       pageModuleStub.restore();
 
+      ActionQueue.entries = [];
       ActionScheduler.pendingJsInteropActions = [];
       PageEpochs.deadEpochs.clear();
     });
@@ -95,9 +96,40 @@ describe("ActionScheduler", () => {
 
       assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, [
         ["shim_action", "page", {}],
-        ["my_action", "my_component_1", {a: 1}],
-        ["my_other_action", "page", {}],
+        Type.actionStruct({
+          name: Type.atom("my_action"),
+          params: Type.map([[Type.atom("a"), Type.integer(1)]]),
+          target: cid1,
+        }),
+        Type.actionStruct({
+          name: Type.atom("my_other_action"),
+          params: Type.map(),
+          target: Type.bitstring("page"),
+        }),
       ]);
+    });
+
+    it("keeps the params as they were when the action was dispatched before the first mount", () => {
+      ActionQueue.entries = [];
+      pageModuleStub.returns(null);
+
+      const params = {amount: 1};
+      ActionScheduler.dispatch("my_action", "page", params);
+
+      params.amount = 2;
+      ActionScheduler.dispatch("my_action", "page", params);
+
+      ActionScheduler.queuePendingJsInterop();
+
+      assert.deepStrictEqual(
+        ActionQueue.entries.map(({action}) =>
+          Erlang_Maps["get/2"](Type.atom("params"), action),
+        ),
+        [
+          Type.map([[Type.atom("amount"), Type.integer(1)]]),
+          Type.map([[Type.atom("amount"), Type.integer(2)]]),
+        ],
+      );
     });
 
     describe("while the registry is ahead of the page on screen", () => {

@@ -21,8 +21,9 @@ import Type from "./type.mjs";
 // many times the logged-in user had changed, which is what decides later whether it still may run.
 export default class ActionScheduler {
   // Made public to make tests easier
-  // What JavaScript code dispatched before the document's first mount, in order, each as the
-  // arguments of dispatch (see queuePendingJsInterop).
+  // What JavaScript code dispatched before the document's first mount, in order: what the shim
+  // buffered as the arguments of dispatch, and what dispatch did as an action (see
+  // queuePendingJsInterop).
   static pendingJsInteropActions = [];
 
   // Public API for dispatching actions from JavaScript.
@@ -32,21 +33,18 @@ export default class ActionScheduler {
   // Before the document's first mount no page can answer for the action, so it waits in the buffer
   // for that mount. Not on the queue under an epoch: a snapshot the start restores moves the epoch
   // on, and the action would be dropped. When the mount is never going to come, the action goes on,
-  // and the queue drops it with a warning.
+  // and the queue drops it with a warning. It is converted before it waits, since the script can
+  // change the params it passed once this returns.
   static dispatch(actionName, target, params = {}) {
+    const action = $.#convertJsInterop(actionName, target, params);
+
     if (
       MountedPage.module() === null &&
       !PageEpochs.isLeft(PageEpochs.latest())
     ) {
-      $.pendingJsInteropActions.push([actionName, target, params]);
+      $.pendingJsInteropActions.push(action);
       return;
     }
-
-    const action = Type.actionStruct({
-      name: Type.atom(actionName),
-      params: JsInterop.boxActionParam(params),
-      target: Type.bitstring(target),
-    });
 
     // Everything arriving here comes from script the page's own markup carries, so it belongs to
     // the page on screen - which during a transition is not yet the page the registry answers
@@ -190,23 +188,20 @@ export default class ActionScheduler {
   // it and waits on that instead. When the mount is never going to come, the buffer enters the queue
   // under the page's dead epoch, to be dropped (see giveUpPendingJsInterop).
   //
-  // The shim buffers its arguments as they are, so params the script left out get their default here.
+  // The shim buffers its arguments as they are, in an array, so they are converted here, and params
+  // the script left out get their default. What dispatch buffered is an action already.
   //
-  // An action that can't be converted, like one dispatched without a target, is left out, and its
-  // error is raised on its own: it must stop neither the other actions nor the mount.
+  // A shim's action that can't be converted, like one dispatched without a target, is left out, and
+  // its error is raised on its own: it must stop neither the other actions nor the mount.
   static queuePendingJsInterop() {
     const actions = $.pendingJsInteropActions;
     $.pendingJsInteropActions = [];
 
-    actions.forEach(([actionName, target, params = {}]) => {
+    actions.forEach((entry) => {
       let action;
 
       try {
-        action = Type.actionStruct({
-          name: Type.atom(actionName),
-          params: JsInterop.boxActionParam(params),
-          target: Type.bitstring(target),
-        });
+        action = Array.isArray(entry) ? $.#convertJsInterop(...entry) : entry;
       } catch (error) {
         $.#raiseLater(error);
         return;
@@ -430,6 +425,15 @@ export default class ActionScheduler {
   static takeOverShim() {
     $.pendingJsInteropActions = globalThis.Hologram._pendingJsInteropActions;
     delete globalThis.Hologram._pendingJsInteropActions;
+  }
+
+  // The action struct for the arguments of dispatch, which are plain JavaScript values.
+  static #convertJsInterop(actionName, target, params = {}) {
+    return Type.actionStruct({
+      name: Type.atom(actionName),
+      params: JsInterop.boxActionParam(params),
+      target: Type.bitstring(target),
+    });
   }
 
   // The action's delay in milliseconds.
