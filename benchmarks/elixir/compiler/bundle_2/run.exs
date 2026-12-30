@@ -52,17 +52,18 @@ Benchee.run(
 
     CallGraph.remove_manually_ported_mfas(call_graph)
 
-    runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
+    runtime_analysis = CallGraph.runtime_analysis(call_graph)
 
     # Derived before the graph is split into runtime and page parts, so that the
     # applications reached from pages are named as well.
     app_versions = Compiler.build_app_versions(call_graph)
 
-    call_graph_for_pages = CallGraph.remove_runtime_mfas!(call_graph, runtime_mfas)
+    call_graph_for_pages =
+      CallGraph.remove_runtime_mfas!(call_graph, runtime_analysis.shared_mfas)
 
     runtime_entry_file_path =
       Compiler.create_runtime_entry_file(
-        runtime_mfas,
+        runtime_analysis.mfas,
         ir_plt,
         mfa_sets,
         app_versions,
@@ -70,7 +71,7 @@ Benchee.run(
       )
 
     runtime_js_binding_modules =
-      runtime_mfas
+      runtime_analysis.eager_mfas
       |> Compiler.list_js_import_modules(ir_plt, module_info_plt)
       |> MapSet.new()
 

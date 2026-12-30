@@ -17,20 +17,20 @@ end
 Benchee.run(
   %{
     "remove_runtime_mfas!/2" =>
-      {fn {call_graph, runtime_mfas} ->
-         CallGraph.remove_runtime_mfas!(call_graph, runtime_mfas)
+      {fn {call_graph, shared_mfas} ->
+         CallGraph.remove_runtime_mfas!(call_graph, shared_mfas)
          await_graph.(call_graph)
        end,
        before_scenario: fn _input ->
          call_graph =
            Compiler.build_bundle_call_graph!(Compiler.build_ir_plt(), Reflection.list_pages())
 
-         runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
+         shared_mfas = CallGraph.runtime_analysis(call_graph).shared_mfas
 
-         {call_graph, runtime_mfas}
+         {call_graph, shared_mfas}
        end,
-       before_each: fn {call_graph, runtime_mfas} ->
-         {CallGraph.clone(call_graph), runtime_mfas}
+       before_each: fn {call_graph, shared_mfas} ->
+         {CallGraph.clone(call_graph), shared_mfas}
        end,
        after_each: fn call_graph ->
          CallGraph.stop(call_graph)

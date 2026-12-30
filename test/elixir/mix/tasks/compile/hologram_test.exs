@@ -618,12 +618,17 @@ defmodule Mix.Tasks.Compile.HologramTest do
     "mix.exs runs the :hologram compiler before #{inspect(late_compilers)}, but it builds from what they compile - put :hologram after them, like compilers: Mix.compilers() ++ [:hologram]"
   end
 
-  # Whether the function's run compiles the module's functions to JavaScript. Meta tracing sees the
-  # calls of every process, and sends them to a process of its own, since the compile can take
-  # messages off this one's mailbox.
+  # Whether the function's run compiles the module's functions to JavaScript.
   defp compiles_to_js?(module, fun) do
-    mfa = {Bytecode, :compile, 3}
-    match_spec = [{[%{module: module}, :_, :_], [], []}]
+    calls?({Bytecode, :compile, [%{module: module}, :_, :_]}, fun)
+  end
+
+  # Whether the given function's run calls another function with args that match the given ones. Meta
+  # tracing sees the calls of every process, and sends them to a process of its own, since the compile
+  # can take messages off this one's mailbox.
+  defp calls?({module, function, args}, fun) do
+    mfa = {module, function, length(args)}
+    match_spec = [{args, [], []}]
     tracer = spawn_link(fn -> report_traced_call() end)
     :erlang.trace_pattern(mfa, match_spec, [{:meta, tracer}])
 
@@ -8514,6 +8519,28 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute digest in items[{:page, Module1}]
     end
 
+    test "a page preloads the chunks of a type only the runtime's error code names, when it has an implementation",
+         %{opts: opts} do
+      run(opts)
+
+      items = load_chunk_registry_items(opts)
+
+      assert ArithmeticError in cache_state().runtime.error_types
+      assert [_digest | _rest] = digests = items[{:type, ArithmeticError}]
+      assert digests -- items[{:page, Module1}] == []
+    end
+
+    test "a page preloads no chunk of a type only the runtime's error code names, when it has no implementation",
+         %{opts: opts} do
+      run(opts)
+
+      items = load_chunk_registry_items(opts)
+
+      assert BadMapError in cache_state().runtime.error_types
+      assert [digest] = items[{:type, BadMapError}]
+      refute digest in items[{:page, Module1}]
+    end
+
     test "a new VM keeps the chunks each page preloads", %{opts: opts} do
       run(opts)
 
@@ -8636,11 +8663,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert cache_state().chunks == chunks
     end
 
-    # Every page preloads the chunks of the types the runtime's code names, so one of them needing the
-    # engine through its chunk would bring the engine to every page.
-    test "no type the runtime's code names needs the regex engine through its chunk", %{
-      opts: opts
-    } do
+    # Every page preloads the chunks of the types the runtime's eager code names, and of the ones only
+    # its error code names that have an implementation, so one of them needing the engine through its
+    # chunk would bring the engine to every page.
+    test "no type of the runtime's code that every page preloads needs the regex engine through its chunk",
+         %{
+           opts: opts
+         } do
       run(opts)
 
       %{call_graph: call_graph, chunks: chunks, runtime: runtime} = cache_state()
@@ -8653,7 +8682,24 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       assert LazyHTML in pattern_making_types
       assert MapSet.disjoint?(pattern_making_types, runtime.types)
+
+      error_impl_types = MapSet.intersection(runtime.error_types, chunks.impl_types)
+      assert ArithmeticError in error_impl_types
+      assert MapSet.disjoint?(pattern_making_types, error_impl_types)
+
       assert Compiler.list_regex_scripts(runtime.mfas, pattern_makers) == []
+    end
+
+    test "the regex scripts every page needs are listed for the runtime's error code too", %{
+      opts: opts
+    } do
+      run(opts)
+
+      %{eager_mfas: eager_mfas, mfas: mfas} = cache_state().runtime
+      fake_edit(Module1)
+
+      assert mfas != eager_mfas
+      assert calls?({Compiler, :list_shared_regex_scripts, [mfas, :_, :_]}, fn -> run(opts) end)
     end
 
     test "a page kept by a new VM still needs the regex engine", %{opts: opts} do
@@ -9058,7 +9104,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
         |> CallGraph.clone()
         |> CallGraph.remove_manually_ported_mfas()
 
-      assert CallGraph.runtime_analysis(call_graph) == %{mfas: runtime.mfas, types: runtime.types}
+      runtime_analysis = CallGraph.runtime_analysis(call_graph)
+
+      assert Map.take(runtime, Map.keys(runtime_analysis)) == runtime_analysis
 
       CallGraph.stop(call_graph)
       PLT.stop(module_info_plt)
@@ -10732,8 +10780,49 @@ defmodule Mix.Tasks.Compile.HologramTest do
                cache_state()
     end
 
+    # The split of the runtime's MFAs can change while the MFAs, and so the bundle, stay the same.
+    test "updates the split of the kept runtime state's MFAs when the runtime bundle is kept",
+         %{opts: opts} do
+      run(opts)
+
+      %{runtime: runtime} = cache_state()
+      [eager_mfa | other_eager_mfas] = runtime.eager_mfas
+
+      Cache.put_runtime(%{
+        runtime
+        | eager_mfas: other_eager_mfas,
+          error_mfas: Enum.sort([eager_mfa | runtime.error_mfas]),
+          shared_mfas: List.delete(runtime.shared_mfas, eager_mfa)
+      })
+
+      fake_edit(@reflection_open_page)
+
+      run(opts)
+
+      new_runtime = cache_state().runtime
+      keys = [:bundle_info, :eager_mfas, :error_mfas, :shared_mfas]
+
+      assert Map.take(new_runtime, keys) == Map.take(runtime, keys)
+    end
+
     # The kept MFA list of a page the edit doesn't reach is emptied, so that only a relisting of the
     # kept pages gives it back.
+    test "relists the kept pages when the runtime's shared MFAs change", %{opts: opts} do
+      run_rebuilding(opts, [@reflection_closed_page])
+
+      %{page_mfas_plt: page_mfas_plt, runtime: runtime} = cache_state()
+      {:ok, mfas} = PLT.get(page_mfas_plt, @reflection_closed_page)
+
+      Cache.put_runtime(%{runtime | shared_mfas: tl(runtime.shared_mfas)})
+      PLT.put(page_mfas_plt, @reflection_closed_page, [])
+      fake_edit(@reflection_open_page)
+
+      run(opts)
+
+      assert PLT.get(cache_state().page_mfas_plt, @reflection_closed_page) == {:ok, mfas}
+    end
+
+    # The page's kept MFA list is emptied for the same reason as in the test above.
     test "relists the kept pages when the runtime's indirect calls change", %{opts: opts} do
       run_rebuilding(opts, [@reflection_closed_page])
 

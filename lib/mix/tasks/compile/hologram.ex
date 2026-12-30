@@ -871,6 +871,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       runtime_analysis = runtime_analysis(cache.runtime, call_graph_for_runtime, runtime_kept?)
       runtime_mfas = runtime_analysis.mfas
 
+      # The types only the runtime's error code names whose implementations every page preloads: the
+      # browser makes these exceptions itself, so no server reply names their chunks.
+      error_impl_types = MapSet.intersection(runtime_analysis.error_types, impl_types)
+
       # The MFAs of each chunk, by its signature, listed while the runtime graph still holds the
       # runtime's MFAs (build_pages_graph/3 below takes them out), and kept when the analysis is.
       #
@@ -883,7 +887,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           impl_seeds: impl_seeds,
           own_types: own_types,
           page_modules: page_modules,
-          runtime_mfas: runtime_mfas
+          runtime_analysis: runtime_analysis
         })
 
       # What the runtime's dynamic calls open for every page, taken while the runtime graph still
@@ -892,7 +896,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         list_runtime_dynamic_calls(
           cache.runtime,
           call_graph_for_runtime,
-          runtime_mfas,
+          runtime_analysis,
           ir_plt,
           runtime_kept?
         )
@@ -917,13 +921,14 @@ defmodule Mix.Tasks.Compile.Hologram do
           graph_unchanged?
         )
 
-      call_graph_for_pages = build_pages_graph(call_graph_for_runtime, runtime_mfas, off_rules)
+      call_graph_for_pages =
+        build_pages_graph(call_graph_for_runtime, runtime_analysis.shared_mfas, off_rules)
 
       # Every page loads the runtime script, so the JS bindings it registers are available
       # app-wide. A page bundle registering them again would only bundle a second copy of the
       # imported JavaScript module, which the two would then take turns overwriting.
       runtime_js_binding_modules =
-        runtime_mfas
+        runtime_analysis.eager_mfas
         |> Compiler.list_js_import_modules(ir_plt, new_module_info_plt)
         |> MapSet.new()
 
@@ -983,7 +988,7 @@ defmodule Mix.Tasks.Compile.Hologram do
             relist_all_pages?(cache, %{
               off_rules: off_rules,
               runtime_dynamic_calls: runtime_dynamic_calls,
-              runtime_mfas: runtime_mfas
+              shared_mfas: runtime_analysis.shared_mfas
             }),
           waiting_graph: checked_waiting_graph
         )
@@ -993,7 +998,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       call_graph_for_pages =
         ensure_pages_graph(call_graph_for_pages, call_graph, pages_to_rebuild, %{
           off_rules: off_rules,
-          runtime_mfas: runtime_mfas,
+          shared_mfas: runtime_analysis.shared_mfas,
           supervisor: sup
         })
 
@@ -1196,7 +1201,14 @@ defmodule Mix.Tasks.Compile.Hologram do
       }
 
       keep_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis)
-      keep_runtime_state(cache.runtime, runtime_entry_files_info, runtime_dynamic_calls)
+
+      keep_runtime_state(
+        cache.runtime,
+        runtime_entry_files_info,
+        runtime_analysis,
+        runtime_dynamic_calls
+      )
+
       keep_page_states(kept_pages, cache.pages_plt)
 
       # The after picture, for the first compile in the next VM: the bundles on disk, what they were
@@ -1296,6 +1308,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         client_config: client_config,
         data_model_bundle: data_model_bundle,
         entry_file_opts: entry_file_opts,
+        error_impl_types: error_impl_types,
         gate: gate,
         held_types: held_types,
         impl_inputs_digest: Compiler.impl_inputs_digest(gate),
@@ -1310,10 +1323,9 @@ defmodule Mix.Tasks.Compile.Hologram do
         pattern_makers: pattern_makers,
         pattern_making_types: Compiler.list_pattern_making_types(chunks, pattern_makers),
         read_graph: nil,
+        runtime_analysis: runtime_analysis,
         runtime_body_atoms: runtime_body_atoms,
         runtime_js_binding_modules: runtime_js_binding_modules,
-        runtime_mfas: runtime_mfas,
-        runtime_types: runtime_analysis.types,
         shared_regex_scripts:
           Compiler.list_shared_regex_scripts(runtime_mfas, pattern_makers, entity_types),
         subsystems: subsystems,
@@ -1569,11 +1581,11 @@ defmodule Mix.Tasks.Compile.Hologram do
   # The graph the pages are listed on: the runtime's copy without the runtime's MFAs, since every page
   # leaves out what the runtime bundle carries, with the option rules that are off for the pages. None
   # while there is no runtime copy (see build_runtime_graph/3 and ensure_pages_graph/4).
-  defp build_pages_graph(nil, _runtime_mfas, _off_rules), do: nil
+  defp build_pages_graph(nil, _shared_mfas, _off_rules), do: nil
 
-  defp build_pages_graph(call_graph_for_runtime, runtime_mfas, off_rules) do
+  defp build_pages_graph(call_graph_for_runtime, shared_mfas, off_rules) do
     call_graph_for_runtime
-    |> CallGraph.remove_runtime_mfas!(runtime_mfas)
+    |> CallGraph.remove_runtime_mfas!(shared_mfas)
     |> CallGraph.turn_off_option_rules(off_rules.pages)
   end
 
@@ -1934,7 +1946,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   # The chunk registry PLT is dumped with the page digest PLT (see dump_page_digest_plt/2): the
   # chunks each struct type and each exception callback needs, and the chunks each page a compile has
   # built preloads, the ones the types its client code names need, the ones the types the runtime's
-  # code names need, the one with the implementations of the types synced rows can hold, the regex
+  # eager code names need, the ones of the types only its error code names that have an
+  # implementation, the one with the implementations of the types synced rows can hold, the regex
   # engine's and the regex compiler's when the page or every page needs them, with the one that holds
   # the Unicode data they read, and the one with the runtime's atoms when the page looks up atoms.
   defp dump_chunk_registry_plt(bundles, context) do
@@ -1942,7 +1955,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       Compiler.build_chunk_registry_plt(
         bundles.chunks,
         bundles.page_chunk_types,
-        Enum.concat([context.runtime_types, context.held_types, context.shared_regex_scripts]),
+        Enum.concat([
+          context.runtime_analysis.types,
+          context.error_impl_types,
+          context.held_types,
+          context.shared_regex_scripts
+        ]),
         Keyword.merge(context.opts,
           atom_lookup_types: context.atom_lookup_types,
           pattern_making_types: context.pattern_making_types,
@@ -2235,7 +2253,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp ensure_pages_graph(nil, call_graph, _pages_to_rebuild, context) do
     call_graph
     |> build_runtime_graph(false, context.supervisor)
-    |> build_pages_graph(context.runtime_mfas, context.off_rules)
+    |> build_pages_graph(context.shared_mfas, context.off_rules)
   end
 
   defp ensure_pages_graph(call_graph_for_pages, _call_graph, _pages_to_rebuild, _context) do
@@ -2337,17 +2355,17 @@ defmodule Mix.Tasks.Compile.Hologram do
         Cache.put_page(page_module, page_state, mfas)
 
       %{bundle_name: "runtime"} = bundle_info ->
-        Cache.put_runtime(%{
+        context.runtime_analysis
+        |> Map.merge(%{
           app_versions: context.app_versions,
           body_atoms: context.runtime_body_atoms,
           bundle_info: bundle_info,
           client_config: context.client_config,
-          js_binding_modules: context.runtime_js_binding_modules,
-          mfas: context.runtime_mfas,
           dynamic_calls: context.gate.runtime,
-          subsystems: context.subsystems,
-          types: context.runtime_types
+          js_binding_modules: context.runtime_js_binding_modules,
+          subsystems: context.subsystems
         })
+        |> Cache.put_runtime()
     end)
   end
 
@@ -2478,14 +2496,23 @@ defmodule Mix.Tasks.Compile.Hologram do
   # the state is forgotten when the runtime is rebuilt: without it the next compile rebuilds the
   # runtime. A kept bundle keeps its state, but what the runtime's dynamic calls open is taken again
   # whenever the graph changes (the page callers of the exposed runtime functions move with the
-  # pages), and a later compile that keeps the runtime's MFAs reads it from the state.
-  defp keep_runtime_state(kept_runtime, [], runtime_dynamic_calls) do
-    if runtime_dynamic_calls != kept_runtime.dynamic_calls do
-      Cache.put_runtime(%{kept_runtime | dynamic_calls: runtime_dynamic_calls})
-    end
+  # pages), and so is the split of its MFAs (a function can become an eager one while the runtime's MFAs
+  # stay the same). A later compile that keeps the runtime's MFAs reads both from the state.
+  defp keep_runtime_state(kept_runtime, [], runtime_analysis, runtime_dynamic_calls) do
+    new_runtime =
+      kept_runtime
+      |> Map.merge(runtime_analysis)
+      |> Map.put(:dynamic_calls, runtime_dynamic_calls)
+
+    if new_runtime != kept_runtime, do: Cache.put_runtime(new_runtime)
   end
 
-  defp keep_runtime_state(_kept_runtime, _runtime_entry_files_info, _runtime_dynamic_calls) do
+  defp keep_runtime_state(
+         _kept_runtime,
+         _runtime_entry_files_info,
+         _runtime_analysis,
+         _runtime_dynamic_calls
+       ) do
     Cache.put_runtime(nil)
   end
 
@@ -3061,7 +3088,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp relist_all_pages?(%{runtime: nil}, _listing_inputs), do: true
 
   defp relist_all_pages?(cache, listing_inputs) do
-    runtime_mfas_changed?(cache.runtime, listing_inputs.runtime_mfas) or
+    cache.runtime.shared_mfas != listing_inputs.shared_mfas or
       runtime_dynamic_calls_changed?(cache.runtime, listing_inputs.runtime_dynamic_calls) or
       page_off_rules_changed?(cache.chunks, listing_inputs.off_rules)
   end
@@ -3079,10 +3106,17 @@ defmodule Mix.Tasks.Compile.Hologram do
     end)
   end
 
-  # The runtime's MFAs and the struct types its code names are a walk of the graph, so a compile
+  # The runtime's MFAs and the struct types its code names are walks of the graph, so a compile
   # that kept them (see runtime_kept?/3) finds the ones the runtime bundle on disk was built from.
   defp runtime_analysis(kept_runtime, _call_graph, true) do
-    %{mfas: kept_runtime.mfas, types: kept_runtime.types}
+    Map.take(kept_runtime, [
+      :eager_mfas,
+      :error_mfas,
+      :error_types,
+      :mfas,
+      :shared_mfas,
+      :types
+    ])
   end
 
   defp runtime_analysis(_kept_runtime, call_graph, false) do
@@ -3125,10 +3159,6 @@ defmodule Mix.Tasks.Compile.Hologram do
     keys = [:exposed, :indirect_calls, :open]
 
     Map.take(kept_runtime.dynamic_calls, keys) != Map.take(runtime_dynamic_calls, keys)
-  end
-
-  defp runtime_mfas_changed?(kept_runtime, runtime_mfas) do
-    kept_runtime.mfas != runtime_mfas
   end
 
   # The optional runtime subsystems this build needs (see
@@ -3301,7 +3331,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         context.page_modules,
         Map.merge(chunk_reach.entries_by_type, chunk_reach.entries_by_callback),
         chunk_reach.client_protocols,
-        context.runtime_mfas
+        context.runtime_analysis
       )
 
     # The struct types any page can hold whatever its own code names. They come from the graph, the
@@ -3321,7 +3351,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         call_graph_for_runtime,
         context.page_modules,
         types,
-        context.runtime_mfas,
+        context.runtime_analysis,
         off_rules.chunks
       )
       |> Compiler.group_mfas_by_signature()
@@ -3348,11 +3378,11 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # What the runtime's dynamic calls open is taken from the runtime's MFAs, so a compile that kept
   # them (see runtime_kept?/3) keeps it too.
-  defp list_runtime_dynamic_calls(kept_runtime, _call_graph, _runtime_mfas, _ir_plt, true),
+  defp list_runtime_dynamic_calls(kept_runtime, _call_graph, _runtime_analysis, _ir_plt, true),
     do: kept_runtime.dynamic_calls
 
-  defp list_runtime_dynamic_calls(_kept_runtime, call_graph, runtime_mfas, ir_plt, false) do
-    CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
+  defp list_runtime_dynamic_calls(_kept_runtime, call_graph, runtime_analysis, ir_plt, false) do
+    CallGraph.runtime_dynamic_calls(call_graph, runtime_analysis, ir_plt)
   end
 
   # The modules unload_replaced_modules/3 checks, with the status that makes a module stale: the

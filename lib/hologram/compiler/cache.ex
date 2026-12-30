@@ -42,7 +42,7 @@ defmodule Hologram.Compiler.Cache do
   # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
   # it's also bumped when the new code can't use the bundles that the old one built, like when a list
   # moves from one bundle to another.
-  @dump_version 7
+  @dump_version 8
 
   # What the chunk bundles were built from: the bundle info of each chunk on disk and the MFAs of
   # each chunk as bundled, folded (see Hologram.Compiler.fold_chunks/4), by signature, the modules
@@ -147,9 +147,13 @@ defmodule Hologram.Compiler.Cache do
           body_atoms: [String.t()],
           bundle_info: map,
           client_config: String.t(),
+          dynamic_calls: CallGraph.runtime_dynamic_calls(),
+          eager_mfas: [mfa],
+          error_mfas: [mfa],
+          error_types: MapSet.t(module),
           js_binding_modules: MapSet.t(module),
           mfas: [mfa],
-          dynamic_calls: CallGraph.runtime_dynamic_calls(),
+          shared_mfas: [mfa],
           subsystems: [atom],
           types: MapSet.t(module)
         }

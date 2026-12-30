@@ -553,7 +553,7 @@ defmodule Hologram.Compiler do
     chunk_reach = build_chunk_reach!(call_graph, ir_plt, pages, Reflection.list_components())
 
     CallGraph.remove_manually_ported_mfas(call_graph)
-    runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
+    runtime_analysis = CallGraph.runtime_analysis(call_graph)
 
     # The gate and the rules are taken while the graph still holds the runtime's MFAs.
     gate = %{
@@ -564,7 +564,7 @@ defmodule Hologram.Compiler do
         ),
       ir_plt: ir_plt,
       pausable_execution?: call_graph.pausable_execution?,
-      runtime: CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
+      runtime: CallGraph.runtime_dynamic_calls(call_graph, runtime_analysis, ir_plt)
     }
 
     {_mfas_by_key, off_rules} =
@@ -573,11 +573,11 @@ defmodule Hologram.Compiler do
         pages,
         Map.merge(chunk_reach.entries_by_type, chunk_reach.entries_by_callback),
         chunk_reach.client_protocols,
-        runtime_mfas
+        runtime_analysis
       )
 
     call_graph
-    |> CallGraph.remove_runtime_mfas!(runtime_mfas)
+    |> CallGraph.remove_runtime_mfas!(runtime_analysis.shared_mfas)
     |> CallGraph.turn_off_option_rules(off_rules.pages)
 
     {call_graph, gate}
@@ -825,10 +825,11 @@ defmodule Hologram.Compiler do
   A chunk's digest names its file (see `Hologram.Router.Helpers.chunk_bundle_path/1`).
 
   Takes the chunks' bundle infos by signature (see `bundle/4`), each page's types (see
-  `CallGraph.list_page_reach/5`) and the types every page needs: the struct types the
-  runtime's code names (see `CallGraph.runtime_analysis/1`), the ones whose implementations run
-  on synced rows (see `merge_held_chunks/2`) and the regex scripts every page needs (see
-  `list_shared_regex_scripts/3`). The types and callbacks whose chunks make regex patterns are the
+  `CallGraph.list_page_reach/5`) and the types every page needs: the struct types the runtime's
+  eager code names and the ones only its error code names that have an implementation of a client
+  protocol (see `CallGraph.runtime_analysis/1` and `list_impl_types/1`), the ones whose
+  implementations run on synced rows (see `merge_held_chunks/2`) and the regex scripts every page
+  needs (see `list_shared_regex_scripts/3`). The types and callbacks whose chunks make regex patterns are the
   `:pattern_making_types` opt, each with the regex scripts it needs (see
   `list_pattern_making_types/2`), and the ones whose chunks look up atoms are the
   `:atom_lookup_types` opt (see `list_atom_lookup_types/1`).
@@ -2542,12 +2543,12 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the struct types with an implementation of a client protocol, given the chunks' entry
   vertices by type (see `CallGraph.list_chunk_entries/2`): the ones with an entry other than their
-  own struct functions.
+  own functions, the struct functions and an exception type's `message/1`.
   """
   @spec list_impl_types(%{module => [CallGraph.vertex()]}) :: MapSet.t(module)
   def list_impl_types(entries_by_type) do
     for {type, entries} <- entries_by_type,
-        Enum.any?(entries, &(not match?({^type, :__struct__, _arity}, &1))),
+        Enum.any?(entries, &(not match?({^type, _function, _arity}, &1))),
         into: MapSet.new() do
       type
     end

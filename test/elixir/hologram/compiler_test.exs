@@ -6928,7 +6928,7 @@ defmodule Hologram.CompilerTest do
         [],
         Map.take(entries_by_type, [File.Stream, IO.Stream]),
         client_protocols,
-        []
+        %{mfas: [], shared_mfas: []}
       )
 
     assert {:file, :write, 2} in mfas_by_type[File.Stream]
@@ -12482,7 +12482,7 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "list_impl_types/1" do
-    test "lists a type with an entry other than its own struct functions" do
+    test "lists a type with an entry other than its own functions" do
       entries_by_type = %{
         Date => [
           {Date, :__struct__, 0},
@@ -12496,6 +12496,18 @@ defmodule Hologram.CompilerTest do
 
     test "leaves out a type with only its struct functions" do
       entries_by_type = %{Date => [{Date, :__struct__, 0}, {Date, :__struct__, 1}]}
+
+      assert list_impl_types(entries_by_type) == MapSet.new()
+    end
+
+    test "leaves out an exception with only its own functions" do
+      entries_by_type = %{
+        KeyError => [
+          {KeyError, :__struct__, 0},
+          {KeyError, :__struct__, 1},
+          {KeyError, :message, 1}
+        ]
+      }
 
       assert list_impl_types(entries_by_type) == MapSet.new()
     end
