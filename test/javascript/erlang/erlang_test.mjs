@@ -19,6 +19,7 @@ import {
   buildBadFunctionErrorMsg,
   buildBadMapErrorMsg,
   buildCantWaitErrorMsg,
+  buildCantWaitHereErrorMsg,
   buildErlangErrorMsg,
   buildKeyErrorMsg,
   buildMultiArgumentErrorMsg,
@@ -36,6 +37,7 @@ import {
   resetNodeTable,
   sinon,
   syncFunFixture,
+  waitForEventLoop,
 } from "../support/helpers.mjs";
 
 import {defineModule1Fixture as defineErlangModule1Fixture} from "../support/fixtures/ex_js_consistency/erlang/module_1.mjs";
@@ -44,6 +46,7 @@ import {defineModule3Fixture as defineErlangModule3Fixture} from "../support/fix
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
+import Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
@@ -116,6 +119,23 @@ const tuple2 = Type.tuple([Type.integer(1), Type.integer(2)]);
 const tuple3 = Type.tuple([Type.integer(1), Type.integer(2), Type.integer(3)]);
 const tupleWithFloat = Type.tuple([float1]);
 const tupleWithInteger = Type.tuple([integer1]);
+
+// Checks that the spawned process waits for the promise of its task while another process runs, and
+// ends with the result.
+async function assertAwaitsTask(pid, result) {
+  const process = Scheduler.lookup(pid);
+  const otherProcess = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+  Scheduler.run();
+
+  assert.strictEqual(process.status, "waiting");
+  assert.strictEqual(otherProcess.status, "done");
+
+  await waitForEventLoop();
+
+  assert.strictEqual(process.status, "done");
+  assert.deepStrictEqual(process.result, result);
+}
 
 // Runs the spawned process next to another one, and checks that only the spawned one fails, with
 // the given error. For tests that stub console.error, which a failed process logs its error with.
@@ -215,6 +235,21 @@ function pendingFunFixture(module) {
     [Type.atom("a")],
     Interpreter.PENDING_LAMBDA,
   );
+}
+
+// Defines :spawn_test.await/1 as a function that awaits the given task, and returns {:a, value} with
+// the task's value.
+function defineAwaitingFixture() {
+  const x = Scheduler.state.x;
+
+  return Interpreter.definePausableFunction("spawn_test", "await", 1, () => {
+    Scheduler.state.stack.push((stack) => {
+      x[0] = Type.tuple([atomA, x[0]]);
+      return stack.pop();
+    });
+
+    return Scheduler.awaitTask;
+  });
 }
 
 // Defines :spawn_test.pause/<arity>, a function that can pause: it waits, then returns its args and
@@ -23068,22 +23103,24 @@ describe("Erlang", () => {
     });
 
     // Client-only: on the BEAM the process sleeps, or runs the function when a message is waiting.
-    it("throws for valid arguments, also when a message is waiting", () => {
-      const assertThrows = () =>
-        assert.throw(
+    it("raises for valid arguments, also when a message is waiting", () => {
+      const assertRaises = () =>
+        assertBoxedError(
           () => hibernate(module, fun, Type.list()),
-          HologramInterpreterError,
-          ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
+          "Hologram.MisuseError",
+          buildCantWaitHereErrorMsg(
+            "make the process sleep with :erlang.hibernate/3",
+          ),
         );
 
       Scheduler.reset();
       ERTS.scheduler = Scheduler;
 
       try {
-        assertThrows();
+        assertRaises();
 
         Scheduler.send(ERTS.INIT_PID, atomA);
-        assertThrows();
+        assertRaises();
 
         assert.deepStrictEqual(Scheduler.current().mailbox, [atomA]);
       } finally {
@@ -39801,6 +39838,23 @@ describe("Erlang", () => {
       );
     });
 
+    // Client-only: a process that awaits a JS promise.
+    it("runs a fun that awaits a task as pausable code", async () => {
+      const pid = spawn(
+        Type.compiledFunction(
+          Type.atom("spawn_test"),
+          "await",
+          0,
+          0,
+          12345,
+          [ERTS.registerPromise(Promise.resolve(42))],
+          defineAwaitingFixture(),
+        ),
+      );
+
+      await assertAwaitsTask(pid, Type.tuple([atomA, Type.integer(42)]));
+    });
+
     // Client-only: how a process waits.
     it("runs a fun that can pause as pausable code", () => {
       const pid = spawn(
@@ -39964,6 +40018,36 @@ describe("Erlang", () => {
           "it was called from code that can't wait for it",
         ),
       );
+    });
+
+    // Client-only: a process that awaits a JS promise.
+    it("runs a function that awaits a task as pausable code", async () => {
+      defineAwaitingFixture();
+
+      const pid = spawn(
+        Type.atom("spawn_test"),
+        Type.atom("await"),
+        Type.list([ERTS.registerPromise(Promise.resolve(42))]),
+      );
+
+      await assertAwaitsTask(pid, Type.tuple([atomA, Type.integer(42)]));
+    });
+
+    // Client-only: a process that awaits a JS promise.
+    it("runs Task.await/1 as pausable code", async () => {
+      globalThis.Elixir_Task = Elixir_Task;
+
+      try {
+        const pid = spawn(
+          Type.alias("Task"),
+          Type.atom("await"),
+          Type.list([ERTS.registerPromise(Promise.resolve(42))]),
+        );
+
+        await assertAwaitsTask(pid, Type.integer(42));
+      } finally {
+        delete globalThis.Elixir_Task;
+      }
     });
 
     // Client-only: how a process waits.

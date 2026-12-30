@@ -3,6 +3,7 @@
 import {
   assert,
   assertBoxedError,
+  buildCantWaitHereErrorMsg,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
@@ -34,9 +35,7 @@ describe("Elixir_Task", () => {
       assertBoxedError(
         () => taskAwait(taskStruct),
         "Hologram.MisuseError",
-        "can't await a task with Task.await/1 here, because it was called from code that can't wait. " +
-          "Code can't wait in a template, init/2, a derived field or a callback JavaScript calls. " +
-          "Do it in an action instead.",
+        buildCantWaitHereErrorMsg("await a task with Task.await/1"),
       );
 
       assert.strictEqual(ERTS.takePromise(taskStruct), promise);

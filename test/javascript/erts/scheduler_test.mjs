@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   assertConsoleErrorReported,
   buildCantWaitErrorMsg,
+  buildCantWaitHereErrorMsg,
   buildFunctionClauseErrorMsg,
   collectGarbage,
   defineRuntimeGlobals,
@@ -147,9 +148,7 @@ function assertCantWait(fun, action) {
   assertBoxedError(
     fun,
     "Hologram.MisuseError",
-    `can't ${action} here, because it was called from code that can't wait. ` +
-      "Code can't wait in a template, init/2, a derived field or a callback JavaScript calls. " +
-      "Do it in an action instead.",
+    buildCantWaitHereErrorMsg(action),
   );
 }
 
@@ -4703,12 +4702,9 @@ describe("Scheduler", () => {
       }
 
       function assertRefused({after, before, end, error}) {
-        assert.instanceOf(error, HologramInterpreterError);
-
-        assert.strictEqual(
-          error.message,
-          ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
-        );
+        assertCantWait(() => {
+          throw error;
+        }, "make the process sleep with :erlang.hibernate/3");
 
         assert.deepStrictEqual(after, before);
         assert.deepStrictEqual(end, before);
@@ -9300,6 +9296,23 @@ describe("Scheduler", () => {
 
       return {process, promise};
     }
+
+    it("runs the process outside the place that can't wait it's called in", () => {
+      const assertPlace = (place) =>
+        assertBoxedError(
+          () => Interpreter.raiseCantWaitHereError("wait"),
+          "Hologram.MisuseError",
+          buildCantWaitHereErrorMsg("wait", place),
+        );
+
+      Interpreter.withNoWaitPlace(
+        () => "my place",
+        () => {
+          Scheduler.start(() => assertPlace(null), []);
+          assertPlace("my place");
+        },
+      );
+    });
 
     describe("a process that ends at once", () => {
       it("returns the result of a function that can pause", () => {

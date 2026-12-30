@@ -248,14 +248,19 @@ export function encodeOutcome(outcome) {
 
 // Runs a pausable function as a process, started at its entry block, because only a process can wait,
 // and a call from JS can't. Returns the process's result or throws its error, or a ProcessExit when an
-// exit signal ended it. While a timer is pending, like the one of a receive with a timeout, the
-// process can still be woken, so it's waited for.
+// exit signal ended it. A waiting process gets a turn of the event loop first, in which a promise it
+// awaits can settle. While a timer is pending, like the one of a receive with a timeout, the process
+// can still be woken, so it's waited for.
 async function processResult(entry, args) {
   const process = Scheduler.spawn(entry, args);
   Scheduler.run();
 
+  if (process.status === "waiting") {
+    await nextMacrotask();
+  }
+
   while (process.status === "waiting" && hasPendingTimeout()) {
-    await new Promise((resolve) => setTimeout(resolve, 1));
+    await nextMacrotask();
   }
 
   switch (process.status) {
@@ -273,6 +278,10 @@ async function processResult(entry, args) {
         `the call's process is ${process.status}, with nothing left to run`,
       );
   }
+}
+
+function nextMacrotask() {
+  return new Promise((resolve) => setTimeout(resolve, 1));
 }
 
 // Whether a JS timeout is set, as node sees it. The scheduler doesn't say which timers it has.

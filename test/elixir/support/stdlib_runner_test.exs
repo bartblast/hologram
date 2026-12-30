@@ -613,7 +613,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
       cant_wait =
         {:failed,
-         "** (Hologram.MisuseError) can't wait for a message here, because it was called from code that can't wait. Code can't wait in a template, init/2, a derived field or a callback JavaScript calls. Do it in an action instead."}
+         "** (Hologram.MisuseError) can't wait for a message here, because it was called from code that can't wait. Do it in an action instead, outside any callback passed to JavaScript or to a function that can't wait, like DB.transaction/2."}
 
       assert statuses == [
                recurses_deep: :passed,

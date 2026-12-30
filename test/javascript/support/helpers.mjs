@@ -445,6 +445,19 @@ export function buildCantWaitErrorMsg(waiter, reason) {
   );
 }
 
+// Keep this message in sync with Interpreter.raiseCantWaitHereError().
+export function buildCantWaitHereErrorMsg(action, place = null) {
+  const problem =
+    place === null
+      ? "here, because it was called from code that can't wait"
+      : `in ${place}, because code there can't wait`;
+
+  return (
+    `can't ${action} ${problem}. Do it in an action instead, outside any callback passed to ` +
+    "JavaScript or to a function that can't wait, like DB.transaction/2."
+  );
+}
+
 // Keep this message in sync with build_case_clause_error_msg in Hologram.Commons.TestUtils.
 export function buildCaseClauseErrorMsg(arg) {
   return "no case clause matching:\n\n    " + Interpreter.inspect(arg) + "\n";

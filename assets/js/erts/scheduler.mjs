@@ -1739,7 +1739,7 @@ export default class Scheduler {
   // The entry block of erlang:hibernate/3: drops all the running process's calls, the ones that catch
   // errors included, and calls the given function once a message is in the mailbox, which can be at
   // once. The message stays there. The process ends when the function returns. Bad args raise in the
-  // caller. In code that can't pause it throws like the port, also when a message is waiting, before
+  // caller. In code that can't pause it raises like the port, also when a message is waiting, before
   // anything touches the stack.
   static hibernate(stack) {
     const [module, name, argsList] = state.x;
@@ -1750,7 +1750,7 @@ export default class Scheduler {
       !Type.isAtom(name) ||
       !Type.isProperList(argsList)
     ) {
-      // The port raises the badarg, or throws that the process can't sleep here.
+      // The port raises the badarg, or the error that the process can't sleep here.
       return finishPlainCall(Erlang["hibernate/3"](module, name, argsList));
     }
 
@@ -2209,7 +2209,8 @@ export default class Scheduler {
     running = true;
 
     try {
-      runProcess(process);
+      // The process can wait, wherever start() is called.
+      Interpreter.withNoWaitPlace(null, () => runProcess(process));
     } finally {
       endLoop();
     }

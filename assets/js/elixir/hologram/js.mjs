@@ -160,7 +160,11 @@ function unboxCut(term, results, walk) {
 function unboxFun(term, callerModule) {
   return (...jsArgs) => {
     const boxedArgs = jsArgs.slice(0, term.arity).map(box);
-    const result = Interpreter.callAnonymousFunction(term, boxedArgs);
+
+    const result = Interpreter.withNoWaitPlace(
+      () => "a callback JavaScript calls",
+      () => Interpreter.callAnonymousFunction(term, boxedArgs),
+    );
 
     return unbox(result, callerModule);
   };

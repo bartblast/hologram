@@ -3,6 +3,8 @@
 import {
   assert,
   assertConsoleErrorReported,
+  boxedErrorMessage,
+  buildCantWaitHereErrorMsg,
   clauseFunFixture,
   defineRuntimeGlobals,
   sinon,
@@ -318,6 +320,46 @@ describe("Erlang_Logger", () => {
           "%{a: 1}",
         );
       });
+    });
+
+    // Client-only: on the server any code can wait. The logger drops the error, so the callback keeps it.
+    describe("callback that waits", () => {
+      let message;
+
+      const waitingFun = (arity) =>
+        buildFun(arity, () => {
+          try {
+            return Interpreter.raiseCantWaitHereError("wait");
+          } catch (error) {
+            message = boxedErrorMessage(error);
+            return bin("my text");
+          }
+        });
+
+      const expectedMessage =
+        "(Hologram.MisuseError) " +
+        buildCantWaitHereErrorMsg("wait", "a callback passed to the logger");
+
+      beforeEach(() => {
+        message = null;
+      });
+
+      it("names the logger in the error for the fun of a message", () => {
+        logError(tuple([waitingFun(1), int(1)]));
+
+        assert.equal(message, expectedMessage);
+      });
+
+      for (const arity of [1, 2]) {
+        it(`names the logger in the error for a report callback with arity ${arity}`, () => {
+          logError(
+            keyedMap({a: int(1)}),
+            keyedMap({report_cb: waitingFun(arity)}),
+          );
+
+          assert.equal(message, expectedMessage);
+        });
+      }
     });
 
     describe("reports that are left out", () => {

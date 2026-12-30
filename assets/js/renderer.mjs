@@ -1955,7 +1955,11 @@ export default class Renderer {
       );
 
       const mark = ActionLock.mark();
-      const result = Interpreter.callAnonymousFunction(entry.function, args);
+
+      const result = Interpreter.withNoWaitPlace(
+        () => `derived field ${Interpreter.inspect(entry.name)} in ${module}`,
+        () => Interpreter.callAnonymousFunction(entry.function, args),
+      );
 
       // A field's function that calls one that awaits a task returns a promise.
       if (result instanceof Promise) {
@@ -2790,13 +2794,18 @@ export default class Renderer {
     let dom;
 
     try {
-      dom = Interpreter.callAnonymousFunction(
-        Renderer.#notWaitingTemplate(
-          moduleProxy["template/0"](),
-          moduleProxy,
-          mark,
-        ),
-        [markedVars],
+      dom = Interpreter.withNoWaitPlace(
+        () =>
+          `the template of ${Interpreter.moduleExName(moduleProxy.__exModule__)}`,
+        () =>
+          Interpreter.callAnonymousFunction(
+            Renderer.#notWaitingTemplate(
+              moduleProxy["template/0"](),
+              moduleProxy,
+              mark,
+            ),
+            [markedVars],
+          ),
       );
 
       Renderer.#notWaitingTemplate(dom, moduleProxy, mark);
@@ -3771,9 +3780,9 @@ export default class Renderer {
 
       const mark = ActionLock.mark();
 
-      let componentStruct = moduleProxy["init/2"](
-        props,
-        initialComponentStruct,
+      let componentStruct = Interpreter.withNoWaitPlace(
+        () => `${Interpreter.moduleExName(moduleProxy.__exModule__)}.init/2`,
+        () => moduleProxy["init/2"](props, initialComponentStruct),
       );
 
       // An init/2 that calls a function that awaits a task returns a promise.

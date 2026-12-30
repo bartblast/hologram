@@ -53,6 +53,11 @@ const MAX_RECEIVE_TIMEOUT = 2 ** 32 - 1;
 // It's kept outside the class, as private static fields are slow in the es2021 bundle.
 const deferredPairs = [];
 
+// A function that gives the text naming the place whose code runs now and can't wait, or null when
+// there's no such place or it isn't known. Set by Interpreter.withNoWaitPlace(), and kept outside the
+// class for the same reason.
+let noWaitPlace = null;
+
 export default class Interpreter {
   // The lambda of a compiled fun restored before its code was there. Calling the fun looks the code
   // up (see canCallFun()).
@@ -478,7 +483,14 @@ export default class Interpreter {
   // The callAnonymousFunctionSync() of a fun that canCallFun() accepted with the args.
   static callCheckedFunSync(fun, argsArray, caller = null) {
     const mark = ActionLock.mark();
-    const result = Interpreter.#callCheckedFun(fun, argsArray);
+
+    const result =
+      caller === null
+        ? Interpreter.#callCheckedFun(fun, argsArray)
+        : Interpreter.withNoWaitPlace(
+            () => `a callback passed to ${caller}`,
+            () => Interpreter.#callCheckedFun(fun, argsArray),
+          );
 
     if (result instanceof Promise) {
       Interpreter.raiseCallbackCantWaitError(result, fun, caller, mark);
@@ -1787,11 +1799,16 @@ export default class Interpreter {
 
   // Raises where code that waits runs but can't wait, like in a template. The action is what it can't do
   // there. Unlike raiseCantWaitError(), it's raised where the wait is, so there's no promise to give up.
+  // Names the place when it's known, see withNoWaitPlace().
   static raiseCantWaitHereError(action) {
+    const problem =
+      noWaitPlace === null
+        ? "here, because it was called from code that can't wait"
+        : `in ${noWaitPlace()}, because code there can't wait`;
+
     Interpreter.raiseMisuseError(
-      `can't ${action} here, because it was called from code that can't wait. ` +
-        "Code can't wait in a template, init/2, a derived field or a callback JavaScript calls. " +
-        "Do it in an action instead.",
+      `can't ${action} ${problem}. Do it in an action instead, outside any callback passed to ` +
+        "JavaScript or to a function that can't wait, like DB.transaction/2.",
     );
   }
 
@@ -1926,13 +1943,6 @@ export default class Interpreter {
     };
 
     Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame, caller);
-  }
-
-  // For the port of erlang:hibernate/3, as a process can't sleep in code that can't pause.
-  static raiseHibernateWouldWait() {
-    throw new HologramInterpreterError(
-      ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
-    );
   }
 
   static raiseMatchError(term) {
@@ -2241,6 +2251,21 @@ export default class Interpreter {
     return Object.hasOwn(moduleProxy, copyKey)
       ? moduleProxy[copyKey]
       : moduleProxy[`${functionName}/${arity}`];
+  }
+
+  // Calls callable and returns its result. The error raised when code in it tries to wait and can't
+  // names the place, like "the template of MyApp.HomePage" (see raiseCantWaitHereError()). The place is
+  // given as a function that builds the text, so it costs nothing until then, or as null for code that
+  // isn't in such a place. A nested call names the inner place.
+  static withNoWaitPlace(place, callable) {
+    const outerPlace = noWaitPlace;
+    noWaitPlace = place;
+
+    try {
+      return callable();
+    } finally {
+      noWaitPlace = outerPlace;
+    }
   }
 
   // With exact set, numbers compare in map key order: an integer precedes

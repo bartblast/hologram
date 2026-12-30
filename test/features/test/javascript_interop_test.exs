@@ -285,7 +285,9 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
     end
 
     feature "callback that awaits passed to code that can't wait", %{session: session} do
-      assert_client_error session, MisuseError, can_not_wait_message(), fn ->
+      expected_msg = can_not_wait_message("a callback passed to IO.warn_once/3")
+
+      assert_client_error session, MisuseError, expected_msg, fn ->
         session
         |> visit(AsyncPage)
         |> click(button("Callback IO.warn_once"))
@@ -301,7 +303,9 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
     end
 
     feature "template that awaits", %{session: session} do
-      assert_client_error session, MisuseError, can_not_wait_message(), fn ->
+      expected_msg = can_not_wait_message("the template of #{inspect(AsyncTemplatePage)}")
+
+      assert_client_error session, MisuseError, expected_msg, fn ->
         session
         |> visit(AsyncTemplatePage)
         |> click(button("Show sum"))
@@ -695,8 +699,8 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
     end
   end
 
-  defp can_not_wait_message do
-    "can't await a task with Task.await/1 here, because it was called from code that can't wait. Code can't wait in a template, init/2, a derived field or a callback JavaScript calls. Do it in an action instead."
+  defp can_not_wait_message(place) do
+    "can't await a task with Task.await/1 in #{place}, because code there can't wait. Do it in an action instead, outside any callback passed to JavaScript or to a function that can't wait, like DB.transaction/2."
   end
 
   # Collects twice, in scripts of their own: a WeakRef target stays alive until the script that
