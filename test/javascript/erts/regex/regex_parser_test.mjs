@@ -6086,6 +6086,78 @@ describe("RegexParser", () => {
         );
       });
 
+      it("parses limit verb with the largest value", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*LIMIT_MATCH=4294967289)a"),
+          concat(
+            {type: "startOption", name: "LIMIT_MATCH", value: 4_294_967_289},
+            lit("a"),
+          ),
+        );
+      });
+
+      it("parses limit verb with leading zeros", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*LIMIT_MATCH=000000004294967289)a"),
+          concat(
+            {type: "startOption", name: "LIMIT_MATCH", value: 4_294_967_289},
+            lit("a"),
+          ),
+        );
+      });
+
+      describe("limit verb with a wrong value", () => {
+        const assertLimitError = (source, position, opts) =>
+          assertRegexParseError(
+            source,
+            "(*VERB) not recognized or malformed",
+            position,
+            opts,
+          );
+
+        it("raises on a value that isn't a number", () => {
+          assertLimitError("(*LIMIT_MATCH=x)a", 14);
+        });
+
+        it("raises on an empty value", () => {
+          assertLimitError("(*LIMIT_MATCH=)a", 14);
+        });
+
+        it("raises on a char after the digits", () => {
+          assertLimitError("(*LIMIT_MATCH=12x)a", 16);
+        });
+
+        it("raises on a missing closing parenthesis", () => {
+          assertLimitError("(*LIMIT_MATCH=12", 16);
+        });
+
+        it("raises on a value one over the largest", () => {
+          assertLimitError("(*LIMIT_MATCH=4294967290)a", 23);
+        });
+
+        it("raises on a value with 11 digits", () => {
+          assertLimitError("(*LIMIT_MATCH=42949672890)a", 24);
+        });
+
+        it("raises on a too big value with leading zeros", () => {
+          assertLimitError("(*LIMIT_MATCH=000000004294967295)a", 31);
+        });
+
+        it("raises for each of the other limit verbs", () => {
+          assertLimitError("(*LIMIT_DEPTH=x)a", 14);
+          assertLimitError("(*LIMIT_HEAP=x)a", 13);
+          assertLimitError("(*LIMIT_RECURSION=x)a", 18);
+        });
+
+        it("raises after UTF verb", () => {
+          assertLimitError("(*UTF)(*LIMIT_MATCH=x)a", 20);
+        });
+
+        it("raises before the error of never UTF option", () => {
+          assertLimitError("(*UTF)(*LIMIT_MATCH=x)a", 20, {never_utf: true});
+        });
+      });
+
       it("raises on UTF verb with never UTF option", () => {
         assertRegexParseError(
           "(*UTF)a",

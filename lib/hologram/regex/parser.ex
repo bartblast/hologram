@@ -151,6 +151,9 @@ defmodule Hologram.Regex.Parser do
   # Chars PCRE2 skips in a braced property name, also before its ^.
   @skipped_property_name_chars [?\s, ?\t, ?\n, ?\v, ?\f, ?\r, ?-, ?_]
 
+  # The largest value PCRE2 takes for a LIMIT_ verb.
+  @max_limit 4_294_967_289
+
   # Option verbs recognized at the start of a pattern. The LIMIT_ verbs take an =number value.
   @start_option_verbs [
     "ANY",
@@ -1353,8 +1356,12 @@ defmodule Hologram.Regex.Parser do
 
   defp scan_start_option_value([?= | rest]) do
     case Enum.split_while(rest, &digit?/1) do
-      {[], _rest} -> :error
-      {digits, rest} -> {:ok, List.to_integer(digits), rest}
+      {[], _rest} ->
+        :error
+
+      {digits, rest} ->
+        value = List.to_integer(digits)
+        if value > @max_limit, do: :error, else: {:ok, value, rest}
     end
   end
 

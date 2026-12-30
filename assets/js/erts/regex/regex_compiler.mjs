@@ -50,8 +50,15 @@ export default class RegexCompiler {
       source = ERTS.regex.textFromBinary(binary, true);
     }
 
-    // Not valid UTF-8, so this returns PCRE2's error and its position
-    if (source === null) return $.decodeUtf8(Bitstring.toBytes(binary));
+    // Not valid UTF-8, so this returns PCRE2's error and its position. The
+    // error of a LIMIT_ verb with a wrong value beats it.
+    if (source === null) {
+      const latin1Source = ERTS.regex.textFromBinary(binary, false);
+
+      return $.#hasWrongLimit(latin1Source)
+        ? $.compile(latin1Source, effectiveOpts)
+        : $.decodeUtf8(Bitstring.toBytes(binary));
+    }
 
     // In latin-1 source the JS string indices are byte offsets already
     return effectiveOpts.unicode === true
@@ -127,13 +134,17 @@ export default class RegexCompiler {
   // Reports whether the pattern source enables UTF mode with a (*UTF) or
   // (*UTF8) verb within the start-of-pattern option settings. Scans without
   // a full parse, because byte input must be rerouted to UTF-8 decoding
-  // before the pattern is parsed.
+  // before the pattern is parsed. A LIMIT_ verb with a wrong value makes it
+  // false, because PCRE2 reports that error before it validates the UTF-8.
   static hasUtfStartOption(source) {
-    for (const {name} of scanStartOptions(source)) {
-      if (name === "UTF" || name === "UTF8") return true;
+    let hasUtf = false;
+
+    for (const {name, errorPosition} of scanStartOptions(source)) {
+      if (errorPosition !== undefined) return false;
+      if (name === "UTF" || name === "UTF8") hasUtf = true;
     }
 
-    return false;
+    return hasUtf;
   }
 
   // Hands the compiler the runtime's classes its modules use, before its first
@@ -152,6 +163,15 @@ export default class RegexCompiler {
     const ast = RegexParser.parse(source, opts);
 
     return {...ERTS.regex.compileAst(ast, opts), source: source};
+  }
+
+  // Reports whether the start options have a LIMIT_ verb with a wrong value.
+  static #hasWrongLimit(source) {
+    for (const {errorPosition} of scanStartOptions(source)) {
+      if (errorPosition !== undefined) return true;
+    }
+
+    return false;
   }
 
   static #utf8Error(detail, position) {

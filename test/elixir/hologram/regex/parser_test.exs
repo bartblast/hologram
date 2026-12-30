@@ -59,6 +59,18 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("(*UCP)a", []) == {:ok, concat([{:start_option, "UCP", nil}, lit(?a)])}
     end
 
+    test "with the largest limit" do
+      assert parse("(*LIMIT_MATCH=4294967289)a", []) ==
+               {:ok, concat([{:start_option, "LIMIT_MATCH", 4_294_967_289}, lit(?a)])}
+    end
+
+    test "with a wrong limit" do
+      assert parse("(*LIMIT_MATCH=4294967290)a", []) == :error
+      assert parse("(*LIMIT_MATCH=x)a", []) == :error
+      assert parse("(*LIMIT_MATCH=)a", []) == :error
+      assert parse("(*LIMIT_MATCH=12", []) == :error
+    end
+
     test "in front when a match can't start inside a CRLF pair" do
       option = {:start_option, "skipsStartInsideCrlf", nil}
 

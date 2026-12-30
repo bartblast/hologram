@@ -234,6 +234,10 @@ export const START_OPTION_VERBS = new Set([
   "UTF8",
 ]);
 
+// PCRE2 reads the value of a LIMIT_ verb into 32 bits, and stops before a digit
+// when the number so far is greater than this.
+const MAX_LIMIT_PREFIX = 429_496_728;
+
 // Escape letters PCRE2 rejects with a dedicated message.
 const UNSUPPORTED_BY_PCRE2_ESCAPES = new Set(["F", "L", "U", "l", "u"]);
 
@@ -252,6 +256,8 @@ const VERB_KINDS = {
 // Scans the (*VERB) option settings at the start of a pattern without a
 // full parse, yielding {name, value, endPosition} for each valid one and
 // stopping at the first construct that isn't a valid start option.
+// A LIMIT_ verb with a wrong value is an error on its own in PCRE2, before it
+// looks at the rest of the pattern. It's yielded last, as {name, errorPosition}.
 export function* scanStartOptions(source) {
   const isWordChar = (char) =>
     (char >= "a" && char <= "z") ||
@@ -276,21 +282,30 @@ export function* scanStartOptions(source) {
     if (source[scanPosition] === "=") {
       scanPosition++;
 
-      const digitsStart = scanPosition;
+      // The other verbs don't take a value
+      if (!word.startsWith("LIMIT_")) return;
 
-      while (source[scanPosition] >= "0" && source[scanPosition] <= "9") {
+      const digitsStart = scanPosition;
+      value = 0;
+
+      while (
+        source[scanPosition] >= "0" &&
+        source[scanPosition] <= "9" &&
+        value <= MAX_LIMIT_PREFIX
+      ) {
+        value = value * 10 + Number(source[scanPosition]);
         scanPosition++;
       }
 
-      if (scanPosition === digitsStart) return;
-
-      value = Number(source.slice(digitsStart, scanPosition));
+      if (scanPosition === digitsStart || source[scanPosition] !== ")") {
+        yield {name: word, errorPosition: scanPosition};
+        return;
+      }
+    } else if (word.startsWith("LIMIT_")) {
+      return;
     }
 
     if (source[scanPosition] !== ")") return;
-
-    // The LIMIT_ verbs require a value, the other verbs don't take one
-    if (word.startsWith("LIMIT_") !== (value !== null)) return;
 
     position = scanPosition + 1;
 
@@ -2677,13 +2692,23 @@ export default class RegexParser {
 
   // Parses (*VERB) option settings at the start of the pattern.
   // A (* sequence that doesn't form a valid start option is left for the
-  // regular verb parsing, which raises the error PCRE2 produces.
+  // regular verb parsing, which raises the error PCRE2 produces, except for a
+  // LIMIT_ verb with a wrong value.
   // PCRE2 reads all the settings before it rejects UTF mode, so that error
   // points past the last one, whether a verb or an option enabled the mode.
   #parseStartOptions() {
     const options = [];
 
-    for (const {name, value, endPosition} of scanStartOptions(this.#source)) {
+    for (const {name, value, endPosition, errorPosition} of scanStartOptions(
+      this.#source,
+    )) {
+      if (errorPosition !== undefined) {
+        throw new RegexParseError(
+          "(*VERB) not recognized or malformed",
+          errorPosition,
+        );
+      }
+
       this.#position = endPosition;
 
       if (name === "UTF" || name === "UTF8") {
