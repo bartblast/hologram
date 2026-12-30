@@ -229,7 +229,7 @@ defmodule Hologram.Realtime.SSE do
   @doc """
   Builds the SSE event-stream chunk for a `reload` event: the standard
   `event:`/`id:`/`data:` framing with the given id and, as the data payload, the JSON
-  list of the page modules whose bundles a live reload rebuilt (`"Elixir.MyApp.HomePage"`),
+  list of the page modules whose bundles a live reload rebuilt or removed (`"Elixir.MyApp.HomePage"`),
   or `"all"` when every tab must reload.
   """
   @spec encode_reload_envelope(integer, [module] | :all) :: String.t()
@@ -945,9 +945,9 @@ defmodule Hologram.Realtime.SSE do
             {:halt, conn}
         end
 
-      # A live reload rebuilt these pages' bundles. Every tab gets the list, and the
+      # A live reload rebuilt or removed these pages' bundles. Every tab gets the list, and the
       # client decides whether the page it shows is among them. As :all, every tab
-      # reloads: the runtime, data model or chunk bundles were rebuilt, or an asset of the
+      # reloads: the runtime, data model or chunk bundles changed, or an asset of the
       # app other than CSS changed.
       {:reload, pages} ->
         id = System.unique_integer([:positive, :monotonic])
