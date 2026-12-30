@@ -73,6 +73,11 @@ export default class ERTS {
   // facade, since their bodies are extracted per-MFA into the bundle and can't carry imports.
   static callStack = CallStack;
 
+  // The milliseconds that Erlang's monotonic time is ahead of performance.now(), which counts from the
+  // start of its own page or worker. 0 in a page. In a worker, how much later than the page the worker
+  // started, so that both give the same monotonic time.
+  static clockOffset = 0;
+
   // Gives the field names of the entity type with the given name, or null for any other type. Set by
   // the data layer, and null in a build without it. See structFieldNames().
   static entityFieldNames = null;

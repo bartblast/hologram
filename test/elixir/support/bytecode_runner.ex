@@ -1176,8 +1176,6 @@ defmodule Hologram.Test.BytecodeRunner do
     if is_atom(name) and name != nil, do: {opcode, name}, else: opcode
   end
 
-  # The minimal window comes first, since imports run in order and the runtime reads window when it
-  # loads.
   defp script_js(
          module,
          [first_modules_js | later_modules_js],
@@ -1206,7 +1204,6 @@ defmodule Hologram.Test.BytecodeRunner do
     # process with the first and a spawn on another node warns with the second, and a write to stderr
     # can land inside a long result line that's still being written.
     """
-    import "#{import_url("test/javascript/support/minimal_window.mjs")}";
     import Bitstring from "#{import_url("assets/js/bitstring.mjs")}";
     import ERTS from "#{import_url("assets/js/erts.mjs")}";
     import HologramBoxedError from "#{import_url("assets/js/errors/boxed_error.mjs")}";
