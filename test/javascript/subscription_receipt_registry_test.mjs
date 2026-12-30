@@ -537,6 +537,104 @@ describe("SubscriptionReceiptRegistry", () => {
 
       assert.deepStrictEqual(Array.from(claim), [[encodedKeyA(), freshA]]);
     });
+
+    describe("for a key dropped during a page request", () => {
+      const dropsA = Type.list([key(Type.atom("room_a"), "page")]);
+
+      const claimHoldingA = () => {
+        SubscriptionReceiptRegistry.merge(
+          Type.list([receipt(Type.atom("room_a"), "page", "stale-a")]),
+          Type.list(),
+        );
+
+        return SubscriptionReceiptRegistry.claim();
+      };
+
+      const streamDrop = () =>
+        SubscriptionReceiptRegistry.mergeStreamed(Type.list(), dropsA);
+
+      const refresh = () =>
+        SubscriptionReceiptRegistry.refreshStreamed(Type.list([freshA]));
+
+      it("keeps the refreshed receipt for the page", () => {
+        const claim = claimHoldingA();
+        streamDrop();
+        refresh();
+        SubscriptionReceiptRegistry.mount(claim, Type.list(), Type.list());
+
+        assert.deepStrictEqual(
+          Array.from(SubscriptionReceiptRegistry.entries),
+          [[encodedKeyA(), freshA]],
+        );
+      });
+
+      it("lets the page drop the refreshed receipt", () => {
+        const claim = claimHoldingA();
+        streamDrop();
+        refresh();
+        SubscriptionReceiptRegistry.mount(claim, Type.list(), dropsA);
+
+        assert.equal(SubscriptionReceiptRegistry.entries.size, 0);
+      });
+
+      it("still has the page's own receipt checked with the server", () => {
+        const claim = claimHoldingA();
+        streamDrop();
+        refresh();
+
+        const isDoubtful = SubscriptionReceiptRegistry.mount(
+          claim,
+          Type.list([receipt(Type.atom("room_a"), "page", "page-a")]),
+          Type.list(),
+        );
+
+        assert.isTrue(isDoubtful);
+      });
+
+      it("leaves the claim without a key it didn't hold when it was taken", () => {
+        const claim = SubscriptionReceiptRegistry.claim();
+        streamDrop();
+        refresh();
+
+        assert.equal(claim.size, 0);
+      });
+
+      it("leaves the claim without a key that only a command's reply dropped", () => {
+        const claim = claimHoldingA();
+        SubscriptionReceiptRegistry.mergeReply(Type.list(), dropsA);
+        refresh();
+
+        assert.equal(claim.size, 0);
+      });
+
+      // The refresh can be from before the command's delete, and its receipt a dead one.
+      it("leaves the claim without a key that the stream and then a command's reply dropped", () => {
+        const claim = claimHoldingA();
+        streamDrop();
+        SubscriptionReceiptRegistry.mergeReply(Type.list(), dropsA);
+        refresh();
+
+        assert.equal(claim.size, 0);
+      });
+
+      it("puts into the claim a key that a command's reply and then the stream dropped", () => {
+        const claim = claimHoldingA();
+        SubscriptionReceiptRegistry.mergeReply(Type.list(), dropsA);
+        streamDrop();
+        refresh();
+
+        assert.deepStrictEqual(Array.from(claim), [[encodedKeyA(), freshA]]);
+      });
+
+      it("puts into the claim a key whose drop by a command's reply the server refused", () => {
+        const claim = claimHoldingA();
+        streamDrop();
+        SubscriptionReceiptRegistry.mergeReply(Type.list(), dropsA, true);
+        refresh();
+
+        assert.deepStrictEqual(Array.from(claim), [[encodedKeyA(), freshA]]);
+      });
+    });
   });
 
   describe("has()", () => {

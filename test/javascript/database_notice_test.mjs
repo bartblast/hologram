@@ -1,8 +1,16 @@
 "use strict";
 
-import {assert, JSDOM, sinon} from "./support/helpers.mjs";
+import {
+  assert,
+  hideFormProperties,
+  JSDOM,
+  registerWebApis,
+  sinon,
+} from "./support/helpers.mjs";
 
 import DatabaseNotice from "../../assets/js/database_notice.mjs";
+
+registerWebApis();
 
 describe("DatabaseNotice", () => {
   let clock;
@@ -128,6 +136,18 @@ describe("DatabaseNotice", () => {
       assert.isFalse(notice().hasAttribute("inert"));
       assert.equal(doc.activeElement, notice());
       assert.equal(notice().tabIndex, -1);
+    });
+
+    it("makes a form whose fields hide its properties inert", () => {
+      doc.body.innerHTML =
+        "<form><input name='id'><input name='nodeType'><input name='setAttribute'></form>";
+
+      const form = doc.body.firstChild;
+      hideFormProperties(form);
+
+      DatabaseNotice.mount(doc, {csrfToken: () => "token"});
+
+      assert.isTrue(form.hasAttribute("inert"));
     });
 
     it("makes elements added to the body while it shows inert", async () => {

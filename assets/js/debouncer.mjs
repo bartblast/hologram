@@ -1,5 +1,7 @@
 "use strict";
 
+import Dom from "./dom.mjs";
+
 // Trailing-edge debounce keyed by (element, slotKey). Each pending entry holds its timer id and
 // dispatch callback, so a dispatch can be fired early (flush) or dropped before the timer fires.
 // Entries live in a regular Map keyed by the live DOM element - safe despite the strong reference
@@ -67,11 +69,17 @@ export default class Debouncer {
   // the disarming nor the delivery for the remaining elements, and the first error is rethrown
   // once the whole container is flushed.
   static flushWithin(container) {
-    // Keys are copied first: flush deletes entries, and a flushed callback may schedule new ones.
+    const wrappedContainer = Dom.wrap(container);
     let firstError;
 
+    // Keys are copied first: flush deletes entries, and a flushed callback may schedule new ones.
     for (const element of [...$.#pendingByElement.keys()]) {
-      if (element.nodeType !== undefined && container.contains(element)) {
+      // The window is told by identity: an element with the id "nodeType" becomes window.nodeType.
+      if (
+        element !== window &&
+        element.nodeType !== undefined &&
+        wrappedContainer.contains(element)
+      ) {
         try {
           $.flush(element);
         } catch (error) {

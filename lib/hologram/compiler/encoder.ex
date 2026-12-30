@@ -16,7 +16,6 @@ defmodule Hologram.Compiler.Encoder do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.IR
-  alias Hologram.Entity
   alias Hologram.Reflection
 
   # See Hologram.Compiler.IR: a `%Context{}` default MapSet reads as concrete and won't unify
@@ -119,30 +118,6 @@ defmodule Hologram.Compiler.Encoder do
   @spec encode_as_string(String.t()) :: String.t()
   def encode_as_string(str) do
     encode_as_string(str, true)
-  end
-
-  @doc """
-  Encodes an Elixir term bound for the client into JavaScript.
-  Returns {:ok, js}, or {:error, message} when the term can't be encoded into JavaScript.
-  Values of attributes declared server_only never reach the output - every entity struct in the term, at any nesting depth, has them replaced with the Hologram.Entity.ServerOnly placeholder first.
-  """
-  @spec encode_client_term(any) :: {:ok, String.t()} | {:error, String.t()}
-  def encode_client_term(term) do
-    {:ok, encode_client_term!(term)}
-  rescue
-    e in ArgumentError ->
-      {:error, e.message}
-  end
-
-  @doc """
-  Encodes an Elixir term bound for the client into JavaScript, erroring out if the term can't be encoded into JavaScript.
-  Values of attributes declared server_only never reach the output - every entity struct in the term, at any nesting depth, has them replaced with the Hologram.Entity.ServerOnly placeholder first.
-  """
-  @spec encode_client_term!(any) :: String.t()
-  def encode_client_term!(term) do
-    term
-    |> Entity.strip_server_only_deep()
-    |> encode_term!()
   end
 
   @doc """
@@ -903,19 +878,6 @@ defmodule Hologram.Compiler.Encoder do
     else
       "ERTS.registerModuleMetadata({#{entries}});"
     end
-  end
-
-  @doc """
-  Encodes Elixir term into JavaScript.
-  If the term can be encoded into JavaScript then the result is in the shape of {:ok, js}.
-  If the term can't be encoded into JavaScript then an error message is returned in the shape of {:error, message}.
-  """
-  @spec encode_term(any) :: {:ok, String.t()} | {:error, String.t()}
-  def encode_term(term) do
-    {:ok, encode_term!(term)}
-  rescue
-    e in ArgumentError ->
-      {:error, e.message}
   end
 
   @doc """

@@ -126,17 +126,17 @@ defmodule Hologram.Template.EventModifiers do
     * `:prevent_default` - `true` when the binding forces the framework's preventDefault, valid on
       any event
     * `:stop_propagation` - `true` when the binding stops the event from propagating past the
-      bound element, valid on any event
+      bound element, valid on any event except `$click_outside`
     * `:throttle` - the throttle window in milliseconds, valid on any event
     * `:within` - the distance from the edge within which a scroll-edge reach fires, as a CSS px
       length or percentage string, valid only on `$reach_*` events
 
   Raises `Hologram.TemplateSyntaxError` for a debounce or throttle value that is not a positive
   integer, a key filter on a non-keyboard event, a within modifier on a non-`$reach_*` event, a
-  within distance that is not a px length or a percentage, an empty segment, an unknown key, more
-  than one key in a single filter, a repeated modifier, two key filters that match the same keys, a
-  binding that combines debounce and throttle, or a binding that combines allow_default and
-  prevent_default.
+  within distance that is not a px length or a percentage, a stop_propagation modifier on
+  `$click_outside`, an empty segment, an unknown key, more than one key in a single filter, a
+  repeated modifier, two key filters that match the same keys, a binding that combines debounce and
+  throttle, or a binding that combines allow_default and prevent_default.
   """
   @spec parse(String.t(), list(String.t())) :: modifiers
   def parse(base_name, segments) do
@@ -237,6 +237,16 @@ defmodule Hologram.Template.EventModifiers do
     end
   end
 
+  defp parse_segment(base_name, segment)
+
+  # The $click_outside listener sits on the document in the capture phase, so stopping propagation
+  # there would keep the click from every element on the page, the clicked one included.
+  defp parse_segment("$click_outside", "stop_propagation") do
+    raise TemplateSyntaxError,
+      message:
+        "the stop_propagation modifier isn't valid on $click_outside: it listens on the document before the click reaches any element, so it would keep the click from the whole page"
+  end
+
   defp parse_segment(base_name, segment) do
     case parse_universal_modifier(segment) do
       :error -> parse_restricted_modifier(base_name, segment)
@@ -291,7 +301,8 @@ defmodule Hologram.Template.EventModifiers do
     end
   end
 
-  # Universal modifiers are valid on any event.
+  # Universal modifiers are valid on any event, except stop_propagation on $click_outside, which
+  # parse_segment/2 rejects.
   defp parse_universal_modifier(segment)
 
   defp parse_universal_modifier("allow_default"), do: {:allow_default}

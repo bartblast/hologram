@@ -65,13 +65,6 @@ export default class PageMount {
       if ($.#isOfPreviousUser()) {
         BackForward.loadHistoryEntryPage(
           BackForward.historyId,
-          {
-            pageModule: MountData.held?.pageModule ?? MountedPage.module(),
-            pageParams: MountData.held?.pageParams ?? MountedPage.params(),
-            requestedPage: MountData.held
-              ? MountData.held.requestedPage
-              : MountedPage.requestedPage(),
-          },
           PageEpochs.latest(),
           navigation,
           MountData.held?.claimedSubReceipts ?? null,

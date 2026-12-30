@@ -1518,6 +1518,27 @@ defmodule Hologram.CompilerTest do
       assert Enum.any?(asks, &match?(%{mfa: {PageModule10, :template, 0}, operation: :read}, &1))
       assert Enum.any?(asks, &match?(%{mfa: {PageModule11, :command, 3}, operation: :read}, &1))
     end
+
+    # The graph is grown from the page, as a compile grows it: the project's own graph holds every
+    # module, whether a page reaches it or not.
+    test "reads the ask of a middleware a page declares", %{module_info_plt: module_info_plt} do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module17
+      middleware = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module18
+
+      call_graph = CallGraph.start(module_info_plt: module_info_plt)
+      ir_plt = build_missing_ir!(PLT.start(), [page])
+      CallGraph.build_for_module(call_graph, ir_plt, page)
+
+      build_reach!(call_graph, ir_plt, %{
+        added_modules: [page],
+        edited_modules: [],
+        removed_modules: []
+      })
+
+      asks = operation_asks(call_graph, ir_plt)
+
+      assert Enum.any?(asks, &match?(%{mfa: {^middleware, :call, 2}, operation: :read}, &1))
+    end
   end
 
   test "optional_runtime_subsystems/0" do
@@ -2893,14 +2914,13 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(js, ~s/"n":{"in":{"first":0,"last":"9007199254740993","step":1}/)
     end
 
-    # JavaScript and Erlang round this integer to different floats, so the build hands over the
-    # float the server compares with rather than the digits.
+    # The build hands over the float the server compares with rather than the integer's digits.
     test "renders an integer a float derived field holds as the server's float" do
       put_derived_definitions([BigFloatLiteral])
 
       sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([BigFloatLiteral])}
 
-      float_js = Jason.encode!(28_097_012_775_158_772_737 * 1.0)
+      float_js = Jason.encode!(2.809_701_277_515_877e19)
 
       js = build_sync_constants_js(sync_constants)
 
@@ -12601,7 +12621,7 @@ defmodule Hologram.CompilerTest do
                       take: 2
                     }}
                },
-               read_modules: [DerivedModule2]
+               read_modules: [DerivedModule2, Entity35]
              }
     end
 
@@ -12635,6 +12655,13 @@ defmodule Hologram.CompilerTest do
                },
                read_modules: [Entity43]
              }
+    end
+
+    test "names no read module when no derived field calls a query builder" do
+      assert %{definitions: definitions, read_modules: []} =
+               resolve_derived_definitions([Entity33], PLT.start())
+
+      assert definitions[{Entity33, :tier}] == {:value, :low}
     end
 
     test "resolves nothing for entity types declaring no derived field" do
@@ -13610,6 +13637,106 @@ defmodule Hologram.CompilerTest do
       assert_raise Hologram.CompileError, expected_msg, fn ->
         validate_page_modules([Module9], plt)
       end
+    end
+
+    test "raises error if any of the pages has a route with a single dot segment", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [Module11], [
+          {Module9,
+           %{
+             route: "/admin/./users",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      expected_msg =
+        ~s{page 'Hologram.Test.Fixtures.Compiler.Module9' has a route with a dot segment: "/admin/./users" (browsers remove . and .. segments from the path, percent-encoded or not, so the page could never be opened - remove or rename the segment to fix it)}
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([Module11, Module9], plt)
+      end
+    end
+
+    test "raises error if any of the pages has a route with a double dot segment", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [Module11], [
+          {Module9,
+           %{
+             route: "/admin/../users",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      expected_msg =
+        ~s{page 'Hologram.Test.Fixtures.Compiler.Module9' has a route with a dot segment: "/admin/../users" (browsers remove . and .. segments from the path, percent-encoded or not, so the page could never be opened - remove or rename the segment to fix it)}
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([Module11, Module9], plt)
+      end
+    end
+
+    test "raises error if any of the pages has a route with a percent-encoded dot segment", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [Module11], [
+          {Module9,
+           %{
+             route: "/admin/.%2e/users",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      expected_msg =
+        ~s{page 'Hologram.Test.Fixtures.Compiler.Module9' has a route with a dot segment: "/admin/.%2e/users" (browsers remove . and .. segments from the path, percent-encoded or not, so the page could never be opened - remove or rename the segment to fix it)}
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([Module11, Module9], plt)
+      end
+    end
+
+    test "raises error if any of the pages has a route ending with a dot segment", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [Module11], [
+          {Module9,
+           %{
+             route: "/admin/%2E",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      expected_msg =
+        ~s{page 'Hologram.Test.Fixtures.Compiler.Module9' has a route with a dot segment: "/admin/%2E" (browsers remove . and .. segments from the path, percent-encoded or not, so the page could never be opened - remove or rename the segment to fix it)}
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([Module11, Module9], plt)
+      end
+    end
+
+    test "accepts a route with segments that only resemble dot segments", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [], [
+          {Module9,
+           %{
+             route: "/.well-known/..a/.../a%2E",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      assert validate_page_modules([Module9], plt) == :ok
     end
 
     test "accepts a route with a trailing slash", %{module_info_plt: module_info_plt} do

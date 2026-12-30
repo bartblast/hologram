@@ -126,7 +126,8 @@ defmodule Hologram.Reflection do
   attribute (see `query_stages_attribute/0`), and a module compiled without debug info has no code.
   The route is recorded as written: a route built at runtime (with interpolation, say) is nil here, and
   `Hologram.Compiler.validate_page_modules/2` checks that every page other than an error page has a route,
-  that it is a string and that it has no empty segment (a leading slash and one trailing slash are fine).
+  that it is a string, that it has no empty segment (a leading slash and one trailing slash are fine) and
+  that it has no "." or ".." segment, percent-encoded or not.
   Returns nil when the BEAM is not an Elixir module (no `__info__/1` in its export table, as for an Erlang
   source named `Elixir.Something.erl`). Accepts the BEAM file path or the BEAM binary; with a binary, mtime
   and size are nil.

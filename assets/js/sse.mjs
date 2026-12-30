@@ -109,6 +109,12 @@ export default class Sse {
   // one a deliberate restart replaced would close the stream that restart opens.
   static runId = 0;
 
+  // Whether a handshake carries the seal of the page's user, with which the server starts a session
+  // for a visitor's tab that has none. False from a handshake that started one until a stream opens
+  // or a handshake is answered for a session the browser sent: a browser that refuses cookies would
+  // otherwise get a new session on every retry.
+  static sendsSeal = true;
+
   static stabilityTimer = null;
 
   // The broadcasts retired streams delivered for a user before a handshake said who the user is, each
@@ -236,16 +242,28 @@ export default class Sse {
 
       const receiptsPeriod = $.#receiptsPeriod();
 
+      const headers = {"Content-Type": "application/json"};
+      const seal = globalThis.Hologram.pageUserSeal;
+
+      // The tab can have followed a sign-in on a page rendered for a visitor. The page's seal is still
+      // the visitor's then, and a visitor's session can't send that user's writes.
+      const holdsSignedInUser =
+        Hologram.dataLayer?.holdsOtherUser(null) ?? false;
+
+      if (seal && $.sendsSeal && !holdsSignedInUser) {
+        headers["X-Hologram-User-Seal"] = seal;
+      }
+
       const response = await fetch($.HANDSHAKE_PATH, {
         method: "POST",
-        headers: {"Content-Type": "application/json"},
+        headers,
         body: Serializer.serialize($.buildHandshakePayload(), "server"),
         signal: controller.signal,
       });
 
-      if (isStale()) return;
-
       if (!response.ok) {
+        if (isStale()) return;
+
         Logger.debug(`SSE handshake error: ${response.status}`);
         $.scheduleReconnect();
         return;
@@ -259,7 +277,17 @@ export default class Sse {
         identityTag,
         refreshedReceipts: serializedRefreshed,
         sessionReplica,
+        sessionStarted,
       } = await response.json();
+
+      // Before the check below, since a connect another one overtook can have started a session too.
+      // One answered once there is a stream says nothing new: the handshake of that stream was
+      // answered after this one was sent, and it has set the flag.
+      if (!sessionStarted) {
+        $.sendsSeal = true;
+      } else if (!$.hasStream()) {
+        $.sendsSeal = false;
+      }
 
       if (isStale()) return;
 
@@ -474,6 +502,9 @@ export default class Sse {
       });
 
       source.onopen = () => {
+        // The server opens a stream only for a request with a session, so the browser keeps cookies.
+        $.sendsSeal = true;
+
         if (source !== $.eventSource) {
           $.#retiring.get(source)?.settleConnect();
           return;

@@ -165,6 +165,17 @@ defmodule HologramSyncBenchmark.DB do
   end
 
   @doc """
+  Puts autovacuum back to the server's setting on the tables `disable_autovacuum!/1` turned it off
+  for, and returns :ok.
+  """
+  @spec reset_autovacuum!(pid) :: :ok
+  def reset_autovacuum!(conn) do
+    conn
+    |> list_tables()
+    |> Enum.each(&Postgrex.query!(conn, "ALTER TABLE #{&1} RESET (autovacuum_enabled)", []))
+  end
+
+  @doc """
   Empties every entity table and Hologram's log, and returns :ok.
 
   For the start of a case, with no server node running. The tables are read from the catalog,

@@ -125,11 +125,16 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # nil when no step deletes a field an update of the batch sets, or one of another row that a fill reads
   # with logs_elsewhere? set, or when its point can't be read in the oplog, and in the last way a write is
   # rewritten. The logs_elsewhere? flag says whether a fill of the write that doesn't settle reads the log
-  # for the fields of other rows, and the step is how many steps lead to the model. The write settles when
-  # it's an update of the batch's own whose own field is filled. The fields given as as_filled are those an
-  # earlier translation of the batch settled in its row, under their current names. The settled fields are,
-  # by the key of the write a fill gave them, those winning over the revision the row holds, and the
-  # unsettled ones those any other fill gave a value.
+  # for the fields of other rows, and the step is how many steps lead to the model. The logged fields are, by
+  # the key of the write holding them, those a fill made from what the log says, as the batch right before
+  # the op spells them, and the kept_out ones, given the same way, are those the fills of the write may not
+  # read: those of the batch's other writes when it goes without copies, and its own too when a value is
+  # checked for being made from the log. The logged_types are the logged fields again, each with the label
+  # of its type. The mark? flag says whether one made is checked so. The write settles when it's an update
+  # of the batch's own whose own field is filled. The fields given as as_filled are those an earlier
+  # translation of the batch settled in its row, under their current names. The settled fields are, by the
+  # key of the write a fill gave them, those winning over the revision the row holds, and the unsettled ones
+  # those any other fill gave a value.
   @type context :: %{
           actor_id: Entity.id() | nil,
           as_filled: list(String.t()),
@@ -138,9 +143,13 @@ defmodule Hologram.WriteBatch.Translation.Fill do
           entity: module,
           hidden: %{BatchRows.key() => MapSet.t(field)},
           index: BatchRows.key() | nil,
+          kept_out: %{BatchRows.key() => MapSet.t(field)},
           later: list(History.step()),
           log: Past.log() | nil,
+          logged: %{BatchRows.key() => MapSet.t(field)},
+          logged_types: MapSet.t({String.t(), field}),
           logs_elsewhere?: boolean,
+          mark?: boolean,
           model: %{atom => any},
           settled: %{BatchRows.key() => %{String.t() => settled}},
           settles?: boolean,
@@ -517,9 +526,11 @@ defmodule Hologram.WriteBatch.Translation.Fill do
 
   @doc """
   Returns the value the given fill gives the given create or update, as the wire carries it, with
-  the fields of the write the fill read, spelled by the names the model at the op gives them, and
+  the fields of the write the fill read, spelled by the names the model at the op gives them,
   whether the field is hidden from the fills of other rows: it is server-only in the running model, or
-  the fill made it from a field that is, or from a hidden one, and not as the sender set it.
+  the fill made it from a field that is, or from a hidden one, and not as the sender set it, and whether
+  the value is from the oplog: it settles the field, or the fill gives another one, or none, without the
+  oplog and the fields of the batch made from it.
 
   Returns `:skip` when the write's values, or the values or ids it reads of the batch, don't decode, for
   the parse to refuse, when an update's row is neither at rest nor made by the batch, and when the fill
@@ -541,14 +552,16 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   does (see `t:settled/0`), nil otherwise.
   """
   @spec value(t, map, context) ::
-          {{:ok, any, list(String.t()), boolean}
+          {{:ok, any, list(String.t()), boolean, boolean}
            | :not_filled
            | :skip
            | :superseded
            | :unfillable
            | :unsourced, list({String.t(), BatchRows.key()}), settled | nil}
   def value(%{backfill: {:constant, value}} = fill, _entry, context) do
-    {{:ok, Codec.encode_wire(value, fill.type), [], server_only_fill?(fill, context)}, [], nil}
+    hidden? = server_only_fill?(fill, context)
+
+    {{:ok, Codec.encode_wire(value, fill.type), [], hidden?, false}, [], nil}
   end
 
   def value(%{backfill: {:computed, term}} = fill, entry, context) do
@@ -577,10 +590,57 @@ defmodule Hologram.WriteBatch.Translation.Fill do
 
       if result == :not_filled,
         do: {:not_filled, [], nil},
-        else: {result, found.replaced, settled}
+        else: {mark(result, settled, {fill, entry}, context), found.replaced, settled}
     else
       :skip -> {if(refill?(fill, entry, context), do: :not_filled, else: :skip), [], nil}
     end
+  end
+
+  defp mark({:ok, value, read, hidden?}, settled, write, context),
+    do: {:ok, value, read, hidden?, settled != nil or logged?(value, write, context)}
+
+  defp mark(failed, _settled, _write, _context), do: failed
+
+  # Whether the fill gives something else than the given value without the log. Only one that reads a field the
+  # log can tell, or one of the batch made from it, has to be asked.
+  defp logged?(_value, _write, %{mark?: false}), do: false
+
+  defp logged?(value, {fill, entry}, context) do
+    reads_logged?(fill, context) and
+      not match?(
+        {:ok, ^value, _read, _hidden?, _logged?},
+        value_without_log(fill, entry, %{
+          context
+          | as_filled: [],
+            kept_out: context.logged,
+            logs_elsewhere?: false
+        })
+      )
+  end
+
+  defp reads_logged?(_fill, %{log: nil, logged: logged}) when logged == %{}, do: false
+
+  defp reads_logged?(%{backfill: {:computed, term}}, context) do
+    term
+    |> read_paths()
+    |> Enum.flat_map(&path_fields(&1, context.entity, context.model))
+    |> Enum.uniq()
+    |> Enum.any?(fn {entity_type, name} ->
+      deleted_as(context, entity_type, name) != nil or
+        holds_logged?(context, entity_type, Atom.to_string(name))
+    end)
+  end
+
+  # Whether a write of the batch gives a row of the type the field with a value from the log.
+  defp holds_logged?(%{logged: logged}, _entity_type, _field) when logged == %{}, do: false
+
+  defp holds_logged?(%{logged_types: logged_types}, entity_type, field) do
+    label = Codec.encode_enum_value(entity_type)
+
+    Enum.any?(
+      [field, {:links, field}, {:unchanged, field}],
+      &MapSet.member?(logged_types, {label, &1})
+    )
   end
 
   defp refilled({:ok, value, _read, _hidden?} = made, fill, %{settled: settled}, context)
@@ -615,11 +675,14 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     end
   end
 
-  defp filled_without_log?(fill, entry, context) do
-    {result, _replaced, _settled} =
-      value(fill, entry, %{context | log: nil, superseded: MapSet.new()})
+  defp filled_without_log?(fill, entry, context),
+    do: is_tuple(value_without_log(fill, entry, context))
 
-    is_tuple(result)
+  defp value_without_log(fill, entry, context) do
+    {result, _replaced, _settled} =
+      value(fill, entry, %{context | log: nil, mark?: false, superseded: MapSet.new()})
+
+    result
   end
 
   defp optional?(fill, context),
@@ -939,8 +1002,12 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   defp own?({id, life}, entity_type, context),
     do: context.own == {entity_type, id, life.base}
 
-  defp hidden?(index, field, context) do
-    context.hidden
+  defp hidden?(index, field, context), do: marked?(context.hidden, index, field)
+
+  defp kept_out?(index, field, context), do: marked?(context.kept_out, index, field)
+
+  defp marked?(marked, index, field) do
+    marked
     |> Map.get(index, MapSet.new())
     |> MapSet.member?(field)
   end
@@ -1304,7 +1371,8 @@ defmodule Hologram.WriteBatch.Translation.Fill do
 
     unreadable? =
       Enum.any?(changes, fn {_entry, index, unreadable} ->
-        links in unreadable or (hidden?(index, links, context) and not reads_hidden?)
+        links in unreadable or kept_out?(index, links, context) or
+          (hidden?(index, links, context) and not reads_hidden?)
       end)
 
     if unreadable? do
@@ -1579,6 +1647,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   defp sent_unchanged(source, field, context) do
     Enum.find_value(source.life.changes, :unreadable, fn {entry, index, _unreadable} ->
       with %{unchanged: %{} = values} when is_map_key(values, field.key) <- entry,
+           false <- kept_out?(index, {:unchanged, field.key}, context),
            true <-
              reads_hidden?(source, field.entity, context) or
                not hidden?(index, {:unchanged, field.key}, context),
@@ -1628,7 +1697,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # long as it's the one at rest.
   defp apply_change({entry, index, unreadable}, {value, revision} = acc, source, field, context) do
     unreadable? =
-      field.key in unreadable or
+      field.key in unreadable or kept_out?(index, field.key, context) or
         (hidden?(index, field.key, context) and
            not reads_hidden?(source, field.entity, context))
 
