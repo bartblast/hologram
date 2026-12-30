@@ -5287,6 +5287,102 @@ defmodule Hologram.ControllerTest do
       assert_received {:drop_sub_receipts, [{:room_a, "my_target_1"}]}
     end
 
+    test "tells the connection of the subscriptions it made, with their times and the user" do
+      test_pid = self()
+      time_before = System.system_time(:millisecond)
+
+      execute_subscribing_command_request(fn server ->
+        send(test_pid, {:command_run_at, System.system_time(:millisecond)})
+        Process.sleep(5)
+
+        server
+        |> put_user_id(8)
+        |> put_subscription(:room_a)
+        |> put_subscription(:room_b)
+      end)
+
+      assert_received {:command_run_at, command_run_at}
+      assert_received {:subscriptions_added, subscriptions, 8}
+
+      assert [{{:room_a, "my_target_1"}, valid_from}, {{:room_b, "my_target_1"}, valid_from}] =
+               Enum.sort(subscriptions)
+
+      assert valid_from in time_before..command_run_at
+    end
+
+    test "tells the connection of a subscription the command removed before subscribing, as of then",
+         %{removals: removals} do
+      key = {:room_a, "my_target_1"}
+      identities = [instance: "my-instance-id", session: @hologram_session_id, user: 7]
+
+      for removal <- removals do
+        execute_subscribing_command_request(fn server ->
+          # Lets the clock move on, so that the removal is later than the command's start.
+          Process.sleep(2)
+          removal.()
+
+          put_subscription(server, :room_a)
+        end)
+
+        assert_received {:subscriptions_added, [{^key, valid_from}], 7}
+        assert valid_from == Tombstone.newest(key, identities) + 1
+
+        reset_removals()
+      end
+    end
+
+    test "doesn't tell the connection of a subscription removed since the command started" do
+      execute_subscribing_command_request(fn server ->
+        new_server =
+          server
+          |> put_subscription(:room_a)
+          |> put_subscription(:room_b)
+
+        Realtime.unsubscribe({:user, 7}, :room_a, "my_target_1")
+
+        new_server
+      end)
+
+      assert_received {:subscriptions_added, [{{:room_b, "my_target_1"}, _valid_from}], 7}
+
+      execute_subscribing_command_request(fn server ->
+        new_server = put_subscription(server, :room_c)
+        Realtime.unsubscribe({:user, 7}, :room_c, "my_target_1")
+
+        new_server
+      end)
+
+      refute_received {:subscriptions_added, _subscriptions, _user_id}
+    end
+
+    test "tells the connection of a subscription made before login that it took over" do
+      SubscriptionRegistry.apply_deltas("my-instance-id", [{:room_a, "my_target_1"}], [], nil)
+
+      execute_subscribing_command_request(&put_subscription(&1, :room_a))
+
+      assert_received {:subscriptions_added, [{{:room_a, "my_target_1"}, _valid_from}], 7}
+    end
+
+    test "tells the connection of no subscription that was bound already" do
+      SubscriptionRegistry.apply_deltas("my-instance-id", [{:room_a, "my_target_1"}], [], 7)
+
+      execute_subscribing_command_request(&put_subscription(&1, :room_a))
+
+      refute_received {:subscriptions_added, _subscriptions, _user_id}
+    end
+
+    test "tells the connection of no subscription when the tab's page moved on" do
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      {response, _log} =
+        with_log(fn ->
+          execute_subscribing_command_request(&put_subscription(&1, :room_a))
+        end)
+
+      assert [{:room_a, "my_target_1", _token}] = sub_receipt_adds(response)
+      refute_received {:subscriptions_added, _subscriptions, _user_id}
+    end
+
     # It may have been bound after the removal, by a command that started later.
     test "leaves a removed subscription that was bound already to the connection, and echoes to it" do
       response =
