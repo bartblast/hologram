@@ -77,8 +77,9 @@ defmodule Hologram.Conformance.OTP.EtsSuiteTest do
              :smp_select_replace,
              :test_throughput_benchmark
            ]},
-          {"loops until a new process gets the pid of a dead one, for which it sets the BEAM's next " <>
-             "pid", [:heir]},
+          {"loops without waiting for a message, which blocks the other processes of the case until " <>
+             "the client can preempt the loop (#2311), and past that asks for the BEAM's next pid",
+           [:heir]},
           {"passes or fails by the cases that ran before it, since it expects two keys of a bag in " <>
              "the order the BEAM's own hash gives them, and the client's hash of an atom depends " <>
              "on which atoms it hashed before", [:match2]},
