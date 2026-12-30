@@ -256,7 +256,8 @@ const Erlang_Erl_Erts_Errors = {
   // client ports don't raise with an erl_erts_errors error_info frame are
   // omitted - they fall through to the empty fragment list, like OTP's
   // catch-all clause, so their reasons derive the plain "argument error"
-  // text.
+  // text. The ones that only some pages have can bring their own clause (see
+  // ERTS.argErrors).
   // Start _format_erlang_error/3
   "_format_erlang_error/3": (fun, argsOrArity, cause) => {
     const args = Type.isList(argsOrArity)
@@ -1646,7 +1647,7 @@ const Erlang_Erl_Erts_Errors = {
         return ["not_tuple"];
 
       default:
-        return [];
+        return ERTS.argErrors.get(funName)?.(args) ?? [];
     }
   },
   // End _format_erlang_error/3

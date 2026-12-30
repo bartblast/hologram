@@ -43,6 +43,7 @@ import {defineModule3Fixture as defineErlangModule3Fixture} from "../support/fix
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
@@ -13999,6 +14000,71 @@ describe("Erlang", () => {
     });
   });
 
+  describe("check_old_code/1", () => {
+    const check_old_code = Erlang["check_old_code/1"];
+    const module = Type.atom("erlang_test_loaded");
+
+    const load = () =>
+      CodeTable.loadModule("erlang_test_loaded", () =>
+        Interpreter.defineErlangFunction(
+          "erlang_test_loaded",
+          "f",
+          0,
+          () => atomA,
+        ),
+      );
+
+    afterEach(() => {
+      CodeTable.reset();
+    });
+
+    it("returns false for a module that isn't loaded", () => {
+      assertBoxedFalse(check_old_code(module));
+    });
+
+    it("returns false for a loaded module without old code", () => {
+      load();
+
+      assertBoxedFalse(check_old_code(module));
+    });
+
+    it("returns true for a module with current and old code", () => {
+      load();
+      load();
+
+      assertBoxedTrue(check_old_code(module));
+    });
+
+    it("returns true for a deleted module", () => {
+      load();
+      Erlang["delete_module/1"](module);
+
+      assertBoxedTrue(check_old_code(module));
+    });
+
+    it("raises ArgumentError if the argument is not an atom", () => {
+      assertBoxedError(
+        () => check_old_code(integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        check_old_code(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("check_old_code", Type.list([integer1])),
+      ]);
+    });
+  });
+
   describe("crc32/1", () => {
     const crc32 = Erlang["crc32/1"];
 
@@ -16809,6 +16875,80 @@ describe("Erlang", () => {
           "delete_element",
           Type.list([Type.atom("a"), Type.atom("b")]),
         ),
+      ]);
+    });
+  });
+
+  describe("delete_module/1", () => {
+    const delete_module = Erlang["delete_module/1"];
+    const module = Type.atom("erlang_test_loaded");
+
+    const load = () =>
+      CodeTable.loadModule("erlang_test_loaded", () =>
+        Interpreter.defineErlangFunction(
+          "erlang_test_loaded",
+          "f",
+          0,
+          () => atomA,
+        ),
+      );
+
+    afterEach(() => {
+      CodeTable.reset();
+    });
+
+    it("returns undefined for a module that isn't loaded", () => {
+      assert.deepStrictEqual(delete_module(module), Type.atom("undefined"));
+    });
+
+    it("deletes the current version of a module", () => {
+      load();
+
+      assertBoxedTrue(delete_module(module));
+      assertBoxedFalse(Erlang["module_loaded/1"](module));
+    });
+
+    it("raises ArgumentError if the module has old code", () => {
+      load();
+      delete_module(module);
+
+      assertBoxedError(
+        () => delete_module(module),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    // Client-only: the page's modules stay, as if the server's next call had loaded them again
+    it("returns true for a module that came with the page and leaves it", () => {
+      const lists = Type.atom("lists");
+
+      assertBoxedTrue(delete_module(lists));
+      assertBoxedTrue(delete_module(lists));
+
+      assertBoxedTrue(Erlang["module_loaded/1"](lists));
+      assertBoxedFalse(Erlang["check_old_code/1"](lists));
+    });
+
+    it("raises ArgumentError if the argument is not an atom", () => {
+      assertBoxedError(
+        () => delete_module(integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        delete_module(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("delete_module", Type.list([integer1])),
       ]);
     });
   });
@@ -27515,6 +27655,58 @@ describe("Erlang", () => {
     });
   });
 
+  describe("loaded/0", () => {
+    const loaded = Erlang["loaded/0"];
+
+    const loadedNames = () => Type.listToArray(loaded()).map(Type.atomToString);
+
+    const load = () =>
+      CodeTable.loadModule("erlang_test_loaded", () =>
+        Interpreter.defineErlangFunction(
+          "erlang_test_loaded",
+          "f",
+          0,
+          () => atomA,
+        ),
+      );
+
+    afterEach(() => {
+      CodeTable.reset();
+    });
+
+    it("lists the loaded modules", () => {
+      load();
+
+      assert.includeMembers(loadedNames(), [
+        "erlang",
+        "lists",
+        "erlang_test_loaded",
+      ]);
+    });
+
+    it("lists a module with current and old code once", () => {
+      load();
+      load();
+
+      const result = loadedNames().filter(
+        (name) => name === "erlang_test_loaded",
+      );
+
+      assert.deepStrictEqual(result, ["erlang_test_loaded"]);
+    });
+
+    it("lists a deleted module with old code", () => {
+      load();
+      Erlang["delete_module/1"](Type.atom("erlang_test_loaded"));
+
+      assert.include(loadedNames(), "erlang_test_loaded");
+    });
+
+    it("doesn't list a module that isn't loaded", () => {
+      assert.notInclude(loadedNames(), "erlang_test_loaded");
+    });
+  });
+
   describe("localtime_to_universaltime/2", () => {
     const localtime_to_universaltime = Erlang["localtime_to_universaltime/2"];
 
@@ -31732,6 +31924,40 @@ describe("Erlang", () => {
     });
   });
 
+  describe("module_loaded/1", () => {
+    const module_loaded = Erlang["module_loaded/1"];
+
+    it("returns true for a loaded module", () => {
+      assertBoxedTrue(module_loaded(Type.atom("lists")));
+    });
+
+    it("returns false for a module that isn't loaded", () => {
+      assertBoxedFalse(module_loaded(Type.atom("erlang_test_loaded")));
+    });
+
+    it("raises ArgumentError if the argument is not an atom", () => {
+      assertBoxedError(
+        () => module_loaded(integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        module_loaded(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("module_loaded", Type.list([integer1])),
+      ]);
+    });
+  });
+
   describe("monitor/2", () => {
     const monitor = Erlang["monitor/2"];
     const clientNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
@@ -35635,6 +35861,24 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("posixtime_to_universaltime", Type.list([atomA])),
       ]);
+    });
+  });
+
+  describe("pre_loaded/0", () => {
+    const originalNames = CodeTable.preLoadedNames;
+
+    afterEach(() => {
+      CodeTable.preLoadedNames = originalNames;
+    });
+
+    // Client-only: the server has all of them
+    it("lists the server's preloaded modules that the client has", () => {
+      CodeTable.preLoadedNames = ["erlang", "erlang_test_loaded", "zlib"];
+
+      assert.deepStrictEqual(
+        Erlang["pre_loaded/0"](),
+        Type.list([Type.atom("erlang"), Type.atom("zlib")]),
+      );
     });
   });
 

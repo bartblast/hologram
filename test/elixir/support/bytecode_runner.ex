@@ -1219,9 +1219,11 @@ defmodule Hologram.Test.BytecodeRunner do
     console.error = console.log;
     console.warn = console.log;
 
+    // Set first, as in a build, since the code table hooks into it.
+    ERTS.scheduler = Scheduler;
+
     defineRuntimeGlobals();
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
-    ERTS.scheduler = Scheduler;
     ERTS.unicodeLiterals = #{UnicodeLiterals.js()};
     globalThis.Hologram.config.stacktraces = #{stacktraces?};
 

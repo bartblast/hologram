@@ -1374,6 +1374,72 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("erlang check_old_code: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("check_old_code", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang check_old_code: not an atom", () => {
+      const stacktrace = erlangStacktrace(
+        "check_old_code",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an atom")]]),
+      );
+    });
+
+    it("erlang check_old_code: wrong arg count", () => {
+      const stacktrace = erlangStacktrace(
+        "check_old_code",
+        Type.list([Type.atom("a"), Type.atom("b")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang delete_module: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("delete_module", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang delete_module: not an atom", () => {
+      const stacktrace = erlangStacktrace(
+        "delete_module",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an atom")]]),
+      );
+    });
+
+    it("erlang delete_module: wrong arg count", () => {
+      const stacktrace = erlangStacktrace(
+        "delete_module",
+        Type.list([Type.atom("a"), Type.atom("b")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang floor: not a number", () => {
       const stacktrace = erlangStacktrace("floor", Type.list([Type.atom("a")]));
 

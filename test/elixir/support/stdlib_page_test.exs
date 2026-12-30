@@ -75,6 +75,16 @@ defmodule Hologram.Test.StdlibPageTest do
       end
     end
 
+    test "loads the code table's script before the runner when a case uses code loading",
+         %{tmp_dir: tmp_dir} do
+      scripts =
+        ~s'false = erlang:check_old_code(my_module)'
+        |> compile_case!(tmp_dir)
+        |> build_and_read_scripts(tmp_dir)
+
+      assert Enum.map(scripts, &elem(&1, 0)) == ["functions", "code_table", "runner"]
+    end
+
     test "loads the regex scripts before the runner when a case makes a pattern",
          %{tmp_dir: tmp_dir} do
       scripts =

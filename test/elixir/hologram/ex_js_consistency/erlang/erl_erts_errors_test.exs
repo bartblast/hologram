@@ -601,6 +601,42 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "erlang check_old_code: arity instead of args" do
+      stacktrace = [{:erlang, :check_old_code, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang check_old_code: not an atom" do
+      stacktrace = [{:erlang, :check_old_code, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an atom"}
+    end
+
+    test "erlang check_old_code: wrong arg count" do
+      stacktrace = [{:erlang, :check_old_code, [:a, :b], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang delete_module: arity instead of args" do
+      stacktrace = [{:erlang, :delete_module, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang delete_module: not an atom" do
+      stacktrace = [{:erlang, :delete_module, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an atom"}
+    end
+
+    test "erlang delete_module: wrong arg count" do
+      stacktrace = [{:erlang, :delete_module, [:a, :b], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "erlang floor: not a number" do
       stacktrace = [{:erlang, :floor, [:a], @error_info}]
 

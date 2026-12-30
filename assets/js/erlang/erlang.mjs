@@ -5667,6 +5667,17 @@ const Erlang = {
   // End ceil/1
   // Deps: []
 
+  // Start check_old_code/1
+  "check_old_code/1": (module) => {
+    if (!Type.isAtom(module)) {
+      Interpreter.raiseBifError("badarg", "erlang", "check_old_code", [module]);
+    }
+
+    return Type.boolean(ERTS.codeTable.hasOldCode(Type.atomToString(module)));
+  },
+  // End check_old_code/1
+  // Deps: []
+
   // The error for bad data can have other arguments on the BEAM (see adler32/1).
   // Start crc32/1
   "crc32/1": (data) => {
@@ -5912,6 +5923,22 @@ const Erlang = {
     return Type.tuple(data);
   },
   // End delete_element/2
+  // Deps: []
+
+  // Deleting a module that came with the page gives true and changes nothing, since calls to it have to
+  // keep working, as on the server, where the code server loads it again. So it has no old code, and
+  // deleting it again gives true too.
+  // Start delete_module/1
+  "delete_module/1": (module) => {
+    const name = Type.isAtom(module) ? Type.atomToString(module) : null;
+
+    if (name === null || ERTS.codeTable.hasOldCode(name)) {
+      Interpreter.raiseBifError("badarg", "erlang", "delete_module", [module]);
+    }
+
+    return Type.atom(ERTS.codeTable.deleteModule(name) ? "true" : "undefined");
+  },
+  // End delete_module/1
   // Deps: []
 
   // Start demonitor/1
@@ -7800,6 +7827,13 @@ const Erlang = {
   // End localtime/0
   // Deps: [:erlang.universaltime/0, :erlang.universaltime_to_localtime/1]
 
+  // Start loaded/0
+  "loaded/0": () => {
+    return Type.list(ERTS.codeTable.loadedNames().map(Type.atom));
+  },
+  // End loaded/0
+  // Deps: []
+
   // Ports ERTS's local_to_univ, which calls the C function mktime. The search
   // for the DST state follows mktime from glibc 2.37+, since servers usually run
   // Linux.
@@ -8357,6 +8391,21 @@ const Erlang = {
   // End min/2
   // Deps: []
 
+  // Start module_loaded/1
+  "module_loaded/1": (module) => {
+    if (!Type.isAtom(module)) {
+      ERTS.argErrors.set("module_loaded", (args) =>
+        args?.length === 1 ? ["not_atom"] : [],
+      );
+
+      Interpreter.raiseBifError("badarg", "erlang", "module_loaded", [module]);
+    }
+
+    return Type.boolean(Interpreter.moduleProxy(module) !== undefined);
+  },
+  // End module_loaded/1
+  // Deps: []
+
   // Start monitor/2
   "monitor/2": (type, item) => {
     return Erlang["_monitor/3"](type, item, null);
@@ -8883,6 +8932,18 @@ const Erlang = {
     ]);
   },
   // End posixtime_to_universaltime/1
+  // Deps: []
+
+  // The client has only some of the server's preloaded modules.
+  // Start pre_loaded/0
+  "pre_loaded/0": () => {
+    const names = ERTS.codeTable.preLoadedNames.filter((name) =>
+      ERTS.codeTable.isLoaded(name),
+    );
+
+    return Type.list(names.map(Type.atom));
+  },
+  // End pre_loaded/0
   // Deps: []
 
   // The flags other than trap_exit are only stored: the client has no heaps, no tracing and one

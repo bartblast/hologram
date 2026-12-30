@@ -45,6 +45,7 @@ import Erlang_String from "../../../assets/js/erlang/string.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Unicode_Util from "../../../assets/js/erlang/unicode_util.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
+import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -516,6 +517,13 @@ function defineGlobalModule(moduleJsName, moduleObj) {
 
   moduleObj.__exports__ = new Set(exportedKeys);
 
+  // Not enumerable, so that the module's own keys stay its functions.
+  Object.defineProperty(moduleObj, "__exModule__", {
+    configurable: true,
+    value: Type.atom(atomTextOfModule(moduleJsName)),
+    writable: true,
+  });
+
   // The define functions of the interpreter, which a bundle uses, register these names as atoms.
   Type.registerAtoms([
     atomTextOfModule(moduleJsName),
@@ -556,6 +564,8 @@ export function defineRuntimeGlobals() {
 
   // The script with the Unicode data comes with the compiler's.
   ERTS.regexUnicode = REGEX_UNICODE;
+
+  CodeTable.install({ERTS, Interpreter, Type});
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);
