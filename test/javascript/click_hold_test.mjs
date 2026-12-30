@@ -1,6 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {
+  assert,
+  defineRuntimeGlobals,
+  hideFormProperties,
+  sinon,
+} from "./support/helpers.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
@@ -325,6 +330,13 @@ describe("ClickHold", () => {
 
     it("releases at the end of the click for an element that is no form control", () => {
       assertReleasedByClick(fixture('<p id="target"></p>'));
+    });
+
+    it("releases at the end of a click on a form with a field named closest", () => {
+      const form = fixture('<form id="target"><input name="closest"></form>');
+      hideFormProperties(form);
+
+      assertReleasedByClick(form);
     });
 
     it("releases at the end of a click on the document", () => {

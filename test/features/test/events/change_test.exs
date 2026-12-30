@@ -142,7 +142,7 @@ defmodule HologramFeatureTests.Events.ChangeTest do
     |> click(button("Blur"))
     |> assert_text(
       css("#result"),
-      ~s'{:form, %{event: %{"elements" => true, "localName" => "my_text"}}}'
+      ~s'{:form, %{event: %{"elements" => true, "localName" => "my_text", "tagName" => ""}}}'
     )
   end
 end

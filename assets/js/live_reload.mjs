@@ -43,7 +43,8 @@ export default class LiveReload {
   // value of the boxed page module atom. The tab reloads when its own page is among them,
   // or the page an error page was rendered in place of, or the page a navigation in flight is
   // loading, which would otherwise mount code the rebuild let go of, or when every tab must: the
-  // runtime or chunk scripts were rebuilt, or an asset of the app other than CSS changed.
+  // runtime, data model or chunk scripts were rebuilt, or an asset of the app other than CSS
+  // changed.
   //
   // The waiting copies of every script this tab ran for a rebuilt page it stays off are let go:
   // they can be stale, and another page's plain definition may replace them again (see

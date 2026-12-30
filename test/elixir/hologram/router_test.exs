@@ -119,6 +119,13 @@ defmodule Hologram.RouterTest do
     :ok
   end
 
+  defp assert_passed_on(conn) do
+    assert conn.halted == false
+    assert conn.resp_body == nil
+    assert conn.state == :unset
+    assert conn.status == nil
+  end
+
   # The body of a page request, as Plug.Parsers leaves it when it has parsed it upstream.
   defp page_request_json do
     [
@@ -1136,14 +1143,101 @@ defmodule Hologram.RouterTest do
     end
   end
 
-  describe "root static files" do
-    defp assert_passed_on(conn) do
-      assert conn.halted == false
-      assert conn.resp_body == nil
-      assert conn.state == :unset
-      assert conn.status == nil
+  describe "replaced bundles" do
+    setup do
+      System.put_env("HOLOGRAM_ENV", "dev")
+
+      AssetPathRegistry.register("hologram/data-model.js", "/hologram/data-model-22222222.js")
+      AssetPathRegistry.register("hologram/runtime.js", "/hologram/runtime-22222222.js")
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, "22222222")
+
+      :ok
     end
 
+    defp assert_reload_script(conn) do
+      assert conn.halted
+      assert conn.status == 200
+
+      assert conn.resp_body ==
+               ~s|if (document.readyState !== "complete") location.reload();|
+
+      assert Plug.Conn.get_resp_header(conn, "cache-control") == ["no-store"]
+      assert ["text/javascript" <> _charset] = Plug.Conn.get_resp_header(conn, "content-type")
+    end
+
+    defp request_bundle(file_name, method \\ :get) do
+      method
+      |> Plug.Test.conn("/hologram/#{file_name}")
+      |> call([])
+    end
+
+    test "answers a request for a chunk with the reload script" do
+      assert_reload_script(request_bundle("chunk-33333333.js"))
+    end
+
+    test "answers a request for a data model with the reload script" do
+      assert_reload_script(request_bundle("data-model-33333333.js"))
+    end
+
+    test "answers a request for a page with the reload script" do
+      file_name = "page-Hologram.Test.Fixtures.Router.Module1-33333333.js"
+
+      assert_reload_script(request_bundle(file_name))
+    end
+
+    test "answers a request for a runtime with the reload script" do
+      assert_reload_script(request_bundle("runtime-33333333.js"))
+    end
+
+    # The registry learns of the new runtime only after the old one is deleted.
+    test "answers a request for a runtime the registry lets go of during the wait" do
+      task = Task.async(fn -> request_bundle("runtime-22222222.js") end)
+
+      refute Task.yield(task, 100)
+      AssetPathRegistry.register("hologram/runtime.js", "/hologram/runtime-33333333.js")
+
+      task
+      |> Task.await()
+      |> assert_reload_script()
+    end
+
+    test "doesn't wait on the data model" do
+      count =
+        count_calls({LiveReload, :await_model, 0}, fn -> request_bundle("runtime-33333333.js") end)
+
+      assert count == 0
+    end
+
+    # The only one of the kinds tested here, since it waits for the registry to let go of the file. The
+    # others are in the tests of LiveReload.replaced_bundle?/2.
+    test "passes a request for a page the registry names on" do
+      file_name = "page-Hologram.Test.Fixtures.Router.Module1-22222222.js"
+
+      assert_passed_on(request_bundle(file_name))
+    end
+
+    test "passes a request for a page of an unknown module on" do
+      module_name = "Unknown#{System.unique_integer([:positive])}"
+
+      assert_passed_on(request_bundle("page-#{module_name}-33333333.js"))
+    end
+
+    test "passes a request for a source map on" do
+      assert_passed_on(request_bundle("runtime-33333333.js.map"))
+    end
+
+    test "passes a request that is no GET on" do
+      assert_passed_on(request_bundle("runtime-33333333.js", :post))
+    end
+
+    test "passes a request on outside dev" do
+      System.put_env("HOLOGRAM_ENV", "test")
+
+      assert_passed_on(request_bundle("runtime-33333333.js"))
+    end
+  end
+
+  describe "root static files" do
     defp write_static_file(relative_path, content) do
       AssetPathRegistryStub.static_dir()
       |> Path.join(relative_path)

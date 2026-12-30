@@ -1518,6 +1518,27 @@ defmodule Hologram.CompilerTest do
       assert Enum.any?(asks, &match?(%{mfa: {PageModule10, :template, 0}, operation: :read}, &1))
       assert Enum.any?(asks, &match?(%{mfa: {PageModule11, :command, 3}, operation: :read}, &1))
     end
+
+    # The graph is grown from the page, as a compile grows it: the project's own graph holds every
+    # module, whether a page reaches it or not.
+    test "reads the ask of a middleware a page declares", %{module_info_plt: module_info_plt} do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module17
+      middleware = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module18
+
+      call_graph = CallGraph.start(module_info_plt: module_info_plt)
+      ir_plt = build_missing_ir!(PLT.start(), [page])
+      CallGraph.build_for_module(call_graph, ir_plt, page)
+
+      build_reach!(call_graph, ir_plt, %{
+        added_modules: [page],
+        edited_modules: [],
+        removed_modules: []
+      })
+
+      asks = operation_asks(call_graph, ir_plt)
+
+      assert Enum.any?(asks, &match?(%{mfa: {^middleware, :call, 2}, operation: :read}, &1))
+    end
   end
 
   test "optional_runtime_subsystems/0" do
@@ -2893,14 +2914,13 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(js, ~s/"n":{"in":{"first":0,"last":"9007199254740993","step":1}/)
     end
 
-    # JavaScript and Erlang round this integer to different floats, so the build hands over the
-    # float the server compares with rather than the digits.
+    # The build hands over the float the server compares with rather than the integer's digits.
     test "renders an integer a float derived field holds as the server's float" do
       put_derived_definitions([BigFloatLiteral])
 
       sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([BigFloatLiteral])}
 
-      float_js = Jason.encode!(28_097_012_775_158_772_737 * 1.0)
+      float_js = Jason.encode!(2.809_701_277_515_877e19)
 
       js = build_sync_constants_js(sync_constants)
 

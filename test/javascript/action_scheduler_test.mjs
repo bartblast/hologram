@@ -918,6 +918,112 @@ describe("ActionScheduler", () => {
       );
     });
 
+    describe("with a command", () => {
+      const commandFor = (target) =>
+        Type.commandStruct({
+          name: Type.atom("my_command"),
+          params: Type.map([[Type.atom("a"), Type.integer(1)]]),
+          target: target,
+        });
+
+      const entryWith = (data) =>
+        Type.map([
+          [Type.atom("module"), Type.alias("Module7")],
+          [Type.atom("struct"), Type.componentStruct(data)],
+        ]);
+
+      const initResultEntry = (cid, nextCommand) => ({
+        action: null,
+        epoch: 5,
+        actorKeyChanges: 2,
+        isPushed: false,
+        pendingEntry: null,
+        initResult: {
+          target: cid,
+          nextCommand: nextCommand,
+          nextPage: Type.nil(),
+        },
+      });
+
+      beforeEach(() => {
+        PageEpochs.registryEpoch = 5;
+        sinon.stub(PageUser, "actorKeyChanges").returns(2);
+      });
+
+      afterEach(() => {
+        PageEpochs.registryEpoch = 0;
+        sinon.restore();
+      });
+
+      it("queues the command with the component, the page and the count of user changes", () => {
+        ComponentRegistry.entries = Type.map([
+          [cid1, entryWith({nextCommand: commandFor(Type.nil())})],
+        ]);
+
+        ActionScheduler.queueServerInits();
+
+        assert.deepStrictEqual(ActionQueue.entries, [
+          initResultEntry(cid1, commandFor(Type.nil())),
+        ]);
+      });
+
+      it("keeps the command's own target", () => {
+        ComponentRegistry.entries = Type.map([
+          [cid1, entryWith({nextCommand: commandFor(cid2)})],
+        ]);
+
+        ActionScheduler.queueServerInits();
+
+        assert.deepStrictEqual(ActionQueue.entries, [
+          initResultEntry(cid1, commandFor(cid2)),
+        ]);
+      });
+
+      it("queues the command before the action of the same init", () => {
+        ComponentRegistry.entries = Type.map([
+          [
+            cid1,
+            entryWith({
+              nextAction: action1,
+              nextCommand: commandFor(Type.nil()),
+            }),
+          ],
+        ]);
+
+        ActionScheduler.queueServerInits();
+
+        assert.deepStrictEqual(ActionQueue.entries, [
+          initResultEntry(cid1, commandFor(Type.nil())),
+          {
+            action: action1,
+            epoch: 5,
+            actorKeyChanges: 2,
+            isPushed: false,
+            pendingEntry: null,
+          },
+        ]);
+      });
+
+      it("clears the command and the action from the component struct in the registry", () => {
+        ComponentRegistry.entries = Type.map([
+          [
+            cid1,
+            entryWith({
+              nextAction: action1,
+              nextCommand: commandFor(Type.nil()),
+            }),
+          ],
+        ]);
+
+        ActionScheduler.queueServerInits();
+
+        assert.deepStrictEqual(
+          ComponentRegistry.getComponentStruct(cid1),
+          Type.componentStruct(),
+        );
+      });
+    });
+
     // A delay in init/3 means "this long after the mount", and an entry runs as soon as it can.
     it("schedules a delayed action instead of queueing it", () => {
       const scheduleActionStub = sinon.stub(ActionScheduler, "schedule");

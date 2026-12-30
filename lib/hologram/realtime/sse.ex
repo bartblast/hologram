@@ -947,8 +947,8 @@ defmodule Hologram.Realtime.SSE do
 
       # A live reload rebuilt these pages' bundles. Every tab gets the list, and the
       # client decides whether the page it shows is among them. As :all, every tab
-      # reloads: the runtime or chunk bundles were rebuilt, or an asset of the app other
-      # than CSS changed.
+      # reloads: the runtime, data model or chunk bundles were rebuilt, or an asset of the
+      # app other than CSS changed.
       {:reload, pages} ->
         id = System.unique_integer([:positive, :monotonic])
         chunk_data = encode_reload_envelope(id, pages)
@@ -991,7 +991,8 @@ defmodule Hologram.Realtime.SSE do
         {:cont, conn}
 
       # A numbered switch sent by a node on v0.13.4. It names neither the last grant nor the
-      # times the subscriptions are valid from.
+      # times the subscriptions are valid from. Without the times nothing tells whether one was
+      # removed since the page's run, so no receipt is sent for the ones this stream dropped before.
       {:replace_subscriptions, new_sub_keys, authorizing_user_id, switch_number} ->
         conn = Plug.Conn.fetch_query_params(conn)
         instance_id = conn.query_params["instance_id"]
@@ -1006,7 +1007,7 @@ defmodule Hologram.Realtime.SSE do
         {:cont, conn}
 
       # A switch with no number, asked for by a client or sent by a node on an earlier
-      # release, so there's nothing to compare and it always applies.
+      # release, so there's nothing to compare and it always applies. It names no times either.
       {:replace_subscriptions, new_sub_keys, authorizing_user_id} ->
         conn = Plug.Conn.fetch_query_params(conn)
         instance_id = conn.query_params["instance_id"]
@@ -1019,6 +1020,13 @@ defmodule Hologram.Realtime.SSE do
         topic = Realtime.channel_topic(channel)
         Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
         {:cont, conn}
+
+      # Sent for the subscriptions a command of the given user made, each with the time it's valid
+      # from, once the node that ran the command found none of them removed since.
+      {:subscriptions_added, subscriptions, authorizing_user_id} ->
+        conn
+        |> Plug.Conn.fetch_query_params()
+        |> renew_dropped_receipts(session_id, subscriptions, authorizing_user_id)
 
       {:unsub, channel} ->
         topic = Realtime.channel_topic(channel)
@@ -1777,12 +1785,13 @@ defmodule Hologram.Realtime.SSE do
 
   defp emit_sub_receipt_drops(conn, []), do: {:cont, conn}
 
+  # The keys are kept for the life of the stream (see renew_dropped_receipts/4).
   defp emit_sub_receipt_drops(conn, keys) do
     id = System.unique_integer([:positive, :monotonic])
     chunk_data = encode_drop_sub_receipts_envelope(id, keys)
 
     case Plug.Conn.chunk(conn, chunk_data) do
-      {:ok, conn} -> {:cont, conn}
+      {:ok, conn} -> {:cont, put_dropped_sub_keys(conn, keys)}
       {:error, _reason} -> {:halt, conn}
     end
   end
@@ -2037,8 +2046,9 @@ defmodule Hologram.Realtime.SSE do
   # The outcome of the last live reload is asked for once subscribed, since a broadcast reaches
   # only the streams attached when it is sent: a tab reloaded while a live reload was still
   # building, or one reconnecting, would otherwise miss the compilation error, or keep one a
-  # later live reload compiled past. A change to the app's assets the tab missed is asked for too,
-  # since the tab would otherwise keep the assets its document loaded.
+  # later live reload compiled past. A change to the app's assets or to the bundles every tab may
+  # hold, or a rebuild of a page the tab rendered, that the tab missed is asked for too,
+  # since the tab would otherwise keep the ones it loaded.
   defp maybe_subscribe_to_live_reload(conn) do
     if Hologram.env() in [:dev, :test] do
       Phoenix.PubSub.subscribe(Hologram.PubSub, "hologram_live_reload")
@@ -2252,6 +2262,12 @@ defmodule Hologram.Realtime.SSE do
     if entry_taken?(conn, session_id), do: %{}, else: bindings
   end
 
+  defp put_dropped_sub_keys(conn, keys) do
+    dropped_keys = Map.get(conn.assigns, :hologram_dropped_sub_keys, MapSet.new())
+
+    Plug.Conn.assign(conn, :hologram_dropped_sub_keys, Enum.into(keys, dropped_keys))
+  end
+
   # Kept beside the session it is of: one replaced on a change of identity takes its requests with
   # it.
   defp put_waiting_sync_size(conn, session, added_size) do
@@ -2281,6 +2297,66 @@ defmodule Hologram.Realtime.SSE do
     |> close_after_stream()
     |> Plug.Conn.send_resp(503, "The test this request was made for has ended")
     |> Plug.Conn.halt()
+  end
+
+  # Sends new receipts for the subscriptions a command or a page of the given user just made, given as
+  # `{sub_key, valid_from}` pairs, whose earlier receipts this stream told the client to drop. The
+  # client deletes a receipt by its key, and it can get the one of the new binding, in the answer to the
+  # command or the page, before it handles the drop, which then takes that one. The events of a stream
+  # arrive in order, so the receipt sent here always comes after the drop.
+  #
+  # A renewed key still counts as dropped: commands can delete it and add it again while the drop is on
+  # its way.
+  #
+  # The subscriptions were checked for removals, but the binding found here can be of a command that
+  # nobody checked yet: one that started before a removal which came after that check, and made the
+  # subscription again. So a binding of another user is left out, and so is a key removed since its
+  # time. That's checked after the bindings are read, so that it finds the removal behind any of them
+  # that this node knows of. One it can miss is a removal of the key under another identity that the
+  # command's node hadn't heard of and that is older than the command's own removal of the key, as
+  # `valid_from` is past the latter. The answer to the command carries a valid receipt then too.
+  #
+  # Nothing when a stream of another session took the entry over. Checked after the read too, as that
+  # can happen before it.
+  defp renew_dropped_receipts(conn, session_id, subscriptions, authorizing_user_id) do
+    dropped_keys = Map.get(conn.assigns, :hologram_dropped_sub_keys, MapSet.new())
+
+    valid_from_times =
+      for {key, valid_from} <- subscriptions,
+          key in dropped_keys,
+          into: %{},
+          do: {key, valid_from}
+
+    instance_id = conn.query_params["instance_id"]
+    identities = own_identities(instance_id, session_id, authorizing_user_id)
+
+    # Each receipt is signed past these, as a command's delete made before the binding can have a later
+    # time than it. They are read before the bindings, so that the delete behind any of them is not of a
+    # binding found here, and before the check, so that it judges every removal among them that
+    # `Tombstone.revoked?/4` can tell from a command's delete.
+    outlived_times =
+      for {key, _valid_from} <- valid_from_times,
+          removed_at = Tombstone.newest(key, identities),
+          into: %{},
+          do: {key, removed_at + 1}
+
+    # As in dispatch_receipts_refresh/3.
+    now = System.system_time(:millisecond)
+    if Enum.any?(outlived_times, fn {_key, time} -> time > now end), do: Process.sleep(1)
+
+    bindings =
+      for {key, {^authorizing_user_id, made_at, _silent_from}} <-
+            SubscriptionRegistry.timed_bindings_of(instance_id),
+          valid_from = valid_from_times[key],
+          not Tombstone.revoked?(key, identities, valid_from),
+          into: %{},
+          do: {key, {authorizing_user_id, max(made_at, Map.get(outlived_times, key, made_at))}}
+
+    if bindings == %{} or entry_taken?(conn, session_id) do
+      {:cont, conn}
+    else
+      emit_sub_receipt_refreshes(conn, instance_id, bindings)
+    end
   end
 
   # The bindings of the given keys that have another owner than in the given prior bindings, each with
@@ -2654,7 +2730,9 @@ defmodule Hologram.Realtime.SSE do
   #
   # The page's answer brings no receipt for a subscription the client holds already, unless its run
   # changed the user. So the client gets a new one here when the switch gave the binding another owner.
-  # With the old one, a reconnect would bring the subscription back as the previous owner's.
+  # With the old one, a reconnect would bring the subscription back as the previous owner's. A page's
+  # subscription that wasn't bound gets one too when this stream dropped it before (see
+  # renew_dropped_receipts/4).
   defp switch_subscriptions(
          conn,
          session_id,
@@ -2698,8 +2776,12 @@ defmodule Hologram.Realtime.SSE do
 
     reowned_bindings = reowned_bindings(conn, session_id, kept_keys, prior_bindings)
 
-    with {:cont, conn} <- emit_sub_receipt_drops(conn, dropped_keys) do
-      emit_sub_receipt_refreshes(conn, instance_id, reowned_bindings)
+    newly_bound =
+      Enum.reject(kept, fn {sub_key, _valid_from} -> is_map_key(prior_bindings, sub_key) end)
+
+    with {:cont, conn} <- emit_sub_receipt_drops(conn, dropped_keys),
+         {:cont, conn} <- emit_sub_receipt_refreshes(conn, instance_id, reowned_bindings) do
+      renew_dropped_receipts(conn, session_id, newly_bound, authorizing_user_id)
     end
   end
 

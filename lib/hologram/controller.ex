@@ -1403,6 +1403,10 @@ defmodule Hologram.Controller do
 
     maybe_await_page_bundle(page_module)
 
+    # Read before the render: a render that read the registries before a live reload batch and ended
+    # after it names the old bundles, and must not count as current.
+    asset_versions = maybe_read_asset_versions()
+
     # A save during the wait can leave the dev database out of step after the router checked it, so
     # the page waits behind the notice then too (see Hologram.Migrator.DevNotice).
     if DevNotice.paused?() do
@@ -1413,7 +1417,7 @@ defmodule Hologram.Controller do
         page_module,
         params,
         client_claimed_sub_keys,
-        Keyword.put(renderer_opts, :started_at, started_at),
+        Keyword.merge(renderer_opts, asset_versions: asset_versions, started_at: started_at),
         build_response
       )
     end
@@ -1592,7 +1596,7 @@ defmodule Hologram.Controller do
       :stale ->
         new_adds = Enum.reject(adds, &Map.has_key?(bindings, &1))
 
-        {receipts, _removed_adds} = build_command_receipts(new_adds, server, applied_at)
+        {receipts, _kept_adds} = build_command_receipts(new_adds, server, applied_at)
 
         {receipts, drops, true, Map.filter(ops, fn {_key, op} -> op == :put end)}
 
@@ -1605,8 +1609,10 @@ defmodule Hologram.Controller do
         # Only the bindings this command made or took over are let go. Any other add may have been bound
         # after the removal, and when it wasn't, the removal's own drop takes it. The connection is told
         # over its topic, since another node may hold it.
-        {added_receipts, removed_adds} =
+        {added_receipts, kept_adds} =
           build_command_receipts(actually_added, server, applied_at)
+
+        removed_adds = actually_added -- Enum.map(kept_adds, fn {key, _valid_from} -> key end)
 
         # The tab has no valid receipt for an add that was bound already when the command's receipts
         # don't name it, as when the connection missed the removal the add undoes. Without a new one
@@ -1617,11 +1623,22 @@ defmodule Hologram.Controller do
           |> Enum.reject(&Map.has_key?(bindings, &1))
           |> reject_other_owners_keys(server)
 
-        {unheld_receipts, _removed_unheld_adds} =
+        {unheld_receipts, _kept_unheld_adds} =
           build_command_receipts(unheld_adds, server, applied_at)
 
         if removed_adds != [],
           do: broadcast_to_instance(server.instance_id, {:drop_sub_receipts, removed_adds})
+
+        # The connection sends a new receipt for the ones it told the client to drop before, since that
+        # drop can reach the client after this command's reply and take the receipt in it. Sent only
+        # after the check, as the binding of an add removed meanwhile would give a receipt that outlives
+        # the removal.
+        if kept_adds != [],
+          do:
+            broadcast_to_instance(
+              server.instance_id,
+              {:subscriptions_added, kept_adds, server.user_id}
+            )
 
         # Turned into deletes rather than left out, since the page may have held the subscription when
         # it sent the command, and the self echoes go to those too. An add that was bound already keeps
@@ -1736,8 +1753,8 @@ defmodule Hologram.Controller do
     built_conn
   end
 
-  # The receipts for the given keys a command subscribed, and the keys among them that were removed
-  # since the command started, which get none.
+  # The receipts for the given keys a command subscribed, and those keys, each with the time it's valid
+  # from. The ones removed since the command started are in neither.
   #
   # No receipt is signed later than `applied_at`, read once the command's changes were applied. A
   # tombstone made after it can be of another command that deleted the subscription this one just made,
@@ -1751,9 +1768,10 @@ defmodule Hologram.Controller do
         build_receipt({key, valid_from, outlived_tombstone_at}, server)
       end)
 
-    kept_keys = Enum.map(checked_subscriptions, fn {key, _valid_from, _newest_at} -> key end)
+    kept_subscriptions =
+      Enum.map(checked_subscriptions, fn {key, valid_from, _newest_at} -> {key, valid_from} end)
 
-    {receipts, keys -- kept_keys}
+    {receipts, kept_subscriptions}
   end
 
   defp build_cookie_opts(cookie_struct) do
@@ -2006,11 +2024,7 @@ defmodule Hologram.Controller do
     ensure_no_content_type!(rendered_server_struct)
     ensure_valid_user_id!(rendered_server_struct)
 
-    maybe_note_page_rendered(
-      renderer_opts[:instance_id],
-      page_module,
-      renderer_opts[:initial_page?]
-    )
+    maybe_note_page_rendered(renderer_opts[:instance_id], page_module, renderer_opts)
 
     {subscriptions, sub_receipt_adds, sub_receipt_drops} =
       diff_subscriptions(
@@ -2539,18 +2553,37 @@ defmodule Hologram.Controller do
 
   defp maybe_mint_replica(response, _payload, _session_id, _user_id), do: response
 
-  # In dev a live reload builds the pages open in tabs first, and the page a tab shows is the page
-  # it rendered last. A first page also renders the tab's document, which loads the app's assets, so
-  # live reload can tell the tab about an asset change it missed. The document is noted after the
-  # page: live reload keeps a tab's document only while it keeps the tab's page.
-  defp maybe_note_page_rendered(nil, _page_module, _initial_page?), do: :ok
+  # In dev a live reload builds first the page each tab rendered last, which is most often the page it
+  # shows. The page is noted with the versions read before its render (see maybe_read_asset_versions/0),
+  # so live reload can tell the tab about a rebuild of the page it missed, and an error page with the
+  # page it is shown in place of, whose rebuild can bring that page back.
+  #
+  # A first page also renders the tab's document, which loads the app's assets and Hologram's bundles,
+  # so it is noted for a change to them the tab missed. A later page leaves the tab's document as it is.
+  # The document is noted after the page: live reload keeps a tab's document only while it keeps the
+  # tab's page.
+  defp maybe_note_page_rendered(nil, _page_module, _renderer_opts), do: :ok
 
-  defp maybe_note_page_rendered(instance_id, page_module, initial_page?) do
+  defp maybe_note_page_rendered(instance_id, page_module, renderer_opts) do
     if Hologram.env() == :dev do
-      LiveReload.page_rendered(instance_id, page_module)
+      asset_versions = renderer_opts[:asset_versions]
 
-      if initial_page?, do: LiveReload.document_rendered(instance_id)
+      LiveReload.page_rendered(
+        instance_id,
+        page_module,
+        asset_versions,
+        renderer_opts[:requested_page_module]
+      )
+
+      if renderer_opts[:initial_page?],
+        do: LiveReload.document_rendered(instance_id, asset_versions)
     end
+  end
+
+  # The versions of the app's assets, Hologram's bundles and the pages that the tab's page is noted
+  # with (see maybe_note_page_rendered/3), nil outside dev.
+  defp maybe_read_asset_versions do
+    if Hologram.env() == :dev, do: LiveReload.asset_versions()
   end
 
   # Stamped ahead of the announcement, so that the streams hearing of a change and the response
@@ -3045,7 +3078,7 @@ defmodule Hologram.Controller do
             server_struct,
             rendered_page,
             client_claimed_sub_keys,
-            renderer_opts
+            Keyword.put(renderer_opts, :requested_page_module, page_module)
           )
 
         requested_page = %{module: page_module, params: server_struct.params}

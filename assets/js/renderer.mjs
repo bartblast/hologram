@@ -9,6 +9,7 @@ import ClickHold from "./click_hold.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Debouncer from "./debouncer.mjs";
 import Dispatch from "./dispatch.mjs";
+import Dom from "./dom.mjs";
 import ElementRefRegistry from "./element_ref_registry.mjs";
 import EventListeners from "./event_listeners.mjs";
 import FocusEvent from "./events/focus_event.mjs";
@@ -20,7 +21,6 @@ import Interpreter from "./interpreter.mjs";
 import KeyboardEvent from "./events/keyboard_event.mjs";
 import Nesting from "./nesting.mjs";
 import Once from "./once.mjs";
-import PageEpochs from "./page_epochs.mjs";
 import StringOrder from "./string_order.mjs";
 import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
@@ -485,6 +485,12 @@ export default class Renderer {
   // a page load however the diff reused its nodes, so every element it declares focused is a
   // candidate, not only one whose declaration changed. settleFocus() clears it.
   static isPageArrival = false;
+
+  // Set around the render of the state the document was served with, which PageRender does only to
+  // build the old side of the first patch, against a registry it drops afterwards. What an init/2
+  // puts there isn't queued: the component may not be on the mounted page, and when it is, the
+  // mounted state's render that follows runs its init/2 if it still has to.
+  static isServedStateRender = false;
 
   // The dragstart events a drag source has been applied for, so the other sources on the path
   // leave them alone.
@@ -1584,7 +1590,7 @@ export default class Renderer {
       );
 
       const handler = (event) => {
-        if (!elementVnode.elm.contains(event.target)) {
+        if (!Dom.wrap(elementVnode.elm).contains(event.target)) {
           dispatchOutsideClick(event);
         }
       };
@@ -3691,48 +3697,18 @@ export default class Renderer {
         componentStruct,
       );
 
-      Renderer.#maybeQueueActionFromClientInit(componentStruct, cid);
+      // The render on the stack holds the queue, so what init/2 put takes effect once this render
+      // is done, with the page it rendered into. The served state's render shows nothing, so
+      // nothing is queued from it (see isServedStateRender).
+      if (!$.isServedStateRender) {
+        ActionScheduler.queueInitResult(cid, componentStruct);
+      }
     } else {
       componentEmittedContext =
         ComponentRegistry.getComponentEmittedContext(cid);
     }
 
     return [componentState, componentEmittedContext, derived];
-  }
-
-  // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
-  static #maybeQueueActionFromClientInit(componentStruct, cid) {
-    const nextAction = Erlang_Maps["get/2"](
-      Type.atom("next_action"),
-      componentStruct,
-    );
-
-    if (!Type.isNil(nextAction)) {
-      ComponentRegistry.clearNextAction(cid);
-
-      let actionWithTarget = nextAction;
-
-      const existingTarget = Erlang_Maps["get/3"](
-        Type.atom("target"),
-        nextAction,
-        Type.nil(),
-      );
-
-      if (Type.isNil(existingTarget)) {
-        actionWithTarget = Erlang_Maps["put/3"](
-          Type.atom("target"),
-          cid,
-          nextAction,
-        );
-      }
-
-      // The render on the stack holds the queue, so the action runs once this render is done, with
-      // the page it rendered into - or once its delay has elapsed, when it has one.
-      ActionScheduler.enqueueAfterDelay(
-        actionWithTarget,
-        PageEpochs.registryEpoch,
-      );
-    }
   }
 
   // WARNING: must match merge_neighbouring_text_nodes/1 on the server: adjacent text nodes join
@@ -3763,7 +3739,7 @@ export default class Renderer {
   static #moveFocus(focusCandidates, blurCandidates, isPageArrival) {
     for (const element of blurCandidates) {
       if (document.activeElement === element) {
-        element.blur();
+        Dom.wrap(element).blur();
       }
     }
 
@@ -3773,13 +3749,14 @@ export default class Renderer {
     // may pass focus on to a field inside it, and a candidate in a shadow root shows up as its
     // host.
     const candidates = focusCandidates
-      .filter((element) => element.isConnected)
+      .filter((element) => Dom.wrap(element).isConnected)
       .sort((a, b) => {
         if (a === b) {
           return 0;
         }
 
-        return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING
+        return Dom.wrap(a).compareDocumentPosition(b) &
+          Node.DOCUMENT_POSITION_FOLLOWING
           ? -1
           : 1;
       });
@@ -3787,7 +3764,7 @@ export default class Renderer {
     for (const element of candidates) {
       const previousActiveElement = document.activeElement;
 
-      element.focus();
+      Dom.wrap(element).focus();
 
       if (
         document.activeElement === element ||
@@ -3798,7 +3775,7 @@ export default class Renderer {
     }
 
     if (isPageArrival) {
-      document.activeElement?.blur();
+      Dom.wrap(document.activeElement)?.blur();
     }
   }
 
@@ -6460,9 +6437,11 @@ export default class Renderer {
 
   // Based on validate_trusted_html_node/4
   static #validateTrustedHtmlNode(node, ancestors, innerCount, module) {
+    const wrappedNode = Dom.wrap(node);
+
     if (
-      node.nodeType === Node.TEXT_NODE ||
-      node.nodeType === Node.CDATA_SECTION_NODE
+      wrappedNode.nodeType === Node.TEXT_NODE ||
+      wrappedNode.nodeType === Node.CDATA_SECTION_NODE
     ) {
       $.#raiseTrustedHtmlNestingError(
         Nesting.checkText(node.data, ancestors),
@@ -6475,13 +6454,13 @@ export default class Renderer {
       return;
     }
 
-    if (node.nodeType !== Node.ELEMENT_NODE) {
+    if (wrappedNode.nodeType !== Node.ELEMENT_NODE) {
       return;
     }
 
-    const tagName = node.localName;
+    const tagName = wrappedNode.localName;
 
-    const attrs = Array.from(node.attributes).map((attribute) => [
+    const attrs = Array.from(wrappedNode.attributes).map((attribute) => [
       attribute.name,
       attribute.value,
     ]);
@@ -6507,7 +6486,7 @@ export default class Renderer {
     const children =
       tagName === "template" && namespace === "html"
         ? node.content.childNodes
-        : node.childNodes;
+        : wrappedNode.childNodes;
 
     $.#validateTrustedHtmlNodes(
       children,

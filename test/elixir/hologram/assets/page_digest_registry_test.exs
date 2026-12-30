@@ -30,6 +30,21 @@ defmodule Hologram.Assets.PageDigestRegistryTest do
            }
   end
 
+  describe "fetch/1" do
+    setup do
+      init(nil)
+      :ok
+    end
+
+    test "module entry exists" do
+      assert fetch(:module_b) == {:ok, :module_b_digest}
+    end
+
+    test "module entry doesn't exist" do
+      assert fetch(:module_d) == :error
+    end
+  end
+
   describe "lookup/2" do
     setup do
       init(nil)

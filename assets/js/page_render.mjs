@@ -205,17 +205,20 @@ export default class PageRender {
   // the served state. The mounted registry is put back afterwards, whether the render finished or
   // raised, and with it the marks of the components whose props can be the previous user's. The
   // mounted state's render doesn't reach a component that left the page, so only its mark tells an
-  // action to read its session user again (see Renderer.refreshSessionUser).
+  // action to read its session user again (see Renderer.refreshSessionUser). What an init/2 puts
+  // during this render isn't queued (see Renderer.isServedStateRender).
   static #renderServedPage() {
     const mountData = MountData.fromBootData(BootData.data);
     const mountedEntries = ComponentRegistry.entries;
     const mountedPreviousUserCids = ComponentRegistry.previousUserCids;
 
     ComponentRegistry.populate(mountData.componentRegistry);
+    Renderer.isServedStateRender = true;
 
     try {
       return Renderer.renderPage(mountData.pageModule, mountData.pageParams);
     } finally {
+      Renderer.isServedStateRender = false;
       ComponentRegistry.populate(mountedEntries);
       ComponentRegistry.previousUserCids = mountedPreviousUserCids;
     }

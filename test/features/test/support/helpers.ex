@@ -338,6 +338,19 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Blocks until the gate `hold_receipt_events_on_load/1` armed holds an event that drops receipts, then
+  returns the `session`.
+  """
+  @spec await_held_receipt_drop(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_held_receipt_drop(session) do
+    await_script(session, """
+    return globalThis.__hologramReceiptGate.held.some(
+      ([_listener, event]) => event.type === "drop_sub_receipts"
+    );
+    """)
+  end
+
+  @doc """
   Blocks until the write held by `hold_next_store_write/1` is under way, then returns the `session`.
   """
   @spec await_held_store_write(Wallaby.Session.t()) :: Wallaby.Session.t()
@@ -1480,6 +1493,46 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Arms, for every document this tab loads from now on, a gate on the stream's events that drop or
+  refresh subscription receipts, then returns the `session`. `release_receipt_events/1` opens the gate
+  of the document shown. Every other event goes through.
+
+  What it buys a test: a tab that hears late that a subscription was removed, after it has subscribed
+  again.
+  """
+  @spec hold_receipt_events_on_load(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def hold_receipt_events_on_load(session) do
+    script = """
+    (() => {
+      const gate = {held: [], open: false};
+
+      globalThis.__hologramReceiptGate = gate;
+
+      globalThis.EventSource = class extends globalThis.EventSource {
+        addEventListener(type, listener, ...rest) {
+          const isReceiptEvent =
+            type === "drop_sub_receipts" || type === "refresh_sub_receipts";
+
+          const wrapped = isReceiptEvent
+            ? (event) => {
+                if (gate.open) {
+                  listener(event);
+                } else {
+                  gate.held.push([listener, event]);
+                }
+              }
+            : listener;
+
+          return super.addEventListener(type, wrapped, ...rest);
+        }
+      };
+    })();
+    """
+
+    run_on_load(session, script)
+  end
+
+  @doc """
   Arms, for every document this tab loads from now on, a gate on the answers to its write
   requests that skips refusals of the identity, and drops the sync frames of any stream opened for
   the replica `replica_id`. Returns the `session`. `release_writes/1` opens the gate.
@@ -1901,6 +1954,25 @@ defmodule HologramFeatureTests.Helpers do
         return value;
       },
     });
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Hands the page the events `hold_receipt_events_on_load/1` holds, in the order they came, and holds
+  none from here on, then returns the `session`.
+  """
+  @spec release_receipt_events(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def release_receipt_events(session) do
+    script = """
+    const gate = globalThis.__hologramReceiptGate;
+
+    gate.open = true;
+
+    for (const [listener, event] of gate.held.splice(0)) {
+      listener(event);
+    }
     """
 
     Browser.execute_script(session, script)

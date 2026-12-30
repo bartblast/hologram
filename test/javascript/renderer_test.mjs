@@ -9,6 +9,7 @@ import {
   componentRegistryEntryFixture,
   contextFixture,
   defineRuntimeGlobals,
+  hideFormProperties,
   initComponentRegistryEntry,
   sinon,
   vnode,
@@ -113,6 +114,7 @@ import {defineClientOnlyModule7Fixture} from "./support/fixtures/renderer/client
 import {defineClientOnlyModule8Fixture} from "./support/fixtures/renderer/client_only/module_8.mjs";
 import {defineClientOnlyModule9Fixture} from "./support/fixtures/renderer/client_only/module_9.mjs";
 import {defineClientOnlyModule10Fixture} from "./support/fixtures/renderer/client_only/module_10.mjs";
+import {defineClientOnlyModule11Fixture} from "./support/fixtures/renderer/client_only/module_11.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
@@ -138,11 +140,7 @@ import Type from "../../assets/js/type.mjs";
 import UiEvents from "../../assets/js/ui_events.mjs";
 import Vdom, {TRUSTED_HTML_SEL} from "../../assets/js/vdom.mjs";
 
-import {
-  attributesModule,
-  eventListenersModule,
-  init,
-} from "../../assets/js/vendor/snabbdom/build/index.js";
+import {init} from "../../assets/js/vendor/snabbdom/build/index.js";
 
 defineRuntimeGlobals();
 
@@ -245,6 +243,7 @@ defineClientOnlyModule7Fixture();
 defineClientOnlyModule8Fixture();
 defineClientOnlyModule9Fixture();
 defineClientOnlyModule10Fixture();
+defineClientOnlyModule11Fixture();
 
 // Records every value written to a real form element, still passing each write on to the element.
 // The recorder is the element's own property, so it counts only writes to this element, not the
@@ -5335,7 +5334,7 @@ describe("Renderer", () => {
         });
 
         describe("select value handling across patches", () => {
-          const patch = init([attributesModule, eventListenersModule]);
+          const patch = init(Vdom.patchModules, Vdom.domApi);
 
           const textAttribute = (name, value) =>
             Type.tuple([
@@ -9733,6 +9732,30 @@ describe("Renderer", () => {
       UiEvents.handle.restore();
     });
 
+    it("tells a click inside a form with a field named contains", () => {
+      const vdom = Renderer.renderDom(
+        clickOutsideElement(actionSpecDom),
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      const form = document.createElement("form");
+      form.innerHTML = '<input name="contains">';
+      hideFormProperties(form);
+      vdom.elm = form;
+
+      const stub = sinon.stub(UiEvents, "handle").returns(null);
+      const handler = Renderer.listenerBindings[0].handler;
+
+      handler({target: form.firstChild});
+      sinon.assert.notCalled(stub);
+
+      handler({target: document.body});
+      sinon.assert.calledOnce(stub);
+    });
+
     it("nested bindings each gate on their own subtree", () => {
       // <div $click_outside="outer_action"><div $click_outside="inner_action"></div></div>
       const outerSpecDom = Type.list([
@@ -9890,7 +9913,7 @@ describe("Renderer", () => {
     });
 
     describe("with the markup in the document", () => {
-      const patch = init([attributesModule, eventListenersModule]);
+      const patch = init(Vdom.patchModules, Vdom.domApi);
 
       let clock, container, executeActionStub, vdom;
 
@@ -12975,6 +12998,75 @@ describe("Renderer", () => {
 
         assert.throws(() => Renderer.settleFocus(false), "focus failed");
         assert.isFalse(FocusEvent.isRuntimeFocusChange);
+      });
+
+      describe("a form whose fields hide its properties", () => {
+        let form;
+
+        beforeEach(() => {
+          form = document.createElement("form");
+          form.tabIndex = -1;
+
+          form.innerHTML = [
+            "blur",
+            "compareDocumentPosition",
+            "focus",
+            "isConnected",
+          ]
+            .map((name) => `<input name="${name}">`)
+            .join("");
+
+          document.body.insertBefore(form, elements[0]);
+        });
+
+        afterEach(() => {
+          form.remove();
+        });
+
+        it("is focused", () => {
+          hideFormProperties(form);
+          Renderer.focusCandidates = [elements[0], form];
+
+          Renderer.settleFocus(false);
+
+          assert.strictEqual(document.activeElement, form);
+        });
+
+        it("isn't focused when it's no longer in the document", () => {
+          const focusSpy = sinon.spy(window.HTMLElement.prototype, "focus");
+
+          try {
+            hideFormProperties(form);
+            form.remove();
+            Renderer.focusCandidates = [form];
+
+            Renderer.settleFocus(false);
+
+            sinon.assert.notCalled(focusSpy);
+          } finally {
+            focusSpy.restore();
+          }
+        });
+
+        it("is blurred", () => {
+          form.focus();
+          hideFormProperties(form);
+          Renderer.blurCandidates = [form];
+
+          Renderer.settleFocus(false);
+
+          assert.strictEqual(document.activeElement, document.body);
+        });
+
+        it("is blurred on a page arrival", () => {
+          form.focus();
+          hideFormProperties(form);
+          Renderer.isPageArrival = true;
+
+          Renderer.settleFocus(false);
+
+          assert.strictEqual(document.activeElement, document.body);
+        });
       });
 
       it("does nothing on the boot render", () => {
@@ -16171,6 +16263,34 @@ describe("Renderer", () => {
       );
     });
 
+    it("an element in a form in trusted HTML, whose fields hide the form's properties", () => {
+      const form = document.createElement("form");
+
+      form.innerHTML =
+        '<input name="attributes"><input name="childNodes"><input name="localName"><input name="nodeType"><a>b</a>';
+
+      hideFormProperties(form);
+
+      const stub = sinon
+        .stub(Vdom, "parsedTrustedHtmlForAncestor")
+        .returns([form]);
+
+      try {
+        // <a>{trust_html(form.outerHTML)}</a>
+        const node = element("a", [
+          expressionNode(trustedHtml(form.outerHTML)),
+        ]);
+
+        assertBoxedError(
+          () => render(node),
+          "Hologram.MisuseError",
+          "<a> in trusted HTML rendered by a template can't be inside the <a> rendered by a template, since the browser's HTML parser closes the <a> before it",
+        );
+      } finally {
+        stub.restore();
+      }
+    });
+
     it("a form in trusted HTML placed directly into a form", () => {
       // <form>{trust_html("<form><span>a</span></form>")}</form>
       const node = element("form", [
@@ -16939,7 +17059,7 @@ describe("Renderer", () => {
         ),
       );
 
-      const patch = init([attributesModule, eventListenersModule]);
+      const patch = init(Vdom.patchModules, Vdom.domApi);
       patch(document.createElement("div"), result);
 
       assert.deepStrictEqual(
@@ -20238,6 +20358,132 @@ describe("Renderer", () => {
         Erlang_Maps["get/2"](Type.atom("next_action"), struct),
         Type.nil(),
       );
+    });
+
+    const cid = Type.bitstring("my_component");
+
+    const renderPutting = (...puts) => {
+      const node = Type.tuple([
+        Type.atom("component"),
+        Type.alias(
+          "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module11",
+        ),
+        Type.list([
+          Type.tuple([
+            Type.bitstring("cid"),
+            Type.keywordList([[Type.atom("text"), cid]]),
+          ]),
+          Type.tuple([
+            Type.bitstring("puts"),
+            Type.keywordList([
+              [
+                Type.atom("expression"),
+                Type.tuple([Type.list(puts.map((put) => Type.atom(put)))]),
+              ],
+            ]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+    };
+
+    describe("with a command or a page", () => {
+      const command = Type.commandStruct({
+        name: Type.atom("command_from_init"),
+      });
+
+      const page = Type.tuple([
+        Type.alias("MyPage"),
+        Type.keywordList([[Type.atom("a"), Type.integer(1)]]),
+      ]);
+
+      const initResultEntry = (nextCommand, nextPage) => ({
+        action: null,
+        epoch: PageEpochs.registryEpoch,
+        actorKeyChanges: 0,
+        isPushed: false,
+        pendingEntry: null,
+        initResult: {target: cid, nextCommand, nextPage},
+      });
+
+      const assertFieldsCleared = () => {
+        const struct = ComponentRegistry.getComponentStruct(cid);
+
+        for (const field of ["next_action", "next_command", "next_page"]) {
+          assert.deepStrictEqual(
+            Erlang_Maps["get/2"](Type.atom(field), struct),
+            Type.nil(),
+          );
+        }
+      };
+
+      it("queues the command", () => {
+        renderPutting("command");
+
+        assert.deepStrictEqual(ActionQueue.entries, [
+          initResultEntry(command, Type.nil()),
+        ]);
+
+        assertFieldsCleared();
+      });
+
+      it("queues the page", () => {
+        renderPutting("page");
+
+        assert.deepStrictEqual(ActionQueue.entries, [
+          initResultEntry(Type.nil(), page),
+        ]);
+
+        assertFieldsCleared();
+      });
+
+      it("queues the command and the page before the action", () => {
+        renderPutting("action", "command", "page");
+
+        assert.deepStrictEqual(ActionQueue.entries, [
+          initResultEntry(command, page),
+          {
+            action: Type.actionStruct({
+              name: Type.atom("action_from_init"),
+              target: cid,
+            }),
+            epoch: PageEpochs.registryEpoch,
+            actorKeyChanges: 0,
+            isPushed: false,
+            pendingEntry: null,
+          },
+        ]);
+
+        assertFieldsCleared();
+      });
+    });
+
+    describe("during the served state's render", () => {
+      let scheduleStub;
+
+      beforeEach(() => {
+        scheduleStub = sinon.stub(ActionScheduler, "schedule");
+        Renderer.isServedStateRender = true;
+      });
+
+      afterEach(() => {
+        Renderer.isServedStateRender = false;
+        scheduleStub.restore();
+      });
+
+      for (const put of ["action", "command", "delayed_action", "page"]) {
+        it(`queues nothing for the ${put.replace("_", " ")} put in init/2`, () => {
+          renderPutting(put);
+
+          // The component did run its init/2.
+          assert.isNotNull(ComponentRegistry.getComponentStruct(cid));
+
+          assert.deepStrictEqual(ActionQueue.entries, []);
+          sinon.assert.notCalled(scheduleStub);
+        });
+      }
     });
 
     // A delay in init/2 means "this long after the render", and an entry runs as soon as it can.
