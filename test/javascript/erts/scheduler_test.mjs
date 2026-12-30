@@ -4408,6 +4408,27 @@ describe("Scheduler", () => {
       );
     });
 
+    it("raises at once for a task made in Elixir", () => {
+      const mfa = Type.tuple([
+        Type.atom("erlang"),
+        Type.atom("apply"),
+        Type.integer(2),
+      ]);
+
+      const task = Type.taskStruct(mfa, ERTS.INIT_PID, ERTS.uniqueReference());
+
+      const {caught} = startAwait(task);
+
+      assertBoxedError(
+        () => {
+          throw caught;
+        },
+        "ArgumentError",
+        "in the browser, Task.await/1 works only on tasks returned by JS calls for now, " +
+          "not on tasks made in Elixir, like with Task.async/1",
+      );
+    });
+
     it("raises like the port for a term that isn't a task", () => {
       const {caught} = startAwait(Type.integer(123));
 

@@ -311,6 +311,14 @@ export default class ERTS {
     return result;
   }
 
+  // Whether the Task struct is one that registerPromise() made for a JS promise, also when its promise
+  // was taken already. Any other task was made in Elixir, like with Task.async/1, and never had one.
+  static isPromiseTask(taskStruct) {
+    const mfa = Type.mapGet(taskStruct, Type.atom("mfa")) ?? Type.nil();
+
+    return Type.encodeMapKey(mfa) === Type.encodeMapKey($.#TASK_MFA);
+  }
+
   // Whether regexCompiler can compile, for code that has an answer without the compiler. It takes the
   // engine and the data of every Unicode property too, whose scripts can come after the compiler's.
   static isRegexCompilerLoaded() {

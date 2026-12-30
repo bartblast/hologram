@@ -226,6 +226,37 @@ describe("ERTS", () => {
     });
   });
 
+  describe("isPromiseTask()", () => {
+    it("returns true for a task registered for a promise", () => {
+      const task = ERTS.registerPromise(Promise.resolve(42));
+
+      assert.isTrue(ERTS.isPromiseTask(task));
+    });
+
+    it("returns true for a task whose promise was taken", () => {
+      const task = ERTS.registerPromise(Promise.resolve(42));
+      ERTS.takePromise(task);
+
+      assert.isTrue(ERTS.isPromiseTask(task));
+    });
+
+    it("returns false for a task made in Elixir", () => {
+      const mfa = Type.tuple([
+        Type.atom("erlang"),
+        Type.atom("apply"),
+        Type.integer(2),
+      ]);
+
+      const task = Type.taskStruct(mfa, ERTS.INIT_PID, ERTS.uniqueReference());
+
+      assert.isFalse(ERTS.isPromiseTask(task));
+    });
+
+    it("returns false for a Task struct without the mfa field", () => {
+      assert.isFalse(ERTS.isPromiseTask(Type.struct("Task", [])));
+    });
+  });
+
   describe("isRegexCompilerLoaded()", () => {
     let originalCompiler, originalData, originalEngine;
 

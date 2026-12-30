@@ -1522,6 +1522,13 @@ export default class Scheduler {
       return finishPlainCall(Elixir_Task["await/1"](task));
     }
 
+    // TODO: in #3154, await a task made in Elixir too.
+    if (!ERTS.isPromiseTask(task)) {
+      Interpreter.raiseArgumentError(
+        "in the browser, Task.await/1 works only on tasks returned by JS calls for now, not on tasks made in Elixir, like with Task.async/1",
+      );
+    }
+
     const promise = ERTS.takePromise(task);
 
     if (promise === null) {
