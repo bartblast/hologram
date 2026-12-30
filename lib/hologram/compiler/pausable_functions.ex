@@ -15,7 +15,7 @@ defmodule Hologram.Compiler.PausableFunctions do
   A function that isn't compiled counts as plain, unless it's:
 
     1. one of the hand ports listed as calling callbacks (see
-       `Hologram.Compiler.CallGraph.async_ported_erlang_mfas/0`), since a callback can pause,
+       `Hologram.Compiler.CallGraph.pausable_ported_erlang_mfas/0`), since a callback can pause,
     2. a function of an Elixir-named module: it's hand-ported, one the compiler can't compile, or
        missing, and a hand-ported one can call callbacks.
   """
@@ -52,7 +52,7 @@ defmodule Hologram.Compiler.PausableFunctions do
   # compiled one and grows by each function whose callees are all in it, so a function that can
   # pause, a function of a cycle and their callers never get in.
   defp plain_mfas(compiled) do
-    callback_ports = MapSet.new(CallGraph.async_ported_erlang_mfas())
+    callback_ports = MapSet.new(CallGraph.pausable_ported_erlang_mfas())
 
     # The compiled functions each function that may be plain calls.
     callees =

@@ -60,6 +60,38 @@ const Erlang_File = {
   // End _is_path/1
   // Deps: []
 
+  // Gives the result of format_error/1 for a reason with a line, from the text that the format_error/1
+  // of the reason's module gave. The scheduler's block for format_error/1 calls it too.
+  // Start _join_line/2
+  "_join_line/2": (reason, text) => {
+    const chars = Type.isAtom(text)
+      ? Type.charlist(Type.atomToString(text))
+      : Erlang_File["_text_to_chars/1"](text);
+
+    // On the BEAM io_lib:format/2 raises it.
+    if (chars === null) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "file",
+        "format_error",
+        [reason],
+        null,
+      );
+    }
+
+    const [line] = Type.tupleToArray(reason);
+
+    // As in io_lib:format/2, the characters of an atom go straight into the list, and any other text
+    // is one item of it.
+    return Type.list([
+      Erlang_File["_write_term/1"](line),
+      ...Type.listToArray(Type.charlist(": ")),
+      ...(Type.isAtom(text) ? Type.listToArray(chars) : [chars]),
+    ]);
+  },
+  // End _join_line/2
+  // Deps: [:file._text_to_chars/1, :file._write_term/1]
+
   // Gives the text the way ~ts prints a binary or a list in io_lib:format/2: as a charlist that nests
   // other lists the way the text does. Returns null for a text ~ts can't print.
   // Start _text_to_chars/1
@@ -323,33 +355,18 @@ const Erlang_File = {
       }
     }
 
-    // TODO: in #2995, let the module's function wait for a message in pausable code. A port can't
-    // pause, so a format_error/1 that waits crashes here, where OTP's function would let it wait.
+    // A port can't pause, so the module's function can't wait here. Pausable code enters the
+    // scheduler's block for format_error/1 instead, which lets it wait.
     const text = Interpreter.applySync(
       module,
       Type.atom("format_error"),
       Type.list([error]),
     );
 
-    const chars = Type.isAtom(text)
-      ? Type.atomToString(text)
-      : Erlang_File["_text_to_chars/1"](text);
-
-    // On the BEAM io_lib:format/2 raises it.
-    if (chars === null) {
-      Interpreter.raiseBifError(
-        "badarg",
-        "file",
-        "format_error",
-        [reason],
-        null,
-      );
-    }
-
-    return join(write(line), ": ", chars);
+    return Erlang_File["_join_line/2"](reason, text);
   },
   // End format_error/1
-  // Deps: [:erl_posix_msg.message/1, :file._text_to_chars/1, :file._write_term/1]
+  // Deps: [:erl_posix_msg.message/1, :file._join_line/2, :file._write_term/1]
 
   // Start get_cwd/0
   // The browser has no file system yet, so it has no working directory either.

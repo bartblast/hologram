@@ -40,11 +40,16 @@ describe("Process", () => {
     assert.strictEqual(process.priorityCount, 0);
     assert.strictEqual(process.receiveIndex, 0);
     assert.isFalse(process.waitingForMessage);
+    assert.isNull(process.awaiting);
     assert.isNull(process.receiveTimer);
     assert.isNull(process.timeoutNext);
     assert.isNull(process.timers);
     assert.isNull(process.registeredName);
     assert.deepStrictEqual(process.frames, []);
     assert.isNull(process.dictionary);
+    assert.isNull(process.handler);
+    assert.isNull(process.onEnd);
+    assert.isNull(process.switchIn);
+    assert.isNull(process.switchOut);
   });
 });

@@ -853,8 +853,10 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :update_counter, 4}, {:ets, :_update_counter, 1}},
     {{:ets, :update_element, 3}, {:ets, :_update_element, 1}},
     {{:ets, :update_element, 4}, {:ets, :_update_element, 1}},
+    {{:file, :_join_line, 2}, {:file, :_text_to_chars, 1}},
+    {{:file, :_join_line, 2}, {:file, :_write_term, 1}},
     {{:file, :format_error, 1}, {:erl_posix_msg, :message, 1}},
-    {{:file, :format_error, 1}, {:file, :_text_to_chars, 1}},
+    {{:file, :format_error, 1}, {:file, :_join_line, 2}},
     {{:file, :format_error, 1}, {:file, :_write_term, 1}},
     {{:file, :read_file_info, 1}, {:file, :_is_path, 1}},
     {{:file, :read_link, 1}, {:file, :_is_path, 1}},
@@ -924,7 +926,8 @@ defmodule Hologram.Compiler.CallGraph do
   # callbacks. Waiting code calls it, so a callback that awaits a task is waited for, and it's
   # rendered right after the port wherever the port is. An async version calls nothing but what the
   # port calls and the async versions of those, so it has no "Deps" comment of its own.
-  # :file.format_error/1 calls a callback too, but has no async version.
+  # :file.format_error/1 calls a callback too, but has no async version (see
+  # @pausable_ported_erlang_mfas).
   @async_ported_erlang_mfas [
     # Stays a port for the bundle size.
     {:elixir_erl_pass, :no_parens_remote, 2},
@@ -936,6 +939,11 @@ defmodule Hologram.Compiler.CallGraph do
     {:lists, :foldr, 3}
   ]
 
+  # Ported Erlang functions that call callbacks, so a function that calls one can pause: a callback can
+  # wait for a message. The ones without an async version have a block in the scheduler, which lets the
+  # callback wait in pausable code (see Hologram.Compiler.Bytecode.Instructions.Calls).
+  @pausable_ported_erlang_mfas [{:file, :format_error, 1} | @async_ported_erlang_mfas]
+
   # Manually ported Elixir functions (see @manually_ported_elixir_mfas) that call callbacks. Each has a
   # waiting version in its JS file, keyed "<fun>@async/<arity>", which awaits what it calls. Waiting
   # code calls it, so a callback that awaits a task is waited for, and it's registered together with
@@ -946,7 +954,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The vertex a function has an edge to when it can call a callback itself: its body calls an
   # anonymous function or makes a remote call it can pass a callback to on a module only known at
-  # runtime, or it's one of @async_ported_erlang_mfas. A function that reaches it can end up calling
+  # runtime, or it's one of @pausable_ported_erlang_mfas. A function that reaches it can end up calling
   # a callback, so it's the only kind that needs a waiting copy (see list_async_copy_mfas/2). It's
   # shaped like an MFA so walks that skip module vertices (opaque_vertex?: &is_atom/1) still reach
   # it, and of a module that doesn't exist, so no listing of the functions to bundle keeps it.
@@ -1510,7 +1518,7 @@ defmodule Hologram.Compiler.CallGraph do
     client_runtime_edges =
       Enum.flat_map(@edges_used_by_client_runtime, fn {_mechanism, edges} -> edges end)
 
-    callback_call_edges = Enum.map(@async_ported_erlang_mfas, &{&1, @callback_call_vertex})
+    callback_call_edges = Enum.map(@pausable_ported_erlang_mfas, &{&1, @callback_call_vertex})
     otp_server_edges = if call_graph.pausable_execution?, do: @otp_server_edges, else: []
 
     pausable_execution_edges =
@@ -2733,7 +2741,7 @@ defmodule Hologram.Compiler.CallGraph do
   Returns the vertex a function has an edge to when it can call a callback itself: when its body
   calls an anonymous function or makes a remote call with arguments on a module only known at
   runtime (other than a protocol's dispatch, which has edges to the implementations), and when it's
-  one of `async_ported_erlang_mfas/0`. It's shaped like an MFA, of a module that doesn't exist.
+  one of `pausable_ported_erlang_mfas/0`. It's shaped like an MFA, of a module that doesn't exist.
   """
   @spec callback_call_vertex :: mfa
   def callback_call_vertex, do: @callback_call_vertex
@@ -3009,6 +3017,14 @@ defmodule Hologram.Compiler.CallGraph do
       PLT.stop(analyses)
     end
   end
+
+  @doc """
+  Returns the list of ported Erlang MFAs that call callbacks, so that a function that calls one can
+  pause: the ones of `async_ported_erlang_mfas/0`, and the ones with no async version, which have a
+  block in the scheduler.
+  """
+  @spec pausable_ported_erlang_mfas :: [mfa]
+  def pausable_ported_erlang_mfas, do: @pausable_ported_erlang_mfas
 
   @doc """
   Given a diff of changes, deletes the graph paths of the modules that have been removed and brings
