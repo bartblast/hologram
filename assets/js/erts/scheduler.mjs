@@ -92,6 +92,9 @@ import Type from "../type.mjs";
 //    for a message. Their entry blocks are Scheduler.replaceString and Scheduler.formatFileError,
 //    which call it as a block. They are used like the ones in 10, but on the BEAM the two aren't
 //    implemented in C, so a tail call of one drops the caller's frame first, as in 8.
+// 12. A port that waits for a promise, defined with Interpreter.defineWaitingPort(), has an entry
+//    block of its own, made by portEntry(). Compiled code, apply and captures use it like the entry
+//    block of a compiled function that can pause, and it gets a call stack frame as in 8.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like a JS error, and anything thrown by a block that has
@@ -240,7 +243,8 @@ import Type from "../type.mjs";
 // process runs again, so its continuations can catch the error, and one that boxing the value raises.
 // An error that isn't a boxed one fails the process, like any JS error. A message doesn't end the wait
 // and stays in the mailbox. A promise that settles once the wait is over, because the process has ended
-// or reset() dropped it, does nothing.
+// or reset() dropped it, does nothing. Scheduler.awaitTerm(promise, next) is the same for a promise
+// of a term, which it doesn't box.
 //
 // spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
 // running loop they only queue, and the running loop takes the process. A call from JS outside the
@@ -810,6 +814,47 @@ function formatCrash(error) {
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return `** (${error.type}) ${error.text}`;
   }
+}
+
+// The awaitPromise() and awaitTerm() of the scheduler. toTerm makes the promise's value a term, and
+// is called when the process runs again, so its errors are thrown to the continuations.
+function awaitSettled(promise, next, toTerm) {
+  if (!canPause()) {
+    raiseCantPause("wait for a promise");
+  }
+
+  const process = state.process;
+
+  // Tells this wait from a later one of the same process.
+  const token = {};
+
+  const wake = (takeValue) => {
+    if (process.awaiting !== token) {
+      return;
+    }
+
+    process.next = (stack) => {
+      // On the stack while something can throw, so that a continuation that catches errors has its
+      // label, and a frame marker pops its frame.
+      stack.push(next);
+      return finishPlainCall(takeValue());
+    };
+
+    Scheduler.resume(process);
+  };
+
+  // Before the process is marked, so something that isn't a promise throws while it still runs.
+  promise.then(
+    (value) => wake(() => toTerm(value)),
+    (error) =>
+      wake(() => {
+        throw error;
+      }),
+  );
+
+  process.awaiting = token;
+
+  return Scheduler.pause(next);
 }
 
 // Calls the lambda of a compiled fun that Interpreter.canCallFun() accepted with the args. The
@@ -1442,42 +1487,12 @@ export default class Scheduler {
   // thrown to the continuations on the stack. The block returns what this returns. Raises in the root
   // process and in a call from JS, which can't wait.
   static awaitPromise(promise, next) {
-    if (!canPause()) {
-      raiseCantPause("wait for a promise");
-    }
+    return awaitSettled(promise, next, JsInterop.box);
+  }
 
-    const process = state.process;
-
-    // Tells this wait from a later one of the same process.
-    const token = {};
-
-    const wake = (takeValue) => {
-      if (process.awaiting !== token) {
-        return;
-      }
-
-      process.next = (stack) => {
-        // On the stack while something can throw, so that a continuation that catches errors has its
-        // label, and a frame marker pops its frame.
-        stack.push(next);
-        return finishPlainCall(takeValue());
-      };
-
-      Scheduler.resume(process);
-    };
-
-    // Before the process is marked, so something that isn't a promise throws while it still runs.
-    promise.then(
-      (value) => wake(() => JsInterop.box(value)),
-      (error) =>
-        wake(() => {
-          throw error;
-        }),
-    );
-
-    process.awaiting = token;
-
-    return Scheduler.pause(next);
+  // For blocks: awaitPromise() for a promise of a term, which goes to x[0] as it is.
+  static awaitTerm(promise, next) {
+    return awaitSettled(promise, next, (term) => term);
   }
 
   // For JS code: calls the function with the given entry block with the args (a JS array of terms, for
@@ -1883,6 +1898,22 @@ export default class Scheduler {
       serial,
       NodeTable.clientCreation,
     ]);
+  }
+
+  // Makes the entry block of a port that waits: a JS function that takes terms and returns a
+  // promise of a term. The process waits for the promise. In code that can't wait it raises before
+  // it calls the port, so the port changes nothing then.
+  static portEntry(port, arity) {
+    return (stack) => {
+      if (!canPause()) {
+        raiseCantPause("wait for a promise");
+      }
+
+      // The port runs before the pop, so an error it throws finds the caller's continuation.
+      const promise = port(...state.x.slice(0, arity));
+
+      return Scheduler.awaitTerm(promise, stack.pop());
+    };
   }
 
   // The whole milliseconds the message timer with the given reference has left, or null when the

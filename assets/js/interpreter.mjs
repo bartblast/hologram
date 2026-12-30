@@ -1176,6 +1176,38 @@ export default class Interpreter {
     return fun;
   }
 
+  // Registers a port that waits: a JS function that takes terms and returns a promise of a term. The
+  // module is given by its atom text, also an Elixir one. A process that calls the port waits for the
+  // promise, while the other processes go on, and an error the promise is rejected with is thrown
+  // where the process waits. In code that can't wait, and in a build without pausable execution, a
+  // call raises before the port runs.
+  //
+  // What the port does before its first await runs as a part of the calling process. After it,
+  // another process can be the running one, so the port has to read what it needs of its process, and
+  // raise errors that need a stacktrace, before that.
+  static defineWaitingPort(moduleExName, functionName, arity, port) {
+    if (ERTS.scheduler === null) {
+      // Without the scheduler all the code runs in the root process.
+      return Interpreter.defineErlangFunction(
+        moduleExName,
+        functionName,
+        arity,
+        () => {
+          throw new HologramInterpreterError(
+            "the root process can't wait for a promise",
+          );
+        },
+      );
+    }
+
+    return Interpreter.definePausableFunction(
+      moduleExName,
+      functionName,
+      arity,
+      ERTS.scheduler.portEntry(port, arity),
+    );
+  }
+
   // Deps: [:maps.get/2]
   static dotOperator(left, right) {
     // if left argument is a module, treat the operator as a remote function call

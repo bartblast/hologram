@@ -1981,6 +1981,19 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_edge?(call_graph, {:lists, :reverse, 2}, callback_call_vertex())
     end
 
+    test "adds an edge to the callback call vertex from no other vertex", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      vertices =
+        for {from_vertex, to_vertex} <- edges(call_graph),
+            to_vertex == callback_call_vertex(),
+            do: from_vertex
+
+      assert Enum.sort(vertices) == Enum.sort(pausable_ported_erlang_mfas())
+    end
+
     test "adds an edge from the option vertex of a ported function's rule to what the port calls",
          %{
            empty_call_graph: call_graph
@@ -16108,5 +16121,9 @@ defmodule Hologram.Compiler.CallGraphTest do
                }
              }
     end
+  end
+
+  test "waiting_ported_mfas/0" do
+    assert waiting_ported_mfas() == []
   end
 end

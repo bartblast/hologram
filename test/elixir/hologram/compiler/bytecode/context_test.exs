@@ -61,6 +61,15 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     end
   end
 
+  test "waiting_port?/2" do
+    no_mfas = MapSet.new()
+    waiting_ports = MapSet.new([{:aaa, :bbb, 1}])
+    context = new(@beam_file, no_mfas, no_mfas, no_mfas, no_mfas, waiting_ports)
+
+    assert waiting_port?(context, {:aaa, :bbb, 1})
+    refute waiting_port?(context, {:aaa, :bbb, 2})
+  end
+
   describe "for_function/2" do
     test "sets the function's fields", %{context: context} do
       assert %{

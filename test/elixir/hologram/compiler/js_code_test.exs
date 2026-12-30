@@ -372,7 +372,7 @@ defmodule Hologram.Compiler.JsCodeTest do
     end
   end
 
-  describe "encode_erlang_function/4" do
+  describe "encode_erlang_function/5" do
     test "when function is implemented" do
       result = encode_erlang_function(:erlang, :+, 2, @erlang_js_dir)
 
@@ -413,6 +413,21 @@ defmodule Hologram.Compiler.JsCodeTest do
         """)
 
       assert result == expected
+    end
+
+    test "when function is a port that waits for a promise" do
+      result = encode_erlang_function(:erlang, :+, 2, @erlang_js_dir, [{:erlang, :+, 2}])
+
+      assert String.starts_with?(
+               result,
+               ~s/Interpreter.defineWaitingPort("erlang", "+", 2, (left, right) => {/
+             )
+    end
+
+    test "when function is in the given ports, with another arity" do
+      result = encode_erlang_function(:erlang, :+, 2, @erlang_js_dir, [{:erlang, :+, 1}])
+
+      assert String.starts_with?(result, "Interpreter.defineErlangFunction(")
     end
 
     test "when function is not implemented" do

@@ -977,6 +977,14 @@ defmodule Hologram.Compiler.CallGraph do
                               into: %{},
                               do: {{module, rule, 0}, mfa}
 
+  # Ported functions, Erlang and Elixir ones, that wait for a promise, like the ones that read a
+  # file. A function that calls one can pause (see Hologram.Compiler.PausableFunctions). A port here
+  # that calls no callback has no edge to @callback_call_vertex, and none has an async version: in
+  # waiting code, which doesn't run on the scheduler, a call of one raises. The compiler registers
+  # the Erlang ones with Interpreter.defineWaitingPort(). The JS file that registers an Elixir one
+  # has to call it itself.
+  @waiting_ported_mfas []
+
   # These functions are transpiled manually for at least one of the following reasons:
   # * the transpiled output is too large
   # * the transpiled output is deeply nested
@@ -3697,6 +3705,14 @@ defmodule Hologram.Compiler.CallGraph do
   def vertices(%{pid: pid}) do
     read_graph(pid, &Digraph.vertices/1)
   end
+
+  @doc """
+  Returns the list of ported MFAs, Erlang and Elixir ones, that wait for a promise. Each is a JS
+  function that returns a promise of a term (see `Interpreter.defineWaitingPort()`), and only code
+  that runs as a process can call it.
+  """
+  @spec waiting_ported_mfas :: [mfa]
+  def waiting_ported_mfas, do: @waiting_ported_mfas
 
   @doc """
   Runs the function with a reader of the call graph's current graph, shared with every process

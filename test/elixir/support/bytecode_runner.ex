@@ -17,6 +17,7 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.Bytecode.PauseTargets
   alias Hologram.Compiler.Bytecode.SharedNames
   alias Hologram.Compiler.Bytecode.UnicodeTables
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.JsCode
   alias Hologram.Compiler.PausableFunctions
@@ -242,11 +243,15 @@ defmodule Hologram.Test.BytecodeRunner do
     * `:prepared_other_modules` - what `prepare_other_modules/3` gives for the other modules and the
       run's `:families`, in place of `:other_modules`. The ported functions it was given count as
       given in `:ported`. Raises together with `:copy_mfas`, `:other_modules`, `:pausable`,
-      `:ported` or `:stacktraces?` (default: none)
+      `:ported`, `:stacktraces?` or `:waiting_ports` (default: none)
     * `:ported` - `{module, function, arity}` functions of the main module and the other modules to
       leave out of their compiled JS, so the runtime's hand ports of them run, as in a build. The
       ones of the main module count as given in `:skip` too. With `:prepared_other_modules`, give
       them to `prepare_other_modules/3` instead (default: none)
+    * `:waiting_ports` - the option of `Hologram.Compiler.Bytecode.compile/3`, for the main module
+      and the other modules, as a list, also for the `:listed` ones of `:pausable`. The run's
+      `:setup_js` has to define them, with `Interpreter.defineWaitingPort`. A port of one of the
+      run's own modules has to be given in `:ported` too (default: the ones of a build)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:stacktraces` - whether client stacktraces are on, from before the modules' JS, as an app
       sets them (default: `false`)
@@ -361,7 +366,7 @@ defmodule Hologram.Test.BytecodeRunner do
     if opts[:prepared_other_modules] do
       given =
         Enum.filter(
-          [:copy_mfas, :other_modules, :ported, :stacktraces?],
+          [:copy_mfas, :other_modules, :ported, :stacktraces?, :waiting_ports],
           &Keyword.has_key?(opts, &1)
         ) ++
           if(Enum.any?(pausables), do: [:pausable], else: [])
@@ -395,8 +400,14 @@ defmodule Hologram.Test.BytecodeRunner do
     beam_files = [beam_file | Enum.concat(made_fun_beam_files, other_beam_files)]
     pausable_mfas = pausable_mfas(pausable, beam_files, opts)
 
+    waiting_ports =
+      opts
+      |> waiting_ports()
+      |> MapSet.new()
+
     other_opts = [
-      {:pausable_mfas, pausable_mfas} | Keyword.take(opts, [:copy_mfas, :stacktraces?])
+      {:pausable_mfas, pausable_mfas},
+      {:waiting_ports, waiting_ports} | Keyword.take(opts, [:copy_mfas, :stacktraces?])
     ]
 
     main_opts = other_opts ++ Keyword.take(opts, [:functions, :skip, :async_mfas])
@@ -571,9 +582,9 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @doc """
   Does the part of a `run_js/4` run that depends only on its `:other_modules`, when it has no
-  `:copy_mfas`, `:pausable` or `:stacktraces?` option, for the `:prepared_other_modules` option of
-  several runs with the same modules. Takes the ported functions of the runs, as in the `:ported`
-  option, the ones of their main modules included.
+  `:copy_mfas`, `:pausable`, `:stacktraces?` or `:waiting_ports` option, for the
+  `:prepared_other_modules` option of several runs with the same modules. Takes the ported functions
+  of the runs, as in the `:ported` option, the ones of their main modules included.
   """
   @spec prepare_other_modules([BeamFile.t()], [module], [mfa]) :: prepared_other_modules
   def prepare_other_modules(beam_files, families, ported \\ []) do
@@ -613,7 +624,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
     infos = [{main_beam_file.module, %{pause_targets: main_targets}} | other_infos]
     plt = PLT.start(items: infos)
-    listed = PausableFunctions.list(plt, async_mfas)
+    listed = PausableFunctions.list(plt, async_mfas, waiting_ports(opts))
     PLT.stop(plt)
 
     MapSet.intersection(listed, pausable_mfas(:all, beam_files, opts))
@@ -1396,4 +1407,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp decode_term(%{"js_term" => type, "text" => text}),
     do: {:js_term, Map.fetch!(@js_term_types, type), text}
+
+  defp waiting_ports(opts),
+    do: Keyword.get_lazy(opts, :waiting_ports, &CallGraph.waiting_ported_mfas/0)
 end
