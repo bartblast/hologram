@@ -10,9 +10,6 @@ defmodule Hologram.Conformance.ERTS.BifSuiteTest do
            "all the loaded ones, and past that asks the BEAM for the list of its C " <>
            "functions, which the client doesn't have",
          [:erl_bif_types, :guard_bifs_in_erl_bif_types, :is_builtin, :shadow_comments]},
-        {"asks the code server, which the client doesn't have (#2318), for the module's " <>
-           "docs, and past that needs its BEAM file, which the browser doesn't have",
-         [:doctests]},
         {"calls halt/2, which the client doesn't have, and past that starts another node, " <>
            "which the client can't do", [:erlang_halt]},
         {"needs a port, and the client has none", [:min_max]},

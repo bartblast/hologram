@@ -432,10 +432,24 @@ defmodule Hologram.Compiler.CallGraph do
   # edge would add about 31 KB gzipped to it, for every page.
   @exceptions_without_blame_edge [KeyError, UndefinedFunctionError]
 
-  # The exceptions whose blame/2 gets no chunk. For a missing module, the one of UndefinedFunctionError
-  # calls :code.all_available/0, which raises in the browser. Once loaded, it would also run for every
-  # such error on the page, and hide the hints the client's interpreter adds to the message.
+  # The exceptions whose blame/2 gets no chunk. Once loaded, the one of UndefinedFunctionError would run
+  # for every such error on the page, and hide the hints the client's interpreter adds to the message.
+  # For a missing module, it also calls :code.all_available/0, which needs the code table's script.
   @exceptions_without_blame_chunk [UndefinedFunctionError]
+
+  # The modules whose calls of is_loaded/1 don't need the code table. OTP's behaviours and GenEvent call
+  # it when they report a crash with undef, which every page with a GenServer reaches, and Ecto when it
+  # raises for a module that isn't a schema. They only check whether it gives false. The callers of the
+  # functions of code get their own edge or need the table anyway.
+  @modules_without_loaded_file_edge [
+    :code,
+    Ecto.Queryable.Atom,
+    GenEvent,
+    :gen_event,
+    :gen_fsm,
+    :gen_server,
+    :gen_statem
+  ]
 
   # TODO: Determine automatically based on deps annotations next to function implementations
   @erlang_mfa_edges [
@@ -478,6 +492,15 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :split, 3}, {:binary, :_parse_search_opts, 1}},
     {{:binary, :split, 3}, {:binary, :compile_pattern, 1}},
     {{:binary, :split, 3}, {:binary, :match, 3}},
+    {{:code, :get_coverage, 2}, {:code, :_raise_badarg, 2}},
+    {{:code, :get_coverage_mode, 1}, {:code, :_raise_badarg, 2}},
+    {{:code, :get_debug_info, 1}, {:code, :_raise_badarg, 2}},
+    {{:code, :reset_coverage, 1}, {:code, :_raise_badarg, 2}},
+    {{:code, :set_coverage_mode, 1}, {:code, :_raise_badarg, 2}},
+    {{:code_server, :call, 1}, {:code_server, :_folder_name, 1}},
+    {{:code_server, :call, 1}, {:code_server, :_path_chars, 1}},
+    {{:code_server, :call, 1}, {:erlang, :self, 0}},
+    {{:code_server, :is_sticky, 1}, {:erlang, :module_loaded, 1}},
     {{:crypto, :_cipher_final, 2}, {:crypto, :_raise_error, 3}},
     {{:crypto, :_cipher_init, 6}, {:crypto, :_aes_cipher, 1}},
     {{:crypto, :_cipher_init, 6}, {:crypto, :_cipher_info, 3}},
@@ -3794,8 +3817,11 @@ defmodule Hologram.Compiler.CallGraph do
     for %IR.FunctionDefinition{name: name, arity: arity, clause: clause} <- function_defs,
         mfa = {module, name, arity},
         tracked_calls = tracked_call_vertices(call_graph, mfa, clause, protocol?),
-        targets =
-          child_vertices(call_graph, mfa, clause) ++ DynamicCallSites.list_named_targets(clause),
+        named_targets =
+          clause
+          |> DynamicCallSites.list_named_targets()
+          |> Enum.flat_map(&erlang_call_targets(&1, module, true)),
+        targets = child_vertices(call_graph, mfa, clause) ++ named_targets,
         tracked_calls != [] or targets != [],
         {host_function, host_arity} = host <- beam_ir_hosts({name, arity}, info, ir_callers),
         host_targets = if(Map.has_key?(info.compiled, host), do: targets, else: []),
@@ -4100,6 +4126,13 @@ defmodule Hologram.Compiler.CallGraph do
   defp erlang_call_targets({kind, _rule} = sign, _module, _names_modules?)
        when kind in [:option, :option_by_name],
        do: [option_sign_vertex(sign)]
+
+  # The file is_loaded/1 gives depends on erlang:pre_loaded/0, whose names are in the code table's
+  # script (see Hologram.Compiler.needs_code_table?/1).
+  defp erlang_call_targets({server, :is_loaded, 1} = mfa, from_module, _names_modules?)
+       when server in [:code, :code_server] and
+              from_module not in @modules_without_loaded_file_edge,
+       do: [mfa, {:erlang, :pre_loaded, 0}]
 
   defp erlang_call_targets({_module, _function, _arity} = mfa, _from_module, _names_modules?),
     do: [mfa]

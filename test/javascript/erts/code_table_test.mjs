@@ -375,6 +375,22 @@ describe("CodeTable", () => {
     });
   });
 
+  describe("isSticky()", () => {
+    it("is true for the modules that the server makes sticky", () => {
+      CodeTable.preLoadedNames = ["erlang"];
+      CodeTable.stickyNames = ["lists"];
+
+      try {
+        assert.isTrue(CodeTable.isSticky("erlang"));
+        assert.isTrue(CodeTable.isSticky("lists"));
+        assert.isFalse(CodeTable.isSticky(NAME));
+      } finally {
+        CodeTable.preLoadedNames = [];
+        CodeTable.stickyNames = [];
+      }
+    });
+  });
+
   describe("loadedNames()", () => {
     it("lists the page's modules and the ones loaded at run time", () => {
       define(NAME, "page");
@@ -624,12 +640,102 @@ describe("CodeTable", () => {
       load(NAME, "v1");
       load(NAME, "v2");
       load(OTHER_NAME, "v1");
+      CodeTable.files.set(OTHER_NAME, Type.charlist("my_file"));
+      CodeTable.stick(OTHER_NAME, true);
 
       CodeTable.reset();
 
+      assert.equal(CodeTable.files.size, 0);
+      assert.isFalse(CodeTable.isSticky(OTHER_NAME));
       assert.equal(call(NAME), "page");
       assert.isFalse(CodeTable.hasOldCode(NAME));
       assert.isFalse(CodeTable.isLoaded(OTHER_NAME));
+    });
+  });
+
+  describe("serverFile()", () => {
+    it("gives the file of a module loaded through the server, until the server deletes it", () => {
+      const file = Type.charlist("my_file");
+      load(NAME, "v1");
+      CodeTable.files.set(NAME, file);
+      CodeTable.deleteModule(NAME);
+
+      assert.equal(CodeTable.serverFile(NAME), file);
+    });
+
+    it("gives an empty name for a module that came with the page", () => {
+      define(NAME, "page");
+
+      assert.deepStrictEqual(CodeTable.serverFile(NAME), Type.list());
+    });
+
+    it("still gives it when the page's module was deleted or replaced", () => {
+      define(NAME, "page");
+      CodeTable.deleteModule(NAME);
+      assert.deepStrictEqual(CodeTable.serverFile(NAME), Type.list());
+
+      load(NAME, "v1");
+      assert.deepStrictEqual(CodeTable.serverFile(NAME), Type.list());
+    });
+
+    it("gives an empty name again when the version that replaced the page's module was deleted", () => {
+      define(NAME, "page");
+      load(NAME, "v1");
+      CodeTable.files.set(NAME, Type.charlist("my_file"));
+      CodeTable.deleteModule(NAME);
+
+      assert.deepStrictEqual(CodeTable.serverFile(NAME), Type.list());
+    });
+
+    it("gives an empty name for a version that came with the page after the server's was deleted", () => {
+      load(NAME, "v1");
+      CodeTable.files.set(NAME, Type.charlist("my_file"));
+      CodeTable.deleteModule(NAME);
+      define(NAME, "page");
+
+      assert.deepStrictEqual(CodeTable.serverFile(NAME), Type.list());
+    });
+
+    it("gives :preloaded for a preloaded module", () => {
+      CodeTable.preLoadedNames = ["erlang"];
+
+      try {
+        assert.deepStrictEqual(
+          CodeTable.serverFile("erlang"),
+          Type.atom("preloaded"),
+        );
+      } finally {
+        CodeTable.preLoadedNames = [];
+      }
+    });
+
+    it("gives null for a module that the server doesn't know", () => {
+      assert.isNull(CodeTable.serverFile(NAME));
+
+      // Loaded with erlang:load_module/2, which the server isn't told about.
+      load(NAME, "v1");
+      assert.isNull(CodeTable.serverFile(NAME));
+    });
+  });
+
+  describe("serverFiles()", () => {
+    it("lists each module that the server knows, once", () => {
+      const file = Type.charlist("my_file");
+      define(NAME, "page");
+      load(NAME, "v1");
+      load(OTHER_NAME, "v1");
+
+      const itemsOf = (name) =>
+        CodeTable.serverFiles().filter(([itemName]) => itemName === name);
+
+      assert.deepStrictEqual(itemsOf(NAME), [[NAME, Type.list()]]);
+      assert.deepStrictEqual(itemsOf(OTHER_NAME), []);
+
+      CodeTable.files.set(OTHER_NAME, file);
+      assert.deepStrictEqual(itemsOf(OTHER_NAME), [[OTHER_NAME, file]]);
+
+      CodeTable.deleteModule(OTHER_NAME);
+      assert.deepStrictEqual(itemsOf(OTHER_NAME), [[OTHER_NAME, file]]);
     });
   });
 
@@ -666,6 +772,25 @@ describe("CodeTable", () => {
 
       assert.isTrue(CodeTable.softPurge(NAME));
       assert.isFalse(CodeTable.hasOldCode(NAME));
+    });
+  });
+
+  describe("stick()", () => {
+    it("makes a module sticky or not, whatever the server makes it", () => {
+      CodeTable.stickyNames = ["lists"];
+
+      try {
+        CodeTable.stick(NAME, true);
+        CodeTable.stick("lists", false);
+
+        assert.isTrue(CodeTable.isSticky(NAME));
+        assert.isFalse(CodeTable.isSticky("lists"));
+
+        CodeTable.stick(NAME, false);
+        assert.isFalse(CodeTable.isSticky(NAME));
+      } finally {
+        CodeTable.stickyNames = [];
+      }
     });
   });
 

@@ -96,6 +96,87 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
     assert_runs_like_beam(source, calls, tmp_dir, other_modules: [deleted])
   end
 
+  test "the functions of code that ask the code server run like on the BEAM", %{tmp_dir: tmp_dir} do
+    # file_kind/1 leaves out the file's name, since the client has none.
+    source = """
+    -module(code_loading_test_code).
+    -export([deletes/1, file_kind/1, is_listed/1, is_sticky/1, loads_and_deletes/2, sticks/1]).
+
+    file_kind(Module) ->
+      case code:is_loaded(Module) of
+        {file, File} when is_atom(File) -> File;
+        {file, File} -> is_list(File);
+        false -> false
+      end.
+
+    is_listed(Module) -> length([M || {M, _} <- code:all_loaded(), M =:= Module]).
+    is_sticky(Module) -> code:is_sticky(Module).
+
+    sticks(Module) ->
+      Before = code:is_sticky(Module),
+      Stuck = {code:stick_mod(Module), code:is_sticky(Module)},
+      {Before, Stuck, code:unstick_mod(Module), code:is_sticky(Module)}.
+
+    loads_and_deletes(Module, Binary) ->
+      {module, Module} = erlang:load_module(Module, Binary),
+      deletes(Module).
+
+    deletes(Module) ->
+      Loaded = {erlang:module_loaded(Module), file_kind(Module), is_listed(Module)},
+      Deleted = code:delete(Module),
+      State = {erlang:check_old_code(Module), erlang:module_loaded(Module)},
+      {Loaded, Deleted, State, code:soft_purge(Module), code:purge(Module), erlang:check_old_code(Module)}.
+    """
+
+    loaded =
+      compile_erlang("""
+      -module(code_loading_test_served).
+      -export([value/0]).
+      value() -> 1.
+      """)
+
+    on_exit(fn ->
+      :code.purge(:code_loading_test_served)
+      :code.delete(:code_loading_test_served)
+      :code.purge(:code_loading_test_served)
+    end)
+
+    modules = [:code_loading_test_missing, :erlang, :lists]
+
+    # A module that came with the page would stay loaded, so the deleted one is loaded by a call.
+    calls =
+      for(
+        function <- [:file_kind, :is_listed, :is_sticky],
+        module <- modules,
+        do: {function, [module]}
+      ) ++
+        [
+          loads_and_deletes: [:code_loading_test_served, loaded],
+          deletes: [:code_loading_test_missing],
+          sticks: [:code_loading_test_code],
+          sticks: [:code_loading_test_missing]
+        ]
+
+    otp_opts = otp_module_opts([:code, :erlang, :lists])
+
+    # Set by the code table's script in a build.
+    pre_loaded_names = Enum.map(:erlang.pre_loaded(), &Atom.to_string/1)
+
+    setup_js = """
+    ERTS.codeTable.preLoadedNames = #{Jason.encode!(pre_loaded_names)};
+    ERTS.codeTable.stickyNames = ["lists"];
+    #{load_module_js(loaded, [], true)}
+    """
+
+    opts = [
+      other_modules: otp_opts[:other_modules],
+      ported: [{:erlang, :load_module, 2} | otp_opts[:ported]],
+      setup_js: setup_js
+    ]
+
+    assert_runs_like_beam(source, calls, tmp_dir, opts)
+  end
+
   test "purging old code and checking processes for it run like on the BEAM", %{tmp_dir: tmp_dir} do
     loaded =
       compile_erlang("""

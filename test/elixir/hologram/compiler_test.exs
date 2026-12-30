@@ -1836,6 +1836,15 @@ defmodule Hologram.CompilerTest do
       assert build_bundle_inputs(opts).pre_loaded_modules == :erlang.pre_loaded()
     end
 
+    test "holds the other sticky modules, which the code table's script lists too", %{opts: opts} do
+      %{sticky_modules: sticky_modules} = build_bundle_inputs(opts)
+
+      assert :compile in sticky_modules
+      assert :kernel in sticky_modules
+      assert :lists in sticky_modules
+      refute Enum in sticky_modules
+    end
+
     test "leaves out directories", %{opts: opts} do
       %{js_sources: js_sources} = build_bundle_inputs(opts)
 
@@ -7620,7 +7629,7 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "build_code_table_js/1" do
-    test "hands the table the runtime's classes and the names of the preloaded modules" do
+    test "hands the table the runtime's classes and the names of the preloaded and the other sticky modules" do
       result =
         @js_dir
         |> build_code_table_js()
@@ -7635,6 +7644,20 @@ defmodule Hologram.CompilerTest do
 
       assert [_match, names] = Regex.run(~r/CodeTable\.preLoadedNames = (\[.*\]);/, result)
       assert Jason.decode!(names) == Enum.map(:erlang.pre_loaded(), &Atom.to_string/1)
+
+      assert [_match, sticky_names] = Regex.run(~r/CodeTable\.stickyNames = (\[.*\]);/, result)
+
+      modules =
+        sticky_names
+        |> Jason.decode!()
+        |> Enum.map(&String.to_existing_atom/1)
+
+      assert length(modules) > 200
+      assert Enum.all?([:code_server, :compile, :lists], &(&1 in modules))
+
+      for module <- modules, :erlang.module_loaded(module) do
+        assert :code.is_sticky(module)
+      end
     end
 
     test "leaves its code for the runtime to define, under its own digest" do
@@ -16354,6 +16377,9 @@ defmodule Hologram.CompilerTest do
   describe "needs_code_table?/1" do
     test "is true when one of the MFAs reads the table" do
       for mfa <- [
+            {:code, :which, 1},
+            {:code_server, :call, 1},
+            {:code_server, :is_sticky, 1},
             {:erlang, :check_old_code, 1},
             {:erlang, :delete_module, 1},
             {:erlang, :loaded, 0},
@@ -16368,7 +16394,12 @@ defmodule Hologram.CompilerTest do
     end
 
     test "is false when none does" do
-      refute needs_code_table?([{Module22, :my_fun, 0}, {:erlang, :module_loaded, 1}])
+      refute needs_code_table?([
+               {Module22, :my_fun, 0},
+               {:code, :is_loaded, 1},
+               {:code_server, :is_loaded, 1},
+               {:erlang, :module_loaded, 1}
+             ])
     end
   end
 

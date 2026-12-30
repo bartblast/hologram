@@ -707,6 +707,68 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # Only the args listed here run, since the others could change the code path or the modules of this
+  # VM. The calls that need a loaded module are in code_loading_test.exs.
+  test ":code", %{tmp_dir: tmp_dir} do
+    module = :nosuch_hologram
+    dir = ~c"/nosuch_hologram"
+    dir_args = [[dir], [module], [1]]
+    dirs_args = [[[dir]], [[]], [1]]
+    module_args = [[module], [1], ["lists"]]
+
+    args = %{
+      {:add_path, 1} => dir_args,
+      {:add_path, 2} => [[dir, :cache], [module, :cache]],
+      {:add_patha, 1} => dir_args,
+      {:add_patha, 2} => [[dir, :cache], [module, :cache]],
+      {:add_paths, 1} => dirs_args,
+      {:add_paths, 2} => [[[dir], :cache]],
+      {:add_pathsa, 1} => dirs_args,
+      {:add_pathsa, 2} => [[[dir], :cache]],
+      {:add_pathsz, 1} => dirs_args,
+      {:add_pathsz, 2} => [[[dir], :cache]],
+      {:add_pathz, 1} => dir_args,
+      {:add_pathz, 2} => [[dir, :cache], [module, :cache]],
+      {:clear_cache, 0} => [[]],
+      {:del_path, 1} => dir_args,
+      {:del_paths, 1} => dirs_args,
+      {:delete, 1} => module_args,
+      {:get_mode, 0} => [[]],
+      {:get_object_code, 1} => module_args,
+      {:is_loaded, 1} => module_args,
+      {:is_sticky, 1} => module_args,
+      {:lib_dir, 1} => [[module], [dir], [1]],
+      {:lib_dir, 2} => [[module, :ebin], [dir, :ebin], [1, :ebin], [module, 1]],
+      {:load_file, 1} => module_args,
+      {:objfile_extension, 0} => [[]],
+      {:priv_dir, 1} => [[module], [dir], [1]],
+      {:purge, 1} => module_args,
+      {:replace_path, 2} => [[module, dir], [module, ~c"/other"], [module, [1.5]], [1, dir]],
+      {:replace_path, 3} => [[module, dir, :cache], [module, dir, 1]],
+      {:set_path, 1} => [[[dir]], [1]],
+      {:set_path, 2} => [[[dir], :cache]],
+      {:soft_purge, 1} => module_args,
+      {:stick_dir, 1} => dir_args,
+      {:stick_mod, 1} => module_args,
+      {:unstick_dir, 1} => dir_args,
+      {:unstick_mod, 1} => module_args,
+      {:where_is_file, 1} => [[~c"nosuch_hologram.beam"], [1]],
+      {:where_is_file, 2} => [[[], ~c"nosuch_hologram.beam"]],
+      {:which, 1} => module_args
+    }
+
+    other_modules = [:filename, :init, :lists, :os]
+    ported = BytecodeRunner.otp_module_opts([:code | other_modules])[:ported]
+
+    assert_module_runs_like_beam(:code, tmp_dir,
+      args: args,
+      calls: 0,
+      only: Map.keys(args),
+      other_modules: other_modules,
+      ported: ported
+    )
+  end
+
   test ":binary", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:binary, tmp_dir,
       args: binary_args(),

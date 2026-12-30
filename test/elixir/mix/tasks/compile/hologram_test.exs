@@ -9463,9 +9463,17 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       other_chunk_infos = for {_signature, info} <- chunk_infos, info != code_table_info, do: info
 
+      # GenServer and Ecto call code:is_loaded/1 when they report an error, and it reads the table only
+      # on a page that has it.
       for info <- [cache_state().runtime.bundle_info] ++ other_page_infos ++ other_chunk_infos do
-        refute File.read!(info.static_bundle_path) =~ ~r/\.codeTable|preLoadedNames/
+        js = File.read!(info.static_bundle_path)
+
+        refute js =~ ~r/preLoadedNames|stickyNames/
+        refute js =~ ~s/"code_server","call"/
       end
+
+      refute File.read!(cache_state().runtime.bundle_info.static_bundle_path) =~
+               ~r/\.codeTable|code_server/
 
       # The runtime's atoms are listed in a chunk, for the pages that look up atoms.
       runtime_atoms_info = chunk_infos[MapSet.new([:runtime_atoms])]

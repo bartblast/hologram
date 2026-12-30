@@ -75,8 +75,12 @@ defmodule Hologram.Compiler do
     {Hologram.Auth, :revoke_role, 4}
   ]
 
-  # The hand-ported functions that read the code table (see build_code_table_js/1).
+  # The functions that need the code table (see build_code_table_js/1): the hand-ported ones that read it,
+  # and code:which/1, which needs it for the file code_server:is_loaded/1 gives.
   @code_table_mfas [
+    {:code, :which, 1},
+    {:code_server, :call, 1},
+    {:code_server, :is_sticky, 1},
     {:erlang, :check_old_code, 1},
     {:erlang, :delete_module, 1},
     {:erlang, :loaded, 0},
@@ -507,10 +511,10 @@ defmodule Hologram.Compiler do
   modules (see `build_bundle_inputs/2`): the client stack traces setting (bundles built with it on
   register module metadata and app versions), the pausable execution setting (the runtime bundle
   ships the scheduler only with it on), the version of esbuild, the version of PCRE2 (the runtime
-  bundle carries it), the preloaded modules (the code table's script lists them), the MD5 of
-  `:unicode_util` (the runtime bundle carries its answers about graphemes), and the mtime and size
-  of each of Hologram's JavaScript sources under the `:js_dir` opt (esbuild copies them into every
-  bundle).
+  bundle carries it), the preloaded and the other sticky modules (the code table's script lists them),
+  the MD5 of `:unicode_util` (the runtime bundle carries its answers about graphemes), and the mtime
+  and size of each of Hologram's JavaScript sources under the `:js_dir` opt (esbuild copies them into
+  every bundle).
 
   The JavaScript sources are compared by mtime and size rather than by content: they belong to a
   dependency, which changes with an upgrade or a fetch, never within a second of a compile.
@@ -522,6 +526,7 @@ defmodule Hologram.Compiler do
           js_sources: [{String.t(), integer, non_neg_integer}],
           pcre2: String.t(),
           pre_loaded_modules: [module],
+          sticky_modules: [module],
           unicode_util: binary
         }
   def build_bundle_inputs(opts) do
@@ -532,6 +537,7 @@ defmodule Hologram.Compiler do
       js_sources: list_js_sources(opts[:js_dir]),
       pcre2: :re.version(),
       pre_loaded_modules: :erlang.pre_loaded(),
+      sticky_modules: list_sticky_modules(),
       unicode_util: :unicode_util.module_info(:md5)
     }
   end
@@ -556,6 +562,7 @@ defmodule Hologram.Compiler do
           pcre2: String.t(),
           pre_loaded_modules: [module],
           server_only_erlang_functions: [mfa],
+          sticky_modules: [module],
           unicode_util: binary
         }
   def build_bundle_inputs(module_info_plt, opts) do
@@ -941,16 +948,20 @@ defmodule Hologram.Compiler do
   @doc """
   Builds the JavaScript source of the code table's script, a chunk of its own (see
   `put_code_table_chunk/1`), built like the regex engine's (see `build_regex_engine_js/1`). It also
-  carries the names of the modules that `:erlang.pre_loaded/0` gives on the server.
+  carries the names of the modules that `:erlang.pre_loaded/0` gives on the server, and of the other
+  modules that are sticky there: all those of kernel, stdlib and compiler, whichever a page has, since
+  the pages share the script.
   """
   @spec build_code_table_js(T.file_path()) :: String.t()
   def build_code_table_js(js_dir) do
     pre_loaded_names = Enum.map(:erlang.pre_loaded(), &Atom.to_string/1)
+    sticky_names = Enum.map(list_sticky_modules(), &Atom.to_string/1)
 
     defs =
       render_block("""
       CodeTable.install({ERTS, Interpreter, Type});
       CodeTable.preLoadedNames = #{Jason.encode!(pre_loaded_names)};
+      CodeTable.stickyNames = #{Jason.encode!(sticky_names)};
       """)
 
     """
@@ -3300,7 +3311,9 @@ defmodule Hologram.Compiler do
   @doc """
   Tells whether one of the given MFAs reads the code table, which keeps the old code of modules and
   the ones that were replaced (see `build_code_table_js/1`). `:erlang.module_loaded/1` doesn't: only
-  the module itself says whether it's loaded.
+  the module itself says whether it's loaded. Neither does `:code.is_loaded/1` on its own, which a
+  page with a GenServer has for its crash reports. A caller that can use the file it gives reaches
+  `:erlang.pre_loaded/0` too (see `Hologram.Compiler.CallGraph`).
   """
   @spec needs_code_table?([mfa]) :: boolean
   def needs_code_table?(mfas), do: Enum.any?(mfas, &(&1 in @code_table_mfas))
@@ -6261,6 +6274,15 @@ defmodule Hologram.Compiler do
     |> filter_elixir_mfas(ir_plt)
     |> MapSet.new(fn {module, _function, _arity} -> module end)
     |> MapSet.union(compiled_elixir_modules)
+  end
+
+  # The modules that are sticky on the server besides the preloaded ones: those in the folders of kernel,
+  # stdlib and compiler, which the code server makes sticky when it starts.
+  defp list_sticky_modules do
+    Enum.flat_map([:compiler, :kernel, :stdlib], fn app ->
+      Application.load(app)
+      Application.spec(app, :modules)
+    end)
   end
 
   # Every type and exception callback of the signatures whose chunk's MFAs the given function returns

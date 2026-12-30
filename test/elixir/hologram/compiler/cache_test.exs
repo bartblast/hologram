@@ -971,6 +971,7 @@ defmodule Hologram.Compiler.CacheTest do
       js_sources: [{"hologram.mjs", 456, 789}],
       pcre2: "10.48 2026-08-31",
       pre_loaded_modules: [:erlang],
+      sticky_modules: [:lists],
       unicode_util: "abc"
     }
 

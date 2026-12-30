@@ -38,6 +38,7 @@
 // Not written inside Type.atom(), which would put the atom on the list that the runtime of every page
 // has (see Hologram.Compiler.BodyAtoms.list_literals/1).
 const KILL = "kill";
+const PRELOADED = "preloaded";
 
 let ERTS = null;
 let Interpreter = null;
@@ -58,6 +59,9 @@ const versionMarkers = new Map();
 
 // All the markers, to tell them from the other entries of a stack.
 const markers = new WeakSet();
+
+// What was made sticky or not at run time: a boolean by the module's name.
+const stickyChanges = new Map();
 
 // The current versions of the modules in pageModules while the page's instances are in place.
 const setAsideModules = new Map();
@@ -143,8 +147,15 @@ function takeProperty(object, key) {
 }
 
 export default class CodeTable {
+  // The file that each module loaded through the code server came from, as the term the server was given,
+  // by the module's name. As on the BEAM, only deleting the module through the server drops it.
+  static files = new Map();
+
   // The names of the modules that erlang:pre_loaded/0 gives on the server, set by the table's script.
   static preLoadedNames = [];
+
+  // The names of the other modules that are sticky on the server, set by the table's script.
+  static stickyNames = [];
 
   // Deletes the current version of the given module: it becomes the module's old code. A module that
   // came with the page stays. Returns whether the module was ever loaded. The caller checks that the
@@ -280,6 +291,15 @@ export default class CodeTable {
     return Interpreter.moduleProxy(name) !== undefined;
   }
 
+  // Whether the server refuses to replace the given module, when it's loaded.
+  static isSticky(name) {
+    return (
+      stickyChanges.get(name) ??
+      (CodeTable.preLoadedNames.includes(name) ||
+        CodeTable.stickyNames.includes(name))
+    );
+  }
+
   // Returns the names of the modules that have current or old code.
   static loadedNames() {
     const names = new Set(oldModules.keys());
@@ -411,9 +431,52 @@ export default class CodeTable {
       CodeTable.putModule(name, instance);
     }
 
+    CodeTable.files.clear();
     knownModules.clear();
     oldModules.clear();
     pageModules.clear();
+    stickyChanges.clear();
+  }
+
+  // Returns the file that the code server gives for the given module, or null when it doesn't know the
+  // module. A module that came with the page has no file, so it gets what the BEAM gives for one loaded
+  // from a binary: an empty name.
+  static serverFile(name) {
+    // While the page's own version is in use, the file is of a version that's gone.
+    if (
+      CodeTable.files.has(name) &&
+      (pageModules.has(name) || !CodeTable.isLoaded(name))
+    ) {
+      return CodeTable.files.get(name);
+    }
+
+    const pageModule = pageModules.get(name);
+
+    const isPageModule =
+      pageModule === undefined
+        ? CodeTable.isLoaded(name)
+        : pageModule.proxy !== undefined;
+
+    if (!isPageModule) {
+      return null;
+    }
+
+    return CodeTable.preLoadedNames.includes(name)
+      ? Type.atom(PRELOADED)
+      : Type.list();
+  }
+
+  // Returns the name and the file of each module that the code server knows.
+  static serverFiles() {
+    const names = new Set([
+      ...CodeTable.loadedNames(),
+      ...pageModules.keys(),
+      ...CodeTable.files.keys(),
+    ]);
+
+    return [...names]
+      .map((name) => [name, CodeTable.serverFile(name)])
+      .filter(([_name, file]) => file !== null);
   }
 
   // Drops the old code of the given module, unless a process runs it. Returns whether the module has no
@@ -426,6 +489,11 @@ export default class CodeTable {
     oldModules.delete(name);
 
     return true;
+  }
+
+  // Makes the given module sticky, or not sticky.
+  static stick(name, isSticky) {
+    stickyChanges.set(name, isSticky);
   }
 
   // Takes the current version of the given module out of the runtime and returns it as an instance (see

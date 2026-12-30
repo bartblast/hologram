@@ -19,6 +19,7 @@ import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
 import Erlang_Beam_Lib from "../../../assets/js/erlang/beam_lib.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Code from "../../../assets/js/erlang/code.mjs";
+import Erlang_Code_Server from "../../../assets/js/erlang/code_server.mjs";
 import Erlang_Crypto from "../../../assets/js/erlang/crypto.mjs";
 import Erlang_Elixir_Erl_Pass from "../../../assets/js/erlang/elixir_erl_pass.mjs";
 import Erlang_Erl_Erts_Errors from "../../../assets/js/erlang/erl_erts_errors.mjs";
@@ -578,6 +579,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Beam_Lib", Erlang_Beam_Lib);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);
   defineGlobalModule("Erlang_Code", Erlang_Code);
+  defineGlobalModule("Erlang_Code_Server", Erlang_Code_Server);
   defineGlobalModule("Erlang_Crypto", Erlang_Crypto);
   defineGlobalModule("Erlang_Elixir_Erl_Pass", Erlang_Elixir_Erl_Pass);
   defineGlobalModule("Erlang_Erl_Erts_Errors", Erlang_Erl_Erts_Errors);

@@ -3,11 +3,14 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedFalse,
+  buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Erlang_Code from "../../../assets/js/erlang/code.mjs";
+import Erlang_Erl_Kernel_Errors from "../../../assets/js/erlang/erl_kernel_errors.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -17,6 +20,11 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_Code", () => {
+  // Client-only test: the server's answer depends on how its BEAM was built.
+  it("coverage_support/0", () => {
+    assertBoxedFalse(Erlang_Code["coverage_support/0"]());
+  });
+
   describe("ensure_loaded/1", () => {
     const ensure_loaded = Erlang_Code["ensure_loaded/1"];
 
@@ -129,6 +137,107 @@ describe("Erlang_Code", () => {
 
     it("raises FunctionClauseError if an item is not an atom", () => {
       assertFunctionClauseError(Type.list([module1, Type.integer(1)]));
+    });
+  });
+
+  // Client-only tests: they raise only on a BEAM built without support for coverage.
+  describe("functions that need support for coverage", () => {
+    const lists = Type.atom("lists");
+
+    const calls = [
+      ["get_coverage/2", [Type.atom("line"), lists]],
+      ["get_coverage_mode/1", [lists]],
+      ["reset_coverage/1", [lists]],
+      ["set_coverage_mode/1", [Type.atom("line")]],
+    ];
+
+    for (const [name, args] of calls) {
+      it(`${name} raises ArgumentError`, () => {
+        assertBoxedError(
+          () => Erlang_Code[name](...args),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "this runtime system does not support coverage",
+          ),
+        );
+      });
+    }
+  });
+
+  it("get_coverage_mode/0", () => {
+    assert.deepStrictEqual(
+      Erlang_Code["get_coverage_mode/0"](),
+      Type.atom("none"),
+    );
+  });
+
+  describe("get_debug_info/1", () => {
+    const get_debug_info = Erlang_Code["get_debug_info/1"];
+
+    it("loaded module", () => {
+      assert.deepStrictEqual(
+        get_debug_info(Type.atom("lists")),
+        Type.atom("none"),
+      );
+    });
+
+    it("raises ArgumentError if the module is not loaded", () => {
+      assertBoxedError(
+        () => get_debug_info(Type.alias("MyModule")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "the atom does not refer to a loaded module"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is not an atom", () => {
+      assertBoxedError(
+        () => get_debug_info(Type.integer(1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    describe("the error's text for a stacktrace built by hand", () => {
+      const errorInfo = Type.keywordList([
+        [
+          Type.atom("error_info"),
+          Type.map([[Type.atom("module"), Type.atom("erl_kernel_errors")]]),
+        ],
+      ]);
+
+      const formatError = (args) => {
+        // The function registers its texts when it raises.
+        assert.throw(() => get_debug_info(Type.integer(1)));
+
+        const frame = [Type.atom("code"), Type.atom("get_debug_info"), args];
+
+        return Erlang_Erl_Kernel_Errors["format_error/2"](
+          Type.atom("badarg"),
+          Type.list([Type.tuple([...frame, errorInfo])]),
+        );
+      };
+
+      it("loaded module", () => {
+        assert.deepStrictEqual(
+          formatError(Type.list([Type.atom("lists")])),
+          Type.map([
+            [
+              Type.integer(1),
+              Type.bitstring(
+                "this runtime system does not support the native debug API",
+              ),
+            ],
+          ]),
+        );
+      });
+
+      it("improper list of args", () => {
+        assert.deepStrictEqual(
+          formatError(Type.improperList([Type.atom("lists"), Type.atom("x")])),
+          Type.map(),
+        );
+      });
     });
   });
 });
