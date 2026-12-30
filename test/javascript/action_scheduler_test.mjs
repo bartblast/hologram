@@ -100,6 +100,42 @@ describe("ActionScheduler", () => {
       ]);
     });
 
+    describe("while the registry is ahead of the page on screen", () => {
+      let originalVirtualDocument, scheduleStub;
+
+      beforeEach(() => {
+        originalVirtualDocument = PageRender.virtualDocument;
+        scheduleStub = sinon.stub(ActionScheduler, "schedule");
+
+        PageEpochs.domEpoch = 1;
+        PageEpochs.registryEpoch = 2;
+      });
+
+      afterEach(() => {
+        scheduleStub.restore();
+
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
+        PageRender.virtualDocument = originalVirtualDocument;
+      });
+
+      it("stamps an action with the latest page before the document's first render", () => {
+        PageRender.virtualDocument = null;
+
+        ActionScheduler.dispatch("my_action", "page");
+
+        sinon.assert.calledOnceWithExactly(scheduleStub, sinon.match.any, 2);
+      });
+
+      it("stamps an action with the page on screen once the document has rendered", () => {
+        PageRender.virtualDocument = {};
+
+        ActionScheduler.dispatch("my_action", "page");
+
+        sinon.assert.calledOnceWithExactly(scheduleStub, sinon.match.any, 1);
+      });
+    });
+
     it("drops an action with a warning when the first mount is never going to come", () => {
       const warnStub = sinon.stub(console, "warn");
 

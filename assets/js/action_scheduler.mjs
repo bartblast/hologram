@@ -10,6 +10,7 @@ import JsInterop from "./js_interop.mjs";
 import MountedPage from "./mounted_page.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageRender from "./page_render.mjs";
 import PageUser from "./page_user.mjs";
 import PendingActions from "./pending_actions.mjs";
 import ScriptRegistry from "./script_registry.mjs";
@@ -51,7 +52,16 @@ export default class ActionScheduler {
     // the page on screen - which during a transition is not yet the page the registry answers
     // for. The stamp is what lets it wait for that page's mount instead of resolving against the
     // page being left.
-    $.schedule(action, PageEpochs.domEpoch);
+    //
+    // Until the document's first render, that is the latest page: a snapshot the start restored has
+    // moved the epoch on by then, while the epoch of what is displayed follows only in the frame of
+    // that render. The markup on screen is the restored page's own, sent by the server.
+    const epoch =
+      PageRender.virtualDocument === null
+        ? PageEpochs.latest()
+        : PageEpochs.domEpoch;
+
+    $.schedule(action, epoch);
   }
 
   // Forgets what is buffered. The array is replaced, not emptied in place.

@@ -679,6 +679,41 @@ describe("Hologram", () => {
           ":runtime_action",
         ]);
       });
+
+      // The epoch of what is displayed follows the restore's only in the frame of the first render.
+      it("runs one dispatched between the restore from a snapshot and the first render", async () => {
+        const originalVirtualDocument = PageRender.virtualDocument;
+        const frames = [];
+
+        PageRender.virtualDocument = null;
+        window.requestAnimationFrame = (callback) => frames.push(callback);
+
+        sandbox
+          .stub(BackForward, "restoreStartSnapshot")
+          .callsFake(async () =>
+            BackForward.restoreDocumentSnapshot(pageSnapshot()),
+          );
+
+        try {
+          await runDocument();
+
+          ActionScheduler.dispatch("runtime_action", "page");
+          await waitForEventLoop();
+
+          sinon.assert.notCalled(executeActionStub);
+          assert.lengthOf(frames, 1);
+
+          frames[0]();
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(executedActions(), [
+            ":shim_action",
+            ":runtime_action",
+          ]);
+        } finally {
+          PageRender.virtualDocument = originalVirtualDocument;
+        }
+      });
     });
 
     // The document is still there until the reload a Back or Forward asks for goes through.
