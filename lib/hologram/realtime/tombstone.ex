@@ -24,6 +24,29 @@ defmodule Hologram.Realtime.Tombstone do
   @table_name :hologram_tombstones
   @tombstone_ttl_ms 72 * 60 * 60 * 1000
 
+  # The time each of the given subscription keys counts as made at when it's made now, for the
+  # subscription registry: now, or past the newest tombstone known under the given identities when
+  # that isn't older. A handler can remove a subscription and make it again in one millisecond, and a
+  # tombstone can come from a node whose clock runs ahead. The new subscription would count as removed
+  # then.
+  #
+  # It says nothing about whether the subscription may be made: the callers check that with revoked?/4.
+  # The clock is read before the tombstones, so that one which arrives in between isn't outlived by
+  # more than it has to be.
+  @doc false
+  @spec binding_times([{atom | tuple, String.t()}], [{atom, term}]) ::
+          %{{atom | tuple, String.t()} => integer}
+  def binding_times(sub_keys, identities) do
+    now = System.system_time(:millisecond)
+
+    Map.new(sub_keys, fn sub_key ->
+      case newest(sub_key, identities) do
+        nil -> {sub_key, now}
+        removed_at -> {sub_key, max(now, removed_at + 1)}
+      end
+    end)
+  end
+
   @doc """
   Returns the name of the ETS table that backs the tombstone store.
   """
@@ -242,9 +265,16 @@ defmodule Hologram.Realtime.Tombstone do
     {:noreply, state}
   end
 
+  # The reply carries the tombstones in no order. The ones under the keys made by revoked_key/1 go
+  # first, as in Hologram.Realtime.unsubscribe/3, so that whoever finds the plain tombstone of a
+  # removal finds the one that tells it from a command's delete too.
   @impl GenServer
   def handle_info({:sync_reply, tombstones}, state) do
-    Enum.each(tombstones, fn {key, created_at} -> merge_insert(key, created_at) end)
+    {revoked, others} =
+      Enum.split_with(tombstones, fn {key, _created_at} -> made_by_revoked_key?(key) end)
+
+    Enum.each(revoked, fn {key, created_at} -> merge_insert(key, created_at) end)
+    Enum.each(others, fn {key, created_at} -> merge_insert(key, created_at) end)
 
     {:noreply, state}
   end
@@ -299,6 +329,14 @@ defmodule Hologram.Realtime.Tombstone do
         :ok
     end
   end
+
+  # Whether the given stored key is one made by revoked_key/1, with or without the database instance
+  # that key/1 names.
+  defp made_by_revoked_key?({:revoked, _binding_key}), do: true
+
+  defp made_by_revoked_key?({_instance_id, {:revoked, _binding_key}}), do: true
+
+  defp made_by_revoked_key?(_key), do: false
 
   defp merge_insert(key, created_at) do
     if superseded_by_purge?(key, created_at) do

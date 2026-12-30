@@ -254,6 +254,9 @@ const VERB_KINDS = {
   THEN: "then",
 };
 
+// The most code units that PCRE2 takes for the name of a verb, which are bytes on the BEAM.
+const MAX_VERB_NAME_LENGTH = 255;
+
 // Scans the (*VERB) option settings at the start of a pattern without a
 // full parse, yielding {name, value, endPosition} for each valid one and
 // stopping at the first construct that isn't a valid start option.
@@ -906,6 +909,12 @@ export default class RegexParser {
     this.#requireWorkspace(
       size + CLOSED_GROUP_SIZE + (this.#isAtomicScriptRun(node) ? 3 : 0),
     );
+  }
+
+  // Returns how many code units PCRE2 has for the text of the pattern: its UTF-8 bytes in
+  // unicode mode, and otherwise one for each char.
+  #codeUnitCount(text) {
+    return this.#unicode ? ERTS.utf8Encoder.encode(text).length : text.length;
   }
 
   // Adds the length range of an item repeated the given number of times to the
@@ -2884,6 +2893,13 @@ export default class RegexParser {
       while (!this.#atEnd() && this.#peek() !== ")") this.#position++;
 
       name = this.#source.slice(nameStart, this.#position);
+
+      if (!this.#atEnd() && this.#codeUnitCount(name) > MAX_VERB_NAME_LENGTH) {
+        throw new RegexParseError(
+          "name is too long in (*MARK), (*PRUNE), (*SKIP), or (*THEN)",
+          this.#position,
+        );
+      }
     }
 
     if (kind === "mark" && (name === null || name === "")) {
@@ -3429,9 +3445,7 @@ export default class RegexParser {
 
     const rest = this.#source.slice(this.#position, this.#position + 10);
 
-    return (
-      (this.#unicode ? ERTS.utf8Encoder.encode(rest).length : rest.length) >= 10
-    );
+    return this.#codeUnitCount(rest) >= 10;
   }
 
   // Reads the code point at the position and advances past it.

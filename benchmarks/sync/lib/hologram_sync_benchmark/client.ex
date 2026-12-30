@@ -7,8 +7,9 @@ defmodule HologramSyncBenchmark.Client do
   # thousands of streams.
   #
   # Kept cheap on purpose, since it shares the machine with the server node: a chunk is matched
-  # against a few byte patterns and never decoded. What it records is when things arrived, read
-  # by the driver on request rather than streamed to it.
+  # against a few byte patterns and never decoded, unless a case asks for what only a decoded frame
+  # tells (see `:count_type` and `:record_frames` in start_link/1). What it records is when things
+  # arrived, read by the driver on request rather than streamed to it.
 
   use GenServer
 
@@ -84,6 +85,20 @@ defmodule HologramSyncBenchmark.Client do
 
   @reconnect_jitter 0.25
 
+  # The frames naming how far the server sequence numbers are final.
+  @final_seq_events ["sync_deltas", "synced"]
+
+  @typedoc """
+  A `sync_deltas` or `synced` frame: when it arrived, its bytes, blank line included, the final seq
+  it named, nil for none, and whether it's a `sync_deltas` frame with no deltas in it.
+  """
+  @type frame :: %{
+          arrived_at: integer,
+          bytes: pos_integer,
+          final_seq: non_neg_integer | nil,
+          no_deltas?: boolean
+        }
+
   @type report :: %{
           bytes: non_neg_integer,
           bytes_at_leave: non_neg_integer | nil,
@@ -133,6 +148,15 @@ defmodule HologramSyncBenchmark.Client do
   @spec connect(pid) :: :ok | {:error, term}
   def connect(client) do
     GenServer.call(client, :connect, :infinity)
+  end
+
+  @doc """
+  Returns whether a frame has told a client started with `:record_frames` that the numbers up to
+  the given seq are final.
+  """
+  @spec final?(pid, non_neg_integer) :: boolean
+  def final?(client, seq) do
+    GenServer.call(client, {:final?, seq}, :infinity)
   end
 
   @doc """
@@ -234,6 +258,9 @@ defmodule HologramSyncBenchmark.Client do
   `unsync_entity` deltas the client counts, decoding every `sync_deltas` frame for it. Costly, so
   only for a case that needs to know when every row of a big change has arrived.
 
+  `:record_frames` has the client decode and record every `sync_deltas` and `synced` frame, for
+  `take_frames/1` and `final?/2`. Costly in the same way. Off by default.
+
   A stream that ends before the whole pot arrived is opened again after the browser's delay, the
   way a browser starts a fill over, and counted in `:restarts`: the server cutting a fill short
   is a cost a user pays, not a failure of the run. A stream that ends after the fill fails the
@@ -249,6 +276,15 @@ defmodule HologramSyncBenchmark.Client do
   @spec start_link(keyword) :: GenServer.on_start()
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts)
+  end
+
+  @doc """
+  Returns the frames a client started with `:record_frames` recorded since the last call, oldest
+  first, and forgets them.
+  """
+  @spec take_frames(pid) :: [frame]
+  def take_frames(client) do
+    GenServer.call(client, :take_frames, :infinity)
   end
 
   @impl GenServer
@@ -274,6 +310,7 @@ defmodule HologramSyncBenchmark.Client do
       counted_at: %{put: nil, unsync: nil},
       cursor: nil,
       failure: nil,
+      final_seq: nil,
       frames: "",
       greeting: greeting(opts),
       host: uri.host,
@@ -283,6 +320,8 @@ defmodule HologramSyncBenchmark.Client do
       pending: [],
       port: uri.port,
       reconnect_attempt: 0,
+      record_frames: Keyword.get(opts, :record_frames, false),
+      recorded_frames: [],
       replica: Keyword.get(opts, :replica, false),
       replica_params: [],
       request_ref: nil,
@@ -372,6 +411,14 @@ defmodule HologramSyncBenchmark.Client do
 
   def handle_call({:come_back, _delay_ms}, _from, state) do
     {:reply, {:error, :not_away}, state}
+  end
+
+  def handle_call({:final?, seq}, _from, state) do
+    {:reply, state.final_seq != nil and state.final_seq >= seq, state}
+  end
+
+  def handle_call(:take_frames, _from, state) do
+    {:reply, Enum.reverse(state.recorded_frames), %{state | recorded_frames: []}}
   end
 
   def handle_call({:has_marker?, number}, _from, state) do
@@ -541,25 +588,70 @@ defmodule HologramSyncBenchmark.Client do
       end)
 
     state
-    |> count_deltas(chunk, received_at)
+    |> decode_frames(chunk, received_at)
     |> Map.merge(%{bytes: state.bytes + byte_size(chunk), carry: carry})
   end
 
-  defp count_deltas(%{count_type: nil} = state, _chunk, _received_at), do: state
+  defp decode_frames(%{count_type: nil, record_frames: false} = state, _chunk, _received_at),
+    do: state
 
   # Frames are split on the blank line that ends each, the partial last one kept for the next
-  # chunk, which is what Hologram.Test.SyncClient.parse_frames/1 does.
-  defp count_deltas(state, chunk, received_at) do
-    {frames, rest} = SyncClient.parse_frames(state.frames <> chunk)
+  # chunk. Hologram.Test.SyncClient.parse_frames/1 splits them the same way, but doesn't tell how
+  # long each was, so it's given one at a time.
+  defp decode_frames(state, chunk, received_at) do
+    {ended, [rest]} =
+      (state.frames <> chunk)
+      |> :binary.split(@frame_end, [:global])
+      |> Enum.split(-1)
 
-    frames
-    |> Enum.filter(&(&1["event"] == "sync_deltas"))
-    |> Enum.reduce(%{state | frames: rest}, &count_frame(&2, &1, received_at))
+    # Copied, since a part of the chunk would keep the whole chunk alive until the next one.
+    state = %{state | frames: :binary.copy(rest)}
+
+    Enum.reduce(ended, state, fn text, acc ->
+      case SyncClient.parse_frames(text <> @frame_end) do
+        {[%{"data" => data, "event" => event}], _rest} when event in @final_seq_events ->
+          payload = Jason.decode!(data)
+
+          acc
+          |> count_frame(event, payload, received_at)
+          |> record_frame(event, payload, byte_size(text) + byte_size(@frame_end), received_at)
+
+        _other ->
+          acc
+      end
+    end)
   end
 
-  defp count_frame(state, frame, received_at) do
-    deltas = Jason.decode!(frame["data"])["deltas"]
+  defp record_frame(%{record_frames: false} = state, _event, _payload, _bytes, _received_at),
+    do: state
 
+  defp record_frame(state, event, payload, bytes, received_at) do
+    final_seq = decode_seq(payload["final_seq"])
+
+    frame = %{
+      arrived_at: received_at,
+      bytes: bytes,
+      final_seq: final_seq,
+      no_deltas?: event == "sync_deltas" and payload["deltas"] == %{}
+    }
+
+    %{
+      state
+      | final_seq: final_seq || state.final_seq,
+        recorded_frames: [frame | state.recorded_frames]
+    }
+  end
+
+  # A seq past what a JavaScript number holds exactly travels as a string of its digits.
+  defp decode_seq(seq) when is_binary(seq), do: String.to_integer(seq)
+
+  defp decode_seq(seq), do: seq
+
+  defp count_frame(%{count_type: type} = state, event, _payload, _received_at)
+       when type == nil or event != "sync_deltas",
+       do: state
+
+  defp count_frame(state, _event, %{"deltas" => deltas}, received_at) do
     Enum.reduce([put: "put_entity", unsync: "unsync_entity"], state, fn {kind, op}, acc ->
       case count_of_type(deltas[op], acc.count_type) do
         0 ->

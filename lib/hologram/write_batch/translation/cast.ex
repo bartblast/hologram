@@ -89,7 +89,7 @@ defmodule Hologram.WriteBatch.Translation.Cast do
     {:ok, Codec.encode_wire(date, :date)}
   end
 
-  defp cast(integer, :integer, :float), do: {:ok, integer * 1.0}
+  defp cast(integer, :integer, :float), do: Codec.decode_json(integer, :float)
 
   defp cast(float, :float, :integer) when float >= @int8_floor and float < @int8_ceiling do
     integer = round_half_even(float)

@@ -1,22 +1,30 @@
-# A page rendering a binary that isn't valid UTF-8.
+# credo:disable-for-this-file Credo.Check.Readability.Specs
+# Its middleware and init/3 send the server struct they get to the process that runs them.
 defmodule Hologram.Test.Fixtures.Controller.Module117 do
   use Hologram.Page
 
-  route "/hologram-test-fixtures-controller-module117"
+  route "/hologram-test-fixtures-controller-module117/:project_id"
+
+  param :project_id, :integer
+  param :tab, :string, default: "overview"
 
   layout Hologram.Test.Fixtures.LayoutFixture
 
-  state :value, :string
+  middleware :report_run
+
+  def report_run(server, _opts) do
+    send(self(), {:middleware_run, server})
+    server
+  end
 
   @impl Page
-  def init(_params, component, _server) do
-    put_state(component, :value, <<0xFF>>)
+  def init(_params, component, server) do
+    send(self(), {:init_run, server})
+    component
   end
 
   @impl Page
   def template do
-    ~HOLO"""
-    <div title="a{@value}b">a{@value}b</div>
-    """
+    ~HOLO"Module117"
   end
 end

@@ -2605,6 +2605,73 @@ describe("DataLayer", () => {
     });
   });
 
+  describe("holdsWritesWithNoStore()", () => {
+    let originalActorKey, originalMode;
+
+    const seal = () => {
+      Batches.open("todos");
+
+      Batches.current().append({
+        entity_id: "t1",
+        entity_type: "MyApp.Todo",
+        op: "delete",
+        stamp: 1,
+      });
+
+      return Batches.close();
+    };
+
+    beforeEach(() => {
+      originalActorKey = LocalDatabase.actorKey;
+      LocalDatabase.actorKey = "u1";
+
+      originalMode = Durability.mode;
+      Durability.mode = "memory";
+
+      Batches.reset();
+      sinon.stub(SyncStream, "scheduleRender");
+    });
+
+    afterEach(() => {
+      Batches.reset();
+      Durability.mode = originalMode;
+      LocalDatabase.actorKey = originalActorKey;
+    });
+
+    it("is false with no write", () => {
+      assert.isFalse(DataLayer.holdsWritesWithNoStore());
+    });
+
+    it("is true for a write in the queue", () => {
+      seal();
+
+      assert.isTrue(DataLayer.holdsWritesWithNoStore());
+    });
+
+    it("is false in a tab with a store", () => {
+      seal();
+      Durability.mode = "indexeddb";
+
+      assert.isFalse(DataLayer.holdsWritesWithNoStore());
+    });
+
+    it("is true in a tab that holds its writes back or doesn't send", () => {
+      seal();
+      sinon.stub(SyncStream, "holdsWrites").returns(true);
+      sinon.stub(Tabs, "sends").returns(false);
+
+      assert.isTrue(DataLayer.holdsWritesWithNoStore());
+    });
+
+    it("is true for a write put aside for another user", () => {
+      seal();
+      Batches.releaseForeign("u2");
+
+      assert.equal(Batches.pendingCount(), 0);
+      assert.isTrue(DataLayer.holdsWritesWithNoStore());
+    });
+  });
+
   it("isSending()", () => {
     const isSending = sinon.stub(Batches, "isSending").returns(true);
 
@@ -7519,25 +7586,214 @@ describe("DataLayer", () => {
       }
     };
 
-    describe("a pair for the tab's writes", () => {
+    // Only for what must not happen, after a wait for what does: a busy machine can need longer.
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+    // Waits until the given assertions pass, and fails with their error if they don't in time.
+    const eventually = async (check) => {
+      const deadline = Date.now() + 1_000;
+
+      for (;;) {
+        try {
+          await check();
+
+          return;
+        } catch (error) {
+          if (Date.now() >= deadline) {
+            throw error;
+          }
+        }
+
+        await waitForEventLoop();
+      }
+    };
+
+    const write = (id) => {
+      Batches.open("page");
+      Batches.current().append({
+        entity_id: id,
+        entity_type: TASK,
+        op: "delete",
+        stamp: 1,
+      });
+
+      return Batches.close();
+    };
+
+    describe("a write whose save failed during a change of user", () => {
       const page = {id: "replica-page", token: "token-page"};
-      const next = {id: "replica-next", token: "token-next"};
 
-      let sent;
+      let sent, user;
 
-      const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+      const follow = (actorKey, identityTag) => {
+        user = {actorEntityId: actorKey, actorKey, identityTag};
 
-      const write = (id) => {
-        Batches.open("page");
-        Batches.current().append({
+        DataLayer.followIdentity(user);
+      };
+
+      // Each send is answered and its batch dropped by then, so nothing is left to go out again.
+      const allSent = (expected) =>
+        eventually(async () => {
+          assert.deepStrictEqual(sent, expected);
+          assert.deepStrictEqual(Batches.pending, []);
+          assert.deepStrictEqual(await Durability.queuedBatches(), []);
+        });
+
+      // Another tab stores a batch under the next number, then tells this one, which sends it.
+      const writeElsewhere = async (id) => {
+        const batch = new Batch(null);
+
+        batch.actorKey = "u1";
+        batch.append({
           entity_id: id,
           entity_type: TASK,
           op: "delete",
           stamp: 1,
         });
 
-        return Batches.close();
+        await writeStore((transaction) => {
+          const counter = transaction.objectStore("meta").get("seq");
+
+          counter.onsuccess = () => {
+            batch.seal((counter.result ?? 0) + 1);
+            transaction.objectStore("queue").put(batch.record());
+            putMeta(transaction, {seq: batch.seq});
+          };
+        });
+
+        Tabs.receive({kind: "sealed", record: batch.record()});
+
+        await eventually(() =>
+          assert.include(
+            sent.map(([, , sentId]) => sentId),
+            id,
+          ),
+        );
       };
+
+      beforeEach(async () => {
+        sent = [];
+        user = {actorEntityId: "u1", actorKey: "u1", identityTag: "1.tag-1"};
+
+        Batches.flush.restore();
+
+        sinon.stub(Replica, "requestOwn").callThrough();
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        sinon.stub(Sse, "isStarted").value(true);
+
+        // The server mints a pair for every stream that opens.
+        Sse.reconnect.callsFake(async () => {
+          await waitForEventLoop();
+
+          const count = Sse.reconnect.callCount;
+          const replica = {id: `replica-${count}`, token: `token-${count}`};
+
+          if (DataLayer.takeHandshake({...user, replica})) {
+            DataLayer.streamOpened();
+          }
+        });
+
+        sinon.stub(Writes, "send").callsFake(async ({seq, writes}) => {
+          sent.push([Replica.id, seq, writes[0].entity_id]);
+
+          return {
+            overridden_values: {},
+            replacement_values: {},
+            status: "confirmed",
+          };
+        });
+
+        await DataLayer.boot({readActorKey: () => "u1", replica: page});
+        DataLayer.restore();
+      });
+
+      it("goes out ahead of another tab's later writes once the user is back", async () => {
+        const starting = sinon.spy(FDBDatabase.prototype, "transaction");
+
+        const own = write("own");
+        const saving = starting.lastCall.returnValue;
+
+        follow("u2", "2.tag-2");
+        saving.abort();
+
+        await eventually(() => {
+          assert.isTrue(own.filed);
+          assert.equal(Tabs.name, Durability.groupName("u2"));
+        });
+
+        await settled();
+
+        assert.deepStrictEqual(sent, []);
+
+        follow("u1", "3.tag-3");
+        await allSent([[page.id, 1, "own"]]);
+
+        await writeElsewhere("created");
+        await writeElsewhere("edited");
+
+        await allSent([
+          [page.id, 1, "own"],
+          [page.id, 2, "created"],
+          [page.id, 3, "edited"],
+        ]);
+
+        sinon.assert.notCalled(Replica.requestOwn);
+      });
+
+      // Either way an error event tells of the failure before the abort event does, so the save is
+      // made again before the abort is known.
+      for (const [how, errorName, fail] of [
+        ["is aborted", undefined, (saving) => saving.abort()],
+        [
+          "fails on a request",
+          "ConstraintError",
+          (saving) => {
+            const queue = saving.objectStore("queue");
+
+            queue.add({seq: 1});
+            queue.add({seq: 1});
+          },
+        ],
+      ]) {
+        it(`goes out ahead of newer writes when the user is back before the save ${how}`, async () => {
+          const starting = sinon.spy(FDBDatabase.prototype, "transaction");
+
+          write("own");
+          const saving = starting.lastCall.returnValue;
+
+          follow("u2", "2.tag-2");
+          follow("u1", "3.tag-3");
+          write("second");
+          fail(saving);
+          write("third");
+
+          await allSent([
+            [page.id, 1, "own"],
+            [page.id, 2, "second"],
+            [page.id, 3, "third"],
+          ]);
+
+          await writeElsewhere("created");
+
+          await allSent([
+            [page.id, 1, "own"],
+            [page.id, 2, "second"],
+            [page.id, 3, "third"],
+            [page.id, 4, "created"],
+          ]);
+
+          assert.equal(saving.error?.name, errorName);
+          assert.equal(Durability.mode, "indexeddb");
+          sinon.assert.notCalled(Replica.requestOwn);
+        });
+      }
+    });
+
+    describe("a pair for the tab's writes", () => {
+      const page = {id: "replica-page", token: "token-page"};
+      const next = {id: "replica-next", token: "token-next"};
+
+      let sent;
 
       const replaceSession = () =>
         DataLayer.takeHandshake({
@@ -7586,10 +7842,13 @@ describe("DataLayer", () => {
         write("t1");
         starting.lastCall.returnValue.abort();
 
+        await eventually(() => {
+          assert.isTrue(Replica.awaitingOwn);
+          assert.isNull(Tabs.name);
+        });
+
         await settled();
 
-        assert.isTrue(Replica.awaitingOwn);
-        assert.isNull(Tabs.name);
         assert.equal(Batches.pending.length, 1);
         assert.deepStrictEqual(sent, []);
       });
@@ -7601,11 +7860,12 @@ describe("DataLayer", () => {
         assert.deepStrictEqual(Replica.current(), page);
 
         write("t1");
-        await settled();
 
-        assert.deepStrictEqual(sent, [page.id, next.id]);
-        assert.deepStrictEqual(Batches.pending, []);
-        assert.isTrue(Durability.holdsIdentity());
+        await eventually(() => {
+          assert.deepStrictEqual(sent, [page.id, next.id]);
+          assert.deepStrictEqual(Batches.pending, []);
+          assert.isTrue(Durability.holdsIdentity());
+        });
       });
 
       it("is the new session's once a visitor's session was replaced, with no store", async () => {
@@ -7620,6 +7880,7 @@ describe("DataLayer", () => {
         }
 
         write("t1");
+        await eventually(() => assert.isTrue(Replica.awaitingOwn));
         await settled();
 
         assert.deepStrictEqual(sent, []);

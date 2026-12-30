@@ -34,6 +34,16 @@ defmodule Hologram.Assets.PageDigestRegistry do
   end
 
   @doc """
+  Returns the digest of the given page module, or :error when the registry doesn't know the page.
+  """
+  @spec fetch(module) :: {:ok, String.t()} | :error
+  def fetch(page_module) do
+    impl().ets_table_name()
+    |> plt()
+    |> PLT.get(page_module)
+  end
+
+  @doc """
   Returns the digest of the given page module.
   """
   @spec lookup(module) :: String.t()

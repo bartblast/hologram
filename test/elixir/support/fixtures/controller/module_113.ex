@@ -103,6 +103,11 @@ defmodule Hologram.Test.Fixtures.Controller.Module113 do
     put_redirect(server, "/hologram-test-fixtures-runtime-controller-module1/111/ccc/222")
   end
 
+  defp end_with(server, :redirect_to_relative_path) do
+    "/" <> path = Module4.__route__()
+    put_redirect(server, path)
+  end
+
   defp end_with(server, :redirect_to_unowned_path) do
     put_redirect(server, "/no-such-page")
   end

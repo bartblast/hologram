@@ -53,7 +53,7 @@ describe("MountedPage", () => {
 
     assert.equal(MountedPage.module(), pageModule);
     assert.equal(MountedPage.params(), pageParams);
-    assert.equal(MountedPage.requestedPage(), requestedPage);
+    assert.equal(MountedPage.state().requestedPage, requestedPage);
   });
 
   it("state()", () => {

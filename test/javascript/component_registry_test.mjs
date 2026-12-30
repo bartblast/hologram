@@ -167,15 +167,18 @@ describe("ComponentRegistry", () => {
     });
   });
 
-  describe("clearNextAction()", () => {
-    it("clears next_action from the component struct in the registry", () => {
-      const action = Type.actionStruct({
-        name: Type.atom("my_action"),
-        params: Type.map(),
-        target: Type.bitstring("my_target"),
-      });
+  describe("clearInitResult()", () => {
+    let action, struct;
 
-      const struct = Type.componentStruct({nextAction: action});
+    beforeEach(() => {
+      action = Type.actionStruct({name: Type.atom("my_action")});
+
+      struct = Type.componentStruct({
+        nextAction: action,
+        nextCommand: Type.commandStruct({name: Type.atom("my_command")}),
+        nextPage: Type.alias("MyPage"),
+        state: Type.map([[Type.atom("a"), Type.integer(1)]]),
+      });
 
       const entry = Type.map([
         [Type.atom("module"), Type.alias("MyModule")],
@@ -183,37 +186,21 @@ describe("ComponentRegistry", () => {
       ]);
 
       ComponentRegistry.entries = Type.map([[cid3, entry]]);
+    });
 
-      ComponentRegistry.clearNextAction(cid3);
-
-      const updatedStruct = ComponentRegistry.getComponentStruct(cid3);
+    it("clears the next action, command and page", () => {
+      ComponentRegistry.clearInitResult(cid3);
 
       assert.deepStrictEqual(
-        Erlang_Maps["get/2"](Type.atom("next_action"), updatedStruct),
-        Type.nil(),
+        ComponentRegistry.getComponentStruct(cid3),
+        Type.componentStruct({
+          state: Type.map([[Type.atom("a"), Type.integer(1)]]),
+        }),
       );
     });
 
     it("leaves a struct taken from the registry before with its old fields", () => {
-      const action = Type.actionStruct({
-        name: Type.atom("my_action"),
-        params: Type.map(),
-        target: Type.bitstring("my_target"),
-      });
-
-      const struct = Type.componentStruct({nextAction: action});
-
-      ComponentRegistry.entries = Type.map([
-        [
-          cid3,
-          Type.map([
-            [Type.atom("module"), module3],
-            [Type.atom("struct"), struct],
-          ]),
-        ],
-      ]);
-
-      ComponentRegistry.clearNextAction(cid3);
+      ComponentRegistry.clearInitResult(cid3);
 
       assert.strictEqual(Type.mapGet(struct, Type.atom("next_action")), action);
     });

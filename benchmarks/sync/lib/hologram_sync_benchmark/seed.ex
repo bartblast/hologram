@@ -3,7 +3,7 @@ defmodule HologramSyncBenchmark.Seed do
 
   # Writes a case's rows through Hologram on the server node, so they are stored exactly as an
   # app's writes are. Runs before any client connects, and the driver empties the log afterwards,
-  # so no session ever sees these writes.
+  # except for the read cost and the number delivery cases, which need the numbers the log gives.
 
   alias Hologram.Auth
   alias Hologram.DB
@@ -12,6 +12,7 @@ defmodule HologramSyncBenchmark.Seed do
   alias Hologram.DB.Oplog
   alias Hologram.Sync.Search
   alias HologramSyncBenchmark.Entities.Doc
+  alias HologramSyncBenchmark.Entities.Entry
   alias HologramSyncBenchmark.Entities.Member
   alias HologramSyncBenchmark.Entities.Project
   alias HologramSyncBenchmark.Entities.ProjectMember
@@ -44,6 +45,22 @@ defmodule HologramSyncBenchmark.Seed do
     |> create_all()
 
     :ok
+  end
+
+  @doc """
+  Creates the given number of entries, positioned 0 up, one after another, and returns :ok. Runs on
+  the server node.
+
+  On one process, unlike the other rows, so the entries' positions, their sequence numbers and the
+  order they're stored in all agree. Several at once would store them in the order of their numbers
+  but not of their positions.
+  """
+  @spec entries(pos_integer) :: :ok
+  def entries(count) do
+    0..(count - 1)
+    |> Stream.map(&Entry.new(position: &1, title: "entry #{&1}"))
+    |> Stream.chunk_every(@chunk_size)
+    |> Enum.each(&create_chunk/1)
   end
 
   @doc """

@@ -20,10 +20,6 @@ export default class MountedPage {
     return $.#params;
   }
 
-  static requestedPage() {
-    return $.#requestedPage;
-  }
-
   // The module of the page asked for when this tab shows an error page in its place, else null.
   static requestedPageModule() {
     return $.#requestedPage?.pageModule ?? null;

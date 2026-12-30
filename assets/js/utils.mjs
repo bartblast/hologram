@@ -94,6 +94,18 @@ export default class Utils {
     );
   }
 
+  // The name and the message of a thrown value that isn't a boxed error. JS code can throw anything,
+  // also a value that can't be turned into a string.
+  static jsErrorParts(error) {
+    try {
+      return error instanceof Error
+        ? {name: String(error.name), message: String(error.message)}
+        : {name: "throw", message: String(error)};
+    } catch {
+      return {name: "throw", message: "unprintable JavaScript value"};
+    }
+  }
+
   static ordinal(number) {
     const enOrdinalRules = new Intl.PluralRules("en-US", {type: "ordinal"});
 

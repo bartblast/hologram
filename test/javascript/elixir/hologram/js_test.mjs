@@ -7,6 +7,7 @@ import {
   clauseFunFixture,
   deepTermFixture,
   defineRuntimeGlobals,
+  hideFormProperties,
   registerWebApis,
 } from "../../support/helpers.mjs";
 
@@ -1344,6 +1345,28 @@ describe("Elixir_Hologram_JS", () => {
 
       assert.instanceOf(dispatched, MouseEvent);
       assert.isTrue(dispatched.bubbles);
+    });
+
+    it("dispatches on a form with a field named dispatchEvent", () => {
+      const form = document.createElement("form");
+      form.innerHTML = '<input name="dispatchEvent">';
+      hideFormProperties(form);
+
+      let dispatched = null;
+
+      form.addEventListener("chart:update", (event) => {
+        dispatched = event;
+      });
+
+      dispatchEvent(
+        box(form),
+        Type.atom("CustomEvent"),
+        Type.bitstring("chart:update"),
+        Type.map(),
+        Type.alias("DispatchEventTestModule"),
+      );
+
+      assert.strictEqual(dispatched.target, form);
     });
 
     it("resolves atom target to globalThis (e.g. :document)", () => {

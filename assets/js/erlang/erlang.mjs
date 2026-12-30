@@ -3266,7 +3266,7 @@ const Erlang = {
 
     // The milliseconds between the start_time and the end_time of the BEAM's clock, which is just
     // under 2^63 ns. The client's clock starts at 0. An absolute time is Erlang monotonic time, which
-    // is performance.now() here.
+    // is performance.now() plus ERTS.clockOffset here.
     const endTime = 9_223_372_035_000;
 
     if (!Type.isInteger(time)) {
@@ -3280,9 +3280,11 @@ const Erlang = {
       raiseBadarg("time");
     }
 
-    const deadline = (isAbsolute ? 0 : performance.now()) + Number(timeValue);
+    // The scheduler's deadlines are in performance.now() milliseconds.
+    const deadline =
+      (isAbsolute ? -ERTS.clockOffset : performance.now()) + Number(timeValue);
 
-    if (deadline > endTime) {
+    if (deadline + ERTS.clockOffset > endTime) {
       raiseBadarg("time");
     }
 
@@ -5604,6 +5606,26 @@ const Erlang = {
     return result;
   },
   // End bsr/2
+  // Deps: []
+
+  // TODO: in #2311, make this use up the given number of the calling process's reductions. Until then
+  // it's a placeholder that checks its argument and counts nothing.
+  // Start bump_reductions/1
+  "bump_reductions/1": (reductions) => {
+    // The BEAM takes only small integers.
+    if (
+      !Type.isInteger(reductions) ||
+      reductions < 0 ||
+      reductions >= 2n ** 59n
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "bump_reductions", [
+        reductions,
+      ]);
+    }
+
+    return Type.boolean(true);
+  },
+  // End bump_reductions/1
   // Deps: []
 
   // Start bxor/2
@@ -8438,7 +8460,7 @@ const Erlang = {
     //
     // Fast path: direct multiplication when safely within bounds.
     // Safe path: split whole/fractional parts to avoid large float multiplication.
-    const ms = performance.now();
+    const ms = performance.now() + ERTS.clockOffset;
 
     if (ms < 9_007_199_254) {
       return Type.integer(BigInt(Math.round(ms * 1_000_000)));

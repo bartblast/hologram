@@ -338,6 +338,7 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
       assert erlang_signs(~S|f() -> io.|) == by_name
       assert erlang_signs(~S|f(X) -> {X, io_lib}.|) == by_name
       assert erlang_signs(~S"f() -> {a, [#{io => 1} | b]}.") == by_name
+      assert erlang_signs(~S|f(X) -> X == erl_eval.|) == [option_by_name: :qlc_query]
       assert erlang_signs(~S|f(X) -> X == erl_features.|) == [option_by_name: :unknown_feature]
       assert erlang_signs(~S|f() -> io_lib_pretty.|) == []
     end
@@ -391,6 +392,42 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
 
       assert Map.has_key?(signs, {:fwrite, 2})
       assert Enum.reject(signs, &match?({_function, []}, &1)) == []
+    end
+
+    # The functions Elixir evaluates code with. A new Elixir version can move their call of erl_eval to
+    # another function, which would bring qlc back.
+    test "erl_eval and the modules that evaluate Elixir code with it" do
+      for module <- [:elixir, :elixir_erl, :erl_eval, Exception] do
+        signs =
+          for {function, function_signs} <- module_signs(module),
+              {_kind, :qlc_query} = sign <- function_signs,
+              do: {function, sign}
+
+        assert {module, signs} == {module, []}
+      end
+    end
+
+    # Code that prints errors reaches them, so one that isn't known as safe would bring qlc.
+    test "the modules that format errors, which only compare names with erl_eval" do
+      for module <- [:erl_error, :proc_lib] do
+        signs =
+          for {function, function_signs} <- module_signs(module),
+              {_kind, :qlc_query} = sign <- function_signs,
+              do: {function, sign}
+
+        assert {module, signs} == {module, []}
+      end
+    end
+
+    # Evaluated code reaches it, so if its check of format calls moved to a function that isn't known as
+    # safe, every page that formats text would get the pretty printer.
+    test "erl_lint, which names io and io_lib only to compare them or call them directly" do
+      signs =
+        for {function, function_signs} <- module_signs(:erl_lint),
+            {:option_by_name, :pretty_print} = sign <- function_signs,
+            do: {function, sign}
+
+      assert signs == []
     end
 
     test "erl_features" do

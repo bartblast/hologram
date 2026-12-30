@@ -453,30 +453,36 @@ defmodule HologramFeatureTests.LiveReloadTest do
       |> assert_text(css("#count"), "0")
     end
 
-    # Returning from outside the app loads a new document, which restores the page's snapshot
-    # rather than mounting from mount data. The snapshot it saves on leaving has to carry the
+    # The session runs Chrome with the back/forward cache turned off, so returning from outside the
+    # app loads a new document, which restores Page1's snapshot, count included, rather than
+    # mounting from mount data. The snapshot Page1 saves when it is left for Page2 has to carry the
     # document's digest all the same, or a later rebuild would go unnoticed on the way back.
+    @sessions [[capabilities: capabilities_without_back_forward_cache()]]
     feature "reloads it when it was rebuilt since a document restored it", %{session: session} do
       session =
         session
         |> visit(Page1)
-        |> click(link("Page 2 link"))
-        |> assert_page(Page2)
+        |> click(button("Increment"))
+        |> assert_text(css("#count"), "1")
+        |> mark_document()
         |> visit("/external")
         |> assert_text("External Page")
         |> go_back()
-        |> assert_page(Page2)
-        |> click(link("Page 1 link"))
         |> assert_page(Page1)
+        |> wait_for_unmarked_document()
+        |> assert_text(css("#count"), "1")
+        |> click(link("Page 2 link"))
+        |> assert_page(Page2)
 
       instance_id = current_instance_id(session)
 
-      give_page_another_digest(Page2)
+      give_page_another_digest(Page1)
 
       session
       |> go_back()
       |> wait_for_new_document(instance_id)
-      |> assert_page(Page2)
+      |> assert_page(Page1)
+      |> assert_text(css("#count"), "0")
     end
 
     feature "restores its state when its snapshot fits the code", %{session: session} do

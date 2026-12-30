@@ -1716,6 +1716,27 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("(*ACCEPT)?", []) ==
                {:ok, quantifier(0, 1, "greedy", {:non_capturing_group, {:verb, "accept", nil}})}
     end
+
+    test "a name of 255 code units" do
+      name = String.duplicate("a", 255)
+
+      assert parse("(*MARK:#{name})", []) == {:ok, {:verb, "mark", name}}
+    end
+
+    test "a name longer than 255 code units" do
+      name = String.duplicate("a", 256)
+
+      for verb <- ["", "MARK", "ACCEPT", "COMMIT", "F", "FAIL", "PRUNE", "SKIP", "THEN"] do
+        assert parse("(*#{verb}:#{name})", []) == :error
+      end
+    end
+
+    test "a name longer than 255 code units with unicode" do
+      assert parse("(*MARK:#{String.duplicate("é", 127)}a)", [:unicode]) ==
+               {:ok, {:verb, "mark", String.duplicate("é", 127) <> "a"}}
+
+      assert parse("(*MARK:#{String.duplicate("é", 128)})", [:unicode]) == :error
+    end
   end
 
   describe "input" do

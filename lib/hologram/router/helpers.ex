@@ -1,6 +1,7 @@
 defmodule Hologram.Router.Helpers do
   alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
   alias Hologram.Reflection
+  alias Hologram.Router.PathSegment
 
   @doc """
   Retrieves the asset path, including the digest, for the specified static file within the static directory.
@@ -55,9 +56,12 @@ defmodule Hologram.Router.Helpers do
   by name. A query param that isn't given, is nil or "", or equals its default is left out, so the
   page takes its default.
 
+  A route param of "." or ".." is written with a "~" in front, because browsers drop such path
+  segments, and the page gets the value itself.
+
   Raises if the page module is an error page, which has no route, if a route param or a query param
   without a default isn't given or is nil or "", if a param isn't declared by the page, or if a
-  given value isn't an atom, float, integer or string, which the client can't send.
+  given value isn't an atom, float, integer or string.
   """
   @spec page_path(module, keyword | map) :: String.t()
 
@@ -112,7 +116,7 @@ defmodule Hologram.Router.Helpers do
     collect_route_param_names(segments)
   end
 
-  # The values the client's page fetch leaves out or sends empty, which the server takes as missing.
+  # The values whose text is empty, which the server takes as missing.
   defp blank?(value), do: value == nil or value == ""
 
   defp build_query_string([]), do: ""
@@ -160,8 +164,8 @@ defmodule Hologram.Router.Helpers do
           ~s/page "#{Reflection.module_name(page_module)}" doesn't expect "#{key}" param/
   end
 
-  # Mirrors the value type check in Client.buildPageQueryString, so a link fails when it's built
-  # rather than when it's clicked.
+  # So that a link with such a value fails when it's built, rather than having whatever text
+  # to_string/1 makes of the value in its URL.
   defp ensure_param_value_type!(value) do
     if not (is_atom(value) or is_float(value) or is_integer(value) or is_binary(value)) do
       raise ArgumentError,
@@ -248,7 +252,7 @@ defmodule Hologram.Router.Helpers do
     ensure_param_value_type!(value)
 
     param_segment = ":#{key}"
-    encoded_value = encode_param_value(value)
+    encoded_value = PathSegment.encode(value)
 
     path
     |> :binary.split("/", [:global])

@@ -6855,6 +6855,52 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "bump_reductions/1" do
+    test "zero" do
+      assert :erlang.bump_reductions(0) == true
+    end
+
+    test "positive integer" do
+      assert :erlang.bump_reductions(134_217_727) == true
+    end
+
+    test "largest allowed integer" do
+      assert :erlang.bump_reductions(Integer.pow(2, 59) - 1) == true
+    end
+
+    test "integer that is too large" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :bump_reductions, [Integer.pow(2, 59)]}
+    end
+
+    test "negative integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :bump_reductions, [-1]}
+    end
+
+    test "not integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:erlang, :bump_reductions, [1.0]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.bump_reductions(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :bump_reductions, [:abc], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
   describe "bxor/2" do
     test "valid arguments" do
       # 5 = 0b00000101, 3 = 0b00000011, 6 = 0b00000110

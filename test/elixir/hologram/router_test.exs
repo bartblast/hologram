@@ -8,6 +8,7 @@ defmodule Hologram.RouterTest do
 
   alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
   alias Hologram.Commons.ETS
+  alias Hologram.Controller
   alias Hologram.DB.Instance
   alias Hologram.DB.Instance.Store
   alias Hologram.LiveReload
@@ -53,6 +54,18 @@ defmodule Hologram.RouterTest do
 
     @impl Page
     def template, do: ~HOLO"Page1, file_name = {@file_name}"
+  end
+
+  # Its route is matched before the one of Page1 for the same path.
+  defmodule Page2 do
+    use Hologram.Page
+
+    route "/router-test-static"
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def template, do: ~HOLO"Page2"
   end
 
   @page_modules Reflection.list_pages()
@@ -104,6 +117,31 @@ defmodule Hologram.RouterTest do
     start_supervised!(Handshake)
 
     :ok
+  end
+
+  defp assert_passed_on(conn) do
+    assert conn.halted == false
+    assert conn.resp_body == nil
+    assert conn.state == :unset
+    assert conn.status == nil
+  end
+
+  # The body of a page request, as Plug.Parsers leaves it when it has parsed it upstream.
+  defp page_request_json do
+    [
+      2,
+      %{
+        "t" => "m",
+        "d" => [
+          ["aclient_claimed_sub_keys", %{"t" => "l", "d" => []}],
+          ["ainstance_id", "b074657374696e7374616e6365"],
+          [
+            "b0#{Base.encode16("instance_token", case: :lower)}",
+            "b0#{Base.encode16(InstanceToken.issue("testinstance"), case: :lower)}"
+          ]
+        ]
+      }
+    ]
   end
 
   describe "bundles" do
@@ -406,58 +444,48 @@ defmodule Hologram.RouterTest do
     end
   end
 
+  # Where the client of an earlier release asks for a page.
   describe "/hologram/page" do
-    test "routes POST page data request" do
-      ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, :dummy_module_1_digest)
-
-      # Simulate that JSON has already been parsed upstream by Plug.Parsers
-      parsed_json = [
-        2,
-        %{
-          "t" => "m",
-          "d" => [
-            ["aclient_claimed_sub_keys", %{"t" => "l", "d" => []}],
-            ["ainstance_id", "b074657374696e7374616e6365"],
-            [
-              "b0#{Base.encode16("instance_token", case: :lower)}",
-              "b0#{Base.encode16(InstanceToken.issue("testinstance"), case: :lower)}"
-            ]
-          ]
-        }
-      ]
-
-      # An atom param is cast to an atom that already exists, one the app's own code holds.
-      param_atom = :xyz
-
-      conn =
-        :post
-        |> Plug.Test.conn(
-          "/hologram/page/Hologram.Test.Fixtures.Router.Module1?a=123&b=#{param_atom}",
-          ""
-        )
-        |> Plug.Conn.put_req_header("content-type", "application/json")
-        |> Plug.Test.init_test_session(%{})
-        |> Map.put(:body_params, %{"_json" => parsed_json})
-        |> call([])
-
-      response = Jason.decode!(conn.resp_body)
-
-      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == ["true"]
-      assert response["type"] == "page"
-      # The page renders its params, so the tree carrying the render shows them cast.
-      assert Jason.encode!(response["tree"]) =~ "a = 123, b = #{inspect(param_atom)}"
+    # Asks with a valid page request, so that only the address can refuse it.
+    defp request_page_by_module(module_str, query_string \\ "") do
+      :post
+      |> Plug.Test.conn("/hologram/page/#{module_str}?#{query_string}", "")
+      |> Plug.Test.init_test_session(%{})
+      |> Map.put(:body_params, %{"_json" => page_request_json()})
+      |> call([])
     end
 
-    test "answers a request for an error page with a bare 404" do
-      conn =
-        :post
-        |> Plug.Test.conn("/hologram/page/Hologram.RouterTest.ErrorPage1?status=404", "")
-        |> Plug.Test.init_test_session(%{})
-        |> call([])
-
-      assert conn.halted == true
+    defp assert_refused(conn, status) do
+      assert conn.halted
       assert conn.resp_body == ""
-      assert conn.status == 404
+      assert conn.status == status
+      assert Plug.Conn.get_resp_header(conn, "cache-control") == ["no-store"]
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
+    end
+
+    test "refuses a request for a page, which isn't run" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, :dummy_module_1_digest)
+
+      count =
+        count_calls({Controller, :handle_subsequent_page_request, 2}, fn ->
+          "Hologram.Test.Fixtures.Router.Module1"
+          |> request_page_by_module("a=123&b=xyz")
+          |> assert_refused(409)
+        end)
+
+      assert count == 0
+    end
+
+    test "refuses a request for an unknown module" do
+      "Hologram.RouterTest.UnknownPage#{System.unique_integer([:positive])}"
+      |> request_page_by_module()
+      |> assert_refused(409)
+    end
+
+    test "refuses a request for an error page" do
+      "Hologram.RouterTest.ErrorPage1"
+      |> request_page_by_module("status=404")
+      |> assert_refused(409)
     end
   end
 
@@ -693,24 +721,97 @@ defmodule Hologram.RouterTest do
     end
   end
 
-  describe "data model wait" do
-    defp page_request_json do
-      [
-        2,
-        %{
-          "t" => "m",
-          "d" => [
-            ["aclient_claimed_sub_keys", %{"t" => "l", "d" => []}],
-            ["ainstance_id", "b074657374696e7374616e6365"],
-            [
-              "b0#{Base.encode16("instance_token", case: :lower)}",
-              "b0#{Base.encode16(InstanceToken.issue("testinstance"), case: :lower)}"
-            ]
-          ]
-        }
-      ]
+  describe "client's page request" do
+    defp request_page_as_client(path) do
+      :post
+      |> Plug.Test.conn(path, "")
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> Plug.Conn.put_req_header("hologram-page-request", "true")
+      |> Plug.Test.init_test_session(%{})
+      |> Map.put(:body_params, %{"_json" => page_request_json()})
+      |> call([])
     end
 
+    test "is answered with the page's data at the page's address" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, :dummy_module_1_digest)
+
+      # An atom param is cast to an atom that already exists, one the app's own code holds.
+      param_atom = :xyz
+
+      conn =
+        request_page_as_client("/hologram-test-fixtures-router-module1/123/#{param_atom}")
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == ["true"]
+      assert response["type"] == "page"
+      # The page renders its params, so the tree carrying the render shows them cast.
+      assert Jason.encode!(response["tree"]) =~ "a = 123, b = #{inspect(param_atom)}"
+    end
+
+    test "is answered with the page the router gives the address to when another page's route matches it too" do
+      for page_module <- [Page1, Page2] do
+        ETS.put(PageDigestRegistryStub.ets_table_name(), page_module, :dummy_page_digest)
+        ETS.put(ChunkRegistryStub.ets_table_name(), {:page, page_module}, [])
+      end
+
+      search_tree =
+        %SearchTree.Node{}
+        |> SearchTree.add_route("/:file_name", Page1)
+        |> SearchTree.add_route("/router-test-static", Page2)
+
+      :persistent_term.put(PageModuleResolverStub.persistent_term_key(), {search_tree, %{}})
+
+      static_conn = request_page_as_client("/router-test-static")
+
+      assert Plug.Conn.get_resp_header(static_conn, "hologram-page-data") == ["true"]
+      assert static_conn.resp_body =~ "Page2"
+      refute static_conn.resp_body =~ "Page1"
+
+      param_conn = request_page_as_client("/other")
+
+      assert Plug.Conn.get_resp_header(param_conn, "hologram-page-data") == ["true"]
+      assert param_conn.resp_body =~ "Page1"
+      refute param_conn.resp_body =~ "Page2"
+    end
+
+    test "is refused at an address no page owns rather than left to the app's own routes" do
+      "/my-unmatched-request-path"
+      |> request_page_as_client()
+      |> assert_refused(404)
+    end
+
+    test "is told from a POST without the header, which gets the page as a document" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, :dummy_module_1_digest)
+
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram-test-fixtures-router-module1/123/xyz", "")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.status == 200
+      assert conn.resp_body =~ "hologram/runtime"
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
+    end
+
+    test "is told from a GET with the header, which gets the page as a document" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, :dummy_module_1_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-router-module1/123/xyz")
+        |> Plug.Conn.put_req_header("hologram-page-request", "true")
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.status == 200
+      assert conn.resp_body =~ "hologram/runtime"
+      assert Plug.Conn.get_resp_header(conn, "hologram-page-data") == []
+    end
+  end
+
+  describe "data model wait" do
     setup do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, :dummy_module_1_digest)
 
@@ -738,10 +839,8 @@ defmodule Hologram.RouterTest do
       count =
         count_calls({LiveReload, :await_model, 0}, fn ->
           :post
-          |> Plug.Test.conn(
-            "/hologram/page/Hologram.Test.Fixtures.Router.Module1?a=123&b=xyz",
-            ""
-          )
+          |> Plug.Test.conn("/hologram-test-fixtures-router-module1/123/xyz", "")
+          |> Plug.Conn.put_req_header("hologram-page-request", "true")
           |> Plug.Test.init_test_session(%{})
           |> Map.put(:body_params, %{"_json" => page_request_json()})
           |> call([])
@@ -837,7 +936,8 @@ defmodule Hologram.RouterTest do
     test "answers a subsequent page request with the notice document in dev" do
       conn =
         :post
-        |> Plug.Test.conn("/hologram/page/Hologram.Test.Fixtures.Router.Module1?a=123&b=xyz", "")
+        |> Plug.Test.conn("/hologram-test-fixtures-router-module1/123/xyz", "")
+        |> Plug.Conn.put_req_header("hologram-page-request", "true")
         |> Plug.Test.init_test_session(%{})
         |> Map.put(:body_params, %{"_json" => page_request_json()})
         |> call([])
@@ -899,7 +999,8 @@ defmodule Hologram.RouterTest do
 
       conn =
         :post
-        |> Plug.Test.conn("/hologram/page/Hologram.Test.Fixtures.Router.Module1?a=123&b=xyz", "")
+        |> Plug.Test.conn("/hologram-test-fixtures-router-module1/123/xyz", "")
+        |> Plug.Conn.put_req_header("hologram-page-request", "true")
         |> Plug.Test.init_test_session(%{})
         |> Map.put(:body_params, %{"_json" => page_request_json()})
         |> call([])
@@ -1042,14 +1143,101 @@ defmodule Hologram.RouterTest do
     end
   end
 
-  describe "root static files" do
-    defp assert_passed_on(conn) do
-      assert conn.halted == false
-      assert conn.resp_body == nil
-      assert conn.state == :unset
-      assert conn.status == nil
+  describe "replaced bundles" do
+    setup do
+      System.put_env("HOLOGRAM_ENV", "dev")
+
+      AssetPathRegistry.register("hologram/data-model.js", "/hologram/data-model-22222222.js")
+      AssetPathRegistry.register("hologram/runtime.js", "/hologram/runtime-22222222.js")
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module1, "22222222")
+
+      :ok
     end
 
+    defp assert_reload_script(conn) do
+      assert conn.halted
+      assert conn.status == 200
+
+      assert conn.resp_body ==
+               ~s|if (document.readyState !== "complete") location.reload();|
+
+      assert Plug.Conn.get_resp_header(conn, "cache-control") == ["no-store"]
+      assert ["text/javascript" <> _charset] = Plug.Conn.get_resp_header(conn, "content-type")
+    end
+
+    defp request_bundle(file_name, method \\ :get) do
+      method
+      |> Plug.Test.conn("/hologram/#{file_name}")
+      |> call([])
+    end
+
+    test "answers a request for a chunk with the reload script" do
+      assert_reload_script(request_bundle("chunk-33333333.js"))
+    end
+
+    test "answers a request for a data model with the reload script" do
+      assert_reload_script(request_bundle("data-model-33333333.js"))
+    end
+
+    test "answers a request for a page with the reload script" do
+      file_name = "page-Hologram.Test.Fixtures.Router.Module1-33333333.js"
+
+      assert_reload_script(request_bundle(file_name))
+    end
+
+    test "answers a request for a runtime with the reload script" do
+      assert_reload_script(request_bundle("runtime-33333333.js"))
+    end
+
+    # The registry learns of the new runtime only after the old one is deleted.
+    test "answers a request for a runtime the registry lets go of during the wait" do
+      task = Task.async(fn -> request_bundle("runtime-22222222.js") end)
+
+      refute Task.yield(task, 100)
+      AssetPathRegistry.register("hologram/runtime.js", "/hologram/runtime-33333333.js")
+
+      task
+      |> Task.await()
+      |> assert_reload_script()
+    end
+
+    test "doesn't wait on the data model" do
+      count =
+        count_calls({LiveReload, :await_model, 0}, fn -> request_bundle("runtime-33333333.js") end)
+
+      assert count == 0
+    end
+
+    # The only one of the kinds tested here, since it waits for the registry to let go of the file. The
+    # others are in the tests of LiveReload.replaced_bundle?/2.
+    test "passes a request for a page the registry names on" do
+      file_name = "page-Hologram.Test.Fixtures.Router.Module1-22222222.js"
+
+      assert_passed_on(request_bundle(file_name))
+    end
+
+    test "passes a request for a page of an unknown module on" do
+      module_name = "Unknown#{System.unique_integer([:positive])}"
+
+      assert_passed_on(request_bundle("page-#{module_name}-33333333.js"))
+    end
+
+    test "passes a request for a source map on" do
+      assert_passed_on(request_bundle("runtime-33333333.js.map"))
+    end
+
+    test "passes a request that is no GET on" do
+      assert_passed_on(request_bundle("runtime-33333333.js", :post))
+    end
+
+    test "passes a request on outside dev" do
+      System.put_env("HOLOGRAM_ENV", "test")
+
+      assert_passed_on(request_bundle("runtime-33333333.js"))
+    end
+  end
+
+  describe "root static files" do
     defp write_static_file(relative_path, content) do
       AssetPathRegistryStub.static_dir()
       |> Path.join(relative_path)

@@ -21,12 +21,7 @@ defmodule HologramFeatureTests.ErrorPages.NavigationTest do
   @overlay css("#hologram-server-error-overlay")
   @overlay_dismiss_button css("#hologram-server-error-overlay button[aria-label='Dismiss']")
 
-  @page_fetches_script """
-  return performance
-    .getEntriesByType("resource")
-    .filter((entry) => new URL(entry.name).pathname.startsWith("/hologram/page/"))
-    .length;
-  """
+  @page_fetches_script "return globalThis.__pageFetches.answered;"
 
   describe "link component" do
     feature "shows the error page for a status set in middleware", %{session: session} do
@@ -53,6 +48,7 @@ defmodule HologramFeatureTests.ErrorPages.NavigationTest do
     feature "shows the error page that was prefetched", %{session: session} do
       session
       |> visit(Page1)
+      |> count_page_fetches()
       |> hover(link("Forbidden link"))
       |> button_down(:left)
       |> await_script_result(@page_fetches_script, 1)
@@ -166,6 +162,7 @@ defmodule HologramFeatureTests.ErrorPages.NavigationTest do
     } do
       session
       |> visit(Page1)
+      |> count_page_fetches()
       |> click(link("Raising in middleware link"))
       |> assert_error_page(ErrorPage3, Page8)
       |> assert_text("Error Pages / Error Page 3")
@@ -179,6 +176,7 @@ defmodule HologramFeatureTests.ErrorPages.NavigationTest do
     feature "shows the error page and the overlay for one raised in init/3", %{session: session} do
       session
       |> visit(Page1)
+      |> count_page_fetches()
       |> click(link("Raising in init link"))
       |> assert_error_page(ErrorPage3, Page9)
       |> assert_text("Error Pages / Error Page 3")
@@ -192,6 +190,7 @@ defmodule HologramFeatureTests.ErrorPages.NavigationTest do
     feature "shows the error page and the overlay for one raised in template", %{session: session} do
       session
       |> visit(Page1)
+      |> count_page_fetches()
       |> click(link("Raising in template link"))
       |> assert_error_page(ErrorPage3, Page10)
       |> assert_text("Error Pages / Error Page 3")
