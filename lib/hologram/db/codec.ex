@@ -66,6 +66,9 @@ defmodule Hologram.DB.Codec do
   @first_storable_datetime DateTime.to_unix(~U[-4713-11-24 00:00:00.000000Z], :microsecond)
   @last_storable_datetime DateTime.to_unix(~U[9999-12-31 23:59:59.999999Z], :microsecond)
 
+  # The first power of two past every float.
+  @float_ceiling Integer.pow(2, 1024)
+
   # The largest integer a JavaScript number holds exactly.
   @max_safe_integer 9_007_199_254_740_991
 
@@ -108,13 +111,17 @@ defmodule Hologram.DB.Codec do
 
   def decode_json(value, :float) when is_float(value), do: {:ok, value}
 
-  def decode_json(value, :float) when is_integer(value) do
-    {:ok, value * 1.0}
+  # Read from its digits rather than with value * 1.0, which before Erlang/OTP 29.1 rounds an integer
+  # of 2^64 or more once per 64-bit digit and can give the neighbouring float. The digits are rounded
+  # once, as the database and a browser round them. An integer past every float is answered before
+  # it's spelled, since spelling a huge one is slow.
+  def decode_json(value, :float) when is_integer(value) and abs(value) < @float_ceiling do
+    {:ok, String.to_float("#{value}.0")}
   rescue
-    # An Elixir integer has arbitrary precision and a float is 64 bits, so promoting one past the
-    # float range RAISES rather than saturating. Answered as a value this type cannot hold, which
-    # is what it is - the alternative is the exception escaping a caller that handles only :error.
-    ArithmeticError -> :error
+    # An integer just below the ceiling can still round past the largest float, which RAISES rather
+    # than saturating. Answered as a value this type cannot hold, which is what it is - the
+    # alternative is the exception escaping a caller that handles only :error.
+    ArgumentError -> :error
   end
 
   def decode_json(value, :id) when is_binary(value), do: {:ok, value}

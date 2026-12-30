@@ -455,6 +455,19 @@ export function buildCantWaitErrorMsg(waiter, reason) {
   );
 }
 
+// Keep this message in sync with Interpreter.raiseCantWaitHereError().
+export function buildCantWaitHereErrorMsg(action, place = null) {
+  const problem =
+    place === null
+      ? "here, because it was called from code that can't wait"
+      : `in ${place}, because code there can't wait`;
+
+  return (
+    `can't ${action} ${problem}. Do it in an action instead, outside any callback passed to ` +
+    "JavaScript or to a function that can't wait, like DB.transaction/2."
+  );
+}
+
 // Keep this message in sync with build_case_clause_error_msg in Hologram.Commons.TestUtils.
 export function buildCaseClauseErrorMsg(arg) {
   return "no case clause matching:\n\n    " + Interpreter.inspect(arg) + "\n";
@@ -784,6 +797,23 @@ let freshAtomCount = 0;
 // atom used before, whichever files ran first. Names with different prefixes sort by prefix.
 export function freshAtomName(prefix = "fresh_atom") {
   return `${prefix}_${++freshAtomCount}`;
+}
+
+// Hides the form's own properties behind its fields, as browsers do and jsdom doesn't: each field's
+// name and id becomes a property of the form that holds the field. Fields added later need another
+// call.
+export function hideFormProperties(form) {
+  // Read from the form's prototype, since a field can already hide form.elements.
+  const fields = Reflect.get(Object.getPrototypeOf(form), "elements", form);
+
+  for (const field of fields) {
+    for (const name of [field.id, field.getAttribute("name")]) {
+      if (name) {
+        // A Proxy can't return another value for a property that isn't configurable.
+        Object.defineProperty(form, name, {configurable: true, value: field});
+      }
+    }
+  }
 }
 
 export function initComponentRegistryEntry(cid, module) {

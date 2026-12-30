@@ -81,6 +81,9 @@ export default class HologramBoxedError extends Error {
       // Whether the parts that aren't worked out yet take their raw form.
       isRaw: $.#isDeriving,
 
+      // The most entries the boxed stacktrace has (see maxTraceDepth).
+      maxTraceDepth: CallStack.maxTraceDepth(),
+
       // The parts worked out so far, by name.
       parts: {},
 
@@ -161,6 +164,17 @@ export default class HologramBoxedError extends Error {
 
   get blamedStruct() {
     return this.#part("blamedStruct");
+  }
+
+  // The most entries the error's boxed stacktrace has. The BEAM cuts the trace when the error is
+  // raised, so a later change of the backtrace_depth flag doesn't matter. An error that takes over
+  // the stacktrace of another one has to take this over too.
+  get maxTraceDepth() {
+    return this.#derivation().maxTraceDepth;
+  }
+
+  set maxTraceDepth(maxTraceDepth) {
+    this.#derivation().maxTraceDepth = maxTraceDepth;
   }
 
   get message() {

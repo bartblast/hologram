@@ -1,8 +1,15 @@
 "use strict";
 
-import {assert, sinon} from "./support/helpers.mjs";
+import {
+  assert,
+  hideFormProperties,
+  registerWebApis,
+  sinon,
+} from "./support/helpers.mjs";
 
 import EventListeners from "../../assets/js/event_listeners.mjs";
+
+registerWebApis();
 
 describe("EventListeners", () => {
   describe("domEvent()", () => {
@@ -48,6 +55,26 @@ describe("EventListeners", () => {
         sinon.match.func,
         false,
       );
+    });
+
+    it("listens on a form whose fields hide its methods", () => {
+      const form = document.createElement("form");
+
+      form.innerHTML =
+        '<input name="addEventListener"><input name="removeEventListener">';
+
+      hideFormProperties(form);
+
+      const dispatcher = sinon.spy();
+      const detach = EventListeners.domEvent(form, "click").attach(dispatcher);
+
+      form.click();
+      sinon.assert.calledOnce(dispatcher);
+
+      detach();
+
+      form.click();
+      sinon.assert.calledOnce(dispatcher);
     });
 
     it("keys a bubble-phase listener distinctly from a capture-phase one", () => {
@@ -232,6 +259,45 @@ describe("EventListeners", () => {
         onScroll,
         {passive: true},
       );
+    });
+
+    it("watches a form whose fields hide its properties", () => {
+      const form = document.createElement("form");
+
+      form.innerHTML = [
+        "addEventListener",
+        "children",
+        "clientHeight",
+        "clientWidth",
+        "getElementsByTagName",
+        "removeEventListener",
+        "scrollHeight",
+        "scrollLeft",
+        "scrollTop",
+        "scrollWidth",
+      ]
+        .map((name) => `<input name="${name}">`)
+        .join("");
+
+      form.computedStyle = {};
+      hideFormProperties(form);
+
+      for (const edge of ["bottom", "right"]) {
+        const dispatcher = sinon.spy();
+        const detach = EventListeners.scrollEdge(form, edge).attach(dispatcher);
+
+        flushFrames();
+        sinon.assert.calledOnceWithExactly(dispatcher, {target: form});
+
+        form.dispatchEvent(new window.Event("scroll"));
+        assert.equal(rafCallbacks.size, 1);
+        flushFrames();
+
+        detach();
+
+        form.dispatchEvent(new window.Event("scroll"));
+        assert.equal(rafCallbacks.size, 0);
+      }
     });
 
     it("keys each edge distinctly", () => {

@@ -116,6 +116,15 @@ defmodule Hologram.DB.Instance.Store do
   def ended?(instance_id), do: :ets.member(@table, {:ended, instance_id})
 
   @doc """
+  Returns whether the lease of the instance with the given id is ending (see `put_ending/1`) or has
+  ended.
+  """
+  @spec ending?(String.t()) :: boolean
+  def ending?(instance_id) do
+    :ets.member(@table, {:ending, instance_id}) or ended?(instance_id)
+  end
+
+  @doc """
   Returns what `put_final_seq/2` put last for the instance with the given id, or nil when it put
   nothing.
   """
@@ -163,6 +172,17 @@ defmodule Hologram.DB.Instance.Store do
   @spec put_bound(pid, pid, Instance.t() | nil) :: :ok
   def put_bound(pid, group_leader, instance) do
     :ets.insert(@table, {{:bound, pid}, group_leader, instance && instance.id})
+
+    :ok
+  end
+
+  @doc """
+  Records that the lease of the given instance is ending, so a stream that is still opening on it ends
+  (see `Hologram.Realtime.SSE.stream/2`). Everything else uses the instance until `end_lease/1`.
+  """
+  @spec put_ending(Instance.t()) :: :ok
+  def put_ending(%Instance{id: id}) do
+    :ets.insert(@table, {{:ending, id}})
 
     :ok
   end

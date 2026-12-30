@@ -65,6 +65,25 @@ defmodule Hologram.LiveReloadTest do
     assert_receive {:reload, :all}, @asset_debounce_delay + 500
   end
 
+  # Has the started live reload process run a pass that builds the given bundles in one batch, and
+  # waits for the tabs to be told. The function runs in the pass before the batch.
+  defp build_bundles(pid, built, before_batch \\ fn -> :ok end, reloaded \\ :all) do
+    expect(LiveReloadMock, :reload, fn _file_path, _endpoint, opts ->
+      before_batch.()
+      Keyword.fetch!(opts, :bundles_built).(built)
+      :ok
+    end)
+
+    send(pid, {:debounced_reload, @file_path})
+
+    assert_receive {:reload, ^reloaded}
+    assert_receive :compiled
+  end
+
+  # Has the started live reload process run a pass that rebuilds the given pages alone in one batch,
+  # and waits for the tabs to be told.
+  defp build_pages(pid, pages), do: build_bundles(pid, pages, fn -> :ok end, pages)
+
   defp create_dir(project_dir, name) do
     project_dir
     |> Path.join(name)
@@ -99,17 +118,33 @@ defmodule Hologram.LiveReloadTest do
     end)
   end
 
-  # Writes the source with a modification time the given number of seconds from now. Mix recompiles a
-  # source newer than its BEAM file and compares whole seconds, so an edit is dated ahead.
-  defp write_source(file_path, content, seconds_from_now) do
-    File.write!(file_path, content)
-    File.touch!(file_path, System.os_time(:second) + seconds_from_now)
+  # Notes the tab's document as one rendered now.
+  defp render_document(instance_id) do
+    LiveReload.document_rendered(instance_id, LiveReload.asset_versions())
+  end
+
+  # Notes the tab's page as one rendered now by an in-app navigation, which keeps the tab's document.
+  defp render_later_page(instance_id, page_module) do
+    LiveReload.page_rendered(instance_id, page_module, LiveReload.asset_versions())
+  end
+
+  # Notes the tab's page and its document as ones rendered now.
+  defp render_first_page(instance_id, page_module) do
+    render_later_page(instance_id, page_module)
+    render_document(instance_id)
   end
 
   defp static_dir_and_watched_dirs(project_dir) do
     File.cd!(project_dir, fn ->
       {LiveReload.watched_static_dir(), LiveReload.watcher_opts({:unix, :linux})[:dirs]}
     end)
+  end
+
+  # Writes the source with a modification time the given number of seconds from now. Mix recompiles a
+  # source newer than its BEAM file and compares whole seconds, so an edit is dated ahead.
+  defp write_source(file_path, content, seconds_from_now) do
+    File.write!(file_path, content)
+    File.touch!(file_path, System.os_time(:second) + seconds_from_now)
   end
 
   setup do
@@ -656,7 +691,7 @@ defmodule Hologram.LiveReloadTest do
     test "lists the page each tab with an SSE connection shows" do
       :ok = SubscriptionRegistry.register_connection("instance-1", self())
 
-      LiveReload.page_rendered("instance-1", Module1)
+      LiveReload.page_rendered("instance-1", Module1, nil)
 
       assert LiveReload.open_pages() == %{"instance-1" => Module1}
     end
@@ -664,14 +699,14 @@ defmodule Hologram.LiveReloadTest do
     test "a tab's later render replaces the page it showed" do
       :ok = SubscriptionRegistry.register_connection("instance-1", self())
 
-      LiveReload.page_rendered("instance-1", Module1)
-      LiveReload.page_rendered("instance-1", Module2)
+      LiveReload.page_rendered("instance-1", Module1, nil)
+      LiveReload.page_rendered("instance-1", Module2, nil)
 
       assert LiveReload.open_pages() == %{"instance-1" => Module2}
     end
 
     test "keeps a tab whose SSE connection has not attached yet" do
-      LiveReload.page_rendered("instance-1", Module1)
+      LiveReload.page_rendered("instance-1", Module1, nil)
 
       assert LiveReload.open_pages() == %{"instance-1" => Module1}
       assert {Module1, missing_since} = :sys.get_state(LiveReload).open_pages["instance-1"]
@@ -679,7 +714,7 @@ defmodule Hologram.LiveReloadTest do
     end
 
     test "forgets a tab seen without an SSE connection for longer than the grace period" do
-      LiveReload.page_rendered("instance-1", Module1)
+      LiveReload.page_rendered("instance-1", Module1, nil)
 
       long_ago = System.monotonic_time(:millisecond) - 60_000
 
@@ -691,11 +726,9 @@ defmodule Hologram.LiveReloadTest do
       assert :sys.get_state(LiveReload).open_pages == %{}
     end
 
-    test "forgets the document of a tab it forgets" do
-      LiveReload.page_rendered("instance-1", Module1)
-      LiveReload.document_rendered("instance-1")
-      LiveReload.page_rendered("instance-2", Module2)
-      LiveReload.document_rendered("instance-2")
+    test "forgets the document and the page version of a tab it forgets" do
+      render_first_page("instance-1", Module1)
+      render_first_page("instance-2", Module2)
 
       long_ago = System.monotonic_time(:millisecond) - 60_000
 
@@ -705,7 +738,10 @@ defmodule Hologram.LiveReloadTest do
 
       LiveReload.open_pages()
 
-      assert :sys.get_state(LiveReload).document_versions == %{"instance-2" => {1, 0}}
+      state = :sys.get_state(LiveReload)
+
+      assert state.document_versions == %{"instance-2" => {1, 0}}
+      assert state.open_page_versions == %{"instance-2" => %{Module2 => 0}}
     end
 
     test "keeps the document of a tab first seen through its stream" do
@@ -731,14 +767,45 @@ defmodule Hologram.LiveReloadTest do
       assert new_state.document_versions == %{}
     end
 
+    test "keeps a tab whose stream attached since it was seen without an SSE connection" do
+      LiveReload.page_rendered("instance-1", Module1, nil)
+
+      long_ago = System.monotonic_time(:millisecond) - 60_000
+
+      :sys.replace_state(LiveReload, fn state ->
+        %{state | open_pages: %{"instance-1" => {Module1, long_ago}}}
+      end)
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert LiveReload.open_pages() == %{"instance-1" => Module1}
+    end
+
     test "a tab seen with its SSE connection again is no longer missing" do
-      LiveReload.page_rendered("instance-1", Module1)
+      LiveReload.page_rendered("instance-1", Module1, nil)
       LiveReload.open_pages()
 
       :ok = SubscriptionRegistry.register_connection("instance-1", self())
 
       assert LiveReload.open_pages() == %{"instance-1" => Module1}
       assert :sys.get_state(LiveReload).open_pages == %{"instance-1" => {Module1, nil}}
+    end
+  end
+
+  describe "asset_versions/0" do
+    test "returns the CSS version, the reload version and the page version" do
+      wait_for_process_cleanup(LiveReload)
+      pid = start_supervised!({LiveReload, watch?: false})
+
+      :sys.replace_state(pid, &%{&1 | css_version: 3, page_version: 4, reload_version: 2})
+
+      assert LiveReload.asset_versions() == {3, 2, 4}
+    end
+
+    test "returns nil when live reload is not running" do
+      wait_for_process_cleanup(LiveReload)
+
+      assert LiveReload.asset_versions() == nil
     end
   end
 
@@ -902,11 +969,133 @@ defmodule Hologram.LiveReloadTest do
     end
   end
 
-  describe "document_rendered/1" do
+  describe "document_rendered/2" do
     test "does nothing when live reload is not running" do
       wait_for_process_cleanup(LiveReload)
 
-      assert LiveReload.document_rendered("instance-1") == :ok
+      assert LiveReload.document_rendered("instance-1", {1, 0, 0}) == :ok
+    end
+
+    test "records the given CSS version and reload version" do
+      wait_for_process_cleanup(LiveReload)
+      pid = start_supervised!({LiveReload, watch?: false})
+
+      LiveReload.document_rendered("instance-1", {3, 2, 4})
+
+      assert :sys.get_state(pid).document_versions == %{"instance-1" => {3, 2}}
+    end
+
+    test "records nothing when the versions are nil" do
+      wait_for_process_cleanup(LiveReload)
+      pid = start_supervised!({LiveReload, watch?: false})
+
+      assert LiveReload.document_rendered("instance-1", nil) == :ok
+      assert :sys.get_state(pid).document_versions == %{}
+    end
+  end
+
+  describe "replaced_bundle?/2" do
+    setup :set_mox_global
+
+    setup do
+      setup_asset_path_registry(AssetPathRegistryStub)
+      setup_chunk_registry(ChunkRegistryStub)
+      setup_page_digest_registry(PageDigestRegistryStub)
+
+      AssetPathRegistry.register("hologram/data-model.js", "/hologram/data-model-AAAAAAAA.js")
+      AssetPathRegistry.register("hologram/runtime.js", "/hologram/runtime-AAAAAAAA.js")
+      ETS.put(PageDigestRegistryStub.ets_table_name(), __MODULE__, "AAAAAAAA")
+
+      :ok
+    end
+
+    test "chunk the registry doesn't name" do
+      assert LiveReload.replaced_bundle?("chunk-ZZZZZZZZ.js", 0)
+    end
+
+    test "chunk the registry names" do
+      refute LiveReload.replaced_bundle?("chunk-BBBBBBBB.js", 0)
+    end
+
+    # A pass that builds no bundle deletes the chunks and pages gone before the registries reload.
+    test "chunk the registry lets go of during the wait" do
+      task = Task.async(fn -> LiveReload.replaced_bundle?("chunk-BBBBBBBB.js", 5_000) end)
+
+      refute Task.yield(task, 100)
+      ETS.delete(ChunkRegistryStub.ets_table_name(), {:type, Date})
+
+      assert Task.await(task)
+    end
+
+    test "data model the registry doesn't name" do
+      assert LiveReload.replaced_bundle?("data-model-ZZZZZZZZ.js", 0)
+    end
+
+    test "data model the registry still names after the wait" do
+      refute LiveReload.replaced_bundle?("data-model-AAAAAAAA.js", 0)
+    end
+
+    test "data model of a build that has none any more" do
+      ETS.delete(AssetPathRegistryStub.ets_table_name(), "hologram/data-model.js")
+
+      assert LiveReload.replaced_bundle?("data-model-AAAAAAAA.js", 0)
+    end
+
+    test "page with another digest" do
+      assert LiveReload.replaced_bundle?("page-Hologram.LiveReloadTest-ZZZZZZZZ.js", 0)
+    end
+
+    test "page with the digest the registry names" do
+      refute LiveReload.replaced_bundle?("page-Hologram.LiveReloadTest-AAAAAAAA.js", 0)
+    end
+
+    test "page the registry doesn't know" do
+      assert LiveReload.replaced_bundle?("page-Hologram.LiveReload-ZZZZZZZZ.js", 0)
+    end
+
+    test "page the registry lets go of during the wait" do
+      file_name = "page-Hologram.LiveReloadTest-AAAAAAAA.js"
+      task = Task.async(fn -> LiveReload.replaced_bundle?(file_name, 5_000) end)
+
+      refute Task.yield(task, 100)
+      ETS.delete(PageDigestRegistryStub.ets_table_name(), __MODULE__)
+
+      assert Task.await(task)
+    end
+
+    test "page whose module name is no existing atom" do
+      module_name = "Unknown#{System.unique_integer([:positive])}"
+
+      refute LiveReload.replaced_bundle?("page-#{module_name}-ZZZZZZZZ.js", 0)
+
+      assert_raise ArgumentError, fn -> String.to_existing_atom("Elixir." <> module_name) end
+    end
+
+    test "runtime the registry doesn't name" do
+      assert LiveReload.replaced_bundle?("runtime-ZZZZZZZZ.js", 0)
+    end
+
+    test "runtime the registry still names after the wait" do
+      refute LiveReload.replaced_bundle?("runtime-AAAAAAAA.js", 0)
+    end
+
+    test "runtime the registry lets go of during the wait" do
+      task = Task.async(fn -> LiveReload.replaced_bundle?("runtime-AAAAAAAA.js", 5_000) end)
+
+      refute Task.yield(task, 100)
+      AssetPathRegistry.register("hologram/runtime.js", "/hologram/runtime-BBBBBBBB.js")
+
+      assert Task.await(task)
+    end
+
+    test "source map" do
+      refute LiveReload.replaced_bundle?("runtime-ZZZZZZZZ.js.map", 0)
+    end
+
+    test "other file names" do
+      refute LiveReload.replaced_bundle?("other-ZZZZZZZZ.js", 0)
+      refute LiveReload.replaced_bundle?("runtime.js", 0)
+      refute LiveReload.replaced_bundle?("runtime-ZZZZZZZZ.js\n", 0)
     end
   end
 
@@ -932,7 +1121,7 @@ defmodule Hologram.LiveReloadTest do
     end
 
     test "a stream of a tab whose document rendered before a CSS change is sent it", %{pid: pid} do
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
       change_css(pid)
 
       LiveReload.replay_asset_change(self(), "instance-1")
@@ -942,7 +1131,7 @@ defmodule Hologram.LiveReloadTest do
 
     test "a stream of a tab whose document rendered after it is not", %{pid: pid} do
       change_css(pid)
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
 
       LiveReload.replay_asset_change(self(), "instance-1")
 
@@ -950,7 +1139,7 @@ defmodule Hologram.LiveReloadTest do
     end
 
     test "a stream of a tab rendered with no change since is not" do
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
 
       LiveReload.replay_asset_change(self(), "instance-1")
 
@@ -964,7 +1153,7 @@ defmodule Hologram.LiveReloadTest do
     end
 
     test "a change is sent again to the tab's next stream", %{pid: pid} do
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
       change_css(pid)
 
       LiveReload.replay_asset_change(self(), "instance-1")
@@ -976,7 +1165,7 @@ defmodule Hologram.LiveReloadTest do
 
     test "a stream of a tab whose document rendered before a change other than CSS is sent a reload",
          %{pid: pid} do
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
       change_js(pid)
 
       LiveReload.replay_asset_change(self(), "instance-1")
@@ -985,7 +1174,7 @@ defmodule Hologram.LiveReloadTest do
     end
 
     test "a reload is sent again to the tab's next stream", %{pid: pid} do
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
       change_js(pid)
 
       LiveReload.replay_asset_change(self(), "instance-1")
@@ -995,9 +1184,20 @@ defmodule Hologram.LiveReloadTest do
       assert_receive {:reload, :all}
     end
 
+    test "a stream of a tab whose document read its versions before a change, and was noted after it, is sent a reload",
+         %{pid: pid} do
+      versions = LiveReload.asset_versions()
+      change_js(pid)
+      LiveReload.document_rendered("instance-1", versions)
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, :all}
+    end
+
     test "a stream of a tab whose document rendered after it is sent no reload", %{pid: pid} do
       change_js(pid)
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
 
       LiveReload.replay_asset_change(self(), "instance-1")
 
@@ -1036,7 +1236,7 @@ defmodule Hologram.LiveReloadTest do
 
     test "a stream of a tab whose document rendered before a CSS change and another change is sent only a reload",
          %{pid: pid} do
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
       change_css(pid)
       change_js(pid)
 
@@ -1049,7 +1249,7 @@ defmodule Hologram.LiveReloadTest do
     test "a stream of a tab whose document rendered between a change other than CSS and a CSS change is sent only the CSS change",
          %{pid: pid} do
       change_js(pid)
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
       change_css(pid)
 
       LiveReload.replay_asset_change(self(), "instance-1")
@@ -1059,11 +1259,61 @@ defmodule Hologram.LiveReloadTest do
     end
   end
 
-  describe "page_rendered/2" do
+  describe "page_rendered/4" do
     test "does nothing when live reload is not running" do
       wait_for_process_cleanup(LiveReload)
 
-      assert LiveReload.page_rendered("instance-1", Module1) == :ok
+      assert LiveReload.page_rendered("instance-1", Module1, {1, 0, 0}) == :ok
+    end
+
+    test "records the page and the given page version" do
+      wait_for_process_cleanup(LiveReload)
+      pid = start_supervised!({LiveReload, watch?: false})
+
+      LiveReload.page_rendered("instance-1", Module1, {3, 2, 4})
+
+      state = :sys.get_state(pid)
+
+      assert state.open_pages == %{"instance-1" => {Module1, nil}}
+      assert state.open_page_versions == %{"instance-1" => %{Module1 => 4}}
+    end
+
+    test "records the given page version for the requested page too" do
+      wait_for_process_cleanup(LiveReload)
+      pid = start_supervised!({LiveReload, watch?: false})
+
+      LiveReload.page_rendered("instance-1", Module1, {3, 2, 4}, Module2)
+
+      state = :sys.get_state(pid)
+
+      assert state.open_pages == %{"instance-1" => {Module1, nil}}
+      assert state.open_page_versions == %{"instance-1" => %{Module1 => 4, Module2 => 4}}
+    end
+
+    test "keeps the versions of the pages the tab rendered earlier, and replaces the page's own" do
+      wait_for_process_cleanup(LiveReload)
+      pid = start_supervised!({LiveReload, watch?: false})
+
+      LiveReload.page_rendered("instance-1", Module1, {3, 2, 4})
+      LiveReload.page_rendered("instance-1", Module2, {3, 2, 5})
+      LiveReload.page_rendered("instance-1", Module1, {3, 2, 6})
+
+      state = :sys.get_state(pid)
+
+      assert state.open_pages == %{"instance-1" => {Module1, nil}}
+      assert state.open_page_versions == %{"instance-1" => %{Module1 => 6, Module2 => 5}}
+    end
+
+    test "records the page when the versions are nil" do
+      wait_for_process_cleanup(LiveReload)
+      pid = start_supervised!({LiveReload, watch?: false})
+
+      LiveReload.page_rendered("instance-1", Module1, nil)
+
+      state = :sys.get_state(pid)
+
+      assert state.open_pages == %{"instance-1" => {Module1, nil}}
+      assert state.open_page_versions == %{"instance-1" => %{}}
     end
   end
 
@@ -2120,7 +2370,7 @@ defmodule Hologram.LiveReloadTest do
 
     test "asks for the pages open in tabs first", %{pid: pid} do
       :ok = SubscriptionRegistry.register_connection("instance-1", self())
-      LiveReload.page_rendered("instance-1", Page2)
+      LiveReload.page_rendered("instance-1", Page2, nil)
 
       test_pid = self()
 
@@ -2206,6 +2456,210 @@ defmodule Hologram.LiveReloadTest do
       send(pid, {:debounced_reload, @file_path})
 
       assert_receive {:reload, :all}
+    end
+
+    test "a stream of a tab whose document rendered before a batch with the runtime is sent a reload",
+         %{
+           pid: pid
+         } do
+      render_document("instance-1")
+      build_bundles(pid, [:runtime])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, :all}
+    end
+
+    test "a stream of a tab whose document rendered before a batch with the chunks is sent a reload",
+         %{
+           pid: pid
+         } do
+      render_document("instance-1")
+      build_bundles(pid, [:chunks])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, :all}
+    end
+
+    test "a stream of a tab whose document rendered before a batch with the data model is sent a reload",
+         %{
+           pid: pid
+         } do
+      render_document("instance-1")
+      build_bundles(pid, [:data_model])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, :all}
+    end
+
+    test "a stream of a tab whose document rendered after a batch with the runtime is sent no reload",
+         %{pid: pid} do
+      build_bundles(pid, [:runtime])
+      render_document("instance-1")
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      refute_receive {:reload, :all}, 100
+    end
+
+    test "a stream of a tab whose document rendered before the cursor digest moved alone is sent no reload",
+         %{pid: pid} do
+      render_document("instance-1")
+
+      build_bundles(pid, [Page1], fn ->
+        :persistent_term.put({Policy, :cursor_digest}, @moved_cursor_digest)
+      end)
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      refute_receive {:reload, :all}, 100
+    end
+
+    test "a stream of a tab whose page rendered before a batch that rebuilt it is sent a reload for it",
+         %{pid: pid} do
+      render_first_page("instance-1", Page1)
+      build_pages(pid, [Page1, Page2])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, [Page1]}
+    end
+
+    test "a stream of a tab whose page read its versions before a batch that rebuilt it, and was noted after it, is sent a reload for it",
+         %{pid: pid} do
+      versions = LiveReload.asset_versions()
+      build_pages(pid, [Page1])
+      LiveReload.page_rendered("instance-1", Page1, versions)
+      LiveReload.document_rendered("instance-1", versions)
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, [Page1]}
+    end
+
+    test "a stream of a tab that navigated to a page before a batch that rebuilt it is sent a reload for it",
+         %{pid: pid} do
+      render_first_page("instance-1", Page1)
+      render_later_page("instance-1", Page2)
+      build_pages(pid, [Page2])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, [Page2]}
+    end
+
+    test "a stream of a tab that navigated away from a page before a batch that rebuilt it is sent a reload for it",
+         %{pid: pid} do
+      render_first_page("instance-1", Page1)
+      render_later_page("instance-1", Page2)
+      build_pages(pid, [Page1])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, [Page1]}
+    end
+
+    test "a stream of a tab that rendered several pages before batches that rebuilt them is sent one reload for them all",
+         %{pid: pid} do
+      render_first_page("instance-1", Page1)
+      render_later_page("instance-1", Page2)
+      build_pages(pid, [Page2])
+      build_pages(pid, [Page1])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, [Page1, Page2]}
+    end
+
+    test "a stream of a tab whose page an earlier batch than the last one rebuilt is sent a reload for it",
+         %{pid: pid} do
+      render_first_page("instance-1", Page1)
+      build_pages(pid, [Page1])
+      build_pages(pid, [Page2])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, [Page1]}
+    end
+
+    test "a stream of a tab shown an error page before a batch that rebuilt the page it asked for is sent a reload for that page",
+         %{pid: pid} do
+      LiveReload.page_rendered("instance-1", Page1, LiveReload.asset_versions(), Page2)
+      build_pages(pid, [Page2])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, [Page2]}
+    end
+
+    test "a stream of a tab whose page rendered after a batch that rebuilt it is sent no reload",
+         %{
+           pid: pid
+         } do
+      build_pages(pid, [Page1])
+      render_first_page("instance-1", Page1)
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      refute_receive {:reload, _pages}, 100
+    end
+
+    test "a stream of a tab whose page rendered before a batch that rebuilt another page is sent no reload",
+         %{pid: pid} do
+      render_first_page("instance-1", Page1)
+      build_pages(pid, [Page2])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      refute_receive {:reload, _pages}, 100
+    end
+
+    test "a stream of a tab that navigated to a page after a batch that rebuilt it is sent no reload",
+         %{pid: pid} do
+      render_first_page("instance-1", Page1)
+      build_pages(pid, [Page2])
+      render_later_page("instance-1", Page2)
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      refute_receive {:reload, _pages}, 100
+    end
+
+    test "a stream of a tab whose page rendered with no versions is sent no reload for it", %{
+      pid: pid
+    } do
+      LiveReload.page_rendered("instance-1", Page1, nil)
+      build_pages(pid, [Page1])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      refute_receive {:reload, _pages}, 100
+    end
+
+    test "a stream of a tab that missed a reload of every tab and a rebuild of its page is sent only the first",
+         %{pid: pid} do
+      render_first_page("instance-1", Page1)
+      build_bundles(pid, [:runtime, Page1])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, :all}
+      refute_receive {:reload, _pages}, 100
+    end
+
+    test "a stream of a tab that missed a CSS change and a rebuild of its page is sent both", %{
+      pid: pid
+    } do
+      render_first_page("instance-1", Page1)
+      change_css(pid)
+      build_pages(pid, [Page1])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive :css_changed
+      assert_receive {:reload, [Page1]}
     end
 
     test "a pass that built no bundle reloads every tab when the cursor digest moved", %{pid: pid} do
@@ -2437,7 +2891,7 @@ defmodule Hologram.LiveReloadTest do
     } do
       # The open page keeps the first batch to itself, so the other two stay pending.
       :ok = SubscriptionRegistry.register_connection("instance-1", self())
-      LiveReload.page_rendered("instance-1", Page1)
+      LiveReload.page_rendered("instance-1", Page1, nil)
 
       test_pid = self()
 
@@ -2482,7 +2936,7 @@ defmodule Hologram.LiveReloadTest do
       pid: pid
     } do
       :ok = SubscriptionRegistry.register_connection("instance-1", self())
-      LiveReload.page_rendered("instance-1", Page1)
+      LiveReload.page_rendered("instance-1", Page1, nil)
 
       test_pid = self()
 
@@ -2520,7 +2974,7 @@ defmodule Hologram.LiveReloadTest do
 
     test "a waiting request is answered when the pass ends without its page", %{pid: pid} do
       :ok = SubscriptionRegistry.register_connection("instance-1", self())
-      LiveReload.page_rendered("instance-1", Page1)
+      LiveReload.page_rendered("instance-1", Page1, nil)
 
       test_pid = self()
 

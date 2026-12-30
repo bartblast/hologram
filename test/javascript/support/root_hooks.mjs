@@ -3,6 +3,7 @@
 import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
 import AwaitedReplies from "../../../assets/js/awaited_replies.mjs";
 import AwaitingActions from "../../../assets/js/awaiting_actions.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import PendingActions from "../../../assets/js/pending_actions.mjs";
 
 // The client numbers atoms by when it first compares them (see AtomOrder), and a flat map sorts its
@@ -224,6 +225,8 @@ export const mochaHooks = {
     AwaitedReplies.lists.clear();
     AwaitingActions.lists.clear();
     PendingActions.lists.clear();
+
+    ERTS.callStack.backtraceDepth = ERTS.callStack.DEFAULT_BACKTRACE_DEPTH;
 
     for (const [name, original] of Object.entries(ORIGINALS)) {
       if (globalThis[name] !== original) {

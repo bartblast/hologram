@@ -4,6 +4,7 @@ import {
   assert,
   assertBoxedError,
   assertBoxedErrorAsync,
+  buildCantWaitHereErrorMsg,
   clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
@@ -11,24 +12,26 @@ import {
   runInProcess,
   setDataLayer,
   sinon,
+  syncFunFixture,
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
-import ActionLock from "../../assets/js/action_lock.mjs";
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import Batches from "../../assets/js/batches.mjs";
+import Bitstring from "../../assets/js/bitstring.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
+import Elixir_Task from "../../assets/js/elixir/task.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import Elixir_Hologram_DB from "../../assets/js/elixir/hologram/db.mjs";
-import Elixir_Task from "../../assets/js/elixir/task.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
+import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Navigation from "../../assets/js/navigation.mjs";
@@ -52,6 +55,10 @@ defineModule7Fixture();
 const cid1 = Type.bitstring("my_component_1");
 const cid2 = Type.bitstring("my_component_2");
 const module7 = Type.alias("Hologram.Test.Fixtures.Module7");
+
+const CANT_AWAIT_MESSAGE = buildCantWaitHereErrorMsg(
+  "await a task with Task.await/1",
+);
 
 describe("ActionRunner", () => {
   describe("execute()", () => {
@@ -96,7 +103,6 @@ describe("ActionRunner", () => {
     });
 
     afterEach(() => {
-      ActionLock.reset();
       ActionQueue.entries = [];
       ComponentRegistry.clear();
       Batches.reset();
@@ -817,16 +823,11 @@ describe("ActionRunner", () => {
         assert.isFalse(Overlay.names("MyApp.Task", "t1"));
       });
 
-      // The compiler emits an async function for any action that awaits a task, and such an action
-      // gives way at every await of its code, not only at Task.await/1. The data layer has one slot
-      // for the batch of the action running, so what keeps each action's writes in its own batch
-      // is that no other action runs inside it until it stops at Task.await/1 (see ActionLock).
-      // The real Task.await/1 is called here rather than imitated, since it is where an action gives
-      // way. Issue #1862 lists the cases.
-      describe("across the pauses of waiting code", () => {
-        // An await that settles within microtasks, during which other code may run, like the ones
-        // the compiler emits in waiting code.
-        const pause = () => Promise.resolve(Type.atom("ok"));
+      // Each action runs in a process of its own, which can pause anywhere, and the data layer has one
+      // slot for the batch of the code that runs. The slot follows the process, so each action's writes
+      // stay in its own batch whatever else runs while it waits. Issue #1862 lists the cases.
+      describe("in a process of its own", () => {
+        let actionFuns, starts;
 
         const write = (id) =>
           Batches.current().append({
@@ -836,9 +837,6 @@ describe("ActionRunner", () => {
             stamp: 1,
           });
 
-        const awaitTask = (promise) =>
-          Elixir_Task["await/1"](ERTS.registerPromise(promise));
-
         const pendingTask = () => {
           let fail, settle;
 
@@ -847,7 +845,50 @@ describe("ActionRunner", () => {
             fail = reject;
           });
 
-          return {fail, promise, settle};
+          return {fail, settle, task: ERTS.registerPromise(promise)};
+        };
+
+        // The block a pausable function goes on at to await the task.
+        const awaiting = (task) => () => {
+          Scheduler.state.x[0] = task;
+
+          return Scheduler.awaitTask;
+        };
+
+        // A pausable function like the ones the compiler makes. The body is a generator, which yields
+        // the block to run at each point where the function may pause, and gets the block's result or
+        // its error back there.
+        const pausable = (body) => {
+          const entry = () => {
+            const steps = body();
+
+            const goOn = (stack, _label, thrown) => {
+              // eslint-disable-next-line hologram/no-term-field-access -- not a term
+              const {done, value} =
+                thrown === undefined
+                  ? steps.next(Scheduler.state.x[0])
+                  : steps.throw(thrown);
+
+              if (done) {
+                Scheduler.state.x[0] = value;
+
+                return stack.pop();
+              }
+
+              stack.push(goOn, 1);
+
+              return value;
+            };
+
+            goOn.catches = true;
+
+            return goOn;
+          };
+
+          const fun = () => Scheduler.callEntry(entry, []);
+          fun.entry = entry;
+
+          return fun;
         };
 
         const actionNamed = (name, target) =>
@@ -857,20 +898,10 @@ describe("ActionRunner", () => {
             target: target,
           });
 
+        const enqueue = (name, target) =>
+          ActionScheduler.enqueue(actionNamed(name, target));
+
         const result = () => Type.componentStruct({state: Type.map()});
-
-        // Runs each action's body by the action's name.
-        const running = (bodies) =>
-          callNamedFunctionStub.callsFake((_module, _fun, args, _context) =>
-            bodies[Type.atomToString(Type.listHead(args))](),
-          );
-
-        const callsOf = (name) =>
-          callNamedFunctionStub
-            .getCalls()
-            .filter(
-              (call) => Type.atomToString(Type.listHead(call.args[2])) === name,
-            ).length;
 
         const pending = () =>
           Batches.pending.map((batch) => [
@@ -878,107 +909,401 @@ describe("ActionRunner", () => {
             batch.writes.map((write) => write.entity_id),
           ]);
 
+        // Runs the function and returns the errors no promise handler took, once the event loop is idle.
+        const rejectionsOf = async (fun) => {
+          const rejections = [];
+          const onRejection = (error) => rejections.push(error);
+          process.on("unhandledRejection", onRejection);
+
+          try {
+            await fun();
+            await waitForEventLoop();
+          } finally {
+            process.off("unhandledRejection", onRejection);
+          }
+
+          return rejections;
+        };
+
         beforeEach(() => {
+          globalThis.Elixir_Task = Elixir_Task;
+          Scheduler.reset();
+          ERTS.scheduler = Scheduler;
+
           ActionQueue.entries = [];
           registered(cid1);
           registered(cid2);
+
+          actionFuns = {};
+          starts = [];
+
+          sinon
+            .stub(Interpreter, "namedFunction")
+            .callsFake((_module, _name, [name], _context) => {
+              const text = Type.atomToString(name);
+              starts.push(text);
+
+              return actionFuns[text];
+            });
         });
 
-        it("keeps another component's action out while one pauses at an await", async () => {
-          running({
-            a: async () => {
-              write("a1");
-              await pause();
-              write("a2");
+        afterEach(() => {
+          Scheduler.reset();
+          ERTS.scheduler = null;
+          delete globalThis.Elixir_Task;
+        });
 
-              return result();
-            },
-            b: () => {
-              write("b1");
+        for (const [kind, build] of [
+          ["a plain", (body) => body],
+          [
+            "a pausable",
+            (body) =>
+              // eslint-disable-next-line require-yield -- it never waits
+              pausable(function* () {
+                return body();
+              }),
+          ],
+        ]) {
+          describe(`${kind} action that doesn't wait`, () => {
+            it("commits its result at once", () => {
+              actionFuns.a = build(() => {
+                write("a1");
 
-              return result();
-            },
+                return result();
+              });
+
+              assert.isUndefined(ActionRunner.execute(actionNamed("a", cid1)));
+
+              assert.deepStrictEqual(pending(), [[cid1, ["a1"]]]);
+              assert.isNull(Batches.current());
+              sinon.assert.calledOnce(renderStub);
+            });
+
+            it("raises its error at once, and none of its writes stay", () => {
+              const boom = new Error("boom");
+
+              actionFuns.a = build(() => {
+                write("a1");
+
+                throw boom;
+              });
+
+              assert.throws(
+                () => ActionRunner.execute(actionNamed("a", cid1)),
+                boom,
+              );
+
+              assert.deepStrictEqual(pending(), []);
+              assert.isNull(Batches.current());
+              assert.isFalse(Overlay.names("MyApp.Task", "a1"));
+              sinon.assert.notCalled(renderStub);
+            });
+
+            it("has a PID of its own on each run", () => {
+              const pids = [];
+
+              actionFuns.a = build(() => {
+                pids.push(Scheduler.current().pid);
+
+                return result();
+              });
+
+              ActionRunner.execute(actionNamed("a", cid1));
+              ActionRunner.execute(actionNamed("a", cid1));
+
+              assert.equal(pids.length, 2);
+              assert.notDeepEqual(pids[0], ERTS.INIT_PID);
+              assert.notDeepEqual(pids[0], pids[1]);
+              assert.isNull(Scheduler.lookup(pids[0]));
+            });
+
+            it("can write with a DB verb", () => {
+              const fun = syncFunFixture([], () => {
+                write("a1");
+
+                return Type.atom("ok");
+              });
+
+              // The transaction goes through the check that refuses a spawned process.
+              actionFuns.a = build(() => {
+                Elixir_Hologram_DB["transaction/2"](fun, Type.list([]));
+
+                return result();
+              });
+
+              ActionRunner.execute(actionNamed("a", cid1));
+
+              assert.deepStrictEqual(pending(), [[cid1, ["a1"]]]);
+            });
+
+            it("doesn't queue the walk again", () => {
+              actionFuns.a = build(result);
+
+              const queueing = sinon.spy(globalThis, "queueMicrotask");
+
+              enqueue("a", cid1);
+
+              assert.deepStrictEqual(starts, ["a"]);
+              sinon.assert.notCalled(queueing);
+            });
+          });
+        }
+
+        it("leaves no batch behind when the component's module has no action/3", () => {
+          Interpreter.namedFunction.callsFake((module, name, args) =>
+            Interpreter.raiseUndefinedFunctionError(module, name, args),
+          );
+
+          assert.throws(
+            () => ActionRunner.execute(actionNamed("a", cid1)),
+            HologramBoxedError,
+          );
+
+          assert.isNull(Batches.current());
+        });
+
+        it("commits the result of an action that waits once it ends", async () => {
+          const {settle, task} = pendingTask();
+
+          actionFuns.a = pausable(function* () {
+            write("a1");
+            const value = yield awaiting(task);
+            write(Bitstring.toText(value));
+
+            return result();
           });
 
-          ActionScheduler.enqueue(actionNamed("a", cid1));
-          ActionScheduler.enqueue(actionNamed("b", cid2));
+          const promise = ActionRunner.execute(actionNamed("a", cid1));
 
-          assert.equal(callsOf("b"), 0);
+          assert.instanceOf(promise, Promise);
+          assert.isNull(Batches.current());
+          assert.deepStrictEqual(pending(), []);
+          sinon.assert.notCalled(renderStub);
 
-          await waitForEventLoop();
+          settle("a2");
+          await promise;
 
-          assert.deepStrictEqual(pending(), [
-            [cid1, ["a1", "a2"]],
-            [cid2, ["b1"]],
-          ]);
+          assert.deepStrictEqual(pending(), [[cid1, ["a1", "a2"]]]);
+          assert.isNull(Batches.current());
+          sinon.assert.calledOnce(renderStub);
         });
 
-        it("runs another component's action once the one ahead of it stops at Task.await/1", async () => {
-          const task = pendingTask();
+        it("rejects with the error of an action that raises after it waited, and none of its writes stay", async () => {
+          const {settle, task} = pendingTask();
+          const boom = new Error("boom");
 
-          running({
-            a: async () => {
-              write("a1");
-              await awaitTask(task.promise);
-              write("a2");
+          actionFuns.a = pausable(function* () {
+            write("a1");
+            yield awaiting(task);
+            write("a2");
 
-              return result();
-            },
-            b: () => {
-              write("b1");
-
-              return result();
-            },
+            throw boom;
           });
 
-          ActionScheduler.enqueue(actionNamed("a", cid1));
-          ActionScheduler.enqueue(actionNamed("b", cid2));
+          const promise = ActionRunner.execute(actionNamed("a", cid1));
+          settle("done");
 
-          await waitForEventLoop();
+          const error = await promise.catch((error) => error);
 
-          assert.equal(callsOf("b"), 1);
-
-          task.settle("done");
-          await waitForEventLoop();
-
-          assert.deepStrictEqual(pending(), [
-            [cid2, ["b1"]],
-            [cid1, ["a1", "a2"]],
-          ]);
+          assert.strictEqual(error, boom);
+          assert.deepStrictEqual(pending(), []);
+          assert.isNull(Batches.current());
+          assert.isFalse(Overlay.names("MyApp.Task", "a1"));
+          sinon.assert.notCalled(renderStub);
         });
 
-        // The walk that ran a synchronous action goes on by itself.
-        it("runs the queue no extra time for a synchronous action", () => {
-          running({b: () => result()});
+        // An action that ends without a component has nothing to commit.
+        it("raises an exit of an action as its error, also a normal one", () => {
+          actionFuns.a = () => {
+            write("a1");
 
-          const queueing = sinon.spy(globalThis, "queueMicrotask");
+            throw new HologramBoxedError(
+              Type.atom("normal"),
+              Type.atom("exit"),
+            );
+          };
 
-          ActionScheduler.enqueue(actionNamed("b", cid2));
+          assert.throws(
+            () => ActionRunner.execute(actionNamed("a", cid1)),
+            HologramBoxedError,
+          );
 
-          sinon.assert.notCalled(queueing);
-          assert.isFalse(ActionLock.isHeld());
+          assert.deepStrictEqual(pending(), []);
+          assert.isFalse(Overlay.names("MyApp.Task", "a1"));
         });
 
-        // Case 1.
-        it("keeps two actions awaiting one task on their own batches", async () => {
-          const task = pendingTask();
+        it("rejects with an exit when a signal ends an action while it waits", async () => {
+          const {settle, task} = pendingTask();
+          let actionProcess;
 
-          const awaiting = (first, second) => async () => {
-            write(first);
-            await awaitTask(task.promise);
-            write(second);
+          actionFuns.a = pausable(function* () {
+            actionProcess = Scheduler.current();
+            write("a1");
+            yield awaiting(task);
+            write("a2");
+
+            return result();
+          });
+
+          const promise = ActionRunner.execute(actionNamed("a", cid1));
+
+          Scheduler.exitSignal(
+            ERTS.INIT_PID,
+            actionProcess,
+            Type.atom("kill"),
+            "exit",
+          );
+
+          const error = await promise.catch((error) => error);
+
+          assert.instanceOf(error, HologramBoxedError);
+          assert.deepStrictEqual(error.kind, Type.atom("exit"));
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          assert.deepStrictEqual(error.value, Type.atom("killed"));
+
+          settle("done");
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(pending(), []);
+          assert.isFalse(Overlay.names("MyApp.Task", "a1"));
+        });
+
+        it("runs an action that a running one dispatches after it, on the same walk", () => {
+          const calls = [];
+
+          actionFuns.a = () => {
+            enqueue("b", cid2);
+            write("a1");
+            calls.push("a");
 
             return result();
           };
 
-          running({a: awaiting("a1", "a2"), b: awaiting("b1", "b2")});
+          actionFuns.b = () => {
+            write("b1");
+            calls.push("b");
 
-          ActionScheduler.enqueue(actionNamed("a", cid1));
-          ActionScheduler.enqueue(actionNamed("b", cid2));
+            return result();
+          };
 
+          enqueue("a", cid1);
+
+          assert.deepStrictEqual(calls, ["a", "b"]);
+
+          assert.deepStrictEqual(pending(), [
+            [cid1, ["a1"]],
+            [cid2, ["b1"]],
+          ]);
+        });
+
+        it("runs an action that a resumed one dispatches once that one stops running", async () => {
+          const {settle, task} = pendingTask();
+          const calls = [];
+
+          actionFuns.a = pausable(function* () {
+            write("a1");
+            yield awaiting(task);
+            enqueue("b", cid2);
+            write("a2");
+            calls.push("a");
+
+            return result();
+          });
+
+          actionFuns.b = () => {
+            write("b1");
+            calls.push("b");
+
+            return result();
+          };
+
+          enqueue("a", cid1);
+          settle("done");
           await waitForEventLoop();
 
-          task.settle("done");
+          assert.deepStrictEqual(calls, ["a", "b"]);
+
+          assert.sameDeepMembers(pending(), [
+            [cid1, ["a1", "a2"]],
+            [cid2, ["b1"]],
+          ]);
+        });
+
+        it("runs another component's action while one waits", async () => {
+          const {settle, task} = pendingTask();
+
+          actionFuns.a = pausable(function* () {
+            write("a1");
+            yield awaiting(task);
+            write("a2");
+
+            return result();
+          });
+
+          actionFuns.b = () => {
+            write("b1");
+
+            return result();
+          };
+
+          enqueue("a", cid1);
+          enqueue("b", cid2);
+
+          assert.deepStrictEqual(pending(), [[cid2, ["b1"]]]);
+
+          settle("done");
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(pending(), [
+            [cid2, ["b1"]],
+            [cid1, ["a1", "a2"]],
+          ]);
+        });
+
+        it("keeps a component's next action back while one waits", async () => {
+          const {settle, task} = pendingTask();
+
+          actionFuns.a = pausable(function* () {
+            yield awaiting(task);
+
+            return result();
+          });
+
+          actionFuns.b = result;
+
+          enqueue("a", cid1);
+          enqueue("b", cid1);
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(starts, ["a"]);
+
+          settle("done");
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(starts, ["a", "b"]);
+        });
+
+        // Case 1.
+        it("keeps two actions waiting for one promise on their own batches", async () => {
+          let settle;
+          const promise = new Promise((resolve) => (settle = resolve));
+
+          const waiting = (first, second) =>
+            pausable(function* () {
+              write(first);
+              yield awaiting(ERTS.registerPromise(promise));
+              write(second);
+
+              return result();
+            });
+
+          actionFuns.a = waiting("a1", "a2");
+          actionFuns.b = waiting("b1", "b2");
+
+          enqueue("a", cid1);
+          enqueue("b", cid2);
+
+          settle("done");
           await waitForEventLoop();
 
           assert.deepStrictEqual(pending(), [
@@ -987,71 +1312,37 @@ describe("ActionRunner", () => {
           ]);
 
           assert.isNull(Batches.current());
-          assert.isFalse(ActionLock.isHeld());
-        });
-
-        it("keeps two actions that pause at an await on their own batches", async () => {
-          const pausing = (first, second) => async () => {
-            await pause();
-            write(first);
-            await pause();
-            write(second);
-
-            return result();
-          };
-
-          running({a: pausing("a1", "a2"), b: pausing("b1", "b2")});
-
-          ActionScheduler.enqueue(actionNamed("a", cid1));
-          ActionScheduler.enqueue(actionNamed("b", cid2));
-
-          await waitForEventLoop();
-
-          assert.deepStrictEqual(pending(), [
-            [cid1, ["a1", "a2"]],
-            [cid2, ["b1", "b2"]],
-          ]);
         });
 
         // Case 2.
-        it("sends the writes of an action that returned and none of one that raised, when both pause at an await", async () => {
+        it("sends the writes of an action that returned and none of one that raised, when both waited", async () => {
+          const taskA = pendingTask();
+          const taskB = pendingTask();
           const boom = new Error("boom");
-          let wroteB1 = false;
 
-          running({
-            a: async () => {
-              await pause();
-              write("a1");
-              await pause();
+          actionFuns.a = pausable(function* () {
+            yield awaiting(taskA.task);
+            write("a1");
 
-              return result();
-            },
-            b: async () => {
-              await pause();
-              write("b1");
-              wroteB1 = true;
-              await pause();
-
-              throw boom;
-            },
+            return result();
           });
 
-          const raised = [];
-          const onRejection = (error) => raised.push(error);
-          process.on("unhandledRejection", onRejection);
+          actionFuns.b = pausable(function* () {
+            yield awaiting(taskB.task);
+            write("b1");
 
-          try {
-            ActionScheduler.enqueue(actionNamed("a", cid1));
-            ActionScheduler.enqueue(actionNamed("b", cid2));
+            throw boom;
+          });
 
-            await waitForEventLoop();
-          } finally {
-            process.off("unhandledRejection", onRejection);
-          }
+          const rejections = await rejectionsOf(() => {
+            enqueue("a", cid1);
+            enqueue("b", cid2);
+            taskA.settle("done");
+            taskB.settle("done");
+          });
 
-          assert.isTrue(wroteB1);
-          assert.isNotEmpty(raised);
-          assert.isTrue(raised.every((error) => error === boom));
+          assert.isNotEmpty(rejections);
+          assert.isTrue(rejections.every((error) => error === boom));
           assert.deepStrictEqual(pending(), [[cid1, ["a1"]]]);
           assert.isFalse(Overlay.names("MyApp.Task", "b1"));
         });
@@ -1066,35 +1357,33 @@ describe("ActionRunner", () => {
           sinon.stub(console, "warn");
 
           const taskA = pendingTask();
+          const taskB = pendingTask();
 
-          running({
-            a: async () => {
-              write("a1");
-              await awaitTask(taskA.promise);
-              write("a2");
+          actionFuns.a = pausable(function* () {
+            write("a1");
+            yield awaiting(taskA.task);
+            write("a2");
 
-              return result();
-            },
-            b: async () => {
-              write("b1");
-              await pause();
-              write("b2");
+            return result();
+          });
 
-              return result();
-            },
+          actionFuns.b = pausable(function* () {
+            write("b1");
+            yield awaiting(taskB.task);
+            write("b2");
+
+            return result();
           });
 
           try {
             LocalDatabase.actorKey = "user_1";
-
-            ActionScheduler.enqueue(actionNamed("a", cid1));
-            await waitForEventLoop();
+            enqueue("a", cid1);
 
             LocalDatabase.actorKey = "user_2";
+            enqueue("b", cid2);
 
-            // User 2's action starts as A comes back.
             taskA.settle("done");
-            ActionScheduler.enqueue(actionNamed("b", cid2));
+            taskB.settle("done");
             await waitForEventLoop();
 
             assert.deepStrictEqual(
@@ -1114,221 +1403,188 @@ describe("ActionRunner", () => {
           }
         });
 
-        // Case 4: a callback that awaits a task, called by code that can't wait for it, which
-        // raises the can't-wait error.
-        describe("a callback given up on after it stopped at Task.await/1", () => {
-          let callbackWrote, task;
-
-          const callback = () =>
-            clauseFunFixture(
-              0,
-              [
-                {
-                  params: (_context) => [],
-                  guards: [],
-                  body: async (_context) => {
-                    await awaitTask(task.promise);
-
-                    callbackWrote = true;
-                    write("late");
-
-                    return Type.atom("ok");
-                  },
-                },
-              ],
-              contextFixture(),
-            );
+        // Case 4, and the callbacks JavaScript calls: neither can wait.
+        describe("that calls a callback which awaits a task and can't wait", () => {
+          let callback, callbackTask;
 
           beforeEach(() => {
-            callbackWrote = false;
-            task = pendingTask();
+            callbackTask = pendingTask();
+
+            callback = syncFunFixture([], () =>
+              Scheduler.callEntry(Scheduler.awaitTask, [callbackTask.task]),
+            );
           });
 
-          it("leaves the action that raised with nothing sent, and never resumes", async () => {
-            running({
-              a: () => {
-                write("a1");
-                Interpreter.callAnonymousFunctionSync(callback(), []);
+          it("raises at the await, and none of its writes stay", async () => {
+            actionFuns.a = () => {
+              write("a1");
+              Interpreter.callAnonymousFunctionSync(callback, []);
 
-                return result();
-              },
-            });
+              return result();
+            };
 
-            assert.throw(
-              () => ActionScheduler.enqueue(actionNamed("a", cid1)),
-              "awaits a task with Task.await/1",
+            assertBoxedError(
+              () => enqueue("a", cid1),
+              "Hologram.MisuseError",
+              CANT_AWAIT_MESSAGE,
             );
 
-            task.settle("done");
+            callbackTask.settle("done");
             await waitForEventLoop();
 
-            assert.deepStrictEqual(Batches.pending, []);
+            assert.deepStrictEqual(pending(), []);
             assert.isNull(Batches.current());
-            assert.isFalse(ActionLock.isHeld());
-            assert.isFalse(callbackWrote);
           });
 
-          it("leaves the action that rescued the error running on its own batch, and never resumes", async () => {
-            running({
-              a: () => {
-                write("a1");
+          it("goes on with its own batch after it rescued the error, and can await the task itself", async () => {
+            actionFuns.a = pausable(function* () {
+              write("a1");
 
-                try {
-                  Interpreter.callAnonymousFunctionSync(callback(), []);
-                } catch {
-                  write("a2");
-                }
+              try {
+                Interpreter.callAnonymousFunctionSync(callback, []);
+              } catch {
+                write("a2");
+              }
 
-                return result();
-              },
-              b: () => {
-                write("b1");
+              yield awaiting(callbackTask.task);
+              write("a3");
 
-                return result();
-              },
+              return result();
             });
 
-            ActionScheduler.enqueue(actionNamed("a", cid1));
-            ActionScheduler.enqueue(actionNamed("b", cid2));
+            actionFuns.b = () => {
+              write("b1");
 
-            task.settle("done");
+              return result();
+            };
+
+            enqueue("a", cid1);
+            enqueue("b", cid2);
+
+            callbackTask.settle("done");
+            await waitForEventLoop();
+
+            assert.deepStrictEqual(pending(), [
+              [cid2, ["b1"]],
+              [cid1, ["a1", "a2", "a3"]],
+            ]);
+          });
+
+          // The callback raises after the action has paused once, so nothing it does is taken as the
+          // stop of the action that runs then.
+          it("goes on with its own batch when the callback raises after the action has waited", async () => {
+            const {settle, task} = pendingTask();
+
+            actionFuns.a = pausable(function* () {
+              yield awaiting(task);
+              write("a1");
+
+              try {
+                Interpreter.callAnonymousFunctionSync(callback, []);
+              } catch {
+                write("a2");
+              }
+
+              return result();
+            });
+
+            enqueue("a", cid1);
+            settle("done");
+            await waitForEventLoop();
+
+            assert.deepStrictEqual(pending(), [[cid1, ["a1", "a2"]]]);
+            assert.isNull(Batches.current());
+          });
+
+          it("leaves an action the callback dispatched before the error to run and wait on its own", async () => {
+            const {settle, task} = pendingTask();
+
+            const dispatching = syncFunFixture([], () => {
+              enqueue("b", cid2);
+
+              return Scheduler.callEntry(Scheduler.awaitTask, [
+                callbackTask.task,
+              ]);
+            });
+
+            actionFuns.a = () => {
+              write("a1");
+
+              try {
+                Interpreter.callAnonymousFunctionSync(dispatching, []);
+              } catch {
+                write("a2");
+              }
+
+              return result();
+            };
+
+            actionFuns.b = pausable(function* () {
+              write("b1");
+              yield awaiting(task);
+              write("b2");
+
+              return result();
+            });
+
+            enqueue("a", cid1);
+            settle("done");
             await waitForEventLoop();
 
             assert.deepStrictEqual(pending(), [
               [cid1, ["a1", "a2"]],
-              [cid2, ["b1"]],
+              [cid2, ["b1", "b2"]],
             ]);
-
-            assert.equal(callsOf("b"), 1);
-            assert.isNull(Batches.current());
-            assert.isFalse(ActionLock.isHeld());
-            assert.isFalse(callbackWrote);
           });
-        });
 
-        // A script that dispatches an action and then, in the same run, calls code that raises
-        // the can't-wait error. Giving up the action's stop too would leave it holding the lock
-        // for good, and no action would run again.
-        it("resumes an action that stopped before a callback was given up on in the same run", async () => {
-          const taskA = pendingTask();
-          const callbackTask = pendingTask();
+          it("raises to JavaScript that calls the callback while an action waits, and the action goes on", async () => {
+            const {settle, task} = pendingTask();
 
-          running({
-            a: async () => {
+            actionFuns.a = pausable(function* () {
               write("a1");
-              await awaitTask(taskA.promise);
+              yield awaiting(task);
               write("a2");
 
               return result();
-            },
-            b: () => {
-              write("b1");
+            });
 
-              return result();
-            },
+            enqueue("a", cid1);
+
+            assertBoxedError(
+              () => Interpreter.callAnonymousFunctionSync(callback, []),
+              "Hologram.MisuseError",
+              CANT_AWAIT_MESSAGE,
+            );
+
+            settle("done");
+            await waitForEventLoop();
+
+            assert.deepStrictEqual(pending(), [[cid1, ["a1", "a2"]]]);
           });
-
-          const waiting = clauseFunFixture(
-            0,
-            [
-              {
-                params: (_context) => [],
-                guards: [],
-                body: async (_context) => awaitTask(callbackTask.promise),
-              },
-            ],
-            contextFixture(),
-          );
-
-          ActionScheduler.enqueue(actionNamed("a", cid1));
-
-          assert.throw(
-            () => Interpreter.callAnonymousFunctionSync(waiting, []),
-            "awaits a task with Task.await/1",
-          );
-
-          await waitForEventLoop();
-
-          taskA.settle("done");
-          callbackTask.settle("done");
-          await waitForEventLoop();
-
-          ActionScheduler.enqueue(actionNamed("b", cid2));
-
-          assert.deepStrictEqual(pending(), [
-            [cid1, ["a1", "a2"]],
-            [cid2, ["b1"]],
-          ]);
-
-          assert.isFalse(ActionLock.isHeld());
-        });
-
-        // The other action ends while this one's task is settled but the lock isn't back yet.
-        it("resumes an action whose task settled while another one paused at an await, once that one ends", async () => {
-          const taskA = pendingTask();
-          const taskB = pendingTask();
-
-          running({
-            a: async () => {
-              write("a1");
-              await awaitTask(taskA.promise);
-              write("a2");
-
-              return result();
-            },
-            b: async () => {
-              await awaitTask(taskB.promise);
-              write("b1");
-              await pause();
-              await pause();
-              write("b2");
-
-              return result();
-            },
-          });
-
-          ActionScheduler.enqueue(actionNamed("a", cid1));
-          ActionScheduler.enqueue(actionNamed("b", cid2));
-          await waitForEventLoop();
-
-          taskB.settle("done");
-          taskA.settle("done");
-          await waitForEventLoop();
-
-          assert.deepStrictEqual(pending(), [
-            [cid2, ["b1", "b2"]],
-            [cid1, ["a1", "a2"]],
-          ]);
         });
 
         // The result is dropped with the page, but the action's own batch is sealed, not the one of
-        // the action that stopped at Task.await/1 meanwhile.
-        it("seals the batch of an action whose page has been left, while another one is away", async () => {
+        // the action that waits meanwhile.
+        it("seals the batch of an action whose page has been left while it waited, while another one waits", async () => {
           const taskA = pendingTask();
           const taskB = pendingTask();
 
-          running({
-            a: async () => {
-              write("a1");
-              await awaitTask(taskA.promise);
-              write("a2");
+          const waiting = (first, second, task) =>
+            pausable(function* () {
+              write(first);
+              yield awaiting(task);
+              write(second);
 
               return result();
-            },
-            b: async () => {
-              write("b1");
-              await awaitTask(taskB.promise);
-              write("b2");
+            });
 
-              return result();
-            },
-          });
+          actionFuns.a = waiting("a1", "a2", taskA.task);
+          actionFuns.b = waiting("b1", "b2", taskB.task);
 
           sinon.stub(console, "warn");
 
-          ActionScheduler.enqueue(actionNamed("a", cid1));
-          ActionScheduler.enqueue(actionNamed("b", cid2));
-          await waitForEventLoop();
+          enqueue("a", cid1);
+          enqueue("b", cid2);
 
           PageEpochs.domEpoch = 1;
           PageEpochs.registryEpoch = 1;
@@ -1360,32 +1616,32 @@ describe("ActionRunner", () => {
           const taskA = pendingTask();
           const taskB = pendingTask();
 
-          running({
-            a: async () => {
-              write("a1");
+          actionFuns.a = pausable(function* () {
+            write("a1");
 
-              try {
-                await awaitTask(taskA.promise);
-              } catch {
-                write("a2");
-              }
+            try {
+              yield awaiting(taskA.task);
+            } catch {
+              write("a2");
+            }
 
-              return result();
-            },
-            b: async () => {
-              write("b1");
-              await awaitTask(taskB.promise);
-              write("b2");
-
-              return result();
-            },
+            return result();
           });
 
-          ActionScheduler.enqueue(actionNamed("a", cid1));
-          ActionScheduler.enqueue(actionNamed("b", cid2));
-          await waitForEventLoop();
+          actionFuns.b = pausable(function* () {
+            write("b1");
+            yield awaiting(taskB.task);
+            write("b2");
 
-          taskA.fail(new Error("boom"));
+            return result();
+          });
+
+          enqueue("a", cid1);
+          enqueue("b", cid2);
+
+          taskA.fail(
+            new HologramBoxedError(Type.atom("boom"), Type.atom("throw")),
+          );
           await waitForEventLoop();
 
           taskB.settle("done");
@@ -1529,7 +1785,7 @@ describe("ActionRunner", () => {
       try {
         ActionRunner.execute(actionFor(cid1));
 
-        const [, , , {isTakenOver}] = fetchPageStub.firstCall.args;
+        const [, , {isTakenOver}] = fetchPageStub.firstCall.args;
         assert.isFalse(isTakenOver());
 
         Navigation.begin();
@@ -1568,7 +1824,7 @@ describe("ActionRunner", () => {
       try {
         ActionRunner.execute(actionFor(cid1));
 
-        const [_toParam, _onSuccess, onNotPage] = fetchPageStub.firstCall.args;
+        const [_onSuccess, onNotPage] = fetchPageStub.firstCall.args;
 
         Hologram.dataLayer = {
           saved: () =>
@@ -1637,7 +1893,15 @@ describe("ActionRunner", () => {
         Type.componentStruct(),
       );
 
-      sinon.assert.calledOnceWithMatch(fetchPageStub, module7);
+      sinon.assert.calledOnceWithExactly(
+        fetchPageStub,
+        sinon.match.func,
+        sinon.match.func,
+        {
+          isTakenOver: sinon.match.func,
+          pagePath: "/hologram-test-fixtures-module7",
+        },
+      );
     });
 
     it("navigates once when another action runs after the one that put the next page", () => {
@@ -1672,7 +1936,15 @@ describe("ActionRunner", () => {
       ActionRunner.execute(actionFor(cid1));
       ActionRunner.execute(actionFor(cid1));
 
-      sinon.assert.calledOnceWithMatch(fetchPageStub, module7);
+      sinon.assert.calledOnceWithExactly(
+        fetchPageStub,
+        sinon.match.func,
+        sinon.match.func,
+        {
+          isTakenOver: sinon.match.func,
+          pagePath: "/hologram-test-fixtures-module7",
+        },
+      );
     });
 
     it("raises for state an asynchronous action put without declaring it", async () => {
@@ -2468,7 +2740,7 @@ describe("ActionRunner", () => {
           registered(cid3);
           restorableStub.withArgs(0).returns([{}]);
 
-          // The first two actions stop the way Task.await/1 does, so that both can await.
+          // The first two actions wait, so that both can be on their way at once.
           callNamedFunctionStub.callsFake((module, fun, args, context) => {
             if (Type.atomToString(fun) !== "action") {
               return callNamedFunctionStub.wrappedMethod(
@@ -2482,9 +2754,7 @@ describe("ActionRunner", () => {
             const name = Type.atomToString(Type.listHead(args));
 
             if (name.startsWith("awaiting")) {
-              return ActionLock.suspend(
-                new Promise((resolve) => settles.set(name, resolve)),
-              );
+              return new Promise((resolve) => settles.set(name, resolve));
             }
 
             ran.push(name);
@@ -2640,6 +2910,34 @@ describe("ActionRunner", () => {
 
       assert.deepStrictEqual(calls, ["process done", "action"]);
       sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
+    });
+
+    it("queues the walk once while the scheduler is busy, and not while the page is mounting", async () => {
+      const previousScheduler = ERTS.scheduler;
+      const isBusy = sinon.stub().returns(true);
+      ERTS.scheduler = {isBusy};
+
+      try {
+        PageMount.isMounting = true;
+        const runSpy = sinon.spy(ActionRunner, "run");
+
+        ActionScheduler.enqueue(action1, 0);
+        sinon.assert.calledOnce(runSpy);
+
+        isBusy.returns(false);
+        await clock.tickAsync(0);
+
+        // The mount runs the queue once it's done, so the walk that found it doesn't.
+        sinon.assert.calledTwice(runSpy);
+        sinon.assert.notCalled(executeActionStub);
+
+        PageMount.isMounting = false;
+        ActionRunner.run();
+
+        sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
+      } finally {
+        ERTS.scheduler = previousScheduler;
+      }
     });
 
     // The reason the queue exists: the component's next action reads its state, so it must not
@@ -3032,6 +3330,235 @@ describe("ActionRunner", () => {
       );
 
       assert.deepStrictEqual(executed, [action1, action2, action3]);
+    });
+
+    describe("the command and page an init put", () => {
+      let goToStub, sendCommandStub;
+
+      const command = Type.commandStruct({name: Type.atom("my_command")});
+      const page = Type.alias("MyPage");
+
+      const commandTo = (target) =>
+        Type.commandStruct({name: Type.atom("my_command"), target: target});
+
+      const enqueueInitResult = (nextCommand, nextPage) =>
+        ActionQueue.enqueueInitResult(cid1, nextCommand, nextPage, 0, 0);
+
+      beforeEach(() => {
+        goToStub = sinon.stub(Navigation, "goTo").resolves();
+        sendCommandStub = sinon.stub(Client, "sendCommand").resolves();
+      });
+
+      afterEach(() => {
+        ComponentRegistry.clear();
+        Hologram.dataLayer = null;
+      });
+
+      it("sends the command to the component", () => {
+        enqueueInitResult(command, Type.nil());
+
+        ActionRunner.run();
+
+        sinon.assert.calledOnceWithExactly(sendCommandStub, commandTo(cid1), 0);
+        sinon.assert.notCalled(goToStub);
+        sinon.assert.notCalled(executeActionStub);
+        assert.deepStrictEqual(ActionQueue.entries, []);
+      });
+
+      it("sends the command to its own target", () => {
+        enqueueInitResult(commandTo(cid2), Type.nil());
+
+        ActionRunner.run();
+
+        sinon.assert.calledOnceWithExactly(sendCommandStub, commandTo(cid2), 0);
+      });
+
+      it("opens the page", () => {
+        enqueueInitResult(Type.nil(), page);
+
+        ActionRunner.run();
+
+        sinon.assert.calledOnceWithExactly(goToStub, page);
+        sinon.assert.notCalled(sendCommandStub);
+        assert.deepStrictEqual(ActionQueue.entries, []);
+      });
+
+      it("sends the command, then opens the page, then runs what is queued behind them", () => {
+        enqueueInitResult(command, page);
+        ActionScheduler.enqueue(action1, 0);
+
+        sinon.assert.callOrder(sendCommandStub, goToStub, executeActionStub);
+      });
+
+      it("runs what is queued behind them when sending the command raises, and raises the error", () => {
+        sendCommandStub.throws(new Error("send failed"));
+
+        enqueueInitResult(command, Type.nil());
+
+        assert.throws(
+          () => ActionScheduler.enqueue(action1, 0),
+          Error,
+          "send failed",
+        );
+
+        sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
+      });
+
+      it("opens the page and runs what is queued behind them when the command is rejected", async () => {
+        const rejection = Promise.reject(new Error("send failed"));
+        // Nobody handles it in the app, where it's reported as unhandled.
+        rejection.catch(() => null);
+        sendCommandStub.returns(rejection);
+
+        enqueueInitResult(command, page);
+        ActionScheduler.enqueue(action1, 0);
+        await clock.tickAsync(0);
+
+        sinon.assert.calledOnceWithExactly(goToStub, page);
+        sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
+      });
+
+      it("wait while the page is mounting", () => {
+        enqueueInitResult(command, page);
+
+        PageMount.isMounting = true;
+        ActionRunner.run();
+
+        sinon.assert.notCalled(sendCommandStub);
+        sinon.assert.notCalled(goToStub);
+
+        PageMount.isMounting = false;
+        ActionRunner.run();
+
+        sinon.assert.calledOnce(sendCommandStub);
+        sinon.assert.calledOnce(goToStub);
+      });
+
+      it("wait while a render is on the stack", () => {
+        enqueueInitResult(command, page);
+
+        PageRender.isRendering = true;
+        ActionRunner.run();
+
+        sinon.assert.notCalled(sendCommandStub);
+        sinon.assert.notCalled(goToStub);
+
+        PageRender.isRendering = false;
+        ActionRunner.run();
+
+        sinon.assert.calledOnce(sendCommandStub);
+        sinon.assert.calledOnce(goToStub);
+      });
+
+      // As when the render of an action's result shows the component for the first time.
+      it("wait while the scheduler is busy", async () => {
+        const originalScheduler = ERTS.scheduler;
+        const isBusy = sinon.stub().returns(true);
+
+        enqueueInitResult(command, page);
+        ERTS.scheduler = {isBusy};
+
+        try {
+          ActionRunner.run();
+
+          sinon.assert.notCalled(sendCommandStub);
+          sinon.assert.notCalled(goToStub);
+
+          isBusy.returns(false);
+          await clock.tickAsync(0);
+
+          sinon.assert.calledOnce(sendCommandStub);
+          sinon.assert.calledOnce(goToStub);
+        } finally {
+          ERTS.scheduler = originalScheduler;
+        }
+      });
+
+      it("don't wait for the component's awaiting action", () => {
+        executeActionStub.onFirstCall().returns(pendingPromise());
+        ActionScheduler.enqueue(action1, 0);
+
+        enqueueInitResult(command, page);
+        ActionRunner.run();
+
+        sinon.assert.calledOnce(sendCommandStub);
+        sinon.assert.calledOnce(goToStub);
+      });
+
+      it("are dropped with a warning when the page has been left", () => {
+        enqueueInitResult(command, page);
+
+        PageEpochs.registryEpoch = 1;
+        ActionRunner.run();
+
+        sinon.assert.notCalled(sendCommandStub);
+        sinon.assert.notCalled(goToStub);
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          "Hologram: dropped the command or page put in the init of a component on a page that has been left:",
+          '"my_component_1"',
+        );
+
+        assert.deepStrictEqual(ActionQueue.entries, []);
+      });
+
+      it("are dropped with a warning when the logged-in user changed", () => {
+        enqueueInitResult(command, page);
+
+        Hologram.dataLayer = {actorKeyChanges: () => 1};
+        ActionRunner.run();
+
+        sinon.assert.notCalled(sendCommandStub);
+        sinon.assert.notCalled(goToStub);
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          "Hologram: dropped the command or page put in the init of a component that was waiting when the logged-in user changed:",
+          '"my_component_1"',
+        );
+
+        assert.deepStrictEqual(ActionQueue.entries, []);
+      });
+
+      // An action returns the struct it was given, with whatever init left in it.
+      it("aren't repeated by a later action of the component", () => {
+        ComponentRegistry.putEntry(
+          cid1,
+          Type.map([
+            [Type.atom("module"), module7],
+            [
+              Type.atom("struct"),
+              Type.componentStruct({nextCommand: command, nextPage: page}),
+            ],
+          ]),
+        );
+
+        sinon.stub(PageRender, "render");
+        sinon.stub(Renderer, "refreshDerived");
+
+        sinon
+          .stub(Interpreter, "callNamedFunction")
+          .callsFake((_module, _fun, args) => Type.listToArray(args)[2]);
+
+        executeActionStub.callThrough();
+
+        ActionScheduler.queueInitResult(
+          cid1,
+          ComponentRegistry.getComponentStruct(cid1),
+        );
+
+        ActionRunner.run();
+
+        sinon.assert.calledOnce(sendCommandStub);
+        sinon.assert.calledOnce(goToStub);
+
+        ActionScheduler.enqueue(action1, 0);
+
+        sinon.assert.calledOnce(executeActionStub);
+        sinon.assert.calledOnce(sendCommandStub);
+        sinon.assert.calledOnce(goToStub);
+      });
     });
 
     // An action that waited to run while someone logged in or out would read, act and render as the

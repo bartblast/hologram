@@ -30,7 +30,8 @@ defmodule Hologram.Sync.Frame do
   # for the bare model digest of bundles from before client digests). A change the server can tell
   # from the message itself needs nothing more. The first change it can't tell that way adds a
   # format version to each queued write, stored with it when queued, and a write without one is
-  # from before that change.
+  # from before that change. The cluster tests replay what every release recorded, and
+  # test/cluster/recordings/README.md says what to do when a change breaks one of its shapes.
   @protocol_version 1
 
   @type query_scope ::

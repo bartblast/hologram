@@ -4,6 +4,7 @@ import {box} from "../../js_interop.mjs";
 
 import Bitstring from "../../bitstring.mjs";
 import DeepWalk, {MAX_DEPTH} from "../../deep_walk.mjs";
+import Dom from "../../dom.mjs";
 import ERTS from "../../erts.mjs";
 import ElementRefRegistry from "../../element_ref_registry.mjs";
 import HologramBoxedError from "../../errors/boxed_error.mjs";
@@ -160,7 +161,11 @@ function unboxCut(term, results, walk) {
 function unboxFun(term, callerModule) {
   return (...jsArgs) => {
     const boxedArgs = jsArgs.slice(0, term.arity).map(box);
-    const result = Interpreter.callAnonymousFunction(term, boxedArgs);
+
+    const result = Interpreter.withNoWaitPlace(
+      () => "a callback JavaScript calls",
+      () => Interpreter.callAnonymousFunction(term, boxedArgs),
+    );
 
     return unbox(result, callerModule);
   };
@@ -321,7 +326,9 @@ const Elixir_Hologram_JS = {
       const jsEventName = Bitstring.toText(eventName);
       const jsOpts = unbox(opts, callerModule);
 
-      return box(jsTarget.dispatchEvent(new EventClass(jsEventName, jsOpts)));
+      return box(
+        Dom.wrap(jsTarget).dispatchEvent(new EventClass(jsEventName, jsOpts)),
+      );
     }),
 
   // A native value is returned as it is, so code that takes a ref or an element alike can pass

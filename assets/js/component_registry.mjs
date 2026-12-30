@@ -38,9 +38,12 @@ export default class ComponentRegistry {
     ComponentRegistry.currentDerivedCids.delete(Type.encodeMapKey(cid));
   }
 
-  static clearNextAction(cid) {
+  static clearInitResult(cid) {
     ComponentRegistry.#updateStruct(cid, (componentStruct) =>
-      Type.mapPut(componentStruct, Type.atom("next_action"), Type.nil()),
+      ["next_action", "next_command", "next_page"].reduce(
+        (struct, field) => Type.mapPut(struct, Type.atom(field), Type.nil()),
+        componentStruct,
+      ),
     );
   }
 

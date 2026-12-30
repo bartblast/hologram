@@ -257,24 +257,9 @@ export function encodeOutcome(outcome) {
   }
 }
 
-// Runs a pausable function as a process, started at its entry block, because only a process can wait,
-// and a call from JS can't. Returns the process's result or throws its error, or a ProcessExit when an
-// exit signal ended it. While the process waits for a promise, like the one of a file read, or a timer is
-// pending, like the one of a receive with a timeout, the process can still be woken, so it's waited for.
-// A promise that never settles is up to the time limit of the node run. A promise that only another
-// process waits for isn't seen.
-async function processResult(entry, args) {
-  const process = Scheduler.spawn(entry, args);
-  Scheduler.run();
-
-  // A process that was woken can wait again, so each turn looks at what it waits for now.
-  while (
-    process.status === "waiting" &&
-    (process.awaiting !== null || hasPendingTimeout())
-  ) {
-    await new Promise((resolve) => setTimeout(resolve, 1));
-  }
-
+// Returns the result of a process that has ended or throws its error, or a ProcessExit when an exit
+// signal ended it. Throws for one that hasn't ended too, since the caller has waited for all it can.
+export function finishedResult(process) {
   switch (process.status) {
     case "done":
       return process.result;
@@ -290,6 +275,30 @@ async function processResult(entry, args) {
         `the call's process is ${process.status}, with nothing left to run`,
       );
   }
+}
+
+// Runs a pausable function as a process, started at its entry block, because only a process can wait,
+// and a call from JS can't. Returns or throws as finishedResult does. While the process waits for a
+// promise, like the one of a file read, or a timer is pending, like the one of a receive with a timeout,
+// the process can still be woken, so it's waited for. A promise that never settles is up to the time
+// limit of the node run. A promise that only another process waits for isn't seen.
+async function processResult(entry, args) {
+  const process = Scheduler.spawn(entry, args);
+  Scheduler.run();
+
+  // A process that was woken can wait again, so each turn looks at what it waits for now.
+  while (
+    process.status === "waiting" &&
+    (process.awaiting !== null || hasPendingTimeout())
+  ) {
+    await nextMacrotask();
+  }
+
+  return finishedResult(process);
+}
+
+function nextMacrotask() {
+  return new Promise((resolve) => setTimeout(resolve, 1));
 }
 
 // Whether a JS timeout is set, as node sees it. The scheduler doesn't say which timers it has.

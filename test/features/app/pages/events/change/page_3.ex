@@ -16,12 +16,15 @@ defmodule HologramFeatureTests.Events.Change.Page3 do
 
   # A form control's name becomes a property of the form that hides the form's own property of
   # that name, so these names hide the properties a change handler could use to tell a form from
-  # a field (localName) and to look the form's fields up (elements).
+  # a field (localName, tagName) and to look the form's fields up (elements).
   def template do
     ~HOLO"""
     <div>
       <form $change="handle_form_change">
         <input type="text" name="localName" />
+        <br /><br />
+
+        <input type="text" name="tagName" />
         <br /><br />
 
         <input type="checkbox" name="elements" checked />

@@ -156,8 +156,9 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       refute MapSet.member?(result, {:orddict, :new, 0})
       # Calls a callback.
       assert MapSet.member?(result, {:lists, :map, 2})
+      assert MapSet.member?(result, {:lists, :foldr, 3})
       # A hand port.
-      refute MapSet.member?(result, {:lists, :foldr, 3})
+      refute MapSet.member?(result, {:lists, :reverse, 2})
     end
 
     test "dispatcher of a consolidated protocol whose only implementation can't pause, and its caller" do

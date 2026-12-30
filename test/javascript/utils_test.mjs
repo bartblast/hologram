@@ -39,6 +39,29 @@ describe("Utils", () => {
     });
   });
 
+  describe("jsErrorParts()", () => {
+    it("error", () => {
+      assert.deepStrictEqual(Utils.jsErrorParts(new TypeError("my_message")), {
+        name: "TypeError",
+        message: "my_message",
+      });
+    });
+
+    it("value that isn't an error", () => {
+      assert.deepStrictEqual(Utils.jsErrorParts("my_value"), {
+        name: "throw",
+        message: "my_value",
+      });
+    });
+
+    it("value that can't be turned into a string", () => {
+      assert.deepStrictEqual(Utils.jsErrorParts(Object.create(null)), {
+        name: "throw",
+        message: "unprintable JavaScript value",
+      });
+    });
+  });
+
   describe("ordinal", () => {
     it("1st", () => {
       assert.equal(Utils.ordinal(1), "1st");

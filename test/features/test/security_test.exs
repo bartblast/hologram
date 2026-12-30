@@ -2,6 +2,7 @@ defmodule HologramFeatureTests.SecurityTest do
   use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.Router.Helpers, as: RouterHelpers
+  alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.Security.FastPage
   alias HologramFeatureTests.Security.HeldPage
   alias HologramFeatureTests.Security.Page1
@@ -10,6 +11,7 @@ defmodule HologramFeatureTests.SecurityTest do
   alias HologramFeatureTests.Security.Page4
   alias HologramFeatureTests.Security.Page5
   alias HologramFeatureTests.Security.SlowPage
+  alias HologramFeatureTests.WriteQueuePage
 
   @connected_script "return globalThis.Hologram?.['sseConnected?'] === true && globalThis.Hologram?.['wsConnected?'] === true;"
 
@@ -126,35 +128,19 @@ defmodule HologramFeatureTests.SecurityTest do
     # the command runs only once the recovery has reattached the stream under the kept session.
     feature "commands run in both tabs when the stream of the tab whose session was dropped is still attached under it",
             %{session: session} do
-      Process.register(self(), HeldPage)
-
-      session = visit(session, "/hologram/ping")
-
-      # The held page's request goes out first and waits on the server, so the fast page's request
-      # goes out with no session cookie too, and the held page's cookie is the one the browser keeps.
-      held_tab = open_tab_behind(session, HeldPage)
-      assert_receive {:held, held_request}, 5_000
-
-      dropped_session_id =
-        session
-        |> open_tab(FastPage)
-        |> execute_script(@deaf_to_identity_broadcast_script)
-        |> current_session_id()
-
-      fast_tab = tab_handle(session)
-
-      send(held_request, :release)
-
-      session
-      |> focus_tab(held_tab)
-      |> await_script(@connected_script)
-      |> await_script(@mounted_script)
-
-      kept_session_id = current_session_id(session)
+      %{
+        dropped_session_id: dropped_session_id,
+        dropped_tab: fast_tab,
+        kept_session_id: kept_session_id,
+        kept_tab: held_tab
+      } =
+        open_tab_in_dropped_session(
+          session,
+          FastPage,
+          &execute_script(&1, @deaf_to_identity_broadcast_script)
+        )
 
       assert identity_tag(session, fast_tab) != identity_tag(session, held_tab)
-      assert dropped_session_id
-      assert kept_session_id != dropped_session_id
 
       session
       |> focus_tab(fast_tab)
@@ -167,6 +153,78 @@ defmodule HologramFeatureTests.SecurityTest do
       |> focus_tab(held_tab)
       |> click(button("Test Command"))
       |> assert_text(css("#result"), "601")
+    end
+
+    # The tab whose session was dropped leads, since it's up before the held page answers. It holds
+    # the token of the dropped session, which the server refuses its writes for.
+    feature "a write reaches the server from the leading tab whose session was dropped", %{
+      session: session
+    } do
+      %{dropped_tab: leading_tab} = open_tab_in_dropped_session(session, WriteQueuePage)
+
+      focus_tab(session, leading_tab)
+
+      assert leader?(session)
+
+      session
+      |> mark_this_page_load()
+      |> click(button("Create alpha"))
+      |> assert_text(css("#todos"), "alpha 0")
+      |> await_pending_writes(0)
+      |> assert_same_page_load()
+
+      assert [%Todo{title: "alpha"}] = await_server_todos(1)
+    end
+
+    # The tab that writes is in the kept session, and the leading one sends the write for it.
+    feature "a write reaches the server from the other tab when the leading tab's session was dropped",
+            %{session: session} do
+      %{dropped_tab: leading_tab, kept_tab: writing_tab} =
+        open_tab_in_dropped_session(session, WriteQueuePage)
+
+      session
+      |> focus_tab(leading_tab)
+      |> mark_this_page_load()
+      |> focus_tab(writing_tab)
+      |> visit(WriteQueuePage)
+
+      refute leader?(session)
+
+      session
+      |> click(button("Create alpha"))
+      |> assert_text(css("#todos"), "alpha 0")
+      |> await_pending_writes(0)
+      |> focus_tab(leading_tab)
+      |> assert_same_page_load()
+
+      assert leader?(session)
+      assert [%Todo{title: "alpha"}] = await_server_todos(1)
+    end
+  end
+
+  describe "session cookie lost" do
+    # The tab that follows goes on with no store once its store write fails, and sends nothing until
+    # a stream handshake brings it a pair of its own. That handshake goes out with no session here,
+    # so the server starts one, and the write goes out under it.
+    feature "a write reaches the server from a visitor's tab with no store that waits for a pair of its own",
+            %{session: session} do
+      session
+      |> visit(WriteQueuePage)
+      |> open_tab(WriteQueuePage)
+
+      refute leader?(session)
+
+      session
+      |> mark_this_page_load()
+      |> fail_store_writes()
+      |> delete_session_cookie()
+      |> click(button("Create alpha"))
+      |> await_memory_mode()
+      |> assert_text(css("#todos"), "alpha 0")
+      |> await_pending_writes(0)
+      |> assert_same_page_load()
+
+      assert [%Todo{title: "alpha"}] = await_server_todos(1)
     end
   end
 
@@ -231,6 +289,46 @@ defmodule HologramFeatureTests.SecurityTest do
     session
     |> focus_tab(tab)
     |> script_result(@identity_tag_script)
+  end
+
+  # Opens the page in a tab whose session the browser then drops for the one of the held page, opened
+  # in another tab. The given function runs on the page's tab before the held page answers.
+  defp open_tab_in_dropped_session(session, page_module, prepare \\ & &1) do
+    Process.register(self(), HeldPage)
+
+    session = visit(session, "/hologram/ping")
+
+    # The held page's request goes out first and waits on the server, so the other page's request
+    # goes out with no session cookie too, and the held page's cookie is the one the browser keeps.
+    kept_tab = open_tab_behind(session, HeldPage)
+    assert_receive {:held, held_request}, 5_000
+
+    dropped_session_id =
+      session
+      |> open_tab(page_module)
+      |> prepare.()
+      |> current_session_id()
+
+    dropped_tab = tab_handle(session)
+
+    send(held_request, :release)
+
+    session
+    |> focus_tab(kept_tab)
+    |> await_script(@connected_script)
+    |> await_script(@mounted_script)
+
+    kept_session_id = current_session_id(session)
+
+    assert dropped_session_id
+    assert kept_session_id != dropped_session_id
+
+    %{
+      dropped_session_id: dropped_session_id,
+      dropped_tab: dropped_tab,
+      kept_session_id: kept_session_id,
+      kept_tab: kept_tab
+    }
   end
 
   # Opens the pages from one script on a page that starts no session, so their requests go out

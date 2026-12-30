@@ -13,6 +13,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
 
   @families [Moves, Calls, Funs]
 
+  # lists:foldr/3 written by hand, for the tests of a hand-written function that calls a compiled fun.
+  @foldr_port_js """
+  Interpreter.defineErlangFunction("lists", "foldr", 3, (fun, initialAcc, list) =>
+    Type.listToArray(list).reduceRight(
+      (acc, elem) => Interpreter.callAnonymousFunctionSync(fun, [elem, acc]),
+      initialAcc,
+    ),
+  );
+  """
+
   defp beam_file(module, functions) do
     %BeamFile{
       module: module,
@@ -863,7 +873,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
 
       assert_keys(compile_erlang(source), [:make_fun3])
 
-      assert_runs_like_beam(source, [{:fold, [:k, [1, 2, 3]]}], tmp_dir)
+      assert_runs_like_beam(source, [{:fold, [:k, [1, 2, 3]]}], tmp_dir, setup_js: @foldr_port_js)
     end
 
     test "an error of a compiled fun goes through the hand-written function that called it",
@@ -887,7 +897,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
         {:uncaught, [[0]]}
       ]
 
-      assert_runs_like_beam(source, calls, tmp_dir)
+      assert_runs_like_beam(source, calls, tmp_dir, setup_js: @foldr_port_js)
     end
 
     test "a hand-written function called in a compiled fun that another one called",
@@ -901,7 +911,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       pair(X) -> {X, X}.
       """
 
-      assert_runs_like_beam(source, [{:f, [:k, [[1, 2], [], [3]]]}], tmp_dir)
+      assert_runs_like_beam(source, [{:f, [:k, [[1, 2], [], [3]]]}], tmp_dir,
+        setup_js: @foldr_port_js
+      )
     end
 
     test "a compiled fun that a hand-written function calls runs in the caller's process",
@@ -916,7 +928,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
           {Olds, get(sum)}.
       """
 
-      assert_runs_like_beam(source, [{:self, [[1, 2]]}, {:dictionary, [[1, 2, 3]]}], tmp_dir)
+      assert_runs_like_beam(source, [{:self, [[1, 2]]}, {:dictionary, [[1, 2, 3]]}], tmp_dir,
+        setup_js: @foldr_port_js
+      )
     end
 
     test "a fun of a variable module made with erlang:make_fun/3", %{tmp_dir: tmp_dir} do

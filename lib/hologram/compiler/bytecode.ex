@@ -72,12 +72,14 @@ defmodule Hologram.Compiler.Bytecode do
   A call to `erlang:yield/0` or `erlang:hibernate/3`, which the BEAM implements in C and which can
   pause the process, is a split call too, with the scheduler's own block `$.yield` or `$.hibernate`
   as the callee's entry. A tail call to one returns that block and keeps the caller's frame, as on
-  the BEAM. A call to `String.replace/3` or `file:format_error/1`, which are ported by hand and call
-  a function that can wait for a message, enters `$.replaceString` or `$.formatFileError` the same
-  way, but a tail call to one drops the caller's frame. A call to a hand port that waits for a
-  promise (see `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`) is compiled like a call to a
-  function of the set, with the entry block `Interpreter.defineWaitingPort` gives the port. A call to
-  any other function is the same JS call as in a plain function.
+  the BEAM. A call to `Task.await/1`, which is ported by hand and waits for a JS promise, enters
+  `$.awaitTask` the same way, but a tail call to it drops the caller's frame. So does a call to
+  `String.replace/3`, `elixir_erl_pass:no_parens_remote/2` or `file:format_error/1`, which are ported
+  by hand and call a function that can wait: it enters `$.replaceString`, `$.noParensRemote` or
+  `$.formatFileError`. A call to a hand port that waits for a promise (see
+  `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`) is compiled like a call to a function of the
+  set, with the entry block `Interpreter.defineWaitingPort` gives the port. A call to any other
+  function is the same JS call as in a plain function.
 
   A fun call or an apply is a split call too, as whether its target can pause is known only at run
   time. Outside a function with a `try` or a `catch` (see below), it returns what `$.callFun`,

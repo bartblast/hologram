@@ -73,6 +73,11 @@ export default class ERTS {
   // facade, since their bodies are extracted per-MFA into the bundle and can't carry imports.
   static callStack = CallStack;
 
+  // The milliseconds that Erlang's monotonic time is ahead of performance.now(), which counts from the
+  // start of its own page or worker. 0 in a page. In a worker, how far its performance.now() is behind
+  // the page's, so that both give the same monotonic time.
+  static clockOffset = 0;
+
   // Gives the field names of the entity type with the given name, or null for any other type. Set by
   // the data layer, and null in a build without it. See structFieldNames().
   static entityFieldNames = null;
@@ -177,6 +182,14 @@ export default class ERTS {
     owner.groupLeader = pid;
   }
 
+  // The offset :erlang.time_offset/0 gives, in nanoseconds, or null before its first call. Kept because
+  // the difference between the two clocks it comes from changes a bit from one reading to the next.
+  static keptTimeOffset = null;
+
+  // The last value :erlang.now/0 gave, in microseconds. Never reset, since its values are unique for the
+  // whole page load.
+  static lastNowMicroseconds = 0n;
+
   // Ties what term_to_binary/2 writes with the local option to this page load, see
   // :erlang._local_term_hash/1.
   static localTermHashSeed = Utils.randomUint32();
@@ -238,6 +251,11 @@ export default class ERTS {
   // Keeps a leading byte order mark, which is data in a binary.
   static utf8Decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
   static utf8Encoder = new TextEncoder();
+
+  // The class of the pool of web workers (see erts/worker_pool.mjs), set by the runtime entry file of a
+  // build with the pool and null otherwise. Public because the entry file sets it. Not imported in this
+  // file, which would put it in every build.
+  static workerPool = null;
 
   // The working directory of the file module: an absolute path without ".", ".." and repeated
   // slashes. Each tab has its own, and it isn't checked again when another tab removes the
@@ -320,6 +338,14 @@ export default class ERTS {
     }
 
     return result;
+  }
+
+  // Whether the Task struct is one that registerPromise() made for a JS promise, also when its promise
+  // was taken already. Any other task was made in Elixir, like with Task.async/1, and never had one.
+  static isPromiseTask(taskStruct) {
+    const mfa = Type.mapGet(taskStruct, Type.atom("mfa")) ?? Type.nil();
+
+    return Type.encodeMapKey(mfa) === Type.encodeMapKey($.#TASK_MFA);
   }
 
   static isRegexLoaded() {

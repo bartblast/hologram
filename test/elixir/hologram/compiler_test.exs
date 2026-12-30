@@ -211,6 +211,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.Module51
   alias Hologram.Test.Fixtures.Compiler.Module52
   alias Hologram.Test.Fixtures.Compiler.Module9
+  alias Hologram.Test.NodeRunner
 
   @root_dir Reflection.root_dir()
   @js_dir Path.join([@root_dir, "assets", "js"])
@@ -757,6 +758,18 @@ defmodule Hologram.CompilerTest do
     own_sources
     |> Enum.map(&Path.basename/1)
     |> Enum.sort()
+  end
+
+  # Runs the given script in node, which has no document, like a web worker, and returns the value
+  # of the given expression after it.
+  defp run_without_document(js, result_js, tmp_dir) do
+    script_path = Path.join(tmp_dir, "script.mjs")
+    File.write!(script_path, "#{js}\nconsole.log(JSON.stringify(#{result_js}));\n")
+
+    {output, status} = NodeRunner.run([script_path], tmp_dir, "running the script", 30_000)
+    assert status == 0, output
+
+    Jason.decode!(output)
   end
 
   # A copy of Hologram's JavaScript sources, so that a test can edit them.
@@ -1469,10 +1482,12 @@ defmodule Hologram.CompilerTest do
       js_fragment_2 = "globalThis.Hologram.pendingScripts.push({"
 
       js_fragment_3 =
-        ~S"digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
+        ~S"digest: globalThis.document && new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
 
       js_fragment_4 = "define: ((deps) => {"
-      js_fragment_5 = ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+
+      js_fragment_5 =
+        ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
 
       js_fragment_6 =
         ~s/console.debug("Hologram: page script executed in", PerformanceTimer.diff(startTime));/
@@ -2235,6 +2250,14 @@ defmodule Hologram.CompilerTest do
 
       assert modules == [PageModule11]
       assert PLT.keys(ir_plt) == [PageModule11]
+    end
+
+    test "reads the ask of a middleware a page declares", %{module_info_plt: module_info_plt} do
+      middleware = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module26
+
+      asks = operation_asks(module_info_plt, PLT.start())
+
+      assert Enum.any?(asks, &match?(%{mfa: {^middleware, :call, 2}, operation: :read}, &1))
     end
   end
 
@@ -3693,14 +3716,13 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(js, ~s/"n":{"in":{"first":0,"last":"9007199254740993","step":1}/)
     end
 
-    # JavaScript and Erlang round this integer to different floats, so the build hands over the
-    # float the server compares with rather than the digits.
+    # The build hands over the float the server compares with rather than the integer's digits.
     test "renders an integer a float derived field holds as the server's float" do
       put_derived_definitions([BigFloatLiteral])
 
       sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([BigFloatLiteral])}
 
-      float_js = Jason.encode!(28_097_012_775_158_772_737 * 1.0)
+      float_js = Jason.encode!(2.809_701_277_515_877e19)
 
       js = build_sync_constants_js(sync_constants)
 
@@ -5361,13 +5383,21 @@ defmodule Hologram.CompilerTest do
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
     } do
-      mfas = [{:lists, :foldr, 3}]
+      mfas = [{:elixir_erl_pass, :no_parens_remote, 2}]
 
       result =
         build_chunk_js(mfas, ir_plt, @mfa_sets, erlang_info_plt: erlang_info_plt, js_dir: @js_dir)
 
-      function_def = JsCode.encode_erlang_function(:lists, :foldr, 3, @erlang_js_dir)
-      async_function_def = JsCode.encode_async_erlang_function(:lists, :foldr, 3, @erlang_js_dir)
+      function_def =
+        JsCode.encode_erlang_function(:elixir_erl_pass, :no_parens_remote, 2, @erlang_js_dir)
+
+      async_function_def =
+        JsCode.encode_async_erlang_function(
+          :elixir_erl_pass,
+          :no_parens_remote,
+          2,
+          @erlang_js_dir
+        )
 
       assert String.contains?(result, function_def <> "\n\n" <> async_function_def)
     end
@@ -5465,10 +5495,12 @@ defmodule Hologram.CompilerTest do
       js_fragment_2 = "globalThis.Hologram.pendingScripts.push({"
 
       js_fragment_3 =
-        ~S"digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
+        ~S"digest: globalThis.document && new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
 
       js_fragment_4 = "define: ((deps) => {"
-      js_fragment_5 = ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+
+      js_fragment_5 =
+        ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
 
       assert String.contains?(result, js_fragment_1)
       assert String.contains?(result, js_fragment_2)
@@ -7754,12 +7786,22 @@ defmodule Hologram.CompilerTest do
         globalThis.Hologram.sync = {model: {}};
       });
 
-      document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
+      globalThis.document?.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
       """
 
       result = build_data_model_js("globalThis.Hologram.sync = {model: {}};")
 
       assert normalize_newlines(result) == normalize_newlines(expected)
+    end
+
+    @tag :tmp_dir
+    test "leaves the function behind in a realm without a document", %{tmp_dir: tmp_dir} do
+      js = build_data_model_js("globalThis.Hologram.sync = {model: {}};")
+
+      result =
+        run_without_document(js, "typeof globalThis.Hologram.pendingDataModel", tmp_dir)
+
+      assert result == "function"
     end
 
     # The runtime calls the function with these deps (see PageCode.defineDataModel() in page_code.mjs).
@@ -9142,7 +9184,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.ends_with?(
                result,
-               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
              )
     end
 
@@ -9209,7 +9251,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.ends_with?(
                result,
-               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
              )
     end
 
@@ -9252,7 +9294,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.ends_with?(
                result,
-               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
              )
     end
   end
@@ -9295,8 +9337,24 @@ defmodule Hologram.CompilerTest do
 
       assert String.ends_with?(
                result,
-               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
              )
+    end
+
+    @tag :tmp_dir
+    test "leaves its code behind in a realm without a document, with no digest", %{
+      tmp_dir: tmp_dir
+    } do
+      js = "globalThis.Hologram = {};\n" <> build_runtime_atoms_js(["put_state"])
+
+      result =
+        run_without_document(
+          js,
+          "globalThis.Hologram.pendingScripts.map(({define, digest}) => [typeof define, typeof digest])",
+          tmp_dir
+        )
+
+      assert result == [["function", "undefined"]]
     end
   end
 
@@ -18131,7 +18189,7 @@ defmodule Hologram.CompilerTest do
                       take: 2
                     }}
                },
-               read_modules: [DerivedModule2]
+               read_modules: [DerivedModule2, Entity35]
              }
     end
 
@@ -18165,6 +18223,13 @@ defmodule Hologram.CompilerTest do
                },
                read_modules: [Entity43]
              }
+    end
+
+    test "names no read module when no derived field calls a query builder" do
+      assert %{definitions: definitions, read_modules: []} =
+               resolve_derived_definitions([Entity33], PLT.start())
+
+      assert definitions[{Entity33, :tier}] == {:value, :low}
     end
 
     test "resolves nothing for entity types declaring no derived field" do
@@ -18951,6 +19016,106 @@ defmodule Hologram.CompilerTest do
       assert_raise Hologram.CompileError, expected_msg, fn ->
         validate_page_modules([Module9], plt)
       end
+    end
+
+    test "raises error if any of the pages has a route with a single dot segment", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [Module11], [
+          {Module9,
+           %{
+             route: "/admin/./users",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      expected_msg =
+        ~s{page 'Hologram.Test.Fixtures.Compiler.Module9' has a route with a dot segment: "/admin/./users" (browsers remove . and .. segments from the path, percent-encoded or not, so the page could never be opened - remove or rename the segment to fix it)}
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([Module11, Module9], plt)
+      end
+    end
+
+    test "raises error if any of the pages has a route with a double dot segment", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [Module11], [
+          {Module9,
+           %{
+             route: "/admin/../users",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      expected_msg =
+        ~s{page 'Hologram.Test.Fixtures.Compiler.Module9' has a route with a dot segment: "/admin/../users" (browsers remove . and .. segments from the path, percent-encoded or not, so the page could never be opened - remove or rename the segment to fix it)}
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([Module11, Module9], plt)
+      end
+    end
+
+    test "raises error if any of the pages has a route with a percent-encoded dot segment", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [Module11], [
+          {Module9,
+           %{
+             route: "/admin/.%2e/users",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      expected_msg =
+        ~s{page 'Hologram.Test.Fixtures.Compiler.Module9' has a route with a dot segment: "/admin/.%2e/users" (browsers remove . and .. segments from the path, percent-encoded or not, so the page could never be opened - remove or rename the segment to fix it)}
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([Module11, Module9], plt)
+      end
+    end
+
+    test "raises error if any of the pages has a route ending with a dot segment", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [Module11], [
+          {Module9,
+           %{
+             route: "/admin/%2E",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      expected_msg =
+        ~s{page 'Hologram.Test.Fixtures.Compiler.Module9' has a route with a dot segment: "/admin/%2E" (browsers remove . and .. segments from the path, percent-encoded or not, so the page could never be opened - remove or rename the segment to fix it)}
+
+      assert_raise Hologram.CompileError, expected_msg, fn ->
+        validate_page_modules([Module11, Module9], plt)
+      end
+    end
+
+    test "accepts a route with segments that only resemble dot segments", %{
+      module_info_plt: module_info_plt
+    } do
+      plt =
+        page_module_info_plt(module_info_plt, [], [
+          {Module9,
+           %{
+             route: "/.well-known/..a/.../a%2E",
+             error_statuses: nil,
+             layout_module: Hologram.Test.Fixtures.LayoutFixture
+           }}
+        ])
+
+      assert validate_page_modules([Module9], plt) == :ok
     end
 
     test "accepts a route with a trailing slash", %{module_info_plt: module_info_plt} do

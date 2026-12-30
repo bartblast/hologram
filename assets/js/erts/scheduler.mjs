@@ -13,6 +13,7 @@ import ProcessDictionary from "./process_dictionary.mjs";
 import ProcessExit from "../errors/process_exit.mjs";
 import Timer from "./timer.mjs";
 import Type from "../type.mjs";
+import Utils from "../utils.mjs";
 
 // Runs processes on the main thread with a trampoline: compiled code is split into blocks at its
 // call sites, and the loop in run() calls one block after another, so a process's calls live on its
@@ -88,10 +89,12 @@ import Type from "../type.mjs";
 //    the caller's frame: the function doesn't call dropFrame(). Plain code calls the ports instead,
 //    and the entry blocks call them where blocks run but can't pause. In code that can pause,
 //    Scheduler.hibernate never returns to its caller: it empties the stack down to the exit block.
-// 11. String.replace/3 and file:format_error/1 are ported by hand and call a function that can wait
-//    for a message. Their entry blocks are Scheduler.replaceString and Scheduler.formatFileError,
-//    which call it as a block. They are used like the ones in 10, but on the BEAM the two aren't
-//    implemented in C, so a tail call of one drops the caller's frame first, as in 8.
+// 11. String.replace/3, elixir_erl_pass:no_parens_remote/2 and file:format_error/1 are ported by hand
+//    and call a function that can wait. Their entry blocks are Scheduler.replaceString,
+//    Scheduler.noParensRemote and Scheduler.formatFileError, which call it as a block. The one of
+//    Task.await/1, which is ported by hand too, is Scheduler.awaitTask. They are used like the ones
+//    in 10, but on the BEAM the four aren't implemented in C, so a tail call of one drops the
+//    caller's frame first, as in 8.
 // 12. A port that waits for a promise, defined with Interpreter.defineWaitingPort(), has an entry
 //    block of its own, made by portEntry(). Compiled code, apply and captures use it like the entry
 //    block of a compiled function that can pause, and it gets a call stack frame as in 8.
@@ -159,19 +162,20 @@ import Type from "../type.mjs";
 //
 // A call from JS can't wait, since the JS code under it can't stop in the middle. A receive in it can
 // take a message that is in the mailbox and can have timeout 0, but pause(), and waitForMessage() when
-// it would wait, raise a HologramInterpreterError. Compiled code can't catch that error.
+// it would wait, raise a Hologram.MisuseError, which compiled code can catch like any other error.
 //
 // Each process has a PID, and the process table maps it to the process while the process lives. A
 // spawned process gets the PID made from the next number of a counter that starts at 3 (see
 // pidFor()), and is the table's entry for that number. Numbers 1 and 2 are the standard output
-// devices (see below). Code that runs outside the loop, like actions and BytecodeRunner calls, runs
-// as the root process: PID ERTS.INIT_PID (#PID<0.0.0>, number 0), never queued and never ending,
-// with a mailbox but no entry. Its stack is used only by the calls from JS, so it's empty outside
-// them. Scheduler.current() is the running process, or the root process outside the loop, also
-// during a call from JS, when state.process stays null. reset() starts the counter and the table
-// over, makes a new root process, frees the registered names and drops the aliases and the ETS
-// tables. The counter also starts over in each page load, but each has its own creation (see
-// NodeTable.clientCreation), so the PIDs of another page load or tab match no process here.
+// devices (see below). An action runs in a process of its own, made by start(). Code that runs
+// outside the loop, like templates, init/2 and BytecodeRunner calls, runs as the root process: PID
+// ERTS.INIT_PID (#PID<0.0.0>, number 0), never queued and never ending, with a mailbox but no entry.
+// Its stack is used only by the calls from JS, so it's empty outside them. Scheduler.current() is the
+// running process, or the root process outside the loop, also during a call from JS, when
+// state.process stays null. reset() starts the counter and the table over, makes a new root process,
+// frees the registered names and drops the aliases and the ETS tables. The counter also starts over
+// in each page load, but each has its own creation (see NodeTable.clientCreation), so the PIDs of
+// another page load or tab match no process here.
 //
 // A process, the root one included, can have one registered name. register() gives it, and
 // lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
@@ -295,6 +299,19 @@ const FORMAT_FILE_ERROR_FRAME = {
   site: 0,
 };
 
+// The call stack frame of Scheduler.noParensRemote.
+const NO_PARENS_REMOTE_FRAME = {
+  module: "elixir_erl_pass",
+  moduleIsAtom: true,
+  function: "no_parens_remote",
+  arityOrArgs: 2,
+  file: null,
+  line: null,
+  errorInfo: null,
+  hidden: false,
+  site: 0,
+};
+
 const state = {process: null, stack: null, x: []};
 
 // The live spawned processes and the standard output devices by their number. The root process isn't
@@ -363,9 +380,10 @@ function deliver(process, message, isPriority = false) {
     process.mailbox.splice(process.mailboxHead + offset, 0, message);
     ++process.priorityCount;
 
-    // A receive that is past the message's place has to look at it too. This is safe because only match
-    // and guard code runs while a receive looks at a message, and it can't send. It would be wrong for
-    // prim_eval:'receive'/2, which calls a fun then, and can't run without erlang:bump_reductions/1.
+    // A receive that is past the message's place has to look at it too. Match and guard code can't
+    // send, so a compiled receive is never in the middle of looking at a message here. The one of
+    // prim_eval:'receive'/2 can be, since it calls a fun to match. It then skips the priority message,
+    // or removes it in place of the one that matched, and the BEAM does the same.
     process.receiveIndex = Math.min(process.receiveIndex, offset);
   } else {
     process.mailbox.push(message);
@@ -766,7 +784,7 @@ function failureReason(error) {
     }
   }
 
-  const message = Type.bitstring(jsErrorParts(error).message);
+  const message = Type.bitstring(Utils.jsErrorParts(error).message);
 
   return Type.tuple([
     Type.tuple([Type.atom("js_error"), message]),
@@ -905,18 +923,6 @@ function isInstanceOf(error, errorClass) {
   }
 }
 
-// The name and the message of a thrown value that isn't a boxed error. JS code can throw anything,
-// also a value that can't be turned into a string.
-function jsErrorParts(error) {
-  try {
-    return error instanceof Error
-      ? {name: String(error.name), message: String(error.message)}
-      : {name: "throw", message: String(error)};
-  } catch {
-    return {name: "throw", message: "unprintable JavaScript value"};
-  }
-}
-
 // The rest of Scheduler.formatFileError, for a reason with a line: calls the format_error/1 of the
 // reason's module, and joins the line and the text it returns.
 function callFormatError(stack) {
@@ -926,6 +932,20 @@ function callFormatError(stack) {
   stack.push(reason, joinFormatErrorLine);
 
   return Scheduler.apply(module, Type.atom("format_error"), Type.list([error]));
+}
+
+// The rest of Scheduler.noParensRemote, for a module: calls its function, and tags the result.
+function callNoParensRemote(stack) {
+  const [module, name] = state.x;
+
+  stack.push(tagNoParensResult);
+
+  return Scheduler.apply(module, name, Type.list());
+}
+
+// The continuation of callNoParensRemote().
+function tagNoParensResult() {
+  return finishPlainCall(Type.tuple([Type.atom("ok"), state.x[0]]));
 }
 
 // The continuation of callFormatError().
@@ -965,7 +985,7 @@ function logCrash(process, error) {
 
   try {
     if (!isBoxedError(error)) {
-      const {name, message} = jsErrorParts(error);
+      const {name, message} = Utils.jsErrorParts(error);
 
       // With more than one argument the first one is a format string, and the message can have a %
       // in it.
@@ -1003,6 +1023,12 @@ function schedulerEntry(moduleText, key) {
   switch (moduleText) {
     case "Elixir.String":
       return key === "replace/3" ? Scheduler.replaceString : null;
+
+    case "Elixir.Task":
+      return key === "await/1" ? Scheduler.awaitTask : null;
+
+    case "elixir_erl_pass":
+      return key === "no_parens_remote/2" ? Scheduler.noParensRemote : null;
 
     case "erlang":
       switch (key) {
@@ -1087,13 +1113,8 @@ function processOutcome(process) {
 }
 
 // Raises for code that canPause() is false for. The action is what it can't do.
-// TODO: in #2995, run actions with Scheduler.start(), so they can wait, and name the place that can't
-// wait in the error.
 function raiseCantPause(action) {
-  const subject =
-    state.process === null ? "the root process" : "a function JS code calls";
-
-  throw new HologramInterpreterError(`${subject} can't ${action}`);
+  Interpreter.raiseCantWaitHereError(action);
 }
 
 // Drops the first live message of the process's mailbox. Like the run queue, the dropped entries are
@@ -1495,6 +1516,35 @@ export default class Scheduler {
     return awaitSettled(promise, next, (term) => term);
   }
 
+  // The entry block of Task.await/1: makes the process wait for the promise of the task, and returns its
+  // boxed value to the continuation on the stack. In code that can't pause, and for a term that isn't a
+  // task, the port raises. A task gives its result once, so its promise is dropped here. That's why the
+  // code that can't pause is ruled out first: the task can still be awaited elsewhere then.
+  static awaitTask(stack) {
+    const [task] = state.x;
+
+    if (!canPause() || !Type.isStruct(task, "Task")) {
+      return finishPlainCall(Elixir_Task["await/1"](task));
+    }
+
+    // TODO: in #3154, await a task made in Elixir too.
+    if (!ERTS.isPromiseTask(task)) {
+      Interpreter.raiseArgumentError(
+        "in the browser, Task.await/1 works only on tasks returned by JS calls for now, not on tasks made in Elixir, like with Task.async/1",
+      );
+    }
+
+    const promise = ERTS.takePromise(task);
+
+    if (promise === null) {
+      Interpreter.raiseArgumentError(
+        "the task has no result to wait for: it was awaited already, or it was started before the page was reloaded",
+      );
+    }
+
+    return Scheduler.awaitPromise(promise, stack.pop());
+  }
+
   // For JS code: calls the function with the given entry block with the args (a JS array of terms, for
   // a fun followed by its env values) in the current process. Runs it to its end, and returns its
   // result or throws its error.
@@ -1701,7 +1751,7 @@ export default class Scheduler {
   // The entry block of erlang:hibernate/3: drops all the running process's calls, the ones that catch
   // errors included, and calls the given function once a message is in the mailbox, which can be at
   // once. The message stays there. The process ends when the function returns. Bad args raise in the
-  // caller. In code that can't pause it throws like the port, also when a message is waiting, before
+  // caller. In code that can't pause it raises like the port, also when a message is waiting, before
   // anything touches the stack.
   static hibernate(stack) {
     const [module, name, argsList] = state.x;
@@ -1712,7 +1762,7 @@ export default class Scheduler {
       !Type.isAtom(name) ||
       !Type.isProperList(argsList)
     ) {
-      // The port raises the badarg, or throws that the process can't sleep here.
+      // The port raises the badarg, or the error that the process can't sleep here.
       return finishPlainCall(Erlang["hibernate/3"](module, name, argsList));
     }
 
@@ -1740,9 +1790,9 @@ export default class Scheduler {
   }
 
   // Whether the running code is a spawned process's, also in a call from JS made inside it. False for
-  // the root process.
+  // the root process and for a process made by start().
   static isSpawnedProcessRunning() {
-    return state.process !== null;
+    return state.process !== null && state.process.onEnd === null;
   }
 
   // Links process1, the one that makes the link, to process2, both live. isPriority is the priority
@@ -1878,6 +1928,29 @@ export default class Scheduler {
   // For receive: moves the current process's receive cursor to the next message (loop_rec_end).
   static nextMessage() {
     ++Scheduler.current().receiveIndex;
+  }
+
+  // The entry block of elixir_erl_pass:no_parens_remote/2, which is what the dot operator without
+  // parentheses calls for a term that has no such field: calls the function of a module as a block, so
+  // it can wait. For any other term, and in code that can't pause, it calls the port.
+  static noParensRemote(stack) {
+    const [left, right] = state.x;
+
+    if (
+      !canPause() ||
+      !Type.isAtom(left) ||
+      Type.isBoolean(left) ||
+      Type.isNil(left)
+    ) {
+      return finishPlainCall(
+        Erlang_Elixir_Erl_Pass["no_parens_remote/2"](left, right),
+      );
+    }
+
+    return Scheduler.tracedEntry(
+      NO_PARENS_REMOTE_FRAME,
+      callNoParensRemote,
+    )(stack);
   }
 
   // For receive: the message at the current process's receive cursor, or undefined when the cursor
@@ -2164,7 +2237,8 @@ export default class Scheduler {
     running = true;
 
     try {
-      runProcess(process);
+      // The process can wait, wherever start() is called.
+      Interpreter.withNoWaitPlace(null, () => runProcess(process));
     } finally {
       endLoop();
     }

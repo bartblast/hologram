@@ -1384,6 +1384,22 @@ def init(_props, component) do
 end
 ```
 
+###### Commands and Navigation in Initialization
+
+You can also call `put_command` in `init/3` and `init/2`. The browser sends the command once the component is mounted on the client. `init/3` already runs on the server, so use a command there only for slow loading that should start after the page shows:
+
+```elixir
+def init(_props, component, _server) do
+  put_command(component, :load_recommendations)
+end
+```
+
+Don't use it to act on the user's behalf, such as by deleting a post or sending an email: the command runs on every page load, and another site can link to the page. See "CSRF Protection" in the Security documentation.
+
+In `init/2`, you can call `put_page` too. The browser opens the page once the component is mounted.
+
+In `init/3`, `put_page` raises `Hologram.MisuseError`. To open another page instead of the requested one, use `put_redirect` in the page's `init/3` or in middleware. If the requested page should show first, chain an action that calls `put_page`.
+
 ###### Optional Initialization
 
 Both `init/3` and `init/2` functions are optional. If declared defaults cover the starting state and there's nothing else to prepare, you can omit them entirely - Hologram provides default implementations that simply return the `Component` and `Server` structs unchanged.
@@ -1540,6 +1556,20 @@ def init(_params, component, _server) do
 end
 ```
 
+##### Commands and Navigation in Initialization
+
+You can also call `put_command` in `init/3`. The browser sends the command once the page is mounted on the client. Use it for slow loading that should start after the page shows, and load everything else in `init/3` itself:
+
+```elixir
+def init(_params, component, _server) do
+  put_command(component, :load_recommendations)
+end
+```
+
+Don't use it to act on the user's behalf, such as by deleting a post or sending an email: the command runs on every page load, and another site can link to the page. See "CSRF Protection" in the Security documentation.
+
+Calling `put_page` in `init/3` raises `Hologram.MisuseError`. To open another page instead of this one, use `put_redirect` in `init/3`, as Ending the Request below shows, or in middleware. If this page should show first, chain an action that calls `put_page`.
+
 ##### Optional Initialization
 
 The `init/3` function is optional. If you don't need to initialize state or perform any preparation, you can omit it entirely - Hologram provides a default implementation that simply returns the `Component` and `Server` structs unchanged.
@@ -1607,6 +1637,8 @@ or contain dynamic parameters:
 ```elixir
 route "/users/:username/posts/:post_id/comments"
 ```
+
+A route can't have a `.` or `..` segment, because browsers remove those from the path. The build fails on one.
 
 For routes with parameters, use the `param/2` macro to specify how string parameters should be converted:
 
@@ -2104,7 +2136,7 @@ A `$click` binding fires on a plain click, but not on a modified one - the modif
 
 The `$click_outside` event fires when a click lands anywhere outside the bound element and its descendants - the gesture behind dismissible UI like dropdowns, popovers, modals, and menus. A click on the element or inside it does nothing. It is usually rendered only while the element is open, behind a conditional, so it listens for outside clicks just then.
 
-Its action runs before the clicked element's own action, unless it has a delay or its component is still running an action that awaits a `Task`. The params of the clicked element still hold the values from before it. Compute a value that depends on the current state, like a toggled flag, in the action and not in the binding.
+Its action runs before the clicked element's own action, unless it has a delay, it waits for a `debounce` or `throttle` window, or its component is still running an action that waits for a `Task` or a message. The params of the clicked element still hold the values from before it. Compute a value that depends on the current state, like a toggled flag, in the action and not in the binding.
 
 Take care with a control that opens a picker inside the part of the page that the `$click_outside` action removes. A file input still opens its file dialog, but its `$change` action never runs. A `<select>` can close before the user picks an option. To avoid both, bind `$click_outside` to an element that contains the opening button and the removed part, so that a click on the control isn't an outside click.
 
@@ -2374,7 +2406,7 @@ Used without a value, `throttle` applies a default window of 100 milliseconds - 
 
 Throttling works on any event and combines with key filters, and each binding keeps its own window. Like debouncing, the value is validated at compile time. A binding cannot carry both `throttle` and `debounce` - they are opposite strategies, so combining them fails the build.
 
-Like a pending debounced dispatch, a trailing dispatch held inside an open throttle window is dropped when the user navigates to another page - it never fires into a page it was not meant for.
+Like a pending debounced dispatch, a trailing dispatch held inside an open throttle window is dropped when the user navigates to another page - it never fires into a page it was not meant for. A waiting debounced or throttled action still runs after its element is removed from the page.
 
 ##### Throttle vs Debounce
 
@@ -2422,6 +2454,8 @@ The mirror of `allow_default` is `prevent_default`: append it and Hologram preve
 
 It composes with key filters - so only the matched key is prevented - as well as `stop_propagation`, `debounce`, and `throttle`. It only affects cancelable events, so it is a no-op on ones the browser does not let you cancel - among them `$change`, `$input`, `$select`, `$scroll`, `$resize`, `$focus`, `$blur`, `$pointer_cancel`, `$drag_leave`, `$drag_end`, and the `$transition_*` events. A binding cannot carry both `allow_default` and `prevent_default`: they are opposite intents, so combining them fails the build.
 
+On `$click_outside`, `prevent_default` blocks what the browser does with every outside click while the element is rendered, like following a plain link, opening one in a new tab with `Ctrl` or `Cmd` held, ticking a checkbox, or submitting a form. A middle click isn't affected, since it fires no click event. The clicked element's own `$click` action still runs, so a plain click on a Hologram `<Link>` still navigates. With a modifier key held, the `<Link>` leaves the click to the browser, whose default is blocked, so nothing opens.
+
 #### Stopping Event Propagation
 
 DOM events bubble: an event on a nested element also fires the bindings on its ancestors. When a bound element sits inside another bound element - a delete button inside a card that opens on click - both actions dispatch. Append `stop_propagation` to the inner binding to stop the event at the bound element: its action still dispatches, and ancestor bindings no longer fire.
@@ -2432,7 +2466,7 @@ DOM events bubble: an event on a nested element also fires the bindings on its a
 </div>
 ```
 
-Hologram never stops propagation on its own - the modifier is the per-binding opt-in. Note that `<window>` / `<document>` bindings only see events that bubble all the way up, so an event stopped by `stop_propagation` never reaches them. `$click_outside` bindings don't depend on bubbling. They see a click before any element can stop it, so a click on such an element outside an open popover still dismisses it. The modifier composes with key filters, `allow_default`, `prevent_default`, `debounce`, and `throttle` - on keyboard events, propagation stops only for keys the filter matches.
+Hologram never stops propagation on its own - the modifier is the per-binding opt-in. Note that `<window>` / `<document>` bindings only see events that bubble all the way up, so an event stopped by `stop_propagation` never reaches them. `$click_outside` bindings don't depend on bubbling. They see a click before any element can stop it, so a click on such an element outside an open popover still dismisses it. `stop_propagation` on `$click_outside` itself fails the build, because it would keep the click from the whole page. The modifier composes with key filters, `allow_default`, `prevent_default`, `debounce`, and `throttle` - on keyboard events, propagation stops only for keys the filter matches.
 
 #### Event Flow
 
@@ -2565,6 +2599,8 @@ Command using a `%Command{}` struct:
 put_command(component, %Command{name: :my_command})
 ```
 
+You can also put a command in `init/3` and `init/2`. See "Commands and Navigation in Initialization" in the Components documentation.
+
 See also: Commands.
 
 ##### Navigate to Another Page
@@ -2580,6 +2616,8 @@ Page with params:
 ```elixir
 put_page(component, ProductPage, product_id: 123)
 ```
+
+`put_page` also works in `init/2`, but raises in `init/3`. See "Commands and Navigation in Initialization" in the Components documentation.
 
 ##### Update Emitted Context
 
@@ -2623,7 +2661,7 @@ Using an `%Action{}` struct:
 put_action(component, %Action{name: :my_action})
 ```
 
-A chained action with no `delay` runs right after the current one, before the browser paints, so two components the chain updates are never shown out of step. The browser paints once the chain has finished, or earlier while one of its actions awaits a task with `Task.await/1`. To update the page between other steps, for example to show progress, give the chained action a `delay`.
+A chained action with no `delay` runs right after the current one, before the browser paints, so two components the chain updates are never shown out of step. The browser paints once the chain has finished, or earlier while one of its actions waits for a task or a message. To update the page between other steps, for example to show progress, give the chained action a `delay`.
 
 #### Triggering Actions
 
@@ -2657,7 +2695,52 @@ If the visitor leaves the page before the delay runs out, the action doesn't run
 
 A component's actions run one at a time, in the order they were dispatched. Each action sees the state the previous one left, so two clicks in quick succession never overwrite each other's updates.
 
-An action that awaits a `Task` (see JavaScript Interop) holds back later actions for the same component until it finishes. Actions for other components keep running. A delayed action takes its place in the order when its delay elapses.
+An action that waits for a `Task` (see JavaScript Interop) or a message (see Processes below) holds back later actions for the same component until it finishes. Actions for other components keep running. A delayed action takes its place in the order when its delay elapses.
+
+#### Processes
+
+Each action runs in an Elixir process of its own, which ends when the action does. An action can wait for a message with `receive`, call `Process.sleep/1`, spawn processes and use a `GenServer`, an `Agent` or a `Supervisor`. The page stays usable while it waits.
+
+What belongs to a process goes when the process ends, so an action leaves these behind:
+
+- Its process dictionary. Actions don't share one with each other. A template or `init/2` can't read what an action put there, and an action can't read what they put. Keep such values in state.
+- Its ETS tables. A later action can't read a table an action created itself.
+- Its mailbox. A reply that comes after the action ended is lost.
+
+The processes an action starts can outlive it:
+
+- When the action ends normally, they keep running, linked to it or not.
+- When the action fails, the ones linked to it end too, unless they trap exits.
+- A `Supervisor`, or a `GenServer` that traps exits, also stops when the action that started it with `start_link` ends normally. Start it from a process that stays alive, or start the `GenServer` with `GenServer.start/3`.
+
+To keep a table or a supervisor after the action, give it an owner that stays alive. Here a spawned process owns the table and then sleeps:
+
+```elixir
+def action(:open_drafts, _params, component) do
+  if :ets.whereis(:drafts) == :undefined do
+    action_pid = self()
+    spawn(fn -> own_drafts(action_pid) end)
+
+    receive do
+      :drafts_ready -> :ok
+    after
+      1_000 -> raise "the drafts table wasn't created"
+    end
+  end
+
+  component
+end
+
+defp own_drafts(action_pid) do
+  :ets.new(:drafts, [:named_table, :public])
+  send(action_pid, :drafts_ready)
+  Process.sleep(:infinity)
+end
+```
+
+The table then lasts until a full page load, also when the user navigates to another page of the app. That's why the action checks for it first. For a supervisor, call `Supervisor.start_link/2` in the spawned process in place of `:ets.new/2`.
+
+Give a `receive` in an action an `after`, as above. If the message never comes, an action without an `after` never ends, and later actions of its component wait behind it.
 
 #### Writing Data
 
@@ -2686,7 +2769,7 @@ Use a command when the action needs the server's answer, like whether a unique n
 
 An action's result belongs to the page it ran on. That covers the state update and anything the action put with `put_action`, `put_command` or `put_page`. None of it ever reaches another page, even one that has a component with the same cid, such as its page or layout component.
 
-If the visitor leaves the page while an action awaits a `Task`, the action keeps running. Its result waits for the page and lands once Back or Forward restores it, so a result with `put_page` takes the visitor to the new page right after they come back. Later actions for the same component wait for the result, as they do on a page the visitor stays on.
+If the visitor leaves the page while an action waits for a `Task` or a message, the action keeps running. Its result waits for the page and lands once Back or Forward restores it, so a result with `put_page` takes the visitor to the new page right after they come back. Later actions for the same component wait for the result, as they do on a page the visitor stays on.
 
 When the page loads fresh instead, like through a link or after a login, Hologram drops the result. A page left during such an action also loads fresh when the visitor comes back to it after a full page load. See the Browser History section of the Navigation documentation for the details.
 
@@ -2874,7 +2957,7 @@ Many writes don't need a command, since an action can write entities itself.
 
 #### Triggering Commands
 
-Commands can be triggered using event attributes in templates or from actions. For detailed information about event binding syntax and available event types, see the Events documentation.
+Commands can be triggered using event attributes in templates, from actions or from `init/3` and `init/2`. For detailed information about event binding syntax and available event types, see the Events documentation.
 
 ##### From Actions
 
@@ -2889,6 +2972,10 @@ def action(:save_form, params, component) do
   |> put_command(:save_user, user: params.user)
 end
 ```
+
+##### From Initialization
+
+`put_command` also works in `init/3` and `init/2`. The browser sends the command once the component is mounted on the client. In `init/3`, use it only for slow loading that should start after the page shows. See "Commands and Navigation in Initialization" in the Components documentation.
 
 #### Command Targets
 
@@ -2957,6 +3044,8 @@ Pass values in the param's type, like `page: 2`, not `page: "2"`. Links don't ca
 
 Building the URL raises when a route param, or a query param with no default, is missing, `nil` or `""`. It also raises when the page doesn't declare a param, and when a value isn't an atom, number or string. `put_page` and `put_redirect` build URLs the same way.
 
+A route param of `.` or `..` gets a `~` in front in the URL, like `/files/~..`, because browsers remove `.` and `..` segments from the path. The page gets the value without the `~`. When you write such a URL by hand, add the `~` yourself.
+
 #### Programmatic Navigation
 
 Besides using the `Hologram.UI.Link` component in templates, you can also navigate programmatically in your actions using the `put_page/2` and `put_page/3` functions.
@@ -2972,6 +3061,10 @@ Navigation with parameters:
 ```elixir
 put_page(component, MyPage, a: 1, b: 2)
 ```
+
+You can also call `put_page` in a component's `init/2`. The browser opens the page once the component is mounted on the client.
+
+In `init/3`, `put_page` raises `Hologram.MisuseError`. Use `put_redirect` in the page's `init/3` or in middleware instead. See Ending the Request in the Pages documentation.
 
 #### Navigation Behavior
 
@@ -2992,9 +3085,9 @@ Hologram properly maintains the browser's history stack, ensuring that:
 
 Hologram restores a page only under the URL it was left at, query string included. Your own JavaScript can push history entries for a query string of the page's own, like `?tab=2`. Moving between those entries leaves the page on screen as it is. When the visitor comes back to one of them from another page, Hologram restores the state saved under that entry's URL, or renders the page fresh if there is none.
 
-A restored page also runs the actions it was still waiting for when the visitor left, like one with a delay or one from a command's reply. It gets the results of actions that were awaiting a `Task` too. See the Actions and Commands documentation for the details.
+A restored page also runs the actions it was still waiting for when the visitor left, like one with a delay or one from a command's reply. It gets the results of actions that were waiting for a `Task` or a message too. See the Actions and Commands documentation for the details.
 
-An action that awaits a `Task` can't finish after a full page load, like a reload or a visit to another site. If the visitor left a page during such an action and comes back to it after a full page load, the page loads fresh, unless the browser itself kept the old page in memory. A page with an action that awaits for as long as the page is open, like one that listens for messages in a loop, always loads fresh in that case.
+An action that waits for a `Task` or a message can't finish after a full page load, like a reload or a visit to another site. If the visitor left a page during such an action and comes back to it after a full page load, the page loads fresh, unless the browser itself kept the old page in memory. A page with an action that waits for as long as the page is open, like one that listens for messages in a loop, always loads fresh in that case.
 
 A command's reply can't reach its page after a full page load either. If a page was still waiting for a reply at that point, it loads fresh when the visitor comes back to it, unless the browser itself kept the old page in memory and didn't drop the command's request. This also applies to a command that puts no action, and the page loses its unsaved state.
 
@@ -3788,7 +3881,7 @@ Component middleware lets a distributable component gate its own commands regard
 
 Middleware operates on a `Server` struct - the same struct `init/3` and `command/3` receive. It has three zones:
 
-- **Request** (read-only) - the incoming request, read as struct fields: `method`, `scheme`, `host`, `port`, `path`, `query`, `raw_query`, `params`, and `ip`. `params` holds the params of the request being handled: the page's params, cast to the types the page declares, on a page load, and the command's params, as the client sent them, on a command.
+- **Request** (read-only) - the incoming request, read as struct fields: `method`, `scheme`, `host`, `port`, `path`, `query`, `raw_query`, `params`, and `ip`. `params` holds the params of the request being handled: the page's params, cast to the types the page declares, on a page load, and the command's params, as the client sent them, on a command. On a page request, `method`, `path`, `query` and `raw_query` describe the page's own URL. In-app navigation gives the same values as a full page load, so `method` is `:get` there too. On a command they describe Hologram's internal request, a `:post` to `/hologram/command`, so a check on the path alone doesn't cover commands.
 - **Response** - the response being built: its `status`, headers, and body. A header set here goes out with whatever response the request ends in - the rendered page, a navigation's page data, a command's reply, or a terminal response - the same way cookies and session changes do.
 - **Stash** - a request-scoped scratchpad for passing data to later middleware in the chain and on to `init/3` or `command/3`.
 
@@ -3947,7 +4040,7 @@ These helpers are imported into pages, components, and `use Hologram.Middleware`
 
 - `get_request_header(server, name)` - reads a request header by case-insensitive name.
 - `referrer_url(server)` - the referring URL, or `nil`.
-- `request_url(server)` - the full request URL assembled from the request fields. Client-claimed, so never use it for security-sensitive links (see Proxy and trust model).
+- `request_url(server)` - the full request URL assembled from the request fields. For a page it's the page's own URL, after in-app navigation too, and on a command it's the URL of Hologram's internal request. Client-claimed, so never use it for security-sensitive links (see Proxy and trust model).
 
 ##### Building the Response
 
@@ -4095,7 +4188,7 @@ An error page has a layout, state, `init/3`, middleware, actions and commands, l
 
 #### What Carries Over from the Requested Page
 
-When middleware or a page's `init/3` set the status, the error page's middleware and `init/3` continue with the server struct the requested page left. The stash, session, cookies, user ID and response headers are all there, so middleware can stash the reason for a denial and the error page can read it. The requested page's middleware doesn't run again.
+When middleware or a page's `init/3` set the status, the error page's middleware and `init/3` continue with the server struct the requested page left. The stash, session, cookies, user ID and response headers are all there, so middleware can stash the reason for a denial and the error page can read it. `server.path` is still the path of the requested page, so the error page can show it. The requested page's middleware doesn't run again.
 
 Some of it is left out:
 
@@ -7852,7 +7945,7 @@ Once a migration is finalized, leave its file as it is and make further changes 
 
 Docs, specs and types don't count either. A rewrite of the code does, even one that means the same, like those `mix format --migrate` makes. A missing file isn't reported when its migration is newer than every file the app has, or ran after all of them. That's what an older release finds after a newer one migrated the database, so rolling back doesn't warn about those files.
 
-A migration lists what happens to the data model. Each operation records itself while the file compiles, so every operation in the file runs, even one inside an `if` that's false. Write them one after another, without an `if`, a `case` or a comprehension around them.
+A migration lists what happens to the data model. Every operation in the file runs, so write them one after another. An operation inside an `if`, a `case`, a comprehension or other control flow doesn't compile.
 
 An entity type's module in a migration, like `MyApp.Task` in `update_entity_type MyApp.Task` or in a backfill's query, is only a name. Hologram doesn't call the module. It reads the entity type as the operations before this one left it, in this migration and the earlier ones, with the fields it had then. So when you later change the module, rename it or delete it, the older migrations keep doing what they did.
 
@@ -9532,7 +9625,7 @@ result = JS.get(obj, :value)  # 51
 
 ##### Awaiting Inside Callbacks
 
-`Task.await/1` works inside callbacks, whether you pass them to `Enum` and `Map` functions or to your own, as long as they run in an action, or in any function the action calls, at any depth:
+`Task.await/1` works in an action and in any function it calls, at any depth. That includes callbacks you pass to `Enum` and `Map` functions or to your own, functions stored in state or props, `apply/3` and calls through a module held in a variable:
 
 ```elixir
 def action(:load_users, %{ids: ids}, component) do
@@ -9556,27 +9649,23 @@ users =
   |> Enum.map(&Task.await/1)
 ```
 
-Some code can't wait for a task. A function that awaits one raises an error there, and the error names the function. The code that can't wait is:
+A process your browser code spawned can await a task too. The page and the other processes keep running while it waits.
 
-- Templates, `init/2` and derived fields. Await the task in an action, or a function it calls, and put the result in state. A template that calls a function that awaits raises on every render in the browser, even when the call sits in a branch that never runs, because the whole template becomes code that waits.
-- Callbacks inside an Elixir function that JavaScript calls, like one you pass to `JS.call/3`.
-- Functions Hologram implements in JavaScript that take a callback and have no waiting version, like `DB.transaction`.
-- Calls the compiler can't follow, like `apply/3` or a call through a module held in a variable. `mod.run(items, fn item -> ... end)` raises when the callback awaits, while the same call written as `MyApp.Impl.run(items, fn item -> ... end)` waits.
+Some code can't wait for a task. `Task.await/1` raises a `Hologram.MisuseError` there, which names the place when Hologram knows it. The code that can't wait is:
 
-Where a callback can't wait, a `for` comprehension in the action can, since it runs as part of the action.
+- Templates, `init/2` and derived fields. Await the task in an action and put the result in state.
+- Callbacks that JavaScript calls, like one you pass to `JS.call/3`. This isn't supported yet.
+- Callbacks you pass to a function that can't wait, like `DB.transaction/2`. Await the task before you call the function.
 
-The compiler can't see what a function stored in state or props does, so an action that calls one doesn't know it may have to wait. If the stored function awaits a task itself, the call can raise. Have the stored function return the task, and await it in the action or in a function it calls by name:
+The error comes only when the code reaches the await, so one in a branch that never runs does no harm. Waiting for a message, with `receive` or `Process.sleep/1`, raises in the same places.
 
-```elixir
-# The stored function returns the task
-fn -> JS.call(:api, :fetchUser, [id]) end
+##### Task Limits
 
-# The action awaits it
-def action(:load_user, _params, component) do
-  user = Task.await(component.props.load_user.())
-  put_state(component, :user, user)
-end
-```
+In the browser, `Task.await/1` is the only function that waits for a task you get from JavaScript. `Task.await/2`, `Task.yield/2` and `Task.await_many/1` raise an error. To await a list of tasks, use `Enum.map(tasks, &Task.await/1)`.
+
+A task gives its result once. Awaiting it a second time raises an `ArgumentError`, so keep the result if you need it again.
+
+Tasks you start in the browser with `Task.async/1` aren't supported yet, and `Task.await/1` raises an `ArgumentError` for one. To run Elixir code in a process there, use `spawn/1` and get the result back with a message.
 
 #### Dispatching Actions from JavaScript
 
@@ -9972,11 +10061,11 @@ Escaping makes a value safe where it stands as text. It can't help when a value 
 
 A cross-site request forgery makes a logged-in user's browser send a request your app trusts, from a page on another site. Hologram guards commands and data layer writes against it. The page a visit starts on carries a token tied to the user's session, the runtime sends it with every command and every batch of writes, and the server answers a request whose token doesn't match with a 403. The token is masked anew on every page load, so it never repeats in the markup.
 
-A tab can end up holding a token for a session the browser no longer has. When two tabs open at once with no session yet, for example, each page starts its own session, and the browser keeps only the cookie that came last. Hologram recovers such a tab by itself. If the browser's session belongs to the same user, the tab takes that session's token and sends the refused command or query once more. If it belongs to another user, the tab reloads, so it never acts for a user its page doesn't show. With no user recorded through `put_user_id/2`, Hologram compares the sessions' own entries instead. So an anonymous tab whose session holds different entries, like a per-visit ID that middleware or `init/3` wrote, reloads. If your app keeps its login in a cookie of its own, record the user with `put_user_id/2` too, or Hologram can't tell that the user changed. A tab whose browser holds no session at all, because the session cookie expired or was deleted, isn't recovered: its commands and queries get a 403 until the page reloads.
+A tab can end up holding a token for a session the browser no longer has. When two tabs open at once with no session yet, for example, each page starts its own session, and the browser keeps only the cookie that came last. Hologram recovers such a tab by itself. If the browser's session belongs to the same user, the tab takes that session's token and sends the refused command, query or batch of writes again. If it belongs to another user, the tab reloads, so it never acts for a user its page doesn't show. With no user recorded through `put_user_id/2`, Hologram compares the sessions' own entries instead. So an anonymous tab whose session holds different entries, like a per-visit ID that middleware or `init/3` wrote, reloads. If your app keeps its login in a cookie of its own, record the user with `put_user_id/2` too, or Hologram can't tell that the user changed. The browser can also hold no session at all, because the session cookie expired or was deleted. A visitor's tab then gets a new session when its realtime stream next connects, unless the lost session held entries of your app's own, and recovers from there. A command or query sent before that can get a 403. Any other tab, like a logged-in user's, isn't recovered, and its requests get a 403 until the page reloads.
 
-A page load carries no token, whether it's the first one of a visit or a navigation. Another site can link to any of your pages, and the browser loads it as the logged-in user. So don't let middleware or `init/3` act on the user's behalf, such as by deleting a post or sending an email. Do that in a command, which the token protects. A link whose URL carries its own secret, like an email confirmation link, is fine, since another site can't know it.
+A page load carries no token, whether it's the first one of a visit or a navigation. Another site can link to any of your pages, and the browser loads it as the logged-in user. So don't let middleware or `init/3` act on the user's behalf, such as by deleting a post or sending an email. Do that in a command the user triggers, like with a click or a form submit, which the token protects. A command or an action that `init/3` puts is no place for it either: it runs on every page load, with the page's own valid token. A link whose URL carries its own secret, like an email confirmation link, is fine, since another site can't know it.
 
-The realtime stream needs no token either. The server refuses its handshake without a session, and accepts only the subscriptions it signed for that tab and user. In embedded mode, a native form that posts to a Phoenix route gets Phoenix's own CSRF protection.
+The realtime stream needs no token either. A handshake without a session can at most start an empty one for a visitor, as described above, and the server accepts only the subscriptions it signed for that tab and user. In embedded mode, a native form that posts to a Phoenix route gets Phoenix's own CSRF protection.
 
 #### Content Security Policy
 
@@ -10321,7 +10410,7 @@ The Client Runtime reference page on the website shows live statistics for the n
 
 A call graph of the Elixir standard library shows which Erlang functions each Elixir function depends on. A function's progress is the percentage of those Erlang functions that are done. A module's progress is the average of its functions' progress. Overall Elixir progress is the average across all Elixir functions, and overall Erlang progress is the percentage of Erlang functions that are done.
 
-A function that waits for a message, like `Process.sleep/1`, counts as done, but it works only in a process your browser code spawned. Anywhere else, like in an action, it raises when it has to wait. An action can still await a JavaScript promise with `Task.await/1`.
+A function that waits for a message, like `Process.sleep/1`, counts as done. It works in an action and in a process your browser code spawned. In code that can't wait, like a template or `init/2`, it raises when it has to wait.
 
 Each Elixir and OTP pair has its own statuses and numbers, because the standard library and its bytecode change between versions.
 
@@ -10337,7 +10426,7 @@ The goal is to run the whole Elixir standard library in the browser, so the numb
 
 Many "in progress" functions with a high percentage already work fine for web development. The percentage counts dependencies, though, not how often your code needs them. If a function needs a missing one for its main job, like reading a file, it won't work even at a high percentage.
 
-ETS tables work in the browser. A table created in an action stays when the user navigates to another page of the app, and is gone after a full page load. Tables and `:persistent_term` values also stay when a user signs out without a full page load, so delete any that hold the user's data. Browser and server tables are separate, so an action can't read a table created on the server, and server code can't read one created in the browser.
+ETS tables work in the browser. A table belongs to the process that created it, so one an action creates itself goes when the action ends. The Actions documentation shows how to keep one longer, in a process that stays alive. Such a table stays when the user navigates to another page of the app, and is gone after a full page load. Tables and `:persistent_term` values also stay when a user signs out without a full page load, so delete any that hold the user's data. Browser and server tables are separate, so an action can't read a table created on the server, and server code can't read one created in the browser.
 
 An `:ordered_set` table has its keys and objects in the same order in the browser as on the server. In a table of any other type the order can differ, so don't rely on the order `:ets.select/2` or `:ets.first/1` gives you.
 
@@ -10365,6 +10454,18 @@ Call these functions from a command instead, and send the browser what it needs 
 A few helpers in these modules work in the browser, because they only return a fixed value or turn one value into another, like `:ssl.format_error/1`. In a repo module, only the database functions raise. Hologram compiles the functions you add there like any other code.
 
 `DB.sql` is stricter. A page whose browser code reaches it fails the build. See Reading Data.
+
+#### Evaluating Code
+
+Your browser code can run Elixir code that arrives as a string, like code the user types. `Code.eval_string/3`, `Code.eval_quoted/3` and `Code.eval_quoted_with_env/4` work in the browser, with or without their optional arguments. `Code.eval_string("n * 2", n: 5)` returns `{10, [n: 5]}`, as on the server.
+
+The evaluated code can use `Kernel`'s macros, like `if`, `|>` and `dbg`. It can't define modules yet, so `defmodule` raises an error.
+
+It can call only the functions the browser has loaded. Any other function raises an `UndefinedFunctionError`, even when the server has it. To let evaluated code call a function, call or capture it in the page's client code, like `&String.jaro_distance/2`. Macros of other modules, like the ones `require Logger` brings in, usually aren't there either.
+
+Syntax and compile errors raise the same exceptions as on the server, and the text the compiler prints goes to the browser console.
+
+The code that evaluates Elixir is large. A small page that calls one of these functions loads about 920 KB more, gzipped, with client stacktraces off, as they are by default in production. Other pages don't load it, so call these functions only on the pages that need them, not in a shared layout.
 
 #### Existing Atoms
 

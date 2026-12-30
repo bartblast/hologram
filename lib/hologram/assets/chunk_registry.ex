@@ -37,6 +37,18 @@ defmodule Hologram.Assets.ChunkRegistry do
   end
 
   @doc """
+  Returns true if a page or a struct type needs the chunk with the given digest, or false otherwise.
+  Reads the whole registry, so it is not for a path that runs on every request.
+  """
+  @spec chunk?(String.t()) :: boolean
+  def chunk?(digest) do
+    impl().ets_table_name()
+    |> plt()
+    |> PLT.get_all()
+    |> Enum.any?(fn {_key, value} -> is_list(value) and digest in value end)
+  end
+
+  @doc """
   Returns the implementation of the chunk registry's dump path.
   """
   @spec dump_path() :: String.t()

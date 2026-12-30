@@ -5,6 +5,7 @@ import {
   assert,
   assertBoxedError,
   buildCantWaitErrorMsg,
+  buildCantWaitHereErrorMsg,
   clauseFunFixture,
   contextFixture,
   deepTermFixture,
@@ -19,6 +20,8 @@ import ActionRunner from "../../assets/js/action_runner.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
+import ERTS from "../../assets/js/erts.mjs";
+import Elixir_Task from "../../assets/js/elixir/task.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
@@ -27,6 +30,7 @@ import Model from "../../assets/js/model.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -3841,6 +3845,129 @@ describe("Renderer derived fields", () => {
           "a template can't wait for it",
         ),
       );
+    });
+
+    describe("in compiled code", () => {
+      const awaitAction = "await a task with Task.await/1";
+      const messageAction = "wait for a message";
+
+      let task;
+
+      // What compiled code that can't pause runs for Task.await/1 and for a receive.
+      const awaitTask = () => Scheduler.callEntry(Scheduler.awaitTask, [task]);
+
+      const waitForMessage = () => Scheduler.waitForMessage(null);
+
+      const defineDerived = (moduleName, body) =>
+        defineComponent(moduleName, {
+          derived: [derivedEntry("value", Type.atom("any"), [], body)],
+        });
+
+      const assertCantWaitIn = (place, node, action = awaitAction) =>
+        assertBoxedError(
+          () => render(node),
+          "Hologram.MisuseError",
+          buildCantWaitHereErrorMsg(action, place),
+        );
+
+      beforeEach(() => {
+        ERTS.scheduler = Scheduler;
+        globalThis.Elixir_Task = Elixir_Task;
+        task = ERTS.registerPromise(Promise.resolve(42));
+      });
+
+      afterEach(() => {
+        ERTS.promiseRegistry.clear();
+        ERTS.scheduler = null;
+        delete globalThis.Elixir_Task;
+      });
+
+      it("raises an error that names the derived field", () => {
+        defineDerived("MyApp.AwaitingField", awaitTask);
+
+        assertCantWaitIn(
+          "derived field :value in MyApp.AwaitingField",
+          componentNode("MyApp.AwaitingField"),
+        );
+
+        defineDerived("MyApp.ReceivingField", waitForMessage);
+
+        assertCantWaitIn(
+          "derived field :value in MyApp.ReceivingField",
+          componentNode("MyApp.ReceivingField"),
+          messageAction,
+        );
+      });
+
+      it("raises an error that names init/2", () => {
+        const place = "MyApp.AwaitingInit.init/2";
+
+        defineComponent("MyApp.AwaitingInit", {init: awaitTask});
+        assertCantWaitIn(place, statefulNode("MyApp.AwaitingInit"));
+
+        defineComponent("MyApp.AwaitingInit", {init: waitForMessage});
+
+        assertCantWaitIn(
+          place,
+          statefulNode("MyApp.AwaitingInit"),
+          messageAction,
+        );
+      });
+
+      it("raises an error that names the template", () => {
+        const place = "the template of MyApp.AwaitingTemplate";
+
+        defineComponent("MyApp.AwaitingTemplate", {template: awaitTask});
+        assertCantWaitIn(place, componentNode("MyApp.AwaitingTemplate"));
+
+        defineComponent("MyApp.AwaitingTemplate", {template: waitForMessage});
+
+        assertCantWaitIn(
+          place,
+          componentNode("MyApp.AwaitingTemplate"),
+          messageAction,
+        );
+      });
+
+      it("keeps the task, which can still be awaited", async () => {
+        defineComponent("MyApp.AwaitingTemplate", {template: awaitTask});
+
+        assertCantWaitIn(
+          "the template of MyApp.AwaitingTemplate",
+          componentNode("MyApp.AwaitingTemplate"),
+        );
+
+        const awaiter = Object.assign(() => assert.fail(), {
+          entry: Scheduler.awaitTask,
+        });
+
+        assert.deepStrictEqual(
+          await Scheduler.start(awaiter, [task]),
+          Type.integer(42),
+        );
+      });
+
+      it("raises nothing for a branch that never runs", () => {
+        const unless = (isWaiting, result) => () =>
+          isWaiting ? awaitTask() : result;
+
+        defineComponent("MyApp.NotAwaiting", {
+          derived: [
+            derivedEntry(
+              "value",
+              Type.atom("any"),
+              [],
+              unless(false, Type.integer(7)),
+            ),
+          ],
+          init: (_props, component) => unless(false, component)(),
+          template: unless(false, Type.list()),
+        });
+
+        render(statefulNode("MyApp.NotAwaiting"));
+
+        assert.deepStrictEqual(renderedVar("value"), Type.integer(7));
+      });
     });
   });
 });

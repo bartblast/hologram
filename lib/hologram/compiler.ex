@@ -246,8 +246,11 @@ defmodule Hologram.Compiler do
 
   @typedoc """
   The definition of every derived field of a build, keyed by entity type and field name, and the
-  modules a walk followed calls into resolving them - besides the entity types, the modules whose
-  edits can change a definition (see `resolve_derived_definitions/2`).
+  modules whose code resolving them read or ran: the entity types whose fields call a query builder,
+  and the project modules the walks followed calls into, ran or captured. What a function that was
+  run for real calls in turn isn't listed, so an edit of a module that isn't there can change a
+  definition too. Empty exactly when no field calls a query builder (see
+  `resolve_derived_definitions/2`).
   """
   @type derived_definitions :: %{
           definitions: %{{module, atom} => Derived.definition()},
@@ -940,7 +943,7 @@ defmodule Hologram.Compiler do
   @spec build_data_model_js(String.t()) :: String.t()
   def build_data_model_js(sync_constants_js) do
     # The function is in parentheses for the same reason as a script's define function (see
-    # render_script_announcement/1).
+    # render_script_announcement/1). A web worker has no document to dispatch the event on.
     """
     "use strict";
 
@@ -952,7 +955,7 @@ defmodule Hologram.Compiler do
       #{sync_constants_js}
     });
 
-    document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
+    globalThis.document?.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
     """
   end
 
@@ -2216,10 +2219,12 @@ defmodule Hologram.Compiler do
 
   @doc """
   Deletes the IR of the given modules, full and library IR, from the IR PLT and returns the PLT. The
-  compile task calls it with the removed and edited modules of a compile, and the modules that depend on
-  a changed entity type's struct: a removed module's IR is not read again, and another module's is built
-  again from its beam, with `build_missing_ir!/2` or `build_missing_module_defs!/3`, by whatever reads it
-  in this compile or a later one.
+  compile task calls it with the removed and edited modules of a compile, the modules that depend on a
+  changed entity type's struct among them, and, when an entity type changed, with the modules the kept
+  derived definitions were resolved from (the `read_modules` of `t:derived_definitions/0`). A removed
+  module's IR is not read again, and another module's is built again from its beam, with
+  `build_missing_ir!/2` or `build_missing_module_defs!/3`, by whatever reads it in this compile or a
+  later one.
   """
   @spec delete_module_ir(PLT.t(), [module]) :: PLT.t()
   def delete_module_ir(ir_plt, modules) do
@@ -2856,11 +2861,13 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Lists the modules whose IR a compile keeps: the modules the runtime entry file reads (see
-  `list_ir_modules/2`) and the modules each page reaches, each once. A page's modules are given as
+  Lists the modules whose IR a compile keeps for its bundles: the modules the runtime entry file reads
+  (see `list_ir_modules/2`) and the modules each page reaches, each once. A page's modules are given as
   the `MapSet` of the modules of its reachable MFAs, as a page state keeps it, so they include the
   page itself: every page is kept, and a component no page reaches is not. Only the modules the
-  module info PLT holds are listed, since the IR PLT is built for those alone.
+  module info PLT holds are listed, since the IR PLT is built for those alone. The compile task also
+  keeps the modules the derived definitions were resolved from (the `read_modules` of
+  `t:derived_definitions/0`), which it adds to this list itself.
   """
   @spec list_kept_modules([mfa], [{module, MapSet.t(module)}], PLT.t()) :: [module]
   def list_kept_modules(runtime_mfas, modules_by_page, module_info_plt) do
@@ -4148,10 +4155,10 @@ defmodule Hologram.Compiler do
 
   @doc """
   Raises a compilation error if any page module lacks a specified route or layout, has a route that is
-  not a string or has an empty segment (a leading slash and one trailing slash are fine), or names a
-  status another error page names. An error page has no route to check. The
-  route, the layout and the statuses come from the pages' entries in the given module info PLT. A page
-  is asked only for what its entry does not hold (a route built at runtime, say).
+  not a string, has an empty segment (a leading slash and one trailing slash are fine) or has a "." or
+  ".." segment, percent-encoded or not, or names a status another error page names. An error page has no
+  route to check. The route, the layout and the statuses come from the pages' entries in the given
+  module info PLT. A page is asked only for what its entry does not hold (a route built at runtime, say).
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/validate_page_modules_2/README.md
   """
@@ -4711,7 +4718,8 @@ defmodule Hologram.Compiler do
     if name in entity_type.__derived_builder_calls__() do
       {definition, read_modules} = QueryExtractor.derived_definition(entity_type, name, ir_plt)
 
-      {{entity_type, name}, definition, read_modules}
+      # The walk reads the field's own function too, from the entity type's IR.
+      {{entity_type, name}, definition, [entity_type | read_modules]}
     else
       {{entity_type, name}, Derived.resolve(entity_type, name), []}
     end
@@ -7623,8 +7631,8 @@ defmodule Hologram.Compiler do
     render_json_object([{"query", render_derived_term(term, [term.entity, entity_type])}])
   end
 
-  # An integer a float field holds is rendered as the float the server reads it as, because the two
-  # runtimes round an integer past 64 bits differently.
+  # An integer a float field holds is rendered as the float the server reads it as, so the browser
+  # holds the value the field is declared to have.
   defp render_derived_definition({:value, value}, _entity_type, type) do
     value_js =
       value
@@ -8724,7 +8732,8 @@ defmodule Hologram.Compiler do
   # The part of a page or chunk script that leaves the script's definitions for the runtime to
   # define, with the script's digest, and announces the script (see assets/js/script_registry.mjs).
   # The digest is read from the file name of the script element running the script: both kinds of
-  # file end in a dash, the digest and `.js`.
+  # file end in a dash, the digest and `.js`. A web worker has no document, so there the digest is
+  # undefined and nothing is dispatched: the code that loads the scripts knows which ones ran.
   #
   # The define function is in parentheses, which esbuild keeps, because V8 compiles a parenthesized
   # function while it loads the script. Without them V8 goes through the code twice: it only checks
@@ -8734,13 +8743,13 @@ defmodule Hologram.Compiler do
     globalThis.Hologram.pendingScripts ??= [];
 
     globalThis.Hologram.pendingScripts.push({
-      digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\\.js$/)[1],
+      digest: globalThis.document && new URL(document.currentScript.src).pathname.match(/-([^-]+)\\.js$/)[1],
       define: ((deps) => {
         #{render_script_deps(4)}#{defs}
       }),
     });
 
-    document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));\
+    globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));\
     """
   end
 
@@ -9279,6 +9288,14 @@ defmodule Hologram.Compiler do
           "page '#{module_name}' has a route with an empty segment: #{inspect(route)} (remove the extra slash to fix it)"
     end
 
+    if route_has_dot_segment?(route) do
+      module_name = Reflection.module_name(page_module)
+
+      raise Hologram.CompileError,
+        message:
+          "page '#{module_name}' has a route with a dot segment: #{inspect(route)} (browsers remove . and .. segments from the path, percent-encoded or not, so the page could never be opened - remove or rename the segment to fix it)"
+    end
+
     :ok
   end
 
@@ -9288,6 +9305,13 @@ defmodule Hologram.Compiler do
     raise Hologram.CompileError,
       message:
         "page '#{module_name}' has a route that is not a string: #{inspect(route)} (pass a string to the route/1 macro to fix it)"
+  end
+
+  # Browsers read "%2e" as a dot here, in either case, so ".%2E" is a ".." segment too.
+  defp route_has_dot_segment?(route) do
+    route
+    |> String.split("/")
+    |> Enum.any?(&(String.replace(&1, ~r/%2e/i, ".") in [".", ".."]))
   end
 
   # The leading slash and one trailing slash are allowed, the same way the router matches request

@@ -2,8 +2,8 @@ defmodule HologramSyncBenchmark.Seeding do
   @moduledoc false
 
   # Seeding a case, driver side: the database emptied, the rows written on a server node of their
-  # own, the log emptied and the database vacuumed after, and the rows counted to check they're
-  # all there.
+  # own, the log emptied, unless the case needs it, and the database vacuumed after, and the rows
+  # counted to check they're all there.
 
   alias HologramSyncBenchmark.DB
   alias HologramSyncBenchmark.Peer
@@ -73,6 +73,30 @@ defmodule HologramSyncBenchmark.Seeding do
       end)
 
     :ok = DB.truncate_log!(conn)
+    :ok = DB.vacuum_analyze!(conn)
+
+    result
+  end
+
+  @doc """
+  Empties the database, runs the given function on a server node to seed it, and returns what the
+  function returned.
+
+  Unlike `seed!/2` it leaves the log as it is, for a case that reads the rows' sequence numbers.
+  They come from the sequence of the log's entries, so with the log emptied and its sequence
+  restarted the final limit would be below the seeded numbers, and they'd read as nil.
+  """
+  @spec seed_keeping_log!(pid, (Peer.t() -> result)) :: result when result: term
+  def seed_keeping_log!(conn, fun) do
+    :ok = DB.reset!(conn)
+
+    result =
+      Peer.with_peer(fn peer ->
+        :ok = DB.disable_autovacuum!(conn)
+
+        fun.(peer)
+      end)
+
     :ok = DB.vacuum_analyze!(conn)
 
     result

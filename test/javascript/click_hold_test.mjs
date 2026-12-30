@@ -1,6 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {
+  assert,
+  defineRuntimeGlobals,
+  hideFormProperties,
+  sinon,
+} from "./support/helpers.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
@@ -14,7 +19,7 @@ defineRuntimeGlobals();
 const cid1 = Type.bitstring("my_component_1");
 
 describe("ClickHold", () => {
-  describe("flushForm()", () => {
+  describe("dispatchPastSubmit() and flushForm()", () => {
     let clock, executeActionStub, form;
 
     const dispatch = (name) =>
@@ -84,6 +89,88 @@ describe("ClickHold", () => {
       assert.deepStrictEqual(executedNames(), ["typed"]);
     });
 
+    it("runs a debounced dispatch before the form's fields are read when another one submits another form and then moves focus off its field", () => {
+      const container = document.createElement("div");
+      container.innerHTML =
+        '<form id="outer"><input name="a"><input name="b"></form><form id="other"></form>';
+
+      const [outerForm, otherForm] = container.children;
+      const [inputA, inputB] = outerForm.children;
+      const flushFocus = (event) => Debouncer.flush(event.target);
+      let fields;
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      executeActionStub.callsFake(() => (inputB.value = "typed"));
+      otherForm.addEventListener("submit", (event) => event.preventDefault());
+
+      outerForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        fields = Object.fromEntries(new FormData(outerForm));
+      });
+
+      document.body.appendChild(container);
+      document.addEventListener("submit", ClickHold.flushForm, true);
+      document.addEventListener("focusout", flushFocus);
+
+      try {
+        inputB.focus();
+
+        Debouncer.run(inputA, 0, 1000, () => {
+          otherForm.requestSubmit();
+          inputB.blur();
+        });
+
+        Debouncer.run(inputB, 0, 1000, dispatch("typed"));
+
+        ClickHold.hold(new window.MouseEvent("click"), {}, 0);
+        outerForm.requestSubmit();
+      } finally {
+        document.removeEventListener("submit", ClickHold.flushForm, true);
+        document.removeEventListener("focusout", flushFocus);
+        container.remove();
+      }
+
+      assert.deepStrictEqual(executedNames(), ["typed"]);
+      assert.deepStrictEqual(fields, {a: "", b: "typed"});
+    });
+
+    it("runs a dispatch past the submit event, before the ones that come after the flush", () => {
+      const click = new window.MouseEvent("click");
+
+      Debouncer.run(form.firstChild, 0, 1000, () =>
+        ClickHold.dispatchPastSubmit(click, dispatch("close")),
+      );
+
+      Debouncer.run(form.firstChild, 1, 1000, dispatch("typed"));
+
+      ClickHold.flushForm({target: form});
+      dispatch("submit")();
+      assert.deepStrictEqual(executedNames(), ["typed"]);
+
+      clock.tick(0);
+      assert.isNull(ClickHold.current);
+      assert.deepStrictEqual(executedNames(), ["typed", "close", "submit"]);
+    });
+
+    it("puts a dispatch past the submit event behind what a click already holds", () => {
+      const click = new window.MouseEvent("click");
+      const menu = {};
+
+      ClickHold.hold(click, menu, 0);
+      dispatch("other_close")();
+
+      Debouncer.run(form.firstChild, 0, 1000, () =>
+        ClickHold.dispatchPastSubmit(click, dispatch("close")),
+      );
+
+      ClickHold.flushForm({target: form});
+      assert.isFalse(ClickHold.hasDispatched(form.firstChild, 0));
+      assert.deepStrictEqual(executedNames(), []);
+
+      clock.tick(0);
+      assert.deepStrictEqual(executedNames(), ["other_close", "close"]);
+    });
+
     it("keeps the hold when a debounced dispatch raises", () => {
       const error = new Error("my message");
 
@@ -100,6 +187,56 @@ describe("ClickHold", () => {
 
       clock.tick(0);
       assert.deepStrictEqual(executedNames(), ["submit"]);
+    });
+  });
+
+  describe("hasDispatched()", () => {
+    const menu = {};
+
+    afterEach(() => {
+      ClickHold.release();
+    });
+
+    it("is false without a hold", () => {
+      assert.isFalse(ClickHold.hasDispatched(menu, 0));
+    });
+
+    it("is true for a binding that ran in the hold", () => {
+      ClickHold.hold(new window.MouseEvent("click"), menu, 0);
+
+      assert.isTrue(ClickHold.hasDispatched(menu, 0));
+    });
+
+    it("is true for every binding that ran in the hold", () => {
+      const click = new window.MouseEvent("click");
+      const otherMenu = {};
+
+      ClickHold.hold(click, menu, 0);
+      ClickHold.hold(click, menu, 1);
+      ClickHold.hold(click, otherMenu, 0);
+
+      assert.isTrue(ClickHold.hasDispatched(menu, 0));
+      assert.isTrue(ClickHold.hasDispatched(menu, 1));
+      assert.isTrue(ClickHold.hasDispatched(otherMenu, 0));
+    });
+
+    it("is false for another slot of the element", () => {
+      ClickHold.hold(new window.MouseEvent("click"), menu, 0);
+
+      assert.isFalse(ClickHold.hasDispatched(menu, 1));
+    });
+
+    it("is false for the same slot of another element", () => {
+      ClickHold.hold(new window.MouseEvent("click"), menu, 0);
+
+      assert.isFalse(ClickHold.hasDispatched({}, 0));
+    });
+
+    it("is false after the release", () => {
+      ClickHold.hold(new window.MouseEvent("click"), menu, 0);
+      ClickHold.release();
+
+      assert.isFalse(ClickHold.hasDispatched(menu, 0));
     });
   });
 
@@ -126,7 +263,8 @@ describe("ClickHold", () => {
 
     // Stands in for a $click_outside binding.
     const holdAndClose = (event) => {
-      if (ClickHold.hold(event, menu, 0)) {
+      if (!ClickHold.hasDispatched(menu, 0)) {
+        ClickHold.hold(event, menu, 0);
         dispatch("close", event);
       }
     };
@@ -197,6 +335,13 @@ describe("ClickHold", () => {
 
     it("releases at the end of the click for an element that is no form control", () => {
       assertReleasedByClick(fixture('<p id="target"></p>'));
+    });
+
+    it("releases at the end of a click on a form with a field named closest", () => {
+      const form = fixture('<form id="target"><input name="closest"></form>');
+      hideFormProperties(form);
+
+      assertReleasedByClick(form);
     });
 
     it("releases at the end of a click on the document", () => {
@@ -311,20 +456,6 @@ describe("ClickHold", () => {
       sinon.assert.calledOnceWithMatch(removeEventListenerSpy, "click");
     });
 
-    it("lets each binding dispatch once in a hold", () => {
-      const click = new window.MouseEvent("click");
-
-      assert.isTrue(ClickHold.hold(click, menu, 0));
-      assert.isFalse(ClickHold.hold(click, menu, 0));
-
-      // Another binding on the same element, and the same slot of another element.
-      assert.isTrue(ClickHold.hold(click, menu, 1));
-      assert.isTrue(ClickHold.hold(click, {}, 0));
-
-      ClickHold.release();
-      assert.isTrue(ClickHold.hold(click, menu, 0));
-    });
-
     it("lets a held dispatch start a hold of its own", () => {
       executeActionStub.onFirstCall().callsFake(() => {
         container.querySelector("#other").click();
@@ -345,6 +476,24 @@ describe("ClickHold", () => {
       ClickHold.release();
 
       sinon.assert.notCalled(removeEventListenerSpy);
+    });
+  });
+
+  describe("isFlushingForm()", () => {
+    it("is true only while a debounced dispatch of a submitted form runs", () => {
+      const form = document.createElement("form");
+      let isFlushingInDispatch;
+
+      Debouncer.run(form, 0, 1000, () => {
+        isFlushingInDispatch = ClickHold.isFlushingForm();
+      });
+
+      assert.isFalse(ClickHold.isFlushingForm());
+
+      ClickHold.flushForm({target: form});
+
+      assert.isTrue(isFlushingInDispatch);
+      assert.isFalse(ClickHold.isFlushingForm());
     });
   });
 

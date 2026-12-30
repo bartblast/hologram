@@ -54,6 +54,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Struct1, as: ImplStruct1
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Struct3, as: ImplStruct3
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Struct4, as: ImplStruct4
+  alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module155, as: QueryExtractorModule155
+  alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module157, as: QueryExtractorModule157
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module53, as: QueryExtractorModule53
   alias Hologram.Test.Fixtures.Component.Module40, as: ComponentModule40
   alias Hologram.Test.Fixtures.Component.Module43, as: ComponentModule43
@@ -64,6 +66,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Entity.Module2, as: Entity2
   alias Hologram.Test.Fixtures.Entity.Module33, as: Entity33
   alias Hologram.Test.Fixtures.Entity.Module36, as: Entity36
+  alias Hologram.Test.Fixtures.Entity.Module69, as: Entity69
   alias Hologram.Test.Fixtures.LayoutFixture
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module11
@@ -81,6 +84,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module22
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module23
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module24
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module25
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module27
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module3
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module4
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module5
@@ -189,6 +194,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Compiler.QueryChains.Module7
     Compiler.QueryExtractor.Module53
     Compiler.QueryExtractor.Module55
+    Compiler.QueryExtractor.Module155
+    Compiler.QueryExtractor.Module156
+    Compiler.QueryExtractor.Module157
     Component.Module40
     Component.Module43
     Component.Module54
@@ -207,6 +215,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Entity.Module41
     Entity.Module53
     Entity.Module54
+    Entity.Module69
     Job.Module5
     LayoutFixture
     Page.Module2
@@ -1543,18 +1552,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
     List.flatten(recorded_built.())
   end
 
-  # Compiles twice, so that Module1's page is kept with waiting code: its template comes to wait for a
-  # task between the two, and the edit of another page makes the second one walk the graph again.
-  defp run_with_waiting_page(opts) do
-    run(opts)
-
-    CallGraph.add_edge(cache_state().call_graph, {Module1, :template, 0}, {Task, :await, 1})
-    fake_edit(Module7)
-    run(opts)
-
-    assert PLT.get!(cache_state().pages_plt, Module1).waiting_mfas != []
-  end
-
   # Adds the MFA to the kept async MFAs, as if it waited for a task in an earlier compile.
   defp put_kept_async_mfa(mfa) do
     %{encoding_inputs: encoding_inputs} = cache_state()
@@ -1692,10 +1689,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   # Compiles the module again with its source moved down a line, as an edit adding a line at its top
   # does. The beam and its code are put back when the test exits.
-  defp move_down_a_line(module) do
+  defp move_down_a_line(module), do: recompile_edited(module, &("\n" <> &1))
+
+  # Compiles the module again with the given change to its source, as an edit and a save do. The beam
+  # and its code are put back when the test exits.
+  defp recompile_edited(module, edit) do
     beam_path = :code.which(module)
     source_path = to_string(module.module_info(:compile)[:source])
-    code = "\n" <> File.read!(source_path)
+
+    code =
+      source_path
+      |> File.read!()
+      |> edit.()
 
     remove_beam(module)
     unload(module)
@@ -1713,6 +1718,28 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     reload_beam(module)
     report_compiled(module)
+  end
+
+  # Edits the function that the helpers of Module155's query builders call, so that it has the given
+  # body.
+  defp edit_query_bound(body) do
+    recompile_edited(QueryExtractorModule157, fn code ->
+      edited_code = String.replace(code, "def max, do: 3", "def max, do: #{body}")
+      assert edited_code != code
+
+      edited_code
+    end)
+  end
+
+  # The bounds of Entity69's derived fields in the kept data layer: the one whose query
+  # builder calls its helper and the one whose query builder captures it.
+  defp kept_query_bounds do
+    definitions = cache_state().data_layer.derived.definitions
+
+    Enum.map([:recent, :recent_through_capture], fn name ->
+      {:query, query} = definitions[{Entity69, name}]
+      query.take
+    end)
   end
 
   # Writes the module info dump again with the given change to its entries, as another OS process's
@@ -2446,6 +2473,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     %{
       chunks: chunks,
+      data_layer: data_layer,
       ir_plt: ir_plt,
       module_info_plt: module_info_plt,
       page_mfas_plt: page_mfas_plt,
@@ -2484,7 +2512,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
       |> MapSet.new()
 
     reached_modules =
-      Compiler.list_kept_modules(runtime.mfas ++ chunk_mfas, modules_by_page, module_info_plt)
+      runtime.mfas
+      |> Enum.concat(chunk_mfas)
+      |> Compiler.list_kept_modules(modules_by_page, module_info_plt)
+      |> MapSet.new()
+
+    # The compile keeps the IR of the modules the derived definitions were resolved from too. One
+    # whose functions were only run or captured has none built.
+    kept_modules =
+      data_layer.derived.read_modules
+      |> MapSet.new()
+      |> MapSet.intersection(ir_modules)
+      |> MapSet.union(reached_modules)
 
     static_files =
       opts[:static_dir]
@@ -2496,8 +2535,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       built: {built_count, built_entries},
       graph: graph_record(),
       ir_modules: ir_modules,
+      kept_modules: kept_modules,
       mfas_by_bundle: Map.new([{:runtime, runtime.mfas} | mfas_by_page ++ mfas_by_chunk]),
-      reached_modules: MapSet.new(reached_modules),
+      reached_modules: reached_modules,
       static_files: static_files
     }
   end
@@ -2805,10 +2845,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     """
   end
 
-  # A page whose action runs the given code. Its params and the component are in scope. It doesn't
-  # call put_state/3, which reads component.state and so has a waiting copy while an action waits:
-  # the first one to wait and the last one to stop would rebuild every bundle that holds
-  # Hologram.Component.
+  # A page whose action runs the given code. Its params and the component are in scope.
   defp waiting_page_source(name, markup, text_code) do
     """
     defmodule Hologram.Test.IncrementalBuild.#{name} do
@@ -2947,107 +2984,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
     for {{:chunk, _types}, mfas} <- record.mfas_by_bundle,
         {@reflection_schema, name, arity} when name in [:__changeset__, :__schema__] <- mfas,
         do: {name, arity}
-  end
-
-  # Adds to the sources of write_waiting_sources/1 a helper that takes a function, which WaitingPage
-  # calls outside its waiting code and another page calls from its own, so that the helper has a
-  # waiting copy app-wide that WaitingPage doesn't hold. WaitingPage's action runs the given code. A
-  # module that calls the protocol from code that waits is there for it to call. The runtime bundle
-  # holds that module and the protocol, so the page's own modules have neither.
-  defp write_copy_sources(page_text_code) do
-    on_exit(fn ->
-      Enum.each(
-        [IncrementalBuild.CopyHelper, IncrementalBuild.CopyPage, IncrementalBuild.WaitingBridge],
-        &unload/1
-      )
-    end)
-
-    edit_incremental_source(IncrementalBuild.CopyHelper, """
-    defmodule Hologram.Test.IncrementalBuild.CopyHelper do
-      def run(fun), do: fun.()
-
-      def run_other(fun), do: fun.()
-    end
-    """)
-
-    write_waiting_sources("params.task")
-
-    edit_incremental_source(IncrementalBuild.WaitingBridge, """
-    defmodule Hologram.Test.IncrementalBuild.WaitingBridge do
-      alias Hologram.Test.IncrementalBuild.WaitingProtocol
-
-      def text(value, task), do: {Task.await(task), WaitingProtocol.text(value, task)}
-    end
-    """)
-
-    edit_incremental_source(
-      IncrementalBuild.BroadcastComponent,
-      broadcast_component_source(
-        "{Hologram.Test.IncrementalBuild.WaitingBridge.text(:value, :task)}"
-      )
-    )
-
-    edit_incremental_source(
-      IncrementalBuild.WaitingPage,
-      waiting_page_source(
-        "WaitingPage",
-        "{IncrementalBuild.CopyHelper.run(fn -> :text end)}",
-        page_text_code
-      )
-    )
-
-    edit_incremental_source(
-      IncrementalBuild.CopyPage,
-      waiting_page_source(
-        "CopyPage",
-        "copy",
-        "IncrementalBuild.CopyHelper.run(fn -> Task.await(params.task) end)"
-      )
-    )
-  end
-
-  # Builds the sources of write_copy_sources/1 with the first code in the implementation, then edits it
-  # to the second one and back, and checks that each edit rebuilds WaitingPage and leaves the bundles
-  # of a build from scratch. Returns the encoding inputs of the three builds.
-  defp test_copy_rebuilds(page_text_code, {impl_text_code, edited_impl_text_code}, opts) do
-    write_copy_sources(page_text_code)
-    opts = put_incremental_pages(opts)
-
-    edit_waiting_protocol_impl(impl_text_code)
-
-    initial_record = build_from_scratch(opts)
-    page = {:page, IncrementalBuild.WaitingPage}
-    copied_mfa = {IncrementalBuild.CopyHelper, :run, 1}
-
-    assert copied_mfa in initial_record.mfas_by_bundle[page]
-
-    initial_inputs = cache_state().encoding_inputs
-    assert MapSet.member?(initial_inputs.async_copy_mfas, copied_mfa)
-
-    refute {IncrementalBuild.WaitingProtocol, :text, 2} in initial_record.mfas_by_bundle[page]
-    refute {IncrementalBuild.WaitingBridge, :text, 2} in initial_record.mfas_by_bundle[page]
-
-    impl_codes = [edited_impl_text_code, impl_text_code]
-
-    {records, inputs} =
-      impl_codes
-      |> Enum.map(fn impl_code ->
-        edit_waiting_protocol_impl(impl_code)
-        {build_incrementally(opts), cache_state().encoding_inputs}
-      end)
-      |> Enum.unzip()
-
-    [edited_record, restored_record] = records
-    assert list_changed_bundles(restored_record, initial_record) == []
-
-    edit_waiting_protocol_impl(edited_impl_text_code)
-    assert list_changed_bundles(edited_record, build_from_scratch(opts)) == []
-
-    Enum.each(records, fn %{built: {_built_count, built_entries}} ->
-      assert IncrementalBuild.WaitingPage in built_entries
-    end)
-
-    [initial_inputs | inputs]
   end
 
   defp edit_waiting_protocol_impl(text_code) do
@@ -3224,7 +3160,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         record.reached_modules
         |> MapSet.symmetric_difference(scratch_record.reached_modules)
         |> Enum.sort(),
-      leftover_ir: list_missing(scratch_record.reached_modules, record.ir_modules),
+      leftover_ir: list_missing(scratch_record.kept_modules, record.ir_modules),
       # The digests above are only recorded ones, so they can name a bundle whose file is gone.
       missing_static_files: list_missing(record.static_files, scratch_record.static_files),
       leftover_static_files: list_missing(scratch_record.static_files, record.static_files),
@@ -3251,10 +3187,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
     |> Enum.sort()
   end
 
-  # The modules whose IR a build has to keep: all that the bundles reach, in the VM that built them all.
-  # The dumps hold no IR and the bundles are compiled from the BEAM files, so a new VM has to keep
-  # none.
-  defp list_needed_ir(:running_vm, scratch_record), do: scratch_record.reached_modules
+  # The modules whose IR a build has to keep: all that the bundles reach, in the VM that built them all,
+  # and the modules the derived definitions were resolved from. The dumps hold no IR and the bundles
+  # are compiled from the BEAM files, so a new VM has to keep none.
+  defp list_needed_ir(:running_vm, scratch_record), do: scratch_record.kept_modules
 
   defp list_needed_ir(_new_vm, _scratch_record), do: MapSet.new()
 
@@ -4129,14 +4065,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_data_layer_dumps(fn -> run(opts) end) == [0, 0, 0]
     end
 
+    # The data layer is derived again, for the page's reach. The definitions resolved for the
+    # comparison are the kept ones, so they aren't validated again.
     test "an edit of a component reuses the derived definitions", %{opts: opts} do
       run(opts)
       derived = load_dumped_derived(opts)
+      kept_derived = cache_state().data_layer.derived
 
       fake_edit(ComponentModule40)
 
-      assert count_resolutions(fn -> run(opts) end) == 0
+      assert count_calls({DerivedValidator, :validate_model!, 2}, fn -> run(opts) end) == 0
       assert load_dumped_derived(opts) == derived
+      assert cache_state().data_layer.derived == kept_derived
     end
 
     test "an edit of an entity type resolves the derived definitions again", %{opts: opts} do
@@ -4153,19 +4093,127 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_calls({DerivedValidator, :validate_model!, 2}, fn -> run(opts) end) == 1
     end
 
-    test "an edit of a query builder a derived field calls resolves the derived definitions again",
-         %{opts: opts} do
+    # What the functions a query builder runs call in turn isn't seen, so any module can be one that
+    # a definition depends on.
+    test "an edit of a module no page reaches resolves the derived definitions and keeps them", %{
+      opts: opts
+    } do
       run(opts)
-      fake_edit(QueryExtractorModule53)
+      derived = cache_state().data_layer.derived
 
-      assert count_resolutions(fn -> run(opts) end) == 1
+      fake_edit(@unreached_module)
+
+      resolutions =
+        count_resolutions(fn ->
+          assert count_calls({DerivedValidator, :validate_model!, 2}, fn -> run(opts) end) == 0
+        end)
+
+      assert resolutions == 1
+      assert cache_state().data_layer.derived == derived
     end
 
-    test "an edit of a module no page reaches resolves no derived definition", %{opts: opts} do
+    test "a run with no module change resolves no derived definition", %{opts: opts} do
       run(opts)
+
+      assert count_resolutions(fn -> run(opts) end) == 0
+    end
+
+    test "an edit resolves no derived definition when no derived field calls a query builder", %{
+      opts: opts
+    } do
+      run(opts)
+
+      data_layer = cache_state().data_layer
+      derived = %{data_layer.derived | read_modules: []}
+      Cache.put_data_layer(%{data_layer | derived: derived})
+
       fake_edit(@unreached_module)
 
       assert count_resolutions(fn -> run(opts) end) == 0
+      assert cache_state().data_layer.derived == derived
+    end
+
+    test "an edit of a module that a query builder reaches through a function it runs changes the derived field's query",
+         %{opts: opts} do
+      run(opts)
+
+      assert [3, _bound] = kept_query_bounds()
+      refute QueryExtractorModule157 in cache_state().data_layer.derived.read_modules
+
+      edit_query_bound("7")
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+      assert [7, _bound] = kept_query_bounds()
+
+      assert {:query, %Query{take: 7}} = load_dumped_derived(opts)[{Entity69, :recent}]
+    end
+
+    test "an edit of a module that a query builder reaches through a function it captures changes the derived field's query",
+         %{opts: opts} do
+      run(opts)
+
+      assert [_bound, 3] = kept_query_bounds()
+
+      edit_query_bound("7")
+      run(opts)
+
+      assert [_bound, 7] = kept_query_bounds()
+
+      assert {:query, %Query{take: 7}} =
+               load_dumped_derived(opts)[{Entity69, :recent_through_capture}]
+    end
+
+    test "an edit of a query builder's helper that leaves the definitions the same keeps the data layer",
+         %{opts: opts} do
+      run(opts)
+      data_layer = cache_state().data_layer
+
+      edit_query_bound("1 + 2")
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [0, 0, 0]
+      assert cache_state().data_layer == data_layer
+    end
+
+    test "a compile whose query builder raises writes no dump, and the one after the next edit resolves again",
+         %{opts: opts} do
+      run(opts)
+      data_layer = cache_state().data_layer
+
+      edit_query_bound(~s/raise("no bound")/)
+
+      dumps =
+        count_data_layer_dumps(fn ->
+          assert_raise RuntimeError, "no bound", fn -> run(opts) end
+        end)
+
+      assert dumps == [0, 0, 0]
+      assert cache_state().data_layer == data_layer
+
+      edit_query_bound("9")
+
+      assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
+      assert kept_query_bounds() == [9, 9]
+    end
+
+    # The IR of a module can spell the struct of an entity type, and no page reaches these modules,
+    # so the graph doesn't tell which of them do.
+    test "an edit of an entity type builds the IR the derived definitions are resolved from again",
+         %{opts: opts} do
+      run(opts)
+      fake_edit(@unreached_module)
+      run(opts)
+
+      %{call_graph: call_graph, ir_plt: ir_plt} = cache_state()
+
+      refute QueryExtractorModule155 in CallGraph.modules(call_graph)
+
+      ir = PLT.get!(ir_plt, QueryExtractorModule155)
+      PLT.put(ir_plt, QueryExtractorModule155, :stale)
+
+      fake_edit(Entity2)
+      run(opts)
+
+      assert PLT.get!(ir_plt, QueryExtractorModule155) == ir
     end
 
     test "an edit of an entity type derives the data layer again", %{opts: opts} do
@@ -5067,17 +5115,21 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     test "a new VM reuses the derived definitions from the compile state dump", %{opts: opts} do
       run(opts)
+      derived = cache_state().data_layer.derived
+
       fake_edit_in_dump(ComponentModule40, opts)
       Cache.reset()
       fake_recompile()
 
-      # The edited component derives the data layer, which reads the definitions kept with it.
-      resolutions =
-        count_resolutions(fn ->
+      # The edited component derives the data layer, which reads the definitions kept with it: the
+      # ones resolved for the comparison are the same, so they aren't validated again.
+      validations =
+        count_calls({DerivedValidator, :validate_model!, 2}, fn ->
           assert count_data_layer_dumps(fn -> run(opts) end) == [1, 1, 1]
         end)
 
-      assert resolutions == 0
+      assert validations == 0
+      assert cache_state().data_layer.derived == derived
     end
 
     test "a new VM reads the kept data layer from the compile state dump", %{opts: opts} do
@@ -5125,17 +5177,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       refused_reach = %{reach | query_chains: [refused_chain | reach.query_chains]}
 
+      # An edit that derives the data layer again without listing the page again: a query builder
+      # an entity type's derived field calls, which no page reaches, after which the derived
+      # definitions differ from the kept ones.
+      assert QueryExtractorModule53 in data_layer.derived.read_modules
+
+      kept_derived = %{
+        data_layer.derived
+        | read_modules: List.delete(data_layer.derived.read_modules, QueryExtractorModule53)
+      }
+
       refused_data_layer = %{
         data_layer
-        | pages: %{data_layer.pages | page_module => refused_reach}
+        | derived: kept_derived,
+          pages: %{data_layer.pages | page_module => refused_reach}
       }
 
       Cache.put_data_layer(refused_data_layer)
-
-      # An edit that derives the data layer again without listing the page again: a query builder
-      # an entity type's derived field calls, which no page reaches, makes the derived definitions
-      # stale.
-      assert QueryExtractorModule53 in data_layer.derived.read_modules
 
       refute Enum.any?(data_layer.pages, fn {_page, page_reach} ->
                MapSet.member?(page_reach.modules, QueryExtractorModule53)
@@ -6290,7 +6348,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_calls({CallGraph, :build_chunk_reach, 4}, fn -> run(opts) end) == 0
     end
 
-    test "an edit of a module the graph does not hold builds no IR", %{opts: opts} do
+    # The first compile in the VM after an edit builds the IR the derived definitions are resolved
+    # from, which the dumps don't hold, and keeps it for the next one.
+    test "an edit of a module the graph does not hold builds only the IR the derived definitions are resolved from, once",
+         %{opts: opts} do
       run(opts)
 
       assert @unreached_module in cache_state().editable_modules
@@ -6300,12 +6361,20 @@ defmodule Mix.Tasks.Compile.HologramTest do
       Code.ensure_loaded!(IR)
       Code.ensure_loaded!(LibraryIR)
 
-      count = count_calls([{IR, :for_module, 2}, {LibraryIR, :build, 3}], fn -> run(opts) end)
+      built_modules = list_ir_builds(fn -> run(opts) end)
+      read_modules = cache_state().data_layer.derived.read_modules
 
       # The edit was seen: the digest read from the beam replaced the faked one.
       assert cache_state().module_infos[@unreached_module].digest != "edited"
 
-      assert count == 0
+      assert QueryExtractorModule155 in built_modules
+      assert built_modules -- read_modules == []
+      assert Enum.all?(built_modules, &PLT.member?(cache_state().ir_plt, &1))
+
+      fake_edit(@unreached_module)
+
+      assert list_ir_builds(fn -> run(opts) end) == []
+
       refute PLT.member?(cache_state().ir_plt, @unreached_module)
       refute @unreached_module in CallGraph.modules(cache_state().call_graph)
     end
@@ -6698,7 +6767,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       {sizes, bumped_sizes} = bump_kept_chunk_sizes()
       put_kept_async_mfa({@copy_page, :waiting, 0})
 
-      # The async MFAs are walked again only when the graph changes, so the page is edited.
+      # The chunks are folded again only when the graph changes, so a page is edited.
       fake_edit(Module1)
       run(opts)
 
@@ -6740,39 +6809,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       assert built_entries == Enum.sort([@copy_page, Module1])
       test_page_bundles(opts)
-    end
-
-    test "only the page whose waiting code comes to reach a copy is rebuilt with it", %{
-      opts: opts
-    } do
-      run(opts)
-
-      %{call_graph: call_graph} = cache_state()
-      copied = {Module2, :template, 0}
-
-      copy? = fn page_module ->
-        page_module
-        |> page_bundle_js()
-        |> defined_in_minified?("defineErlangFunctionCopy", Module2, "template", 0)
-      end
-
-      # The page's template comes to wait and to call its layout's template, which comes to call a
-      # callback, so the layout's template gets a waiting copy. Module3 has the same layout but no
-      # waiting code. The edit of another page makes the compile walk the graph again, and the
-      # changed copies of the layout rebuild both pages.
-      CallGraph.add_edge(call_graph, {Module1, :template, 0}, {Task, :await, 1})
-      CallGraph.add_edge(call_graph, {Module1, :template, 0}, copied)
-      CallGraph.add_edge(call_graph, copied, {:"$callback_call", :call, 0})
-      fake_edit(Module7)
-
-      {record_built, recorded_built} = record_calls()
-      run(Keyword.put(opts, :bundles_built, record_built))
-
-      assert Module3 in List.flatten(recorded_built.())
-
-      assert MapSet.member?(cache_state().encoding_inputs.async_copy_mfas, copied)
-      assert copy?.(Module1)
-      refute copy?.(Module3)
     end
 
     test "changed copy MFAs of a runtime module rebuild the runtime bundle", %{opts: opts} do
@@ -7363,6 +7399,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(opts)
 
       assert load_page_digest_items(opts) == partial_digests
+      test_page_bundles(opts)
+    end
+
+    test "rebuilds only the page whose middleware calls an edited module", %{opts: opts} do
+      run(opts)
+      fake_edit(Module27)
+
+      {record_built, recorded_built} = record_calls()
+      edit_opts = Keyword.put(opts, :bundles_built, record_built)
+
+      assert count_built_bundles(fn -> run(edit_opts) end) == 1
+      assert recorded_built.() == [[Module25]]
       test_page_bundles(opts)
     end
 
@@ -9099,128 +9147,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       assert warm_app_versions == cache_state().app_versions
       assert warm_app_versions != []
-    end
-
-    test "a run with no changes walks no async MFAs", %{opts: opts} do
-      run(opts)
-
-      assert count_calls({CallGraph, :list_async_mfas, 1}, fn -> run(opts) end) == 0
-    end
-
-    test "an edit of a module the graph does not hold walks no async MFAs", %{opts: opts} do
-      run(opts)
-
-      fake_edit(@unreached_module)
-
-      assert count_calls({CallGraph, :list_async_mfas, 1}, fn -> run(opts) end) == 0
-    end
-
-    test "a run with no changes walks no copy MFAs", %{opts: opts} do
-      run(opts)
-
-      assert count_calls({CallGraph, :list_async_copy_mfas, 2}, fn -> run(opts) end) == 0
-    end
-
-    test "an edit of a page walks the copy MFAs again", %{opts: opts} do
-      run(opts)
-
-      fake_edit(Module1)
-
-      assert count_calls({CallGraph, :list_async_copy_mfas, 2}, fn -> run(opts) end) == 1
-    end
-
-    test "an edit of a page walks the async MFAs again", %{opts: opts} do
-      run(opts)
-
-      fake_edit(Module1)
-
-      assert count_calls({CallGraph, :list_async_mfas, 1}, fn -> run(opts) end) == 1
-    end
-
-    test "an edit of a module with no waiting code checks no kept page's copies", %{opts: opts} do
-      run_with_waiting_page(opts)
-
-      %{
-        call_graph: call_graph,
-        chunks: chunks,
-        editable_modules: editable_modules,
-        encoding_inputs: %{async_copy_mfas: copy_mfas, async_mfas: async_mfas},
-        pages_plt: pages_plt
-      } = cache_state()
-
-      waiting_modules =
-        async_mfas
-        |> MapSet.union(copy_mfas)
-        |> MapSet.new(fn {module, _function, _arity} -> module end)
-
-      page_modules =
-        pages_plt
-        |> PLT.get_all()
-        |> Enum.map(fn {_page_module, page_state} -> page_state.modules end)
-        |> Enum.reduce(&MapSet.union/2)
-
-      # An edit that reaches no page rebuilds none, so only the check would build the graph.
-      edited_module =
-        chunks.modules
-        |> MapSet.intersection(editable_modules)
-        |> MapSet.difference(waiting_modules)
-        |> Enum.find(fn module ->
-          call_graph
-          |> CallGraph.list_modules_reaching([module])
-          |> MapSet.disjoint?(page_modules)
-        end)
-
-      fake_edit(edited_module)
-
-      assert count_calls({CallGraph, :build_waiting_graph, 2}, fn -> run(opts) end) == 0
-    end
-
-    test "an edit of a page with no waiting code rebuilds that page only and builds the waiting graph once",
-         %{opts: opts} do
-      run_with_waiting_page(opts)
-
-      fake_edit(Module7)
-
-      {record_built, recorded_built} = record_calls()
-      run_opts = Keyword.put(opts, :bundles_built, record_built)
-
-      assert count_calls({CallGraph, :build_waiting_graph, 2}, fn -> run(run_opts) end) == 1
-      assert List.flatten(recorded_built.()) == [Module7]
-    end
-
-    test "an edit of a page with waiting code builds the waiting graph once", %{opts: opts} do
-      run_with_waiting_page(opts)
-
-      fake_edit(Module1)
-
-      assert count_calls({CallGraph, :build_waiting_graph, 2}, fn -> run(opts) end) == 1
-    end
-
-    test "the kept async MFAs are the ones a walk finds", %{opts: opts} do
-      run(opts)
-      run(opts)
-
-      %{call_graph: call_graph, encoding_inputs: encoding_inputs} = cache_state()
-
-      assert encoding_inputs.async_mfas == CallGraph.list_async_mfas(call_graph)
-    end
-
-    test "the kept copy MFAs are the ones a walk finds", %{opts: opts} do
-      run(opts)
-      run(opts)
-
-      %{
-        call_graph: call_graph,
-        encoding_inputs: encoding_inputs,
-        module_info_plt: module_info_plt
-      } =
-        cache_state()
-
-      # The kept call graph still names the module info PLT of the compile that built it.
-      current_call_graph = %{call_graph | module_info_plt: module_info_plt}
-      copy_mfas = CallGraph.list_async_copy_mfas(current_call_graph, encoding_inputs.async_mfas)
-
-      assert encoding_inputs.async_copy_mfas == copy_mfas
     end
 
     test "a run with no changes does not analyse the runtime", %{opts: opts} do
@@ -11907,46 +11833,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_repo_change({:chunk, [IncrementalBuild.Struct1]}, true, opts)
     end
 
-    # The functions its waiting callback is passed to are in the runtime and in chunks too, which get
-    # waiting copies of them for as long as the graph holds the call.
-    @tag timeout: 600_000
-    test "have the bundles of a build from scratch after a module that passes waiting callbacks is no longer called",
-         %{opts: opts} do
-      edit_incremental_source(IncrementalBuild.DroppedHelper, """
-      defmodule Hologram.Test.IncrementalBuild.DroppedHelper do
-        def text do
-          fun = &Task.await/1
-
-          if Process.get(:my_key) do
-            {Enum.map([], fun), Enum.reduce([], nil, fn task, _acc -> fun.(task) end),
-             Keyword.filter([], fun), String.replace("a", "b", fun)}
-          end
-
-          "dropped"
-        end
-      end
-      """)
-
-      initial_record = build_from_scratch(opts)
-
-      edit_incremental_source(
-        IncrementalBuild.Page1,
-        page_source(
-          "Page1",
-          "{IncrementalBuild.SplitHelper.text_1()}<IncrementalBuild.Shared />"
-        )
-      )
-
-      record = build_incrementally(opts)
-
-      refute IncrementalBuild.DroppedHelper in record.graph.modules
-      changed_bundles = list_changed_bundles(record, initial_record)
-      assert :runtime in changed_bundles
-      assert Enum.any?(changed_bundles, &match?({:chunk, _types}, &1))
-
-      assert_equals_scratch(record, opts)
-    end
-
     # No page reaches the function that makes the call, but its module is in the graph.
     @tag timeout: 600_000
     test "have the app versions of a build from scratch after the only call to another app is added or removed",
@@ -12201,20 +12087,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
     @tag timeout: 600_000
     test "have the bundles of a build from scratch after a protocol implementation starts or stops waiting for a task",
          %{opts: opts} do
-      on_exit(fn -> unload(IncrementalBuild.AwaitingPage) end)
-
-      # It waits all along and calls a protocol, as WaitingPage does. Otherwise the edits would start
-      # and stop the only waiting in the app, which adds and removes the waiting copies of the shared
-      # code a protocol call leads to, so every bundle holding one would be rebuilt.
-      edit_incremental_source(
-        IncrementalBuild.AwaitingPage,
-        waiting_page_source(
-          "AwaitingPage",
-          "awaiting",
-          "{Task.await(params.task), IncrementalBuild.InitProtocol.text(params.value)}"
-        )
-      )
-
       write_waiting_sources("IncrementalBuild.WaitingProtocol.text(params.value, params.task)")
       opts = put_incremental_pages(opts)
 
@@ -12229,16 +12101,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
           build_incrementally(opts)
         end)
 
-      page_and_chunk = [
-        {:page, IncrementalBuild.WaitingPage},
-        {:chunk, [IncrementalBuild.Struct1]}
-      ]
-
-      assert Enum.map(records, & &1.built) == [
-               expected_built(page_and_chunk),
-               expected_built([{:chunk, [IncrementalBuild.Struct1]}]),
-               expected_built(page_and_chunk)
-             ]
+      # A protocol's dispatcher always counts as able to pause, so no edit changes the page's bundle.
+      chunk_built = expected_built([{:chunk, [IncrementalBuild.Struct1]}])
+      assert Enum.map(records, & &1.built) == List.duplicate(chunk_built, 3)
 
       changed_bundles =
         impl_codes
@@ -12279,41 +12144,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       edit_pausing_protocol_impl("value.(:text)")
       assert list_changed_bundles(edited_record, build_from_scratch(opts)) == []
-    end
-
-    @tag timeout: 600_000
-    test "have the bundles of a build from scratch after waiting code's direct callee starts waiting for a task",
-         %{opts: opts} do
-      restore_initial_build(opts)
-
-      write_waiting_sources(
-        "{Task.await(params.task), IncrementalBuild.WaitingProtocol.text(params.value, params.task)}"
-      )
-
-      opts = put_incremental_pages(opts)
-
-      # The runtime bundle holds the protocol then, so the page's own modules don't have it.
-      edit_incremental_source(
-        IncrementalBuild.BroadcastComponent,
-        broadcast_component_source(
-          "{Hologram.Test.IncrementalBuild.WaitingProtocol.text(:value, :task)}"
-        )
-      )
-
-      initial_record = build_incrementally(opts)
-      protocol_mfa = {IncrementalBuild.WaitingProtocol, :text, 2}
-      page = {:page, IncrementalBuild.WaitingPage}
-
-      assert protocol_mfa in initial_record.mfas_by_bundle.runtime
-      refute protocol_mfa in initial_record.mfas_by_bundle[page]
-
-      edit_waiting_protocol_impl("Task.await(task)")
-      record = build_incrementally(opts)
-
-      {_built_count, built_entries} = record.built
-      assert IncrementalBuild.WaitingPage in built_entries
-
-      assert list_changed_bundles(record, build_from_scratch(opts)) == []
     end
 
     @tag timeout: 600_000
@@ -12625,45 +12455,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute ImplEntity7 in chunks.held_types
 
       assert list_schema_chunk_functions(record) == [__changeset__: 0]
-    end
-
-    @tag timeout: 600_000
-    test "have the bundles of a build from scratch after waiting code reaches other copies through a protocol",
-         %{opts: opts} do
-      test_copy_rebuilds(
-        "{Task.await(params.task), IncrementalBuild.WaitingProtocol.text(params.value, params.task)}",
-        {"{:plain, task}", "Hologram.Test.IncrementalBuild.CopyHelper.run(fn -> task end)"},
-        opts
-      )
-    end
-
-    @tag timeout: 600_000
-    test "have the bundles of a build from scratch after waiting code reaches other copies through a runtime function that waits already",
-         %{opts: opts} do
-      test_copy_rebuilds(
-        "IncrementalBuild.WaitingBridge.text(params.value, params.task)",
-        {"{:plain, task}",
-         "Hologram.Test.IncrementalBuild.CopyHelper.run(fn -> Task.await(task) end)"},
-        opts
-      )
-    end
-
-    @tag timeout: 600_000
-    test "have the bundles of a build from scratch after waiting code reaches other copies with the same functions waiting and copied",
-         %{opts: opts} do
-      helper = "Hologram.Test.IncrementalBuild.CopyHelper"
-      other_call = "#{helper}.run_other(fn -> task end)"
-
-      [inputs, edited_inputs, undone_inputs] =
-        test_copy_rebuilds(
-          "{Task.await(params.task), IncrementalBuild.WaitingProtocol.text(params.value, params.task)}",
-          {other_call, "{#{other_call}, #{helper}.run(fn -> task end)}"},
-          opts
-        )
-
-      # Only the calls between them tell the edits then.
-      assert edited_inputs == inputs
-      assert undone_inputs == inputs
     end
   end
 end

@@ -447,7 +447,9 @@ describe("Batches", () => {
         written();
         await flushing;
 
-        assert.isTrue(sendStub.calledOnceWithExactly(second, undefined));
+        assert.isTrue(
+          sendStub.calledOnceWithExactly(second, undefined, {mayRecover: true}),
+        );
       });
 
       // A later batch may name a row this one created, and a frame naming the later number marks
@@ -3473,6 +3475,166 @@ describe("Batches", () => {
       });
     });
 
+    // The browser moved to another session, as when two tabs that load at once each start one.
+    describe("a 403 of the CSRF check", () => {
+      const refused = (refusal) => ({
+        httpStatus: 403,
+        refusal,
+        status: "failed",
+      });
+
+      const mayRecover = () =>
+        sendStub.getCalls().map((call) => call.args[2].mayRecover);
+
+      let persisting, reconnecting, timers;
+
+      beforeEach(() => {
+        timers = sinon.useFakeTimers();
+
+        persisting = sinon.stub(Durability, "persistReplica");
+        reconnecting = sinon.stub(Sse, "reconnect");
+
+        sinon.stub(Sse, "computeReconnectDelay").returns(60_000);
+
+        Replica.adopt({id: "r-stored", token: "statement-stored"});
+        Replica.offer({id: "r-fresh", token: "statement-fresh"});
+      });
+
+      afterEach(() => {
+        timers.restore();
+      });
+
+      it("sends the batch again under the same pair once the tab has recovered", async () => {
+        sendStub.onFirstCall().resolves(refused("resend"));
+        sendStub.onSecondCall().resolves(confirmed());
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(
+          sendStub.getCalls().map((call) => call.args[0]),
+          [batch, batch],
+        );
+
+        assert.deepStrictEqual(mayRecover(), [true, false]);
+        assert.equal(Replica.id, "r-stored");
+        sinon.assert.notCalled(persisting);
+        sinon.assert.notCalled(reconnecting);
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+
+      it("switches the pair when the batch sent again is refused over it", async () => {
+        const pairs = [];
+
+        const answers = [refused("resend"), refused("failed"), confirmed()];
+
+        sendStub.callsFake(async () => {
+          pairs.push(Replica.id);
+
+          return answers.shift();
+        });
+
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(pairs, ["r-stored", "r-stored", "r-fresh"]);
+        assert.deepStrictEqual(mayRecover(), [true, false, false]);
+        sinon.assert.calledOnce(reconnecting);
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+
+      it("recovers once, then waits out the backoff before it may again", async () => {
+        sendStub.callsFake(async (_batch, _origin, opts) =>
+          refused(opts.mayRecover ? "resend" : "failed"),
+        );
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(mayRecover(), [true, false, false]);
+        assert.equal(batch.state, "pending");
+        assert.deepStrictEqual(Batches.pending, [batch]);
+
+        await timers.tickAsync(59_999);
+
+        sinon.assert.calledThrice(sendStub);
+
+        await timers.tickAsync(1);
+
+        assert.isTrue(sendStub.getCall(3).args[2].mayRecover);
+      });
+
+      it("lets the batch behind it recover too", async () => {
+        sendStub.onCall(0).resolves(refused("resend"));
+        sendStub.onCall(1).resolves(confirmed());
+        sendStub.onCall(2).resolves(refused("resend"));
+        sendStub.onCall(3).resolves(confirmed());
+
+        sealed(creating("t1", "first"));
+        sealed(creating("t2", "second"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(mayRecover(), [true, false, true, false]);
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+
+      // The batch would be written in the new user's name.
+      it("keeps the batch back when the user changed during the recovery", async () => {
+        LocalDatabase.actorKey = "u1";
+
+        sendStub.onFirstCall().callsFake(async () => {
+          LocalDatabase.actorKey = "u2";
+
+          return refused("resend");
+        });
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnce(sendStub);
+        assert.equal(batch.state, "pending");
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.isFalse(Overlay.names(TODO, "t1"));
+      });
+
+      it("keeps the batch back when the tab stopped sending during the recovery", async () => {
+        sendStub.onFirstCall().callsFake(async () => {
+          Tabs.leader = false;
+
+          return refused("resend");
+        });
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnce(sendStub);
+        assert.equal(batch.state, "pending");
+        assert.deepStrictEqual(Batches.pending, [batch]);
+      });
+
+      it("stops with the batch pending and no retry when the page reloads", async () => {
+        sendStub.resolves(refused("reloading"));
+
+        const batch = sealed(creating("t1", "first"));
+        sealed(creating("t2", "second"));
+
+        await Batches.flush();
+        await timers.tickAsync(60_000);
+
+        sinon.assert.calledOnce(sendStub);
+        sinon.assert.notCalled(reconnecting);
+        assert.equal(batch.state, "pending");
+        assert.equal(Batches.pending.length, 2);
+        assert.equal(Replica.id, "r-stored");
+      });
+    });
+
     // Every handshake hands the tab a new pair, so a refusal no pair cures would otherwise switch
     // and send again for as long as it lasts, with no pause.
     describe("a 403 of a batch sent under the pair it switched to", () => {
@@ -5080,8 +5242,10 @@ describe("Batches", () => {
       };
       const sendStub = sinon.stub(Writes, "send").resolves(answer);
 
-      assert.equal(await Batches.answerFor(batch, origin), answer);
-      sinon.assert.calledOnceWithExactly(sendStub, batch, origin);
+      const opts = {mayRecover: true};
+
+      assert.equal(await Batches.answerFor(batch, origin, opts), answer);
+      sinon.assert.calledOnceWithExactly(sendStub, batch, origin, opts);
     });
 
     it("answers a failure with nobody's answer", async () => {
@@ -5305,7 +5469,17 @@ describe("Batches", () => {
     describe("whether the store holds it", () => {
       const closedFiled = async (stored) => {
         Durability.mode = "indexeddb";
-        sinon.stub(Durability, "fileBatch").resolves(stored);
+
+        // Lost once the filing is out, as a store that fails is.
+        sinon.stub(Durability, "fileBatch").callsFake(async () => {
+          await Promise.resolve();
+
+          if (!stored) {
+            Durability.mode = "memory";
+          }
+
+          return stored;
+        });
 
         Batches.open("todos");
         wrote("t1");
@@ -5329,6 +5503,64 @@ describe("Batches", () => {
         wrote("t1");
 
         assert.isFalse(Batches.close().filed);
+      });
+    });
+
+    // A filing made on a visit to a group the tab has since left can fail and leave the store
+    // working.
+    describe("when a filing fails in a store that works", () => {
+      let batch, filing, filings;
+
+      beforeEach(() => {
+        filings = [];
+        Durability.mode = "indexeddb";
+
+        filing = sinon
+          .stub(Durability, "fileBatch")
+          .callsFake(() => new Promise((resolve) => filings.push(resolve)));
+
+        Batches.open("todos");
+        wrote("t1");
+        batch = Batches.close();
+      });
+
+      it("files the batch again, and settles once it's stored", async () => {
+        let isSettled = false;
+        batch.recorded.then(() => (isSettled = true));
+
+        filings[0](false);
+        await waitForEventLoop();
+
+        sinon.assert.calledTwice(filing);
+        sinon.assert.alwaysCalledWithExactly(filing, batch);
+        assert.isFalse(isSettled);
+        assert.isNull(batch.filed);
+        assert.isNull(batch.seq);
+
+        batch.seal(7);
+        filings[1](true);
+        await batch.recorded;
+
+        sinon.assert.calledTwice(filing);
+        assert.isTrue(batch.filed);
+        assert.equal(batch.seq, 7);
+        assert.deepStrictEqual(Batches.pending, [batch]);
+      });
+
+      it("stops once the store is lost, and numbers the batch itself", async () => {
+        filings[0](false);
+        await waitForEventLoop();
+
+        sinon.assert.calledTwice(filing);
+
+        Durability.mode = "memory";
+        filings[1](false);
+        await batch.recorded;
+
+        sinon.assert.calledTwice(filing);
+        assert.isFalse(batch.filed);
+        assert.equal(batch.seq, 1);
+        assert.deepStrictEqual(Batches.pending, [batch]);
       });
     });
 
@@ -5432,7 +5664,7 @@ describe("Batches", () => {
 
         LocalDatabase.actorKey = "u2";
 
-        answer();
+        answer(true);
         await batch.recorded;
 
         assert.isFalse(posting.called);
@@ -5468,6 +5700,13 @@ describe("Batches", () => {
         Durability.mode = "indexeddb";
         sinon.stub(Durability, "fileBatch").callsFake(async (batch) => {
           batch.seal(7);
+
+          // Lost once the filing is out, as a store that fails is.
+          await Promise.resolve();
+
+          if (!stored) {
+            Durability.mode = "memory";
+          }
 
           return stored;
         });
@@ -5574,9 +5813,13 @@ describe("Batches", () => {
 
       Durability.mode = "indexeddb";
 
-      sinon
-        .stub(Durability, "fileBatch")
-        .callsFake((batch) => filing.then(() => batch.seal(4)));
+      sinon.stub(Durability, "fileBatch").callsFake((batch) =>
+        filing.then(() => {
+          batch.seal(4);
+
+          return true;
+        }),
+      );
 
       Batches.adopt([
         {actorKey: null, seq: 9, syncedWriteIndexes: [], writes: [write("t9")]},
@@ -5630,7 +5873,7 @@ describe("Batches", () => {
       Batches.close();
 
       filings[0].batch.seal(4);
-      filings[0].file();
+      filings[0].file(true);
 
       await first.recorded;
 
@@ -5654,6 +5897,74 @@ describe("Batches", () => {
       const batch = Batches.open("todos");
 
       assert.strictEqual(Batches.current(), batch);
+    });
+  });
+
+  describe("holdsUnanswered()", () => {
+    const seal = () => {
+      LocalDatabase.actorKey = "u1";
+
+      Batches.open("todos");
+      wrote("t1");
+
+      return Batches.close();
+    };
+
+    const answer = {
+      overridden_values: {},
+      replacement_values: {},
+      status: "confirmed",
+    };
+
+    beforeEach(() => {
+      sinon.stub(SyncStream, "scheduleRender");
+    });
+
+    it("is false with nothing sealed", () => {
+      assert.isFalse(Batches.holdsUnanswered());
+    });
+
+    it("is true for a batch in the queue until it's answered", () => {
+      const batch = seal();
+
+      assert.isTrue(Batches.holdsUnanswered());
+
+      Batches.settle(batch.seq, answer);
+
+      assert.isFalse(Batches.holdsUnanswered());
+    });
+
+    it("is true for a batch put aside for another user until it's answered", () => {
+      const batch = seal();
+      Batches.releaseForeign("u2");
+
+      assert.isTrue(Batches.holdsUnanswered());
+
+      Batches.settle(batch.seq, answer);
+
+      assert.isFalse(Batches.holdsUnanswered());
+    });
+
+    it("is true for a batch put aside while its filing is out, until the store holds it", async () => {
+      let file;
+
+      sinon
+        .stub(Durability, "fileBatch")
+        .returns(new Promise((resolve) => (file = resolve)));
+
+      Durability.mode = "indexeddb";
+
+      const batch = seal();
+      Batches.releaseForeign("u2");
+
+      assert.isTrue(Batches.holdsUnanswered());
+
+      // The store gives the number while it files the batch.
+      batch.seal(1);
+      file(true);
+      await waitForEventLoop();
+
+      assert.isFalse(Batches.holdsUnanswered());
     });
   });
 
@@ -6257,6 +6568,8 @@ describe("Batches", () => {
             filings.push((stored) => {
               if (stored) {
                 batch.seal(5);
+              } else {
+                Durability.mode = "memory";
               }
 
               resolve(stored);

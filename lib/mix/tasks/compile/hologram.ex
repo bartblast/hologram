@@ -500,6 +500,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       # them, so every page and the runtime are built again (see
       # Hologram.Compiler.Cache.forget_bundles/0).
       bundle_inputs = Compiler.build_bundle_inputs(new_module_info_plt, opts)
+
+      # Taken before anything kept is forgotten below: the IR PLT stays then, their IR included.
+      kept_read_modules = derived_read_modules(cache.data_layer)
+
       cache = keep_bundle_inputs(cache, bundle_inputs)
 
       # A compile that stopped after writing the data layer dumps and before its before picture was
@@ -608,14 +612,18 @@ defmodule Mix.Tasks.Compile.Hologram do
       # The IR of every removed and edited module is dropped, the modules that depend on a changed
       # entity type's struct among them, whether or not the graph holds the module: the IR PLT keeps
       # the templatables' IR between compiles, and an edited component no page reaches is read again
-      # by the prop usage validation. The IR this compile reads is built as it is asked for: the
-      # modules the patch rebuilds first, once their BEAM files are read, since that is what reports
-      # a module without debug info, then the ones the walk reaches, then the templatables and what
-      # the entry files read.
+      # by the prop usage validation. So is the IR of the modules the derived definitions were
+      # resolved from when an entity type changed: it can spell the type's struct, and the struct
+      # dependents are found in the graph, which doesn't hold a query builder no page reaches. The IR
+      # this compile reads is built as it is asked for: the modules the patch rebuilds first, once
+      # their BEAM files are read, since that is what reports a module without debug info, then the
+      # ones the walk reaches, then the templatables and what the entry files read.
       ir_plt =
         Compiler.delete_module_ir(
           cache.ir_plt,
-          ir_diff.removed_modules ++ ir_diff.edited_modules
+          ir_diff.removed_modules ++
+            ir_diff.edited_modules ++
+            stale_read_modules(kept_read_modules, changed_entity_types)
         )
 
       # The edited and added modules, which the patch doesn't build. Built before the walk, which
@@ -712,8 +720,19 @@ defmodule Mix.Tasks.Compile.Hologram do
           previous_infos
         )
 
-      # Whether the kept derived definitions can be out of date (see derived_stale?/3).
-      derived_stale? = derived_stale?(cache.data_layer, module_digests_diff, data_model_changed?)
+      # Listed once, from the module info PLT this compile brought in line with the beams: no beam
+      # is read and no module is asked.
+      entity_types = Reflection.list_entities(new_module_info_plt)
+
+      # The derived definitions this compile goes by, as far as they are known before the data layer
+      # is derived (see check_derived/2). Before the IR prune, which keeps the IR this builds.
+      derived_check =
+        check_derived(cache.data_layer, %{
+          changed_modules: changed_modules,
+          data_model_changed?: data_model_changed?,
+          entity_types: entity_types,
+          ir_plt: ir_plt
+        })
 
       # The shapes of the queries the code writes, which the index needs are derived from (see
       # list_query_shapes/4). Before the IR prune, which drops the IR this builds for a module no
@@ -721,15 +740,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       query_shapes =
         list_query_shapes(cache.data_layer, new_module_info_plt, ir_plt, module_digests_diff)
 
-      # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
-      async_mfas = list_async_mfas(cache.encoding_inputs, call_graph, graph_unchanged?)
-
-      # The functions that get a waiting copy, listed on the same graph. The copy MFAs are a forward
-      # walk, so an edit can add or remove copies in modules that don't reach the edited ones: the
-      # bundles that hold those modules are rebuilt, as if they were edited (see
-      # copy_changed_modules/2).
-      async_copy_mfas =
-        list_async_copy_mfas(cache.encoding_inputs, call_graph, async_mfas, graph_unchanged?)
+      # Code that waits runs in the scheduler's blocks, so no function is compiled as an async one and
+      # none gets a waiting copy.
+      # Made with Enum.into/2, because Dialyzer reports the MapSet calls on a set it knows is empty.
+      # TODO: in #2996, remove the two sets, with all that reads them.
+      async_mfas = Enum.into([], MapSet.new())
+      async_copy_mfas = Enum.into([], MapSet.new())
 
       mfa_sets = %{
         async_mfas: async_mfas,
@@ -746,8 +762,9 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # The modules whose JavaScript can differ from what the kept bundles hold, which the bundle
       # keep checks below read. The edit's reach stops at protocol functions, so it misses the
-      # functions that start or stop waiting for a task through a protocol, and the waiting code
-      # that calls them (see async_changed_modules/3).
+      # functions that enter or leave the async set through a protocol, and the ones that call them
+      # (see async_changed_modules/3). The set is empty, so that happens only in the first build after
+      # one that had functions in it.
       bundle_reaching_modules =
         reaching_modules
         |> MapSet.union(async_changed_modules)
@@ -765,7 +782,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           cache.data_layer,
           %{
             data_model_changed?: data_model_changed?,
-            derived_stale?: derived_stale?,
+            derived_stale?: not match?({:kept, _derived}, derived_check),
             held_impls_changed?:
               held_impls_changed?(
                 cache.data_layer,
@@ -807,10 +824,6 @@ defmodule Mix.Tasks.Compile.Hologram do
           new_module_info_plt
         )
 
-      # Listed once, from the module info PLT this compile brought in line with the beams: no beam
-      # is read and no module is asked.
-      entity_types = Reflection.list_entities(new_module_info_plt)
-
       # Before the IR prune, which drops the IR this builds for a module no page reaches.
       maybe_validate_operations!(entity_types, new_module_info_plt, ir_plt, %{
         data_model_changed?: data_model_changed?,
@@ -820,14 +833,14 @@ defmodule Mix.Tasks.Compile.Hologram do
           list_new_operation_askers(new_module_info_plt, old_module_info_plt, previous_infos)
       })
 
-      # The statement the data model bundle sets the client's data layer constants with and the
-      # struct types a synced row can hold: from the derivation, or kept with the data layer it was
-      # derived with.
-      %{js: sync_constants_js, row_types: row_types} =
+      # The statement the data model bundle sets the client's data layer constants with, the struct
+      # types a synced row can hold and the derived definitions: from the derivation, or kept with
+      # the data layer it was derived with.
+      %{derived: derived, js: sync_constants_js, row_types: row_types} =
         data_layer_output(data_layer_kept?, %{
           call_graph: call_graph,
           call_graph_for_runtime: call_graph_for_runtime,
-          derived_stale?: derived_stale?,
+          derived_check: derived_check,
           entity_types: entity_types,
           impl_seeds: impl_seeds,
           ir_plt: ir_plt,
@@ -1049,9 +1062,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       # names, and the IR it reads for the first time is built with its batch. The IR of a page
       # with no state is kept too: on a build into an empty build dir the diff has just built the
       # IR of every module, which pruning it would only have the pages build again. A kept page
-      # renders no entry file this time, but its IR stays, so that a later compile that does
-      # rebuild it finds the IR it reads. The chunks' modules are kept like the runtime's: their
-      # entry files read the same IR.
+      # renders no entry file this time, but this prune leaves its IR, so that a later compile that
+      # does rebuild it finds the IR it reads. Only the IR deleted above can be missing, like that of
+      # a module the derived definitions were resolved from after an entity type changed, and it's
+      # built again when something reads it. The chunks' modules are kept like the runtime's: their
+      # entry files read the same IR. So are the modules the derived definitions were resolved from,
+      # which the next compile resolves them from again (see check_derived/2).
       #
       # A module only an old state names goes here if the graph doesn't hold it. The dependents of a
       # changed struct are looked up in the graph, so what is kept of such a module would miss the
@@ -1067,9 +1083,10 @@ defmodule Mix.Tasks.Compile.Hologram do
         end)
 
       kept_modules =
-        Compiler.list_kept_modules(
+        list_kept_modules(
           runtime_mfas ++ chunk_mfas(chunk_mfas_by_signature),
           graph_modules_by_page,
+          derived.read_modules,
           new_module_info_plt
         )
 
@@ -1385,6 +1402,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         module_info_plt: new_module_info_plt,
         modules_by_page: modules_by_page,
         pages_plt: cache.pages_plt,
+        read_modules: derived.read_modules,
         runtime_mfas: runtime_mfas
       }
 
@@ -1905,9 +1923,10 @@ defmodule Mix.Tasks.Compile.Hologram do
         end)
 
       kept_modules =
-        Compiler.list_kept_modules(
+        list_kept_modules(
           reach.runtime_mfas ++ chunk_mfas(reach.chunk_mfas_by_signature),
           modules_by_page,
+          reach.read_modules,
           reach.module_info_plt
         )
 
@@ -2103,7 +2122,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   # a dev server's VM, so a derivation that raises puts the kept ones back, which the dumps it
   # leaves in place were derived with.
   defp derive_data_layer!(context) do
-    derived = derived_definitions(context)
+    derived = settle_derived!(context)
     Derived.put_definitions(derived.definitions)
 
     try do
@@ -2238,7 +2257,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       sync_constants_js: sync_constants_js
     })
 
-    %{js: sync_constants_js, row_types: row_types}
+    %{derived: derived, js: sync_constants_js, row_types: row_types}
   end
 
   # The index needs PLT is dumped once, after the data layer is validated and before the batches,
@@ -2887,6 +2906,16 @@ defmodule Mix.Tasks.Compile.Hologram do
     opts[:page_modules] || Compiler.list_pages(module_info_plt)
   end
 
+  # The modules whose IR the compile keeps: the ones the pages, the runtime and the chunks reach (see
+  # Hologram.Compiler.list_kept_modules/3), and the given ones the derived definitions were resolved
+  # from, so that the next compile doesn't build their IR again.
+  defp list_kept_modules(mfas, modules_by_page, read_modules, module_info_plt) do
+    mfas
+    |> Compiler.list_kept_modules(modules_by_page, module_info_plt)
+    |> Enum.concat(Enum.filter(read_modules, &PLT.member?(module_info_plt, &1)))
+    |> Enum.uniq()
+  end
+
   # The shapes of the queries the code writes, by module (see
   # Hologram.Compiler.list_query_shapes/3): the ones the kept data layer was derived with, the
   # modules the edit added, edited or removed read again. A module's shapes come from its own code,
@@ -3001,46 +3030,70 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   defp data_model_info?(_module_info), do: false
 
-  # The derived definitions the data layer reads: the kept ones while nothing they were resolved
-  # from moved, else resolved again.
-  defp derived_definitions(%{derived_stale?: false, kept_data_layer: %{derived: derived}}),
-    do: derived
+  # What is known of the derived definitions before the data layer is derived:
+  #
+  #   * {:kept, derived} - the kept ones hold
+  #   * {:changed, derived} - resolved again, and they differ from the kept ones
+  #   * :unresolved - none kept, or a data model change moved the declarations they are resolved
+  #     from, so the derivation resolves them (see settle_derived!/1)
+  #
+  # A query builder runs its helpers for real, and what those call in turn isn't seen, so an edit of
+  # any Elixir module can change a definition. After every change of one the definitions are resolved
+  # again and compared with the kept ones. With no read module kept, no derived field calls a query
+  # builder and there is nothing to run. Compared strictly, since 1 and 1.0 are different values in a
+  # query. An edit of an Erlang module isn't seen, nor is a change of a value a helper reads at run
+  # time from the app config, a file or the database: the next change of an Elixir module picks it up.
+  defp check_derived(%{derived: _derived}, %{data_model_changed?: true}), do: :unresolved
 
-  # Resolved definitions are checked against the declarations of every type they reach, which only a
-  # resolved definition names - kept ones passed that check when they were resolved.
-  defp derived_definitions(context) do
-    derived = Compiler.resolve_derived_definitions(context.entity_types, context.ir_plt)
+  defp check_derived(%{derived: derived}, %{changed_modules: []}), do: {:kept, derived}
 
-    DerivedValidator.validate_model!(context.entity_types, derived.definitions)
+  defp check_derived(%{derived: %{read_modules: []} = derived}, _build), do: {:kept, derived}
+
+  defp check_derived(%{derived: kept_derived}, build) do
+    derived = Compiler.resolve_derived_definitions(build.entity_types, build.ir_plt)
+
+    if derived === kept_derived, do: {:kept, kept_derived}, else: {:changed, derived}
+  end
+
+  # No data layer kept, or one from before derived fields, which holds no definitions.
+  defp check_derived(_kept_data_layer, _build), do: :unresolved
+
+  # The modules the kept derived definitions were resolved from, none when there are none kept.
+  defp derived_read_modules(%{derived: %{read_modules: read_modules}}), do: read_modules
+
+  defp derived_read_modules(_kept_data_layer), do: []
+
+  # The read modules whose IR a change of an entity type can have changed: all of them, since the
+  # graph can't tell which ones spell the type's struct.
+  defp stale_read_modules(_read_modules, []), do: []
+
+  defp stale_read_modules(read_modules, _changed_entity_types), do: read_modules
+
+  # The derived definitions the data layer is derived with (see check_derived/2). Resolved ones are
+  # checked against the declarations of every type they reach, which only a resolved definition names
+  # - kept ones passed that check when they were resolved.
+  defp settle_derived!(%{derived_check: {:kept, derived}}), do: derived
+
+  defp settle_derived!(%{derived_check: {:changed, derived}, entity_types: entity_types}) do
+    DerivedValidator.validate_model!(entity_types, derived.definitions)
 
     derived
   end
 
-  # Whether the kept derived definitions can be out of date: none kept, a data model change - the
-  # declarations they read and every derived field's function live in entity types - or an edit or
-  # removal of a module a walk followed calls into when they were resolved.
-  defp derived_stale?(nil, _module_digests_diff, _data_model_changed?), do: true
+  defp settle_derived!(%{derived_check: :unresolved} = context) do
+    derived = Compiler.resolve_derived_definitions(context.entity_types, context.ir_plt)
 
-  defp derived_stale?(_kept_data_layer, _module_digests_diff, true), do: true
-
-  defp derived_stale?(kept_data_layer, module_digests_diff, false) do
-    case kept_data_layer do
-      %{derived: %{read_modules: read_modules}} ->
-        changed_modules =
-          module_digests_diff.edited_modules ++ module_digests_diff.removed_modules
-
-        Enum.any?(read_modules, &(&1 in changed_modules))
-
-      # A data layer state from before derived fields holds none.
-      _kept_without_derived ->
-        true
-    end
+    settle_derived!(%{context | derived_check: {:changed, derived}})
   end
 
-  # The data layer's statement for the data model bundle: the kept data layer's when it is kept (see
+  # What the rest of the compile reads of the data layer: the kept data layer's when it is kept (see
   # data_layer_kept?/3), else the one derived now (see derive_data_layer!/1).
   defp data_layer_output(true, %{kept_data_layer: kept_data_layer}) do
-    %{js: kept_data_layer.sync_constants_js, row_types: kept_data_layer.row_types}
+    %{
+      derived: kept_data_layer.derived,
+      js: kept_data_layer.sync_constants_js,
+      row_types: kept_data_layer.row_types
+    }
   end
 
   defp data_layer_output(false, context), do: derive_data_layer!(context)
@@ -3281,36 +3334,14 @@ defmodule Mix.Tasks.Compile.Hologram do
     Enum.any?(@ls_build_dirs, fn dir -> dir in path_components end)
   end
 
-  # The copy MFAs are a walk of the graph from the async MFAs, kept and listed like them.
-  defp list_async_copy_mfas(
-         %{async_copy_mfas: async_copy_mfas},
-         _call_graph,
-         _async_mfas,
-         true
-       ),
-       do: async_copy_mfas
-
-  defp list_async_copy_mfas(_kept_inputs, call_graph, async_mfas, _graph_unchanged?) do
-    CallGraph.list_async_copy_mfas(call_graph, async_mfas)
-  end
-
-  # The async MFAs are a walk of the graph, so a compile that left the graph as it was finds the ones
-  # the last finished compile kept with its encoding inputs. The first compile in a VM has none kept.
-  defp list_async_mfas(%{async_mfas: async_mfas}, _call_graph, true), do: async_mfas
-
-  defp list_async_mfas(_kept_inputs, call_graph, _graph_unchanged?) do
-    CallGraph.list_async_mfas(call_graph)
-  end
-
   # A function can enter or leave the set with no edit of its module, when an edit of a function it
-  # calls, directly or not, changes whether that one can pause or waits for a task. When no protocol
-  # call is between them, its own module and its callers' reach that edit too, so their bundles are
-  # rebuilt with the ones the edit reaches (see CallGraph.list_modules_reaching/2). That walk stops
-  # at protocol functions, but a protocol's dispatcher always counts as able to pause, also one with
-  # its only implementation hard-coded (see Hologram.Compiler.Bytecode.PauseTargets), so through a
-  # protocol the set changes only as functions start or stop waiting for a task, and the bundles
-  # with those are rebuilt too (see async_changed_modules/3). Turning the setting on or off rebuilds
-  # every bundle (see Hologram.Compiler.build_bundle_inputs/1).
+  # calls, directly or not, changes whether that one can pause. When no protocol call is between them,
+  # its own module and its callers' reach that edit too, so their bundles are rebuilt with the ones the
+  # edit reaches (see CallGraph.list_modules_reaching/2). That walk stops at protocol functions, but a
+  # protocol's dispatcher always counts as able to pause, also one with its only implementation
+  # hard-coded (see Hologram.Compiler.Bytecode.PauseTargets), so the set never changes through a
+  # protocol. Turning the setting on or off rebuilds every bundle (see
+  # Hologram.Compiler.build_bundle_inputs/1).
   defp list_pausable_mfas(erlang_info_plt, async_mfas) do
     if Hologram.pausable_execution?(),
       do: PausableFunctions.list(erlang_info_plt, async_mfas),

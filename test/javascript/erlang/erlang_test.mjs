@@ -19,6 +19,7 @@ import {
   buildBadFunctionErrorMsg,
   buildBadMapErrorMsg,
   buildCantWaitErrorMsg,
+  buildCantWaitHereErrorMsg,
   buildErlangErrorMsg,
   buildKeyErrorMsg,
   buildMultiArgumentErrorMsg,
@@ -36,6 +37,7 @@ import {
   resetNodeTable,
   sinon,
   syncFunFixture,
+  waitForEventLoop,
 } from "../support/helpers.mjs";
 
 import {defineModule1Fixture as defineErlangModule1Fixture} from "../support/fixtures/ex_js_consistency/erlang/module_1.mjs";
@@ -44,6 +46,7 @@ import {defineModule3Fixture as defineErlangModule3Fixture} from "../support/fix
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
+import Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
@@ -116,6 +119,23 @@ const tuple2 = Type.tuple([Type.integer(1), Type.integer(2)]);
 const tuple3 = Type.tuple([Type.integer(1), Type.integer(2), Type.integer(3)]);
 const tupleWithFloat = Type.tuple([float1]);
 const tupleWithInteger = Type.tuple([integer1]);
+
+// Checks that the spawned process waits for the promise of its task while another process runs, and
+// ends with the result.
+async function assertAwaitsTask(pid, result) {
+  const process = Scheduler.lookup(pid);
+  const otherProcess = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+  Scheduler.run();
+
+  assert.strictEqual(process.status, "waiting");
+  assert.strictEqual(otherProcess.status, "done");
+
+  await waitForEventLoop();
+
+  assert.strictEqual(process.status, "done");
+  assert.deepStrictEqual(process.result, result);
+}
 
 // Runs the spawned process next to another one, and checks that only the spawned one fails, with
 // the given error. For tests that stub console.error, which a failed process logs its error with.
@@ -215,6 +235,21 @@ function pendingFunFixture(module) {
     [Type.atom("a")],
     Interpreter.PENDING_LAMBDA,
   );
+}
+
+// Defines :spawn_test.await/1 as a function that awaits the given task, and returns {:a, value} with
+// the task's value.
+function defineAwaitingFixture() {
+  const x = Scheduler.state.x;
+
+  return Interpreter.definePausableFunction("spawn_test", "await", 1, () => {
+    Scheduler.state.stack.push((stack) => {
+      x[0] = Type.tuple([atomA, x[0]]);
+      return stack.pop();
+    });
+
+    return Scheduler.awaitTask;
+  });
 }
 
 // Defines :spawn_test.pause/<arity>, a function that can pause: it waits, then returns its args and
@@ -13276,6 +13311,60 @@ describe("Erlang", () => {
     });
   });
 
+  describe("bump_reductions/1", () => {
+    const bump_reductions = Erlang["bump_reductions/1"];
+
+    it("zero", () => {
+      assertBoxedTrue(bump_reductions(Type.integer(0)));
+    });
+
+    it("positive integer", () => {
+      assertBoxedTrue(bump_reductions(Type.integer(134_217_727)));
+    });
+
+    it("largest allowed integer", () => {
+      assertBoxedTrue(bump_reductions(Type.integer(2n ** 59n - 1n)));
+    });
+
+    it("integer that is too large", () => {
+      assertBoxedError(
+        () => bump_reductions(Type.integer(2n ** 59n)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("negative integer", () => {
+      assertBoxedError(
+        () => bump_reductions(Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("not integer", () => {
+      assertBoxedError(
+        () => bump_reductions(Type.float(1.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        bump_reductions(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("bump_reductions", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
   describe("bxor/2", () => {
     const testedFun = Erlang["bxor/2"];
 
@@ -23068,22 +23157,24 @@ describe("Erlang", () => {
     });
 
     // Client-only: on the BEAM the process sleeps, or runs the function when a message is waiting.
-    it("throws for valid arguments, also when a message is waiting", () => {
-      const assertThrows = () =>
-        assert.throw(
+    it("raises for valid arguments, also when a message is waiting", () => {
+      const assertRaises = () =>
+        assertBoxedError(
           () => hibernate(module, fun, Type.list()),
-          HologramInterpreterError,
-          ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
+          "Hologram.MisuseError",
+          buildCantWaitHereErrorMsg(
+            "make the process sleep with :erlang.hibernate/3",
+          ),
         );
 
       Scheduler.reset();
       ERTS.scheduler = Scheduler;
 
       try {
-        assertThrows();
+        assertRaises();
 
         Scheduler.send(ERTS.INIT_PID, atomA);
-        assertThrows();
+        assertRaises();
 
         assert.deepStrictEqual(Scheduler.current().mailbox, [atomA]);
       } finally {
@@ -32787,6 +32878,20 @@ describe("Erlang", () => {
           performance.now = originalNow;
         }
       });
+
+      it("adds the clock offset", () => {
+        const originalNow = performance.now;
+
+        try {
+          performance.now = () => 1000.25;
+          ERTS.clockOffset = 500.5;
+
+          assertBoxedStrictEqual(monotonic_time(), Type.integer(1_500_750_000));
+        } finally {
+          performance.now = originalNow;
+          ERTS.clockOffset = 0;
+        }
+      });
     });
   });
 
@@ -33445,6 +33550,116 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("not", Type.list([Type.integer(1)])),
       ]);
+    });
+  });
+
+  describe("now/0", () => {
+    const now = Erlang["now/0"];
+
+    const toMicroseconds = (tuple) => {
+      const [megaSecs, secs, microSecs] = Type.tupleToArray(tuple).map(
+        Type.integerToBigInt,
+      );
+
+      return (megaSecs * 1_000_000n + secs) * 1_000_000n + microSecs;
+    };
+
+    it("returns a 3-tuple of non-negative integers", () => {
+      const result = now();
+
+      assert.isTrue(Type.isTuple(result));
+      assert.equal(Type.tupleSize(result), 3);
+
+      const elements = Type.tupleToArray(result);
+
+      for (const element of elements) {
+        assert.isTrue(Type.isInteger(element));
+        assert.isTrue(Type.integerToBigInt(element) >= 0n);
+      }
+
+      assert.isTrue(Type.integerToBigInt(elements[1]) <= 999_999n);
+      assert.isTrue(Type.integerToBigInt(elements[2]) <= 999_999n);
+    });
+
+    it("is close to the system time", () => {
+      const systemTime = Erlang_Os["system_time/1"];
+      const second = Type.atom("second");
+
+      const before = Type.integerToBigInt(systemTime(second));
+      const seconds = toMicroseconds(now()) / 1_000_000n;
+      const after = Type.integerToBigInt(systemTime(second));
+
+      // The value can be a bit ahead of the system time after many calls in a row.
+      assert.isTrue(seconds >= before - 1n && seconds <= after + 1n);
+    });
+
+    it("returns a value above the previous one each time it is called", () => {
+      let previous = toMicroseconds(now());
+
+      for (let i = 0; i < 1_000; ++i) {
+        const current = toMicroseconds(now());
+
+        assert.isTrue(current > previous);
+        previous = current;
+      }
+    });
+
+    describe("client-only behaviour", () => {
+      const lastMicroseconds = 1_712_345_678_999_999n;
+
+      let originalLastNowMicroseconds, originalSystemTime;
+
+      const setSystemTime = (nanoseconds) => {
+        Erlang_Os["system_time/0"] = () => Type.integer(nanoseconds);
+      };
+
+      beforeEach(() => {
+        originalLastNowMicroseconds = ERTS.lastNowMicroseconds;
+        originalSystemTime = Erlang_Os["system_time/0"];
+
+        ERTS.lastNowMicroseconds = lastMicroseconds;
+      });
+
+      afterEach(() => {
+        ERTS.lastNowMicroseconds = originalLastNowMicroseconds;
+        Erlang_Os["system_time/0"] = originalSystemTime;
+      });
+
+      it("returns the system time when it's above the last value", () => {
+        setSystemTime(1_712_345_679_901_234_567n);
+
+        assertBoxedStrictEqual(
+          now(),
+          Type.tuple([
+            Type.integer(1712),
+            Type.integer(345679),
+            Type.integer(901234),
+          ]),
+        );
+      });
+
+      it("returns the last value + 1 when the clock stands still", () => {
+        setSystemTime(lastMicroseconds * 1_000n);
+
+        // The microseconds carry over to the seconds.
+        assertBoxedStrictEqual(
+          now(),
+          Type.tuple([
+            Type.integer(1712),
+            Type.integer(345679),
+            Type.integer(0),
+          ]),
+        );
+
+        assert.equal(toMicroseconds(now()), lastMicroseconds + 2n);
+      });
+
+      it("returns the last value + 1 when the clock goes back", () => {
+        setSystemTime((lastMicroseconds - 5_000_000n) * 1_000n);
+
+        assert.equal(toMicroseconds(now()), lastMicroseconds + 1n);
+        assert.equal(toMicroseconds(now()), lastMicroseconds + 2n);
+      });
     });
   });
 
@@ -36290,6 +36505,14 @@ describe("Erlang", () => {
         );
       });
 
+      // Client-only: the Elixir tests can't change the depth of the node they run on.
+      it("gives no entries with a backtrace_depth of 0", () => {
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+        CallStack.backtraceDepth = 0;
+
+        assertInfo(ERTS.INIT_PID, "current_stacktrace", Type.list());
+      });
+
       // Client-only
       it("leaves out the frame of process_info/2 itself", () => {
         const item = Type.atom("current_stacktrace");
@@ -36994,6 +37217,38 @@ describe("Erlang", () => {
       }
 
       assert.deepStrictEqual(caught.stacktrace, Type.list(entries.slice(0, 8)));
+    });
+
+    // Client-only
+    it("cuts the given stacktrace to the backtrace depth", () => {
+      const entries = [1, 2, 3, 4].map((line) =>
+        Type.tuple([
+          Type.atom("my_mod"),
+          Type.atom("my_fun"),
+          Type.integer(2),
+          Type.list([Type.tuple([Type.atom("line"), Type.integer(line)])]),
+        ]),
+      );
+
+      const raisedStacktrace = () => {
+        try {
+          raise(Type.atom("error"), Type.atom("my_reason"), Type.list(entries));
+        } catch (e) {
+          return e.stacktrace;
+        }
+      };
+
+      CallStack.backtraceDepth = 3;
+      assert.deepStrictEqual(
+        raisedStacktrace(),
+        Type.list(entries.slice(0, 3)),
+      );
+
+      CallStack.backtraceDepth = 0;
+      assert.deepStrictEqual(
+        raisedStacktrace(),
+        Type.list(entries.slice(0, 1)),
+      );
     });
 
     it("returns :badarg when an entry past the depth limit isn't valid", () => {
@@ -39257,6 +39512,50 @@ describe("Erlang", () => {
       );
     });
 
+    describe("with a clock offset", () => {
+      beforeEach(() => {
+        ERTS.clockOffset = 500.5;
+      });
+
+      afterEach(() => {
+        ERTS.clockOffset = 0;
+      });
+
+      it("sends the message when the monotonic time reaches an absolute time", () => {
+        // The monotonic time is 1_500.5 ms here.
+        send_after(Type.integer(1_600), ERTS.INIT_PID, message, absolute);
+
+        clock.tick(99);
+        assert.deepStrictEqual(Scheduler.current().mailbox, []);
+
+        clock.tick(2);
+        assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      });
+
+      it("doesn't change a relative time", () => {
+        assert.strictEqual(timeLeft(5_000, relative), 5_000);
+      });
+
+      it("accepts times up to the end of the clock", () => {
+        assert.strictEqual(
+          timeLeft(9_223_372_035_000, absolute),
+          9_223_372_033_500,
+        );
+
+        assert.strictEqual(
+          timeLeft(9_223_372_033_499, relative),
+          9_223_372_033_499,
+        );
+      });
+
+      it("raises ArgumentError if a relative time ends after the end of the clock", () => {
+        assertInvalid(
+          [Type.integer(9_223_372_033_500), ERTS.INIT_PID, message, relative],
+          [[1, "exceeds the maximum supported time value"]],
+        );
+      });
+    });
+
     it("raises ArgumentError if an absolute time is before the start of the clock", () => {
       assertInvalid(
         [Type.integer(-1), ERTS.INIT_PID, message, absolute],
@@ -39801,6 +40100,23 @@ describe("Erlang", () => {
       );
     });
 
+    // Client-only: a process that awaits a JS promise.
+    it("runs a fun that awaits a task as pausable code", async () => {
+      const pid = spawn(
+        Type.compiledFunction(
+          Type.atom("spawn_test"),
+          "await",
+          0,
+          0,
+          12345,
+          [ERTS.registerPromise(Promise.resolve(42))],
+          defineAwaitingFixture(),
+        ),
+      );
+
+      await assertAwaitsTask(pid, Type.tuple([atomA, Type.integer(42)]));
+    });
+
     // Client-only: how a process waits.
     it("runs a fun that can pause as pausable code", () => {
       const pid = spawn(
@@ -39964,6 +40280,36 @@ describe("Erlang", () => {
           "it was called from code that can't wait for it",
         ),
       );
+    });
+
+    // Client-only: a process that awaits a JS promise.
+    it("runs a function that awaits a task as pausable code", async () => {
+      defineAwaitingFixture();
+
+      const pid = spawn(
+        Type.atom("spawn_test"),
+        Type.atom("await"),
+        Type.list([ERTS.registerPromise(Promise.resolve(42))]),
+      );
+
+      await assertAwaitsTask(pid, Type.tuple([atomA, Type.integer(42)]));
+    });
+
+    // Client-only: a process that awaits a JS promise.
+    it("runs Task.await/1 as pausable code", async () => {
+      globalThis.Elixir_Task = Elixir_Task;
+
+      try {
+        const pid = spawn(
+          Type.alias("Task"),
+          Type.atom("await"),
+          Type.list([ERTS.registerPromise(Promise.resolve(42))]),
+        );
+
+        await assertAwaitsTask(pid, Type.integer(42));
+      } finally {
+        delete globalThis.Elixir_Task;
+      }
     });
 
     // Client-only: how a process waits.
@@ -41307,6 +41653,197 @@ describe("Erlang", () => {
     });
   });
 
+  describe("system_flag/2", () => {
+    const system_flag = Erlang["system_flag/2"];
+    const backtraceDepth = Type.atom("backtrace_depth");
+
+    it("returns the previous backtrace_depth and sets the given one", () => {
+      const first = system_flag(backtraceDepth, Type.integer(20));
+      const second = system_flag(backtraceDepth, Type.integer(8));
+
+      assert.deepStrictEqual(first, Type.integer(8));
+      assert.deepStrictEqual(second, Type.integer(20));
+    });
+
+    it("sets a backtrace_depth above 64 to 64", () => {
+      system_flag(backtraceDepth, Type.integer(65));
+      const result = system_flag(backtraceDepth, Type.integer(8));
+
+      assert.deepStrictEqual(result, Type.integer(64));
+    });
+
+    it("takes the largest small integer as the backtrace_depth", () => {
+      system_flag(backtraceDepth, Type.integer(2n ** 59n - 1n));
+      const result = system_flag(backtraceDepth, Type.integer(8));
+
+      assert.deepStrictEqual(result, Type.integer(64));
+    });
+
+    it("gives a backtrace_depth of 0 back as 0", () => {
+      system_flag(backtraceDepth, Type.integer(0));
+      const result = system_flag(backtraceDepth, Type.integer(8));
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    // Client-only
+    it("changes how many entries a raised error's stacktrace has", () => {
+      const raiseNested = (count) => {
+        CallStack.push({
+          module: "MyModule",
+          function: `fun_${count}`,
+          arityOrArgs: 0,
+          file: null,
+          line: null,
+          errorInfo: null,
+        });
+
+        if (count > 1) {
+          raiseNested(count - 1);
+        }
+
+        Interpreter.raiseBifError("badarg", "erlang", "my_fun", []);
+      };
+
+      const entryCount = () =>
+        Type.listLength(
+          Interpreter.boxStacktrace(raiseWithFrames(() => raiseNested(80))),
+        );
+
+      assert.equal(entryCount(), 8);
+
+      system_flag(backtraceDepth, Type.integer(500));
+      assert.equal(entryCount(), 64);
+
+      system_flag(backtraceDepth, Type.integer(3));
+      assert.equal(entryCount(), 3);
+
+      system_flag(backtraceDepth, Type.integer(0));
+      assert.equal(entryCount(), 1);
+    });
+
+    // Note: Elixir test is named "returns the previous schedulers_online"
+    it("returns 1 for a schedulers_online of 1", () => {
+      const result = system_flag(
+        Type.atom("schedulers_online"),
+        Type.integer(1),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    // Client-only: the BEAM can have more schedulers.
+    it("raises ArgumentError on a schedulers_online of 2", () => {
+      assertBoxedError(
+        () => system_flag(Type.atom("schedulers_online"), Type.integer(2)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid value for this system flag"),
+      );
+    });
+
+    it("raises ArgumentError on a negative backtrace_depth", () => {
+      assertBoxedError(
+        () => system_flag(Type.atom("backtrace_depth"), Type.integer(-1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid value for this system flag"),
+      );
+    });
+
+    it("raises ArgumentError on a non-integer backtrace_depth", () => {
+      assertBoxedError(
+        () => system_flag(Type.atom("backtrace_depth"), Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid value for this system flag"),
+      );
+    });
+
+    it("raises ArgumentError on a float backtrace_depth", () => {
+      assertBoxedError(
+        () => system_flag(Type.atom("backtrace_depth"), Type.float(1.0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid value for this system flag"),
+      );
+    });
+
+    it("raises ArgumentError on a backtrace_depth that isn't a small integer", () => {
+      assertBoxedError(
+        () =>
+          system_flag(Type.atom("backtrace_depth"), Type.integer(2n ** 59n)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid value for this system flag"),
+      );
+    });
+
+    it("raises ArgumentError on a schedulers_online of 0", () => {
+      assertBoxedError(
+        () => system_flag(Type.atom("schedulers_online"), Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid value for this system flag"),
+      );
+    });
+
+    it("raises ArgumentError on a non-integer schedulers_online", () => {
+      assertBoxedError(
+        () => system_flag(Type.atom("schedulers_online"), Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid value for this system flag"),
+      );
+    });
+
+    it("raises ArgumentError on an unknown flag", () => {
+      assertBoxedError(
+        () => system_flag(Type.atom("abc"), Type.integer(1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid system flag"),
+      );
+    });
+
+    it("raises ArgumentError on a non-atom flag", () => {
+      assertBoxedError(
+        () => system_flag(Type.integer(123), Type.integer(1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid system flag"),
+      );
+    });
+
+    it("raises ArgumentError on time_offset with a value other than finalize", () => {
+      assertBoxedError(
+        () => system_flag(Type.atom("time_offset"), Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid system flag"),
+      );
+    });
+
+    // Client-only
+    it("raises a not yet ported error for a flag the client doesn't have", () => {
+      for (const [flag, value] of [
+        ["max_heap_size", Type.integer(1)],
+        ["time_offset", Type.atom("finalize")],
+      ]) {
+        assert.throw(
+          () => system_flag(Type.atom(flag), value),
+          HologramInterpreterError,
+          "Function :erlang.system_flag/2 is not yet ported",
+        );
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.atom("abc"), Type.integer(1)];
+      let caught;
+
+      try {
+        system_flag(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("system_flag", Type.list(args), "badopt"),
+      ]);
+    });
+  });
+
   describe("system_info/1", () => {
     const system_info = Erlang["system_info/1"];
 
@@ -41322,16 +41859,40 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.integer(4000));
     });
 
+    it("returns that the build isn't a debug one", () => {
+      const result = system_info(Type.atom("debug_compiled"));
+
+      assert.deepStrictEqual(result, Type.boolean(false));
+    });
+
+    it("returns the emulator type", () => {
+      const result = system_info(Type.atom("emu_type"));
+
+      assert.deepStrictEqual(result, Type.atom("opt"));
+    });
+
     it("returns the endian", () => {
       const result = system_info(Type.atom("endian"));
 
       assert.deepEqual(result, Type.atom("little"));
     });
 
+    it("returns that ETS tables aren't always compressed", () => {
+      const result = system_info(Type.atom("ets_always_compress"));
+
+      assert.deepStrictEqual(result, Type.boolean(false));
+    });
+
     it("returns no details of a thread library", () => {
       const result = system_info(Type.atom("ethread_info"));
 
       assert.deepStrictEqual(result, Type.list());
+    });
+
+    it("returns the heap type", () => {
+      const result = system_info(Type.atom("heap_type"));
+
+      assert.deepStrictEqual(result, Type.atom("private"));
     });
 
     it("returns the max integer", () => {
@@ -41375,6 +41936,18 @@ describe("Erlang", () => {
       const result = system_info(Type.atom("schedulers_online"));
 
       assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("returns that SMP is supported", () => {
+      const result = system_info(Type.atom("smp_support"));
+
+      assert.deepStrictEqual(result, Type.boolean(true));
+    });
+
+    it("returns the time warp mode", () => {
+      const result = system_info(Type.atom("time_warp_mode"));
+
+      assert.deepStrictEqual(result, Type.atom("multi_time_warp"));
     });
 
     it("returns the word size", () => {
@@ -42369,12 +42942,120 @@ describe("Erlang", () => {
       const offset = Type.integerToBigInt(time_offset());
 
       // The offset should be close to system_time - monotonic_time
-      // Allow small timing drift between calls (10 ms = 10_000_000 ns)
+      // Allow small timing drift between calls (10 ms = 10_000_000 ns),
+      // on top of the 10 ms the kept offset can be away
       const expected = systemTime - monotonicTime;
       const diff = offset - expected;
       const absDiff = diff < 0n ? -diff : diff;
 
-      assert.isTrue(absDiff < 10_000_000n);
+      assert.isTrue(absDiff < 20_000_000n);
+    });
+
+    it("returns the same value each time it is called", () => {
+      const offsets = new Set();
+
+      for (let i = 0; i < 1_000; ++i) {
+        offsets.add(Type.integerToBigInt(time_offset()));
+      }
+
+      // The offset can change once in between, when the clocks have moved apart
+      assert.isAtMost(offsets.size, 2);
+    });
+
+    describe("client-only behaviour", () => {
+      const offset = 1_712_345_678_000_000_000n;
+      const limit = 10_000_000n;
+
+      let originalKeptTimeOffset, originalMonotonicTime, originalSystemTime;
+
+      // Sets the clocks so that the difference between them is the given one.
+      const setClocks = (difference) => {
+        const monotonicTime = 5_000_123_456n;
+
+        Erlang["monotonic_time/0"] = () => Type.integer(monotonicTime);
+
+        Erlang_Os["system_time/0"] = () =>
+          Type.integer(monotonicTime + difference);
+      };
+
+      beforeEach(() => {
+        originalKeptTimeOffset = ERTS.keptTimeOffset;
+        originalMonotonicTime = Erlang["monotonic_time/0"];
+        originalSystemTime = Erlang_Os["system_time/0"];
+
+        ERTS.keptTimeOffset = null;
+      });
+
+      afterEach(() => {
+        ERTS.keptTimeOffset = originalKeptTimeOffset;
+        Erlang["monotonic_time/0"] = originalMonotonicTime;
+        Erlang_Os["system_time/0"] = originalSystemTime;
+      });
+
+      it("returns the clocks' difference on the first call", () => {
+        setClocks(offset);
+
+        assertBoxedStrictEqual(time_offset(), Type.integer(offset));
+      });
+
+      it("returns the kept offset when the difference moves within the limit", () => {
+        setClocks(offset);
+        time_offset();
+
+        for (const change of [1n, -1n, limit, -limit]) {
+          setClocks(offset + change);
+
+          assertBoxedStrictEqual(time_offset(), Type.integer(offset));
+        }
+      });
+
+      it("returns and keeps the new difference when it moves up past the limit", () => {
+        setClocks(offset);
+        time_offset();
+
+        const newOffset = offset + limit + 1n;
+        setClocks(newOffset);
+
+        assertBoxedStrictEqual(time_offset(), Type.integer(newOffset));
+
+        setClocks(newOffset + limit);
+
+        assertBoxedStrictEqual(time_offset(), Type.integer(newOffset));
+      });
+
+      it("returns and keeps the new difference when it moves down past the limit", () => {
+        setClocks(offset);
+        time_offset();
+
+        const newOffset = offset - limit - 1n;
+        setClocks(newOffset);
+
+        assertBoxedStrictEqual(time_offset(), Type.integer(newOffset));
+
+        setClocks(newOffset - limit);
+
+        assertBoxedStrictEqual(time_offset(), Type.integer(newOffset));
+      });
+
+      it("is followed by time_offset/1", () => {
+        const native = Type.atom("native");
+
+        setClocks(offset);
+        time_offset();
+        setClocks(offset + limit);
+
+        assertBoxedStrictEqual(
+          Erlang["time_offset/1"](native),
+          Type.integer(offset),
+        );
+
+        setClocks(offset + limit + 1n);
+
+        assertBoxedStrictEqual(
+          Erlang["time_offset/1"](native),
+          Type.integer(offset + limit + 1n),
+        );
+      });
     });
   });
 

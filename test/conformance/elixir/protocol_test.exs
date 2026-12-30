@@ -35,8 +35,6 @@ defmodule Hologram.Conformance.Elixir.ProtocolTest do
            "writes it to files (#3180) and asks the code server for the modules' docs " <>
            "(#2318), which the client can't do yet either",
          [:"test protocol documentation and deprecated"]},
-        {"evaluates code, which the client can't do yet (#2330)",
-         [:"test defimpl without :for option when outside a module"]},
         {"call ExUnit's capture server, which the page doesn't start, and past that define a " <>
            "module, which the client can't do yet (#2318)",
          [

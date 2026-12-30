@@ -95,7 +95,7 @@ defmodule Hologram.Migration.HistoryCheck do
   functions aside. When an op's fn isn't found, or the module defines functions or sets attributes
   in ways that can't be read, the whole sources are compared, and so they are when what a name in
   the code stands for can be bound where it isn't read: by an alias, import or require in the
-  statement holding the op, as an alias inside an if around it, or in the fns and the functions they
+  statement holding the op, as an alias inside parentheses around it, or in the fns and the functions they
   call, or by code in the file outside the module, as an alias above it. The whole sources are compared with the migration module renamed
   on both sides the way finalizing renames it, so a finalized draft still equals the draft. When either source is nil, as a
   compile of code that is in no file gives, or a file that can't be stored as text, nothing proves
@@ -412,7 +412,7 @@ defmodule Hologram.Migration.HistoryCheck do
     called = if fns != [], do: called_definitions(fns, indexed_statements, own_names), else: []
 
     # The fns and the functions they call are compared whole, a directive inside them too, but
-    # not the rest of the op's statements, as an if around the op.
+    # not the rest of the op's statements, as parentheses around the op.
     op_code_around_fns =
       Enum.map(op_statements, fn {statement, _index} -> without_fns(statement) end)
 
@@ -440,7 +440,7 @@ defmodule Hologram.Migration.HistoryCheck do
   end
 
   # Whether the code holds an alias, import or require, which binds names only the top-level ones
-  # above an op are read for, as one inside an if around the op.
+  # above an op are read for, as one inside parentheses around the op.
   defp scoped_directive?(code) do
     code
     |> Macro.prewalker()

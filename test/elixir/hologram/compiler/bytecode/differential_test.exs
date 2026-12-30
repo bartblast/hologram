@@ -90,6 +90,32 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # As a plain function, foldr/3 runs out of the JS stack here, so only the pausable one runs.
+  test ":lists.foldr/3 with a callback that waits, on 50,000 items", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(lists_foldr).
+    -export([bad_fun/1, foldr/1]).
+
+    foldr(List) ->
+        lists:foldr(fun(X, {Count, Acc}) -> wait(X), {Count + 1, [{X, Count} | Acc]} end, {0, []}, List).
+
+    bad_fun(List) -> lists:foldr(fun(X) -> X end, 0, List).
+
+    wait(X) when is_integer(X), X rem 5000 =:= 0 -> receive never -> ok after 1 -> ok end;
+    wait(_X) -> ok.
+    """
+
+    calls = [
+      foldr: [Enum.to_list(1..50_000)],
+      foldr: [[]],
+      foldr: [[1, 5_000 | 3]],
+      foldr: [:abc],
+      bad_fun: [[1, 2]]
+    ]
+
+    assert_pausable_code_runs_like_beam(source, calls, [:lists], tmp_dir)
+  end
+
   test ":lists functions that call callbacks that wait, on 50,000 items", %{tmp_dir: tmp_dir} do
     assert_waiting_code_runs_like_beam(
       lists_callbacks_source(),
@@ -797,6 +823,60 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         # doesn't load
         map: 2
       ]
+    )
+  end
+
+  test ":prim_eval", %{tmp_dir: tmp_dir} do
+    # The match fun of priority/1 sends a priority message when it gets the first ordinary one. The
+    # BEAM puts it in the mailbox when the process looks at its messages.
+    source = """
+    -module(prim_eval_test).
+    -export([match/2, priority/1]).
+    match(Wanted, Timeout) ->
+      self() ! a,
+      self() ! b,
+      Result = prim_eval:'receive'(fun
+        (Message) when Message =:= Wanted; Wanted =:= any -> {got, Message};
+        (_) -> nomatch
+      end, Timeout),
+      {Result, drain()}.
+    priority(Wanted) ->
+      Alias = alias([priority]),
+      self() ! a,
+      self() ! b,
+      Result = prim_eval:'receive'(fun(Message) ->
+        case Message =:= a andalso put(prim_eval_test, sent) of
+          undefined ->
+            erlang:send(Alias, urgent, [priority]),
+            process_info(self(), messages);
+          _ ->
+            ok
+        end,
+        case Message of
+          Wanted -> {got, Message};
+          _ -> nomatch
+        end
+      end, 0),
+      erase(prim_eval_test),
+      unalias(Alias),
+      {Result, drain()}.
+    drain() ->
+      receive Message -> [Message | drain()] after 0 -> [] end.
+    """
+
+    calls = [
+      match: [:any, 0],
+      match: [:b, 0],
+      match: [:b, :infinity],
+      match: [:c, 0],
+      match: [:a, :bad],
+      priority: [:a],
+      priority: [:b],
+      priority: [:urgent]
+    ]
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: [object_code(:prim_eval)]
     )
   end
 

@@ -37,14 +37,15 @@ defmodule Hologram.Migration do
   matches them or is gone. Comments, docs, specs and types may change, and so may the layout,
   as `mix format` changes it.
 
-  Ops are declarations, recorded where they are written: aliases in an op resolve at that
-  line, and an op inside an `if`, a comprehension or other module-body code is recorded
-  regardless of it, and cannot read the module body's variables - a field is named by its atom,
-  like `delete_attribute :status`, and a bare name where an op takes one is refused. Op arguments
-  may call the module's own functions and guards, though not its other macros, and may read its
-  attributes, an attribute read giving the value it holds at the op's line. In `backfill:`
-  such a call or read is pinned, like `^my_fun()` or `^@x`, since a bare name there is a
-  field of the row.
+  Ops are declarations, recorded where they are written: aliases in an op resolve at that line,
+  and an op cannot read the module body's variables - a field is named by its atom, like
+  `delete_attribute :status`, and a bare name where an op takes one is refused. Ops go at the
+  top level of the module body or in an entity type block, and one inside an `if`, a `case`, a
+  comprehension or other control flow is refused, since it would run whatever that says. Op
+  arguments may call the module's own functions and guards, though not its other macros, and may
+  read its attributes, an attribute read giving the value it holds at the op's line. In
+  `backfill:` such a call or read is pinned, like `^my_fun()` or `^@x`, since a bare name there
+  is a field of the row.
 
   A migration's functions and ops may call only its own functions and the standard
   library's functions that compute on the values they are given - most of Kernel, String,
@@ -416,6 +417,13 @@ defmodule Hologram.Migration do
 
   @op_run_calls_attribute :__hologram_migration_op_run_calls__
 
+  # The alias each op leaves in the module body, with the op's line (see validate_no_control_flow!/1).
+  @scope_marks_attribute :__hologram_migration_scope_marks__
+
+  # The refusals of ops naming a field by a bare name or holding an unquote, held until the module body
+  # is done (see register/2).
+  @refusals_attribute :__hologram_migration_refusals__
+
   # The module, name and arguments of each function an Elixir backfill fn runs as, so a backfill
   # can name no other function (see Value.validate_ops!/4). Hologram sets it once the module body
   # is done, and refuses a body that sets it or makes it accumulate.
@@ -458,6 +466,19 @@ defmodule Hologram.Migration do
     update_role: 2
   ]
 
+  # Every op by name, the ones of an entity type block and the top-level ones. Two are written with
+  # parentheses or a block, so the formatter's list lacks them.
+  @op_names @locals_without_parens
+            |> Keyword.keys()
+            |> Enum.concat([:delete_role_grants, :update_entity_type])
+            |> Enum.uniq()
+
+  # The forms whose code may not run, or may run more than once. Of an operator's sides only the
+  # right one is such code.
+  @control_flow_forms [:&, :case, :cond, :fn, :for, :if, :receive, :try, :unless, :with]
+
+  @control_flow_operators [:&&, :and, :or, :||]
+
   @doc """
   Returns the vocabulary's parens-free calls, as the formatter's locals_without_parens
   option takes them - the generator's default formatting uses it, and the framework
@@ -485,6 +506,8 @@ defmodule Hologram.Migration do
     Module.register_attribute(__CALLER__.module, @fn_backfills_attribute, accumulate: true)
     Module.register_attribute(__CALLER__.module, @op_imports_attribute, accumulate: true)
     Module.register_attribute(__CALLER__.module, @op_run_calls_attribute, accumulate: true)
+    Module.register_attribute(__CALLER__.module, @scope_marks_attribute, accumulate: true)
+    Module.register_attribute(__CALLER__.module, @refusals_attribute, accumulate: true)
     Definitions.register_guards(__CALLER__.module)
 
     quote do
@@ -548,6 +571,8 @@ defmodule Hologram.Migration do
 
   @doc false
   defmacro __before_compile__(env) do
+    validate_no_control_flow!(env)
+    validate_no_refusals!(env)
     validate_snapshots_taken!(env)
     validate_op_imports!(env)
     validate_no_op_macros!(env)
@@ -636,17 +661,7 @@ defmodule Hologram.Migration do
         %{op: :create_entity_type, entity_type: unquote(entity_type), line: unquote(line)}
       end
 
-    member_ops =
-      block
-      |> block_statements()
-      |> Enum.map(
-        &(&1
-          |> refuse_bare_field_names!(__CALLER__)
-          |> refuse_old_clients_get!(__CALLER__)
-          |> member_op(entity_type, __CALLER__))
-      )
-
-    register([create_op | member_ops], __CALLER__)
+    register([create_op | member_ops(block, entity_type, __CALLER__)], __CALLER__)
   end
 
   @doc """
@@ -656,14 +671,18 @@ defmodule Hologram.Migration do
   """
   defmacro create_role(role, opts \\ []) do
     validate_placement!(__CALLER__)
-    validate_global_role_args!([role], :create_role, __CALLER__)
-    refuse_old_clients_get!({:create_role, [], [role, opts]}, __CALLER__)
     line = __CALLER__.line
+    statement = {:create_role, [], [role, opts]}
 
     op =
-      quote do
-        %{op: :create_role, role: unquote(role), opts: unquote(opts), line: unquote(line)}
-      end
+      hold_unquote_error(statement, nil, fn ->
+        validate_global_role_args!([role], :create_role, __CALLER__)
+        refuse_old_clients_get!(statement, __CALLER__)
+
+        quote do
+          %{op: :create_role, role: unquote(role), opts: unquote(opts), line: unquote(line)}
+        end
+      end)
 
     register(op, __CALLER__)
   end
@@ -697,14 +716,16 @@ defmodule Hologram.Migration do
     line = __CALLER__.line
 
     op =
-      quote do
-        %{
-          op: :delete_entity_type,
-          entity_type: unquote(entity_type),
-          opts: unquote(lower_delete_options(:delete_entity_type, opts, __CALLER__)),
-          line: unquote(line)
-        }
-      end
+      hold_unquote_error({:delete_entity_type, [], [entity_type, opts]}, nil, fn ->
+        quote do
+          %{
+            op: :delete_entity_type,
+            entity_type: unquote(entity_type),
+            opts: unquote(lower_delete_options(:delete_entity_type, opts, __CALLER__)),
+            line: unquote(line)
+          }
+        end
+      end)
 
     register(op, __CALLER__)
   end
@@ -772,13 +793,16 @@ defmodule Hologram.Migration do
   """
   defmacro rename_role(old, new) do
     validate_placement!(__CALLER__)
-    validate_global_role_args!([old, new], :rename_role, __CALLER__)
     line = __CALLER__.line
 
     op =
-      quote do
-        %{op: :rename_role, from: unquote(old), to: unquote(new), line: unquote(line)}
-      end
+      hold_unquote_error({:rename_role, [], [old, new]}, nil, fn ->
+        validate_global_role_args!([old, new], :rename_role, __CALLER__)
+
+        quote do
+          %{op: :rename_role, from: unquote(old), to: unquote(new), line: unquote(line)}
+        end
+      end)
 
     register(op, __CALLER__)
   end
@@ -833,13 +857,7 @@ defmodule Hologram.Migration do
     validate_placement!(__CALLER__)
 
     block
-    |> block_statements()
-    |> Enum.map(
-      &(&1
-        |> refuse_bare_field_names!(__CALLER__)
-        |> refuse_old_clients_get!(__CALLER__)
-        |> member_op(entity_type, __CALLER__))
-    )
+    |> member_ops(entity_type, __CALLER__)
     |> register(__CALLER__)
   end
 
@@ -850,14 +868,18 @@ defmodule Hologram.Migration do
   """
   defmacro update_role(role, changes) do
     validate_placement!(__CALLER__)
-    validate_global_role_args!([role], :update_role, __CALLER__)
-    refuse_old_clients_get!({:update_role, [], [role, changes]}, __CALLER__)
     line = __CALLER__.line
+    statement = {:update_role, [], [role, changes]}
 
     op =
-      quote do
-        %{op: :update_role, role: unquote(role), changes: unquote(changes), line: unquote(line)}
-      end
+      hold_unquote_error(statement, nil, fn ->
+        validate_global_role_args!([role], :update_role, __CALLER__)
+        refuse_old_clients_get!(statement, __CALLER__)
+
+        quote do
+          %{op: :update_role, role: unquote(role), changes: unquote(changes), line: unquote(line)}
+        end
+      end)
 
     register(op, __CALLER__)
   end
@@ -867,6 +889,42 @@ defmodule Hologram.Migration do
   defp block_statements({:__block__, _meta, statements}), do: statements
 
   defp block_statements(single_statement), do: [single_statement]
+
+  # An op can't read the module body's variables, so a bare name where it takes a field name is
+  # always the field's atom written without its colon - refused with the atom, rather than left to
+  # Elixir's undefined variable error. Located at the bare name. Returns the refusal of the first
+  # one, or nil when there's none.
+  defp bare_name_refusal({op, _meta, args}, caller) when is_list(args) do
+    names =
+      cond do
+        op in @field_list_ops and match?([fields | _opts] when is_list(fields), args) ->
+          hd(args)
+
+        Map.has_key?(@field_name_positions, op) ->
+          @field_name_positions
+          |> Map.fetch!(op)
+          |> Enum.flat_map(&Enum.slice(args, &1, 1))
+
+        true ->
+          []
+      end
+
+    Enum.find_value(names, fn
+      {name, meta, context} when is_atom(name) and is_atom(context) ->
+        if not special_form_name?(name) do
+          %Hologram.CompileError{
+            message: "#{op} names a field with an atom, got: #{name} - write #{inspect(name)}",
+            file: caller.file,
+            line: statement_line(meta, caller)
+          }
+        end
+
+      _name ->
+        nil
+    end)
+  end
+
+  defp bare_name_refusal(_statement, _caller), do: nil
 
   # The environment the build is for. Mix knows it during compilation; HOLOGRAM_ENV may name
   # a different one, so it is the fallback only, and an exported HOLOGRAM_ENV=dev cannot let
@@ -879,6 +937,44 @@ defmodule Hologram.Migration do
       Hologram.env()
     end
   end
+
+  # The lines of the ops in the given code that sit in control flow, which the code itself may be in.
+  # An op isn't searched for more, so one with a block is listed by its own line only.
+  defp control_flow_op_lines({name, meta, args}, in_control_flow, caller)
+       when name in @op_names and is_list(args) do
+    if in_control_flow, do: [statement_line(meta, caller)], else: []
+  end
+
+  # A captured op is named without arguments.
+  defp control_flow_op_lines(
+         {:&, _meta, [{:/, _slash_meta, [{name, meta, context}, _arity]}]},
+         _in_control_flow,
+         caller
+       )
+       when name in @op_names and is_atom(context) do
+    [statement_line(meta, caller)]
+  end
+
+  defp control_flow_op_lines({form, _meta, [left, right]}, in_control_flow, caller)
+       when form in @control_flow_operators do
+    control_flow_op_lines(left, in_control_flow, caller) ++
+      control_flow_op_lines(right, true, caller)
+  end
+
+  defp control_flow_op_lines({form, _meta, args}, in_control_flow, caller) do
+    control_flow_op_lines(form, in_control_flow, caller) ++
+      control_flow_op_lines(args, in_control_flow or form in @control_flow_forms, caller)
+  end
+
+  defp control_flow_op_lines({left, right}, in_control_flow, caller) do
+    control_flow_op_lines([left, right], in_control_flow, caller)
+  end
+
+  defp control_flow_op_lines(list, in_control_flow, caller) when is_list(list) do
+    Enum.flat_map(list, &control_flow_op_lines(&1, in_control_flow, caller))
+  end
+
+  defp control_flow_op_lines(_other, _in_control_flow, _caller), do: []
 
   # The side of a fn that didn't run read its attributes into snapshots nothing reads, which the
   # compiler would warn about.
@@ -1048,6 +1144,20 @@ defmodule Hologram.Migration do
     signature = {env.module, name, reading.args}
 
     {Value.function_value(reading, env.module, name), [{signature, function} | functions]}
+  end
+
+  # Reads an op with the given function. An error raised for a statement holding an unquote becomes the
+  # op's refusal, as the unquote may be of a comprehension's variable (see register/2). Any other error
+  # is the op's own, and is raised right away.
+  defp hold_unquote_error(statement, entity_type, read_op) do
+    read_op.()
+  rescue
+    error in Hologram.CompileError ->
+      if unquotes?(statement) do
+        {:__hologram_refusal__, [], [entity_type, error]}
+      else
+        reraise error, __STACKTRACE__
+      end
   end
 
   defp imports_at(code, caller) do
@@ -1453,55 +1563,24 @@ defmodule Hologram.Migration do
     end
   end
 
-  defp member_op({name, meta, args}, _entity_type, caller) when is_atom(name) and is_list(args) do
+  defp member_op({name, meta, args} = statement, _entity_type, caller)
+       when is_atom(name) and is_list(args) do
+    refuse_ops_in_control_flow!(statement, caller)
+
     raise Hologram.CompileError,
       message:
         "unknown migration op #{name}/#{length(args)} at line #{statement_line(meta, caller)} - " <>
           "see Hologram.Migration for the vocabulary"
   end
 
-  defp member_op(_statement, _entity_type, caller) do
+  defp member_op(statement, _entity_type, caller) do
+    refuse_ops_in_control_flow!(statement, caller)
+
     raise Hologram.CompileError,
       message:
         "invalid statement in a migration entity type block starting at line #{caller.line} - " <>
           "entity type blocks contain only member ops"
   end
-
-  # An op can't read the module body's variables, so a bare name where it takes a field name is
-  # always the field's atom written without its colon - refused with the atom, rather than left to
-  # Elixir's undefined variable error. Located at the bare name.
-  defp refuse_bare_field_names!({op, _meta, args} = statement, caller) when is_list(args) do
-    names =
-      cond do
-        op in @field_list_ops and match?([fields | _opts] when is_list(fields), args) ->
-          hd(args)
-
-        Map.has_key?(@field_name_positions, op) ->
-          @field_name_positions
-          |> Map.fetch!(op)
-          |> Enum.flat_map(&Enum.slice(args, &1, 1))
-
-        true ->
-          []
-      end
-
-    Enum.each(names, fn
-      {name, meta, context} when is_atom(name) and is_atom(context) ->
-        if not special_form_name?(name) do
-          raise Hologram.CompileError,
-            message: "#{op} names a field with an atom, got: #{name} - write #{inspect(name)}",
-            file: caller.file,
-            line: statement_line(meta, caller)
-        end
-
-      _name ->
-        :ok
-    end)
-
-    statement
-  end
-
-  defp refuse_bare_field_names!(statement, _caller), do: statement
 
   # The options an op doesn't lower reach the compiler as written, which would tell of an undefined
   # variable rather than of the option. Ones from a call are judged evaluated (see
@@ -1524,13 +1603,44 @@ defmodule Hologram.Migration do
 
   defp refuse_old_clients_get!(statement, _caller), do: statement
 
+  # A statement of an entity type block that is no op may hold ops in control flow, as an if or a
+  # comprehension does. Any other statement is left to its own error, like one holding an op in
+  # parentheses, or one named as an op but not taken in the block.
+  defp refuse_ops_in_control_flow!(statement, caller) do
+    lines = control_flow_op_lines(statement, false, caller)
+
+    if lines != [], do: raise_control_flow!(lines, caller.file)
+  end
+
   defp special_form_name?(name) do
     name_string = Atom.to_string(name)
     String.starts_with?(name_string, "__") and String.ends_with?(name_string, "__")
   end
 
+  defp member_ops(block, entity_type, caller) do
+    block
+    |> block_statements()
+    |> read_statements(entity_type, caller)
+  end
+
   defp module_body?(caller) do
     caller.module != nil and caller.function == nil
+  end
+
+  defp raise_control_flow!(lines, file) do
+    relative_file = Path.relative_to_cwd(file)
+
+    locations =
+      lines
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.map_join("\n", &"  #{relative_file}:#{&1}")
+
+    raise Hologram.CompileError,
+      message:
+        "migration ops inside an if, a case, a comprehension or other control flow would run " <>
+          "whatever it says - write them at the top level of the migration, or right inside the " <>
+          "block of an entity type op like update_entity_type:\n" <> locations
   end
 
   defp raise_create_role_name!(name, line) do
@@ -1551,6 +1661,31 @@ defmodule Hologram.Migration do
     Module.put_attribute(caller.module, @fn_backfills_attribute, {index, reading})
 
     {:__hologram_fn_backfill__, [], [index, Value.fn_value(reading), reading.body]}
+  end
+
+  # Reads the statements of an entity type block into ops, up to the first one refused while it's read,
+  # which leaves its refusal in its place for register/2. The ones after it aren't read, as an error of
+  # theirs would be raised before the refusal. Within one statement the errors come in the order of the
+  # checks, not the order written: a bare name is refused before an unquote written ahead of it.
+  defp read_statements([], _entity_type, _caller), do: []
+
+  defp read_statements([statement | rest], entity_type, caller) do
+    case read_statement(statement, entity_type, caller) do
+      {:__hologram_refusal__, _meta, _args} = refusal -> [refusal]
+      op -> [op | read_statements(rest, entity_type, caller)]
+    end
+  end
+
+  defp read_statement(statement, entity_type, caller) do
+    if refusal = bare_name_refusal(statement, caller) do
+      {:__hologram_refusal__, [], [entity_type, refusal]}
+    else
+      hold_unquote_error(statement, entity_type, fn ->
+        statement
+        |> refuse_old_clients_get!(caller)
+        |> member_op(entity_type, caller)
+      end)
+    end
   end
 
   # The text of the migration's file, which the database keeps once the migration is applied. A
@@ -1577,24 +1712,9 @@ defmodule Hologram.Migration do
     )
   end
 
-  # The function an op is compiled into splices in the code an unquote outside a quote returns, so
-  # quoted code in what it returns runs there, and an attribute it reads gets the value the module
-  # body assigned last. Where whether the function splices is up to its other unquotes, which
-  # another op can add, the unquote is refused too, even where on its own it would be a piped
-  # quote's own.
-  defp refuse_spliced_unquote!(form, meta, caller) do
-    raise Hologram.CompileError,
-      message:
-        "an op can't #{form} where the function it's compiled into may splice the code in, " <>
-          "like outside a quote, in a body piped into one or in a quote's separate options " <>
-          "(line #{statement_line(meta, caller)}) - write @x for a value of the file, or put " <>
-          "a quote's body in its parentheses"
-  end
-
-  # An op is stored in the migration module's body, and the module's __hologram_migration__/0
-  # returns the stored ops (see validate_placement!/1). What the op leaves in the body are the
-  # snapshots of the attributes it reads (see snapshot_attribute_reads/4).
-  defp register(quoted, caller) do
+  # Stores the op and what the checks at the end of the module body need of it, and returns the
+  # assignments of the snapshots it reads, last one first.
+  defp record_op(quoted, caller) do
     {quoted, snapshots} = snapshot_attribute_reads(quoted, caller, true, [])
 
     Module.put_attribute(caller.module, @ops_attribute, expand_aliases(quoted, caller))
@@ -1613,10 +1733,46 @@ defmodule Hologram.Migration do
       {Value.may_run_calls(code, caller), caller.line}
     )
 
-    case Enum.reverse(snapshots) do
-      [] -> nil
-      assignments -> {:__block__, [], assignments}
-    end
+    snapshots
+  end
+
+  # An op is stored in the migration module's body, and the module's __hologram_migration__/0
+  # returns the stored ops (see validate_placement!/1). What the op leaves in the body are the
+  # snapshots of the attributes it reads (see snapshot_attribute_reads/4) and its scope mark (see
+  # scope_mark/1), with nil last, as the op has no value. An op refused for a bare field name
+  # or while it holds an unquote isn't stored, only its first refusal is, to be raised once the module
+  # body is done: in a comprehension whose variable the op names or unquotes, the comprehension is what
+  # to fix, and whether the op is in one is known only then.
+  defp register(quoted, caller) do
+    snapshots =
+      try do
+        record_op(quoted, caller)
+      catch
+        {:refused_op, refusal} ->
+          Module.put_attribute(caller.module, @refusals_attribute, refusal)
+
+          []
+      end
+
+    {:__block__, [], Enum.reverse(snapshots, [scope_mark(caller), nil])}
+  end
+
+  # An op isn't told what surrounds it, but an alias reaches only the code of the scope it's declared
+  # in, so each op declares one of its own, which tells at the end of the body where the op sits (see
+  # validate_no_control_flow!/1). The name is built from a per-module counter, bounded by the source.
+  # sobelow_skip ["DOS.BinToAtom"]
+  defp scope_mark(caller) do
+    index =
+      caller.module
+      |> Module.get_attribute(@scope_marks_attribute)
+      |> length()
+
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    mark = :"HologramMigrationOp#{index}"
+
+    Module.put_attribute(caller.module, @scope_marks_attribute, {mark, caller.line})
+
+    {:alias, [], [__MODULE__, [as: {:__aliases__, [], [mark]}, warn: false]]}
   end
 
   # Returns the ops with each fn settled, and the functions the Elixir ones run as, each with
@@ -1655,12 +1811,24 @@ defmodule Hologram.Migration do
   # so a recompile names them alike, and carry the attribute's name, which an error about
   # the value then shows. A quote's code is data, so only what it runs is snapshot, and the
   # splicing says whether the function splices in an unquote there (see
-  # Value.map_reduce_quote/5), which is refused (see refuse_spliced_unquote!/3).
+  # Value.map_reduce_quote/5), which is refused (see throw_spliced_unquote/3).
   defp snapshot_attribute_reads(ast, caller, splicing, snapshots)
+
+  # A block's entity type is written before the statement refused, so an unquote in it is refused first.
+  defp snapshot_attribute_reads(
+         {:__hologram_refusal__, _meta, [entity_type, refusal]},
+         caller,
+         splicing,
+         snapshots
+       ) do
+    snapshot_attribute_reads(entity_type, caller, splicing, snapshots)
+
+    throw({:refused_op, refusal})
+  end
 
   defp snapshot_attribute_reads({form, meta, [_value]}, caller, splicing, _snapshots)
        when form in [:unquote, :unquote_splicing] and splicing != false do
-    refuse_spliced_unquote!(form, meta, caller)
+    throw_spliced_unquote(form, meta, caller)
   end
 
   defp snapshot_attribute_reads(
@@ -1670,7 +1838,7 @@ defmodule Hologram.Migration do
          _snapshots
        )
        when splicing != false do
-    refuse_spliced_unquote!(:unquote, meta, caller)
+    throw_spliced_unquote(:unquote, meta, caller)
   end
 
   defp snapshot_attribute_reads({form, _meta, _args} = node, caller, splicing, snapshots)
@@ -1759,6 +1927,32 @@ defmodule Hologram.Migration do
 
   defp statement_line(meta, caller) do
     Keyword.get(meta, :line, caller.line)
+  end
+
+  # The function an op is compiled into splices in the code an unquote outside a quote returns, so
+  # quoted code in what it returns runs there, and an attribute it reads gets the value the module
+  # body assigned last. Where whether the function splices is up to its other unquotes, which
+  # another op can add, the unquote is refused too, even where on its own it would be a piped
+  # quote's own. Thrown to register/2, as the refusal waits for the end of the module body.
+  @spec throw_spliced_unquote(atom, keyword, Macro.Env.t()) :: no_return
+  defp throw_spliced_unquote(form, meta, caller) do
+    message =
+      "an op can't #{form} where the function it's compiled into may splice the code in, " <>
+        "like outside a quote, in a body piped into one or in a quote's separate options " <>
+        "(line #{statement_line(meta, caller)}) - write @x for a value of the file, or put a " <>
+        "quote's body in its parentheses"
+
+    throw({:refused_op, %Hologram.CompileError{message: message}})
+  end
+
+  defp unquotes?(code) do
+    code
+    |> Macro.prewalker()
+    |> Enum.any?(fn
+      {form, _meta, [_value]} when form in [:unquote, :unquote_splicing] -> true
+      {{:., _dot_meta, [_receiver, :unquote]}, _meta, [_value]} -> true
+      _node -> false
+    end)
   end
 
   defp validate_directory!(abs_file, file) do
@@ -1868,6 +2062,18 @@ defmodule Hologram.Migration do
     end
   end
 
+  # An op is recorded as it expands, whether or not the code around it runs. A branch, a clause, a
+  # comprehension or a fn has a scope of its own, so the mark of an op in one isn't among the aliases
+  # at the end of the body.
+  defp validate_no_control_flow!(env) do
+    lines =
+      for {mark, line} <- Module.get_attribute(env.module, @scope_marks_attribute),
+          Macro.Env.fetch_alias(env, mark) == :error,
+          do: line
+
+    if lines != [], do: raise_control_flow!(lines, env.file)
+  end
+
   # An op's code is placed in a function defined at the end of the module, so a macro of the
   # module it calls expands there, and an attribute the macro returns reads the value the body
   # assigned last. A macro defined below the op counts too, so the calls are judged only here.
@@ -1888,6 +2094,13 @@ defmodule Hologram.Migration do
             line: line
       end
     end)
+  end
+
+  # Raises the first of the stored refusals (see register/2).
+  defp validate_no_refusals!(env) do
+    refusals = Module.get_attribute(env.module, @refusals_attribute)
+
+    if refusals != [], do: raise(List.last(refusals))
   end
 
   # The list of backfill functions is Hologram's to set: one the body set, or made to accumulate,

@@ -213,7 +213,11 @@ const Erlang_Logger = {
     if (callback !== undefined && Type.isAnonymousFunction(callback)) {
       if (callback.arity === 1) {
         return formatArgs(
-          Interpreter.callAnonymousFunctionSync(callback, [message]),
+          Interpreter.callAnonymousFunctionSync(
+            callback,
+            [message],
+            "the logger",
+          ),
         );
       }
 
@@ -224,7 +228,11 @@ const Erlang_Logger = {
       ]);
 
       return toText(
-        Interpreter.callAnonymousFunctionSync(callback, [message, config]),
+        Interpreter.callAnonymousFunctionSync(
+          callback,
+          [message, config],
+          "the logger",
+        ),
       );
     }
 
@@ -308,7 +316,11 @@ const Erlang_Logger = {
       if (isLazy(message)) {
         const [fun, arg] = Type.tupleToArray(message);
 
-        resolvedMessage = Interpreter.callAnonymousFunctionSync(fun, [arg]);
+        resolvedMessage = Interpreter.callAnonymousFunctionSync(
+          fun,
+          [arg],
+          "the logger",
+        );
 
         // The fun can give metadata too.
         if (

@@ -6,6 +6,7 @@ import {
   assertBoxedError,
   assertWriteRefusedInProcess,
   buildCantWaitErrorMsg,
+  buildCantWaitHereErrorMsg,
   clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
@@ -32,6 +33,7 @@ import LocalDatabase from "../../../../assets/js/local_database.mjs";
 import Model from "../../../../assets/js/model.mjs";
 import PageAnswers from "../../../../assets/js/page_answers.mjs";
 import QuerySpelling from "../../../../assets/js/query_spelling.mjs";
+import Scheduler from "../../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../../assets/js/type.mjs";
 import Utils from "../../../../assets/js/utils.mjs";
 
@@ -2201,6 +2203,17 @@ describe("Elixir_Hologram_DB", () => {
         assertSent(put({count: Type.integer(9007199254740993n)}));
       });
 
+      it("judges a whole float past 2^64 by its value", () => {
+        defineCard({
+          "update:rating": [
+            exact([[newName("rating"), "!=", 6.853704104479601e19]]),
+          ],
+        });
+
+        assertDenied({rating: Type.float(6.853704104479601e19)}, ":rating");
+        assertSent(put({rating: Type.float(6.8537041044796015e19)}));
+      });
+
       it("sends a change another line allows", () => {
         defineCard({
           "update:status": [
@@ -2513,16 +2526,6 @@ describe("Elixir_Hologram_DB", () => {
         });
 
         assertSent(put(status("rejected")));
-      });
-
-      it("leaves a big whole float, which the server can read back as the next one", () => {
-        defineCard({
-          "update:rating": [
-            exact([[newName("rating"), "!=", 6.853704104479601e19]]),
-          ],
-        });
-
-        assertSent(put({rating: Type.float(6.853704104479601e19)}));
       });
 
       it("leaves a value with a format, which the two regex engines can judge differently", () => {
@@ -3698,6 +3701,37 @@ describe("Elixir_Hologram_DB", () => {
 
       assert.deepStrictEqual(Batches.current().writes, []);
       assert.isNull(LocalDatabase.getRow(TASK, ID_1));
+    });
+
+    it("raises for compiled code that waits, and takes back its writes", async () => {
+      const waitingCallback = fun(() => {
+        creating("alpha");
+
+        return Scheduler.callEntry(() => Scheduler.waitForMessage(null), []);
+      });
+
+      // Run as a process, as an action is, which could wait outside the callback.
+      const entry = (stack) => {
+        assertBoxedError(
+          () => transaction(waitingCallback, noOpts),
+          "Hologram.MisuseError",
+          buildCantWaitHereErrorMsg(
+            "wait for a message",
+            "a callback passed to Hologram.DB.transaction/2",
+          ),
+        );
+
+        assert.deepStrictEqual(Batches.current().writes, []);
+        assert.isNull(LocalDatabase.getRow(TASK, ID_1));
+
+        return stack.pop();
+      };
+
+      const process = Object.assign(() => assert.fail("made a plain call"), {
+        entry,
+      });
+
+      await Scheduler.start(process, []);
     });
 
     it("answers the reason a rollback named", () => {

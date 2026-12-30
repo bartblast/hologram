@@ -3,6 +3,12 @@ const helpers = {
     return a + b;
   },
 
+  async callLater(fn) {
+    await null;
+
+    return fn();
+  },
+
   mapArray(arr, fn) {
     return arr.map(fn);
   },
@@ -10,6 +16,12 @@ const helpers = {
   promiseSum(a, b) {
     return new Promise((resolve) => {
       setTimeout(() => resolve(a + b), 100);
+    });
+  },
+
+  rejectLater(message) {
+    return new Promise((_resolve, reject) => {
+      setTimeout(() => reject(new Error(message)), 50);
     });
   },
 

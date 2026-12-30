@@ -9,6 +9,7 @@ import {
   buildBadArityErrorMsg,
   buildBadFunctionErrorMsg,
   buildCantWaitErrorMsg,
+  buildCantWaitHereErrorMsg,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMatchErrorMsg,
@@ -1855,6 +1856,25 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, Type.integer(1));
     });
 
+    it("names the caller when code in the callback can't wait", () => {
+      const fun = clauseFunFixture(
+        1,
+        clauses(() => Interpreter.raiseCantWaitHereError("wait")),
+        context,
+      );
+
+      assertBoxedError(
+        () =>
+          Interpreter.callAnonymousFunctionSync(
+            fun,
+            [Type.integer(1)],
+            "Aaa.my_fun/1",
+          ),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg("wait", "a callback passed to Aaa.my_fun/1"),
+      );
+    });
+
     it("raises for a compiled fun that waits, naming where it was defined", () => {
       const fun = Type.compiledFunction(
         Type.alias("Aaa.Bbb"),
@@ -2481,6 +2501,29 @@ describe("Interpreter", () => {
 
     it("boxStacktrace() gives at most 8 entries, one for a recursion", () => {
       assert.deepStrictEqual(Interpreter.boxStacktrace(error), limited);
+    });
+
+    it("boxStacktrace() cuts to the backtrace depth of the raise, not of the read", () => {
+      CallStack.backtraceDepth = 3;
+      const shortError = new HologramBoxedError(Type.atom("my_reason"));
+      shortError.stacktrace = frames;
+
+      assert.deepStrictEqual(Interpreter.boxStacktrace(error), limited);
+
+      CallStack.backtraceDepth = 20;
+
+      assert.deepStrictEqual(
+        Interpreter.boxStacktrace(shortError),
+        boxed([1, 2, 3]),
+      );
+    });
+
+    it("boxStacktrace() gives one entry for an error raised with a backtrace depth of 0", () => {
+      CallStack.backtraceDepth = 0;
+      error = new HologramBoxedError(Type.atom("my_reason"));
+      error.stacktrace = frames;
+
+      assert.deepStrictEqual(Interpreter.boxStacktrace(error), boxed([1]));
     });
 
     it("boxStacktrace() gives an already boxed stacktrace as it is", () => {
@@ -6576,10 +6619,10 @@ describe("Interpreter", () => {
           port,
         );
 
-        assert.throws(
+        assertBoxedError(
           () => fun(Type.integer(1)),
-          HologramInterpreterError,
-          "the root process can't wait for a promise",
+          "Hologram.MisuseError",
+          buildCantWaitHereErrorMsg("wait for a promise"),
         );
 
         sinon.assert.notCalled(port);
@@ -21479,14 +21522,6 @@ describe("Interpreter", () => {
     });
   });
 
-  it("raiseHibernateWouldWait()", () => {
-    assert.throw(
-      () => Interpreter.raiseHibernateWouldWait(),
-      HologramInterpreterError,
-      ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
-    );
-  });
-
   it("raiseMatchError()", () => {
     const term = Type.atom("abc");
 
@@ -21883,6 +21918,16 @@ describe("Interpreter", () => {
       assert.notStrictEqual(thrown.stacktrace, error.stacktrace);
       assert.deepStrictEqual(thrown.stacktrace, [frame]);
       assert.strictEqual(thrown.stacktrace[0], error.stacktrace[0]);
+    });
+
+    it("keeps the backtrace depth of the caught error in a new error", () => {
+      CallStack.backtraceDepth = 3;
+
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("throw"), Type.atom("other"), error),
+      );
+
+      assert.equal(thrown.maxTraceDepth, 8);
     });
 
     it("raises a new error when the class changed", () => {
@@ -22857,6 +22902,62 @@ describe("Interpreter", () => {
         "UndefinedFunctionError",
         buildUndefinedFunctionErrorMsg(Type.atom("aaa_bbb"), "my_fun_c", 1),
       );
+    });
+  });
+
+  describe("withNoWaitPlace()", () => {
+    const assertPlace = (place) =>
+      assertBoxedError(
+        () => Interpreter.raiseCantWaitHereError("wait"),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg("wait", place),
+      );
+
+    it("returns the result, and names the place only during the call", () => {
+      const result = Interpreter.withNoWaitPlace(
+        () => "my place",
+        () => {
+          assertPlace("my place");
+          return 7;
+        },
+      );
+
+      assert.strictEqual(result, 7);
+      assertPlace(null);
+    });
+
+    it("names the inner place, and the outer one again after it", () => {
+      Interpreter.withNoWaitPlace(
+        () => "outer place",
+        () => {
+          Interpreter.withNoWaitPlace(
+            () => "inner place",
+            () => assertPlace("inner place"),
+          );
+
+          assertPlace("outer place");
+
+          Interpreter.withNoWaitPlace(null, () => assertPlace(null));
+          assertPlace("outer place");
+        },
+      );
+    });
+
+    it("forgets the place when the call throws", () => {
+      const error = new Error("my error");
+
+      assert.throws(
+        () =>
+          Interpreter.withNoWaitPlace(
+            () => "my place",
+            () => {
+              throw error;
+            },
+          ),
+        error,
+      );
+
+      assertPlace(null);
     });
   });
 });

@@ -21,6 +21,41 @@ defmodule Hologram.Realtime.TombstoneTest do
     :ok
   end
 
+  describe "binding_times/2" do
+    test "returns the current time for a key without a tombstone" do
+      before_call = System.system_time(:millisecond)
+
+      assert %{@sub_key => made_at} = binding_times([@sub_key], @identities)
+      assert made_at in before_call..System.system_time(:millisecond)
+    end
+
+    test "returns the current time for a key with an older tombstone" do
+      insert({{:user, 7}, :notifications, "c1"}, @timestamp)
+      before_call = System.system_time(:millisecond)
+
+      assert %{@sub_key => made_at} = binding_times([@sub_key], @identities)
+      assert made_at in before_call..System.system_time(:millisecond)
+    end
+
+    test "returns a time past the newest tombstone when that isn't older than now" do
+      removed_at = System.system_time(:millisecond) + 60_000
+      other_key = {:alerts, "c1"}
+
+      insert({{:session, "session-1"}, :notifications}, removed_at)
+      insert({{:user, 7}, :notifications, "c1"}, removed_at - 1)
+
+      assert %{@sub_key => made_at, ^other_key => other_made_at} =
+               binding_times([@sub_key, other_key], @identities)
+
+      assert made_at == removed_at + 1
+      assert other_made_at < removed_at
+    end
+
+    test "returns an empty map for no keys" do
+      assert binding_times([], @identities) == %{}
+    end
+  end
+
   describe "insert/2" do
     test "writes a binding-level tombstone {identity, channel, cid} to ETS with the timestamp" do
       key = {{:user, 7}, :notifications, "c1"}
@@ -257,6 +292,51 @@ defmodule Hologram.Realtime.TombstoneTest do
       :sys.get_state(Tombstone)
 
       assert :ets.lookup(ets_table_name(), key) == [{key, @timestamp + 10}]
+    end
+
+    # Readers look the keys up while the reply is merged, so the order shows only in the inserts.
+    test "merges the tombstones under revoked keys before the others" do
+      key_1 = {{:instance, "i1"}, :notifications, "c1"}
+      key_2 = {{:instance, "i2"}, :notifications, "c2"}
+      revoked_key_1 = revoked_key(key_1)
+      revoked_key_2 = revoked_key(key_2)
+
+      # The second pair is of a database instance (see key/1).
+      reply = [
+        {key_1, @timestamp},
+        {{"my-db", key_2}, @timestamp},
+        {revoked_key_1, @timestamp},
+        {{"my-db", revoked_key_2}, @timestamp}
+      ]
+
+      tombstone_pid = Process.whereis(Tombstone)
+      :erlang.trace_pattern({:ets, :insert, 2}, true, [])
+      on_exit(fn -> :erlang.trace_pattern({:ets, :insert, 2}, false, []) end)
+      :erlang.trace(tombstone_pid, true, [:call])
+
+      send(tombstone_pid, {:sync_reply, reply})
+      :sys.get_state(Tombstone)
+      :erlang.trace(tombstone_pid, false, [:call])
+
+      ref = :erlang.trace_delivered(tombstone_pid)
+      assert_receive {:trace_delivered, ^tombstone_pid, ^ref}
+
+      table_name = ets_table_name()
+
+      inserted_keys =
+        for _entry <- reply do
+          assert_received {:trace, ^tombstone_pid, :call,
+                           {:ets, :insert, [^table_name, {key, @timestamp}]}}
+
+          key
+        end
+
+      assert inserted_keys == [
+               revoked_key_1,
+               {"my-db", revoked_key_2},
+               key_1,
+               {"my-db", key_2}
+             ]
     end
   end
 

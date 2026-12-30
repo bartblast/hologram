@@ -1,6 +1,5 @@
 "use strict";
 
-import ActionLock from "./action_lock.mjs";
 import ActionQueue from "./action_queue.mjs";
 import ActionScheduler from "./action_scheduler.mjs";
 import AwaitingActions from "./awaiting_actions.mjs";
@@ -22,9 +21,9 @@ import PerformanceTimer from "./performance_timer.mjs";
 import Renderer from "./renderer.mjs";
 import Type from "./type.mjs";
 
-// Walks the action queue (see ActionQueue), runs the actions on it one at a time (see ActionLock)
-// and commits what each one returns: its component's struct, its batch, the render, and the
-// command, the action and the page it asks for next.
+// Walks the action queue (see ActionQueue), runs each action on it in a process of its own (see
+// Scheduler.start) and commits what each one returns: its component's struct, its batch, the render,
+// and the command, the action and the page it asks for next.
 export default class ActionRunner {
   // How many results have been held so far, which numbers them in the order they settled (see
   // #heldResults).
@@ -42,16 +41,6 @@ export default class ActionRunner {
   // parent.
   static #isRunning = false;
 
-  // The action lock takes the running action's batch out of the slot and puts it back through the
-  // data layer, and runs the queue once an action stops at Task.await/1.
-  static {
-    ActionLock.configure({
-      putBatch: (batch) => Hologram.dataLayer?.resumeBatch(batch),
-      takeBatch: () => Hologram.dataLayer?.suspendBatch(),
-      wake: () => $.run(),
-    });
-  }
-
   // Drops a scheduled action of a page that has been left, with the warning, unless a snapshot in
   // memory holds the page's list of pending actions. With no snapshot, as when the page was left
   // before it finished loading, nothing can bring the page back as it was.
@@ -62,7 +51,7 @@ export default class ActionRunner {
     }
   }
 
-  // This function is intentionally NOT async. Actions that use Task.await/1 return
+  // This function is intentionally NOT async. An action that waits, like at Task.await/1, gives
   // a Promise, but we handle it with .then() instead of async/await. Making this
   // function async would wrap ALL errors (including from sync actions) in rejected
   // Promises, breaking ChromeDriver/Wallaby error detection which relies on the
@@ -121,74 +110,57 @@ export default class ActionRunner {
     // The action names its own batch when it ends, rather than whatever the slot holds then.
     const batch = Hologram.dataLayer?.openBatch(target) ?? null;
 
-    // The action holds the lock from here until it stops at Task.await/1 or ends, so no other
-    // action's code runs inside it (see ActionLock). run() runs an action only while the lock
-    // is free. Taken after the batch opens, so that an open that raises leaves no lock behind.
-    const lock = ActionLock.acquire();
-    lock.batch = batch;
-
     let resultComponentStruct;
 
     try {
-      resultComponentStruct = Interpreter.callNamedFunction(
+      resultComponentStruct = $.#callAction(
         componentModule,
-        Type.atom("action"),
-        Type.list(args),
+        args,
         context,
+        batch,
       );
     } catch (error) {
       // Nothing half-done: an action that raises leaves no rows behind, and dropping the batch is
       // the whole of putting them back. The error goes on to UncaughtErrors.handle as it always
       // did.
       Hologram.dataLayer?.discardBatch(batch);
-      ActionLock.end(lock);
 
       throw error;
     }
 
     if (resultComponentStruct instanceof Promise) {
       return resultComponentStruct.then(
-        (resolved) => {
-          try {
-            $.#endAsyncAction(
-              resolved,
-              batch,
-              componentStruct,
-              componentModule,
-              name,
-              target,
-              startTime,
-              epoch,
-              actorKeyChanges,
-            );
-          } finally {
-            ActionLock.end(lock);
-          }
-        },
+        (resolved) =>
+          $.#endAsyncAction(
+            resolved,
+            batch,
+            componentStruct,
+            componentModule,
+            name,
+            target,
+            startTime,
+            epoch,
+            actorKeyChanges,
+          ),
         (error) => {
           Hologram.dataLayer?.discardBatch(batch);
-          ActionLock.end(lock);
 
           throw error;
         },
       );
     }
 
-    try {
-      $.#sealResult(resultComponentStruct, batch, componentModule, name);
+    $.#sealResult(resultComponentStruct, batch, componentModule, name);
 
-      $.#applyResult(
-        resultComponentStruct,
-        componentStruct,
-        name,
-        target,
-        startTime,
-        epoch,
-        actorKeyChanges,
-      );
-    } finally {
-      ActionLock.end(lock);
-    }
+    $.#applyResult(
+      resultComponentStruct,
+      componentStruct,
+      name,
+      target,
+      startTime,
+      epoch,
+      actorKeyChanges,
+    );
   }
 
   // Walks the queue and runs every entry that can run, in order, until the walk is over or the
@@ -222,23 +194,27 @@ export default class ActionRunner {
   // An action that has to wait for its component goes on that list too, as a scheduled action that is
   // due, so that it isn't lost when its page is left meanwhile.
   //
+  // The command and the page a component's init put wait on the queue as an entry of their own (see
+  // ActionScheduler.queueInitResult), and are dropped for the same reasons as an action. They run no
+  // code of the component, so they don't wait for its awaiting action.
+  //
   // One action is no reason to drop the rest: a single focusout flushes every pending slot on the
   // element at once, so a run of several is the ordinary case, and they have nothing to do with one
   // another. Every one is delivered and the first error is raised once the walk is over - the same
   // bargain the debouncer makes with the callbacks it flushes.
   //
-  // Nothing runs inside a spawned process, whose code can get here too, e.g. by firing an event on the
-  // DOM. An action run there would share the process's self(), dictionary, mailbox and stack, and its
-  // DB writes would be refused. So the walk waits until the process stops running, and so do the held
-  // results.
+  // Nothing runs while the scheduler is busy: inside a spawned process or an action that resumed, whose
+  // code can get here too, e.g. by firing an event on the DOM, or during any other call of compiled code
+  // from JS. No process can be started there. So the walk waits until that code is done, and so do the
+  // held results. The microtask comes after it, so it finds the scheduler free.
   // Deps: [:maps.get/2]
   static run() {
-    if (ERTS.scheduler?.isSpawnedProcessRunning()) {
-      queueMicrotask(() => $.run());
+    if ($.#isRunning) {
       return;
     }
 
-    if ($.#isRunning) {
+    if (ERTS.scheduler?.isBusy()) {
+      queueMicrotask(() => $.run());
       return;
     }
 
@@ -263,8 +239,14 @@ export default class ActionRunner {
       while (index < ActionQueue.entries.length) {
         const queueEntry = ActionQueue.entries[index];
 
-        const {action, epoch, actorKeyChanges, isPushed, pendingEntry} =
-          queueEntry;
+        const {
+          action,
+          epoch,
+          actorKeyChanges,
+          isPushed,
+          pendingEntry,
+          initResult,
+        } = queueEntry;
 
         if (pendingEntry !== null && !PendingActions.has(epoch, pendingEntry)) {
           ActionQueue.removeAt(index);
@@ -275,7 +257,9 @@ export default class ActionRunner {
         if (PageEpochs.isLeft(epoch)) {
           ActionQueue.removeAt(index);
 
-          if (pendingEntry === null) {
+          if (initResult) {
+            $.#warnInitResultLeft(initResult);
+          } else if (pendingEntry === null) {
             $.#warnLeft(action);
           } else {
             $.dropUnlessSaved(epoch, pendingEntry);
@@ -284,8 +268,6 @@ export default class ActionRunner {
           continue;
         }
 
-        // And while an action holds the lock: it runs with no other action's code inside it until
-        // it stops at Task.await/1 or ends, which runs the queue again (see ActionLock).
         if (!$.#canPageRunActions()) {
           break;
         }
@@ -296,8 +278,25 @@ export default class ActionRunner {
         // wait for then.
         if (!PageUser.isCurrent(epoch, actorKeyChanges, isPushed)) {
           ActionQueue.removeAt(index);
-          PendingActions.remove(epoch, pendingEntry);
-          $.warnUserChanged(action);
+
+          if (initResult) {
+            $.#warnInitResultUserChanged(initResult);
+          } else {
+            PendingActions.remove(epoch, pendingEntry);
+            $.warnUserChanged(action);
+          }
+
+          continue;
+        }
+
+        if (initResult) {
+          ActionQueue.removeAt(index);
+
+          try {
+            $.#applyInitResult(initResult, epoch, actorKeyChanges);
+          } catch (error) {
+            firstError ??= error;
+          }
 
           continue;
         }
@@ -420,6 +419,22 @@ export default class ActionRunner {
     return firstError;
   }
 
+  // Sends the command and opens the page a component's init put. An action queued behind them still
+  // runs, since the page is left only once the next one arrives.
+  static #applyInitResult(
+    {target, nextCommand, nextPage},
+    epoch,
+    actorKeyChanges,
+  ) {
+    if (!Type.isNil(nextCommand)) {
+      $.#sendNextCommand(nextCommand, target, epoch, actorKeyChanges);
+    }
+
+    if (!Type.isNil(nextPage)) {
+      Navigation.goTo(nextPage);
+    }
+  }
+
   // Puts what an action returned in effect, once its batch is sealed (see #sealResult). The end time
   // is given for a held result, whose action ended before this. startedComponentStruct is the struct
   // the action started with (see ComponentRegistry.putComponentStruct).
@@ -504,17 +519,42 @@ export default class ActionRunner {
     }
   }
 
+  // Calls the action's function in a process of its own. Returns its result, or a promise of it when
+  // the action waits. The batch is in the slot whenever the process runs, and out of it while the
+  // process waits, since other actions can run in full before it goes on. The end needs no slot: the
+  // action names its batch then.
+  static #callAction(componentModule, args, context, batch) {
+    // TODO: in #2305, remove this branch and give the unit tests that need it a scheduler.
+    if (ERTS.scheduler === null) {
+      return Interpreter.callNamedFunction(
+        componentModule,
+        Type.atom("action"),
+        Type.list(args),
+        context,
+      );
+    }
+
+    const actionFun = Interpreter.namedFunction(
+      componentModule,
+      "action",
+      args,
+      context,
+    );
+
+    return ERTS.scheduler.start(actionFun, args, {
+      switchIn: () => Hologram.dataLayer?.resumeBatch(batch),
+      switchOut: () => Hologram.dataLayer?.suspendBatch(),
+    });
+  }
+
   // Whether the page is in a state to run an action, or to take in the result of one (see run).
   static #canPageRunActions() {
     return (
-      PageEpochs.isSettled() &&
-      !PageMount.isMounting &&
-      !PageRender.isRendering &&
-      !ActionLock.isHeld()
+      PageEpochs.isSettled() && !PageMount.isMounting && !PageRender.isRendering
     );
   }
 
-  // The rest of an asynchronous action, once its promise resolved, still holding the lock.
+  // The rest of an asynchronous action, once its promise resolved.
   static #endAsyncAction(
     resolved,
     batch,
@@ -796,6 +836,20 @@ export default class ActionRunner {
     console.warn(
       `Hologram: ${message}`,
       Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), action)),
+    );
+  }
+
+  static #warnInitResultLeft({target}) {
+    console.warn(
+      "Hologram: dropped the command or page put in the init of a component on a page that has been left:",
+      Interpreter.inspect(target),
+    );
+  }
+
+  static #warnInitResultUserChanged({target}) {
+    console.warn(
+      "Hologram: dropped the command or page put in the init of a component that was waiting when the logged-in user changed:",
+      Interpreter.inspect(target),
     );
   }
 
