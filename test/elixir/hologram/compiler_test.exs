@@ -9073,7 +9073,16 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                result,
-               "FileSystem.provideDeps({Bitstring, ERTS, Type});\nERTS.fileSystem = FileSystem;"
+               normalize_newlines("""
+               FileSystem.provideDeps({
+                 Bitstring,
+                 DroppedFileRegistry: deps.DroppedFileRegistry,
+                 ERTS,
+                 Type,
+               });
+
+               ERTS.fileSystem = FileSystem;
+               """)
              )
     end
 

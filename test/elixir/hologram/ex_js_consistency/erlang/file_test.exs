@@ -461,6 +461,23 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
       assert file_info(info, :mtime) == @modified_at
     end
 
+    test "time before 1902", %{dir: dir} do
+      old_path = Path.join(dir, "old.txt")
+      File.write!(old_path, "old")
+      File.touch!(old_path, {{1901, 12, 20}, {0, 0, 0}})
+
+      earliest = {{1902, 1, 1}, {0, 0, 0}}
+
+      assert {:ok, local_info} = :file.read_file_info(old_path, time: :local)
+      assert file_info(local_info, :mtime) == :erlang.universaltime_to_localtime(earliest)
+
+      assert {:ok, universal_info} = :file.read_file_info(old_path, time: :universal)
+      assert file_info(universal_info, :mtime) == earliest
+
+      assert {:ok, posix_info} = :file.read_file_info(old_path, time: :posix)
+      assert file_info(posix_info, :mtime) == :erlang.universaltime_to_posixtime(earliest)
+    end
+
     test "unknown time type", %{path: path} do
       assert :file.read_file_info(path, time: :abc) == {:error, :badarg}
     end
@@ -581,6 +598,23 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
 
       assert {:ok, info} = :file.read_link_info(path, opts)
       assert file_info(info, :mtime) == @modified_at
+    end
+
+    test "time before 1902", %{dir: dir} do
+      old_path = Path.join(dir, "old.txt")
+      File.write!(old_path, "old")
+      File.touch!(old_path, {{1901, 12, 20}, {0, 0, 0}})
+
+      earliest = {{1902, 1, 1}, {0, 0, 0}}
+
+      assert {:ok, local_info} = :file.read_link_info(old_path, time: :local)
+      assert file_info(local_info, :mtime) == :erlang.universaltime_to_localtime(earliest)
+
+      assert {:ok, universal_info} = :file.read_link_info(old_path, time: :universal)
+      assert file_info(universal_info, :mtime) == earliest
+
+      assert {:ok, posix_info} = :file.read_link_info(old_path, time: :posix)
+      assert file_info(posix_info, :mtime) == :erlang.universaltime_to_posixtime(earliest)
     end
 
     test "unknown time type", %{path: path} do

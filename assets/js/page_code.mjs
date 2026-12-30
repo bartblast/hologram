@@ -2,6 +2,7 @@
 
 import BackForward from "./back_forward.mjs";
 import Bitstring from "./bitstring.mjs";
+import DroppedFileRegistry from "./dropped_file_registry.mjs";
 import ERTS from "./erts.mjs";
 import ElementRefRegistry from "./element_ref_registry.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
@@ -25,11 +26,12 @@ export default class PageCode {
   static chunkDigests = new Set();
 
   // The runtime's classes every script is defined with (see @script_deps in
-  // lib/hologram/compiler.ex), and Inspector, which only the regex engine's script takes. Read while
-  // this module loads, so none of them may import this module or hologram.mjs, not even through
-  // another one.
+  // lib/hologram/compiler.ex), and the ones a single script takes: Inspector, for the regex engine's,
+  // and DroppedFileRegistry, for the file system's. Read while this module loads, so none of them may
+  // import this module or hologram.mjs, not even through another one.
   static #deps = {
     Bitstring: Bitstring,
+    DroppedFileRegistry: DroppedFileRegistry,
     ERTS: ERTS,
     ElementRefRegistry: ElementRefRegistry,
     HologramBoxedError: HologramBoxedError,

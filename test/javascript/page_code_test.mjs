@@ -10,7 +10,9 @@ import {
 } from "./support/helpers.mjs";
 
 import BackForward from "../../assets/js/back_forward.mjs";
+import DroppedFileRegistry from "../../assets/js/dropped_file_registry.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
+import Inspector from "../../assets/js/inspector.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
@@ -169,6 +171,22 @@ describe("PageCode", () => {
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(globalThis.Hologram.sync.type, Type);
       assert.isUndefined(globalThis.Hologram.pendingDataModel);
+    });
+
+    // The rest of what the scripts take is in the statement each of them starts with (see @script_deps
+    // in lib/hologram/compiler.ex).
+    it("hands over the classes that a single script takes", async () => {
+      stubReadyState("interactive");
+
+      const define = sinon.stub();
+      globalThis.Hologram.pendingDataModel = define;
+
+      await PageCode.defineDataModel();
+
+      sinon.assert.calledOnceWithExactly(
+        define,
+        sinon.match({DroppedFileRegistry, Inspector}),
+      );
     });
 
     // A bundle that ran before the document finished loading has left its function behind.

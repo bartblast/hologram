@@ -4,6 +4,7 @@
 // or helpers.mjs, which are slow to load.
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
 import Elixir_Code from "../../../assets/js/elixir/code.mjs";
 import Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
 import Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
@@ -547,7 +548,7 @@ export function defineRuntimeGlobals() {
   };
 
   // The script of the file system does this in a browser.
-  FileSystem.provideDeps({Bitstring, ERTS, Type});
+  FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
   ERTS.fileSystem = FileSystem;
 
   // The runtime bundle sets the version of the server's PCRE2.

@@ -1,9 +1,19 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
+import {File} from "node:buffer";
 
+import {
+  assert,
+  defineRuntimeGlobals,
+  droppedFile,
+  droppedFolder,
+  sinon,
+} from "../support/helpers.mjs";
+
+import Bitstring from "../../../assets/js/bitstring.mjs";
 import DragEvent from "../../../assets/js/events/drag_event.mjs";
 import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
+import FileSystem from "../../../assets/js/file_system.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
 
@@ -280,7 +290,7 @@ describe("DragEvent", () => {
 
         assert.deepStrictEqual(
           DroppedFileRegistry.entries,
-          new Map([[`${folderPath}/notes.txt`, file]]),
+          new Map([["dummy_uuid", file]]),
         );
       });
 
@@ -296,15 +306,14 @@ describe("DragEvent", () => {
 
         assert.deepStrictEqual(
           DroppedFileRegistry.entries,
-          new Map([[`${folderPath}/notes.txt`, file]]),
+          new Map([["dummy_uuid", file]]),
         );
       });
 
-      it("keeps the File of a file entry", () => {
-        const file = {name: "notes.txt"};
-        const entry = {isDirectory: false, name: "notes.txt"};
+      it("keeps the entry of a file", () => {
+        const entry = {isDirectory: false, isFile: true, name: "notes.txt"};
 
-        const result = dropFiles([fileItem(file, entry)]);
+        const result = dropFiles([fileItem({name: "notes.txt"}, entry)]);
 
         assert.deepStrictEqual(
           result,
@@ -313,7 +322,7 @@ describe("DragEvent", () => {
 
         assert.deepStrictEqual(
           DroppedFileRegistry.entries,
-          new Map([[`${folderPath}/notes.txt`, file]]),
+          new Map([["dummy_uuid", entry]]),
         );
       });
 
@@ -326,11 +335,41 @@ describe("DragEvent", () => {
 
         assert.deepStrictEqual(
           DroppedFileRegistry.entries,
-          new Map([[`${folderPath}/photos`, entry]]),
+          new Map([["dummy_uuid", entry]]),
         );
       });
 
-      it("skips a file item with no File", () => {
+      it("gives paths that lead to what was dropped", async () => {
+        uuidv7Stub.onFirstCall().returns("uuid_1");
+        uuidv7Stub.onSecondCall().returns("uuid_2");
+        uuidv7Stub.onThirdCall().returns("uuid_3");
+
+        const notes = new File(["note"], "a\\ż ?#%.txt");
+
+        dropFiles([
+          fileItem(notes, droppedFile(notes)),
+          fileItem(new File(["plain"], "plain.txt")),
+          fileItem(null, droppedFolder("photos", [new File(["aa"], "a.png")])),
+        ]);
+
+        const contents = {
+          "uuid_1/a\\ż ?#%.txt": "note",
+          "uuid_2/plain.txt": "plain",
+          "uuid_3/photos/a.png": "aa",
+        };
+
+        for (const [path, content] of Object.entries(contents)) {
+          assert.deepStrictEqual(
+            await FileSystem.readFile(`/$hologram/drops/${path}`),
+            Type.tuple([
+              Type.atom("ok"),
+              Bitstring.fromBytes(new TextEncoder().encode(content)),
+            ]),
+          );
+        }
+      });
+
+      it("skips a file item with no entry and no File", () => {
         const result = dropFiles([fileItem(null)]);
 
         assert.deepStrictEqual(
@@ -361,8 +400,8 @@ describe("DragEvent", () => {
         assert.deepStrictEqual(
           DroppedFileRegistry.entries,
           new Map([
-            ["/$hologram/drops/uuid_1/notes.txt", firstFile],
-            ["/$hologram/drops/uuid_2/notes.txt", secondFile],
+            ["uuid_1", firstFile],
+            ["uuid_2", secondFile],
           ]),
         );
       });
@@ -385,7 +424,7 @@ describe("DragEvent", () => {
 
         assert.deepStrictEqual(
           DroppedFileRegistry.entries,
-          new Map([["/$hologram/drops/uuid_1/notes.txt", file]]),
+          new Map([["uuid_1", file]]),
         );
       });
 

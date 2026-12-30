@@ -8,6 +8,7 @@
 // defineTraceSessions() and the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../assets/js/element_ref_registry.mjs";
 import FileSystem from "../../../assets/js/file_system.mjs";
@@ -26,6 +27,7 @@ import {callRaw, encodeOutcome, resultJson} from "./bytecode_runner.mjs";
 // The classes a script's define function takes, the ones PageCode hands to it (see PageCode.#deps).
 export const deps = {
   Bitstring,
+  DroppedFileRegistry,
   ERTS,
   ElementRefRegistry,
   HologramBoxedError,
@@ -539,7 +541,7 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   }
 
   ERTS.appVersions = appVersions;
-  FileSystem.provideDeps({Bitstring, ERTS, Type});
+  FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
   ERTS.fileSystem = FileSystem;
   ERTS.pcre2Version = pcre2Version;
 

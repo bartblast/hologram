@@ -1,8 +1,17 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, installOpfs} from "./support/helpers.mjs";
+import {File} from "node:buffer";
+
+import {
+  assert,
+  defineRuntimeGlobals,
+  droppedFile,
+  droppedFolder,
+  installOpfs,
+} from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
+import DroppedFileRegistry from "../../assets/js/dropped_file_registry.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import FileSystem from "../../assets/js/file_system.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -14,6 +23,9 @@ describe("FileSystem", () => {
 
   const error = (reason) => Type.tuple([Type.atom("error"), Type.atom(reason)]);
   const ok = (value) => Type.tuple([Type.atom("ok"), value]);
+
+  const charlists = (names) =>
+    Type.list(names.map((name) => Type.charlist(name)));
 
   const setStorage = (storage) =>
     Object.defineProperty(navigator, "storage", {
@@ -41,6 +53,7 @@ describe("FileSystem", () => {
   });
 
   afterEach(() => {
+    DroppedFileRegistry.entries = new Map();
     ERTS.workingDirectory = "/";
 
     if (originalStorage) {
@@ -153,10 +166,10 @@ describe("FileSystem", () => {
       assert.deepStrictEqual(status, Type.atom("ok"));
     });
 
-    it("the root directory is empty", async () => {
+    it("the root directory has only $hologram", async () => {
       const result = await FileSystem.listDirectory("/");
 
-      assert.deepStrictEqual(result, ok(Type.list()));
+      assert.deepStrictEqual(result, ok(charlists(["$hologram"])));
     });
 
     it("no other path is there", async () => {
@@ -247,7 +260,307 @@ describe("FileSystem", () => {
     });
   });
 
+  describe("what was dropped on the page", () => {
+    const DROPS = "/$hologram/drops";
+    const MODIFIED_AT = Date.UTC(2026, 6, 1, 12, 30, 15, 999);
+
+    const file = (name, content) =>
+      new File([content], name, {lastModified: MODIFIED_AT});
+
+    const text = (content) =>
+      ok(Bitstring.fromBytes(new TextEncoder().encode(content)));
+
+    const info = (size, type, time, mode) =>
+      ok(
+        Type.tuple([
+          Type.atom("file_info"),
+          Type.integer(size),
+          Type.atom(type),
+          Type.atom("read"),
+          ...Array(3).fill(Type.integer(time)),
+          Type.integer(mode),
+          Type.integer(1),
+          ...Array(5).fill(Type.integer(0)),
+        ]),
+      );
+
+    beforeEach(() => {
+      DroppedFileRegistry.put("id_1", droppedFile(file("notes.txt", "note")));
+
+      DroppedFileRegistry.put(
+        "id_2",
+        droppedFolder("photos", [
+          file("a.png", "aa"),
+          file("b.png", "bbb"),
+          file("c.png", "cccc"),
+          droppedFolder("sub", [file("d.png", "ddddd")]),
+          droppedFolder("empty", []),
+        ]),
+      );
+    });
+
+    const readable = [
+      [`${DROPS}/id_1/notes.txt`, "note"],
+      [`/$hologram//./drops/id_2/../id_1/notes.txt`, "note"],
+      [`/dir/../$hologram/drops/id_1/notes.txt`, "note"],
+      [`${DROPS}/id_2/photos/b.png`, "bbb"],
+      [`${DROPS}/id_2/photos/sub/d.png`, "ddddd"],
+      [`${DROPS}/id_2/photos/sub/../a.png`, "aa"],
+      ["/$hologram/../a.txt", "a"],
+    ];
+
+    for (const [path, content] of readable) {
+      it(`${path} leads to a file`, async () => {
+        assert.deepStrictEqual(await FileSystem.readFile(path), text(content));
+      });
+    }
+
+    const failing = [
+      ["/$hologram", "eisdir"],
+      [DROPS, "eisdir"],
+      [`${DROPS}/id_1`, "eisdir"],
+      [`${DROPS}/id_2/photos`, "eisdir"],
+      [`${DROPS}/id_2/photos/sub/`, "eisdir"],
+      ["/$hologram/nonexistent", "enoent"],
+      [`${DROPS}/nonexistent`, "enoent"],
+      [`${DROPS}/nonexistent/notes.txt`, "enoent"],
+      [`${DROPS}/id_1/nonexistent`, "enoent"],
+      [`${DROPS}/id_2/notes.txt`, "enoent"],
+      [`${DROPS}/id_2/photos/nonexistent`, "enoent"],
+      [`${DROPS}/id_2/photos/nonexistent/d.png`, "enoent"],
+      ["/dir/$hologram", "enoent"],
+      [`${DROPS}/id_1/notes.txt/`, "enotdir"],
+      [`${DROPS}/id_1/notes.txt/b`, "enotdir"],
+      [`${DROPS}/id_2/photos/a.png/`, "enotdir"],
+      [`${DROPS}/id_2/photos/a.png/b`, "enotdir"],
+    ];
+
+    for (const [path, reason] of failing) {
+      it(`${path} gives ${reason}`, async () => {
+        assert.deepStrictEqual(await FileSystem.readFile(path), error(reason));
+      });
+    }
+
+    const listed = [
+      ["/$hologram", ["drops"]],
+      [DROPS, ["id_1", "id_2"]],
+      [`${DROPS}/id_1`, ["notes.txt"]],
+      [`${DROPS}/id_2`, ["photos"]],
+      // More entries than the stand-in gives in one batch
+      [`${DROPS}/id_2/photos`, ["a.png", "b.png", "c.png", "sub", "empty"]],
+      [`${DROPS}/id_2/photos/sub`, ["d.png"]],
+      [`${DROPS}/id_2/photos/empty`, []],
+    ];
+
+    for (const [path, names] of listed) {
+      it(`${path} is listed`, async () => {
+        const result = await FileSystem.listDirectory(path);
+
+        assert.deepStrictEqual(result, ok(charlists(names)));
+      });
+    }
+
+    it("a folder is listed in full each time", async () => {
+      const path = `${DROPS}/id_2/photos`;
+
+      assert.deepStrictEqual(
+        await FileSystem.listDirectory(path),
+        await FileSystem.listDirectory(path),
+      );
+    });
+
+    it("a file isn't listed", async () => {
+      assert.deepStrictEqual(
+        await FileSystem.listDirectory(`${DROPS}/id_2/photos/a.png`),
+        error("enotdir"),
+      );
+    });
+
+    it("the directory for it is there before the first drop", async () => {
+      DroppedFileRegistry.entries = new Map();
+
+      const result = await FileSystem.listDirectory(DROPS);
+
+      assert.deepStrictEqual(result, ok(Type.list()));
+    });
+
+    const modifiedAt = Math.floor(MODIFIED_AT / 1000);
+
+    const infos = [
+      ["/$hologram", info(0, "directory", 0, 0o40555)],
+      [DROPS, info(0, "directory", 0, 0o40555)],
+      [`${DROPS}/id_1`, info(0, "directory", 0, 0o40555)],
+      [`${DROPS}/id_1/notes.txt`, info(4, "regular", modifiedAt, 0o100444)],
+      [`${DROPS}/id_2/photos`, info(0, "directory", 0, 0o40555)],
+      [`${DROPS}/id_2/photos/b.png`, info(3, "regular", modifiedAt, 0o100444)],
+    ];
+
+    for (const [path, expected] of infos) {
+      it(`${path} is read-only`, async () => {
+        assert.deepStrictEqual(await FileSystem.info(path), expected);
+      });
+    }
+
+    it("the working directory can be in a dropped folder", async () => {
+      const path = `${DROPS}/id_2/photos/sub`;
+
+      assert.deepStrictEqual(
+        await FileSystem.setWorkingDirectory(path),
+        ok(Type.charlist(path)),
+      );
+
+      assert.deepStrictEqual(await FileSystem.readFile("d.png"), text("ddddd"));
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile("../../../id_1/notes.txt"),
+        text("note"),
+      );
+    });
+
+    it("is there without OPFS", async () => {
+      setStorage(undefined);
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile(`${DROPS}/id_1/notes.txt`),
+        text("note"),
+      );
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile("/$hologram/../a.txt"),
+        error("enotsup"),
+      );
+    });
+
+    it("a File without an entry", async () => {
+      DroppedFileRegistry.put("id_1", file("plain.txt", "plain"));
+
+      const path = `${DROPS}/id_1/plain.txt`;
+
+      assert.deepStrictEqual(await FileSystem.readFile(path), text("plain"));
+
+      assert.deepStrictEqual(
+        await FileSystem.info(path),
+        info(5, "regular", modifiedAt, 0o100444),
+      );
+    });
+
+    it("a file that changed after the drop", async () => {
+      const contents = ["note", "changed"];
+      const entry = droppedFile(file("notes.txt", ""));
+
+      entry.file = (resolve) => resolve(file("notes.txt", contents.shift()));
+
+      DroppedFileRegistry.put("id_1", entry);
+
+      const path = `${DROPS}/id_1/notes.txt`;
+
+      assert.deepStrictEqual(await FileSystem.readFile(path), text("note"));
+      assert.deepStrictEqual(await FileSystem.readFile(path), text("changed"));
+    });
+
+    it("names with a backslash or letters past ASCII", async () => {
+      DroppedFileRegistry.put(
+        "id_2",
+        droppedFolder("zdjęcia", [
+          file("a.png", "aa"),
+          file("ż.png", "z"),
+          file("b\\c.png", "bc"),
+          droppedFolder("d\\e", [file("ł.png", "l")]),
+        ]),
+      );
+
+      const path = `${DROPS}/id_2/zdjęcia`;
+
+      const contents = {
+        "ż.png": text("z"),
+        "b\\c.png": text("bc"),
+        "d\\e/ł.png": text("l"),
+        "d\\e": error("eisdir"),
+        "b\\c.png/f": error("enotdir"),
+        "f\\g.png": error("enoent"),
+      };
+
+      for (const [name, expected] of Object.entries(contents)) {
+        assert.deepStrictEqual(
+          await FileSystem.readFile(`${path}/${name}`),
+          expected,
+        );
+      }
+
+      assert.deepStrictEqual(
+        await FileSystem.listDirectory(path),
+        ok(charlists(["a.png", "ż.png", "b\\c.png", "d\\e"])),
+      );
+    });
+
+    it("a file that can't be read anymore", async () => {
+      const removed = file("notes.txt", "note");
+
+      removed.arrayBuffer = () =>
+        Promise.reject(new DOMException("", "NotFoundError"));
+
+      DroppedFileRegistry.put("id_1", removed);
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile(`${DROPS}/id_1/notes.txt`),
+        error("enoent"),
+      );
+    });
+
+    it("a file that was deleted after the drop", async () => {
+      const entry = droppedFile(file("notes.txt", "note"));
+
+      entry.file = (_resolve, reject) =>
+        reject(new DOMException("", "NotFoundError"));
+
+      DroppedFileRegistry.put("id_1", entry);
+
+      const path = `${DROPS}/id_1/notes.txt`;
+
+      assert.deepStrictEqual(await FileSystem.readFile(path), error("enoent"));
+      assert.deepStrictEqual(await FileSystem.info(path), error("enoent"));
+    });
+
+    it("a folder that can't be read anymore", async () => {
+      const folder = droppedFolder("photos", []);
+
+      folder.createReader = () => ({
+        readEntries: (_resolve, reject) =>
+          reject(new DOMException("", "NotReadableError")),
+      });
+
+      DroppedFileRegistry.put("id_2", folder);
+
+      assert.deepStrictEqual(
+        await FileSystem.listDirectory(`${DROPS}/id_2/photos`),
+        error("eio"),
+      );
+    });
+  });
+
   describe("info()", () => {
+    // The first and the last second the BEAM gives, 1902-01-01 00:00:00 and 9999-12-31 23:59:59
+    for (const [lastModified, expected] of [
+      [Date.UTC(1901, 11, 20), -2145916800],
+      [Date.UTC(1902, 0, 1), -2145916800],
+      [Date.UTC(1902, 0, 1, 0, 0, 1), -2145916799],
+      [Date.UTC(9999, 11, 31, 23, 59, 59), 253402300799],
+      [Date.UTC(10000, 0, 1), 253402300799],
+    ]) {
+      it(`time of a file modified at ${lastModified}`, async () => {
+        opfs.files
+          .get("hologram_files")
+          .set("dated.txt", new File([""], "dated.txt", {lastModified}));
+
+        const [, info] = Type.tupleToArray(await FileSystem.info("/dated.txt"));
+
+        assert.deepStrictEqual(
+          Type.tupleToArray(info)[5],
+          Type.integer(expected),
+        );
+      });
+    }
+
     const type = async (path) => {
       const [, info] = Type.tupleToArray(await FileSystem.info(path));
 
@@ -270,6 +583,15 @@ describe("FileSystem", () => {
       assert.deepStrictEqual(
         result,
         ok(Type.list([Type.charlist("b.txt"), Type.charlist("sub")])),
+      );
+    });
+
+    it("root directory", async () => {
+      const result = await FileSystem.listDirectory("/");
+
+      assert.deepStrictEqual(
+        result,
+        ok(charlists(["$hologram", "a.txt", "dir"])),
       );
     });
 

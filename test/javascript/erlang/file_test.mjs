@@ -11,6 +11,8 @@ import {
   DEEP_NESTING,
   deepTermFixture,
   defineRuntimeGlobals,
+  droppedFile,
+  droppedFolder,
   installOpfs,
   nativeRecordFixture,
   raiseWithFrames,
@@ -19,6 +21,7 @@ import {
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Erlang_File from "../../../assets/js/erlang/file.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
@@ -60,6 +63,12 @@ describe("Erlang_File", () => {
             ["ż", new Map()],
           ]),
         ],
+        [
+          "old.txt",
+          new File(["old"], "old.txt", {
+            lastModified: Date.UTC(1901, 11, 20),
+          }),
+        ],
         ["ż.txt", "z"],
       ]),
     );
@@ -73,6 +82,64 @@ describe("Erlang_File", () => {
     } else {
       delete navigator.storage;
     }
+  });
+
+  // Only a page has dropped files, so there's no consistency test.
+  describe("dropped files", () => {
+    beforeEach(() => {
+      DroppedFileRegistry.put(
+        "id_1",
+        droppedFile(new File(["note"], "notes.txt")),
+      );
+
+      DroppedFileRegistry.put(
+        "id_2",
+        droppedFolder("photos", [new File(["aa"], "a.png")]),
+      );
+    });
+
+    afterEach(() => {
+      DroppedFileRegistry.entries = new Map();
+    });
+
+    it("are read", async () => {
+      const result = await Erlang_File["read_file/1"](
+        Type.bitstring("/$hologram/drops/id_1/notes.txt"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        ok(Bitstring.fromBytes([110, 111, 116, 101])),
+      );
+    });
+
+    it("are read inside a folder", async () => {
+      const result = await Erlang_File["read_file/1"](
+        Type.charlist("/$hologram/drops/id_2/photos/a.png"),
+      );
+
+      assert.deepStrictEqual(result, ok(Bitstring.fromBytes([97, 97])));
+    });
+
+    it("have a file_info record", async () => {
+      const [status, info] = Type.tupleToArray(
+        await Erlang_File["read_file_info/1"](
+          Type.bitstring("/$hologram/drops/id_1/notes.txt"),
+        ),
+      );
+
+      const [, size, type, access] = Type.tupleToArray(info);
+
+      assert.deepStrictEqual(
+        [status, size, type, access],
+        [
+          Type.atom("ok"),
+          Type.integer(4),
+          Type.atom("regular"),
+          Type.atom("read"),
+        ],
+      );
+    });
   });
 
   // Private in the port, so there's no consistency test. The expected values come from
@@ -1040,6 +1107,27 @@ describe("Erlang_File", () => {
           );
         });
       }
+
+      it("time before 1902", async () => {
+        const oldPath = Type.bitstring("/old.txt");
+        const earliest = Date.UTC(1902, 0, 1);
+
+        const expectedTimes = {
+          local: dateTime(new Date(earliest)),
+          posix: Type.integer(earliest / 1000),
+          universal: Type.tuple([
+            Type.tuple([1902, 1, 1].map(Type.integer)),
+            Type.tuple([0, 0, 0].map(Type.integer)),
+          ]),
+        };
+
+        for (const [type, expected] of Object.entries(expectedTimes)) {
+          assert.deepStrictEqual(
+            await read_info(oldPath, Type.list([timeOption(Type.atom(type))])),
+            ok(fileInfo(3, "regular", expected, 0o100644)),
+          );
+        }
+      });
 
       it("unknown time type", async () => {
         const opts = Type.list([timeOption(Type.atom("abc"))]);

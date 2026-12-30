@@ -167,9 +167,9 @@ export default class DragEvent {
 
   // Each dropped file goes in the registry under a folder of its own, named by a new id, so two
   // files of one drop with the same name stay apart, and a path kept from before a reload never
-  // names a file a later drop brought. A folder is kept as its entry, since its File reads as an
-  // empty file. A DataTransfer built by a script has no entries, so its items are read as plain
-  // files.
+  // names a file a later drop brought. A file or a folder is kept as its entry, since the File
+  // of a file can't be read once the file changes on disk, and the one of a folder reads as an empty
+  // file. A DataTransfer built by a script has no entries, so its items are kept as Files.
   static #buildFiles(event, items) {
     if (event.type !== "drop") {
       return Type.list();
@@ -182,16 +182,16 @@ export default class DragEvent {
     const files = items
       .filter((item) => item.kind === "file")
       .map((item) => {
-        const entry = item.webkitGetAsEntry?.() ?? null;
-        const value = entry?.isDirectory ? entry : item.getAsFile();
+        const value = item.webkitGetAsEntry?.() ?? item.getAsFile();
 
         if (value === null) {
           return null;
         }
 
-        const path = `/$hologram/drops/${Utils.uuidv7()}/${value.name}`;
+        const id = Utils.uuidv7();
+        const path = `/$hologram/drops/${id}/${value.name}`;
 
-        DroppedFileRegistry.put(path, value);
+        DroppedFileRegistry.put(id, value);
 
         return Type.struct("Hologram.File", [
           [Type.atom("path"), Type.bitstring(path)],

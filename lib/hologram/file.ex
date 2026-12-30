@@ -6,9 +6,8 @@ defmodule Hologram.File do
   in the browser tab it was dropped in, for as long as the page stays open.
   """
 
-  # TODO: reading the file with Elixir's File functions comes with the client-side file system
-  # (#1532), and sending it to the server in a command with file uploads (#228), which the
-  # deserializer refuses until then.
+  # TODO: sending the file to the server in a command comes with file uploads (#228). The
+  # deserializer refuses it until then.
 
   @enforce_keys [:path]
   defstruct [:path]

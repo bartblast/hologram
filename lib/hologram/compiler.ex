@@ -112,8 +112,9 @@ defmodule Hologram.Compiler do
   ]
 
   # The runtime's classes a page bundle, a chunk or the data model bundle is defined with (see
-  # render_script_deps/1). The keys of PageCode.#deps in assets/js/page_code.mjs, without Inspector,
-  # which only the regex engine's script takes (see build_regex_engine_js/1).
+  # render_script_deps/1). The keys of PageCode.#deps in assets/js/page_code.mjs, without the ones a
+  # single script takes: Inspector, for the regex engine's (see build_regex_engine_js/1), and
+  # DroppedFileRegistry, for the file system's (see build_file_system_js/1).
   @script_deps ~w(
     Bitstring
     ERTS
@@ -997,7 +998,13 @@ defmodule Hologram.Compiler do
   def build_file_system_js(js_dir) do
     defs =
       render_block("""
-      FileSystem.provideDeps({Bitstring, ERTS, Type});
+      FileSystem.provideDeps({
+        Bitstring,
+        DroppedFileRegistry: deps.DroppedFileRegistry,
+        ERTS,
+        Type,
+      });
+
       ERTS.fileSystem = FileSystem;
       """)
 

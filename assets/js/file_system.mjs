@@ -3,11 +3,14 @@
 // Given by the runtime (see provideDeps()). This class is in a script of its own, and imports of
 // them would put a second copy of the runtime's state in it.
 let Bitstring = null;
+let DroppedFileRegistry = null;
 let ERTS = null;
 let Type = null;
 
 // The client's files, behind the ports of Erlang's file module. They are in the browser's private file
-// system (OPFS), so all the tabs of the origin share them. There are no links in it.
+// system (OPFS), so all the tabs of the origin share them. Only /$hologram isn't there: it's held in
+// memory, read-only, and has what was dropped on the page (see DroppedFileRegistry). There are no links
+// in either.
 //
 // A path is given as a JS string, not empty, without null characters. A byte of a binary path that
 // isn't valid UTF-8 is a lone surrogate in it (see Bitstring.toJoinableText()). A path that isn't
@@ -16,8 +19,16 @@ let Type = null;
 //
 // The functions that read give a promise of {ok, Value} or {error, Reason} terms, like the file module.
 export default class FileSystem {
+  // The times the BEAM gives are never before 1902-01-01 00:00:00 or after 9999-12-31 23:59:59, in
+  // seconds since the epoch.
+  static #MAX_TIME = 253402300799;
+  static #MIN_TIME = -2145916800;
+
+  // The directory in "/" that is held in memory.
+  static #MEMORY_NAME = "$hologram";
+
   // The directory in the root of OPFS that is "/" for the app. The page snapshots are beside it, so
-  // the app can't reach them. The first write makes it, and until then "/" is empty.
+  // the app can't reach them. The first write makes it, and until then "/" has only /$hologram.
   static #ROOT_NAME = "hologram_files";
 
   // By the name of the DOMException a browser gives.
@@ -35,28 +46,35 @@ export default class FileSystem {
   static #workingDirectoryChange = Promise.resolve();
 
   // Gives the file_info record of a file or a directory, with the times in seconds since the epoch.
-  // OPFS keeps only the time a file was last modified, and no time for a directory, which gets the
-  // epoch.
+  // The browser gives only the time a file was last modified, in OPFS and for a dropped file, and no
+  // time for a directory, which gets the epoch.
   static info(path) {
     return $.#attempt(async () => {
-      const {file, handle} = await $.#locate(path);
+      const {file, handle, names} = await $.#locate(path);
+      const readOnly = names[0] === $.#MEMORY_NAME;
+      const mode = file ? 0o100644 : 0o40755;
+
       const {lastModified, size} = file
         ? await handle.getFile()
         : {lastModified: 0, size: 0};
 
-      const time = Type.integer(Math.floor(lastModified / 1000));
+      const seconds = Math.floor(lastModified / 1000);
+
+      const time = Type.integer(
+        Math.min($.#MAX_TIME, Math.max($.#MIN_TIME, seconds)),
+      );
 
       return Type.tuple([
         Type.atom("file_info"),
         Type.integer(size),
         Type.atom(file ? "regular" : "directory"),
-        Type.atom("read_write"),
+        Type.atom(readOnly ? "read" : "read_write"),
         // The times of the last access, modification and change.
         time,
         time,
         time,
-        // The mode.
-        Type.integer(file ? 0o100644 : 0o40755),
+        // The mode, without the write permission of the owner when it's read-only.
+        Type.integer(readOnly ? mode & ~0o200 : mode),
         // The number of links.
         Type.integer(1),
         // The two device numbers, the inode, the user id and the group id.
@@ -68,27 +86,27 @@ export default class FileSystem {
   // Gives the names of the entries of a directory, as charlists, in no particular order.
   static listDirectory(path) {
     return $.#attempt(async () => {
-      const {file, handle} = await $.#locate(path);
+      const {file, handle, names} = await $.#locate(path);
 
       if (file) {
         throw $.#error("enotdir");
       }
 
-      const names = [];
+      const entryNames = names.length === 0 ? [$.#MEMORY_NAME] : [];
 
       if (handle !== null) {
         for await (const name of handle.keys()) {
-          names.push(Type.charlist(name));
+          entryNames.push(name);
         }
       }
 
-      return Type.list(names);
+      return Type.list(entryNames.map((name) => Type.charlist(name)));
     });
   }
 
   // Gives the class the runtime's classes it uses, before its first use.
   static provideDeps(deps) {
-    ({Bitstring, ERTS, Type} = deps);
+    ({Bitstring, DroppedFileRegistry, ERTS, Type} = deps);
   }
 
   static readFile(path) {
@@ -116,6 +134,13 @@ export default class FileSystem {
     $.#workingDirectoryChange = change.catch(() => {});
 
     return change;
+  }
+
+  // Calls a method of the Entries API, which takes callbacks, and gives a promise.
+  static #callEntry(target, method, ...args) {
+    return new Promise((resolve, reject) =>
+      target[method](...args, resolve, reject),
+    );
   }
 
   static #changeWorkingDirectory(path) {
@@ -147,8 +172,86 @@ export default class FileSystem {
     }
   }
 
+  // Gives the handle of a dropped file or folder, or of one inside a dropped folder. A file is given
+  // as an entry, which reads it as it is now, or as a File (see DroppedFileRegistry).
+  static #droppedHandle(value) {
+    if (value.isDirectory) {
+      return $.#folderHandle(value);
+    }
+
+    return {
+      getFile: value.isFile
+        ? () => $.#callEntry(value, "file")
+        : async () => value,
+      isFile: true,
+    };
+  }
+
+  // Gives the handle of /$hologram/drops. Each thing dropped is in a directory of its own there, named
+  // by its id.
+  static #dropsHandle() {
+    const {entries} = DroppedFileRegistry;
+
+    return $.#memoryHandle({
+      get: (id) => {
+        const value = entries.get(id);
+
+        return (
+          value &&
+          $.#memoryHandle(new Map([[value.name, $.#droppedHandle(value)]]))
+        );
+      },
+      keys: () => entries.keys(),
+    });
+  }
+
   static #error(reason) {
     return Object.assign(new Error(reason), {reason});
+  }
+
+  // Gives the entries of a dropped folder.
+  static async #folderEntries(folder) {
+    const reader = folder.createReader();
+    const entries = [];
+    let batch;
+
+    // The browser gives the entries in batches, and an empty one after the last.
+    do {
+      batch = await $.#callEntry(reader, "readEntries");
+      entries.push(...batch);
+    } while (batch.length > 0);
+
+    return entries;
+  }
+
+  // Gives the handle of a dropped folder, or of one inside it, from its FileSystemDirectoryEntry. The
+  // methods of the entry fail with the same exceptions as the ones of an OPFS handle.
+  static #folderHandle(folder) {
+    const getHandle = async (name, handleMethod, entryMethod) => {
+      // The Entries API doesn't have to accept a backslash, though a name can have one outside Windows.
+      if (name.includes("\\")) {
+        const entries = await $.#folderEntries(folder);
+
+        const handles = new Map(
+          entries.map((entry) => [entry.name, $.#droppedHandle(entry)]),
+        );
+
+        return $.#memoryHandle(handles)[handleMethod](name);
+      }
+
+      return $.#droppedHandle(
+        await $.#callEntry(folder, entryMethod, name, {}),
+      );
+    };
+
+    return {
+      getDirectoryHandle: (name) =>
+        getHandle(name, "getDirectoryHandle", "getDirectory"),
+      getFileHandle: (name) => getHandle(name, "getFileHandle", "getFile"),
+      keys: async function* () {
+        yield* (await $.#folderEntries(folder)).map(({name}) => name);
+      },
+    };
   }
 
   // Calls the method of a directory that gives the handle of an entry.
@@ -162,15 +265,18 @@ export default class FileSystem {
   }
 
   // Walks the path from the root, one component at a time, as POSIX does. Gives whether it leads to
-  // a file, the OPFS handle, and the names on the way there. The handle of "/" is null while nothing
-  // was written.
+  // a file, the handle, and the names on the way there. The handle is the one of OPFS, or under
+  // /$hologram an object with the same methods for reading. The one of "/" leaves out /$hologram, and
+  // it's null while nothing was written.
   static async #locate(path) {
     const absolutePath = path.startsWith("/")
       ? path
       : `${ERTS.workingDirectory}/${path}`;
 
     const components = absolutePath.split("/");
-    const handles = [await $.#rootHandle()];
+    // The handles of the names, so "/" has none here. It's looked up only when it's needed, as
+    // /$hologram is there without OPFS too.
+    const handles = [];
     const names = [];
     let file = false;
 
@@ -186,15 +292,20 @@ export default class FileSystem {
 
       if (name === "..") {
         // The parent of "/" is "/".
-        if (names.length > 0) {
-          handles.pop();
-          names.pop();
-        }
+        handles.pop();
+        names.pop();
 
         continue;
       }
 
-      const directory = handles.at(-1);
+      let directory = handles.at(-1);
+
+      if (names.length === 0) {
+        directory =
+          name === $.#MEMORY_NAME
+            ? $.#memoryRootHandle()
+            : await $.#rootHandle();
+      }
 
       // No entry has a name with an invalid byte, and OPFS would look for one with U+FFFD in its place.
       if (directory === null || !name.isWellFormed()) {
@@ -221,7 +332,39 @@ export default class FileSystem {
       names.push(name);
     }
 
-    return {file, handle: handles.at(-1), names};
+    const handle = names.length === 0 ? await $.#rootHandle() : handles.at(-1);
+
+    return {file, handle, names};
+  }
+
+  // Gives the handle of a directory held in memory, from a map of the handles of its entries.
+  static #memoryHandle(entries) {
+    const getHandle = async (name, isFile) => {
+      const handle = entries.get(name);
+
+      if (!handle) {
+        throw $.#error("enoent");
+      }
+
+      if (Boolean(handle.isFile) !== isFile) {
+        throw new DOMException("", "TypeMismatchError");
+      }
+
+      return handle;
+    };
+
+    return {
+      getDirectoryHandle: (name) => getHandle(name, false),
+      getFileHandle: (name) => getHandle(name, true),
+      keys: () => entries.keys(),
+    };
+  }
+
+  // Gives the handle of a directory whose only entry is /$hologram.
+  static #memoryRootHandle() {
+    const content = $.#memoryHandle(new Map([["drops", $.#dropsHandle()]]));
+
+    return $.#memoryHandle(new Map([[$.#MEMORY_NAME, content]]));
   }
 
   static async #rootHandle() {
