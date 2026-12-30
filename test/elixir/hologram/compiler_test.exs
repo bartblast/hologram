@@ -7583,22 +7583,31 @@ defmodule Hologram.CompilerTest do
       setup_js = """
       const {default: ErrorCode} = await import("#{import_url("assets/js/error_code.mjs")}");
       #{stubs_js}
+      const stubs = [Elixir_ArithmeticError["message/1"], Elixir_Exception["message/1"]];
       #{pending_js}
+      Interpreter.moduleProxy("compiler_test_error_caller")["replaced/0"] = () => Type.boolean(
+        Elixir_ArithmeticError["message/1"] !== stubs[0] && Elixir_Exception["message/1"] !== stubs[1]
+      );
       """
 
       caller =
         compile_erlang("""
         -module(compiler_test_error_caller).
-        -export([exported/0, run/1]).
+        -export([exported/0, replaced/0, run/1]).
         exported() -> erlang:function_exported('Elixir.Exception', message, 1).
+        replaced() -> false.
         run(X) -> 'Elixir.Exception':message(X).
         """)
 
       error = %ArithmeticError{}
 
-      assert run_js(caller, [exported: [], run: [error]], tmp_dir, setup_js: setup_js) == [
+      # A stub gives the same message when the bundle lacks the function, so the functions are compared.
+      calls = [exported: [], run: [error], replaced: []]
+
+      assert run_js(caller, calls, tmp_dir, setup_js: setup_js) == [
                {:ok, true},
-               {:ok, Exception.message(error)}
+               {:ok, Exception.message(error)},
+               {:ok, true}
              ]
     end
   end
