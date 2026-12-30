@@ -947,8 +947,8 @@ defmodule Hologram.Realtime.SSE do
 
       # A live reload rebuilt these pages' bundles. Every tab gets the list, and the
       # client decides whether the page it shows is among them. As :all, every tab
-      # reloads: the runtime or chunk bundles were rebuilt, or an asset of the app other
-      # than CSS changed.
+      # reloads: the runtime, data model or chunk bundles were rebuilt, or an asset of the
+      # app other than CSS changed.
       {:reload, pages} ->
         id = System.unique_integer([:positive, :monotonic])
         chunk_data = encode_reload_envelope(id, pages)

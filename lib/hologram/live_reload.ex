@@ -496,7 +496,7 @@ defmodule Hologram.LiveReload do
   Returns the current CSS version, reload version and page version, which tell what a page rendered
   from now on loads (see `document_rendered/2` and `page_rendered/4`). A batch of bundles being taken
   in is waited for, so a render that follows reads the registries it reloaded. Returns nil when live
-  reload is not running or doesn't answer.
+  reload is not running, goes away or doesn't answer within a minute.
   """
   @spec asset_versions() :: {pos_integer, non_neg_integer, non_neg_integer} | nil
   def asset_versions do
@@ -506,7 +506,7 @@ defmodule Hologram.LiveReload do
 
       pid ->
         try do
-          case GenServer.call(pid, :asset_versions) do
+          case GenServer.call(pid, :asset_versions, @await_page_timeout) do
             {css_version, reload_version, page_version} = versions
             when is_integer(css_version) and is_integer(reload_version) and
                    is_integer(page_version) ->
@@ -610,18 +610,18 @@ defmodule Hologram.LiveReload do
       endpoint: endpoint,
       # The requests waiting on the data model while a pass is coming or running (see await_model/0).
       model_waiters: [],
-      # What each tab showed at its last render, by instance id, with when it was first seen without
-      # an SSE connection (nil while it holds one).
-      open_pages: %{},
       # The page version read before the last render of each page a tab rendered, by instance id and by
       # page. A page an error page was shown in place of counts as rendered. A page whose version
       # couldn't be read isn't added (see replay_asset_change/2 and prune_tabs/1).
       open_page_versions: %{},
-      # Counts the batches that rebuilt pages.
-      page_version: 0,
+      # What each tab showed at its last render, by instance id, with when it was first seen without
+      # an SSE connection (nil while it holds one).
+      open_pages: %{},
       # The outcome the last pass, or a change of the dev database's status, reported, as broadcast:
       # nil before any did, while a pass runs and after one crashed.
       outcome: nil,
+      # Counts the batches that rebuilt pages.
+      page_version: 0,
       # The live reload pass running, if any, with the hold the data model was under as it started,
       # and whether it compared the cursor digest and found it moved (see check_cursor_digest/1).
       pass: nil,
@@ -995,6 +995,13 @@ defmodule Hologram.LiveReload do
     end
   end
 
+  # The name comes from a request, so it makes no new atom.
+  defp existing_module(module_name) do
+    {:ok, String.to_existing_atom("Elixir." <> module_name)}
+  rescue
+    ArgumentError -> :error
+  end
+
   # A pass ended, whether it finished or failed: the pages requested during it are no longer
   # pulled forward, and a save that arrived during it starts the next pass. A request still waiting
   # is answered: its page is served with the bundle it had, and the reload event heals the tab once
@@ -1148,13 +1155,6 @@ defmodule Hologram.LiveReload do
     PageDigestRegistry.reload()
     PageTypes.reload()
     QueryCache.reload()
-  end
-
-  # The name comes from a request, so it makes no new atom.
-  defp existing_module(module_name) do
-    {:ok, String.to_existing_atom("Elixir." <> module_name)}
-  rescue
-    ArgumentError -> :error
   end
 
   # A module name that is no atom yet is no page's. A page the registry doesn't know, such as one that
