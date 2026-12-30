@@ -510,12 +510,10 @@ export default class Inspector {
   // Spells a nonempty list the way a charlist literal does, up to the printable limit, or returns
   // null for a list that isn't printed as a charlist. Only the items within the limit are checked, so
   // the tail of an improper list counts only when it is reached. An unknown value of the charlists
-  // option acts as :as_lists, as in Elixir.
+  // option acts as :as_lists, as in Elixir. The value is the one #charlistsValue() gives.
   // Based on Inspect.List.inspect/2, List.ascii_printable?/2 and Enum.split/2
-  // Deps: [IO.warn/1]
-  static #charlistText(term, options) {
-    const {printableLimit, printableLimitTerm} = options;
-    const mode = Type.atomText(Inspector.#charlistsValue(options));
+  static #charlistText(term, charlists, {printableLimit, printableLimitTerm}) {
+    const mode = Type.atomText(charlists);
 
     if (mode !== "infer" && mode !== "as_charlists") return null;
 
@@ -598,6 +596,16 @@ export default class Inspector {
     return syntaxColors === null
       ? doc
       : InspectAlgebra.colorDoc(doc, Type.atom(key), syntaxColors);
+  }
+
+  // Returns the delimiters and the separator of a container in the color the options give for the key.
+  // They are made before any item, so a refused color for them raises first.
+  static #containerDelimiters(left, right, key, options) {
+    return {
+      left: Inspector.#colorDoc(Type.bitstring(left), key, options),
+      right: Inspector.#colorDoc(Type.bitstring(right), key, options),
+      separator: Inspector.#colorDoc(Type.bitstring(","), key, options),
+    };
   }
 
   // Prints the items until the limit runs out, each with what the ones before it left of the limit and
@@ -1192,7 +1200,13 @@ export default class Inspector {
 
   // Based on Inspect.List.keyword/2
   static *#keywordItemDoc([key, value], limit, options) {
-    const keyText = Interpreter.inspectAtomAs("key", Type.atomToString(key));
+    // Elixir colors the key before it prints the value, so a refused color for it raises first
+    const keyDoc = Inspector.#colorDoc(
+      Type.bitstring(Interpreter.inspectAtomAs("key", Type.atomToString(key))),
+      "atom",
+      options,
+    );
+
     const result = yield {term: value, limit, options};
 
     if (Inspector.#isInvalidDoc(result)) {
@@ -1201,7 +1215,7 @@ export default class Inspector {
 
     return {
       doc: InspectAlgebra.concat(
-        Type.bitstring(keyText),
+        keyDoc,
         InspectAlgebra.concat(Type.bitstring(" "), result.doc),
       ),
       limit: result.limit,
@@ -1256,7 +1270,17 @@ export default class Inspector {
   }
 
   static *#listDoc(term, limit, options) {
-    const charlistText = Inspector.#charlistText(term, options);
+    // Elixir warns about char_lists first, then colors the delimiters, also for a charlist
+    const charlists = Inspector.#charlistsValue(options);
+
+    const delimiters = Inspector.#containerDelimiters(
+      "[",
+      "]",
+      "list",
+      options,
+    );
+
+    const charlistText = Inspector.#charlistText(term, charlists, options);
 
     if (charlistText !== null) {
       return {
@@ -1272,24 +1296,17 @@ export default class Inspector {
     }
 
     const items = Type.listToArray(term);
-    const left = Type.bitstring("[");
-    const right = Type.bitstring("]");
-    const separator = Type.bitstring(",");
 
     if (Inspector.#isPrintedAsKeywordList(term)) {
       return yield* Inspector.#containerDoc(items, limit, options, {
-        left,
-        right,
-        separator,
+        ...delimiters,
         breakMode: "strict",
         itemDoc: Inspector.#keywordItemDoc,
       });
     }
 
     return yield* Inspector.#containerDoc(items, limit, options, {
-      left,
-      right,
-      separator,
+      ...delimiters,
       breakMode: "maybe",
       itemDoc: Inspector.#termItemDoc,
       isImproper: !Type.isProperList(term),
@@ -1362,9 +1379,7 @@ export default class Inspector {
           limit,
           options,
           {
-            left: Type.bitstring("{"),
-            right: Type.bitstring("}"),
-            separator: Type.bitstring(","),
+            ...Inspector.#containerDelimiters("{", "}", "tuple", options),
             breakMode: "flex",
             itemDoc: Inspector.#termItemDoc,
           },
@@ -1442,16 +1457,18 @@ export default class Inspector {
     let itemDoc = Inspector.#keywordItemDoc;
 
     if (!Inspector.#isAtomKeyMapPairs(pairs)) {
-      const assocSeparator = Type.bitstring(" => ");
+      const assocSeparator = Inspector.#colorDoc(
+        Type.bitstring(" => "),
+        "map",
+        options,
+      );
 
       itemDoc = (pair, itemLimit, itemOptions) =>
         Inspector.#assocItemDoc(pair, assocSeparator, itemLimit, itemOptions);
     }
 
     return Inspector.#containerDoc(pairs, limit, options, {
-      left: Type.bitstring("%{"),
-      right: Type.bitstring("}"),
-      separator: Type.bitstring(","),
+      ...Inspector.#containerDelimiters("%{", "}", "map", options),
       breakMode: "strict",
       itemDoc,
     });
@@ -1510,7 +1527,8 @@ export default class Inspector {
   }
 
   // Mirrors Inspect.Hologram.Query: only the fields that differ from their default are printed, and
-  // they change nothing in the limit and the options of what follows the query.
+  // they change nothing in the limit and the options of what follows the query. As on the server, only
+  // the values have colors.
   static *#queryDoc(term, limit, options) {
     const shownFields = Inspector.#queryFields()
       .map(([name, defaultValue]) => [

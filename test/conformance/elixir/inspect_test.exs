@@ -2,14 +2,6 @@ defmodule Hologram.Conformance.Elixir.InspectTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [
-    {"the client's inspect ignores the syntax_colors option (#3058)",
-     [
-       {Inspect.ListTest, :"test colors"},
-       {Inspect.MapTest, :"test colors"},
-       {Inspect.TupleTest, :"test colors"},
-       :"test keyword with colors",
-       :"test limit with colors"
-     ]},
     {"define a module, which waits for a message, and a case can't do that until it runs in " <>
        "its own process (#2996), and past that load the module's code, which the client " <>
        "can't do yet either (#2318)",

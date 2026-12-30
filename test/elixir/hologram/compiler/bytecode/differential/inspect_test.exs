@@ -900,32 +900,54 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
   end
 
   test "syntax_colors, terms in other terms", context do
-    # No key that the containers look up
-    colors = Keyword.drop(@colors, [:atom, :list, :map, :tuple])
+    opts_list =
+      for color_opts <- color_opts(),
+          opts <- [
+            [],
+            [limit: 0],
+            [limit: 2],
+            [pretty: true, width: 10],
+            [pretty: true, width: 40, limit: 3],
+            [structs: false]
+          ],
+          do: opts ++ color_opts
 
-    opts_list = [
-      [syntax_colors: colors],
-      [syntax_colors: [reset: :light_black] ++ colors],
-      [syntax_colors: colors, limit: 2],
-      [syntax_colors: colors, pretty: true, width: 10],
-      [syntax_colors: colors, structs: false]
-    ]
+    terms = lists() ++ nested_terms() ++ ranges()
 
-    assert_inspects_like_beam(lists() ++ nested_terms() ++ ranges(), opts_list, context)
+    assert_inspects_like_beam(terms, opts_list, context)
+    assert_inspects_like_beam(terms, [[charlists: :as_lists, syntax_colors: @colors]], context)
+    assert_inspects_like_beam(big_terms(), [[syntax_colors: @colors]], context)
+  end
+
+  test "syntax_colors, structs", context do
+    opts_list =
+      for color_opts <- [
+            [syntax_colors: @colors],
+            [syntax_colors: [reset: :light_black] ++ @colors],
+            [syntax_colors: [atom: :red, number: :blue]],
+            [syntax_colors: [map: :red]]
+          ],
+          opts <- [[], [limit: 2], [pretty: true, width: 10], [structs: false]],
+          do: opts ++ color_opts
+
+    nested = for struct <- structs(), do: [1, {struct, 255}, %{struct => struct}, %{a: struct}]
+
+    assert_inspects_like_beam(
+      structs() ++ struct_maps() ++ queries() ++ nested,
+      opts_list,
+      context
+    )
   end
 
   test "syntax_colors, regexes", context do
-    # The Regex.compile!/2 form prints the options as a list, which can have tuples in it
-    colors = Keyword.drop(@colors, [:list, :tuple])
-
     opts_list = [
-      [syntax_colors: colors],
-      [syntax_colors: [reset: :light_black] ++ colors],
+      [syntax_colors: @colors],
+      [syntax_colors: [reset: :light_black] ++ @colors],
       [syntax_colors: [string: :red]],
       # The text of the error has no colors
       [syntax_colors: [regex: :pink, string: :red]],
       [syntax_colors: [regex: :pink, string: :red], safe: false],
-      [syntax_colors: colors, pretty: true, width: 10]
+      [syntax_colors: @colors, pretty: true, width: 10]
     ]
 
     assert_inspects_like_beam(regexes(), opts_list, context)
@@ -959,27 +981,80 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
     assert_inspects_like_beam(charlists(), charlist_opts_list, context)
   end
 
+  test "syntax_colors, refused colors of terms in other terms", context do
+    terms =
+      charlists() ++
+        [
+          [1, :a],
+          [1 | :a],
+          [a: 1],
+          [a: []],
+          {},
+          {1, :a},
+          {[1], %{}},
+          %{},
+          %{a: 1},
+          %{1 => :a},
+          %{{1} => [a: 1]},
+          [1..2],
+          %Query{entity: Foo, filter: [{:a, :==, 255}]},
+          %Module6{b: 1, c: 1..2},
+          %Module8{}
+        ]
+
+    unknown_names =
+      for key <- [:atom, :list, :map, :number, :tuple],
+          opts <- [[], [limit: 0], [safe: false]],
+          do: [syntax_colors: [{key, :pink}]] ++ opts
+
+    # Which one raises when more are refused
+    others = [
+      [syntax_colors: [atom: :pink, number: :brown]],
+      [syntax_colors: [charlist: :pink, list: :brown]],
+      [syntax_colors: [list: :pink, number: :brown]],
+      [syntax_colors: [map: :pink, atom: :brown, number: :gold]],
+      [syntax_colors: [tuple: :pink, number: :brown, list: :gold]],
+      [syntax_colors: [list: :pink, map: :brown, tuple: :gold], limit: :abc],
+      [syntax_colors: [list: :pink], printable_limit: :abc],
+      [syntax_colors: [atom: :pink], limit: :abc],
+      [syntax_colors: [reset: :pink] ++ @colors],
+      [syntax_colors: nil],
+      [syntax_colors: [{:list}, {:map}, {:tuple}]]
+    ]
+
+    assert_inspects_like_beam(terms, unknown_names ++ others, context)
+  end
+
+  test "syntax_colors, char_lists with refused colors", context do
+    opts_list =
+      for char_lists <- [:as_char_lists, :as_lists],
+          colors <- [[list: :pink], [charlist: :pink, list: :brown]],
+          do: [char_lists: char_lists, syntax_colors: colors]
+
+    assert_inspects_like_beam([[1, 2] | charlists()], opts_list, context)
+  end
+
   test "syntax_colors, the implementations and Inspect.Algebra.to_doc_with_opts/2", context do
     impls = [
       {Inspect.Atom, [nil, true, false, :a, Foo.Bar]},
       {Inspect.BitString, bitstrings()},
       {Inspect.Float, [1.0, -1.0e-7]},
       {Inspect.Integer, [0, -255]},
-      {Inspect.List, [[] | charlists()]},
-      {Inspect.Regex, [struct!(Regex, opts: [:caseless], source: "a/b")]}
+      {Inspect.List, lists()},
+      {Inspect.Map, Enum.filter(nested_terms(), &is_map/1) ++ ranges()},
+      {Inspect.Hologram.Query, queries()},
+      {Inspect.Regex, [struct!(Regex, opts: [:caseless], source: "a/b")]},
+      {Inspect.Tuple, Enum.filter(nested_terms(), &is_tuple/1)}
     ]
 
-    # Without :as_lists, which prints the charlists as other lists
     all_opts =
-      for color_opts <- color_opts(),
-          opts <- impl_opts(),
-          opts.charlists == :infer,
-          do: struct!(opts, color_opts)
+      for color_opts <- color_opts(), opts <- impl_opts(), do: struct!(opts, color_opts)
 
     impl_calls =
       for {impl, terms} <- impls, term <- terms, opts <- all_opts, do: [impl, term, opts]
 
-    doc_calls = for term <- flat_terms() ++ charlists(), opts <- all_opts, do: [term, opts]
+    doc_terms = flat_terms() ++ lists() ++ nested_terms() ++ queries()
+    doc_calls = for term <- doc_terms, opts <- all_opts, do: [term, opts]
 
     assert_calls_run_like_beam(
       %{{:impl, 3} => impl_calls, {:to_doc_with_opts, 2} => doc_calls},
@@ -993,13 +1068,15 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
       [2, 1, 2, <<255>>, :b],
       [2, :a, 2, <<255>>, :b],
       {2, [1, 2], 2, :a, 2},
-      %{2 => 1, 3 => 4}
+      %{2 => 1, 3 => 4},
+      [a: 1, b: 2],
+      %{a: 1, b: [2]}
     ]
 
     calls =
       for name <- [:change_colors, :mark],
           term <- terms,
-          opts <- [[], [syntax_colors: [binary: :green, number: :blue]]],
+          opts <- [[], [syntax_colors: [binary: :green, number: :blue]], [syntax_colors: @colors]],
           do: [:inspect, name, term, opts ++ @sorted_maps]
 
     assert_calls_run_like_beam(%{{:custom, 4} => calls}, context)
