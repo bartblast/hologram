@@ -2,10 +2,13 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   # OTP code that uses kernel processes, run on nothing but the functions the call graph finds for it.
   use Hologram.Test.BasicCase, async: true
 
-  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_beam: 2, run_js: 4]
+  import Hologram.Test.BytecodeRunner,
+    only: [compile_erlang: 1, ported_functions_js: 0, run_beam: 2, run_js: 4]
+
   import Hologram.Test.OtpModules
 
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Reflection
 
   @moduletag :tmp_dir
 
@@ -218,6 +221,48 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
     assert Enum.filter(reached_mfas, &(elem(&1, 0) in [:beam_lib | checker_modules])) ==
              [{Module.ParallelChecker, :verify, 1}]
+  end
+
+  # Client stacktraces are off in the run. Elixir takes the first frame off the stacktrace of a syntax
+  # error, and there is none then.
+  test "Code.string_to_quoted!/1 raises its own error for each syntax error", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(otp_bundles_test_syntax_errors).
+    -export([f/1]).
+    f(Code) ->
+      try 'Elixir.Code':'string_to_quoted!'(Code)
+      catch error:\#{'__struct__' := Module} = Error -> {Module, Module:message(Error)}
+      end.
+    """
+
+    calls = [f: ["5 + 5h"], f: ["foo("], f: ["[1, 2)"]]
+
+    {:ok, modules} = :application.get_key(:elixir, :modules)
+    elixir_modules = Enum.filter(modules, &Reflection.alias?/1)
+
+    mfas = [
+      {Code, :string_to_quoted!, 1},
+      {MismatchedDelimiterError, :message, 1},
+      {SyntaxError, :message, 1},
+      {TokenMissingError, :message, 1}
+    ]
+
+    binary = compile_erlang(source)
+
+    js_results =
+      run_js(binary, calls, tmp_dir,
+        other_modules: reached_modules(mfas, elixir_modules: elixir_modules),
+        pausable: :all,
+        setup_js: ported_functions_js()
+      )
+
+    assert [
+             ok: {SyntaxError, _syntax_error_message},
+             ok: {TokenMissingError, _token_missing_message},
+             ok: {MismatchedDelimiterError, _mismatched_delimiter_message}
+           ] = js_results
+
+    assert js_results == run_beam(binary, calls)
   end
 
   # The functions run in elixir_config, and add handlers to erl_signal_server. On the BEAM the signals
