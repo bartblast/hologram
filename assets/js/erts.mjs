@@ -172,6 +172,10 @@ export default class ERTS {
     owner.groupLeader = pid;
   }
 
+  // The last value :erlang.now/0 gave, in microseconds. Never reset, since its values are unique for the
+  // whole page load.
+  static lastNowMicroseconds = 0n;
+
   // Ties what term_to_binary/2 writes with the local option to this page load, see
   // :erlang._local_term_hash/1.
   static localTermHashSeed = Utils.randomUint32();

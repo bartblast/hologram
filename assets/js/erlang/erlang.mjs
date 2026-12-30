@@ -8552,6 +8552,31 @@ const Erlang = {
   // End not/1
   // Deps: []
 
+  // Start now/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "now/0": () => {
+    // The OS system time is never negative here, so BigInt division
+    // (truncating) equals floor division.
+    const systemMicroseconds =
+      Type.integerToBigInt(Erlang_Os["system_time/0"]()) / 1000n;
+
+    // Each value must be above the one before, also when the clock stands still or goes back.
+    const microseconds =
+      systemMicroseconds > ERTS.lastNowMicroseconds
+        ? systemMicroseconds
+        : ERTS.lastNowMicroseconds + 1n;
+
+    ERTS.lastNowMicroseconds = microseconds;
+
+    return Type.tuple([
+      Type.integer(microseconds / 1_000_000_000_000n),
+      Type.integer((microseconds / 1_000_000n) % 1_000_000n),
+      Type.integer(microseconds % 1_000_000n),
+    ]);
+  },
+  // End now/0
+  // Deps: [:os.system_time/0]
+
   // OTP's Erlang code waits for the new port with a receive. The client can't open a port, so there's
   // never one to wait for.
   // Start open_port/2

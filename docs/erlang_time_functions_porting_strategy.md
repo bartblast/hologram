@@ -48,6 +48,7 @@ Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 | `:erlang.system_time/0` | Delegate to `:os.system_time/0` (see Background) |
 | `:erlang.universaltime/0` | `posixtime_to_universaltime(os.system_time() div 1_000_000_000)` |
 | `:erlang.timestamp/0` | `{us div 10^12, (us div 10^6) rem 10^6, us rem 10^6}` where `us = os.system_time() div 1000` |
+| `:erlang.now/0` | Split like in `timestamp()`, with `us` = the last value + 1 when `os.system_time() div 1000` isn't above the last value, which `ERTS.lastNowMicroseconds` keeps for the whole page load |
 | `:erlang.localtime/0` | `universaltime_to_localtime(universaltime())` |
 | `:erlang.date/0` | The date element of `localtime()` |
 | `:erlang.time/0` | The time element of `localtime()` |
@@ -95,6 +96,7 @@ Layer 3 (Derived):
     :erlang.posixtime_to_universaltime/1
 
     :os.system_time/0  ──────►  :erlang.timestamp/0
+    :os.system_time/0  ──────►  :erlang.now/0
 
     :erlang.universaltime/0
             +                          ──►  :erlang.localtime/0
@@ -124,11 +126,12 @@ If you're implementing multiple functions, this order respects dependencies:
 8. `:erlang.posixtime_to_universaltime/1`
 9. `:erlang.universaltime/0`
 10. `:erlang.timestamp/0`
-11. `:erlang.universaltime_to_localtime/1`
-12. `:erlang.localtime/0`
-13. `:erlang.date/0`
-14. `:erlang.time/0`
-15. `:erlang.localtime_to_universaltime/2`
+11. `:erlang.now/0`
+12. `:erlang.universaltime_to_localtime/1`
+13. `:erlang.localtime/0`
+14. `:erlang.date/0`
+15. `:erlang.time/0`
+16. `:erlang.localtime_to_universaltime/2`
 
 `:erlang.convert_time_unit/3` and `:erlang.localtime_to_universaltime/1` aren't on the list, since they are compiled from their Erlang source.
 

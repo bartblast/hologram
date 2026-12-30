@@ -33448,6 +33448,116 @@ describe("Erlang", () => {
     });
   });
 
+  describe("now/0", () => {
+    const now = Erlang["now/0"];
+
+    const toMicroseconds = (tuple) => {
+      const [megaSecs, secs, microSecs] = Type.tupleToArray(tuple).map(
+        Type.integerToBigInt,
+      );
+
+      return (megaSecs * 1_000_000n + secs) * 1_000_000n + microSecs;
+    };
+
+    it("returns a 3-tuple of non-negative integers", () => {
+      const result = now();
+
+      assert.isTrue(Type.isTuple(result));
+      assert.equal(Type.tupleSize(result), 3);
+
+      const elements = Type.tupleToArray(result);
+
+      for (const element of elements) {
+        assert.isTrue(Type.isInteger(element));
+        assert.isTrue(Type.integerToBigInt(element) >= 0n);
+      }
+
+      assert.isTrue(Type.integerToBigInt(elements[1]) <= 999_999n);
+      assert.isTrue(Type.integerToBigInt(elements[2]) <= 999_999n);
+    });
+
+    it("is close to the system time", () => {
+      const systemTime = Erlang_Os["system_time/1"];
+      const second = Type.atom("second");
+
+      const before = Type.integerToBigInt(systemTime(second));
+      const seconds = toMicroseconds(now()) / 1_000_000n;
+      const after = Type.integerToBigInt(systemTime(second));
+
+      // The value can be a bit ahead of the system time after many calls in a row.
+      assert.isTrue(seconds >= before - 1n && seconds <= after + 1n);
+    });
+
+    it("returns a value above the previous one each time it is called", () => {
+      let previous = toMicroseconds(now());
+
+      for (let i = 0; i < 1_000; ++i) {
+        const current = toMicroseconds(now());
+
+        assert.isTrue(current > previous);
+        previous = current;
+      }
+    });
+
+    describe("client-only behaviour", () => {
+      const lastMicroseconds = 1_712_345_678_999_999n;
+
+      let originalLastNowMicroseconds, originalSystemTime;
+
+      const setSystemTime = (nanoseconds) => {
+        Erlang_Os["system_time/0"] = () => Type.integer(nanoseconds);
+      };
+
+      beforeEach(() => {
+        originalLastNowMicroseconds = ERTS.lastNowMicroseconds;
+        originalSystemTime = Erlang_Os["system_time/0"];
+
+        ERTS.lastNowMicroseconds = lastMicroseconds;
+      });
+
+      afterEach(() => {
+        ERTS.lastNowMicroseconds = originalLastNowMicroseconds;
+        Erlang_Os["system_time/0"] = originalSystemTime;
+      });
+
+      it("returns the system time when it's above the last value", () => {
+        setSystemTime(1_712_345_679_901_234_567n);
+
+        assertBoxedStrictEqual(
+          now(),
+          Type.tuple([
+            Type.integer(1712),
+            Type.integer(345679),
+            Type.integer(901234),
+          ]),
+        );
+      });
+
+      it("returns the last value + 1 when the clock stands still", () => {
+        setSystemTime(lastMicroseconds * 1_000n);
+
+        // The microseconds carry over to the seconds.
+        assertBoxedStrictEqual(
+          now(),
+          Type.tuple([
+            Type.integer(1712),
+            Type.integer(345679),
+            Type.integer(0),
+          ]),
+        );
+
+        assert.equal(toMicroseconds(now()), lastMicroseconds + 2n);
+      });
+
+      it("returns the last value + 1 when the clock goes back", () => {
+        setSystemTime((lastMicroseconds - 5_000_000n) * 1_000n);
+
+        assert.equal(toMicroseconds(now()), lastMicroseconds + 1n);
+        assert.equal(toMicroseconds(now()), lastMicroseconds + 2n);
+      });
+    });
+  });
+
   describe("open_port/2", () => {
     const open_port = Erlang["open_port/2"];
 
