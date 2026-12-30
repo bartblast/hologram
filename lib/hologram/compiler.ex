@@ -938,7 +938,7 @@ defmodule Hologram.Compiler do
   @spec build_data_model_js(String.t()) :: String.t()
   def build_data_model_js(sync_constants_js) do
     # The function is in parentheses for the same reason as a script's define function (see
-    # render_script_announcement/1).
+    # render_script_announcement/1). A web worker has no document to dispatch the event on.
     """
     "use strict";
 
@@ -950,7 +950,7 @@ defmodule Hologram.Compiler do
       #{sync_constants_js}
     });
 
-    document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
+    globalThis.document?.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
     """
   end
 
@@ -8652,7 +8652,8 @@ defmodule Hologram.Compiler do
   # The part of a page or chunk script that leaves the script's definitions for the runtime to
   # define, with the script's digest, and announces the script (see assets/js/script_registry.mjs).
   # The digest is read from the file name of the script element running the script: both kinds of
-  # file end in a dash, the digest and `.js`.
+  # file end in a dash, the digest and `.js`. A web worker has no document, so there the digest is
+  # undefined and nothing is dispatched: the code that loads the scripts knows which ones ran.
   #
   # The define function is in parentheses, which esbuild keeps, because V8 compiles a parenthesized
   # function while it loads the script. Without them V8 goes through the code twice: it only checks
@@ -8662,13 +8663,13 @@ defmodule Hologram.Compiler do
     globalThis.Hologram.pendingScripts ??= [];
 
     globalThis.Hologram.pendingScripts.push({
-      digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\\.js$/)[1],
+      digest: globalThis.document && new URL(document.currentScript.src).pathname.match(/-([^-]+)\\.js$/)[1],
       define: ((deps) => {
         #{render_script_deps(4)}#{defs}
       }),
     });
 
-    document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));\
+    globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));\
     """
   end
 

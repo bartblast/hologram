@@ -2,8 +2,8 @@ defmodule Hologram.Conformance.Elixir.MapTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [
-    {"evaluate code, which the client can't do yet (#2330), and the code defines a module, " <>
-       "which it can't do yet either (#2318)",
+    {"evaluate code that defines a module, which the client can't do yet (#2318), and which waits for " <>
+       "a message first, and a case can't do that until it runs in its own process (#2996)",
      [
        :"test defstruct allows keys to be enforced",
        :"test defstruct can only be used once in a module",

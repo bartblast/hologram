@@ -23,9 +23,11 @@ These are the **only** functions that should read the JavaScript clocks:
 | Function | JS API | Notes |
 |----------|--------|-------|
 | `:os.system_time/0` | `Date.now()` | Convert to nanoseconds |
-| `:erlang.monotonic_time/0` | `performance.now()` | Convert to nanoseconds |
+| `:erlang.monotonic_time/0` | `performance.now()` | Add `ERTS.clockOffset`, convert to nanoseconds |
 
-All other functions should delegate to these rather than calling JS APIs directly. The exceptions are the time zone conversions in `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2`, which use `Date` for its local time support, but never read the clock, and the timer functions like `:erlang.send_after/3`, which read `performance.now()` because the scheduler keeps its deadlines on that clock.
+`performance.now()` counts from the start of its own page or worker, so in a worker it's behind the page's. `ERTS.clockOffset` is the difference in milliseconds, which makes both give the same monotonic time. In a page it's 0.
+
+All other functions should delegate to these rather than calling JS APIs directly. The exceptions are the time zone conversions in `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2`, which use `Date` for its local time support, but never read the clock, and the timer functions like `:erlang.send_after/3`, which read `performance.now()` because the scheduler keeps its deadlines on that clock. An absolute time given to a timer function is Erlang monotonic time, so `ERTS.clockOffset` is subtracted from it to get the deadline.
 
 ### Layer 2: Utility
 
@@ -74,7 +76,7 @@ Most `/1` variants delegate to their `/0` counterpart + `:erlang._convert_native
 ```
 Layer 1 (Base functions):
     Date.now()  ─────────────►  :os.system_time/0
-    performance.now()  ──────►  :erlang.monotonic_time/0
+    performance.now() + ERTS.clockOffset  ──►  :erlang.monotonic_time/0
 
 Layer 2 (Utility):
     :erlang.convert_time_unit/3  (compiled, not ported, pure math)
@@ -139,7 +141,7 @@ If you're implementing multiple functions, this order respects dependencies:
 
 ## Why This Strategy?
 
-1. **Single abstraction point**: Only the two base functions read the JS clocks, so any future change to how the clocks are read only requires updating these two functions. The time zone conversions `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2` use `Date` too, but without reading the clock. The timers, in the ports and in the scheduler, read `performance.now()` themselves, so a change to the monotonic clock has to cover them too.
+1. **Single abstraction point**: Only the two base functions read the JS clocks, so any future change to how the clocks are read only requires updating these two functions. The time zone conversions `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2` use `Date` too, but without reading the clock. The timers, in the ports and in the scheduler, read `performance.now()` themselves, so a change to the monotonic clock has to cover them too, like `ERTS.clockOffset` does for absolute times.
 2. **Mirrors Erlang's design**: Base functions provide raw values, derived functions build on top.
 3. **Consistency**: All `/1` variants work the same way (delegate to `/0` + convert).
 4. **Testability**: Derived functions can be tested by verifying they correctly delegate to the base functions.

@@ -10414,6 +10414,18 @@ A few helpers in these modules work in the browser, because they only return a f
 
 `DB.sql` is stricter. A page whose browser code reaches it fails the build. See Reading Data.
 
+#### Evaluating Code
+
+Your browser code can run Elixir code that arrives as a string, like code the user types. `Code.eval_string/3`, `Code.eval_quoted/3` and `Code.eval_quoted_with_env/4` work in the browser, with or without their optional arguments. `Code.eval_string("n * 2", n: 5)` returns `{10, [n: 5]}`, as on the server.
+
+The evaluated code can use `Kernel`'s macros, like `if`, `|>` and `dbg`. It can't define modules yet, so `defmodule` raises an error.
+
+It can call only the functions the browser has loaded. Any other function raises an `UndefinedFunctionError`, even when the server has it. To let evaluated code call a function, call or capture it in the page's client code, like `&String.jaro_distance/2`. Macros of other modules, like the ones `require Logger` brings in, usually aren't there either.
+
+Syntax and compile errors raise the same exceptions as on the server, and the text the compiler prints goes to the browser console.
+
+The code that evaluates Elixir is large. A small page that calls one of these functions loads about 920 KB more, gzipped, with client stacktraces off, as they are by default in production. Other pages don't load it, so call these functions only on the pages that need them, not in a shared layout.
+
 #### Existing Atoms
 
 These functions accept only the name of an atom that already exists, and raise an `ArgumentError` for any other name:
