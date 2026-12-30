@@ -66,7 +66,7 @@ describe("WorkerPool", () => {
       ],
     ],
     [WorkerRuntime, ["dataLayer", "hasFailed", "startedCalls"]],
-    [globalThis, ["Worker", "importScripts", "postMessage"]],
+    [globalThis, ["Worker", "importScripts", "navigator", "postMessage"]],
     [globalThis.Hologram, ["assetManifest", "pendingScripts", "sync"]],
   ];
 
@@ -597,6 +597,34 @@ describe("WorkerPool", () => {
     });
   });
 
+  describe("maxSize", () => {
+    const setNavigator = (value) =>
+      Object.defineProperty(globalThis, "navigator", {
+        configurable: true,
+        value: value,
+      });
+
+    // The query makes a new copy of the module, which works out its size again.
+
+    it("is the number of the logical processors", async () => {
+      setNavigator({hardwareConcurrency: 7});
+
+      const module =
+        await import("../../../assets/js/erts/worker_pool.mjs?with-concurrency");
+
+      assert.equal(module.default.maxSize, 7);
+    });
+
+    it("is 1 when the browser doesn't give the number", async () => {
+      setNavigator({});
+
+      const module =
+        await import("../../../assets/js/erts/worker_pool.mjs?without-concurrency");
+
+      assert.equal(module.default.maxSize, 1);
+    });
+  });
+
   describe("releaseScripts()", () => {
     it("tells every worker, and a later one doesn't load the scripts", () => {
       const workers = startWorkers(2);
@@ -624,6 +652,9 @@ describe("WorkerPool", () => {
       WorkerPool.addScript(scriptB);
       ERTS.keptTimeOffset = null;
 
+      sinon.stub(Date, "now").returns(50_000);
+      sinon.stub(performance, "now").returns(200);
+
       assert.equal(WorkerPool.startWorker(), 0);
 
       const [worker] = created;
@@ -636,10 +667,10 @@ describe("WorkerPool", () => {
           type: "start",
           assetManifest: assetManifest,
           clientCreation: NodeTable.clientCreation,
+          clockOrigin: 49_800,
           localTermHashSeed: ERTS.localTermHashSeed,
           scripts: [scriptA, scriptB],
           timeOffset: ERTS.keptTimeOffset,
-          timeOrigin: performance.timeOrigin,
         },
       ]);
     });
@@ -650,6 +681,38 @@ describe("WorkerPool", () => {
 
       assert.notEqual(ERTS.keptTimeOffset, 0n);
       assert.equal(created[0].posted[0].timeOffset, ERTS.keptTimeOffset);
+    });
+
+    it("keeps the monotonic time of a worker in step when the OS clock moved after the page loaded", () => {
+      const now = sinon.stub(performance, "now");
+      const timeOrigin = sinon.stub(performance, "timeOrigin");
+
+      // The page loaded 5 s ago, and the OS clock was moved an hour ahead since then.
+      const pageLoadedAt = 1_000_000;
+      const wallNow = pageLoadedAt + 5_000 + 3_600_000;
+
+      sinon.stub(Date, "now").returns(wallNow);
+      now.returns(5_000);
+      timeOrigin.value(pageLoadedAt);
+
+      WorkerPool.startWorker();
+
+      // The worker started 20 ms ago, after the OS clock was moved.
+      now.returns(20);
+      timeOrigin.value(wallNow - 20);
+
+      sinon.stub(PortedFunctions, "define");
+      globalThis.Hologram.sync = null;
+      globalThis.postMessage = sinon.spy();
+      WorkerRuntime.hasFailed = false;
+
+      WorkerRuntime.handleMessage({data: created[0].posted[0]});
+
+      sinon.assert.calledOnceWithExactly(globalThis.postMessage, {
+        type: "ready",
+      });
+
+      assert.equal(performance.now() + ERTS.clockOffset, 5_000);
     });
 
     it("sends the asset paths that a live reload of the CSS replaced", () => {

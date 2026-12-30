@@ -85,10 +85,10 @@ describe("WorkerRuntime", () => {
       type: "start",
       assetManifest: assetManifest,
       clientCreation: 123,
+      clockOrigin: Date.now() - performance.now() - 1_000,
       localTermHashSeed: 456,
       scripts: [],
       timeOffset: 789n,
-      timeOrigin: performance.timeOrigin - 1_000,
       ...fields,
     });
 
@@ -177,10 +177,10 @@ describe("WorkerRuntime", () => {
           type: "start",
           assetManifest: assetManifest,
           clientCreation: 123,
+          clockOrigin: Date.now() - performance.now(),
           localTermHashSeed: 456,
           scripts: [scriptA],
           timeOffset: 789n,
-          timeOrigin: performance.timeOrigin,
         },
       });
 
@@ -225,13 +225,15 @@ describe("WorkerRuntime", () => {
         announce(() => seen.push(values()));
       };
 
-      const timeOrigin = performance.timeOrigin - 1_000;
-      start({scripts: [scriptA], timeOrigin: timeOrigin});
+      sinon.stub(Date, "now").returns(50_000);
+      sinon.stub(performance, "now").returns(200);
+
+      start({clockOrigin: 40_000, scripts: [scriptA]});
 
       const expected = {
         assetManifest: assetManifest,
         clientCreation: 123,
-        clockOffset: performance.timeOrigin - timeOrigin,
+        clockOffset: 9_800,
         keptTimeOffset: 789n,
         localTermHashSeed: 456,
       };

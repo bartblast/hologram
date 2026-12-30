@@ -229,15 +229,21 @@ export default class WorkerRuntime {
   static #prepare({
     assetManifest,
     clientCreation,
+    clockOrigin,
     localTermHashSeed,
     timeOffset,
-    timeOrigin,
   }) {
     // First, since the functions defined below can make identifiers and read the clock.
     NodeTable.clientCreation = clientCreation;
     ERTS.localTermHashSeed = localTermHashSeed;
     ERTS.keptTimeOffset = timeOffset;
-    ERTS.clockOffset = performance.timeOrigin - timeOrigin;
+
+    // The page works out its clockOrigin the same way when it posts the message. The difference between
+    // the two performance.timeOrigin values would be wrong for a worker started after a sleep or a
+    // change of the OS clock: browsers set timeOrigin from the OS clock once, when the page or worker
+    // starts.
+    ERTS.clockOffset = Date.now() - performance.now() - clockOrigin;
+
     globalThis.Hologram.assetManifest = assetManifest;
 
     // Before the data layer's functions, which include the struct functions of the model's entity types.

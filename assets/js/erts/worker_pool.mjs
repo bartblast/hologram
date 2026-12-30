@@ -169,10 +169,11 @@ export default class WorkerPool {
       assetManifest:
         AssetPathRegistry.manifest ?? globalThis.Hologram.assetManifest,
       clientCreation: NodeTable.clientCreation,
+      // Not performance.timeOrigin, see WorkerRuntime.
+      clockOrigin: Date.now() - performance.now(),
       localTermHashSeed: ERTS.localTermHashSeed,
       scripts: $.scripts,
       timeOffset: ERTS.keptTimeOffset,
-      timeOrigin: performance.timeOrigin,
     });
 
     return id;
