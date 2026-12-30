@@ -9796,6 +9796,9 @@ const Erlang = {
         case "context_reductions":
           return Type.integer(4000);
 
+        case "debug_compiled":
+          return Type.boolean(false);
+
         // Byte order of JS typed arrays on all supported platforms
         case "endian":
           return Type.atom("little");

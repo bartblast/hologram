@@ -4,11 +4,13 @@
 -export([all/0, init_per_testcase/2, end_per_testcase/2]).
 -export([has_own_process/1, waits_for_message/1, waits_with_timeout/1, raises/1, gets_exit_signal/1,
          waits_forever/1, passes_after_wait/1, leaves_process_and_message/1,
-         finds_no_process_or_message/1]).
+         finds_no_process_or_message/1, gets_process_status/1, sets_schedulers_online/1,
+         gets_no_allocator_info/1, gets_time_zone/1]).
 
 all() ->
     [has_own_process, waits_for_message, waits_with_timeout, raises, gets_exit_signal, waits_forever,
-     passes_after_wait, not_exported, leaves_process_and_message, finds_no_process_or_message].
+     passes_after_wait, not_exported, leaves_process_and_message, finds_no_process_or_message,
+     gets_process_status, sets_schedulers_online, gets_no_allocator_info, gets_time_zone].
 
 init_per_testcase(Case, Config) ->
     undefined = put(case_name, Case),
@@ -61,6 +63,34 @@ finds_no_process_or_message(Config) ->
     false = is_process_alive(persistent_term:get({?MODULE, pid})),
     {messages, []} = process_info(proplists:get_value(init_pid, Config), messages),
     none = receive Message -> Message after 0 -> none end.
+
+gets_process_status(_Config) ->
+    {Pid, Ref} = spawn_monitor(fun() -> receive stop -> ok end end),
+    runnable = erts_debug:get_internal_state({process_status, Pid}),
+    receive after 1 -> ok end,
+    waiting = erts_debug:get_internal_state({process_status, Pid}),
+    running = erts_debug:get_internal_state({process_status, self()}),
+    Pid ! stop,
+    receive {'DOWN', Ref, process, Pid, normal} -> ok end,
+    undefined = erts_debug:get_internal_state({process_status, Pid}).
+
+sets_schedulers_online(_Config) ->
+    1 = erlang:system_flag(schedulers_online, 1),
+    {'EXIT', {badarg, _}} = catch erlang:system_flag(schedulers_online, 2),
+    ok.
+
+gets_no_allocator_info(_Config) ->
+    2 = erts_internal:no_aux_work_threads(),
+    Ref = make_ref(),
+    true = erlang:system_info({memory_internal, Ref, [fix_alloc]}),
+    [{fix_alloc, false}] = receive {Ref, _, Info} -> Info end,
+    {'EXIT', {badarg, _}} = catch erlang:system_info({memory_internal, Ref, [other_alloc]}),
+    1 = erlang:system_info(schedulers).
+
+gets_time_zone(_Config) ->
+    "CET\n" = os:cmd("date '+%Z'"),
+    {'EXIT', {badarg, _}} = catch os:cmd("date"),
+    ok.
 
 receive_message() ->
     receive Message -> Message end.

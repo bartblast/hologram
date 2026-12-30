@@ -23052,6 +23052,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:build_type) == :opt
     end
 
+    test "returns that the build isn't a debug one" do
+      assert :erlang.system_info(:debug_compiled) == false
+    end
+
     test "returns the context reductions" do
       assert :erlang.system_info(:context_reductions) == 4000
     end

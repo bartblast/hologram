@@ -41432,6 +41432,12 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.integer(4000));
     });
 
+    it("returns that the build isn't a debug one", () => {
+      const result = system_info(Type.atom("debug_compiled"));
+
+      assert.deepStrictEqual(result, Type.boolean(false));
+    });
+
     it("returns the endian", () => {
       const result = system_info(Type.atom("endian"));
 

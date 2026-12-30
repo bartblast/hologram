@@ -647,7 +647,11 @@ defmodule Hologram.Test.StdlibRunnerTest do
                passes_after_wait: :passed,
                not_exported: {:failed, ":own_process_SUITE.not_exported/1 isn't on the client"},
                leaves_process_and_message: :passed,
-               finds_no_process_or_message: :passed
+               finds_no_process_or_message: :passed,
+               gets_process_status: :passed,
+               sets_schedulers_online: :passed,
+               gets_no_allocator_info: :passed,
+               gets_time_zone: :passed
              ]
     end
 

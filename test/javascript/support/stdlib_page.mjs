@@ -3,9 +3,10 @@
 // Runs the cases of a compiled OTP or Elixir test suite on the page Hologram.Test.StdlibPage
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
 //
-// The page runs the code that ships, except for a few functions (see defineApplicationControl(),
-// defineInternalState(), defineProtocolImpls(), defineRuntimeStatistics(), defineTimetrapScaleFactor(),
-// defineTraceSessions() and the replacements in start()).
+// The page runs the code that ships, except for a few functions (see defineAllocatorInfo(),
+// defineApplicationControl(), defineInternalState(), defineProtocolImpls(), defineRuntimeStatistics(),
+// defineSchedulersOnline(), defineTimeZoneCommand(), defineTimetrapScaleFactor(), defineTraceSessions()
+// and the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -42,6 +43,9 @@ export const deps = {
 const AVAILABLE_INTERNAL_STATE = Type.atom("available_internal_state");
 const REDUCTIONS_LEFT = Type.atom("reds_left");
 const REGEX_YIELD_COVERAGE = Type.atom("re_yield_coverage");
+
+// The time zone Hologram.Test.StdlibRunner sets in the browser.
+const TIME_ZONE = "Europe/Warsaw";
 
 // The scopes and the cases of a suite share the page and its root process, while on the BEAM each
 // callback of a scope, and each case with its callbacks, runs in a new process. This clears what that
@@ -84,6 +88,38 @@ function isConfig(value, callbackName) {
   );
 }
 
+// Replaces the two functions timer_bif_SUITE reads the memory of the BEAM's timers with, which only OTP's
+// tests use, so they aren't ported. They answer as a BEAM that runs without its fix_alloc allocator,
+// which the client doesn't have either, so the cases skip only their checks of the memory. On the BEAM
+// each thread but one of those the first function counts sends the caller its part of the answer, so with
+// 2 there is one message. Any other item goes to the function that ships.
+function defineAllocatorInfo() {
+  const allocators = Type.list([Type.atom("fix_alloc")]);
+
+  replaceFunction("erts_internal", "no_aux_work_threads", 0, () =>
+    Type.integer(2),
+  );
+
+  replaceSomeCalls("erlang", "system_info", 1, (item) => {
+    if (
+      !Type.isRecordTuple(item, "memory_internal", 3) ||
+      !Interpreter.isStrictlyEqual(Type.tupleGet(item, 2), allocators)
+    ) {
+      return null;
+    }
+
+    const answer = Type.tuple([
+      Type.tupleGet(item, 1),
+      Type.integer(0),
+      Type.list([Type.tuple([Type.atom("fix_alloc"), Type.boolean(false)])]),
+    ]);
+
+    Scheduler.send(Scheduler.current().pid, answer);
+
+    return Type.boolean(true);
+  });
+}
+
 // Replaces application:start/1 and application:stop/1 with ones that answer as the BEAM does for an app
 // it can't find and for one that isn't started. The compiled ones call the application controller, which
 // the client doesn't have, so a suite that starts sasl or os_mon in init_per_suite would exit there and
@@ -114,7 +150,8 @@ function defineApplicationControl() {
 // nothing, and the switch always reads as on. The reductions left always read as 4000, a full slice on
 // the BEAM, since the client never pauses in the middle of a function to use them up. The count of the
 // places where a regex yields always reads as undefined, as on a regular build of the BEAM, since only a
-// debug build keeps it. Any other state raises, since the client has no answer.
+// debug build keeps it. The status of a process is the one the scheduler has, or undefined once the
+// process has ended. Any other state raises, since the client has no answer.
 function defineInternalState() {
   replaceFunction("erts_debug", "get_internal_state", 1, (item) => {
     if (Interpreter.isStrictlyEqual(item, REDUCTIONS_LEFT)) {
@@ -123,6 +160,13 @@ function defineInternalState() {
 
     if (Interpreter.isStrictlyEqual(item, REGEX_YIELD_COVERAGE)) {
       return Type.atom("undefined");
+    }
+
+    if (Type.isRecordTuple(item, "process_status", 2)) {
+      const pid = Type.tupleGet(item, 1);
+      const process = Type.isPid(pid) ? Scheduler.lookup(pid) : null;
+
+      return Type.atom(process === null ? "undefined" : process.status);
     }
 
     if (!Interpreter.isStrictlyEqual(item, AVAILABLE_INTERNAL_STATE)) {
@@ -195,6 +239,43 @@ function defineRuntimeStatistics() {
   });
 }
 
+// Replaces erlang:system_flag/2, which the client doesn't have, with one that answers only for
+// schedulers_online, as a BEAM with one scheduler does: the count can only be set to the 1 it already
+// is. timer_bif_SUITE sets it around the timers it tests. To be removed if the function is ported.
+function defineSchedulersOnline() {
+  const count = Type.integer(1);
+
+  replaceFunction("erlang", "system_flag", 2, (flag, value) => {
+    if (!Interpreter.isStrictlyEqual(flag, Type.atom("schedulers_online"))) {
+      Interpreter.raiseNotYetPortedError("erlang", "system_flag", 2);
+    }
+
+    if (!Interpreter.isStrictlyEqual(value, count)) {
+      Interpreter.raiseBifError("badarg", "erlang", "system_flag", [
+        flag,
+        value,
+      ]);
+    }
+
+    return count;
+  });
+}
+
+// Answers the OS command the suites ask for the time zone's name with, since the browser can't run one,
+// and they check the local time only in a zone they know. The answer holds only for the zone the runner
+// sets, so in any other one the command fails, like every other command. The name is the one the zone has
+// in winter, and the suites take it in summer too.
+function defineTimeZoneCommand() {
+  const zoneCommand = Type.charlist("date '+%Z'");
+
+  replaceSomeCalls("os", "cmd", 1, (command) =>
+    Interpreter.isStrictlyEqual(command, zoneCommand) &&
+    Intl.DateTimeFormat().resolvedOptions().timeZone === TIME_ZONE
+      ? Type.charlist("CET\n")
+      : null,
+  );
+}
+
 // Replaces test_server:timetrap_scale_factor/0 with one that answers as on a regular build of the BEAM.
 // The compiled one asks the VM whether it's a debug build or runs under a tool that slows it down, which
 // the client can't answer. The cases use the factor only to scale their work or their time limits.
@@ -218,6 +299,24 @@ function addEntry(fun, arity) {
 // Puts the function in place of the compiled one, which can be a pausable one.
 function replaceFunction(module, name, arity, fun) {
   addEntry(Interpreter.defineErlangFunction(module, name, arity, fun), arity);
+}
+
+// Answers some calls of the function in place of the one on the page, which still gets the calls answer
+// returns null for. A page that doesn't have the function doesn't call it.
+function replaceSomeCalls(module, name, arity, answer) {
+  const proxy = moduleProxy(module);
+  const key = `${name}/${arity}`;
+
+  // Asked first, since the proxy gives a function that raises for one it doesn't have.
+  if (!(key in proxy)) {
+    return;
+  }
+
+  const original = proxy[key];
+  const replacement = (...args) => answer(...args) ?? original(...args);
+
+  addEntry(replacement, arity);
+  proxy[key] = replacement;
 }
 
 // Replaces three functions of trace_sessions, a helper module of the suites that trace, with ones that do
@@ -608,10 +707,13 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   );
 
   // These come last, so that they replace the compiled functions.
+  defineAllocatorInfo();
   defineApplicationControl();
   defineInternalState();
   defineProtocolImpls();
   defineRuntimeStatistics();
+  defineSchedulersOnline();
+  defineTimeZoneCommand();
   defineTimetrapScaleFactor();
   defineTraceSessions();
 }
