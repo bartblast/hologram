@@ -19,9 +19,9 @@ export default class SubscriptionReceiptRegistry {
 
   // What is known of each claim besides its receipts:
   // - claimedKeys: the keys it held when it was taken, which the page request's adds and drops were
-  //   worked out from (see `mergeReply/2`)
+  //   worked out from (see `mergeReply/3`)
   // - droppedKeys: the keys the live connection dropped since, whose receipts in the page's answer
-  //   can be dead (see `mount/3`)
+  //   can be dead (see `mount/3`), and which it can renew (see `refreshStreamed/1`)
   // - grantedKeys: the keys the live connection granted since, which the page's switch leaves bound
   //   on the server (see `mount/3`)
   // - lastGrant: the last grant the tab had heard of when it was taken (see `lastGrant/0`)
@@ -207,15 +207,25 @@ export default class SubscriptionReceiptRegistry {
   // holds their keys. A claim lacking a key leaves it out: the connection renews what it was
   // presented or bound, which can be a receipt a late reply of the left page added after the
   // request was sent.
+  //
+  // A claim that held the key when it was taken, and lost it to a drop of the connection, takes the
+  // receipt too: the connection renews a key it dropped once the tab subscribed again, and the page's
+  // answer adds no receipt for a key the claim held. When the page doesn't have the subscription, its
+  // answer drops the key. The key still counts as dropped, since a receipt in the page's answer can
+  // be dead all the same.
   static refreshStreamed(refreshed) {
     $.merge(refreshed, Type.list());
 
     for (const claim of $.claims) {
-      for (const triple of refreshed.data) {
-        const [channel, cid] = triple.data;
-        const encodedKey = Type.encodeMapKey(Type.tuple([channel, cid]));
+      const {claimedKeys, droppedKeys} = $.#claimStates.get(claim);
 
-        if (claim.has(encodedKey)) {
+      for (const triple of refreshed.data) {
+        const encodedKey = $.#encodeKey(triple);
+
+        const isDroppedSinceClaimed =
+          claimedKeys.has(encodedKey) && droppedKeys.has(encodedKey);
+
+        if (claim.has(encodedKey) || isDroppedSinceClaimed) {
           claim.set(encodedKey, triple);
         }
       }
