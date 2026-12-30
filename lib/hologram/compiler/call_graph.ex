@@ -860,8 +860,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
     {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
-    {{:lists, :flatten, 1}, {:lists, :_do_flatten, 2}},
-    {{:lists, :flatten, 2}, {:lists, :_do_flatten, 2}},
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysearch, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysort, 2}, {:erlang, :element, 2}},
