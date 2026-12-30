@@ -37,14 +37,15 @@ defmodule Hologram.Migration do
   matches them or is gone. Comments, docs, specs and types may change, and so may the layout,
   as `mix format` changes it.
 
-  Ops are declarations, recorded where they are written: aliases in an op resolve at that
-  line, and an op inside an `if`, a comprehension or other module-body code is recorded
-  regardless of it, and cannot read the module body's variables - a field is named by its atom,
-  like `delete_attribute :status`, and a bare name where an op takes one is refused. Op arguments
-  may call the module's own functions and guards, though not its other macros, and may read its
-  attributes, an attribute read giving the value it holds at the op's line. In `backfill:`
-  such a call or read is pinned, like `^my_fun()` or `^@x`, since a bare name there is a
-  field of the row.
+  Ops are declarations, recorded where they are written: aliases in an op resolve at that line,
+  and an op cannot read the module body's variables - a field is named by its atom, like
+  `delete_attribute :status`, and a bare name where an op takes one is refused. Ops go at the
+  top level of the module body or in an entity type block, and one inside an `if`, a `case`, a
+  comprehension or other control flow is refused, since it would run whatever that says. Op
+  arguments may call the module's own functions and guards, though not its other macros, and may
+  read its attributes, an attribute read giving the value it holds at the op's line. In
+  `backfill:` such a call or read is pinned, like `^my_fun()` or `^@x`, since a bare name there
+  is a field of the row.
 
   A migration's functions and ops may call only its own functions and the standard
   library's functions that compute on the values they are given - most of Kernel, String,
@@ -416,6 +417,12 @@ defmodule Hologram.Migration do
 
   @op_run_calls_attribute :__hologram_migration_op_run_calls__
 
+  # The alias each op leaves in the module body, with the op's line (see validate_no_control_flow!/1).
+  @scope_marks_attribute :__hologram_migration_scope_marks__
+
+  # The refusals of bare field names, held until the module body is done (see member_ops/3).
+  @bare_name_refusals_attribute :__hologram_migration_bare_name_refusals__
+
   # The module, name and arguments of each function an Elixir backfill fn runs as, so a backfill
   # can name no other function (see Value.validate_ops!/4). Hologram sets it once the module body
   # is done, and refuses a body that sets it or makes it accumulate.
@@ -485,6 +492,8 @@ defmodule Hologram.Migration do
     Module.register_attribute(__CALLER__.module, @fn_backfills_attribute, accumulate: true)
     Module.register_attribute(__CALLER__.module, @op_imports_attribute, accumulate: true)
     Module.register_attribute(__CALLER__.module, @op_run_calls_attribute, accumulate: true)
+    Module.register_attribute(__CALLER__.module, @scope_marks_attribute, accumulate: true)
+    Module.register_attribute(__CALLER__.module, @bare_name_refusals_attribute, accumulate: true)
     Definitions.register_guards(__CALLER__.module)
 
     quote do
@@ -548,6 +557,8 @@ defmodule Hologram.Migration do
 
   @doc false
   defmacro __before_compile__(env) do
+    validate_no_control_flow!(env)
+    validate_no_bare_field_names!(env)
     validate_snapshots_taken!(env)
     validate_op_imports!(env)
     validate_no_op_macros!(env)
@@ -636,17 +647,7 @@ defmodule Hologram.Migration do
         %{op: :create_entity_type, entity_type: unquote(entity_type), line: unquote(line)}
       end
 
-    member_ops =
-      block
-      |> block_statements()
-      |> Enum.map(
-        &(&1
-          |> refuse_bare_field_names!(__CALLER__)
-          |> refuse_old_clients_get!(__CALLER__)
-          |> member_op(entity_type, __CALLER__))
-      )
-
-    register([create_op | member_ops], __CALLER__)
+    register([create_op | member_ops(block, entity_type, __CALLER__)], __CALLER__)
   end
 
   @doc """
@@ -833,13 +834,7 @@ defmodule Hologram.Migration do
     validate_placement!(__CALLER__)
 
     block
-    |> block_statements()
-    |> Enum.map(
-      &(&1
-        |> refuse_bare_field_names!(__CALLER__)
-        |> refuse_old_clients_get!(__CALLER__)
-        |> member_op(entity_type, __CALLER__))
-    )
+    |> member_ops(entity_type, __CALLER__)
     |> register(__CALLER__)
   end
 
@@ -867,6 +862,42 @@ defmodule Hologram.Migration do
   defp block_statements({:__block__, _meta, statements}), do: statements
 
   defp block_statements(single_statement), do: [single_statement]
+
+  # An op can't read the module body's variables, so a bare name where it takes a field name is
+  # always the field's atom written without its colon - refused with the atom, rather than left to
+  # Elixir's undefined variable error. Located at the bare name. Returns the refusal of the first
+  # one, or nil when there's none.
+  defp bare_name_refusal({op, _meta, args}, caller) when is_list(args) do
+    names =
+      cond do
+        op in @field_list_ops and match?([fields | _opts] when is_list(fields), args) ->
+          hd(args)
+
+        Map.has_key?(@field_name_positions, op) ->
+          @field_name_positions
+          |> Map.fetch!(op)
+          |> Enum.flat_map(&Enum.slice(args, &1, 1))
+
+        true ->
+          []
+      end
+
+    Enum.find_value(names, fn
+      {name, meta, context} when is_atom(name) and is_atom(context) ->
+        if not special_form_name?(name) do
+          [
+            message: "#{op} names a field with an atom, got: #{name} - write #{inspect(name)}",
+            file: caller.file,
+            line: statement_line(meta, caller)
+          ]
+        end
+
+      _name ->
+        nil
+    end)
+  end
+
+  defp bare_name_refusal(_statement, _caller), do: nil
 
   # The environment the build is for. Mix knows it during compilation; HOLOGRAM_ENV may name
   # a different one, so it is the fallback only, and an exported HOLOGRAM_ENV=dev cannot let
@@ -1467,42 +1498,6 @@ defmodule Hologram.Migration do
           "entity type blocks contain only member ops"
   end
 
-  # An op can't read the module body's variables, so a bare name where it takes a field name is
-  # always the field's atom written without its colon - refused with the atom, rather than left to
-  # Elixir's undefined variable error. Located at the bare name.
-  defp refuse_bare_field_names!({op, _meta, args} = statement, caller) when is_list(args) do
-    names =
-      cond do
-        op in @field_list_ops and match?([fields | _opts] when is_list(fields), args) ->
-          hd(args)
-
-        Map.has_key?(@field_name_positions, op) ->
-          @field_name_positions
-          |> Map.fetch!(op)
-          |> Enum.flat_map(&Enum.slice(args, &1, 1))
-
-        true ->
-          []
-      end
-
-    Enum.each(names, fn
-      {name, meta, context} when is_atom(name) and is_atom(context) ->
-        if not special_form_name?(name) do
-          raise Hologram.CompileError,
-            message: "#{op} names a field with an atom, got: #{name} - write #{inspect(name)}",
-            file: caller.file,
-            line: statement_line(meta, caller)
-        end
-
-      _name ->
-        :ok
-    end)
-
-    statement
-  end
-
-  defp refuse_bare_field_names!(statement, _caller), do: statement
-
   # The options an op doesn't lower reach the compiler as written, which would tell of an undefined
   # variable rather than of the option. Ones from a call are judged evaluated (see
   # Value.validate_ops!/4). A key's options are judged by its own op, which names what a key takes.
@@ -1529,8 +1524,45 @@ defmodule Hologram.Migration do
     String.starts_with?(name_string, "__") and String.ends_with?(name_string, "__")
   end
 
+  # A statement naming a field by a bare name is left out, and its refusal stored, to be raised once
+  # the module body is done: in a comprehension naming fields by its variable, the comprehension is
+  # what to fix, and whether the op is in one is known only then.
+  defp member_ops(block, entity_type, caller) do
+    block
+    |> block_statements()
+    |> Enum.flat_map(fn statement ->
+      if refusal = bare_name_refusal(statement, caller) do
+        Module.put_attribute(caller.module, @bare_name_refusals_attribute, refusal)
+
+        []
+      else
+        [
+          statement
+          |> refuse_old_clients_get!(caller)
+          |> member_op(entity_type, caller)
+        ]
+      end
+    end)
+  end
+
   defp module_body?(caller) do
     caller.module != nil and caller.function == nil
+  end
+
+  defp raise_control_flow!(lines, file) do
+    relative_file = Path.relative_to_cwd(file)
+
+    locations =
+      lines
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.map_join("\n", &"  #{relative_file}:#{&1}")
+
+    raise Hologram.CompileError,
+      message:
+        "migration ops inside an if, a case, a comprehension or other control flow would run " <>
+          "whatever it says - write them at the top level of the migration, or right inside the " <>
+          "block of an entity type op like update_entity_type:\n" <> locations
   end
 
   defp raise_create_role_name!(name, line) do
@@ -1593,7 +1625,8 @@ defmodule Hologram.Migration do
 
   # An op is stored in the migration module's body, and the module's __hologram_migration__/0
   # returns the stored ops (see validate_placement!/1). What the op leaves in the body are the
-  # snapshots of the attributes it reads (see snapshot_attribute_reads/4).
+  # snapshots of the attributes it reads (see snapshot_attribute_reads/4) and its scope mark (see
+  # scope_mark/1), with nil last, as the op has no value.
   defp register(quoted, caller) do
     {quoted, snapshots} = snapshot_attribute_reads(quoted, caller, true, [])
 
@@ -1613,10 +1646,24 @@ defmodule Hologram.Migration do
       {Value.may_run_calls(code, caller), caller.line}
     )
 
-    case Enum.reverse(snapshots) do
-      [] -> nil
-      assignments -> {:__block__, [], assignments}
-    end
+    {:__block__, [], Enum.reverse(snapshots, [scope_mark(caller), nil])}
+  end
+
+  # An op isn't told what surrounds it, but an alias reaches only the code of the scope it's declared
+  # in, so each op declares one of its own, which tells at the end of the body where the op sits (see
+  # validate_no_control_flow!/1).
+  defp scope_mark(caller) do
+    index =
+      caller.module
+      |> Module.get_attribute(@scope_marks_attribute)
+      |> length()
+
+    # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+    mark = :"HologramMigrationOp#{index}"
+
+    Module.put_attribute(caller.module, @scope_marks_attribute, {mark, caller.line})
+
+    {:alias, [], [__MODULE__, [as: {:__aliases__, [], [mark]}, warn: false]]}
   end
 
   # Returns the ops with each fn settled, and the functions the Elixir ones run as, each with
@@ -1866,6 +1913,25 @@ defmodule Hologram.Migration do
           "#{file} defines #{inspect(caller.module)} - the module name must end in " <>
             expected_segment
     end
+  end
+
+  # Raises the first of the stored refusals (see member_ops/3).
+  defp validate_no_bare_field_names!(env) do
+    refusals = Module.get_attribute(env.module, @bare_name_refusals_attribute)
+
+    if refusals != [], do: raise(Hologram.CompileError, List.last(refusals))
+  end
+
+  # An op is recorded as it expands, whether or not the code around it runs. A branch, a clause, a
+  # comprehension or a fn has a scope of its own, so the mark of an op in one isn't among the aliases
+  # at the end of the body.
+  defp validate_no_control_flow!(env) do
+    lines =
+      for {mark, line} <- Module.get_attribute(env.module, @scope_marks_attribute),
+          Macro.Env.fetch_alias(env, mark) == :error,
+          do: line
+
+    if lines != [], do: raise_control_flow!(lines, env.file)
   end
 
   # An op's code is placed in a function defined at the end of the module, so a macro of the
